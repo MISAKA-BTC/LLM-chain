@@ -93,6 +93,10 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn preview(
     fits(state, p, book.orders().len(), after)
 }
 
+pub(super) fn trade_root(fills: &[TradeRow]) -> ResultV<Hash64> {
+    Ok(kaspa_hashes::blake2b_512_keyed(b"MISAKA/clob/trades/v1", &borsh::to_vec(&fills).map_err(|_| bad())?))
+}
+
 fn order_fees(h: &mut History, c: Creator) -> ResultV<()> {
     let fee = c.fees(h.1.2);
     h.2.0 = fee.burn;
@@ -235,7 +239,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
         let receipt: Receipt = (
             (ctx.block, model, CONTINUOUS, root),
             (u64::from(first.tick) * who.fees(100).net, h.1.1, 0, burn, leg),
-            kaspa_hashes::blake2b_512_keyed(b"MISAKA/clob/trades/v1", &borsh::to_vec(&out.fills).map_err(|_| bad())?),
+            trade_root(&out.fills)?,
         );
         b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, digest), Some(&receipt))?;
         if let Some(t) = p.mdc {

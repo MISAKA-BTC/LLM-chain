@@ -48,3 +48,14 @@ palw-market-migration-audit --mdc-compare "$REPLAY_A" "$REPLAY_B" --testnet12 "$
 - v2資料の作成時に、窓外の発行時刻が省略される前に確認する。窓内の行と旧債務は資料の読込時に最終イベント時刻を一度だけ求め、オフライン照合と発効時に同じ条件で確認する。新しい保存行や毎ブロックの履歴走査は追加しない。
 - 旧形式などで親の時計が得られない場合は、従来の移行時刻による照合に限られる。`parentRateClockMs=null` の記録は、親時刻を確認済みと扱わない。実データでの独立履歴照合と発効用の承認は未了。
 - 統合用に `mdc24_cut_excludes_activity_after_selected_parent_even_if_totals_agree` を追加。親と同時刻、親より1 ms後、窓外、移行点より先の親、未決債務の将来の期限を含む。整形と差分を確認した。Rust実行は親の統合候補で行う。
+
+## 連続売買の手数料とMDC入力の復元照合
+
+基点 `752c85aa8a`。[RFC-0016 §6](../rfc/0016-position-market-and-rewards.md) と [MDC-24案 §3.1–3.2](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md) を照合した。[設定検査](../../consensus/core/src/config/params/validation.rs) の隔離有償Devnetで、二段階市場・rolling MDC・burn-only の三条件が揃う復元が対象。公開設定、移行承認、旧契約、保存形式、発行・配賦条件を維持する。
+
+- [連続売買](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/continuous.rs) は約定を当事者双方の `TRADE` に記録する。新規注文の複数約定は一つの `CLOSE` にまとめ、買い手と売り手の実消却だけを leg 0 として `HEIGHT`・`PENDING` に渡す。保護と成熟を満たせば [rolling](../../consensus/core/src/palw_state_v2/moe3_order/batch/mdc/rolling.rs) が全市場共通の余りで4/5を算入し、未確定行を取り除く。取消や残量の期限切れは新しい消却を生まない。
+- 従来は `TRADE` と注文履歴の組、`CLOSE` とMDCの組を別々に復元検査していた。未確定の3行をまとめて除去する、別の入力rootで同じ明細を再掲する、確定後に2件の消却額を総額を保って入れ替える、といった不整合を検出できなかった。
+- [復元検査](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/audit.rs) で新規注文側だけの明細を既存の約定順に並べ、ブロック・市場・初値・数量・プール数量0・消却額・登録者額・約定列rootを再構成する。注文が後から板に残った分は次の注文側で数える。件数と消却総額を整数で比較し、各行は固定の用途名を付けたBorsh列を既存の `MuHash`（`Shake256V2`）で重複を含めて照合する。同一内容の正当な複数約定も保つ。UTXO用の状態との結合や保存は行わない。
+- 板寄せの `FILL` は受領票IDを持つ。連続売買にはこの索引がなく、閉鎖後の注文履歴から受理時の時計や署名対象の全項目は戻せない。双方の索引順も異なる。追加コストは `CLOSE` の1走査、各新規注文の約定列の再計算、照合対象1行ずつの展開。集計状態は各4,096 byteの2組、明細は1注文につき `max_matches`（最大256）以内。履歴全体の作業用複製を作らない。入力root、選択履歴、保護祖先の正当性は独立した元履歴照合が必要。今回の照合は板寄せ明細全体の再清算を含まない。
+- [既存の通常経路回帰](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs) `native_last_round_partial_fifo_restart_and_boundary_reorg` を拡張。未確定行の一括欠落・重複、消却額・登録者額・約定列rootの変更、確定後の1 sompiの付替え、旧手数料経路、同じ相手への反復約定、複数注文の約定、確定差分の直列化・undo/redo後のrootとCreditを含めた。親の一括検査ではこの試験名も指定する。
+- 独立した整数計算で、対象Burn 2,340、3,704、3,022 sompi に対する（生成額、余り）は順に（1,872、0）、（2,963、1）、（2,417、3）。`python3 -B scripts/sim/palw-mdc24-mixed-check.py`、変更Rust 3ファイルの `rustfmt --edition 2024 --config skip_children=true --check`、`git diff --check` は終了0。Rust型検査・試験、復元時間の実測、実DB・選択履歴での照合は未実施。
