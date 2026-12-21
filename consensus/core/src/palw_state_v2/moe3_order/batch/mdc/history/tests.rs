@@ -337,17 +337,7 @@ fn mdc24_debt_index_outlives_clearing_capacity_and_reorg() {
     });
 }
 
-#[test]
-fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
-    use crate::palw_model_market_v1::moe2::{
-        Moe2RewardAllocation,
-        settlement::{Moe2NativeExecSettlement, Moe2Position, Moe2SettledReward},
-    };
-
-    let cut = WINDOW + 1;
-    let activation = profile().activation_daa;
-    let signed_slot = h(41);
-    let ticket = blake2b_512_keyed(b"misaka-palw/private/moe2/native-exec-reservation/v1", signed_slot.as_byte_slice());
+fn historical_award() -> AwardReceipt {
     let award = AwardReceipt {
         source: h(51),
         block: h(52),
@@ -370,6 +360,21 @@ fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
         miner_atoms: 0,
     };
     award.check_conservation().unwrap();
+    award
+}
+
+#[test]
+fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
+    use crate::palw_model_market_v1::moe2::{
+        Moe2RewardAllocation,
+        settlement::{Moe2NativeExecSettlement, Moe2Position, Moe2SettledReward},
+    };
+
+    let cut = WINDOW + 1;
+    let activation = profile().activation_daa;
+    let signed_slot = h(41);
+    let ticket = blake2b_512_keyed(b"misaka-palw/private/moe2/native-exec-reservation/v1", signed_slot.as_byte_slice());
+    let award = historical_award();
     let issued =
         PriorSource { source: source(&award).unwrap(), amount: 7, reserved_ms: cut, status: PriorStatus::Issued { at_ms: cut } };
     let source = Source { ticket, ..src(1) };
@@ -420,6 +425,14 @@ fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
             b.state.private_moe2_settled_reservations.insert(ticket);
             b.state.private_moe2_work_uses.insert(source.work, claim);
             b.state.private_moe2_attempt_uses.insert(attempt, source.work);
+            if prior_payment {
+                let awards = b.state.mdc24_legacy_awards().unwrap();
+                assert_eq!(awards.len(), 1);
+                assert!(awards[0].moe2 && awards[0].recipient.is_none());
+                assert_eq!((awards[0].id, awards[0].ticket, awards[0].work, awards[0].issued_sompi), (claim, ticket, source.work, 9));
+            } else {
+                assert!(b.state.mdc24_legacy_awards().is_err()); // already migrated
+            }
             book.check_moe2(&b.state).unwrap();
 
             // An MOE3 source distinct from the MOE2 claim can balance on
@@ -445,4 +458,90 @@ fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
             }
         });
     }
+}
+
+#[test]
+fn mdc24_offline_replay_matches_selected_award_and_v2_digest_without_activation() {
+    use serde_json::json;
+
+    run(false, |b| {
+        let cut = WINDOW + 1;
+        let award = historical_award();
+        let paid = source(&award).unwrap();
+        let claim = h(99);
+        b.state.last_point = Some(PalwBlockContextV2 { block: h(2), daa_score: 7, blue_score: 8, subsidy: 0 });
+        b.write_kernel_row_encoded_v1(TABLE, &row(b'r', claim.as_byte_slice()), Some(&award)).unwrap();
+        let root = b.state.state_root();
+        let awards = b.state.mdc24_legacy_awards().unwrap();
+        assert_eq!(awards.len(), 1);
+        let actual = &awards[0];
+        assert!(!actual.moe2);
+        assert_eq!((actual.id, actual.claim, actual.recipient, actual.issued_sompi), (paid.id, claim, Some(paid.recipient), 7));
+        let identity = |s: Source| json!({"id":s.id, "work":s.work, "ticket":s.ticket, "recipient":s.recipient});
+        let input = json!({
+            "network":h(1), "parent":h(2), "parent_root":root, "profile":profile(),
+            "opening":{"cut_ms":cut, "covered_from_ms":1, "issued_before_window":10, "issued_total":17,
+                "reserved_window":9, "outstanding":9, "sources":2},
+            "sources":[
+                {"source":identity(src(3)), "amount":10, "reserved_ms":1, "status":{"Issued":{"at_ms":1}}},
+                {"source":identity(paid), "amount":7, "reserved_ms":1, "status":{"Issued":{"at_ms":2}}},
+                {"source":identity(src(2)), "amount":9, "reserved_ms":3, "status":{"Pending":{"deadline_ms":cut}}},
+            ]
+        });
+        let decode = |v| serde_json::from_value::<MigrationReplay>(v).unwrap();
+        let audit = |v| b.state.mdc24_migration_digest(decode(v));
+        let parsed = decode(input.clone());
+        let mut rows = [parsed.sources[1], parsed.sources[2]];
+        rows.sort_by_key(|r| r.source.id);
+        let retired = [(src(3), 10)];
+        let m = Manifest {
+            network: h(1),
+            parent: h(2),
+            parent_root: root,
+            profile: profile(),
+            opening: parsed.opening,
+            rows: &rows,
+            retired: &retired,
+        };
+        assert_eq!(audit(input.clone()).unwrap(), m.digest().unwrap());
+        let mut reversed = input.clone();
+        reversed["sources"].as_array_mut().unwrap().reverse();
+        decode(input.clone()).compare_replay(decode(reversed.clone())).unwrap();
+        assert_eq!(audit(reversed).unwrap(), m.digest().unwrap());
+        // The retired source keeps only its ID and amount in the manifest.
+        // Require the original archive times to agree independently too.
+        let mut older = input.clone();
+        older["sources"][0]["reserved_ms"] = json!(0);
+        assert_eq!(audit(older.clone()).unwrap(), m.digest().unwrap());
+        assert!(decode(input.clone()).compare_replay(decode(older)).is_err());
+
+        for field in ["network", "parent", "parent_root"] {
+            let mut bad = input.clone();
+            bad[field] = json!(h(60));
+            assert!(audit(bad).is_err());
+        }
+        let mut bad = input.clone();
+        bad["sources"][1]["source"] = identity(src(4)); // same amounts but no retained award
+        assert!(audit(bad).is_err());
+        let mut bad = input.clone();
+        bad["sources"][1]["source"]["recipient"] = json!(h(61));
+        assert!(audit(bad).is_err());
+        let mut bad = input.clone();
+        bad["sources"][0]["reserved_ms"] = json!(2); // impossible old issue before reservation
+        assert!(audit(bad).is_err());
+        let mut bad = input.clone();
+        bad["sources"][0]["source"]["work"] = json!(paid.work);
+        assert!(audit(bad).is_err());
+        let mut bad = input.clone();
+        bad["opening"]["issued_total"] = json!(16);
+        assert!(audit(bad).is_err());
+        let mut bad = input.clone();
+        bad["profile"]["activation_daa"] = json!(7);
+        assert!(audit(bad).is_err());
+        let mut unknown = input;
+        unknown["opening"]["credit"] = json!(1);
+        assert!(serde_json::from_value::<MigrationReplay>(unknown).is_err());
+        assert_eq!(b.state.state_root(), root);
+        assert!(!migration(h(1), profile()).unwrap());
+    });
 }

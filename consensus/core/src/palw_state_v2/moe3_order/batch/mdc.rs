@@ -5,6 +5,7 @@
 //! predecessor windows and debts without changing fresh trial encodings.
 mod rolling;
 pub(in crate::palw_state_v2) mod history;
+pub use history::input::{LegacyAward, MigrationReplay};
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_model_market_v1::moe3::mdc24::checkpoint::View;

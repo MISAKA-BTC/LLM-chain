@@ -1789,10 +1789,10 @@ impl VirtualStateProcessor {
                             &ctx.palw_v2_unentitled_blues,
                             ctx.palw_v2_escrow_withheld,
                             &ctx.palw_v2_merged_escrow_withheld,
-                        );
+                        )?;
                         if gross != Some(issued) {
                             return Ok(PalwCandidateResultV3::Refused {
-                                stage: "MDC-24", why: "mergeset subsidy is missing or differs from journalled issuance".into(),
+                                stage: "MDC-24", why: "mergeset subsidy is duplicated, missing or differs from journalled issuance".into(),
                             });
                         }
                     }
