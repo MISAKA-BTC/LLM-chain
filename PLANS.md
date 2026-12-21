@@ -1,5 +1,17 @@
 # 実装計画と進捗
 
+## 2026-12-21 モデルの採択直後に開始する初回有償EXEC
+
+[RFC-0007](docs/rfc/0007-bft-model-admission.md)・[RFC-0012 §3.5](docs/rfc/0012-bonds-budgets-and-slashing.md#first-paid-exec)・[ADR-0012](docs/adr/0012-role-bonds-budgets-and-slashing.md)。Testnet12 v4候補。公開の発効点と未使用履歴は未確定。Mainnetの数値と有効化は別途決める。
+
+| 条件・依存関係 | 入口・記録 | 検証 |
+|---|---|---|
+| 既存モデルと新規採択の分離 | 04011a060b の移行と実加算、b4132409e5 の MAD2 初回YESと正規市場開設。first_exec の台帳行と firstExecPool を照合 | 配賦済みモデルは登録以来の履歴、祖先、再登録、未使用を確認する。4台の履歴を未確定のまま発効しない |
+| 開設時の予算待ち0 DAA | a440686360。通常配賦のないモデル、競合順、共同Readyの遅れ、停止、担保・見積照合、一回限りの消費 | Rust 抽出7件成功。既存ライブラリを使用し、会計期更新・全状態遷移・実際の役務は未検証 |
+| 既存の予約・解放を含む確認 | testnet12_first_lead_bootstrap.py の --exec-census と --after、--native。4台の旧期・新期の一致と停止DBの履歴集計を照合する。旧割当を上書きしない | a440686360 の Python 37件成功。Rustと共通の照合値を確認。集計からモデルの生涯未使用を確定できず、署名や配備の許可には使わない |
+| 正規の初回登録と再開 | 有効な採択を確認できるPREPARED、役務・担保・手数料・資料容量を確認。MOE3 EXECかFastJobで予約。台帳の消費とCLIの firstExecDebit を照合 | 統合候補のCargo、選択台帳の復元、期越え、失効、二重予約、再編、再起動、IBD、4台での照合が必要 |
+| 初回採掘からFinal | 採択・市場開設、予算利用可能、準備、Job受理、推論開始、Claim、G14、反証期間、公開4台のFinalを同じClaimで記録 | 未実証。TB1復旧と役務、独立原資、選出、原期限を維持。前版のビルドや予算の単体試験を公開合格に数えない |
+
 ## 2026-12-21 LLM model NFT の表示用メタデータ
 
 [仕様](docs/rfc/0007-bft-model-admission.md#model-nft-display)・[運用手順](docs/maintenance/model-nft-metadata.md)。初版は選択台帳の現委員によるオフチェーン承認を使用する。受理済みの取引形式、モデル追加・停止権限、PALW の進行に変更はない。
