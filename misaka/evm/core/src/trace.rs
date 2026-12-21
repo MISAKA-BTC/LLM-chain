@@ -1110,7 +1110,15 @@ mod tests {
             };
             execute_block_from_snapshot(state,&input).unwrap()
         };
+        let template = |branch: &_, daa, raw: &[u8]| {
+            let mut auth = pq_authority(branch);
+            auth.falcon = Some(schedule);
+            auth.template_priority_fee(raw, daa)
+        };
         let old=legacy(0,Address::from(sender),0);
+        assert_eq!(template(&registry, 1, &old).unwrap(), Some(0));
+        assert_eq!(template(&registry, 2, &old).unwrap(), None);
+        assert_eq!(template(&registry, 1, &old).unwrap(), Some(0));
         assert!(crate::tx::check_pq_payload(&old,genesis,1,Some(schedule)).is_ok());
         assert!(crate::tx::check_pq_payload(&old,genesis,2,Some(schedule)).is_err());
         let (_,at_cut)=execute(&initial,&registry,1,vec![old]);
@@ -1123,7 +1131,22 @@ mod tests {
         assert_ne!(raw,second);
         assert!(crate::tx::check_pq_payload(&raw,genesis,1,Some(schedule)).is_err());
         assert!(crate::tx::check_pq_payload(&raw,genesis,2,Some(schedule)).is_ok());
+        let quote = kaspa_consensus_core::pq_accounts::wallet::quote_call(&request).unwrap();
+        assert_eq!(quote.resources.wire_bytes, raw.len());
+        assert_eq!(template(&registry, 1, &raw).unwrap(), None);
+        assert_eq!(template(&registry, 2, &raw).unwrap(), Some(0));
+        assert_eq!(template(&registry, 5, &raw).unwrap(), None);
+        let tipped = key.sign_call(&ctx, &EvmRequest { priority_fee: 23, ..request }, 4, 8192).unwrap();
+        assert_eq!(template(&registry, 2, &tipped).unwrap(), Some(23));
+        let mut rotated = registry.clone();
+        rotated.aux.insert(k.clone(), borsh::to_vec(&((owner, 0u64, 4u64, 77u32), (1u64, Hash64::from_u64_word(92)))).unwrap());
+        assert_eq!(template(&rotated, 2, &raw).unwrap(), None);
+        assert_eq!(execute(&at_cut, &rotated, 2, vec![raw.clone()]).1, at_cut);
+        rotated.aux.insert(k.clone(), vec![1]);
+        assert!(template(&rotated, 2, &raw).is_err());
         let info=crate::tx::admit_pq_tx_info(&raw,|_,_|Some(ctx)).unwrap();
+        assert_eq!(info.intrinsic_gas, quote.resources.intrinsic_gas);
+        assert_eq!(quote.maximum_debit.try_to_u128(), Some(u128::from(info.gas_limit) * info.max_fee_per_gas));
         assert_eq!((info.sender,info.nonce),(address,1));
         let once=execute(&at_cut,&registry,2,vec![raw.clone()]);
         assert_eq!(once.0.receipts.len(),1);
@@ -1136,6 +1159,8 @@ mod tests {
         assert_eq!(duplicate.1,once.1);
         let mut orphan=registry.clone();
         orphan.aux.remove(&k);
+        assert_eq!(template(&orphan, 2, &raw).unwrap(), None);
+        assert_eq!(template(&registry, 2, &raw).unwrap(), Some(0));
         assert_eq!(execute(&at_cut,&orphan,2,vec![raw.clone()]).1,at_cut);
         assert_eq!(execute(&at_cut,&registry,2,vec![raw]),once);
     }

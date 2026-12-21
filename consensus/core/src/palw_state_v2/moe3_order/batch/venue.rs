@@ -13,9 +13,10 @@ mod audit;
 mod codec;
 mod continuous;
 mod independent;
-pub(super) use continuous::execute;
+pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
+pub use view::{LISTING_VIEW, SelectedListing};
 type ResultV<T> = Result<T, PalwStateV2Error>;
 const ROOT: &[u8] = b"MOE3/listing/v1/";
 const NEW: &[u8] = b"MOE3/listing/v1/new/";
@@ -78,6 +79,9 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
         return Ok(());
     }
     let r = db(&b.state)?;
+    if ctx.block == Hash64::default() || b.state.read_moe3_market(model)?.is_none() {
+        return Err(bad());
+    }
     if [NEW, ACTIVE, RUN].iter().any(|p| r.aux.contains_key(&(TABLE, index(p, model)))) {
         return Err(bad());
     }
@@ -85,6 +89,11 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
         return Err(DeltaMismatch("listing capacity"));
     }
     b.write_kernel_row_encoded_v1(TABLE, &index(NEW, model), Some(&ctx.block))
+}
+// In addition to Listing::validate, reject any evidence of a successful
+// draw. Isolated v6 closes at the first missing sample, even on replay.
+fn trial_draws(clock: Listing) -> bool {
+    clock.tested == u8::from(clock.cutoff.is_some())
 }
 fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     let a = read::<State>(r, ACTIVE, model)?;
@@ -101,6 +110,9 @@ fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     clock.validate().map_err(|_| bad())?;
     clock.observed = now;
     clock.validate().map_err(|_| bad())?;
+    if !trial_draws(clock) {
+        return Err(bad());
+    }
     Ok(Some((clock, rank)))
 }
 fn slot(c: Listing) -> u64 {
@@ -147,7 +159,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     for (k, raw) in entries(r, ACTIVE) {
         let model = id(k)?;
         let (old, rank): State = borsh::from_slice(raw).map_err(|_| bad())?;
-        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model {
+        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model || old.settled >= ROUNDS || !trial_draws(old) {
             return Err(bad());
         }
         // The isolated v6 network has no adopted random provider. Fail closed
@@ -212,6 +224,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     }
     for (model, (old, next)) in updates {
         if let Some((book, who)) = closing.remove(&model) {
+            reservations::verify_levels(&b.state, &book)?;
             for &key in book.orders().keys() {
                 let row = read::<Pending>(db(&b.state)?, OPEN, key)?.ok_or_else(bad)?;
                 let patch = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
@@ -275,6 +288,9 @@ pub(super) fn snapshot(
         }
         reservations::rebuild(&mut totals, p, row)?;
         if c.settled == ROUNDS {
+            if row.1.3 < c.elapsed() {
+                return Err(bad());
+            }
             let (orders, _, _) = continuous.entry(model).or_insert((Vec::new(), last, creator(row)));
             orders.push((key, continuous::resting(r, key, row)?));
             ranks += 1;

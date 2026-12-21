@@ -134,7 +134,8 @@ pub struct Registration {
 
 impl Registration {
     fn messages(self, public: &Public) -> Option<(Binding, Hash64, Hash64)> {
-        if self.account.require_both_for_spend
+        if !self.schedule.valid(0)
+            || self.account.require_both_for_spend
             || self.expires < self.schedule.register_from
             || self
                 .prior

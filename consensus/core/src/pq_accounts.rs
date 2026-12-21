@@ -13,6 +13,13 @@ pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
 
+/// Maximum single PQ envelope after the fixed payload and one Borsh
+/// length prefix. Producers still account for all transactions and ops.
+pub fn call_limit() -> usize {
+    use crate::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
+    MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4
+}
+
 /// Compiled network rules. The fixed runtime code embeds its approved admin;
 /// every permissible delegate has its own reviewed address and runtime hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

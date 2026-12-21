@@ -174,14 +174,62 @@ impl Clob {
         daa: u64,
         eligible: impl Fn(Hash64) -> bool,
     ) -> Result<Execution, Refusal> {
+        if self.live.contains_key(&id) {
+            return Err(OutsideQuote);
+        }
+        let (out, partial, priority) = self.plan(rules, c, cap, order, deadline, now, daa, eligible)?;
+        let buy = order.side == Side::Buy;
+        let n = out.fills.len() - usize::from(partial.is_some());
+        if n != 0 {
+            let makers = if buy { &mut self.asks } else { &mut self.bids };
+            makers.truncate(makers.len() - n);
+            for fill in &out.fills[..n] {
+                let r = self.live.remove(&fill.maker).expect("executed maker");
+                self.decrease(r);
+            }
+        }
+        if let Some(r) = partial {
+            let fill = &out.fills[n];
+            *self.live.get_mut(&fill.maker).expect("live partial") = r;
+            *self.levels.get_mut(&(!buy, fill.tick)).expect("live price") -= fill.lots;
+            self.volume -= fill.lots;
+        }
+        self.last = priority;
+        if let Some(r) = out.residual {
+            self.insert(id, r);
+        }
+        Ok(out)
+    }
+
+    /// The selected-parent preview has no transaction ID yet. Use the same
+    /// maker walk, fee checks and residual capacity as the executing fold.
+    pub(crate) fn projected_len(
+        &self,
+        rules: Rules,
+        c: Creator,
+        cap: u32,
+        order: Limit,
+        deadline: u64,
+        now: u64,
+        daa: u64,
+    ) -> Result<usize, Refusal> {
+        let (out, partial, _) = self.plan(rules, c, cap, order, deadline, now, daa, |_| true)?;
+        Ok(self.live.len() - out.fills.len() + usize::from(partial.is_some()) + usize::from(out.residual.is_some()))
+    }
+
+    fn plan(
+        &self,
+        rules: Rules,
+        c: Creator,
+        cap: u32,
+        order: Limit,
+        deadline: u64,
+        now: u64,
+        daa: u64,
+        eligible: impl Fn(Hash64) -> bool,
+    ) -> Result<(Execution, Option<Resting>, u64), Refusal> {
         order.checked(rules, c)?;
-        if self.live.contains_key(&id)
-            || order.expires_ms < now
-            || deadline < daa
-            || !eligible(order.owner)
-            || cap == 0
-            || cap > rules.max_orders
-        {
+        if order.expires_ms < now || deadline < daa || !eligible(order.owner) || cap == 0 || cap > rules.max_orders {
             return Err(OutsideQuote);
         }
         let mut taker = Resting { order, deadline, priority: self.last.checked_add(1).ok_or(Overflow)?, left: order.lots, gross: 0 };
@@ -248,25 +296,6 @@ impl Clob {
             }
             out.residual = Some(taker);
         }
-        let n = out.fills.len() - usize::from(partial.is_some());
-        if n != 0 {
-            let makers = if buy { &mut self.asks } else { &mut self.bids };
-            makers.truncate(makers.len() - n);
-            for fill in &out.fills[..n] {
-                let r = self.live.remove(&fill.maker).expect("executed maker");
-                self.decrease(r);
-            }
-        }
-        if let Some(r) = partial {
-            let fill = &out.fills[n];
-            *self.live.get_mut(&fill.maker).expect("live partial") = r;
-            *self.levels.get_mut(&(!buy, fill.tick)).expect("live price") -= fill.lots;
-            self.volume -= fill.lots;
-        }
-        self.last = taker.priority;
-        if let Some(r) = out.residual {
-            self.insert(id, r);
-        }
-        Ok(out)
+        Ok((out, partial, taker.priority))
     }
 }

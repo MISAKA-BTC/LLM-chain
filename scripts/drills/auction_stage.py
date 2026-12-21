@@ -43,10 +43,12 @@ def stage_clock(view):
         phase = "open" if elapsed % SPAN < 600_000 else "cancel-locked"
         if cutoff is not None:
             offset = unsigned(cutoff) - index*SPAN
-            require(cutoff <= elapsed and 750_000 <= offset <= 885_000 and offset % 15_000 == 0, "invalid cutoff")
+            # Isolated v6 has no approved provider. The first missed draw
+            # closes intake. A later slot needs a different adopted contract.
+            require(cutoff <= elapsed and offset == 750_000, "invalid v6 cutoff")
             phase = "intake-closed"
         else:
-            require(elapsed % SPAN < 885_000, "missing cutoff")
+            require(elapsed % SPAN < 750_000, "missing v6 cutoff")
         low, high = (unsigned(x, 32) for x in view["priceBand"])
         tick, quantity = view["indication"]["tick"], unsigned(view["indication"]["lots"])
         require(0 < low <= unsigned(view["referenceTick"]) <= high and
@@ -215,6 +217,9 @@ def check_stage(model, ids, order_view, market_view, positions):
             and unsigned(snap["elapsedMs"]) == view["elapsedMs"] + view["openedMs"], "market epoch mismatch")
     fee_classes = {False, True}
     priorities = set()
+    named_wallets = {}
+    held_atoms = 0
+    supply = None
     unmatched = {}
     levels = {(v["buy"], v["tick"]): v["lots"] for v in view.get("levels", [])}
     for key, row in orders.items():
@@ -228,6 +233,11 @@ def check_stage(model, ids, order_view, market_view, positions):
                 == amount(position["issuedAtoms"]) and amount(position["balanceAtoms"]) <= amount(position["holderAtoms"])
                 and amount(position["seedFloorSompi"]) <= amount(position["realSompi"]), "bad supply or reserves")
         amount(position["nextNonce"])
+        current = tuple(amount(position[k]) for k in ("inventoryAtoms", "holderAtoms", "retiredAtoms",
+                                                       "issuedAtoms", "seedFloorSompi", "realSompi"))
+        require(supply is None or supply == current, "inconsistent selected market supply")
+        supply = current
+        named_wallets[owner] = amount(position["balanceAtoms"])
         buy, lots = row["buy"], unsigned(row["lots"])
         require(type(buy) is bool and lots > 0, "bad side or quantity")
         status = row["status"]
@@ -236,6 +246,8 @@ def check_stage(model, ids, order_view, market_view, positions):
         require(row["model"] == model, "wrong order model")
         if status == "open":
             require(settled < 40 and unsigned(row["period"]) == BASE+settled, "stale opening order")
+            if not buy:
+                held_atoms += lots * lot
             continue
         require(settled == 40 and status in ("resting", "partial", "filled", "expired", "cancelled", "self-match-prevented")
                 and not row.get("fillsTruncated", False) and row["settlement"] == "provisional", "incomplete continuous history")
@@ -277,6 +289,7 @@ def check_stage(model, ids, order_view, market_view, positions):
             executed += qty
         held = unsigned(row.get("heldSompi", 0)), amount(row.get("heldAtoms", "0"))
         require(executed == filled and held == ((left*tick*100, 0) if buy else (0, left*lot)), "reservation mismatch")
+        held_atoms += held[1]
         cash, atoms = unsigned(row["releasedSompi"]), amount(row["releasedAtoms"])
         if buy:
             require(gross == cost and gross+held[0]+cash == lots*tick*100 and not atoms, "unbalanced buyer")
@@ -287,10 +300,32 @@ def check_stage(model, ids, order_view, market_view, positions):
         unsigned(row["creatorSompi"])
         fee_classes = {registered for registered in fee_classes if matches_fees(row, registered)}
         require(fee_classes, "inconsistent trading fees or seller proceeds")
+    # A named subset is a lower bound. Each spendable wallet is counted
+    # once, each open sell reservation separately, never a pending payout.
+    require(sum(named_wallets.values()) + held_atoms <= supply[1], "wallets and reserved POSITION exceed holders")
     require(not unmatched, "missing counterpart execution")
     check_listing_rows(snap, view, settled, lot)
     if settled == 40:
         check_priority(orders)
+
+
+def check_selected_market(reply, market):
+    """Bind the provisional RPC answer to the same state once its child commits it."""
+    from auction_round import canonical
+
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "duplicate listing field")
+        return result
+
+    require(reply["available"] is True and reply["found"] is True
+            and unsigned(reply["nowDaa"]) == unsigned(market["daa"]), "listing tip unavailable or changed")
+    raw = reply["viewJson"]
+    require(type(raw) is str and len(raw.encode()) <= 512 * 1024, "invalid listing view size")
+    expected = {key: market[key] for key in ("selected", "root", "paramsId", "daa")}
+    expected["market"] = market["auction"]
+    require(canonical(json.loads(raw, object_pairs_hook=unique)) == canonical(expected),
+            "selected listing differs from committed market")
 
 
 def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
@@ -303,11 +338,13 @@ def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     owners = {hash64(v["owner"]) for v in old["auction"]["orders"].values()}
     positions = {owner: conn.call("getMoe3Position", dict(parent=start[1], model=model, owner=owner,
                   spender=owner, bondTxid="", bondIndex=0)) for owner in owners}
-    require(read_generation(conn) == start, "mixed balance generations")
+    live_market = conn.call("getPalwFenceSchedule", dict(view="moe3-listing-v1", key=start[1]+"/"+model))
+    require(read_generation(conn) == start, "mixed balance or listing generations")
     order = committed_snapshot(conn, start, identity, orders_cmd)
     pin = hash64(order["committedBy"])
     market = json.loads(subprocess.check_output([*cmd, "--model", model, "--commitment-block", pin], timeout=60))
     check_stage(model, args.order, order, market, positions)
+    check_selected_market(live_market, market)
     if args.verify_switch or args.verify_listing:
         old = args.opening["observations"][0]["order"]
         path = chain_read(conn, old["selected"], 65536, tip=read_generation(conn)[1], include_transactions=False)

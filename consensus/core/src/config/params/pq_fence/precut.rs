@@ -2,6 +2,9 @@
 //! Callers supply independently authenticated base and selected-branch data.
 //! These rows do not pay, register an account, or mutate consensus state.
 
+mod checkpoint;
+pub use checkpoint::PrecutReplayV1;
+
 use std::collections::BTreeMap;
 
 use borsh::BorshSerialize;
@@ -21,14 +24,14 @@ const BODY: &[u8] = b"MISAKA/T12/PQ/precut/native-utxo/v1";
 const MIGRATED: &[u8] = b"MISAKA/T12/PQ/precut/native-migrated/v1";
 const FROZEN: &[u8] = b"MISAKA/T12/PQ/precut/native-frozen/v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, borsh::BorshDeserialize)]
 pub struct PrecutPointV1 {
     pub block: Hash64,
     pub daa_score: u64,
     pub utxo_commitment: Hash64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, borsh::BorshDeserialize)]
 pub struct PrecutContextV1 {
     pub network: Hash64,
     pub genesis: Hash64,
@@ -125,7 +128,10 @@ fn key(outpoint: TransactionOutpoint) -> OutpointKey {
 pub struct PrecutInventoryV1 {
     context: PrecutContextV1,
     accepted: BTreeMap<OutpointKey, (PrecutConsentV1, PrecutPointV1)>,
-    successors: BTreeMap<Hash64, Hash64>,
+    // Multiple distinct outpoints can select the same owner and key.
+    // Undoing one must not discard a surviving registration constraint.
+    successors: BTreeMap<Hash64, (Hash64, usize)>,
+    order: Vec<OutpointKey>,
 }
 
 impl PrecutInventoryV1 {
@@ -138,7 +144,7 @@ impl PrecutInventoryV1 {
         {
             return Err("invalid precut context");
         }
-        Ok(Self { context, accepted: BTreeMap::new(), successors: BTreeMap::new() })
+        Ok(Self { context, accepted: BTreeMap::new(), successors: BTreeMap::new(), order: Vec::new() })
     }
 
     /// Apply in ordinary branch acceptance order. A caller must authenticate the
@@ -193,7 +199,7 @@ impl PrecutInventoryV1 {
 
         if !rights.source_unencumbered(view.selected_parent, consent.outpoint, consent.old_owner).ok_or(RIGHTS_UNAVAILABLE)?
             || !rights.successor_available(view.selected_parent, consent.new_owner, consent.new_keys).ok_or(RIGHTS_UNAVAILABLE)?
-            || self.successors.get(&consent.new_owner).is_some_and(|keys| *keys != consent.new_keys)
+            || self.successors.get(&consent.new_owner).is_some_and(|(keys, _)| *keys != consent.new_keys)
         {
             return Err("precut source is encumbered or successor unavailable");
         }
@@ -215,7 +221,29 @@ impl PrecutInventoryV1 {
             return Err("invalid precut consent signatures");
         }
         self.accepted.insert(index, (consent, inclusion));
-        self.successors.insert(consent.new_owner, consent.new_keys);
+        self.successors.entry(consent.new_owner).or_insert((consent.new_keys, 0)).1 += 1;
+        self.order.push(index);
+        Ok(())
+    }
+
+    /// Undo only the latest selected consent. A replacement branch must
+    /// pass accept again, including both witnesses and both source views.
+    pub fn revert(&mut self, inclusion: PrecutPointV1, consent: PrecutConsentV1) -> Result<(), &'static str> {
+        let index = key(consent.outpoint);
+        if self.order.last() != Some(&index) || self.accepted.get(&index) != Some(&(consent, inclusion)) {
+            return Err("precut undo differs from the selected consent");
+        }
+        let (_, count) = self
+            .successors
+            .get_mut(&consent.new_owner)
+            .filter(|(keys, count)| *keys == consent.new_keys && *count > 0)
+            .ok_or("missing precut successor constraint")?;
+        *count -= 1;
+        if *count == 0 {
+            self.successors.remove(&consent.new_owner);
+        }
+        self.accepted.remove(&index);
+        self.order.pop();
         Ok(())
     }
 
@@ -303,6 +331,53 @@ impl PrecutInventoryV1 {
             frozen_total,
             rows,
         })
+    }
+}
+
+/// Executed readings at one selected parent. The caller supplies the full
+/// native scope and independently reconciled market output, never descriptor
+/// values as substitutes for unavailable readings.
+pub struct NativeCrossingV1<'a> {
+    pub header: &'a super::Header,
+    pub state: &'a super::PalwChainStateV2,
+    pub utxo: Hash64,
+    pub evm: Hash64,
+    pub market: super::MarketCloseV1,
+    pub policy: (Hash64, u64),
+    pub child_daa: u64,
+}
+
+impl super::CheckedFence {
+    /// Rebuild only the native partition. Its two roots are *inputs* to a
+    /// future all-rights reconciliation, never the full ParentInventoryV1
+    /// roots. This method cannot produce a CheckedStep or activate a cut.
+    pub fn reconcile_native_precut(
+        &self,
+        ledger: &PrecutInventoryV1,
+        view: NativeCrossingV1<'_>,
+        utxos: Result<impl IntoIterator<Item = (TransactionOutpoint, UtxoEntry)>, &'static str>,
+        selected: impl Fn(PrecutPointV1) -> bool,
+        rights: &impl PrecutRightsV1,
+    ) -> Result<PrecutResultV1, &'static str> {
+        let anchor = self.selected_anchor(view.header, view.state)?;
+        if self.parent.anchor != anchor
+            || view.child_daa == u64::MAX
+            || view.child_daa < self.at
+            || ledger.context.cut_daa != self.at
+            || ledger.context.network != self.network
+            || self.profile.falcon.is_none_or(|s| s.genesis != ledger.context.genesis)
+            || view.policy != (self.parent.prior_policy, self.parent.prior_policy_generation)
+        {
+            return Err("precut ledger or selected parent differs from the approved boundary");
+        }
+        self.check_retained_receipt(anchor.daa_score, view.state)?;
+        self.check_crossing_commitments(view.header, view.utxo, view.evm)?;
+        self.check_archived_market(view.state, view.market)?;
+        let parent = PrecutPointV1 { block: anchor.block, daa_score: anchor.daa_score, utxo_commitment: view.utxo };
+        if !selected(parent) {
+            return Err("precut ancestry does not include the selected parent");
+        }
+        ledger.finalize(parent, view.child_daa, view.policy, utxos, selected, rights)
     }
 }
 

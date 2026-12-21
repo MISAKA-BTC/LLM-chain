@@ -1,11 +1,12 @@
 """Only synthetic observations. No peers, funds, keys or network."""
 from copy import deepcopy
 from pathlib import Path
+import json
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auction_stage import BASE, CONTINUOUS, SPAN, check_stage, stage_clock
+from auction_stage import BASE, CONTINUOUS, SPAN, check_selected_market, check_stage, stage_clock
 from auction_four import compare
 
 
@@ -34,6 +35,21 @@ class Stage(unittest.TestCase):
         self.quote = dict(base, auction=self.market)
         self.report = dict(base, auction=dict(contract="listing-clob-v1", period=None, orders=self.orders,
                            elapsedMs=111+40*SPAN, rules=dict(lotAtoms="1")))
+
+    def test_selected_market_must_match_the_committing_child(self):
+        view = {key: self.quote[key] for key in ("selected", "root", "paramsId", "daa")}
+        view["market"] = self.market
+        reply = dict(available=True, found=True, nowDaa=101, viewJson=json.dumps(view))
+        check_selected_market(reply, self.quote)
+        for bad in [dict(available=1), dict(found=False), dict(nowDaa=102), dict(viewJson=" "*524289),
+                    dict(viewJson=reply["viewJson"].replace('"lots": 1', '"lots": 1, "lots": 1'))]:
+            with self.assertRaises(ValueError):
+                check_selected_market(dict(reply, **bad), self.quote)
+        for change in [dict(selected=h(9)), dict(root=h(9)), dict(paramsId="b"*64), dict(daa=100),
+                       dict(market=dict(self.market, phase="open")), dict(market=dict(self.market, clockAllowsCancel=1)),
+                       dict(market=dict(self.market, orders=self.orders))]:
+            with self.assertRaises(ValueError):
+                check_selected_market(dict(reply, viewJson=json.dumps(dict(view, **change))), self.quote)
 
     def test_priority_even_when_money_and_quantities_balance(self):
         def audit():
@@ -129,6 +145,18 @@ class Stage(unittest.TestCase):
                 audit()
             row[name] = old
 
+    def test_reserved_position_cannot_also_be_spendable(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        self.positions[h(2)]["balanceAtoms"] = "18"
+        audit()  # 18 seller + 1 buyer + 1 resting
+        self.positions[h(2)]["balanceAtoms"] = "19"
+        with self.assertRaisesRegex(ValueError, "reserved POSITION"):
+            audit()
+        self.positions[h(2)].update(holderAtoms="21", inventoryAtoms="79")
+        with self.assertRaisesRegex(ValueError, "inconsistent selected market"):
+            audit()
+
     def test_consistent_but_misallocated_fees_and_levels(self):
         def audit():
             check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
@@ -179,6 +207,11 @@ class Stage(unittest.TestCase):
                     clockAllowsOrders=False,clockAllowsCancel=False,round=39,roundNumber=40,closeMs=111+40*SPAN,
                     priceBand=[90,110],referenceTick=100,indication={"tick":None,"lots":0},cutoffElapsedMs=39*SPAN+750000)
         self.assertEqual(stage_clock(view),39)
+        late = dict(view, elapsedMs=39*SPAN+765000, cutoffElapsedMs=39*SPAN+765000)
+        missing = dict(view, phase="cancel-locked", clockAllowsOrders=True, cutoffElapsedMs=None)
+        for forged in (late, missing):
+            with self.assertRaisesRegex(ValueError, "v6 cutoff"):
+                stage_clock(forged)
         for bad in [dict(view,clockAllowsOrders=True),dict(view,round=40),dict(view,orders=[])]:
             with self.assertRaises(ValueError):
                 stage_clock(bad)
@@ -249,6 +282,10 @@ class Stage(unittest.TestCase):
         def serve(method, params=None):
             if method == "getInfo":
                 return {"p2pId": "isolated"}
+            if method == "getPalwFenceSchedule":
+                self.assertEqual(params, dict(view="moe3-listing-v1", key=h(21)+"/"+h(1)))
+                quote = dict(selected=h(21), root=h(12), paramsId=args.params, daa=101, market=self.market)
+                return dict(available=True, found=True, nowDaa=101, viewJson=json.dumps(quote))
             self.assertEqual(method, "getMoe3Position")
             self.assertEqual(params["parent"], h(21))
             return self.positions[params["owner"]]

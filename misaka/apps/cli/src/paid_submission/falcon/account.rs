@@ -65,10 +65,10 @@ pub(super) async fn selected(
         .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{pinned}:{owner}") })
         .await
         .map_err(error)?;
-    if !reply.available || !reply.found || reply.now_daa != daa || reply.view_json.len() > 8192 {
+    if !reply.available || !reply.found || reply.now_daa != daa {
         return Err(error("missing or stale selected account data"));
     }
-    let snapshot: Snapshot = serde_json::from_str(&reply.view_json).map_err(error)?;
+    let snapshot = Snapshot::from_rpc(&reply.view_json).map_err(error)?;
     snapshot.check(pinned, daa, network, owner, launch).map_err(error)?;
     Ok(snapshot)
 }

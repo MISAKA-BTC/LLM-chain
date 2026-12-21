@@ -4337,7 +4337,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let view_json = serde_json::to_string(&row).map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: row.daa, view_json });
         }
-        if matches!(request.view.as_str(), kaspa_rpc_core::market_payout::VIEW | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1") {
+        if matches!(
+            request.view.as_str(),
+            kaspa_rpc_core::market_payout::VIEW
+                | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
+                | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"
+        ) {
             let query = crate::resident_observation::parse(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let tip = query.tip();

@@ -271,13 +271,29 @@ pub(crate) async fn trade(
             state.market_phase(model).map_err(|e|CliError::generic(format!("{e:?}")))?
                 .is_some_and(|(signed,_,limits,cancels)|signed==period && limits && (cancels || !matches!(side,Side::Cancel{..}|Side::Replace{..})))
         }else{period==now/PERIOD_MS};
-        if !admissible || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
+        if !admissible || nonce == u64::MAX || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
             return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
+        }
+        let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
+        if profile.listing.is_some() {
+            use kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::{LISTING_VIEW, SelectedListing};
+            let reply = node.client.get_palw_fence_schedule(GetPalwFenceScheduleRequest {
+                view: LISTING_VIEW.into(), key: format!("{parent}/{model}"),
+            }).await.map_err(rpc_failure)?;
+            if !reply.available || !reply.found || reply.view_json.len() > 512 * 1024 {
+                return Err(CliError::generic("selected listing unavailable"));
+            }
+            let quote: SelectedListing = serde_json::from_str(&reply.view_json).map_err(|e| CliError::generic(e.to_string()))?;
+            if quote.selected != parent || quote.root.to_string() != live.root || quote.params_id != node.params.consensus_params_id()
+                || quote.daa != reply.now_daa || quote.daa < view.parent_daa || quote.daa > node.virtual_daa
+                || !state.listing_clock_allows(profile, order, node.virtual_daa, &quote.market).map_err(|e| CliError::generic(format!("{e:?}")))?
+            {
+                return Err(CliError::generic("selected listing or order window changed; refresh before signing"));
+            }
         }
         let what=match side {
             Side::Limit{tick,..}|Side::Replace{tick,..}=>{
-                let preview=Order{genesis:node.params.genesis.hash,model,bond,deadline,side};
-                let (assets,creator)=state.preview_batch_limit(profile,preview,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
+                let (assets,creator)=state.preview_batch_limit(profile,order,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
                     .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
                     .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
                 let price=u64::from(tick)*if creator==Creator::Genesis{95}else{94};
@@ -289,7 +305,6 @@ pub(crate) async fn trade(
             }
             _=>unreachable!(),
         };
-        let order=Order{genesis:node.params.genesis.hash,model,bond:None,deadline,side};
         return submit(ctx,&mut node,&key,order,what,yes,Some(parent)).await;
     }
     if profile.is_some() && matches!(side,Side::Buy{..}|Side::Sell{..}){

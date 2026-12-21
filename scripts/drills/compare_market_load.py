@@ -70,6 +70,12 @@ def evaluate(results, contract="legacy"):
                          and r["max_bytes"] <= 2*2**20 for r in results),
         "drain": all(r["backlog"] == 0 and r["late"] == 0 for r in results),
     }
+    # 120 durable rounds of 64 orders. Every third round also issues
+    # 48 cancels. A final zero alone cannot exclude carry-over or no work.
+    checks["durable_actions"] = all(
+        (r.get("issued_actions"), r.get("durable_actions"), r.get("peak_burst_backlog")) == expected
+        for r, expected in zip(results, [(0, 0, 0), (9600, 9600, 112), (9600, 9600, 112)])
+    )
     if contract != "legacy":
         checks["contract"] = all(r.get("contract") == contract for r in results)
         checks["cancellations"] = ref["cancelled"] == fast["cancelled"] > 0

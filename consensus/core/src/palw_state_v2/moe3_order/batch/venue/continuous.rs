@@ -68,6 +68,31 @@ pub(super) fn load(r: &Route, p: Profile, model: Hash64, last: u64, who: Creator
     }
     Clob::restore(p.rules(), who, last, orders).map_err(|_| bad())
 }
+// The global reservation cap includes untouched markets. A fully matched
+// taker needs no slot, and retiring a maker can fund a residual slot.
+fn fits(state: &PalwChainStateV2, p: Profile, before: usize, after: usize) -> ResultV<bool> {
+    let other = open_count(state).checked_sub(before).ok_or_else(bad)?;
+    Ok(other.checked_add(after).is_some_and(|n| n <= p.max_orders as usize))
+}
+
+pub(in crate::palw_state_v2::moe3_order::batch) fn preview(
+    state: &PalwChainStateV2,
+    p: Profile,
+    prepared: &Prepared,
+    now: u64,
+    daa: u64,
+) -> ResultV<bool> {
+    let r = db(state)?;
+    let model = prepared.row.0.0;
+    let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
+    let book = load(r, p, model, last, prepared.creator)?;
+    let cap = p.listing.ok_or_else(bad)?.max_matches;
+    let Ok(after) = book.projected_len(p.rules(), prepared.creator, cap, limit(prepared.row), prepared.row.2.0, now, daa) else {
+        return Ok(false);
+    };
+    fits(state, p, book.orders().len(), after)
+}
+
 fn order_fees(h: &mut History, c: Creator) -> ResultV<()> {
     let fee = c.fees(h.1.2);
     h.2.0 = fee.burn;
@@ -117,12 +142,17 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     if book.last() != last {
         return Err(bad());
     }
+    let before = book.orders().len();
     let taker = limit(row);
     let Ok(out) =
         book.submit(p.rules(), who, p.listing.ok_or_else(bad)?.max_matches, key, taker, order.deadline, now, ctx.daa_score, |_| true)
     else {
         return Ok(false);
     };
+    if !fits(&b.state, p, before, book.orders().len())? {
+        // accept_cached discards the staged book on any rejection.
+        return Ok(false);
+    }
     let mut cash = BTreeMap::<Hash64, u64>::new();
     let mut atoms = BTreeMap::<Hash64, u128>::new();
     let mut h: History =

@@ -357,6 +357,12 @@ impl PqFenceV1 {
         }
         let profile = next.evm_pq_launch.ok_or("missing target PQ rules")?;
         profile.validate_pins()?;
+        // This verifier is for the next T12 adoption only. Historical V1
+        // validation and native-only UTXO profiles do not pass through it.
+        let falcon = profile.falcon.ok_or("T12 adoption requires ordinary Falcon spending")?;
+        if falcon.genesis != self.genesis || falcon.generation != self.policy_generation {
+            return Err("Falcon schedule differs from the approved genesis or policy generation");
+        }
         if roster_id(profile.recovery_generation, profile.recovery_roster) != p.recovery_roster {
             return Err("recovery roster does not match the enrollment snapshot");
         }
@@ -708,7 +714,9 @@ mod tests {
         let at = 9_000_013;
         let mut next = prior.clone();
         next.evm_pq_launch = Some(LaunchRules {
-            falcon: None,
+            falcon: Some(crate::pq_accounts::FalconSchedule {
+                genesis: prior.genesis.hash, generation: 1, suite: 42, register_from: at + 1, spend_from: at + 2,
+            }),
             activation_daa: at,
             slh_verify_gas: 100.try_into().unwrap(),
             contracts: &[],
@@ -756,6 +764,32 @@ mod tests {
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
         (stage, prior, next)
+    }
+
+    #[test]
+    fn falcon_descriptor_rejects_rehashed_foreign_schedules() {
+        let (stage, prior, next) = fixture();
+        let f = next.evm_pq_launch.unwrap().falcon.unwrap();
+        use crate::pq_accounts::FalconSchedule;
+        for wrong in [
+            None,
+            Some(FalconSchedule { generation: f.generation + 1, ..f }),
+            Some(FalconSchedule { genesis: Hash64::from_u64_word(123), ..f }),
+            Some(FalconSchedule { register_from: stage.activation_daa - 1, ..f }),
+            Some(FalconSchedule { register_from: f.spend_from, ..f }),
+            Some(FalconSchedule { suite: 0, ..f }),
+        ] {
+            let mut target = next.clone();
+            target.evm_pq_launch.as_mut().unwrap().falcon = wrong;
+            let changed = PqFenceV1 {
+                next_params: target.consensus_params_id(), next_schedule: target.consensus_schedule_id(), ..stage
+            };
+            assert!(changed.check(&prior, &target, changed.id().unwrap()).is_err());
+        }
+        let mut other = next.clone();
+        other.evm_pq_launch.as_mut().unwrap().falcon = Some(FalconSchedule { suite: f.suite + 1, ..f });
+        assert_ne!(other.consensus_params_id(), next.consensus_params_id());
+        assert!(stage.check(&prior, &other, stage.id().unwrap()).is_err());
     }
 
     #[test]
@@ -962,6 +996,42 @@ mod tests {
             let other = MarketCloseV1 { reconciliation: h(303), ..close };
             assert_eq!(checked.check_archived_market(&parent, other), Err("T12 PQ archival market reconciliation differs"));
             assert_eq!(checked.check_archived_market(&parent, close), check_pq_market_drain(&parent));
+            {
+                use precut::{NativeCrossingV1, PrecutContextV1, PrecutInventoryV1, PrecutPointV1, PrecutRightsV1};
+                use crate::tx::{TransactionOutpoint, UtxoEntry};
+                struct Free;
+                impl PrecutRightsV1 for Free {
+                    fn source_unencumbered(&self, _: PrecutPointV1, _: TransactionOutpoint, _: Hash64) -> Option<bool> {
+                        Some(true)
+                    }
+                    fn successor_available(&self, _: PrecutPointV1, _: Hash64, _: Hash64) -> Option<bool> {
+                        Some(true)
+                    }
+                }
+                let base = PrecutPointV1 { block: h(301), daa_score: at - 10, utxo_commitment: h(302) };
+                let ledger = PrecutInventoryV1::new(PrecutContextV1 {
+                    network: s.network, genesis: s.genesis, base, prior_policy: h(5), prior_policy_generation: 0,
+                    first_daa: at - 9, last_daa: at - 2, cut_daa: at,
+                }).unwrap();
+                let view = || NativeCrossingV1 {
+                    header: &header, state: &parent, utxo: h(3), evm: h(4), market: close, policy: (h(5), 0), child_daa: at + 1,
+                };
+                let source = UtxoEntry::new(37, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(305).as_bytes()), at - 20, false);
+                let rows = [(TransactionOutpoint::new(h(304), 0), source)];
+                let selected = |p: PrecutPointV1| p == base || p.block == header.hash;
+                let reconcile = |v| checked.reconcile_native_precut(&ledger, v, Ok(rows.clone()), selected, &Free);
+                if pending {
+                    assert!(reconcile(view()).is_err());
+                } else {
+                    let out = reconcile(view()).unwrap();
+                    assert_eq!((out.migrated_total, out.frozen_total), (0, 37));
+                    assert!(reconcile(NativeCrossingV1 { utxo: h(333), ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { policy: (h(5), 1), ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { market: other, ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { child_daa: at - 1, ..view() }).is_err());
+                    assert!(checked.reconcile_native_precut(&ledger, view(), Ok(rows.clone()), |p| p == base, &Free).is_err());
+                }
+            }
             if pending {
                 assert_eq!(
                     checked.check_candidate_parent(&header, &parent, at, || Ok(s.parent)),

@@ -286,6 +286,15 @@ impl<'a> PqExecutionAuthority<'a> {
         Ok(())
     }
 
+    /// Recheck a pooled envelope on this template's parent. Even a valid
+    /// signature can have lost its binding since relay or after a reorg.
+    /// A stale candidate can be skipped. A registry read failure must fail
+    /// the template, just as it would fail local execution.
+    pub fn template_priority_fee(&self, raw: &[u8], daa: u64) -> Result<Option<u128>, EvmExecError> {
+        let tx = decode_profile_candidate(raw, Some(self), kaspa_consensus_core::evm::EVM_CHAIN_ID, daa)?;
+        Ok(tx.ok().and_then(|tx| tx.gas_priority_fee).map(|fee| fee.to::<u128>()))
+    }
+
     pub fn from_profile(
         registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
         rules: &kaspa_consensus_core::pq_accounts::LaunchRules,

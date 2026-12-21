@@ -2,9 +2,11 @@
 use super::{FalconSchedule, LaunchRules, internal_address, protocol_address};
 use crate::{
     Hash64,
-    evm::{EvmAddress, EvmU256, WMISAKA_ADDRESS},
+    evm::{EvmAddress, EvmU256, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, WMISAKA_ADDRESS},
     palw_kernel_route_v1::PalwKernelRouteStateV1,
 };
+use kaspa_math::Uint256;
+use misaka_pq_auth::evm::{EvmRequest, SpendContext, falcon512::CallResources};
 use serde::{Deserialize, Serialize};
 
 // Null is explicit absence. A missing field is an incomplete response.
@@ -16,12 +18,14 @@ fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) 
 /// An advertised suite or an arbitrary override alone is insufficient.
 pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRules> {
     let launch = params.evm_pq_launch?;
+    launch.validate_pins().ok()?;
     let schedule = launch.falcon?;
-    if schedule.genesis != params.genesis.hash || !schedule.valid(launch.activation_daa) {
+    if schedule.genesis != params.genesis.hash {
         return None;
     }
+    let fence = crate::config::params::pq_fence::checked_t12_fence(params).ok()?;
     if !params.is_paid_devnet() {
-        crate::config::params::pq_fence::checked_t12_fence(params).ok()??;
+        fence?;
     }
     Some(launch)
 }
@@ -69,7 +73,86 @@ pub struct Snapshot {
     pub position_or_settlement: bool,
 }
 
+/// Signed EVM maximum, in wei. No local verification tariff or cache
+/// discount enters this bound. The actual debit depends on execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallQuote {
+    pub resources: CallResources,
+    pub gas_fee_cap: EvmU256,
+    pub maximum_debit: EvmU256,
+}
+
+pub use super::call_limit;
+
+pub fn quote_call(request: &EvmRequest<'_>) -> Result<CallQuote, &'static str> {
+    let resources = CallResources::measure(request, call_limit()).ok_or("invalid Falcon size or fees")?;
+    if request.nonce == u64::MAX || !(resources.intrinsic_gas..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
+        return Err("invalid Falcon nonce or gas limit");
+    }
+    let (gas, carry) = Uint256::from_u128(request.max_fee).overflowing_mul_u64(request.gas_limit);
+    let (total, overflow) = gas.overflowing_add(Uint256::from_be_bytes(request.value));
+    if carry || overflow {
+        return Err("Falcon maximum debit overflow");
+    }
+    Ok(CallQuote {
+        resources,
+        gas_fee_cap: EvmU256::from_be_bytes(gas.to_be_bytes()),
+        maximum_debit: EvmU256::from_be_bytes(total.to_be_bytes()),
+    })
+}
+
 impl Snapshot {
+    /// Parse the original RPC string. Parsing and reserializing through JS
+    /// numbers can truncate nonces and generations above 2^53.
+    pub fn from_rpc(raw: &str) -> Result<Self, &'static str> {
+        if raw.len() > 8192 {
+            return Err("oversized selected account");
+        }
+        serde_json::from_str(raw).map_err(|_| "invalid selected account")
+    }
+
+    /// The caller supplies an independently pinned branch, profile and key
+    /// binding. RPC data can refuse a call but cannot authorize a different one.
+    pub fn check_call(
+        &self,
+        tip: Hash64,
+        network: Hash64,
+        ctx: &SpendContext,
+        request: &EvmRequest<'_>,
+        expires: u64,
+    ) -> Result<CallQuote, &'static str> {
+        let schedule = ctx.falcon.ok_or("missing Falcon schedule")?;
+        let key = ctx.falcon_key.ok_or("missing Falcon key")?;
+        let authority = Authority {
+            generation: ctx.policy.generation,
+            key_commitment: ctx.policy.key_commitment,
+            dual_required: false,
+            falcon: Some((key.generation, key.key_digest)),
+        };
+        if !schedule.valid(0)
+            || schedule.genesis != ctx.genesis
+            || ctx.chain_id != crate::evm::EVM_CHAIN_ID
+            || ctx.daa < schedule.spend_from
+            || expires < ctx.daa
+            || ctx.policy.require_both_for_spend
+            || !ctx.normal_active
+            || !self.normal_active
+            || self.account != Some(authority)
+            || (self.selected, self.network, self.owner, self.daa) != (tip, network, ctx.policy.owner, ctx.daa)
+            || self.address.as_bytes() != ctx.sender
+            || ctx.sender != internal_address(network, ctx.policy.owner)
+            || self.nonce != request.nonce
+            || (!self.evm_exists && (self.nonce != 0 || self.balance != EvmU256::ZERO))
+        {
+            return Err("stale Falcon account, authority, boundary or nonce");
+        }
+        let quote = quote_call(request)?;
+        if self.balance < quote.maximum_debit {
+            return Err("insufficient selected balance for value and maximum gas fee");
+        }
+        Ok(quote)
+    }
+
     pub fn check(&self, tip: Hash64, daa: u64, network: Hash64, owner: Hash64, profile: &LaunchRules) -> Result<(), &'static str> {
         if (self.selected, self.daa, self.network, self.owner) != (tip, daa, network, owner)
             || self.address.as_bytes() != internal_address(network, owner)
@@ -99,24 +182,79 @@ mod reader_tests {
     use super::*;
 
     #[test]
+    fn selected_falcon_quote_binds_nonce_balance_and_authority() {
+        use misaka_pq_auth::{account::AccountPolicy, evm::falcon512::Binding};
+        let h = Hash64::from_u64_word;
+        let (network, owner, tip) = (h(1), h(2), h(3));
+        let sender = internal_address(network, owner);
+        let ctx = SpendContext {
+            genesis: h(4),
+            chain_id: crate::evm::EVM_CHAIN_ID,
+            daa: 10,
+            sender,
+            policy: AccountPolicy { owner, generation: 2, key_commitment: h(5), require_both_for_spend: false },
+            normal_active: true,
+            falcon: Some(FalconSchedule { genesis: h(4), generation: 3, suite: 42, register_from: 5, spend_from: 10 }),
+            falcon_key: Some(Binding { generation: 7, key_digest: h(6) }),
+        };
+        let request = EvmRequest {
+            nonce: (1 << 54) + 1,
+            destination: Some([1; 20]),
+            value: EvmU256::from_u128(3).to_be_bytes(),
+            gas_limit: 21_020,
+            max_fee: 2,
+            priority_fee: 1,
+            data: &[0, 1],
+        };
+        let row = Snapshot {
+            selected: tip,
+            network,
+            owner,
+            daa: 10,
+            address: EvmAddress::from_bytes(sender),
+            normal_active: true,
+            account: Some(Authority { generation: 2, key_commitment: h(5), dual_required: false, falcon: Some((7, h(6))) }),
+            evm_exists: true,
+            balance: EvmU256::from_u128(42_043),
+            nonce: request.nonce,
+            deposit_locked: false,
+            position_or_settlement: false,
+        };
+        let check = |row: &Snapshot| row.check_call(tip, network, &ctx, &request, 10);
+        let q = check(&Snapshot::from_rpc(&serde_json::to_string(&row).unwrap()).unwrap()).unwrap();
+        assert_eq!(q.gas_fee_cap, EvmU256::from_u128(42_040));
+        assert_eq!(q.maximum_debit, row.balance);
+        assert_eq!((q.resources.verifications, q.resources.intrinsic_gas), (1, 21_020));
+        for bad in [
+            Snapshot { nonce: row.nonce + 1, ..row.clone() },
+            Snapshot { balance: EvmU256::from_u128(42_042), ..row.clone() },
+            Snapshot { selected: h(9), ..row.clone() },
+            Snapshot { normal_active: false, ..row.clone() },
+            Snapshot { account: None, ..row.clone() },
+            Snapshot { account: Some(Authority { falcon: Some((8, h(6))), ..row.account.unwrap() }), ..row.clone() },
+        ] {
+            assert!(check(&bad).is_err());
+        }
+        assert!(quote_call(&EvmRequest { gas_limit: 21_019, ..request }).is_err());
+        assert!(quote_call(&EvmRequest { nonce: u64::MAX, ..request }).is_err());
+        assert!(quote_call(&EvmRequest { value: [255; 32], ..request }).is_err());
+        assert!(quote_call(&EvmRequest { max_fee: u128::MAX, ..request }).unwrap().gas_fee_cap.try_to_u128().is_none());
+    }
+
+    #[test]
     fn falcon_reader_rejects_an_unapproved_testnet_override() {
         let mut params = crate::config::params::palw_t12_shipped_params();
         params.t12_pq_rules = None;
         params.evm_pq_launch = Some(LaunchRules {
-            falcon: Some(FalconSchedule {
-                genesis: params.genesis.hash,
-                generation: 1,
-                suite: 42,
-                register_from: 5,
-                spend_from: 10,
-            }),
+            falcon: Some(FalconSchedule { genesis: params.genesis.hash, generation: 1, suite: 42, register_from: 5, spend_from: 10 }),
             activation_daa: 4,
             slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
             contracts: &[],
             legacy_reserved: &[],
-            recovery_roster: &[],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
             recovery_generation: 0,
         });
+        params.evm_pq_launch.unwrap().validate_pins().unwrap();
         assert!(reader_launch(&params).is_none());
     }
 }

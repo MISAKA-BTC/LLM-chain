@@ -166,14 +166,77 @@ fn cross_market_and_cancel_do_not_net_unsettled_income() {
     assert_eq!(cancel[&price(h(1), 5)], (0, 0, 0));
 }
 
-// Validate the price rows before consuming their cumulative sums. Work
-// scales with occupied levels, never with the largest allowed tick.
-pub(super) fn verify_levels(state: &PalwChainStateV2, book: &Book) -> Result<(), PalwStateV2Error> {
-    for (&tick, &(b, s)) in book.totals() {
-        let saved: Row = state.position_value(&price(book.model, tick))?;
-        if saved != (b, s, 0) {
-            return Err(DeltaMismatch("auction price depth does not match orders"));
+// The prefix includes the complete model ID. Read only occupied ticks
+// in this market, even when other markets have thousands of past fills.
+fn visit_prices(
+    state: &PalwChainStateV2,
+    model: Hash64,
+    rules: Rules,
+    mut visit: impl FnMut(u32, u64, u64) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
+    let invalid = || DeltaMismatch("invalid market depth index");
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let prefix = [PREFIX, b"p", model.as_byte_slice()].concat();
+    let mut count = 0;
+    let mut total = 0u64;
+    for ((table, k), raw) in route.aux.range((TABLE, prefix.clone())..) {
+        if *table != TABLE || !k.starts_with(&prefix) {
+            break;
         }
+        let tick = u32::from_be_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
+        let (b, s, reserved): Row = borsh::from_slice(raw).map_err(|_| invalid())?;
+        if count >= rules.max_orders as usize || !(1..=rules.max_tick).contains(&tick) || (b | s) == 0 || reserved != 0 {
+            return Err(invalid());
+        }
+        total = total.checked_add(b).and_then(|n| n.checked_add(s)).filter(|&n| n <= rules.max_lots).ok_or_else(invalid)?;
+        visit(tick, b, s)?;
+        count += 1;
+    }
+    let (registered, genesis, reserved): Row = state.position_value(&market(model))?;
+    if registered.min(genesis) != 0 || registered.max(genesis) != total || reserved != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// The aggregate view never supplies makers to execution. Matching and
+// checkpoint restore still reconstruct FIFO from authenticated order rows.
+pub(super) fn continuous_depth(
+    state: &PalwChainStateV2,
+    model: Hash64,
+    rules: Rules,
+) -> Result<BTreeMap<(bool, u32), u64>, PalwStateV2Error> {
+    let mut depth = BTreeMap::new();
+    let mut ask_seen = false;
+    visit_prices(state, model, rules, |tick, buys, sells| {
+        // Price keys are big endian. No bid can follow or equal an ask.
+        if sells > 0 {
+            ask_seen = true;
+            depth.insert((false, tick), sells);
+        }
+        if buys > 0 {
+            if ask_seen {
+                return Err(DeltaMismatch("crossed continuous depth"));
+            }
+            depth.insert((true, tick), buys);
+        }
+        Ok(())
+    })?;
+    Ok(depth)
+}
+
+// Compare both directions. A row absent from the order book is also an error.
+pub(super) fn verify_levels(state: &PalwChainStateV2, book: &Book) -> Result<(), PalwStateV2Error> {
+    let mismatch = || DeltaMismatch("auction price depth does not match orders");
+    let mut expected = book.totals().iter();
+    visit_prices(state, book.model, book.rules, |tick, b, s| {
+        if expected.next().map(|(&k, &v)| (k, v)) != Some((tick, (b, s))) {
+            return Err(mismatch());
+        }
+        Ok(())
+    })?;
+    if expected.next().is_some() {
+        return Err(mismatch());
     }
     Ok(())
 }
