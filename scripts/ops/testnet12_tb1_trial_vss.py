@@ -4,6 +4,7 @@ Pass report() the local log iterators keyed by node ID, the verified
 currentGeneration and its proposal. Optionally provide a selected PANEL
 snapshot with selected, blue, cuts (Blue to selected hash) and views
 (observer ID to raw tb1-successor-ready PANEL/selected response).
+For other rounds call ready_snapshot() separately at each purpose's cut.
 The caller supplies verified identities, schedule and selected cut history.
 
 Exchange elapsed_ms measures begin_assignment to the last transfer. Window
@@ -67,26 +68,45 @@ def _record(line):
     return None
 
 
-def _panel(panel, generation, proposal):
-    if panel is None or len(panel['views']) < 4:
-        return dict(state='Unknown', qualifiedDealers=None, dealerQuorumMet=None)
-    views = panel['views']
+def ready_snapshot(generation, proposal, purpose, snapshot):
+    """Check one purpose's selected Ready response, independently of Holder logs.
+
+    Supply selected, blue, cuts and views as for report(panel=...). Use a
+    snapshot from the selected branch at or after this purpose's Ready cut.
+    A different purpose may have a different tip and cut history. Even three
+    successful observations cannot establish joint preparation.
+    """
+    require(purpose in publication.PURPOSES, 'unknown Ready purpose')
+    if snapshot is None or len(snapshot['views']) < 4:
+        return dict(purpose=purpose, state='Unknown', readyHolders=None, qualifiedDealers=None,
+                    dealerQuorumMet=None, jointPreparationConfirmed=False)
+    views = snapshot['views']
     require(isinstance(views, dict) and len(views) <= 8 and all(isinstance(k, str) and k for k in views),
-            'expected distinct isolated PANEL observers')
-    scores = proposal['rounds']['PANEL']['vssAndFreezeBlue']
-    require(tb.uint(panel['blue']) >= scores[4], 'PANEL Ready cut not reached')
+            f'expected distinct isolated {purpose} observers')
+    require(tb.uint(generation['generation']) > 0, 'invalid selected duty generation')
+    scores = [tb.uint(x) for x in proposal['rounds'][purpose]['vssAndFreezeBlue']]
+    require(len(scores) == 6 and scores == sorted(set(scores)) and scores[0], 'invalid assigned window')
+    require(tb.uint(snapshot['blue']) >= scores[4], f'{purpose} Ready cut not reached')
     rows = list(views.values())
     require(all(publication.isolated.canonical(row) == publication.isolated.canonical(rows[0]) for row in rows),
-            'different selected PANEL observations')
+            f'different selected {purpose} observations')
     require(all(type(k) is int or isinstance(k, str) and re.fullmatch('0|[1-9][0-9]*', k)
-                for k in panel['cuts']), 'invalid PANEL cut coordinate')
-    cuts = {tb.uint(int(k)): v for k, v in panel['cuts'].items()}
-    require(len(cuts) == len(panel['cuts']), 'ambiguous PANEL cut')
+                for k in snapshot['cuts']), f'invalid {purpose} cut coordinate')
+    cuts = {tb.uint(int(k)): v for k, v in snapshot['cuts'].items()}
+    require(len(cuts) == len(snapshot['cuts']), f'ambiguous {purpose} cut')
     # The existing four-peer verifier recounts each dealer's actual Ready
     # seats and binds the reported round to the assignment and both cuts.
-    result = publication._check_ready(rows[:4], generation, proposal, 'PANEL', panel['selected'], cuts)
+    result = publication._check_ready(rows[:4], generation, proposal, purpose, snapshot['selected'], cuts)
     return dict(result, state='QuorumMet' if result['dealerQuorumMet'] else 'InsufficientQualifiedDealers',
-                selected=panel['selected'], blue=panel['blue'], matchingPeers=len(rows), readyCut=rows[0]['readyCut'])
+                selected=snapshot['selected'], blue=snapshot['blue'], matchingPeers=len(rows), readyCut=rows[0]['readyCut'])
+
+
+def _panel(panel, generation, proposal):
+    result = ready_snapshot(generation, proposal, 'PANEL', panel)
+    if result['state'] == 'Unknown':
+        # Preserve the original report schema for readers of older logs.
+        return dict(state='Unknown', qualifiedDealers=None, dealerQuorumMet=None)
+    return result
 
 
 def _measure(row, start, ends, intervals):

@@ -31,13 +31,21 @@ def window(seat, purpose='PANEL', *, blue=145, daa=78, completed=30, elapsed=170
 
 
 def panel(counts):
+    return ready_view(counts, 'PANEL')
+
+
+def ready_view(counts, purpose):
+    i = ('EXEC', 'PANEL', 'ROLE').index(purpose)
+    ready_blue = 140 + i*10
     end = dict(anchor='66'*64, transcriptRoot='77'*64)
-    ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes.fromhex(ASSIGNMENT)+(1).to_bytes(8, 'little'))
+    ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes.fromhex(ASSIGNMENT)+i.to_bytes(8, 'little'))
     dealers = [dict(dealer=i, readyHolders=list(range(n)), vssEnd=end) for i, n in enumerate(counts)]
     qualified = [i for i, n in enumerate(counts) if n >= 3]
-    view = dict(purpose='PANEL', roundRef=ref.hexdigest(), selectedTip='88'*64, readyCut='99'*64, dealers=dealers,
+    tip = ('87', '88', '89')[i]*64
+    view = dict(purpose=purpose, roundRef=ref.hexdigest(), selectedTip=tip, readyCut='99'*64, dealers=dealers,
                 qualifiedDealers=qualified, dealerQuorumMet=len(qualified) >= 3)
-    return dict(selected=view['selectedTip'], blue=150, cuts={'140': end['anchor'], '150': view['readyCut']},
+    return dict(selected=tip, blue=ready_blue,
+                cuts={str(ready_blue-10): end['anchor'], str(ready_blue): view['readyCut']},
                 views={str(i): deepcopy(view) for i in range(8)})
 
 
@@ -216,3 +224,73 @@ class TrialVss(TestCase):
         self.assertEqual([w['observation'] for w in windows], ['ConflictingCompletion']*3 + ['Observed'])
         self.assertEqual(result['deadlineUpperBoundMs']['PANEL']['count'], 1)
         self.assertEqual(result['usableElapsedMs']['PANEL']['count'], 4)
+
+    def test_independent_ready_cuts_do_not_confirm_joint_preparation(self):
+        observed = []
+        for purpose in ('EXEC', 'PANEL', 'ROLE'):
+            snapshot = ready_view([4, 3, 3, 1], purpose)
+            snapshot['blue'] += 1
+            # Only this purpose's schedule and own selected history are available.
+            proposal = dict(rounds={purpose: self.proposal['rounds'][purpose]})
+            result = vss.ready_snapshot(self.generation, proposal, purpose, snapshot)
+            self.assertEqual(result['purpose'], purpose)
+            self.assertEqual(result['readyHolders'], [4, 3, 3, 1])
+            self.assertEqual(result['qualifiedDealers'], [0, 1, 2])
+            self.assertEqual(result['state'], 'QuorumMet')
+            self.assertTrue(result['dealerQuorumMet'])
+            self.assertFalse(result['jointPreparationConfirmed'])
+            self.assertEqual(result['matchingPeers'], 8)
+            observed.append((result['selected'], result['blue']))
+            if purpose == 'PANEL':
+                self.assertEqual(self.report(snapshot)['panel'], result)
+        self.assertEqual(len(set(observed)), 3)
+        self.assertFalse(self.report()['jointPreparationConfirmed'])
+
+    def test_unknown_shortfall_and_partial_views_remain_distinct(self):
+        self.assertEqual(self.report()['panel'], dict(state='Unknown', qualifiedDealers=None, dealerQuorumMet=None))
+        for purpose in ('EXEC', 'ROLE'):
+            snapshot = ready_view([4, 3, 2, 0], purpose)
+            snapshot['views'] = {str(i): snapshot['views'][str(i)] for i in range(4)}
+            result = vss.ready_snapshot(self.generation, self.proposal, purpose, snapshot)
+            self.assertEqual(result['state'], 'InsufficientQualifiedDealers')
+            self.assertEqual(result['qualifiedDealers'], [0, 1])
+            self.assertFalse(result['dealerQuorumMet'] or result['jointPreparationConfirmed'])
+            snapshot['views'].pop('3')
+            for missing in (None, snapshot):
+                result = vss.ready_snapshot(self.generation, self.proposal, purpose, missing)
+                self.assertEqual(result['state'], 'Unknown')
+                self.assertIsNone(result['dealerQuorumMet'])
+                self.assertIsNone(result['qualifiedDealers'])
+                self.assertFalse(result['jointPreparationConfirmed'])
+
+    def test_ready_scope_schedule_and_all_observers_are_bound(self):
+        with self.assertRaises(ValueError):
+            vss.ready_snapshot(self.generation, self.proposal, 'OTHER', None)
+        for purpose in ('EXEC', 'ROLE'):
+            for change in ('wrong round', 'early', 'other tip', 'other assignment', 'mixed peers',
+                           'other VSS end', 'other Ready cut', 'reported quorum', 'ambiguous cut'):
+                snapshot = ready_view([4, 3, 2, 0], purpose)
+                blue = snapshot['blue']
+                generation = self.generation
+                if change == 'wrong round':
+                    for view in snapshot['views'].values():
+                        view['roundRef'] = panel([4, 3, 2, 0])['views']['0']['roundRef']
+                elif change == 'early':
+                    snapshot['blue'] -= 1
+                elif change == 'other tip':
+                    snapshot['selected'] = TIP
+                elif change == 'other assignment':
+                    generation = dict(generation, assignment='ab'*64)
+                elif change == 'mixed peers':
+                    snapshot['views']['7']['selectedTip'] = TIP
+                elif change == 'other VSS end':
+                    snapshot['cuts'][str(blue-10)] = TIP
+                elif change == 'other Ready cut':
+                    snapshot['cuts'][str(blue)] = TIP
+                elif change == 'reported quorum':
+                    for view in snapshot['views'].values():
+                        view.update(qualifiedDealers=[0, 1, 2], dealerQuorumMet=True)
+                elif change == 'ambiguous cut':
+                    snapshot['cuts'][blue] = snapshot['cuts'][str(blue)]
+                with self.subTest(purpose=purpose, change=change), self.assertRaises(ValueError):
+                    vss.ready_snapshot(generation, self.proposal, purpose, snapshot)
