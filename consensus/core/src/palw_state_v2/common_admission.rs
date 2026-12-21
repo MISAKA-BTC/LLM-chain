@@ -881,6 +881,11 @@ pub(super) fn apply_safety(
     point: &PalwBlockContextV2,
     control: &mad2_admission::control::Control,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.t12_model_authority_cut.is_some_and(|cut| point.daa_score >= cut)
+        && !matches!(control.action, mad2_admission::control::Action::Stop { .. })
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("release outside migrated T12 authority"));
+    }
     let count = builder.state.safety_next(control).ok_or(PalwStateV2Error::DeltaMismatch("model safety predecessor changed"))?;
     let (stop, active) = match control.action {
         mad2_admission::control::Action::Stop { .. } => (point.block, true),

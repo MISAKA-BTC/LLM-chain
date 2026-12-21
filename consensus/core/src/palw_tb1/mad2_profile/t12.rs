@@ -15,6 +15,49 @@ pub struct Fence {
 }
 
 impl Fence {
+    /// Offline candidate preparation against a root-authenticated selected
+    /// state. No committee RPC, heartbeat or fresh ballot. This preflight is
+    /// not run as a historical consensus rule on a different branch.
+    pub fn for_selected(
+        prior: &Params,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        selected: crate::palw_gc2::capacity_v1::CapacityAnchorV1,
+        activation_daa: u64,
+    ) -> Result<Self, String> {
+        let fence = Self {
+            genesis: prior.genesis.hash,
+            activation_daa,
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+        };
+        let point = state.last_point().ok_or("missing selected state")?;
+        if !fence.valid(prior) || point.daa_score >= activation_daa
+            || (point.block, point.daa_score, point.blue_score) != (selected.block, selected.daa_score, selected.blue_score)
+            || state.state_root() != selected.palw_state
+        {
+            return Err("wrong selected point, root, predecessor or T12 activation".into());
+        }
+        state.check_gc2_configured_state(prior).map_err(|e| e.to_string())?;
+        state.check_moe3_funding_policy(prior).map_err(|e| e.to_string())?;
+        let authority = state.mad2_admission_authority().ok_or("first MAD2 registration has not been selected")?;
+        let profile = state.model_governance_profile_at(prior, point.daa_score).ok_or("missing selected generation")?;
+        if state.mad2_first_boundary().map_err(|e| e.to_string())? != prior.palw_mad2_first
+            || authority.policy != profile.policy_id
+            || state.mad2_generation_opening(authority.block).is_none_or(|keys| keys.is_empty())
+        {
+            return Err("missing original MAD2 authority history".into());
+        }
+        let mut next = prior.clone();
+        next.palw_t12_model_authority = Some(fence);
+        next.validate_palw_v2().map_err(|e| e.to_string())?;
+        if prior.consensus_identity_id() != next.consensus_identity_id()
+            || prior.consensus_params_id_at_role_cut(point.daa_score) != next.consensus_params_id_at_role_cut(point.daa_score)
+        {
+            return Err("T12 authority fence changed selected history".into());
+        }
+        Ok(fence)
+    }
+
     pub(crate) fn id(&self) -> Hash64 {
         let bytes = borsh::to_vec(self).expect("fixed T12 model authority fence");
         Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/T12/model-admit-stop/v1").chain_update(bytes).finalize().into())
@@ -81,6 +124,51 @@ mod tests {
         let wire = serde_json::to_vec(&OverrideParams::from(next.clone())).unwrap();
         let restored = prior.override_params(serde_json::from_slice(&wire).unwrap()).unwrap();
         assert_eq!(restored.consensus_params_id(), next.consensus_params_id());
+    }
+
+    #[test]
+    #[ignore = "requires the authenticated four-node pre-cut capture"]
+    fn autonomous_t12_selected_preflight() {
+        use crate::{
+            palw_gc2::capacity_v1::CapacityAnchorV1,
+            palw_mode_v2::PalwConsensusMode,
+            palw_native_resource_v1::retain_native_carriage_decode_v1,
+            palw_state_v2::{PalwStateCarriageV2, PalwStateV2Error},
+        };
+        let root = std::path::PathBuf::from(std::env::var_os("T12_AUTHORITY_CAPTURE").unwrap());
+        let load = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let prior = palw_t12_shipped_params().override_params(serde_json::from_slice(&load("prior.json")).unwrap()).unwrap();
+        let selected: CapacityAnchorV1 = serde_json::from_slice(&load("anchor.json")).unwrap();
+        let at = std::env::var("T12_AUTHORITY_DAA").unwrap().parse::<u64>().unwrap();
+        let models: Vec<Hash64> = serde_json::from_slice(&load("models.json")).unwrap();
+        assert!(!models.is_empty());
+        let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else { panic!("expected native T12") };
+        let mut candidate = None;
+        for i in 0..4 {
+            let raw = load(&format!("car{i}.bin"));
+            let car = retain_native_carriage_decode_v1(selected.block, &raw, || borsh::from_slice::<PalwStateCarriageV2>(&raw)).unwrap();
+            drop(raw);
+            let state = car.try_restore_checked_v1(
+                selected.block, &bundle.state, Some(selected.palw_state),
+                prior.palw_uncertified_weightless.is_some_and(|f| f.is_active(selected.daa_score)),
+                prior.palw_canonical_work_daa(),
+                |s| s.check_gc2_configured_state(&prior).map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string())),
+            ).unwrap();
+            assert!(Fence::for_selected(&prior, &state, selected, selected.daa_score).is_err());
+            let fence = Fence::for_selected(&prior, &state, selected, at).unwrap();
+            assert_eq!(*candidate.get_or_insert(fence), fence);
+            let mut overrides: OverrideParams = serde_json::from_slice(&load("prior.json")).unwrap();
+            overrides.palw_t12_model_authority = Some(fence);
+            let next = palw_t12_shipped_params().override_params(overrides).unwrap();
+            let end = state.model_governance_profile_at(&prior, selected.daa_score).unwrap().service_until_exclusive;
+            for model in &models {
+                let authorized = |daa| state.model_mining_authorized_at_cut(*model, daa, next.palw_current_protocol_cut());
+                assert!(authorized(selected.daa_score) && authorized(at) && authorized(at.max(end)));
+                assert!(state.moe3_market(*model).is_some());
+            }
+            assert_eq!(state.state_root(), selected.palw_state);
+        }
+        println!("unsigned T12 model authority candidate {}", serde_json::to_string(&candidate.unwrap()).unwrap());
     }
 
     #[test]

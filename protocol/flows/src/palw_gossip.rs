@@ -154,9 +154,44 @@ pub struct PalwGossipCenter {
 }
 
 type MaterialResolver = std::sync::Arc<dyn Fn(Hash64) -> Option<Vec<u8>> + Send + Sync>;
-type MaterialReply = (PeerKey, tokio::sync::oneshot::Sender<Vec<u8>>);
-type MaterialReads = std::sync::Arc<Mutex<HashMap<Hash64, (MaterialResolver, Vec<MaterialReply>)>>>;
+type MaterialResult = (Vec<u8>, MaterialSlot);
+type MaterialReply = (tokio::sync::oneshot::Sender<MaterialResult>, MaterialSlot);
+type MaterialOwners = std::sync::Arc<Mutex<Vec<(PeerKey, Hash64)>>>;
 const MATERIAL_READ_SLOTS: usize = SERVE_BUDGET_BYTES_PER_WINDOW as usize / PALW_MATERIAL_MAX_BYTES;
+const PEER_READ_SLOTS: usize = SERVE_BUDGET_BYTES_PER_PEER as usize / PALW_MATERIAL_MAX_BYTES;
+
+#[derive(Clone, Default)]
+struct MaterialReads {
+    flights: std::sync::Arc<Mutex<HashMap<Hash64, (MaterialResolver, Vec<MaterialReply>)>>>,
+    owners: MaterialOwners,
+}
+
+// Retain both limits through fan-out and oneshot delivery. There is at
+// most one live slot per (peer, claim), even after a budget window rolls.
+struct MaterialSlot {
+    owners: MaterialOwners,
+    key: (PeerKey, Hash64),
+}
+
+impl MaterialSlot {
+    fn reserve(owners: &MaterialOwners, peer: PeerKey, claim: Hash64) -> Option<Self> {
+        let mut held = owners.lock().unwrap();
+        let key = (peer, claim);
+        if held.len() >= MATERIAL_READ_SLOTS || held.contains(&key)
+            || held.iter().filter(|(reader, _)| *reader == peer).count() >= PEER_READ_SLOTS
+        {
+            return None;
+        }
+        held.push(key);
+        Some(Self { owners: owners.clone(), key })
+    }
+}
+
+impl Drop for MaterialSlot {
+    fn drop(&mut self) {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|key| *key != self.key);
+    }
+}
 
 // Each authorized requester still reserves its own egress. Share only a
 // pending read, never a cached result across writes or resolver replacement.
@@ -169,7 +204,7 @@ struct MaterialRead {
 impl MaterialRead {
     fn take(&mut self) -> Vec<MaterialReply> {
         self.finished = true;
-        self.reads.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.claim).map(|(_, replies)| replies).unwrap_or_default()
+        self.reads.flights.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.claim).map(|(_, replies)| replies).unwrap_or_default()
     }
 
     fn start(
@@ -177,24 +212,21 @@ impl MaterialRead {
         peer: PeerKey,
         claim: Hash64,
         resolver: MaterialResolver,
-    ) -> Option<tokio::sync::oneshot::Receiver<Vec<u8>>> {
+    ) -> Option<tokio::sync::oneshot::Receiver<MaterialResult>> {
+        // Removing a completed flight is not a memory refund. Count each
+        // copy until its requester takes it or drops the reply channel.
+        let slot = MaterialSlot::reserve(&reads.owners, peer, claim)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
-            let mut flights = reads.lock().unwrap();
-            let peer_reads = flights.values().flat_map(|(_, replies)| replies).filter(|(reader, _)| *reader == peer).count();
-            if peer_reads >= SERVE_BUDGET_BYTES_PER_PEER as usize / PALW_MATERIAL_MAX_BYTES
-                || flights.values().map(|(_, replies)| replies.len()).sum::<usize>() >= MATERIAL_READ_SLOTS
-            {
-                return None;
-            }
+            let mut flights = reads.flights.lock().unwrap();
             if let Some((active, replies)) = flights.get_mut(&claim) {
-                if !std::sync::Arc::ptr_eq(active, &resolver) || replies.iter().any(|(reader, _)| *reader == peer) {
+                if !std::sync::Arc::ptr_eq(active, &resolver) {
                     return None;
                 }
-                replies.push((peer, tx));
+                replies.push((tx, slot));
                 return Some(rx);
             }
-            flights.insert(claim, (resolver.clone(), vec![(peer, tx)]));
+            flights.insert(claim, (resolver.clone(), vec![(tx, slot)]));
         }
         let mut job = Self { reads: reads.clone(), claim, finished: false };
         let _worker = tokio::task::spawn_blocking(move || {
@@ -202,13 +234,13 @@ impl MaterialRead {
             // Copy on the blocking pool, outside the lock. Move the original
             // vector to the last recipient, including the single-reader case.
             let mut replies = job.take();
-            if let Some((_, last)) = replies.pop() {
-                for (_, reply) in replies {
+            if let Some((last, last_slot)) = replies.pop() {
+                for (reply, slot) in replies {
                     if !reply.is_closed() {
-                        let _ = reply.send(bytes.clone());
+                        let _ = reply.send((bytes.clone(), slot));
                     }
                 }
-                let _ = last.send(bytes);
+                let _ = last.send((bytes, last_slot));
             }
         });
         Some(rx)
@@ -645,14 +677,18 @@ impl PalwGossipCenter {
             settle(0);
             return None;
         };
-        let Some(read) = MaterialRead::start(&self.material_reads, peer, claim, resolver) else {
+        let Some(read) = MaterialRead::start(&self.material_reads, peer, claim, resolver.clone()) else {
             settle(0);
             return None;
         };
-        let Ok(bytes) = read.await else {
+        let Ok((bytes, _slot)) = read.await else {
             settle(0);
             return None;
         };
+        if !self.material_resolver.lock().unwrap().as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, &resolver)) {
+            settle(0);
+            return None;
+        }
         settle(bytes.len() as u64).then_some(bytes)
     }
 
@@ -1597,6 +1633,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completed_material_replies_still_own_the_read_budget() {
+        let reads = MaterialReads::default();
+        let resolver: MaterialResolver = std::sync::Arc::new(|_| Some(vec![7]));
+        let mut held = Vec::new();
+        for i in 0..MATERIAL_READ_SLOTS {
+            let requester = peer(1 + (i / PEER_READ_SLOTS) as u128);
+            held.push(MaterialRead::start(&reads, requester, h64(i as u64), resolver.clone()).unwrap().await.unwrap());
+            if i + 1 == PEER_READ_SLOTS {
+                assert!(MaterialRead::start(&reads, peer(1), h64(99), resolver.clone()).is_none());
+            }
+        }
+        assert!(reads.flights.lock().unwrap().is_empty());
+        assert!(MaterialRead::start(&reads, peer(99), h64(99), resolver.clone()).is_none());
+        drop(held);
+        assert!(reads.owners.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replaced_resolver_cannot_serve_an_old_read() {
+        let center = PalwGossipCenter::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let started = Mutex::new(Some(started));
+        let (send, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        center.set_material_resolver(std::sync::Arc::new(move |_| {
+            started.lock().unwrap().take()?.send(()).ok()?;
+            wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).ok()?;
+            Some(vec![1])
+        }));
+        let (old, ()) = tokio::join!(center.resolve_material_bytes(peer(1), h64(1)), async {
+            ready.await.unwrap();
+            center.set_material_resolver(std::sync::Arc::new(|_| Some(vec![2])));
+            send.send(()).unwrap();
+        });
+        assert!(old.is_none());
+        assert_eq!(center.resolve_material_bytes(peer(2), h64(1)).await, Some(vec![2]));
+    }
+
+    #[tokio::test]
     async fn shared_disk_read_is_bounded_and_survives_a_disconnected_requester() {
         use std::sync::{
             Arc,
@@ -1619,7 +1694,7 @@ mod tests {
         };
         drop(MaterialRead::start(&reads, peer(1), claim, resolver.clone()).unwrap());
         let independent = MaterialRead::start(&reads, peer(1), h64(2), resolver.clone()).unwrap();
-        assert_eq!(independent.await.unwrap(), vec![1, 2]);
+        assert_eq!(independent.await.unwrap().0, vec![1, 2]);
         let mut others = Vec::new();
         assert!(MaterialRead::start(&reads, peer(1), claim, resolver.clone()).is_none());
         for n in 1..MATERIAL_READ_SLOTS {
@@ -1628,13 +1703,13 @@ mod tests {
         assert!(MaterialRead::start(&reads, peer(99), claim, resolver.clone()).is_none());
         send.send(()).unwrap();
         for rx in others {
-            assert_eq!(rx.await.unwrap(), vec![1, 2]);
+            assert_eq!(rx.await.unwrap().0, vec![1, 2]);
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(reads.lock().unwrap().is_empty());
+        assert!(reads.flights.lock().unwrap().is_empty());
         let miss = MaterialRead::start(&reads, peer(1), claim, Arc::new(|_| None)).unwrap();
         assert!(miss.await.is_err());
-        assert!(reads.lock().unwrap().is_empty());
+        assert!(reads.flights.lock().unwrap().is_empty());
     }
 
     /// **A node with no PALW role keeps no copies.**

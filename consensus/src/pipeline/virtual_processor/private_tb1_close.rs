@@ -40,6 +40,21 @@ fn history_store_error(block: Hash64, error: kaspa_database::prelude::StoreError
     }
 }
 
+// Read immutable rows at exactly one block hash. Keep the serial
+// precedence (including a pruned header) even if the body arrives first.
+// Do not install into another pool while holding a caller's history view.
+fn history_pair<H: Send, B: Send, E: Send>(
+    pool: &rayon::ThreadPool,
+    header: impl FnOnce() -> Result<H, E> + Send,
+    body: impl FnOnce() -> Result<B, E> + Send,
+) -> Result<(H, B), E> {
+    if pool.current_num_threads() < 2 || pool.current_thread_index().is_none() {
+        return Ok((header()?, body()?));
+    }
+    let (h, b) = rayon::join(header, body);
+    Ok((h?, b?))
+}
+
 impl CloseHistory<'_> {
     fn retained_body(&self, block: Hash64) -> ConsensusResult<Block> {
         let state = self.1.ok_or(ConsensusError::BlockNotFound(block))?;
@@ -122,9 +137,11 @@ impl ConsensusApi for CloseHistory<'_> {
     }
 
     fn get_block(&self, block: Hash64) -> ConsensusResult<Block> {
-        let local = self.0.headers_store.get_header(block).and_then(|header| {
-            self.0.qf1_source_transactions(block).map(|txs| Block::from_arcs(header, txs))
-        });
+        let local = history_pair(
+            &self.0.thread_pool,
+            || self.0.headers_store.get_header(block),
+            || self.0.qf1_source_transactions(block),
+        ).map(|(header, txs)| Block::from_arcs(header, txs));
         match local {
             Ok(body) => Ok(body),
             Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => self.retained_body(block),
@@ -1913,6 +1930,19 @@ fn private_tb1_history_fault(error: RuleError) -> PalwLocalTransitionFaultV1 {
 mod history_read_tests {
     use super::*;
     use kaspa_database::prelude::{DbKey, StoreError};
+
+    #[test]
+    fn history_pair_preserves_header_precedence_and_complete_rows() {
+        for n in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+            for h in [Ok(1), Err("header")] {
+                for b in [Ok(2), Err("body")] {
+                    let read = || history_pair(&pool, || h, || b);
+                    assert_eq!(pool.install(read), read());
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_an_absent_row_reports_missing_history() {
