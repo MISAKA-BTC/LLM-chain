@@ -10,7 +10,7 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     os::fd::AsRawFd,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn matches_request(file: File, request: &serde_json::Value) -> Result<bool, CliError> {
@@ -74,53 +74,69 @@ async fn producer_available(node: &wallet::NodeView, expected: &str, parent: Has
     }
 }
 
-// Caller holds the directory lock. A crash before publication must never
-// release a slot or charge a second slot for the same immutable request.
-fn reserve(
-    directory: &Path, lock: &File, limit: u16, name: impl Fn(u16) -> String, request: &serde_json::Value,
-) -> Result<bool, CliError> {
+enum GrantSlot {
+    Retained,
+    Free(PathBuf),
+    Exhausted,
+}
+
+// Inspect both limits under the same lock before writing either journal.
+// A retained reservation counts even if publication was interrupted.
+fn grant_slot(
+    directory: &Path, limit: u16, name: impl Fn(u16) -> String, request: &serde_json::Value,
+) -> Result<GrantSlot, CliError> {
     for index in 0..limit {
         let grant = directory.join(name(index));
         match File::open(&grant) {
             Ok(file) => {
-                if matches_request(file, request)? {
-                    lock.sync_all().map_err(error)?;
-                    return Ok(true);
-                }
+                if matches_request(file, request)? { return Ok(GrantSlot::Retained); }
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => return install(directory, &grant, request),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(GrantSlot::Free(grant)),
             Err(e) => return Err(error(e)),
         }
     }
-    Ok(false)
+    Ok(GrantSlot::Exhausted)
 }
 
-fn offer(authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value) -> Result<Offer, CliError> {
-    // Independent builders share the producer's parent file. Serialize the two
-    // no-clobber writes so the losing job keeps its allowance for the next tip.
-    // The producer still reads completed files without taking this lock.
+// None means the lock is busy. Never queue a publication behind another
+// writer using the producer and parent observed before that wait.
+fn try_offer(
+    authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value,
+) -> Result<Option<Offer>, CliError> {
     let directory = File::open(&authority.directory).map_err(error)?;
     loop {
-        // SAFETY: directory owns this descriptor until both writes finish.
-        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } == 0 { break; }
+        // SAFETY: directory owns this descriptor until all writes finish.
+        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { break; }
         let why = std::io::Error::last_os_error();
+        if why.kind() == ErrorKind::WouldBlock { return Ok(None); }
         if why.kind() != ErrorKind::Interrupted { return Err(error(why)); }
     }
     let path = authority.directory.join(format!("{parent}.json"));
     match File::open(&path) {
-        Ok(file) => return Ok(if matches_request(file, request)? { Offer::AlreadyPublished } else { Offer::Occupied }),
+        Ok(file) => {
+            if !matches_request(file, request)? { return Ok(Some(Offer::Occupied)); }
+            directory.sync_all().map_err(error)?;
+            return Ok(Some(Offer::AlreadyPublished));
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(error(e)),
     }
-    if let Some(limit) = authority.session_max_requests {
-        if !reserve(&authority.directory, &directory, limit, |i| format!(".session-{genesis}-{i}.json"), request)? {
-            return Ok(Offer::Exhausted);
+    let session = authority.session_max_requests.map(|limit|
+        grant_slot(&authority.directory, limit, |i| format!(".session-{genesis}-{i}.json"), request)
+    ).transpose()?;
+    if matches!(session, Some(GrantSlot::Exhausted)) { return Ok(Some(Offer::Exhausted)); }
+    let job = grant_slot(&authority.directory, authority.max_requests, |i| source_grant_name(genesis, reservation, i), request)?;
+    if matches!(job, GrantSlot::Exhausted) { return Ok(Some(Offer::Exhausted)); }
+    for slot in session.into_iter().chain([job]) {
+        match slot {
+            GrantSlot::Retained => directory.sync_all().map_err(error)?,
+            GrantSlot::Free(grant) => {
+                if !install(&authority.directory, &grant, request)? { return Ok(Some(Offer::Exhausted)); }
+            }
+            GrantSlot::Exhausted => return Ok(Some(Offer::Exhausted)),
         }
     }
-    if !reserve(&authority.directory, &directory, authority.max_requests, |i| source_grant_name(genesis, reservation, i), request)? {
-        return Ok(Offer::Exhausted);
-    }
-    Ok(if install(&authority.directory, &path, request)? { Offer::Published } else { Offer::Occupied })
+    Ok(Some(if install(&authority.directory, &path, request)? { Offer::Published } else { Offer::Occupied }))
 }
 
 /// Template construction can outlive the selected parent. Recheck even
@@ -140,9 +156,19 @@ where
     if expected != claim {
         return Err(error("subsidy template belongs to another claim"));
     }
-    let grant = authority.clone();
-    tokio::task::spawn_blocking(move || offer(&grant, genesis, reservation, parent, &request))
-        .await.map_err(error)?.map(Some)
+    // Keep contention retries short. The watcher can reconsider the next
+    // selected tip without charging either allowance or extending the grant.
+    let mut delays = [10, 30, 100].into_iter();
+    loop {
+        let grant = authority.clone();
+        let packet = request.clone();
+        let result = tokio::task::spawn_blocking(move || try_offer(&grant, genesis, reservation, parent, &packet))
+            .await.map_err(error)??;
+        if result.is_some() { return Ok(result); }
+        let Some(ms) = delays.next() else { return Ok(None) };
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        if !available(true).await? { return Ok(None); }
+    }
 }
 
 pub(super) fn verify_receipt(
@@ -302,6 +328,12 @@ pub(super) async fn follow_tip(
 mod source_grant_tests {
     use super::*;
 
+    fn offer(
+        authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value,
+    ) -> Result<Offer, CliError> {
+        try_offer(authority, genesis, reservation, parent, request)?.ok_or_else(|| error("unexpected lock contention"))
+    }
+
     #[test]
     fn occupied_grants_preserve_contents_and_stop_at_the_first_invalid_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -334,7 +366,9 @@ mod source_grant_tests {
                 let barrier = &barrier;
                 threads.spawn(move || {
                     barrier.wait();
-                    offer(authority, genesis, job, parent, &serde_json::json!({"parent":parent,"job":job})).unwrap();
+                    let request = serde_json::json!({"parent":parent,"job":job});
+                    let result = try_offer(authority, genesis, job, parent, &request).unwrap();
+                    assert!(matches!(result, None | Some(Offer::Published | Offer::Occupied)));
                 });
             }
         });
@@ -412,6 +446,71 @@ mod source_grant_tests {
         assert_eq!(publish(fourth, b), Offer::Exhausted);
         assert!(!dir.path().join(format!("{fourth}.json")).exists());
         assert!(!dir.path().join(source_grant_name(genesis, b, 1)).exists());
+    }
+
+    #[test]
+    fn resumed_deferred_request_and_exhausted_job_do_not_spend_another_session_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let grant = SourceAuthority {
+            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3), max_requests: 1,
+        };
+        let id = Hash64::from_u64_word;
+        let genesis = id(1);
+        let first = Moe2AwardReference { claim: id(2), attempt: [3; 32], close: id(4), slot: 1, reservation: id(5) };
+        let second = Moe2AwardReference { claim: id(6), slot: 2, reservation: id(7), ..first };
+        let request = |parent: Hash64, job| {
+            let extra = String::from_utf8(moe3_award::deferred_source_template_request(genesis, job)).unwrap();
+            serde_json::json!({"parent":parent,"extraData":extra})
+        };
+        let session = |index: u16| dir.path().join(format!(".session-{genesis}-{index}.json"));
+        let job_slot = |job: Moe2AwardReference| dir.path().join(source_grant_name(genesis, job.reservation, 0));
+        // Both reservations survived a restart before the producer file was installed.
+        let original = request(id(8), first);
+        assert!(install(dir.path(), &session(0), &original).unwrap());
+        assert!(install(dir.path(), &job_slot(first), &original).unwrap());
+        let publish = |parent, job: Moe2AwardReference| {
+            offer(&grant, genesis, job.reservation, parent, &request(parent, job))
+        };
+        assert_eq!(publish(id(8), first).unwrap(), Offer::Published);
+        assert_eq!(publish(id(8), first).unwrap(), Offer::AlreadyPublished);
+        let packet: serde_json::Value = serde_json::from_reader(
+            File::open(dir.path().join(format!("{}.json", id(8)))).unwrap(),
+        ).unwrap();
+        assert_eq!(packet, original);
+        let extra = packet["extraData"].as_str().unwrap().as_bytes();
+        assert_eq!(moe3_award::source_template_reference(genesis, extra).unwrap(), first);
+        assert_eq!(publish(id(9), first).unwrap(), Offer::Exhausted);
+        assert!(!session(1).exists());
+        assert_eq!(publish(id(9), second).unwrap(), Offer::Published);
+        assert!(matches_request(File::open(session(1)).unwrap(), &request(id(9), second)).unwrap());
+        let damaged = Moe2AwardReference { claim: id(10), slot: 3, reservation: id(11), ..first };
+        std::fs::write(job_slot(damaged), b"{").unwrap();
+        assert!(publish(id(12), damaged).is_err());
+        assert!(!session(2).exists());
+        assert!(!dir.path().join(format!("{}.json", id(12))).exists());
+    }
+
+    #[tokio::test]
+    async fn lock_contention_rechecks_parent_before_reserving_either_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let grant = SourceAuthority {
+            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3), max_requests: 3,
+        };
+        let [genesis, job, parent, claim] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let held = File::open(dir.path()).unwrap();
+        // SAFETY: held still owns this descriptor while the other writer retries.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let checks = std::cell::Cell::new(0);
+        let result = review_and_offer(&grant, genesis, job, parent, claim, |after| {
+            if after { checks.set(checks.get() + 1); }
+            std::future::ready(Ok(checks.get() < 2))
+        }, async { Ok((serde_json::json!({"parent":parent,"job":job}), claim)) }).await.unwrap();
+        drop(held);
+        assert_eq!(result, None);
+        assert_eq!(checks.get(), 2);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
