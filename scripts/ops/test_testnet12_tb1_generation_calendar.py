@@ -45,6 +45,96 @@ class CandidateTests(unittest.TestCase):
             self.assertTrue(all(j["bindingBodyBytes"] == 3045 for j in jobs))
             self.assertEqual(sum(j["feeCapSompi"] for j in jobs), 2608248)
 
+    def test_unsigned_316_opening_binds_only_the_selected_relative_rule(self):
+        trial = dict(self.data["trials"]["early"], service=316,
+                     initial=[[135,189,206,224,240,269],[36,85,101,119,135,286],[287,341,358,375,391,564]],
+                     successor=[[172,224,244,262,278,331],[71,120,139,155,172,347],[350,404,422,438,454,625]],
+                     windows=[[136,143],[144,152],[284,316]], successor_windows=[[136,143],[144,152],[284,316]])
+        blue = trial["blue"] + 570
+        start = trial["daa"] + 316
+        shift = 15
+        raw = b"".join(struct.pack("<8Q", *(blue+x+shift for x in cuts), start+lo, start+hi) + policy
+                       for cuts, (lo, hi), policy in zip(trial["successor"], trial["successor_windows"],
+                       (bytes.fromhex(cand.EXEC), bytes.fromhex(g.preview.PANEL), bytes(64))))
+        opening = raw + struct.pack("<QQ", 0, 316)
+        identity = self.data["identity"]
+        report = cand.preflight(identity, trial, indexed=True, opening=(opening, blue, shift))
+        self.assertFalse(report["signingAuthorized"] or report["submitted"] or report["paymentAuthorized"]
+                         or report["nativeAdmissionConfirmed"] or report["adopted"])
+        self.assertEqual(report["isolatedAlternatingClock"]["checkedPatterns"], 64)
+        self.assertEqual(report["isolatedAlternatingClock"]["completedOrigins"], [0, 1])
+        self.assertEqual((report["generationSevenServiceEnd"], report["generationSevenEvidenceEnd"]),
+                         (trial["daa"]+2212, trial["daa"]+2356))
+        self.assertNotEqual(report["ruleId"], report["initialScheduleId"])
+        self.assertEqual((report["blueStride"], report["daaStride"]), (0, 316))
+        self.assertEqual(report["derivedOpening"]["shift"], 15)
+        self.assertFalse(report["derivedOpening"]["firstAdmissibleShiftConfirmed"])
+        self.assertEqual(report["initialFeeEstimate"]["feesSompi"]["total"]["threeSignatures"], 3162273)
+        self.assertEqual(report["initialFeeEstimate"]["sompiPerComputeMass"], 10)
+        self.assertFalse(report["initialFunding"]["fourSignaturesFit"])
+        estimate = deepcopy(report["initialFeeEstimate"])
+        estimate["feesSompi"]["recovery"]["threeSignatures"] += 1
+        with self.assertRaisesRegex(ValueError, "fee caps"):
+            cand.opening_fees(estimate, report["requiredBindings"])
+        split = dict(trial, windows=[[135,142],[143,151],[284,316]])
+        other = cand.unsigned_trial(identity, **split, indexed=True, opening=(opening, blue, shift))
+        self.assertEqual(report["ruleId"], other["ruleId"])
+        self.assertNotEqual(report["initialScheduleId"], other["initialScheduleId"])
+        for bad in [(raw + struct.pack("<QQ", 1, 316), blue, shift),
+                    (raw + struct.pack("<QQ", 0, 368), blue, shift),
+                    (opening[:320]+bytes([1])+opening[321:], blue, shift),
+                    (opening+b"x", blue, shift), (opening, blue+1, shift),
+                    (opening, blue, 16), (opening, blue, True), (opening, 2**64-1, 0)]:
+            with self.assertRaises(ValueError):
+                cand.unsigned_trial(identity, **trial, indexed=True, opening=bad)
+        for change in (dict(activation=trial["daa"]+1), dict(service=True), dict(service=315),
+                       dict(successor_windows=None), dict(signingAuthorized=True)):
+            with self.assertRaises(ValueError):
+                cand.preflight(identity, dict(trial, **change), indexed=True)
+        for key in ("service", "successor_windows"):
+            with self.assertRaises(ValueError):
+                cand.preflight(identity, {k:v for k,v in trial.items() if k != key}, indexed=True)
+
+    def test_unsigned_g1_cli_reads_the_pinned_trial_without_exporting_a_request(self):
+        import contextlib
+        import io
+        import sys
+        import testnet12_tb1_rc3 as rc
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        trial = dict(self.data["trials"]["early"], service=368,
+                     successor_windows=self.data["trials"]["early"]["windows"])
+        with TemporaryDirectory() as root:
+            profile = Path(root)/"profile"
+            profile.write_text('{"palw_common_duty":{}}')
+            data = Path(root)/"trial"
+            data.write_text(json.dumps(trial))
+            argv = ["tool", "--unsigned-g1", "--original", str(profile), "--profile", str(profile),
+                    "--release", str(profile), "--trial", str(data)]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(ValueError, "different T12 profile"):
+                    tb.main()
+                with patch.object(rc, "pins", return_value=(self.data["identity"], dict(activation_daa=32101))):
+                    tb.main()
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["status"], "UNADOPTED_CANDIDATE")
+                self.assertEqual(report["serviceSpanDaa"], 368)
+                self.assertFalse(report["submitted"] or report["signingAuthorized"])
+                self.assertEqual(set(Path(root).iterdir()), {profile, data})
+
+    def test_unsigned_g1_cli_excludes_legacy_exports_and_rpc(self):
+        import contextlib
+        import io
+        import sys
+        from unittest.mock import patch
+        for flag in ("--body-out", "--review-out", "--carrier-out", "--signature", "--preview-rpc-port"):
+            argv = ["tool", "--unsigned-g1", "--original", "missing", "--profile", "missing",
+                    "--release", "missing", "--trial", "missing", flag, "unexpected"]
+            with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                tb.main()
+            self.assertIn("unrecognized arguments", err.getvalue())
+
     def test_late_or_missing_binding_lead_rejected(self):
         for what in ("expiry", "lead"):
             t = deepcopy(self.data["trials"]["early"])

@@ -83,7 +83,14 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     # Six handovers include preparing the seventh assignment. Its full
     # liability must fit even when the observation ends after generation six.
     # This admission floor does not extend or reset a finite authority.
-    service_end, evidence_end = candidate.service_horizon(trial["validFromDaa"], 7)
+    span = trial.get("serviceSpanDaa", 368)
+    service_end, evidence_end = candidate.service_horizon(trial["validFromDaa"], 7, span)
+    if "serviceSpanDaa" in trial:
+        terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
+        require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
+                and terms["exposure_sompi"] == trial["exposureSompi"]
+                and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
+                "service span or exposure differs from the installed ROLE terms")
     require((trial.get("generationSevenServiceEnd"), trial.get("generationSevenEvidenceEnd"))
             == (service_end, evidence_end), "missing or inconsistent seventh generation horizon")
     require(duty["maximum_successor_generations"] >= 6 and duty["maximum_bindings"] >= 6
@@ -104,9 +111,11 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
             "invalid payer inputs or initial funding overlap")
     require(start <= trial["validFromDaa"] and end >= service_end,
             "payer and duty do not cover the proposed run")
-    return dict(reviewedSuccessors=6, serviceUntilExclusive=service_end, evidenceUntilExclusive=evidence_end,
+    fee_cap = min(tb.uint(payer["maximum_fee_per_action_sompi"]), tb.uint(fees["maximum_fee_sompi"]))
+    require(fee_cap > 0, "empty operation fee cap")
+    return dict(reviewedSuccessors=6, serviceSpanDaa=span, serviceUntilExclusive=service_end, evidenceUntilExclusive=evidence_end,
                 admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources,
-                maximumFeePerAction=min(payer["maximum_fee_per_action_sompi"], fees["maximum_fee_sompi"]),
+                maximumFeePerAction=fee_cap, recurringFeeQuoteSompi=None,
                 archiveLivePayloadBytes=archive["maximum_live_claims"]*archive["maximum_payload_bytes_per_claim"],
                 signingAuthorized=False, paymentAuthorized=False, nativeAdmissionConfirmed=False, submitted=False)
 
@@ -142,7 +151,6 @@ def main():
     raw = args.profile.read_bytes()
     identity, stage = rc.pins(args.original.read_bytes(), raw, args.release.read_bytes())
     trial = document(args.trial.read_bytes())
-    tb.fields(trial, "activation anchor blue daa initial successor windows")
     require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
     report = candidate.preflight(identity, trial, indexed=indexed)
@@ -157,6 +165,9 @@ def main():
                 copies[bond][kind] = file.read(local.CONFIGS[name]+1)
     review = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
     review["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
+    review["unsignedGeneration"] = {k: report[k] for k in (
+        "status", "adopted", "initialScheduleId", "ruleId", "blueAfterResult", "daaAfterStart", "maxShift",
+        "blueStride", "daaStride", "serviceSpanDaa", "roleTermsSha256", "initialFeeEstimate", "initialFunding")}
     print(canonical(review).decode())
 
 

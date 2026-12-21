@@ -10,6 +10,8 @@ commonRolesActivationDaa and stagePolicyId from the adopted configuration.
 Hashes use canonical lowercase hex. Sign the raw --body-out bytes with pure
 ML-DSA-87 and the exact printed context. The published predecessor manifest
 supplies verification keys. The program uses public data only.
+For offline G1 candidate review use --unsigned-g1 --help as a separate mode.
+That mode can neither export signable bytes nor contact a node.
 """
 import argparse
 import hashlib
@@ -55,6 +57,29 @@ def generation_rule_id(rules):
     values = [rules["activation_daa"], *(n for row in cuts+windows for n in row)]
     wire = prior + struct.pack("<25QB", *map(uint, values), rules["max_shift"])
     return hash_bytes("MISAKA/TB1/selected-generation/rules/v1", wire).hex()
+
+
+def review_generation_opening(proposal, terms, rules, opening, result_blue, shift):
+    """Compare one Rules::candidate after terms review. No inference about selection or capacity."""
+    start = uint(terms["service_from_daa"])
+    span = uint(terms["service_until_exclusive"]) - start
+    if (terms["next_schedule"] != generation_rule_id(rules) or uint(shift, 8) > rules["max_shift"]
+            or rules["daa_after_start"][2][1] > span or len(opening) != 400):
+        raise ValueError("invalid G1 opening, commitment or shift")
+    origin = uint(result_blue)
+    if origin <= proposal["rounds"]["ROLE"]["vssAndFreezeBlue"][-1]:
+        raise ValueError("ROLE result must follow the initial ROLE cut")
+    expected = bytearray()
+    for purpose, cuts, window in zip(("EXEC", "PANEL", "ROLE"), rules["blue_after_result"],
+                                     rules["daa_after_start"], strict=True):
+        expected.extend(struct.pack("<8Q", *(uint(origin + n + shift) for n in cuts),
+                                    *(uint(start + n) for n in window)))
+        expected.extend(bytes(64) if purpose == "ROLE" else digest(proposal["rounds"][purpose]["freezePolicy"], 64))
+    expected.extend(struct.pack("<QQ", 0, span))
+    if opening != expected:
+        raise ValueError("G1 opening differs from the derived rounds or stride")
+    return dict(openingSha256=hashlib.sha256(opening).hexdigest(), roleResultBlue=origin, shift=shift,
+                blueStride=0, daaStride=span, selectedResultConfirmed=False, firstAdmissibleShiftConfirmed=False)
 
 
 def fields(obj, names):
@@ -304,10 +329,15 @@ def external_mass_review(profile, protected):
     return report
 
 
+CONTROL_RATE = 10
+CONTROL_FLOOR = 250_000
+CONTROL_PREMIUM_DIVISOR = 4
+
+
 def control_fee(payload_bytes):
     """One funded control with one input and one change, no rent or replacement."""
-    minimum = 10 * carrier_load(1, payload_bytes)['computeMass']
-    return max(250_000, minimum + minimum // 4)
+    minimum = CONTROL_RATE * carrier_load(1, payload_bytes)['computeMass']
+    return max(CONTROL_FLOOR, minimum + minimum // CONTROL_PREMIUM_DIVISOR)
 
 
 def mining_publication_fees(report):
@@ -1646,6 +1676,15 @@ def assemble(body, manifest, votes, witness, approved, openssl, *, quorum_only=F
 
 
 def main():
+    import sys
+    if sys.argv[1:2] == ["--unsigned-g1"]:
+        # A separate parser keeps all legacy signing, output and RPC switches unavailable.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
+        try:
+            import testnet12_tb1_generation_candidate as candidate
+            return candidate.main(sys.argv[2:])
+        finally:
+            sys.path.pop(0)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('manifest', type=Path, help='original bootstrap manifest JSON')
     p.add_argument('proposal', type=Path)

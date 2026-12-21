@@ -56,22 +56,68 @@ def binding_plan(assignment, bindings):
     return jobs
 
 
-def service_horizon(start, generations):
-    """G1 trial only. Bounds on the next funded duty, never a grant."""
-    gen.require(tb.uint(generations) > 0, "empty duty horizon")
-    end = tb.uint(tb.uint(start) + generations * 368)
+def service_horizon(start, generations, service=368):
+    """The old trial omitted the span and used 368. This is never a grant."""
+    gen.require(tb.uint(generations) > 0 and 16 < tb.uint(service) <= 368, "invalid duty horizon")
+    end = tb.uint(tb.uint(start) + generations * service)
     return end, tb.uint(end + 144)
 
 
+def role_terms(daa, service, rule_id):
+    """The same finite successor commitment must back the Holder horizon."""
+    start, _ = service_horizon(daa, 1, service)
+    end, evidence = service_horizon(daa, 2, service)
+    terms = dict(next_suite=SUITE, next_schedule=rule_id, service_from_daa=start,
+                 service_until_exclusive=end, evidence_until_exclusive=evidence,
+                 exposure_sompi=review.EXPOSURE, max_candidates=MAXIMUM)
+    raw = bytes.fromhex(SUITE) + tb.digest(rule_id, 64) + struct.pack(
+        "<4QI", start, end, evidence, review.EXPOSURE, MAXIMUM)
+    return terms, raw
+
+
+def reference_funding(seats):
+    from smol_admission_carriers import CONSENT_FEE_INPUT, point
+    _, roster, funding, _ = review.sources()
+    rows = funding['transactions']
+    excluded = {point(s) for s in roster['seats']} | {CONSENT_FEE_INPUT}
+    fees = {row['stage']: row for row in rows}
+    gen.require(funding['genesis'] == tb.GENESIS and len(rows) == len(fees) == len({r['outpoint'] for r in rows}) == 5
+                and 'recovery' in fees and len(seats) == len({s['bond'] for s in seats}) == 4
+                and all(r['outpoint'] not in excluded and 0 < tb.uint(r['feeCapSompi']) <= tb.uint(r['amountSompi'])
+                        for r in rows) and sum(r['feeCapSompi'] for r in rows) == funding['totalFeeCapSompi'],
+                'invalid reference recovery funding')
+    for seat in seats:
+        row = fees.get(f"bond-{seat['bond']}")
+        gen.require(row and (seat['feeOutpoint'], seat['feeCapSompi']) == (row['outpoint'], row['feeCapSompi']),
+                    'different seat funding')
+    return funding, fees
+
+
+def opening_fees(estimate, jobs):
+    """One input and one change per control. These are reference caps only."""
+    funding, by_stage = reference_funding(jobs)
+    fees = estimate["feesSompi"]
+    cap = by_stage["recovery"]["feeCapSompi"]
+    total = tb.uint(funding["totalFeeCapSompi"])
+    gen.require(fees["keyBindings"] == len(jobs) == 4
+                and all(fees["perKeyBinding"] <= tb.uint(job["feeCapSompi"]) for job in jobs)
+                and fees["recovery"]["threeSignatures"] <= cap and fees["total"]["threeSignatures"] <= total,
+                "initial quorum or binding exceeds the reference fee caps")
+    return dict(recoveryCapSompi=cap, totalCapSompi=total, referenceOnly=True,
+                fourSignaturesFit=fees["recovery"]["fourSignatures"] <= cap,
+                recurringFeeQuoteSompi=None, selectedSourcesVerified=False)
+
+
 def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed):
-    """Use explicit trial windows only. Existing acceptance contracts are out of scope."""
+    """Legacy clock search has a fixed service and the same windows for both schedules."""
     return unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, windows,
                           indexed=indexed, service=368, successor_windows=windows)
 
 
-def unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed, service, successor_windows):
-    """Offline envelope only. The Holder plan keeps its separate fixed service."""
-    gen.require(16 < tb.uint(service) <= 368 and tb.uint(daa)+service*7+144 < 2**64, "outside unsigned service search")
+def unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed, service,
+                   successor_windows, opening=None):
+    """Offline envelope only. The trial never grants authority to a Holder."""
+    service_end, evidence_end = service_horizon(daa, 7, service)
     gen.require(identity["genesis"] == tb.GENESIS and tb.uint(activation) <= tb.uint(daa)
                 and activation > review.RULES["commonRolesActivationDaa"] and tb.uint(blue)
                 and any(tb.digest(anchor, 64)) and type(indexed) is bool, "wrong candidate boundary")
@@ -84,11 +130,7 @@ def unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, 
     rules = dict(prior_params=identity["params"], prior_schedule=identity["schedule"],
                  genesis=tb.GENESIS, activation_daa=activation, blue_after_result=successor,
                  daa_after_start=successor_windows, max_shift=15)
-    terms = dict(next_suite=SUITE, next_schedule=gen.rule_id(rules), service_from_daa=daa+service,
-                 service_until_exclusive=daa+2*service, evidence_until_exclusive=daa+2*service+144,
-                 exposure_sompi=review.EXPOSURE, max_candidates=MAXIMUM)
-    raw = bytes.fromhex(SUITE+terms["next_schedule"]) + struct.pack(
-        "<4QI", daa+service, daa+2*service, daa+2*service+144, review.EXPOSURE, MAXIMUM)
+    terms, raw = role_terms(daa, service, gen.rule_id(rules))
     role = tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
     rounds = {k: dict(vssAndFreezeBlue=[blue+tb.uint(n) for n in cuts], freezePolicy=policy,
                       releaseFromDaa=daa+lo, deadlineExclusiveDaa=daa+hi)
@@ -99,17 +141,17 @@ def unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, 
     proposal = dict(ruleset=dict(review.RULES), stableAnchor=anchor, validFromDaa=daa, deadlineExclusiveDaa=daa+16,
                     suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=daa+16, serviceUntilExclusive=daa+service,
                     evidenceUntilExclusive=daa+service+144, exposureSompi=review.EXPOSURE, maxCandidates=MAXIMUM)
-    report = gen.prepare_review(proposal, terms, rules, identity, indexed=indexed)
-    service_end, evidence_end = daa+7*service, daa+7*service+144
+    report = gen.prepare_review(proposal, terms, rules, identity, indexed=indexed, opening=opening)
+    jobs = binding_plan(report["dutyAssignment"], bindings)
     return dict(report, generationSevenServiceEnd=service_end, generationSevenEvidenceEnd=evidence_end,
                 status="UNADOPTED_CANDIDATE", suite=SUITE, execPolicy=EXEC, panelPolicy=review.PANEL,
                 rolePolicy=role, roleTermsSha256=sha256(raw).hexdigest(), initialQuorum=3, predecessor=tb.PREDECESSOR,
                 validFromDaa=daa, deadlineExclusiveDaa=daa+16, generationFourServiceEnd=daa+4*service,
                 generationFourEvidenceEnd=daa+4*service+144, exposureSompi=review.EXPOSURE,
-                requiredBindings=binding_plan(report["dutyAssignment"], bindings), storage=storage(MAXIMUM))
+                requiredBindings=jobs, initialFunding=opening_fees(report["initialFeeEstimate"], jobs), storage=storage(MAXIMUM))
 
 
-def preflight(identity, trial, *, indexed):
+def preflight(identity, trial, *, indexed, opening=None):
     """Replay the isolated S2 clock before Holder preparation, without signing.
 
     No occupancy or foreign reservations are inferred from this synthetic
@@ -117,12 +159,20 @@ def preflight(identity, trial, *, indexed):
     need independent checks. No phase can borrow a different signed opening.
     """
     from testnet12_tb1_generation_calendar import mixed_role_delays
-    report = plan(identity, **trial, indexed=indexed)
+    fields = "activation anchor blue daa initial successor windows"
+    if "service" in trial or "successor_windows" in trial:
+        tb.fields(trial, fields + " service successor_windows")
+        gen.require(isinstance(trial["successor_windows"], list), "invalid successor windows")
+        spec = trial
+    else:
+        tb.fields(trial, fields)
+        spec = dict(trial, service=368, successor_windows=trial["windows"])
+    report = unsigned_trial(identity, **spec, indexed=indexed, opening=opening)
     parent = dict(block=trial["anchor"], blue=trial["blue"], daa=trial["daa"])
     child = dict(parent=parent["block"], blue=tb.uint(parent["blue"]+1), daa=parent["daa"])
     history = dict(snapshot=dict(parent=parent, child=child, rows={}),
                    steps=[[1, 0, False], [1, 1, False]])
-    result = mixed_role_delays(history, trial, identity, indexed=indexed)
+    result = mixed_role_delays(history, spec, identity, indexed=indexed)
     report["isolatedAlternatingClock"] = dict(
         completedOrigins=result["completedOrigins"], checkedPatterns=len(result["checks"]),
         fitsBothPhases=result["allPatternsChecked"] and result["completedOrigins"] == [0, 1],
@@ -130,23 +180,31 @@ def preflight(identity, trial, *, indexed):
     return report
 
 
-def main():
+def main(argv=None):
     import argparse
     from pathlib import Path
     import testnet12_tb1_rc3 as rc
     from testnet12_mad2_payments import canonical, document, private_directory, retained
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for key in ("original", "profile", "release", "trial"):
         parser.add_argument("--"+key, type=Path, required=True)
     parser.add_argument("--out", type=Path, help="retain an immutable unsigned report in a private directory")
-    args = parser.parse_args()
+    parser.add_argument("--opening", type=Path, help="compare a 400-byte candidate after ROLE result, without admission")
+    parser.add_argument("--role-result-blue", type=int)
+    parser.add_argument("--shift", type=int)
+    args = parser.parse_args(argv)
+    opening = None
+    if any(x is not None for x in (args.opening, args.role_result_blue, args.shift)):
+        if None in (args.opening, args.role_result_blue, args.shift):
+            parser.error("--opening, --role-result-blue and --shift must be supplied together")
+        with args.opening.open("rb") as file:
+            opening = (file.read(401), args.role_result_blue, args.shift)
     raw = args.profile.read_bytes()
     identity, stage = rc.pins(args.original.read_bytes(), raw, args.release.read_bytes())
     trial = document(args.trial.read_bytes())
-    tb.fields(trial, "activation anchor blue daa initial successor windows")
     gen.require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
-    raw = canonical(preflight(identity, trial, indexed=indexed))
+    raw = canonical(preflight(identity, trial, indexed=indexed, opening=opening))
     if args.out:
         path = args.out.absolute()
         private_directory(path.parent)
@@ -161,31 +219,17 @@ if __name__ == "__main__":
 
 def opening_requirements(report, service):
     """Retained Testnet reference only. These outpoints never fund the private exercise."""
-    from smol_admission_carriers import CONSENT_FEE_INPUT, point
     from testnet12_tb1_isolated_holders import BINDING_LIMIT
-    _, roster, funding, _ = review.sources()
-    rows = funding['transactions']
     seats = report['requiredBindings']
-    excluded = {point(s) for s in roster['seats']} | {CONSENT_FEE_INPUT}
-    fees = {row['stage']: row for row in rows}
-    gen.require(funding['genesis'] == tb.GENESIS and len(rows) == len(fees) == len({r['outpoint'] for r in rows}) == 5
-                and 'recovery' in fees and len(seats) == len({s['bond'] for s in seats}) == 4
-                and all(r['outpoint'] not in excluded and 0 < tb.uint(r['feeCapSompi']) <= tb.uint(r['amountSompi'])
-                        for r in rows) and sum(r['feeCapSompi'] for r in rows) == funding['totalFeeCapSompi'],
-                'invalid reference recovery funding')
-    for seat in seats:
-        row = fees.get(f"bond-{seat['bond']}")
-        gen.require(row and (seat['feeOutpoint'], seat['feeCapSompi']) == (row['outpoint'], row['feeCapSompi']),
-                    'different seat funding')
-    start = report['validFromDaa']
-    end = tb.uint(start+tb.uint(service)*7)
-    gen.require((end, end+144) == (report['generationSevenServiceEnd'], report['generationSevenEvidenceEnd'])
+    funding, fees = reference_funding(seats)
+    end, evidence = service_horizon(report['validFromDaa'], 7, service)
+    gen.require((end, evidence) == (report['generationSevenServiceEnd'], report['generationSevenEvidenceEnd'])
                 and report['storage']['indexedFree'] >= 0, 'invalid duty or storage horizon')
     return dict(referenceOnly=True, initialQuorum=report['initialQuorum'], bindings=seats,
                 recoveryCapSompi=fees['recovery']['feeCapSompi'], openingCapSompi=funding['totalFeeCapSompi'],
                 storage=report['storage'], keyBoundAssignment=report['keyBoundAssignment'],
                 dutyFloor=dict(maximum_successor_generations=6, maximum_bindings=6,
-                               maximum_service_until_daa=end, maximum_evidence_until_daa=end+144,
+                               maximum_service_until_daa=end, maximum_evidence_until_daa=evidence,
                                maximum_signed_bytes=6*BINDING_LIMIT, maximum_retained_bytes=12*BINDING_LIMIT,
                                maximum_role_exposure_sompi=report['exposureSompi']),
                 recurringFeeQuoteSompi=None, payerVerified=False, archiveVerified=False,
