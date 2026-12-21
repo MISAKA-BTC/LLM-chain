@@ -6,8 +6,11 @@ snapshot with selected, blue, cuts (Blue to selected hash) and views
 (observer ID to raw tb1-successor-ready PANEL/selected response).
 The caller supplies verified identities, schedule and selected cut history.
 
-elapsed_ms is the worker's monotonic interval from begin_assignment to its
-last transfer. A completion header at or beyond either bound establishes only
+Exchange elapsed_ms measures begin_assignment to the last transfer. Window
+elapsed_ms measures begin_assignment to the first observed closure, an upper
+bound on time to the actual cutoff in whole milliseconds. No observation at
+or beyond the cutoff gives the exact closure time or the slack available.
+A completion header at or beyond either bound establishes only
 what the worker observed. Missing records do not establish a timeout. Local
 durations cannot establish qualification, causality or public timing.
 """
@@ -21,6 +24,7 @@ from testnet12_public_fence_preflight import require
 tb = publication.tb
 START = 'selected common duty prepared'
 END = 'VSS exchange complete'
+WINDOW = 'VSS window observed'
 NO_HEADER = 'VSS completion header unavailable'
 FIELDS = {
     START: 'generation assignment activation seat tip import',
@@ -28,6 +32,8 @@ FIELDS = {
           'start_import_epoch exchange_import_epoch completion_tip completion_blue completion_daa '
           'exchange_cut_blue release_from_daa sample_usable transfers_contiguous'),
     NO_HEADER: 'assignment seat purpose completion_tip',
+    WINDOW: ('assignment seat purpose tip blue daa import elapsed_ms exchange_cut_blue release_from_daa '
+             'completed attempted timeouts missing_rows interrupted'),
 }
 
 
@@ -44,7 +50,7 @@ def _record(line):
                 tb.digest(value, 64)
             elif key == 'purpose':
                 require(value in publication.PURPOSES, 'unknown VSS purpose')
-            elif key in ('sample_usable', 'transfers_contiguous'):
+            elif key in ('sample_usable', 'transfers_contiguous', 'interrupted'):
                 require(value in ('true', 'false'), 'invalid VSS flag')
                 value = value == 'true'
             else:
@@ -52,6 +58,11 @@ def _record(line):
                 value = tb.uint(int(value), 128 if key == 'elapsed_ms' else 64)
             row[key] = value
         require(set(row) == set(fields.split()) and row['seat'] < 4, 'invalid Holder log schema')
+        if event == WINDOW:
+            require(list(row) == fields.split() and row['completed'] <= 30 and row['timeouts'] <= row['attempted'],
+                    'invalid VSS window record')
+            require(row['blue'] >= row['exchange_cut_blue'] or row['daa'] >= row['release_from_daa'],
+                    'VSS window is still open')
         return event, row
     return None
 
@@ -106,6 +117,38 @@ def _measure(row, start, ends, intervals):
                 timing='CutReachedAtCompletion' if limits else ('WithinWindow' if end['sample_usable'] else 'Unknown'))
 
 
+def _window(sample, starts, windows, ends):
+    """Account separately for closure and completion, even on older log streams."""
+    result = dict(deadlineUpperBoundMs=None, remainingAtObservation=None)
+    if not windows:
+        return dict(result, observation='MissingWindow')
+    if len(windows) != 1:
+        return dict(result, observation='AmbiguousWindow')
+    node, index, row = windows[0]
+    require(all(row[k] == sample[k] for k in ('exchange_cut_blue', 'release_from_daa')),
+            'logged VSS closure differs from assigned schedule')
+    result.update(row, node=node)
+    if len(starts) != 1:
+        return dict(result, observation='AmbiguousStart' if starts else 'MissingStart')
+    source, first, opening = starts[0]
+    require(node == source and index > first, 'unmatched local VSS window')
+    if row['interrupted']:
+        return dict(result, observation='Interrupted')
+    require(opening['import'] == row['import'], 'changed VSS window import')
+    if sample['observation'] == 'Complete':
+        # One uninterrupted local worker reports its 30th transfer once.
+        # Keep a conflicting closure out of the bounds, without substituting
+        # its elapsed time or counters into the original completion metrics.
+        if ends[0][1] >= index or row['completed'] != 30 or row['elapsed_ms'] < sample['elapsed_ms']:
+            return dict(result, observation='ConflictingCompletion')
+    # Only outbound calls count toward attempted and timeouts. A recipient
+    # can complete all 30 transfers without initiating an outbound call.
+    return dict(result, observation='Observed', deadlineUpperBoundMs=row['elapsed_ms'],
+                remainingAtObservation=30-row['completed'],
+                limitsReached=[name for name, cut in [('blue', 'exchange_cut_blue'), ('daa', 'release_from_daa')]
+                               if row[name] >= row[cut]])
+
+
 def report(logs, generation, proposal, *, panel=None):
     """Return all 4 × 3 expected observations, even when no log lines survived.
 
@@ -115,14 +158,16 @@ def report(logs, generation, proposal, *, panel=None):
                         panel=dict(selected=committee['selectedTip'], blue=committee['selectedTipBlueScore'],
                                    cuts=selected_cuts, views=panel_views_by_peer))
 
-    Check observationsComplete, allSamplesWithinWindow and panel.state
-    independently. A single view leaves panel.state Unknown.
+    Check observationsComplete, allSamplesWithinWindow, windowObservationsComplete
+    and panel.state independently. A single view leaves panel.state Unknown.
+    In each window, attempted and timeouts count outbound calls only, and
+    missing_rows counts deferrals, including repeated waits for the same row.
     """
     assignment = generation['assignment']
     tb.digest(assignment, 64)
     number = tb.uint(generation['generation'])
     require(number > 0 and tb.uint(generation['keysRegistered']) <= 4, 'invalid selected duty')
-    starts, ends = defaultdict(list), defaultdict(list)
+    starts, ends, windows = defaultdict(list), defaultdict(list), defaultdict(list)
     for node, lines in logs.items():
         require(isinstance(node, str) and node and not isinstance(lines, str), 'expected one log stream per node')
         for index, line in enumerate(lines):
@@ -134,6 +179,8 @@ def report(logs, generation, proposal, *, panel=None):
             if event == START:
                 require(fields['generation'] == number, 'different selected duty generation')
                 starts[seat].append((node, index, fields))
+            elif event == WINDOW:
+                windows[seat, fields['purpose']].append((node, index, fields))
             else:
                 ends[seat, fields['purpose']].append((node, index, event, fields, line.strip()))
 
@@ -146,24 +193,34 @@ def report(logs, generation, proposal, *, panel=None):
     if number > 1 and openings:
         require(openings[0][2]['activation'] == generation['startBlock'], 'different handover block')
 
-    samples, summary = [], {}
+    samples, summary, bounds = [], {}, {}
     for purpose in publication.PURPOSES:
         schedule = proposal['rounds'][purpose]
         scores = [tb.uint(x) for x in schedule['vssAndFreezeBlue']]
         release = tb.uint(schedule['releaseFromDaa'])
         require(len(scores) == 6 and scores == sorted(set(scores)) and scores[0] and release, 'invalid assigned window')
         intervals = defaultdict(list)
+        upper_bounds = []
         for seat in range(4):
             start = starts[seat][0] if len(starts[seat]) == 1 else None
             row = dict(seat=seat, purpose=purpose, node=start[0] if start else None, start=start[2] if start else None,
                        exchange_cut_blue=scores[0], release_from_daa=release, elapsed_ms=None, timing='Unknown')
             if len(starts[seat]) > 1:
-                samples.append(dict(row, observation='AmbiguousStart'))
+                sample = dict(row, observation='AmbiguousStart')
             else:
-                samples.append(_measure(row, start, ends[seat, purpose], intervals))
+                sample = _measure(row, start, ends[seat, purpose], intervals)
+            window = _window(sample, starts[seat], windows[seat, purpose], ends[seat, purpose])
+            samples.append(dict(sample, window=window))
+            if window['deadlineUpperBoundMs'] is not None:
+                upper_bounds.append(window['deadlineUpperBoundMs'])
+        bounds[purpose] = metrics.describe(upper_bounds)
         summary[purpose] = metrics.describe(intervals['vss_ms'])
     complete = all(row['observation'] == 'Complete' for row in samples)
     return dict(scope='isolated VSS diagnostic only', generation=number, assignment=assignment, samples=samples,
                 usableElapsedMs=summary, observationsComplete=complete,
+                windowObservationsComplete=all(row['window']['observation'] == 'Observed' for row in samples),
+                deadlineUpperBoundMs=bounds,
+                windowScope=('First observed closure gives only an upper bound on time to cutoff. '
+                             'Transfer counts at observation cannot establish timely completion.'),
                 allSamplesWithinWindow=complete and all(row['timing'] == 'WithinWindow' for row in samples),
                 panel=_panel(panel, generation, proposal), jointPreparationConfirmed=False, publicTimingConfirmed=False)

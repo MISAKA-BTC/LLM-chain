@@ -22,6 +22,14 @@ def lines(seat):
                'sample_usable=true transfers_contiguous=true')
 
 
+def window(seat, purpose='PANEL', *, blue=145, daa=78, completed=30, elapsed=1700):
+    cut = {'EXEC': 100, 'PANEL': 110, 'ROLE': 120}[purpose]
+    return (f'{PREFIX}VSS window observed assignment={ASSIGNMENT} seat={seat} purpose={purpose} '
+            f'tip={"66"*64} blue={blue} daa={daa} import=7 elapsed_ms={elapsed} '
+            f'exchange_cut_blue={cut} release_from_daa={cut+100} completed={completed} attempted=0 '
+            'timeouts=0 missing_rows=57 interrupted=false')
+
+
 def panel(counts):
     end = dict(anchor='66'*64, transcriptRoot='77'*64)
     ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes.fromhex(ASSIGNMENT)+(1).to_bytes(8, 'little'))
@@ -125,3 +133,86 @@ class TrialVss(TestCase):
         snapshot['cuts']['150'] = 'aa'*64
         with self.assertRaises(ValueError):
             self.report(snapshot)
+
+    def test_old_logs_preserve_exchange_metrics_without_window_inference(self):
+        result = self.report()
+        self.assertTrue(result['allSamplesWithinWindow'])
+        self.assertFalse(result['windowObservationsComplete'])
+        self.assertEqual(result['deadlineUpperBoundMs']['PANEL']['count'], 0)
+        self.assertTrue(all(row['window']['observation'] == 'MissingWindow' for row in result['samples']))
+
+    def test_late_window_is_only_an_upper_bound_and_never_a_completion(self):
+        self.logs['0'].pop(2)
+        self.logs['1'].pop(2)
+        for seat in range(4):
+            for purpose in ('EXEC', 'PANEL', 'ROLE'):
+                row = window(seat, purpose)
+                if purpose == 'PANEL' and seat == 0:
+                    row = window(0, blue=109, daa=210, completed=23, elapsed=4200)
+                    row = row.replace('attempted=0 timeouts=0', 'attempted=8 timeouts=3')
+                self.logs[str(seat)].append(row)
+        result = self.report()
+        self.assertTrue(result['windowObservationsComplete'])
+        self.assertFalse(result['observationsComplete'] or result['allSamplesWithinWindow'])
+        self.assertEqual(result['usableElapsedMs']['PANEL']['count'], 2)
+        self.assertEqual(result['deadlineUpperBoundMs']['PANEL']['maximum'], 4200)
+        a, b = result['samples'][4:6]
+        self.assertEqual(a['window']['limitsReached'], ['daa'])
+        self.assertEqual(a['window']['remainingAtObservation'], 7)
+        self.assertEqual(a['window']['deadlineUpperBoundMs'], 4200)
+        self.assertEqual(a['window']['timeouts'], 3)
+        self.assertEqual(b['window']['completed'], 30)
+        self.assertEqual(b['window']['attempted'], 0)
+        self.assertEqual(b['window']['missing_rows'], 57)
+        self.assertEqual(b['window']['limitsReached'], ['blue'])
+        self.assertEqual(b['window']['deadlineUpperBoundMs'], 1700)
+        self.assertIsNone(b['elapsed_ms'])
+        self.assertEqual(b['timing'], 'Unknown')
+        self.assertIsNone(result['panel']['dealerQuorumMet'])
+
+    def test_ambiguous_missing_and_interrupted_windows_are_excluded(self):
+        self.logs['0'].pop(0)
+        self.logs['1'].insert(1, self.logs['1'][0])
+        for seat in range(4):
+            self.logs[str(seat)].append(window(seat))
+        self.logs['2'].append(window(2))
+        self.logs['3'][-1] = window(3).replace('interrupted=false', 'interrupted=true')
+        result = self.report()
+        self.assertFalse(result['windowObservationsComplete'])
+        self.assertEqual(result['deadlineUpperBoundMs']['PANEL']['count'], 0)
+        self.assertEqual(result['usableElapsedMs']['PANEL']['count'], 2)
+        windows = [s['window'] for s in result['samples'][4:8]]
+        self.assertEqual([w['observation'] for w in windows],
+                         ['MissingStart', 'AmbiguousStart', 'AmbiguousWindow', 'Interrupted'])
+        self.assertTrue(all(w['deadlineUpperBoundMs'] is None for w in windows))
+
+    def test_window_requires_exact_closed_schedule_counters_and_local_start(self):
+        original = window(0, blue=110)
+        self.logs['0'].append(original)
+        for old, new in [('blue=110 daa', 'blue=109 daa'), ('cut_blue=110', 'cut_blue=109'),
+                         ('release_from_daa=210', 'release_from_daa=209'), ('import=7', 'import=8'),
+                         ('completed=30', 'completed=31'), ('timeouts=0', 'timeouts=1'),
+                         ('completed=30', 'completed=2 completed=5'), ('interrupted=false', 'interrupted=0'),
+                         ('missing_rows=57', 'missing_rows=-1'), ('elapsed_ms=1700', '')]:
+            self.logs['0'][-1] = original.replace(old, new)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.report()
+        self.logs['0'][-1] = original
+        self.assertEqual(self.report()['deadlineUpperBoundMs']['PANEL']['count'], 1)
+        self.logs['1'].append(self.logs['0'].pop())
+        with self.assertRaises(ValueError):
+            self.report()
+        self.logs['0'].insert(0, self.logs['1'].pop())
+        with self.assertRaises(ValueError):
+            self.report()
+
+    def test_inconsistent_completion_does_not_supply_a_deadline_bound(self):
+        self.logs['0'].append(window(0, completed=29))
+        self.logs['1'].append(window(1, elapsed=500))
+        self.logs['2'].insert(1, window(2))
+        self.logs['3'].append(window(3, elapsed=1003))
+        result = self.report()
+        windows = [s['window'] for s in result['samples'][4:8]]
+        self.assertEqual([w['observation'] for w in windows], ['ConflictingCompletion']*3 + ['Observed'])
+        self.assertEqual(result['deadlineUpperBoundMs']['PANEL']['count'], 1)
+        self.assertEqual(result['usableElapsedMs']['PANEL']['count'], 4)
