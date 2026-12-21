@@ -1,9 +1,6 @@
 //! Guided VPS setup helpers.
 //!
-//! This module intentionally keeps the host-mutation surface narrow: preflight
-//! and status checks are read-only, node/validator service installers are
-//! explicit, and validator funding operations require a user action from the
-//! browser UI before submitting a stake bond.
+//! Node and miner setup are explicit. Existing validator bonds can be inspected.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -1938,7 +1935,7 @@ fn validator_chain_status(ctx: &Ctx, args: &WebArgs) -> SetupResult<serde_json::
         .validator
         .bond_outpoint
         .clone()
-        .ok_or_else(|| CliError::new(exit::GENERIC, "bond outpoint is unknown; create bond first"))?;
+        .ok_or_else(|| CliError::new(exit::GENERIC, "no existing bond outpoint in setup state"))?;
     let borsh = wrpc_borsh_endpoint(&ctx.network, &ctx.rpc)?;
     let output = run_capture(
         "kaspa-pq-validator",
@@ -2093,7 +2090,7 @@ async fn miner_service_install(ctx: &Ctx, args: &WebArgs, threads: u16) -> Setup
     write_state(&args.state_file, &state)?;
     Ok(serde_json::json!({
         "ok": true,
-        "message": "Funding miner started. It mines testnet BILI to the validator funding address. Wait for coinbase maturity, then check funding and create the bond.",
+        "message": "Funding miner started. It mines testnet BILI to the validator funding address. Check reward maturity and balance on the dashboard.",
         "miner": {
             "service": DEFAULT_MINER_SERVICE,
             "serviceState": service_state(DEFAULT_MINER_SERVICE),
