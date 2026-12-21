@@ -25,7 +25,7 @@ def winner_report(v):
 
 class FinalCollectionTest(unittest.TestCase):
     def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False,
-                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None):
+                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None, outage=None):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), parentDaa=103, palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
@@ -44,6 +44,15 @@ class FinalCollectionTest(unittest.TestCase):
             verified["tb1"]["execCertificate"], verified["tb1"]["panelCertificate"] = h(18), h(16)
         order = [h(i) for i in (9, 16, 8, 17, 18, 10, 2, 1)]
         scores = dict(zip(order, (100, 100, 101, 101, 102, 102, 103, 103)))
+        if outage:
+            checkpoint["genesis"] = report["genesis"] = verified["genesis"] = h(24)
+            report.pop("profileSha256")
+            verified.pop("profileSha256")
+            verified["winner"]["model"] = h(25)
+            verified["restart"] = dict(certificate=h(21), start=h(22), ready=h(23), startDaa=95,
+                                       certifiedDaa=90, **{"from": 95, "until": 98})
+            order[:0] = [h(21), h(22), h(23)]
+            scores.update({h(21): 90, h(22): 95, h(23): 96})
         if change:
             change(checkpoint, report, verified, scores)
 
@@ -59,18 +68,35 @@ class FinalCollectionTest(unittest.TestCase):
             report["committingChild"] = h(12)
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
         node = Mock()
-        node.call.return_value = dict(network="testnet-12")
+        node.call.return_value = dict(network="devnet-1" if outage else "testnet-12")
         with (patch.object(t12, "observe", side_effect=[fleet, after]) as observe,
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
                            side_effect=[json.dumps(report), json.dumps(verified)]) as reader):
+            if outage:
+                result = t12._collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, None, outage)
+                self.assertTrue(all(c.args[0][7:13] == outage["args"] for c in reader.call_args_list))
+                self.assertFalse((root / "report.json").exists())
+                return result
             result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json")
             self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
             self.assertEqual([call.kwargs for call in observe.call_args_list],
                              [dict(include_parent_daa=True, include_selected_daa=True)] * 2)
             return result
+
+    def test_outage_requires_same_model_and_accepted_emergency_window(self):
+        spec = dict(genesis=h(24), beforeBlue=0, model=h(25),
+                    args=["manifest", "digest", "economics", "--tb1-generation-rules", "rules", "pin"])
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.collect(root / "ok", outage=spec)
+            for field, value in (("beforeBlue", 1), ("model", h(20)), ("genesis", t12.GENESIS)):
+                with self.assertRaises(ValueError):
+                    self.collect(root / field, outage={**spec, field: value})
+            with self.assertRaisesRegex(ValueError, "emergency window"):
+                self.collect(root / "late", outage=spec, change=lambda c, r, v, s: v["restart"].update(until=95))
 
     def test_requires_native_winner_and_stable_four_node_result(self):
         with tempfile.TemporaryDirectory() as d:

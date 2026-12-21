@@ -63,7 +63,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
                 return Err("expected MANIFEST SHA256 RELEASE_PROFILE before command-specific arguments".into());
             };
             rest = remaining;
-            kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?
+            let mut private = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?;
+            if command == "--read-t12-hex64-final" {
+                if let [flag, rules, pin, tail @ ..] = rest {
+                    if flag == "--tb1-generation-rules" {
+                        private.install_isolated_tb1_generation_file(std::path::Path::new(rules), pin)?;
+                        rest = tail;
+                    }
+                }
+            }
+            private
         } else {
             if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
             let (params, digest) = public_profile::resolve(command, config.as_ref())?;

@@ -57,6 +57,14 @@ def verify_winner(winner, attempt):
 
 
 def collect(peers, child, claim, marker, attempt, fixture, directory, profile=None):
+    return _collect(peers, child, claim, marker, attempt, fixture, directory, profile, None)
+
+
+def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, isolated):
+    network, genesis, extra = ("testnet-12", GENESIS, [])
+    if isolated is not None:
+        network, genesis, extra = "devnet-1", hash64(isolated["genesis"]), isolated["args"]
+        require(genesis != GENESIS and profile is None, "incompatible isolated profile")
     for value in (child, claim, marker):
         hash64(value)
     require(re.fullmatch("[0-9a-f]{64}", attempt), "invalid EXEC attempt")
@@ -64,9 +72,9 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     expected_profile = sha256(public_profile_bytes(profile)).hexdigest() if profile else None
     before = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
     checkpoint = before["checkpoint"]
-    require(checkpoint["genesis"] == GENESIS, "wrong genesis")
+    require(checkpoint["genesis"] == genesis, "wrong genesis")
     for peer in peers:
-        require(peer.call("getBlockDagInfo")["network"] == "testnet-12", "wrong network")
+        require(peer.call("getBlockDagInfo")["network"] == network, "wrong network")
 
     directory.mkdir(parents=True, exist_ok=False)
     carriage_path = directory / "final-state.borsh"
@@ -89,8 +97,8 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
 
     final_block = save_block("final", carriage["parent"])
     committing_child = save_block("committing-child", child, False)
-    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", str(profile) if profile else "-", "testnet-12", str(carriage_path),
-               carriage["parent"], carriage["root"], checkpoint["palwCommitment"], claim, marker, attempt,
+    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", str(profile) if profile else "-", network, str(carriage_path),
+               carriage["parent"], carriage["root"], *extra, checkpoint["palwCommitment"], claim, marker, attempt,
                str(final_block), str(committing_child)]
     receipt = json.loads(subprocess.check_output(command))
     require(receipt["claim"] == claim and receipt["finalMarker"] == marker
@@ -151,15 +159,29 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     panel_close = save_block("panel-close", hash64(tb1["panelClose"]), False)
     panel_cert = save_block("panel-certificate", hash64(tb1["panelCertificate"]), False)
     path = [close, exec_cert, original, panel_close, panel_cert, approval, final_block, committing_child]
+    if isolated is not None:
+        restart = verified["restart"]
+        certificate = save_block("restart-certificate", hash64(restart["certificate"]), False)
+        start = save_block("restart", hash64(restart["start"]), False)
+        ready = save_block("joint-ready", hash64(restart["ready"]), False)
+        require(unsigned(restart["startDaa"]) == unsigned(headers[start]["daaScore"])
+                and unsigned(restart["from"]) <= restart["startDaa"] < unsigned(restart["until"])
+                and unsigned(restart["certifiedDaa"]) == unsigned(headers[certificate]["daaScore"])
+                and restart["certifiedDaa"] < restart["startDaa"]
+                and winner["model"] == isolated["model"], "wrong emergency window, receipt or model")
+        path = [certificate, start, ready, *path]
     blue = [headers[file]["blueScore"] for file in path]
     require(all(type(n) is int and 0 <= n < 2**64 for n in blue) and all(a < b for a, b in zip(blue, blue[1:])),
             "TB1 publications and Final evidence are out of selected-chain order")
+    if isolated is not None:
+        require(unsigned(isolated["beforeBlue"]) < blue[1], "recovery predates BFT shutdown")
     after = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):
         require(all(prior[key] == current[key] for key in ("peer", "importEpoch")), "peer changed during collection")
     result = dict(fleet=after, carriage=carriage, final=verified)
-    write_new(directory / "report.json", result)
+    if isolated is None:
+        write_new(directory / "report.json", result)
     return result
 
 
