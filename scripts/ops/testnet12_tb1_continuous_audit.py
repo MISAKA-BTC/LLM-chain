@@ -1,6 +1,6 @@
 """Read-only RFC-0006 §9.4 isolated evidence review. Never grants public acceptance."""
 import argparse
-from hashlib import sha256, blake2b
+from hashlib import sha256, blake2b, sha3_512
 import json
 from pathlib import Path
 import re
@@ -307,6 +307,10 @@ def generations(manifest, installed, initial, observers):
             next_duty = current.get('successor')
             need(next_duty and u(next_duty['keysRegistered']) > 0, 'no seventh generation preparation')
             require(1 <= next_duty['keysRegistered'] <= 4 and digest(next_duty['assignment']) not in assignments, 'reused seventh assignment')
+            require((current['stage'] == 'AwaitingSuccessorKeys') == (next_duty['keysRegistered'] < 4)
+                    and (current['stage'] == 'WaitingForService') == ('authority' in next_duty)
+                    and ('authority' in next_duty) == ('certificateBlock' in next_duty)
+                    and 'refusal' not in next_duty, 'inconsistent seventh generation stage')
             publication(chain, proposal, rows, 'ROLE', paid)
             key = digest(row['nextKeyTxid'])
             at, raw = chain.carrier(key)
@@ -469,6 +473,23 @@ def check_delivery(event, original):
         previous = history
 
 
+def check_successor_key(raw, genesis, assignment, bond, duty):
+    """Cross-check the selected CommonDutyKeyBinding against the inspected Holder grant."""
+    network = blake2b(struct.pack('<Q', 8)+b'devnet-1'+tb.digest(genesis, 64),
+                      key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+    end = 269+KEY_WIDTH
+    rows = end+3*64+2*4627
+    stride = KEY_WIDTH+4627
+    require(len(raw) == rows+3*stride and raw[:8] == b'TB1KEY02' and raw[8:72] == network
+            and raw[72:136].hex() == assignment and struct.unpack_from('<I', raw, 264)[0] == bond
+            and raw[268] < 4 and blake2b(raw[269:end]).hexdigest() == duty['worker'],
+            'different successor key domain, assignment or Holder')
+    channels = [sha3_512(b'MISAKA/TB1/common-role/channel-key/v2'+raw[pos:pos+KEY_WIDTH]).digest()
+                for pos in range(rows, len(raw), stride)]
+    require(b''.join(channels) == raw[end:end+3*64] and [c.hex() for c in channels] == duty['channels'],
+            'different authorized successor channels')
+
+
 def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
     bond = u(holder['bond'])
     terms, parent, prefix = mandate(holder, genesis)
@@ -518,6 +539,8 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
         if tid in chain.accepted:
             block, payload = chain.carrier(tid)
             check_lane(payload, lane, len(roots))
+            if payload.startswith(b'TB1KEY02'):
+                check_successor_key(payload, genesis, r['assignment'], bond, holder['inspected']['duty-keys']['terms'])
             tx = chain.transactions[tid][1]
             need(len(tx['outputs']) == 1, 'unsupported change layout')
             output = tx['outputs'][0]
@@ -618,13 +641,14 @@ def incident(kind, event, chain, trace, accounts, paid):
 
 def repetitions(rows, trace, limits):
     lengths = set()
+    expected = [entry['assignment'] for entry in trace] + [trace[-1]['nextKey'][2]]
     for replay in rows:
         need(len(replay) >= 6, 'replay too short')
         seen = set()
         for i, snapshot in enumerate(replay):
             assignment = digest(snapshot['assignment'])
             require(assignment not in seen and u(snapshot['generation']) == i+1
-                    and (i >= len(trace) or assignment == trace[i]['assignment'])
+                    and (i >= len(expected) or assignment == expected[i])
                     and u(snapshot['releasableCount']) == 0, 'repeated or leaking replay')
             seen.add(assignment)
             need(len(snapshot['pendingByBond']) == 8, 'incomplete exposure replay')

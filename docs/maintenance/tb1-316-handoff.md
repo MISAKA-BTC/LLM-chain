@@ -38,7 +38,7 @@ cargo test --locked --offline -p misaka-palw-remote --lib --features private-tb1
 
 ## 未実行の隔離実測
 
-1. [既存の無人監査](tb1-continuous-audit.md) に従い通常の有償 devnet-1 で1回の連続記録を採る。検証済み8候補の `verify.json` に `isolated316.splitChecked` と実空きを含める。6世代の全席、支払・確定釣銭・未解決残高・保管、各ROLEの期限と原本を照合する。G7 の準備はG6の正規ROLE結果と少なくとも1件の受理済み次鍵を必要とする。G7の開始完了は別判定。介入を含む記録や複数会期を合算しない。
+1. [既存の無人監査](tb1-continuous-audit.md) に従い通常の有償 devnet-1 で1回の連続記録を採る。検証済み8候補の `verify.json` に `isolated316.splitChecked` と実空きを含める。6世代の全席、支払・確定釣銭・未解決残高・保管、各ROLEの期限と原本を照合する。G7 の準備はG6の正規ROLE結果と少なくとも1件の受理済み次鍵を必要とする。G7の鍵数、証明書の有無とRPCの段階を照合する。選択された後継鍵の各支払いで、隔離網、割当、bond、委任された署名鍵とEXEC・PANEL・ROLE通信鍵を照合する。7代以上の反復再生ではG7の割当もこの準備記録と一致させる。G7の開始完了は別判定。介入を含む記録や複数会期を合算しない。
 2. 障害再生を無介入記録から分離する。未受付、支払だけ残る再編、通信断、再起動、IBD、委任期限切れの各 `before/during/after` に `signedBorshHex`（funded-action の先頭64 Bを除く本体）、その `signedSha256`、`sendId`（先頭64 Bのhex）、`sendJournal` を追加する。配列の各要素は `funded-send-{id}-{index}` の `id`、0始まりの `index`、8 Bの内容 `leHex`。送信観測は前回からの差分。選択枝の取引をBorshで再構成し、予約サイズ、原本の完全一致、履歴の前方一致、最大5回と1/2/4/8秒の間隔、期限後の停止を照合する。鍵や秘密資料は収集しない。
 3. 前任投票、短窓凍結投票、分担データの各TCP送信では、接続待ちの途中または部分書込の間に元の期限へ到達させる。次の書込が停止すること、短い受信を完全な原本として受理しないことを検査する。隔離世代規則下では、分担データの署名直後に先端を変え、再起動後に元の公開窓が復元した場合に限り、同一予約、同一メッセージ、同一鍵で検証した保存原本を使用する。原本と予約の片方だけが存在するときは署名しない。短窓凍結投票の永続予約後にも、元の署名条件を再確認する。
 4. Holder の debug target `kaspad::palw_tb1_holder::successor_timing` で `successor_key_sign_or_restore_us`、`handover_vote_sign_us`、`handover_vote_exchange_us`、`freeze_vote_connect_write_us`、`release_connect_write_us` を保存する。接続と書込の時間には失敗も含む。poll 時間は通信往復全体の時間ではない。
@@ -59,7 +59,7 @@ python3 -B scripts/ops/testnet12_tb1_original_timing.py "$EVENTS" --sha256 "$EVE
 
 ## 担当2の検査記録
 
-引継ぎ5ファイルのSHA256一致。Homebrew Python の `-B`、子プロセス起動とネットワーク接続を禁止する監査フック付きで次の discovery と同範囲の254件が合格（終了0、49.312秒）。模擬ログでCLIの終了0、1、2、3を確認。Rust 18ファイルは rustfmt 1.98.0 ツールチェーンで構文解析のみ。型検査、台帳上の受理、実際の余裕、公開発効と公開実証は未確認。
+引継ぎ5ファイルのSHA256一致。Homebrew Python の `-B`、子プロセス起動とネットワーク接続を禁止する監査フック付きで次の discovery と同範囲の255件が合格（終了0、48.996秒）。後継の網、割当、bond、署名鍵、各用途の通信鍵とG7再生割当を変更した記録の拒否を含む。模擬ログでCLIの終了0、1、2、3を確認。Rust 18ファイルは rustfmt 1.98.0 ツールチェーンで構文解析のみ。型検査、台帳上の受理、実際の余裕、公開発効と公開実証は未確認。
 
 ```sh
 PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest discover -s scripts/ops -p 'test_testnet12_tb1_*.py'
