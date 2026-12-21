@@ -84,12 +84,15 @@ pub enum Command {
         #[arg(long)]
         submit: bool,
     },
-    /// Sign exactly the specified nonce. Only --submit also sends the bytes.
+    /// Quote or sign exactly the specified nonce. Only --submit sends the bytes.
     Call {
         #[arg(long)]
         owner: Hash64,
-        #[arg(long)]
-        secret: PathBuf,
+        #[arg(long, required_unless_present = "quote_only", conflicts_with = "quote_only")]
+        secret: Option<PathBuf>,
+        /// Check the selected account and report maximum debit in wei without loading a key.
+        #[arg(long, conflicts_with = "submit")]
+        quote_only: bool,
         #[arg(long)]
         manifest: PathBuf,
         #[arg(long)]
@@ -334,6 +337,7 @@ impl Command {
             }
             Self::Call {
                 secret,
+                quote_only,
                 manifest,
                 submit,
                 ..
@@ -373,6 +377,21 @@ impl Command {
                     return Err(error("inactive or expired Falcon call"));
                 }
                 let quote = selected.check_call(pinned, network, &auth, &request, m.expires).map_err(error)?;
+                let summary = || json!({
+                    "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
+                    "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
+                    "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
+                    "maximumDebit":quote.maximum_debit, "unit":"wei"
+                });
+                if quote_only {
+                    if submit || secret.is_some() {
+                        return Err(error("quote-only cannot sign or submit"));
+                    }
+                    check().await?;
+                    println!("{}", summary());
+                    return Ok(());
+                }
+                let secret = secret.ok_or_else(|| error("missing Falcon key path"))?;
                 if submit {
                     use crate::eth::{parse_hex_u128, rpc_call};
                     if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")
@@ -399,18 +418,42 @@ impl Command {
                 if submit {
                     check().await?;
                     let id = crate::eth::rpc_call(ctx, "eth_sendRawTransaction", json!([wire]))?;
-                    println!(
-                        "{}",
-                        json!({"transactionId":id,"nonce":m.nonce,"selected":pinned,
-                            "wireBytes":quote.resources.wire_bytes,"intrinsicGas":quote.resources.intrinsic_gas,
-                            "verifications":quote.resources.verifications,"gasFeeCap":quote.gas_fee_cap,
-                            "maximumDebit":quote.maximum_debit})
-                    );
+                    let mut result = summary();
+                    result["transactionId"] = id;
+                    println!("{result}");
                 } else {
                     println!("{wire}")
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Command;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Wallet {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn falcon_quote_never_takes_a_secret_or_submits() {
+        let owner = "01".repeat(64);
+        let parse = |args: &[&str]| {
+            let base = ["falcon", "call", "--owner", owner.as_str(), "--manifest", "input.json"];
+            Wallet::try_parse_from(base.into_iter().chain(args.iter().copied()))
+        };
+        let quote = parse(&["--quote-only"]).unwrap();
+        assert!(matches!(quote.command, Command::Call { quote_only: true, submit: false, secret: None, .. }));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--quote-only", "--secret", "test.key"]).is_err());
+        assert!(parse(&["--quote-only", "--submit"]).is_err());
+        assert!(parse(&["--secret", "test.key"]).is_ok());
+        assert!(parse(&["--secret", "test.key", "--submit"]).is_ok());
     }
 }
