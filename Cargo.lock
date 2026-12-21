@@ -3978,6 +3978,7 @@ dependencies = [
  "criterion",
  "faster-hex 0.10.1",
  "fips205",
+ "flate2",
  "futures-util",
  "getrandom 0.2.15",
  "itertools 0.13.0",

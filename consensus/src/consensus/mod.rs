@@ -316,6 +316,46 @@ impl Consensus {
         round
     }
 
+    fn read_model_metadata<T>(
+        &self, parent: BlockHash, model: BlockHash, anchor: BlockHash,
+        read: impl FnOnce(Option<kaspa_consensus_core::palw_tb1::mad2_admission::metadata::Scope>, u64) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        use kaspa_consensus_core::palw_tb1::mad2_admission::metadata::Scope;
+        use std::io::{Error, ErrorKind};
+        let pending = || Error::new(ErrorKind::WouldBlock, "metadata selected state unavailable");
+        let epoch = || {
+            let (status, stable) = self.pruning_import_status().map_err(Error::other)?;
+            if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported
+                || !self.is_pruning_point_anticone_fully_synced() {
+                return Err(pending());
+            }
+            Ok(status.epoch)
+        };
+        let before = epoch()?;
+        let result = self.read_holder_state(parent, |state, _| {
+            let point = state.last_point().filter(|p| p.block == parent).ok_or_else(pending)?;
+            let header = self.get_header(anchor).map_err(Error::other)?;
+            let precedes = |a, b| -> std::io::Result<bool> {
+                if a == b { return Ok(true); }
+                self.is_chain_ancestor_of(a, b).map_err(Error::other)
+            };
+            if header.hash != anchor || !precedes(anchor, parent)? {
+                return Err(Error::new(ErrorKind::InvalidData, "metadata anchor outside selected chain"));
+            }
+            let selected = Scope::at_anchor(state, &self.config.params, model, anchor, header.daa_score)?;
+            if let Some(scope) = &selected {
+                for block in [Some(scope.authority), scope.decision_block].into_iter().flatten() {
+                    if !precedes(block, anchor)? {
+                        return Err(Error::new(ErrorKind::InvalidData, "metadata anchor predates selected assignment"));
+                    }
+                }
+            }
+            read(selected, point.daa_score)
+        })?;
+        if epoch()? != before || self.get_sink() != parent { return Err(pending()); }
+        Ok(result)
+    }
+
     fn read_funded_tb1_state<T>(&self, tip: BlockHash, read: impl FnOnce(
         &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         &mut dyn FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
@@ -3623,6 +3663,21 @@ impl ConsensusApi for Consensus {
                     .map(|entry| entry.map(|v| v.amount)).map_err(std::io::Error::other)
             })?;
             Ok(funded.then_some(review))
+        })
+    }
+
+    fn palw_model_metadata_scope(
+        &self, parent: BlockHash, model: BlockHash, anchor: BlockHash,
+    ) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::mad2_admission::metadata::Scope>> {
+        self.read_model_metadata(parent, model, anchor, |scope, _| Ok(scope))
+    }
+
+    fn palw_verify_model_metadata(
+        &self, parent: BlockHash, model: BlockHash, bundle: &kaspa_consensus_core::palw_tb1::mad2_admission::metadata::Bundle,
+    ) -> std::io::Result<BlockHash> {
+        self.read_model_metadata(parent, model, bundle.draft.scope.anchor, |scope, daa| {
+            let selected = scope.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no selected metadata assignment"))?;
+            bundle.verify(&selected, daa)
         })
     }
 
