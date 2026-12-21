@@ -74,3 +74,20 @@ class Capture(TestCase):
     def test_paused_market(self):
         next(iter(self.models.values()))["burnPaused"] = True
         self.reject()
+
+    def test_verify_saved_fleet_and_detect_replaced_inputs(self):
+        anchor, models = self.run_capture()
+        def check():
+            return subject.verify_saved(self.out, self.nodes, b"", b"{}", b"")
+        self.assertEqual(check(), (anchor, models))
+        for name, raw in (("car3.bin", b"else"), ("models.json", json.dumps(models[:1]).encode()),
+                          ("anchor.json", b"{}"), ("prior.json", b"{ }")):
+            path = self.out / name
+            original = path.read_bytes()
+            path.write_bytes(raw)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check()
+            path.write_bytes(original)
+        self.nodes[1]["importEpoch"] += 1
+        with self.assertRaisesRegex(ValueError, "observation"):
+            check()

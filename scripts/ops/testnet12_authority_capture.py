@@ -15,6 +15,17 @@ from testnet12_public_fence_preflight import require
 from testnet12_tb1_rc3 import pins
 
 
+def _authorized(snap, roster):
+    require(len(set(roster)) == 7 and set(snap["models"]) == set(roster)
+            and all(type(row["miningAuthorized"]) is bool for row in snap["models"].values()),
+            "missing model observation")
+    models = [m for m in sorted(roster) if snap["models"][m]["miningAuthorized"] is True]
+    require(models and all(snap["models"][m]["marketExists"] is True
+                           and all(snap["models"][m][k] is False for k in ("stopped", "burnPaused", "marketMigrationPending"))
+                           for m in models), "missing or conflicting authorized markets")
+    return models
+
+
 def capture(directory, clients, expected, original, profile, release):
     """Use a fresh directory. Only a complete capture receives a receipt and anchor."""
     prior, _ = pins(original, profile, release)
@@ -24,10 +35,7 @@ def capture(directory, clients, expected, original, profile, release):
     require(len({n["peer"] for n, _ in reads}) == 4 and all(same(s, snap) for _, s in reads),
             "different censuses or repeated peer")
     point = snap["point"]
-    models = [m for m in roster if snap["models"][m]["miningAuthorized"] is True]
-    require(models and all(snap["models"][m]["marketExists"] is True
-                           and all(snap["models"][m][k] is False for k in ("stopped", "burnPaused", "marketMigrationPending"))
-                           for m in models), "missing or conflicting authorized markets")
+    models = _authorized(snap, roster)
     dest = Path(directory)
     dest.mkdir(mode=0o700)
 
@@ -74,3 +82,46 @@ def capture(directory, clients, expected, original, profile, release):
                               profileSha256=sha256(profile).hexdigest(), deploymentAuthorized=False, signingAuthorized=False))
     save("anchor.json", anchor)
     return anchor, models
+
+
+def verify_saved(directory, expected, original, profile, release):
+    """Recheck the four stored observations before native replay. No new RPC or signing."""
+    root = Path(directory)
+    def load(name):
+        return document((root / name).read_bytes())
+
+    prior, _ = pins(original, profile, release)
+    receipt, report = load("receipt.json"), load("checkpoint.json")
+    cp, nodes = report["checkpoint"], report["nodes"]
+    reads = load("census.json")["observations"]
+    require(len(expected) == len(nodes) == len(reads) == len(receipt["carriages"]) == 4
+            and len({p["peer"] for p in expected}) == 4, "expected four independent sources")
+    require((root / "prior.json").read_bytes() == profile
+            and receipt["profileSha256"] == sha256(profile).hexdigest()
+            and receipt["signingAuthorized"] is False and receipt["deploymentAuthorized"] is False
+            and all(cp[k] == v for k, v in prior.items()), "different predecessor or receipt")
+    parent, view = receipt["parent"], reads[0][1]
+    require(all(same(view["point"][k], cp[k]) for k in
+                ("block", "parent", "daa", "blue", "palwCommitment", "utxoCommitment"))
+            and cp["parent"] == parent["block"] and cp["parentDaa"] == parent["daa"] <= cp["daa"]
+            and parent["blue"] < cp["blue"] and cp["parentStateRoot"] == cp["palwCommitment"],
+            "different selected pair")
+    anchor = dict(block=parent["block"], daa_score=parent["daa"], blue_score=parent["blue"],
+                  palw_state=cp["palwCommitment"])
+    require(same(load("anchor.json"), anchor), "replaced anchor")
+    roster = {row["classId"] for row in document(REFERENCE.read_bytes())["classes"]}
+    authorized = _authorized(view, roster)
+    require(same(json.loads((root / "models.json").read_bytes()), authorized), "incomplete or repeated model")
+    for i, (pin, node, (who, snapshot), record) in enumerate(zip(expected, nodes, reads, receipt["carriages"], strict=True)):
+        require(same(pin, who) and all(same(node[k], v) for k, v in pin.items())
+                and all(pin[k] == v for k, v in prior.items()) and same(snapshot, view), "changed observation")
+        path = root / f"car{i}.bin"
+        require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 64 << 20,
+                "unavailable or oversized carriage")
+        with path.open("rb") as stream:
+            data = stream.read((64 << 20) + 1)
+        require(len(data) <= 64 << 20, "oversized carriage")
+        require(same(record, receipt["carriages"][0]) and same(record, dict(
+            parent=anchor["block"], root=anchor["palw_state"], bytes=len(data), sha256=sha256(data).hexdigest())),
+            "different saved carriage")
+    return anchor, authorized

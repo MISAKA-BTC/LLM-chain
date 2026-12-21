@@ -126,6 +126,23 @@ mod tests {
         assert_eq!(restored.consensus_params_id(), next.consensus_params_id());
     }
 
+    fn complete_roster(observed: &[Hash64], selected: impl Iterator<Item = Hash64>) -> bool {
+        use std::collections::BTreeSet;
+        let unique = observed.iter().copied().collect::<BTreeSet<_>>();
+        !unique.is_empty() && unique.len() == observed.len() && unique == selected.collect::<BTreeSet<_>>()
+    }
+
+    #[test]
+    fn autonomous_t12_requires_the_entire_authorized_roster_once() {
+        let (a, b) = (Hash64::from_u64_word(1), Hash64::from_u64_word(2));
+        let authorized = || [a, b].into_iter();
+        assert!(complete_roster(&[b, a], authorized()));
+        assert!(!complete_roster(&[a], authorized()));
+        assert!(!complete_roster(&[a, b, a], authorized()));
+        assert!(!complete_roster(&[a, b], [a].into_iter()));
+        assert!(!complete_roster(&[], std::iter::empty()));
+    }
+
     #[test]
     #[ignore = "requires the authenticated four-node pre-cut capture"]
     fn autonomous_t12_selected_preflight() {
@@ -141,11 +158,23 @@ mod tests {
         let selected: CapacityAnchorV1 = serde_json::from_slice(&load("anchor.json")).unwrap();
         let at = std::env::var("T12_AUTHORITY_DAA").unwrap().parse::<u64>().unwrap();
         let models: Vec<Hash64> = serde_json::from_slice(&load("models.json")).unwrap();
-        assert!(!models.is_empty());
+        use sha2::{Digest as _, Sha256};
+        let receipt: serde_json::Value = serde_json::from_slice(&load("receipt.json")).unwrap();
+        assert_eq!(receipt["profileSha256"], format!("{:x}", Sha256::digest(load("prior.json"))));
+        assert_eq!(receipt["carriages"].as_array().unwrap().len(), 4);
+        assert_eq!(receipt["parent"]["block"], selected.block.to_string());
+        assert_eq!(receipt["parent"]["daa"], selected.daa_score);
+        assert_eq!(receipt["parent"]["blue"], selected.blue_score);
         let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else { panic!("expected native T12") };
         let mut candidate = None;
         for i in 0..4 {
             let raw = load(&format!("car{i}.bin"));
+            let record = &receipt["carriages"][i];
+            assert_eq!(record, &receipt["carriages"][0]);
+            assert_eq!(record["bytes"], raw.len());
+            assert_eq!(record["sha256"], format!("{:x}", Sha256::digest(&raw)));
+            assert_eq!(record["parent"], selected.block.to_string());
+            assert_eq!(record["root"], selected.palw_state.to_string());
             let car = retain_native_carriage_decode_v1(selected.block, &raw, || borsh::from_slice::<PalwStateCarriageV2>(&raw)).unwrap();
             drop(raw);
             let state = car.try_restore_checked_v1(
@@ -161,6 +190,12 @@ mod tests {
             overrides.palw_t12_model_authority = Some(fence);
             let next = palw_t12_shipped_params().override_params(overrides).unwrap();
             let end = state.model_governance_profile_at(&prior, selected.daa_score).unwrap().service_until_exclusive;
+            let authorized = state.classes_iter().filter_map(|(model, _)| {
+                state.model_mining_authorized_at_cut(*model, selected.daa_score, prior.palw_current_protocol_cut()).then_some(*model)
+            });
+            assert!(complete_roster(&models, authorized), "RPC and committed parent disagree on authorized models");
+            state.check_gc2_configured_state(&next).unwrap();
+            state.check_moe3_funding_policy(&next).unwrap();
             for model in &models {
                 let authorized = |daa| state.model_mining_authorized_at_cut(*model, daa, next.palw_current_protocol_cut());
                 assert!(authorized(selected.daa_score) && authorized(at) && authorized(at.max(end)));
