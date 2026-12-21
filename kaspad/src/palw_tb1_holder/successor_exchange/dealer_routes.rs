@@ -1,6 +1,10 @@
 //! Local scheduling of the existing successor VSS routes. A turn is one
 //! outbound connection attempt. It never grants a transfer or marks it done.
-use std::{cmp::Reverse, io};
+use std::{
+    cmp::Reverse,
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
 
 type Cut = (u64, u64);
 type Windows = [Option<Cut>; 3];
@@ -83,8 +87,56 @@ pub(crate) fn open_deadlines(cuts: [Cut; 3], blue: u64, daa: u64) -> Windows {
     cuts.map(|cut| (blue < cut.0 && daa < cut.1).then_some(cut))
 }
 
+pub(super) const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
+// At most one run of ordinary turns before the fifth (fairness) turn,
+// and at most one connect + handshake budget in local monotonic time.
+// No sleeping, persisted state, or change to Blue / DAA eligibility.
+const BYPASS_TURNS: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct Retry {
+    since: Instant,
+    bypasses: u8,
+}
+
+impl Retry {
+    fn yield_to_others(self, now: Instant) -> bool {
+        self.bypasses < BYPASS_TURNS && now.saturating_duration_since(self.since) < SOCKET_TIMEOUT * 2
+    }
+}
+
+// Observe only the socket underneath the authenticated transfer. Errors
+// returned by local custody reads or the persistence callback are not
+// evidence that the remote endpoint timed out.
+struct SocketIo<'a, S> {
+    stream: &'a mut S,
+    routes: &'a mut Outbound,
+    index: Option<usize>,
+}
+
+impl<S: Read> Read for SocketIo<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.routes.socket_result(self.index, self.stream.read(buf))
+    }
+}
+
+impl<S: Write> Write for SocketIo<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.routes.socket_result(self.index, self.stream.write(buf))
+    }
+    fn write_vectored(&mut self, buf: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.routes.socket_result(self.index, self.stream.write_vectored(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.routes.socket_result(self.index, self.stream.flush())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Outbound {
+    // A seat names the same endpoint across all three purposes only
+    // within this assignment. begin_assignment resets the entire scheduler.
+    retries: [Option<Retry>; 4],
     cursor: [usize; 3],
     // Slots skipped for a missing local dealer row, never completed transfers.
     deferred: [u64; 3],
@@ -93,18 +145,75 @@ pub(crate) struct Outbound {
 }
 
 impl Outbound {
+    pub(super) fn socket_result<T>(&mut self, index: Option<usize>, result: io::Result<T>) -> io::Result<T> {
+        if let Some(i) = index
+            && let Err(error) = &result
+            && error.kind() == io::ErrorKind::TimedOut
+        {
+            self.timed_out(i, Instant::now());
+        }
+        result
+    }
+
+    fn timed_out(&mut self, i: usize, now: Instant) {
+        self.retries[i % 4] = Some(Retry { since: now, bypasses: 0 });
+    }
+
+    pub(super) fn socket<'a, S: Read + Write>(&'a mut self, index: Option<usize>, stream: &'a mut S) -> impl Read + Write + 'a {
+        SocketIo { stream, routes: self, index }
+    }
+
     #[cfg(test)]
     fn next(&mut self, seat: usize, done: &[bool; 120], open: Windows) -> Option<usize> {
         self.next_ready(seat, done, open, |_, _| Ok(true)).unwrap()
     }
 
-    pub(super) fn next_ready(
+    #[cfg(test)]
+    fn next_ready(
         &mut self,
         seat: usize,
         done: &[bool; 120],
         open: Windows,
-        mut row_available: impl FnMut(usize, usize) -> io::Result<bool>,
+        row_available: impl FnMut(usize, usize) -> io::Result<bool>,
     ) -> io::Result<Option<usize>> {
+        self.next_at(Instant::now(), seat, done, open, row_available)
+    }
+
+    #[cfg(test)]
+    fn next_at(
+        &mut self,
+        now: Instant,
+        seat: usize,
+        done: &[bool; 120],
+        open: Windows,
+        row_available: impl FnMut(usize, usize) -> io::Result<bool>,
+    ) -> io::Result<Option<usize>> {
+        self.select(now, seat, done, open, row_available, || Ok(false))
+    }
+
+    fn bypass(&mut self, yielding: [bool; 4]) {
+        for (peer, retry) in self.retries.iter_mut().enumerate() {
+            if yielding[peer]
+                && let Some(retry) = retry
+            {
+                retry.bypasses += 1;
+            }
+        }
+    }
+
+    pub(super) fn select(
+        &mut self,
+        now: Instant,
+        seat: usize,
+        done: &[bool; 120],
+        open: Windows,
+        mut row_available: impl FnMut(usize, usize) -> io::Result<bool>,
+        mut accept_pending: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<Option<usize>> {
+        let mut yielding = self.retries.map(|retry| retry.is_some_and(|r| r.yield_to_others(now)));
+        // A failed peer can come due every fifth attempt. Never give its
+        // probe priority on the turn reserved for a long-waiting purpose.
+        let probe = self.retries.map(|retry| self.turn != 4 && retry.is_some_and(|r| r.bypasses > 0));
         // Five phases of eight slots per purpose. Only a local cross-check
         // sender needs the dealer's row. Do not read custody for unselected
         // purposes or use a volatile completion bit as proof of custody.
@@ -116,10 +225,11 @@ impl Outbound {
                     .map(|step| (self.cursor[p] + step) % 40)
                     .filter(|&slot| {
                         let i = slot / 8 * 24 + p * 8 + slot % 8;
-                        i % 4 > seat && !done[i] && blocked[p] & (1 << slot) == 0
+                        i % 4 > seat && !yielding[i % 4] && !done[i] && blocked[p] & (1 << slot) == 0
                     })
-                    // Revisit skipped sends as soon as their row arrives.
-                    .min_by_key(|&slot| self.deferred[p] & (1 << slot) == 0)
+                    // Preserve purpose fairness. Give a bypassed peer one
+                    // probe on re-entry, then resume the normal route sweep.
+                    .min_by_key(|&slot| (!probe[slot % 4], self.deferred[p] & (1 << slot) == 0))
             });
             // Blue first, DAA on a tie. Every fifth attempt serves the
             // longest waiting purpose even when the earliest peer is down.
@@ -129,7 +239,20 @@ impl Outbound {
             } else {
                 pending.min_by_key(|&p| (open[p], Reverse(self.waited[p])))
             };
-            let Some(p) = chosen else { return Ok(None) };
+            let Some(p) = chosen else {
+                // Seat 2 can only dial seat 3. Let an already queued lower
+                // seat proceed within the same bound. With no alternative
+                // reuse this turn, retaining the same cuts and row probes.
+                if yielding.contains(&true) {
+                    if accept_pending()? {
+                        self.bypass(yielding);
+                        return Ok(None);
+                    }
+                    yielding.fill(false);
+                    continue;
+                }
+                return Ok(None);
+            };
             let slot = choices[p].expect("selected pending route");
             let phase = slot / 8;
             let i = phase * 24 + p * 8 + slot % 8;
@@ -156,8 +279,14 @@ impl Outbound {
             for (q, wait) in self.waited.iter_mut().enumerate() {
                 *wait = if q == p || choices[q].is_none() { 0 } else { wait.saturating_add(1) };
             }
+            self.retries[i % 4] = None;
+            self.bypass(yielding);
             self.deferred[p] &= !(1 << slot);
-            self.cursor[p] = (slot + 1) % 40;
+            // A priority probe may jump over other ready slots. Leave the
+            // normal sweep in place so repeated probes never skip those slots.
+            if !probe[i % 4] || route.is_err() {
+                self.cursor[p] = (slot + 1) % 40;
+            }
             return route;
         }
     }
@@ -367,6 +496,178 @@ mod tests {
             assert_eq!(error.kind(), if missing { io::ErrorKind::Other } else { io::ErrorKind::InvalidData });
             assert_eq!(routes.next(1, &done, open), Some(pull));
         }
+    }
+
+    #[test]
+    fn stalled_peer_costs_fewer_timeouts_and_recovers_in_the_same_assignment() {
+        // Seat 1 opens to 2 and 3. Only 3 fails. Compare the same scheduler
+        // with and without timeout feedback, with no real clocks or sockets.
+        // Count rows and checks for reachable dealers 0..=2 on peer 2.
+        let run = |feedback| {
+            let start = Instant::now();
+            let mut elapsed = Duration::ZERO;
+            let mut done = [false; 120];
+            let mut routes = Outbound::default();
+            let open = [None, Some(CUTS[1]), None];
+            let mut failures = 0;
+            let mut healthy = 0;
+            for _ in 0..20 {
+                let i = routes.next_at(start + elapsed, 1, &done, open, |_, dealer| Ok(dealer != 3)).unwrap().unwrap();
+                assert!(i / 24 <= 3);
+                if i % 4 == 3 {
+                    elapsed += SOCKET_TIMEOUT;
+                    failures += 1;
+                    if feedback {
+                        routes.timed_out(i, start + elapsed);
+                    }
+                } else {
+                    assert_eq!(i % 4, 2);
+                    assert!(!std::mem::replace(&mut done[i], true));
+                    healthy += 1;
+                }
+                elapsed += after_transfer(None);
+                if healthy == 8 {
+                    break;
+                }
+            }
+            assert_eq!(healthy, 8);
+            // Peer 3 returns with the original rows. No route was marked
+            // complete by a timeout or bypass. Each remaining slot runs once.
+            for _ in healthy..20 {
+                let i = routes.next_at(start + elapsed, 1, &done, open, |_, _| Ok(true)).unwrap().unwrap();
+                assert!(!std::mem::replace(&mut done[i], true));
+            }
+            assert_eq!(routes.next(1, &done, open), None);
+            (failures, elapsed)
+        };
+        assert_eq!(run(false), (7, Duration::from_millis(21500)));
+        assert_eq!(run(true), (2, Duration::from_millis(9000)));
+    }
+
+    #[test]
+    fn bypass_is_per_endpoint_across_purposes_and_bounded_by_turns_or_local_time() {
+        let start = Instant::now();
+        for by_clock in [false, true] {
+            let mut routes = Outbound::default();
+            let mut done = [false; 120];
+            let open = open_deadlines(CUTS, 3270, 1630);
+            let failed = routes.next_at(start, 1, &done, open, |_, _| Ok(true)).unwrap().unwrap();
+            assert_eq!(failed % 4, 2);
+            routes.timed_out(failed, start);
+            for _ in 0..if by_clock { 1 } else { BYPASS_TURNS } {
+                let i = routes.next_at(start, 1, &done, open, |_, _| Ok(true)).unwrap().unwrap();
+                assert_eq!(i % 4, 3);
+                done[i] = true;
+            }
+            let now = if by_clock { start + SOCKET_TIMEOUT * 2 } else { start };
+            let probe = routes.next_at(now, 1, &done, open, |_, _| Ok(true)).unwrap().unwrap();
+            assert_eq!(probe % 4, 2);
+            assert!(routes.retries[2].is_none());
+        }
+    }
+
+    #[test]
+    fn periodic_timeouts_cannot_capture_the_fairness_turn_or_skip_a_ready_route() {
+        let now = Instant::now();
+        let open = open_deadlines(CUTS, 3270, 1630);
+        for failed in 1..4 {
+            for turn in 0..5 {
+                let mut routes = Outbound { turn, ..Default::default() };
+                let mut visited = [false; 120];
+                // Keep every route pending, including healthy peers' work.
+                // Exercise each possible alignment with the fifth turn.
+                for _ in 0..300 {
+                    let i = routes.next_at(now, 0, &[false; 120], open, |_, _| Ok(true)).unwrap().unwrap();
+                    if i % 4 == failed {
+                        routes.timed_out(i, now);
+                    } else {
+                        visited[i] = true;
+                    }
+                }
+                for (i, seen) in visited.into_iter().enumerate() {
+                    assert_eq!(seen, i % 4 != 0 && i % 4 != failed, "peer={failed} turn={turn} route={i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sole_stalled_outbound_yields_to_queued_ingress_but_keeps_a_bounded_retry() {
+        let now = Instant::now();
+        let mut routes = Outbound::default();
+        let open = [None, Some(CUTS[1]), None];
+        let done = [false; 120];
+        let first = routes.next(2, &done, open).unwrap();
+        routes.timed_out(first, now);
+        for _ in 0..BYPASS_TURNS {
+            assert_eq!(routes.select(now, 2, &done, open, |_, _| Ok(true), || Ok(true)).unwrap(), None);
+        }
+        assert_eq!(routes.turn, 1);
+        let probe = routes.select(now, 2, &done, open, |_, _| Ok(true), || panic!("retry due")).unwrap().unwrap();
+        assert_eq!(probe % 4, 3);
+        routes.timed_out(probe, now);
+        let retry = routes.select(now, 2, &done, open, |_, _| Ok(true), || Ok(false)).unwrap().unwrap();
+        assert_eq!(retry % 4, 3);
+        assert_eq!(routes.turn, 3);
+    }
+
+    #[test]
+    fn unavailable_alternative_does_not_waste_a_turn_or_reopen_a_cut() {
+        let mut routes = Outbound::default();
+        let mut done = [true; 120];
+        let start = Instant::now();
+        let panel = local_route_index(1, 1, 1, 3, 0);
+        let exec = local_route_index(1, 0, 1, 2, 1);
+        done[panel] = false;
+        done[exec] = false;
+        done[local_route_index(1, 0, 0, 1, 0)] = false;
+        routes.timed_out(panel, start);
+        let open = open_deadlines(CUTS, 3270, 1630);
+        let mut probes = 0;
+        let next = routes
+            .next_at(start, 1, &done, open, |_, _| {
+                probes += 1;
+                Ok(false)
+            })
+            .unwrap();
+        assert_eq!(next, Some(panel));
+        assert_eq!((probes, routes.turn), (1, 1));
+        routes.timed_out(panel, start);
+        for (blue, daa) in [(3330, 1630), (3270, 1850)] {
+            assert_eq!(routes.next_at(start, 1, &done, open_deadlines(CUTS, blue, daa), |_, _| Ok(false)).unwrap(), None);
+        }
+        assert_eq!(routes.turn, 1);
+    }
+
+    #[test]
+    fn only_outbound_socket_timeouts_change_peer_scheduling() {
+        struct Silent;
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+        impl Write for Silent {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::TimedOut.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut routes = Outbound::default();
+        let mut socket = Silent;
+        assert!(routes.socket(None, &mut socket).read_exact(&mut [0]).is_err());
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::NotFound, io::ErrorKind::WouldBlock, io::ErrorKind::ConnectionRefused]
+        {
+            assert_eq!(routes.socket_result::<()>(Some(9), Err(kind.into())).unwrap_err().kind(), kind);
+        }
+        assert!(routes.retries.iter().all(Option::is_none));
+        let timeout = io::ErrorKind::TimedOut;
+        assert_eq!(routes.socket(Some(9), &mut socket).read_exact(&mut [0]).unwrap_err().kind(), timeout);
+        assert_eq!(routes.socket(Some(14), &mut socket).write_all(&[0]).unwrap_err().kind(), timeout);
+        assert_eq!(routes.socket_result::<()>(Some(11), Err(timeout.into())).unwrap_err().kind(), timeout);
+        assert_eq!(routes.retries.map(|r| r.is_some()), [false, true, true, true]);
     }
 
     #[test]

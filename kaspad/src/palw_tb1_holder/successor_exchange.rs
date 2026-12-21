@@ -685,7 +685,7 @@ impl Exchange {
             PollTiming::mark(timing, "early-ingress");
             match self.ingress_turns.accept_early(self.listener.accept())? {
                 Some((socket, _)) => {
-                    let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
+                    let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
                     let mut header = [0; 4];
                     stream.read_exact(&mut header)?;
                     let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
@@ -846,23 +846,29 @@ impl Exchange {
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes, isolated));
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
-        let next = if incoming.is_none() {
-            self.routes.next_ready(slot, &self.done, open, |p, dealer| {
-                common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage)
-            })?
-        } else {
-            None
-        };
-        let socket = if incoming.is_none() && ingress_turn.accept_after_local(next) {
-            match self.listener.accept() {
-                Ok((s, _)) => Some(s),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
-                Err(e) => return Err(e),
+        let mut socket = None;
+        let mut can_accept = incoming.is_none();
+        // Try the nonblocking listener at most once after local work. An
+        // accepted connection uses the sole exchange slot even on failure.
+        let mut accept = |next| -> io::Result<bool> {
+            if !ingress_turn.accept_after_local(next) || !std::mem::take(&mut can_accept) {
+                return Ok(false);
             }
+            match self.listener.accept() {
+                Ok((s, _)) => { socket = Some(s); Ok(true) }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+                Err(e) => Err(e),
+            }
+        };
+        let next = if incoming.is_none() {
+            self.routes.select(Instant::now(), slot, &self.done, open, |p, dealer| {
+                common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage)
+            }, || accept(None))?
         } else {
             None
         };
-        let timeout = Duration::from_secs(2);
+        accept(next)?;
+        let timeout = dealer_routes::SOCKET_TIMEOUT;
         let (mut inbound, header, index) = if let Some((stream,h)) = incoming {
             PollTiming::mark(timing, "common-ingress-pending");
             (Some(stream),h,None)
@@ -938,8 +944,9 @@ impl Exchange {
         let Some(mut stream) = dealer_routes::current_stream(inbound, current, || {
             PollTiming::mark(timing, "vss-outbound-connect");
             let peer = sender.max(r);
-            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-            stream.write_all(&header)?;
+            let socket = self.routes.socket_result(index, TcpStream::connect_timeout(&peers[peer], timeout))?;
+            let mut stream = TimedStream::new(socket, timeout)?;
+            self.routes.socket_result(index, stream.write_all(&header))?;
             Ok(stream)
         })? else { return result };
         PollTiming::mark(timing, match (index.is_some(), purpose) {
@@ -951,7 +958,7 @@ impl Exchange {
             (false, RecoveryPurpose::Role) => "vss-role-inbound",
         });
         misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
-            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut stream,
+            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream),
         )?;
         // Both endpoints observe the same directed transfer. Incoming peers
         // occupy lower peer indexes, which the outgoing scheduler never scans.
