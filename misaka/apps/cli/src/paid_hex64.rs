@@ -604,10 +604,14 @@ pub fn review_final(
     if (daa < deadline && !post_final) || state.tb1_exec_certificate(source.reference.close).is_none() {
         return wait_for_final(state, parent, source, close);
     }
-    source.reference.check_parent_reservation(state, daa)?;
+    let selected = state.last_point().filter(|point| point.block == parent).ok_or("Final review parent changed")?;
+    let ready = final_reservation_ready(selected.daa_score, daa, |at| source.reference.check_parent_reservation(state, at))?;
     // Follow the same Original-bound consumption lookup as Final admission.
     // A GC2 container label alone does not identify the accepted attempt.
     source.reference.check_parent_unspent(state)?;
+    if !ready {
+        return wait_for_final(state, parent, source, close);
+    }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
@@ -615,6 +619,22 @@ pub fn review_final(
         return Ok(marker);
     }
     wait_for_final(state, parent, source, close)
+}
+
+// A merge can cross the EXEC or deferred award expiry in the template
+// alone. Recheck the exact same reservation on the committed parent. This
+// can only defer review, never authorize the late template or move a cutoff.
+fn final_reservation_ready(
+    parent_daa: u64, candidate_daa: u64, check: impl Fn(u64) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    if candidate_daa < parent_daa {
+        return Err("Final candidate predates its selected parent");
+    }
+    match check(candidate_daa) {
+        Ok(()) => Ok(true),
+        Err(_) if parent_daa < candidate_daa && check(parent_daa).is_ok() => Ok(false),
+        Err(reason) => Err(reason),
+    }
 }
 
 fn wait_for_final(
@@ -2878,6 +2898,28 @@ mod miner_funding_tests {
 #[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn final_waits_only_for_a_candidate_expiry_with_the_original_reservation_still_open() {
+        for (exec, award) in [(20, 24), (24, 20), (20, 20)] {
+            let check = |daa| {
+                if daa >= award { return Err("award expired"); }
+                if daa >= exec { return Err("EXEC expired"); }
+                Ok(())
+            };
+            for candidate in [20, 25] {
+                assert_eq!(final_reservation_ready(19, candidate, check), Ok(false));
+            }
+            // A later template may still use the last eligible DAA.
+            assert_eq!(final_reservation_ready(19, 19, check), Ok(true));
+            assert_eq!(final_reservation_ready(20, 20, check), Err(check(20).unwrap_err()));
+            assert!(final_reservation_ready(20, 25, check).is_err());
+            assert!(final_reservation_ready(20, 19, check).is_err());
+        }
+        for reason in ["missing reservation", "wrong slot", "consumed"] {
+            assert_eq!(final_reservation_ready(19, 20, |_| Err(reason)), Err(reason));
+        }
+    }
 
     #[test]
     fn pending_court_cannot_extend_the_inclusive_final_deadline() {
