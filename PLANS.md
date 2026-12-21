@@ -5457,3 +5457,10 @@ Linux gate407-d153a6f22 の combined-remote322 は28＋4件合格、release.prob
 - af0263139d は旧EVM試験2か所の初期化漏れで終了101。96187d0c01 は当該2か所で移行前を明示。Mac core 482合格、9除外、終了0。実行物SHA256 7a624b85915267cd277f478ad40fb27e7bc011a2792d8c19bc1c5e07de3fc164。除外から同一実行物で初回枠関連3、BFT前版1、隔離TB1世代規則1、旧Qwen/基盤移行1が合格。Qwen 10,000単位、基盤198単位・未決21件、journal 18件、復元root一致。BFT移行直前4台の選択親実証は未実行。
 - 016414be14 のDAA 33,240保存親からの旧版再生では初回配賦は33,520、初回枠なしで1ブロック・満額320,084,650,080 sompiの両方を初めて満たすのは34,948。新規則を事前に入れた別試験では初回枠33,520、2件目の通常枠34,949。資本入力固定、1 DAAにつき参照補助金1件の条件であり実受理時刻を保証しない。
 - 除外の市場負荷2件は同一実行物で起動。[上場](docs/evidence/palw/testnet12-integration-1221/listing-96187.json)は全条件合格、締切p99 218,375→87,500 ns。[連続市場](docs/evidence/palw/testnet12-integration-1221/continuous-96187.json)は署名照合、結果、9,600件の永続化、滞留解消は合格。約定p99は41,130→45,206 nsで faster_match 不合格。公開ノード負荷・実LLM並行の実証には含めない。
+
+### 12月21日　初回有償EXECと通常枠を分ける
+
+- 稼働3台の11:55 JSTの観測は33,396で一致。Linux d153a6f22a の seat5 は通常停止して同じビルドを継続。再起動後に4台の稼働実行物と正規選択点を再確認する。4台で33,420未満を確認できなければv3設定は生成しない。33,520の既存配賦は維持する。[初回枠の履歴調査](docs/maintenance/first-lead-history.md) 4537b7192c が第19期の起動中の利用を除外できないため、選択履歴の確認なしに後付けしない。
+- [有償EXEC](docs/maintenance/ordinary-paid-path-1221.md) 86e3a49aa8。保存した前版のPostFinal最低責任と報酬上限を満たす見積は444,562,014,000 sompi。通常Attemptの320,084,650,080 sompiと分ける。34,948を有償Finalの見込み日に変換しない。署名済み見積、通常の資金検査、TB1の正式条件と原期限内での実受理が必要。
+- scripts/ops/testnet12_authority_capture.py でRC3の4台それぞれから同じ選択子に対応する親を取得し、状態root・全バイトのSHA256・認可モデル・読取終了時の選択枝とimportを照合する。公開設定の変更なし。異なる原本、世代、親root、重複peer、停止モデルを拒否する単体試験を含む3組20件合格。実観測後に同じ4原本を autonomous_t12_selected_preflight に渡す。
+- 3f1c39348f、7d42b1eb64 の市場修正を順に統合。Macは t12-scope-combined の 382ddda616795dae1d48e13f21bfa137bdddf78b に固定。共有native-target、PID 7615、Downloads/t12-audit-1221-cc50b70c2f/382ddda616 に probe、input.json、run.log、exit。終了時に同一実行物で保存親、隔離規則、移行、連続・上場両方の負荷を確認する。6a2ee36794 までの追加監査差分はこの固定ソース以後で別検証。
