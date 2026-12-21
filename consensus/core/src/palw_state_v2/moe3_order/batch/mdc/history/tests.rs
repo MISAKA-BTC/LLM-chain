@@ -545,3 +545,58 @@ fn mdc24_offline_replay_matches_selected_award_and_v2_digest_without_activation(
         assert!(!migration(h(1), profile()).unwrap());
     });
 }
+
+#[test]
+fn mdc24_import_cannot_retire_debt_ahead_of_selected_carrier() {
+    use crate::palw_state_v2::exec_carrier::CURSOR;
+    let cut = WINDOW + 1;
+    let rows = [PriorSource { source: src(2), amount: 9, reserved_ms: cut, status: PriorStatus::Pending { deadline_ms: cut + 1 } }];
+    let opening = Opening {
+        cut_ms: cut,
+        covered_from_ms: 1,
+        issued_before_window: 0,
+        issued_total: 0,
+        reserved_window: 9,
+        outstanding: 9,
+        sources: 1,
+    };
+    let m = Manifest { network: h(1), parent: h(2), parent_root: h(3), profile: profile(), opening, rows: &rows, retired: &[] };
+    let book = Book::authenticate(m, m.digest().unwrap()).unwrap();
+    let empty = View::from(&trial().open().unwrap());
+    run(false, |b| {
+        let tip = h(11);
+        b.state.last_point = Some(PalwBlockContextV2 { block: tip, daa_score: 11, blue_score: 8, subsidy: 0 });
+        b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor())).unwrap();
+        b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(cut, cut + 1, profile()))).unwrap();
+        let check = |s: &PalwChainStateV2| validate_selected(s, route(s).unwrap(), &book);
+        assert!(check(&b.state).is_err());
+        let cursor = |block: Hash64, time: u64| (2u8, block, 1u64, time, true);
+        b.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&cursor(h(12), cut + 1))).unwrap();
+        assert!(check(&b.state).is_err());
+        b.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&cursor(tip, cut + 1))).unwrap();
+        check(&b.state).unwrap();
+        let before = b.state.state_root();
+        let start = b.entries.len();
+        assert_eq!(book.view(route(&b.state).unwrap(), 1, empty).unwrap().balances(), (9, 0));
+
+        // The indices alone are still self-consistent after the false expiry.
+        b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(cut, cut + 2, profile()))).unwrap();
+        restore_book(route(&b.state).unwrap(), &book, cut, cut + 2, profile()).unwrap();
+        assert_eq!(book.view(route(&b.state).unwrap(), 2, empty).unwrap().balances(), (0, 0));
+        assert!(check(&b.state).is_err());
+        // A capped market clock can legitimately lag the accepting carrier.
+        b.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&cursor(tip, cut + 3))).unwrap();
+        check(&b.state).unwrap();
+        let after = b.state.state_root();
+        for e in b.entries[start..].iter().rev() {
+            apply_delta_entry(&mut b.state, e, true).unwrap();
+        }
+        check(&b.state).unwrap();
+        assert_eq!(b.state.state_root(), before);
+        for e in &b.entries[start..] {
+            apply_delta_entry(&mut b.state, e, false).unwrap();
+        }
+        check(&b.state).unwrap();
+        assert_eq!(b.state.state_root(), after);
+    });
+}

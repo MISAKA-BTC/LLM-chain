@@ -31,3 +31,12 @@ palw-market-migration-audit --mdc-compare "$REPLAY_A" "$REPLAY_B" --testnet12 "$
 - 実台帳からの抽出と独立した2系列の選択履歴再生は未実施。単一の選択親からは全期間の支払時刻、旧通常補助金、未払予約、失権、MOE2の元受取先を復元できない。原資・Work・Ticketが定まらない経路を架空のIDやゼロで補完しない。合流時の重複検査は一候補内に限る。候補間の通算と合流時に提示額と実効額が異なる場合のUTXO、旧表の切替、未発行のcarve残額、繰延べは未決のまま。
 - `git diff --check`、Rust変更9ファイルの `rustfmt --edition 2024 --config skip_children=true --emit stdout` による構文読取、監査example・history一式・openingの整形検査は終了0。`python3 -B scripts/sim/palw-mdc24-mixed-check.py` は終了0。既存の算術検査で混合窓45,375時点、旧債務索引558時点、Courtの分割32,768組を確認した。
 - 型検査・Rust実行は親担当の一括検査へ集約する。`kaspa-consensus-core` の `palw-market-migration-audit` example、同libの `mdc24_offline_replay_matches_selected_award_and_v2_digest_without_activation` と `mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay`、`kaspa-consensus` libの `mdc24_subsidy_bound_matches_rendered_sources_without_fees_or_released_custody` を対象に含める。公開操作・署名・配備は実施していない。
+
+## 継続監査　移行後の選択時点と原債務
+
+基点 `422185c4d3`。旧補助金の宣言・合流、移行時の旧受賞検査、MDCの新規発行と旧債務支払いの差額、期限順索引、確定Burnの世代別消費、復元と巻戻しを再確認した。旧表の切替、提示額と合流後の実効額の差、carve残額の扱いは未採択のまま維持する。旧固定Coinbase、未移行の隔離試験、公開設定は変更していない。
+
+- [市場時計](../../consensus/core/src/palw_state_v2/moe3_order/batch.rs) は受入carrierのRateClockを入力とし、前回値からの増分を上限で抑える。従来の復元では市場時計だけを期限索引と照合していた。このため選択ブロックの時計が原期限ちょうどでも、市場時計だけを1 ms進めると未払額が消え得た。移行済み親を次の通常遷移で読むときとcarriage復元時に、同じ選択ブロックのcursorを要求し、市場時計の先行を拒否する。上限による遅れを許容する。
+- [保護境界](../../consensus/src/pipeline/virtual_processor/utxo_validation/market_exit.rs) は選択親側の祖先から取得する。確定時と履歴復元時に `市場発効DAA ≤ 元DAA < 保護境界DAA ≤ 確定DAA` と元の成熟期間を検査する。従来は保護境界が確定DAAを超える場合や発効前の元DAAでも相対成熟の計算が通った。確定履歴のDAA順を検査した後、選択先頭が判明した時点で最終確定DAAと未確定の各元DAAが発効から先頭までに収まることも確認する。保護済み祖先そのものの認証は元の選択履歴を要する。
+- `mdc24_import_cannot_retire_debt_ahead_of_selected_carrier` は期限ちょうどの未払9、時計だけが1 ms先行した場合の誤った未払0、cursor欠落・異なるブロック、正規の遅れ、対象行のundo/redoとrootを確認する。`mdc24_confirmed_credit_replays_each_slice_after_full_expiry` に発効・保護・成熟・先頭の各境界と巻戻し後の検査を追加した。
+- Rust変更4ファイルの `rustfmt --edition 2024 --check` と `git diff --check` は終了0。既存のPython算術試験は混合窓45,375時点、旧債務索引558時点、Court分割32,768組で終了0。上記の新規Rust検査は未実行。これらは記録行の部分試験であり、実選択履歴、実ノードでの再編・IBD、合流時の実支払照合は未確認。

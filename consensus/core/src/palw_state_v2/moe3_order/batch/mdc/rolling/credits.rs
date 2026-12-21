@@ -18,6 +18,38 @@ fn key(gross: u128) -> Vec<u8> {
     [CONFIRMED, &gross.to_be_bytes()].concat()
 }
 
+// ExitGate supplies the DAA of a protected ancestor. An invented future
+// bound must not make an otherwise unprotected burn usable for issuance.
+fn eligible(profile: Profile, origin: u64, bound: u64, daa: u64) -> bool {
+    profile.activation_daa <= origin
+        && origin < bound
+        && bound <= daa
+        && profile.mdc.is_some_and(|trial| daa - origin >= trial.maturity_daa)
+}
+
+// Route import already checks the DAA ordering of the entire confirmation
+// journal. Once the selected point is known, only its last batch and the
+// bounded pending set need an additional check against that point.
+pub(in crate::palw_state_v2::moe3_order::batch::mdc) fn check_selected_daa(
+    r: &PalwKernelRouteStateV1,
+    activation: u64,
+    tip: u64,
+) -> Checked<()> {
+    if let Some((_, raw)) = r.aux.range((TABLE, CONFIRMED.to_vec())..=(TABLE, key(u128::MAX))).next_back() {
+        let daa: u64 = decode_row(raw.get(8..16).ok_or(BAD)?)?;
+        if !(activation..=tip).contains(&daa) {
+            return Err(BAD);
+        }
+    }
+    for (_, raw) in rows(r, PENDING) {
+        let (origin, _, _): Waiting = decode_row(raw)?;
+        if !(activation..=tip).contains(&origin) {
+            return Err(BAD);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn record(
     b: &mut TransitionBuilder<'_>,
     now: u64,
@@ -27,13 +59,14 @@ pub(super) fn record(
     ordered: &[(u64, Hash64, u64)],
 ) -> Checked<()> {
     let r = route(&b.state)?;
+    let (_, _, profile): Clock = r.aux_row(TABLE, CLOCK).ok_or(BAD)?;
     if ordered.is_empty() || ordered.len() > MAX_PENDING as usize {
         return Err(BAD);
     }
     let mut sources = Vec::with_capacity(ordered.len());
     for &(_, id, amount) in ordered {
         let (origin, stored, burn): Waiting = r.aux_row(TABLE, &index(PENDING, id)).ok_or(BAD)?;
-        if (stored, burn) != (id, amount) || origin >= bound {
+        if (stored, burn) != (id, amount) || !eligible(profile, origin, bound, daa) {
             return Err(BAD);
         }
         gross = gross.checked_add(u128::from(burn)).ok_or(BAD)?;
@@ -59,7 +92,11 @@ pub(super) fn audit(r: &PalwKernelRouteStateV1, trial: Trial, h: &Head) -> Check
     let mut gross = 0u128;
     let mut last_period = None;
     let mut last_daa = None;
-    let listing = r.aux_row::<Clock>(TABLE, CLOCK).is_some_and(|c| c.2.listing.is_some());
+    let (_, _, profile): Clock = r.aux_row(TABLE, CLOCK).ok_or(BAD)?;
+    if profile.mdc != Some(trial) {
+        return Err(BAD);
+    }
+    let listing = profile.listing.is_some();
     loop {
         let burn = batches.peek().map(|(_, raw)| clock(raw)).transpose()?;
         let award = splits.peek().map(|(_, raw)| clock(raw)).transpose()?;
@@ -79,8 +116,7 @@ pub(super) fn audit(r: &PalwKernelRouteStateV1, trial: Trial, h: &Head) -> Check
             for (origin, id) in sources {
                 let (_, (_, _, _, amount, _), _): Receipt = r.aux_row(TABLE, &index(CLOSE, id)).ok_or(BAD)?;
                 let period = posted(r, id, amount)?;
-                if origin >= bound
-                    || daa.checked_sub(origin).is_none_or(|age| age < trial.maturity_daa)
+                if !eligible(profile, origin, bound, daa)
                     || r.aux.contains_key(&(TABLE, index(PENDING, id)))
                     || (listing && period != origin)
                     || (!listing && period >= ms / PERIOD_MS)
