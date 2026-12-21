@@ -4,9 +4,17 @@
 # Headroom for OS and restore is identical to meter.py. Use up to all
 # effective cores, budgeting 1280 MiB per concurrent debug build job.
 build_job_limit() {
- local cpus=$1 free_kib=$2 jobs
+ local cpus=$1 free_kib=$2 jobs phase=${3:-light}
  (( cpus >= 1 && free_kib >= 8388608 )) || return 1
- jobs=$(( (free_kib - 8388608) / 1310720 ))
+ case "$phase" in
+  regression|archive-test|archive-reader)
+   # A single busy compiler consumed the last ~10 GiB on seat7.
+   # Budget one heavy worker separately. Reassign if even one won't fit.
+   (( free_kib >= 19*1048576 )) || return 1
+   jobs=$((1 + (free_kib - 19*1048576) / 1310720));;
+  light) jobs=$(( (free_kib - 8388608) / 1310720 ));;
+  *) return 1;;
+ esac
  if (( jobs < 1 ));then jobs=1;fi
  if (( jobs > cpus ));then jobs=$cpus;fi
  printf '%s\n' "$jobs"
@@ -15,7 +23,10 @@ select_build_jobs() {
  local cpus free_kib
  cpus=$(nproc)
  free_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
- CARGO_BUILD_JOBS=$(build_job_limit "$cpus" "$free_kib") || return 1
+ CARGO_BUILD_JOBS=$(build_job_limit "$cpus" "$free_kib" "$1") || {
+  echo "phase=$1 nproc=$cpus availableKiB=$free_kib no safe job count on this host" >&2
+  return 1
+ }
  export CARGO_BUILD_JOBS
  echo "phase=$1 nproc=$cpus availableKiB=$free_kib CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
 }

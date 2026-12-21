@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::chain_participation_store::ChainParticipationStore;
+use crate::revision;
 use async_channel::unbounded;
 use kaspa_consensus_core::{
     config::ConfigBuilder,
@@ -27,7 +28,6 @@ use kaspa_p2p_lib::Hub;
 use kaspa_p2p_mining::rule_engine::MiningRuleEngine;
 use kaspa_rpc_service::service::{PalwClassLedgerProvider, RpcCoreService};
 use kaspa_txscript::caches::TxScriptCacheCounters;
-use kaspa_utils::git;
 use kaspa_utils::networking::ContextualNetAddress;
 use kaspa_utils::sysinfo::SystemInfo;
 use kaspa_utils_tower::counters::TowerConnectionCounters;
@@ -737,7 +737,7 @@ pub(crate) fn create_core_with_runtime_inner(
     let palw_private_drill = crate::palw_drill::palw_private_drill_network_v1(&config);
 
     // Print package name and version
-    info!("{} v{}", env!("CARGO_PKG_NAME"), git::with_short_hash(version()));
+    info!("{} v{}", env!("CARGO_PKG_NAME"), revision::with_short_hash(version()));
 
     assert!(!db_dir.to_str().unwrap().is_empty());
     // The fingerprint this node will announce at the handshake, from ITS OWN side. Peers print
@@ -1313,7 +1313,7 @@ Do you confirm? (y/n)";
         Arc::new(perf_monitor_builder.build())
     };
 
-    let system_info = SystemInfo::default();
+    let system_info = revision::system_info();
 
     let notify_service = Arc::new(NotifyService::new(notification_root.clone(), notification_recv, subscription_context.clone()));
     // §9 (evm builds): the Ethereum RPC newHeads pump registers a

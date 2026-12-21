@@ -48,6 +48,19 @@ fn commit(root: &Path) -> Option<(String, String)> {
 }
 
 fn main() {
+    // The node-only runner validates this script in its normal mode first.
+    // In its Cargo child, only kaspad/build.rs tracks HEAD and the release pin.
+    println!("cargo::rerun-if-env-changed=MISAKA_T12_NODE_ONLY");
+    if let Some(mode) = env::var_os("MISAKA_T12_NODE_ONLY") {
+        assert_eq!(mode, "1");
+        println!("cargo::rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
+        assert!(env::var_os("RUSTY_KASPA_NO_COMMIT_HASH").is_none(), "disabled node revision");
+        assert!(env::var("RUSTY_KASPA_EXPECTED_COMMIT").is_ok_and(|s| valid_commit(&s)), "expected Git commit required");
+        println!("cargo::rerun-if-changed=build.rs");
+        println!("cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH=");
+        println!("cargo:rustc-env=RUSTY_KASPA_GIT_SHORT_COMMIT_HASH=");
+        return;
+    }
     println!("cargo::rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     println!("cargo::rerun-if-env-changed=RUSTY_KASPA_EXPECTED_COMMIT");
     let manifest = env::var_os("CARGO_MANIFEST_DIR").unwrap();

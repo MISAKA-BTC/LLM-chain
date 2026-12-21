@@ -102,6 +102,8 @@
 
 ## 配布用releaseの集約とビルド管理
 
+- 次の未固定候補から、必要な配布物と再コンパイルの範囲を事前確認する。Linuxでノード単体が対象なら[ノード単体ビルドの計測手順](docs/maintenance/testnet12-build-isolation.md)を既存の停止・復帰・資源監視の中で使い、初回、同一ソース、コミットのみ変更、合意変更の経過時間・再生成対象・最終生成の観測を区別する。実測に基づいて依存関係を見直す。CLIやSeederなどの更新が必要な場合は対象を明示し、単体モードを他の成果物に適用しない。既存の固定候補を計測だけのために再ビルドしない。
+
 - 担当者は対象Goalで定めたworktree構成と「垂直統合・一括ビルドと検証」に従う。主担当は現行RFC・ADRの通常経路との接続、未採択の仕様、参加者・資源の不足を区別して記録する。配布用releaseは固定したソース版ごとに一度作り、対応する試験に再利用する。
 - 本体をコンパイルする前に、実際のビルド環境で `utils/build.rs` が生成する40桁のcommitを期待値と照合し、空欄・不一致で停止する。取得処理はGitが解決したHEADを使用し、通常ブランチ、detached HEAD、linked worktree、packed refsを小さなGit fixtureで試験する。HEAD・ref・packed refs・関連環境変数の変更で再取得されることも確認する。
 - 実checkoutの事前照合には `python3 utils/tests/build_commit.py --source CHECKOUT --expected-commit FULL_SHA --build-script EXISTING_UTILS_BUILD_SCRIPT` を使用できる。期待値は固定した配布対象から渡す。確認後のCargoにも同じ `RUSTY_KASPA_EXPECTED_COMMIT` を渡し、実際に使用するbuild.rsで再照合する。

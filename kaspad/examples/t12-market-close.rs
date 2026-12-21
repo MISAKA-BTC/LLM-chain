@@ -169,7 +169,7 @@ fn main() -> Result<()> {
     // The offline receipt checks the actual reader image, not the node or
     // checkout beside it. Keep the full build ID reachable even after LTO.
     if matches!(args.as_slice(), [flag] if flag == "--source-commit") {
-        let id = kaspa_utils::git::hash_str().ok_or("missing archive reader build revision")?;
+        let id = kaspad_lib::revision::hash_str().ok_or("missing archive reader build revision")?;
         if id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid archive reader build revision".into());
         }

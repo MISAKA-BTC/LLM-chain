@@ -98,3 +98,19 @@ class BuildJobs(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1 if expected is None else 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), '' if expected is None else str(expected))
+
+    def test_heavy_phase_preserves_space_for_one_large_compiler(self):
+        script = Path(__file__).with_name('testnet12_vps_jobs.sh')
+        for phase, available_kib, jobs in (
+            ('regression', 18719064, None), ('regression', 19456 * 1024, 1),
+            ('archive-test', 22767 * 1024, 3), ('archive-reader', 32768 * 1024, 8),
+            ('light', 18719064, 7), ('unknown', 32768 * 1024, None),
+        ):
+            with self.subTest(phase=phase, available_kib=available_kib):
+                result = subprocess.run(
+                    ['bash', '-euc', 'source "$1"; build_job_limit 8 "$2" "$3"',
+                     'test', str(script), str(available_kib), phase],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1 if jobs is None else 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), '' if jobs is None else str(jobs))

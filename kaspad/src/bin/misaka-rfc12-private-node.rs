@@ -391,7 +391,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             });
         }
         summary["build"] = serde_json::json!({
-            "sourceCommit": kaspa_utils::git::hash_str(),
+            "sourceCommit": kaspad_lib::revision::hash_str(),
             "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
             "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
         });
