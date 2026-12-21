@@ -249,3 +249,65 @@ fn admission_index_rows_round_trip_through_the_snapshot_resource_scanner() {
         assert!(!scan(&key, &bytes[..bytes.len() - 1]));
     }
 }
+
+#[test]
+fn restricted_model_authority_refuses_legacy_ballots_but_leaves_worker_updates_alone() {
+    use crate::palw_tb1::{
+        mad2_authority::{AdmissionAuthorityReceipt, FundedRoster},
+        mad2_proposal::{ModelClass, Proposal},
+        mad2_quorum::VerifiedBallot,
+    };
+    use Qf1TerminalUpdate as Update;
+
+    let receipt = AdmissionAuthorityReceipt { block: h64(1), marker: [2; 64], policy: h64(3), version: 1 };
+    let proposal = Proposal {
+        id: h64(4), descriptor: h64(5), kernel_contract: h64(6),
+        requested: ModelClass::ForkDesignated, origin: ModelClass::Additional,
+        policy: receipt.policy, policy_version: receipt.version, generation: 1, deadline_exclusive: 42,
+    };
+    let ballot = |track_generation| Update::AdmissionBallot {
+        vote: VerifiedBallot { anchor: h64(7), proposal, yes: true, marker: [8; 64] },
+        track_generation,
+    };
+    for legacy in [
+        Update::AdmissionAuthority(receipt),
+        Update::AdmissionOpening(proposal),
+        ballot(false),
+        ballot(true),
+        Update::CommonAuthority { receipt, funded: None, genesis_models: vec![] },
+    ] {
+        assert!(common_admission::check_autonomous_authority(Some(&legacy)).is_err());
+        assert!(common_admission::check_migrated_authority(Some(&legacy)).is_err());
+    }
+
+    // Test only routing to the downstream funding and signature checks.
+    let enrollment = |genesis_models| Update::CommonAuthority {
+        receipt,
+        funded: Some(FundedRoster {
+            seats: vec![], release_daa: 100, generation: (1, h64(9), h64(10), 90),
+            opening: vec![], exposure: 1, authority: receipt,
+        }),
+        genesis_models,
+    };
+    let first = enrollment(vec![]);
+    assert!(common_admission::check_autonomous_authority(Some(&first)).is_ok());
+    assert!(common_admission::check_migrated_authority(Some(&first)).is_err());
+    assert!(common_admission::check_autonomous_authority(Some(&enrollment(vec![(h64(11), h64(12))]))).is_err());
+    let expiry = Update::HolderLeaseExpire(h64(13));
+    for ordinary in [None, Some(&expiry)] {
+        assert!(common_admission::check_autonomous_authority(ordinary).is_ok());
+        assert!(common_admission::check_migrated_authority(ordinary).is_ok());
+    }
+}
+
+#[test]
+fn active_class_without_committee_cannot_self_admit_at_or_after_current_cut() {
+    let (mut state, _, classes) = chain_with_classes(1, 1_000_000);
+    install_admission_route(&mut state);
+    let model = classes[0];
+    assert!(state.mad2_admission_authority().is_none());
+    assert!(state.model_authorized_at_cut(model, 10, Some(11)));
+    assert!(!state.model_authorized_at_cut(model, 11, Some(11)));
+    assert!(!state.model_authorized_at_cut(model, u64::MAX, Some(11)));
+    assert!(!state.model_authorized_at_cut(model, 11, None));
+}

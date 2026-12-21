@@ -16302,17 +16302,7 @@ fn apply_palw_transition_v7_inner(
         common_admission::check_migrated_authority(private_qf1_court.as_ref())?;
     }
     if extras.autonomous_genesis_models.is_some() {
-        use crate::palw_tb1::mad2_admission::control::Action;
-        let prohibited = match &private_qf1_court {
-            Some(Qf1TerminalUpdate::RetirementReview(_) | Qf1TerminalUpdate::ModelRetirement(_)
-                | Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)) => true,
-            Some(Qf1TerminalUpdate::ModelSafety(control)) => !matches!(control.control.action, Action::Stop { .. }),
-            Some(Qf1TerminalUpdate::CommonAuthority { genesis_models, .. }) => !genesis_models.is_empty(),
-            _ => false,
-        };
-        if prohibited {
-            return Err(PalwStateV2Error::DeltaMismatch("decision outside autonomous model authority"));
-        }
+        common_admission::check_autonomous_authority(private_qf1_court.as_ref())?;
     }
     let mut retirement_witness = None;
     let (review, retirement, private_qf1_court) = match private_qf1_court {
