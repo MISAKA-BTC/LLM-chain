@@ -1,7 +1,5 @@
-//! **`misaka model add <model>`** — ADR-0122 §8.2: a model's life walked from this build's catalog
-//! to LIVE — `REGISTERED → CERTIFIED (block lane) → CERTIFIED (prompt lane, optional) → LIVE` — and
-//! resumed from the chain's state, never from a journal: every step is done when the class table or
-//! the chain's certified families say so.
+//! **`misaka model add <model>`** resumes legacy class registration and lane certification
+//! from the chain's class table and certified families. RFC-0007 model admission is separate.
 //!
 //! Everything `palw-certify` and `palw submit-object` did by hand runs here as a library call:
 //! * **Registration** is built and signed with the chain's LIVE terms (`getPalwRegistrationTerms`).
@@ -31,6 +29,7 @@ use kaspa_consensus_core::palw_state_v2::{
     PalwCertificationEvidenceV1, PalwCertifiedLaneV1, PalwConsensusObjectV2, PalwRegistrationTermsV2,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
+use misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -434,19 +433,10 @@ pub(crate) async fn run(ctx: &crate::node::Ctx, profile: Profile, args: ModelAdd
     flow.finish(result, "misaka.model.add.v1", &done, &resume, doc)
 }
 
-/// **The closing line, from the registry's own state** (testnet-12 lifecycle audit T12-035): it read
-/// `LIVE — weight-bearing from the next epoch` for every run that reached the end, including a
-/// genesis class in `Prefetching` (0 of 7 seats ready, admitting no claim) and a class just
-/// registered as `Candidate`. LIVE is said only of a state that admits weight-bearing claims at
-/// full or limited cadence; any other state is named as it stands.
+/// A class registry status alone cannot establish current mining authorization.
 fn done_line(registry_state: Option<&str>) -> String {
-    match registry_state {
-        Some(state) if state.starts_with("Active") => format!("LIVE — {state}: weight-bearing from the next epoch"),
-        Some(state) if !state.is_empty() => format!(
-            "REGISTERED — the registry holds it as {state}, which admits no weight yet; `misaka model status <class>` follows it"
-        ),
-        _ => "REGISTERED — the registry's state could not be read; `misaka model status <class>` follows it".to_string(),
-    }
+    let state = registry_state.filter(|s| !s.is_empty()).unwrap_or("unavailable");
+    format!("Legacy registry state {state}. {MODEL_ADMISSION_NOTE}")
 }
 
 async fn walk(
@@ -472,6 +462,7 @@ async fn walk(
         )));
     };
     flow.ui.say(&paint::bold(&format!("MISAKA model add · {net}")));
+    flow.ui.say(&paint::dim(MODEL_ADMISSION_NOTE));
     flow.ui.say(&paint::dim("  Each step reads what the chain already holds, so running this again resumes where it stopped."));
     flow.ui.say("");
     // **An IR artifact** (`--artifact <.palwtir>`, the pack gate already passed in `run`): its own route below, once the node answers.
@@ -511,7 +502,7 @@ async fn walk(
         };
         let daa = node.as_ref().map(|n| n.daa()).unwrap_or(0);
         let width = ledger.iter().map(|e| e.model_id.len()).max().unwrap_or(5) + 2;
-        flow.ui.say(&paint::dim(&format!("  {:<width$}{:<18}{:<12}{:<10}{}", "MODEL", "LINEAGE", "CLASS", "ON CHAIN", "REGISTRABLE")));
+        flow.ui.say(&paint::dim(&format!("  {:<width$}{:<18}{:<12}{:<10}{}", "MODEL", "LINEAGE", "CLASS", "ON CHAIN", "CLASS CHECK")));
         let mut refused = 0usize;
         for e in &ledger {
             let id = e.class_id().to_string();
@@ -549,7 +540,7 @@ async fn walk(
             )));
         }
         flow.ui.say(&paint::dim(
-            "  misaka model add <model>   registers one and certifies its lanes; misaka model status <class> reads one",
+            "  misaka model add <model>   runs legacy class registration and lane certification",
         ));
         flow.ui.say(&paint::dim("  misaka model add --manifest <file>   a model this catalog does not carry — no new build needed"));
         return Ok(());
@@ -709,7 +700,7 @@ async fn walk(
     match stage {
         crate::operator::market::ClassStage::Registered { activation_daa, .. } => {
             return Err(Halt::Waiting(
-                format!("activation at DAA {} (the flip is a clock)", status::group(activation_daa)),
+                format!("legacy class transition at DAA {}", status::group(activation_daa)),
                 exit::NOT_READY,
             ));
         }
@@ -724,7 +715,7 @@ async fn walk(
 
     // CERTIFIED (block lane): weight-bearing.
     if row.share_permille.is_some_and(|s| s > 0) {
-        flow.row(Severity::Ok, "block lane", format!("weight-bearing at {} ‰", row.share_permille.unwrap_or(0)));
+        flow.row(Severity::Ok, "block lane", format!("class share {} ‰", row.share_permille.unwrap_or(0)));
     } else {
         certify(&walk, flow, &entry, &families, PalwCertifiedLaneV1::Attempt).await?;
     }
@@ -738,24 +729,20 @@ async fn walk(
     } else {
         flow.row(Severity::Skip, "prompt lane", "not certified — optional: misaka model add … --prompt-lane");
     }
-    // The registry's own state, for the closing line (T12-035): LIVE only where it admits weight.
+    // Display legacy registry readiness independently of MAD2 admission.
     if let Ok(model) = walk.node.client().get_palw_model(kaspa_rpc_core::GetPalwModelRequest { class_id: class_hex.clone() }).await
         && model.found
         && !model.registry_state.is_empty()
     {
         flow.row(
-            if model.registry_state.starts_with("Active") { Severity::Ok } else { Severity::Info },
+            Severity::Info,
             "registry",
             format!("{} · {} of {} legacy registry ready seats", model.registry_state, model.ready_seats, model.required_ready_seats),
         );
         doc.insert("registry_state".into(), model.registry_state.into());
     }
-    doc.insert("next".into(), format!("misaka model market open {class_hex}").into());
-    flow.ui.sub(&paint::dim(&format!(
-        "next: misaka model market open {}…  ·  misaka mining setup --model {}…",
-        &class_hex[..16],
-        &class_hex[..16]
-    )));
+    doc.insert("next".into(), format!("misaka model status {class_hex}").into());
+    flow.ui.sub(&paint::dim(&format!("class status: misaka model status {}…", &class_hex[..16])));
     Ok(())
 }
 
@@ -1708,6 +1695,16 @@ async fn certify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_state_alone_never_promises_mining() {
+        for state in [Some("Active"), Some("ActiveLimited"), Some("Candidate"), Some(""), None] {
+            let line = done_line(state);
+            assert!(line.contains(state.filter(|s| !s.is_empty()).unwrap_or("unavailable")));
+            assert!(line.contains("BaseCompatible") && line.contains("effective MAD2 BFT YES"));
+            assert!(!line.contains("LIVE") && !line.contains("next epoch"));
+        }
+    }
 
     fn family(lane: PalwCertifiedLaneV1, kernels: &[u64]) -> ChainFamily {
         let family = PalwE2eFamilyV1 {

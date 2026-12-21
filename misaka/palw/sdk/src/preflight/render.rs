@@ -95,6 +95,7 @@ impl Report {
         let _ = writeln!(o, "  convert    {}", status_word(&self.verdict.convert));
         let _ = writeln!(o, "  register   {}", status_word(&self.verdict.register));
         let _ = writeln!(o, "  mine       {}", status_word(&self.verdict.mine));
+        let _ = writeln!(o, "  Technical checks only. {}", super::MODEL_ADMISSION_NOTE);
         if let Some(w) = self.network.as_ref().and_then(|x| x.what_if.as_ref()) {
             let _ = writeln!(o, "  note: {w}");
         }

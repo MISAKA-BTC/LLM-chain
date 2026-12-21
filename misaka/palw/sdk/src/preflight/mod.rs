@@ -1,5 +1,5 @@
-//! **The model preflight** (RFC-0002 Part II §II.2, requirement R1): for a model nobody has downloaded yet, can
-//! it be registered, and what is missing?
+//! **The model preflight** checks technical requirements before downloading model weights.
+//! New model admission also requires an effective MAD2 BFT YES decision under RFC-0007.
 //!
 //! `palw-class preflight <input>` and `misaka model preflight <input>` print this report, human or `--json`.
 //! It is a composition of existing, tested parts and invents no rule:
@@ -36,6 +36,10 @@ pub use source::{InputKind, detect};
 
 /// The schema id of the JSON report.
 pub const PREFLIGHT_SCHEMA_V1: &str = "misaka.palw.preflight.v1";
+
+/// Scope of class checks and legacy registry observations in operator-facing reports.
+pub const MODEL_ADMISSION_NOTE: &str = "New models require BaseCompatible and an effective MAD2 BFT YES decision (BFT_DECISION, RFC-0007). \
+    Check mining authorization on the selected chain.";
 
 /// How far a preflight goes (ADR-0108's depths, renamed for a model).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -394,7 +398,8 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether every stage the depth reached is `ok` (the exit code of the command).
+    /// Whether every technical stage the depth reached is `ok` (the exit code of the command).
+    /// This does not check the effective MAD2 BFT decision or selected-chain mining authorization.
     ///
     /// **A stage the requested depth should have judged and could not is not a pass**: at the `shape` depth or deeper a `register` or
     /// `mine` verdict of `unknown` (a route whose class was not judged, no network named) makes the model not registrable, so the

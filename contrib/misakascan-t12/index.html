@@ -25,9 +25,9 @@
 </header>
 
 <details class="upgrade-note" id="upgradeNote">
-  <summary>testnet-12 <span>current model tiers · G14 / Panel=1 · settlement — expand</span></summary>
+  <summary>testnet-12 <span>model admission · G14 / Panel=1 · settlement — expand</span></summary>
   <div class="upgrade-body">
-    <b>Model allocation:</b> genesis / annual-fork designated models have coefficient 1.0; later registrations have 0.3 immediately without model review. Only annual-fork designation changes that tier.
+    <b>Model admission</b><br/>New models require BaseCompatible and an effective MAD2 BFT YES decision (<code>BFT_DECISION</code>, RFC-0007). All admitted models, including genesis models, have allocation coefficient <b>1.0</b>. Check mining authorization on the selected chain.
     <br/><b>Claims:</b> verification remains per claim. An enabled G14 Panel=1 route can reach Final with one selected seat under its route rules. Public accusations, deterministic court and applicable liability windows still apply.
     <br/><b>Settlement:</b> Final and SecurityCertified are distinct. Under Gate C, credit requires selected-verifier approvals and the public accusation window under an explicit honest-stake assumption. Do not infer payment settlement from heartbeats or block counts.
     <br/>The <a href="#/registry">Models and Settlement page</a> shows the connected node's fingerprint, live registry and settlement report. A fence height alone does not establish activation. Legacy node reports are identified separately from this specification.

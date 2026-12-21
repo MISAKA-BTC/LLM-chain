@@ -297,6 +297,17 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn historical_model_tier_is_separate_from_current_allocation() {
+        let text = render_model_tier(&serde_json::json!({
+            "fence": {"fromDaa": 18400, "active": true, "registeredCPermille": 300, "kappaPermille": 1000},
+            "classes": [{"classId": "prior", "tier": "registered", "source": "legacy", "cPermille": 300}]
+        }));
+        assert!(text.contains("legacy model tier fence"));
+        assert!(text.contains("prior  registered (legacy)  c = 300‰"));
+        assert!(text.contains("coefficient 1.0 to all admitted models"));
+    }
+
+    #[test]
     fn the_status_subcommands_parse() {
         let id = "ab".repeat(64);
         let bond = format!("{}:0", "cd".repeat(32));

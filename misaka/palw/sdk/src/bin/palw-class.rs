@@ -23,6 +23,7 @@ use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
 use kaspa_consensus_core::palw_step::PalwShapeProfileV3;
 use kaspa_hashes::Hash64;
 use misaka_palw_sdk::PalwClassSdk;
+use misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE;
 
 const USAGE: &str = "palw-class — inspect and preflight PALW model classes through the SDK
 
@@ -136,8 +137,9 @@ class container (--artifact), or a composite candidate: its adapter section open
 the chain read one file. It is how a drill checks, before any DAA passes, that a candidate wins or loses the
 items it was made for.
 
-`preflight <model>` (RFC-0002 Part II §II.2) answers, for a model nobody has downloaded yet, whether it can be
-registered and what is missing, reading the HEADERS only: a Hugging Face directory (config.json, the shard
+`preflight <model>` checks technical compatibility. New models require BaseCompatible and an effective
+MAD2 BFT YES decision (RFC-0007). Check mining authorization on the selected chain separately.
+The technical checks read only the headers of a Hugging Face directory (config.json, the shard
 index and each shard's header), a config.json (with --headers <dir> of header dumps), or a .gguf file (its
 metadata and tensor table). The first line says which mode ran. It judges three stages — convert, register,
 mine — each ok, blocked or unknown, with a stable code, the numbers and what exists instead per blocker.
@@ -177,9 +179,9 @@ checkpoint interval admission v10 accepts (tir_admit_v1's min C_j, halved until 
 then writes the container to --out with --model-id in its provenance. The class commits its logits
 under --logits-scheme (the program's own if it names one, else tiled: the lowerer leaves it unset,
 and a class under no scheme has no decode court), its logits node tiled at --logits-tile lanes (a
-divisor of 4,096; unless given, the widest whose terminal close the chain can carry, PALW-TIR-38). The path from a Hugging Face
-checkpoint to a registration: check-architecture → palw-tir-fidelity → declare-layout → preflight →
-kaspad --palw-class-artifact <out> --palw-register-class <model-id>.
+divisor of 4,096; unless given, the widest whose terminal close the chain can carry, PALW-TIR-38). For legacy class registration,
+run `check-architecture`, `palw-tir-fidelity`, `declare-layout` and `preflight` before
+`kaspad --palw-class-artifact <out> --palw-register-class <model-id>`.
 A LoRA candidate's container (meta.composite, from palw-tir-fidelity --adapter and palw-class
 composite --parent-class) names the class over its COMPOSITE root (RFC-0004 §6.3), never over its
 whole inventory, and is refused without a recorded parent class. With --parent (the parent's
@@ -211,8 +213,8 @@ again — that substitution (the flat artifact digest where the operand-inventor
 the dense tier of testnet-11 and then of testnet-12. `--check` recomputes an existing sidecar and
 exits 1 on any disagreement instead of writing.
 
-`check-architecture` (RFC-0002 Phase F): would this Hugging Face architecture be admitted on this
-network? Give a model directory (`config.json` and its safetensors headers) or a `config.json`. The
+`check-architecture` evaluates the technical requirements for a Hugging Face architecture on this
+network. Give a model directory (`config.json` and its safetensors headers) or a `config.json`. The
 report starts with the FEATURES the model combines — each SUPPORTED, or MISSING with the capability
 that would close the gap; the `model_type` is informational and selects nothing — the support level
 (A: the standard keys and tensor names; B: a data adapter, `--adapter <file | builtin:ID | none>`, the
@@ -266,7 +268,7 @@ It reports the shipping kernel schedule and the node's hypothetical public-prose
 bounds at exactly N positions. It does not register a class or check weights, source fidelity or
 economic eligibility. Exit 0 means hypothetical bounds fit; 2 means they do not fit.
 
-`preflight` exits 0 only if every requested pairing passes the admission gate.";
+`preflight` exits 0 only if every requested pairing passes the technical gate.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2139,6 +2141,7 @@ fn check_architecture(view: &NetworkView, config: Option<&str>, tir: Option<&str
         } else {
             println!("legacy mode on {} — {} → lineage {}", view.network_id, r.architecture, r.lineage.unwrap_or("none"));
             println!("  verdict: {}", r.verdict);
+            println!("  Technical checks only. {MODEL_ADMISSION_NOTE}");
             for x in &r.rows {
                 println!(
                     "  {:<52} n_ctx {:>8}  {}  class {}  {}",
@@ -2191,6 +2194,7 @@ fn check_architecture(view: &NetworkView, config: Option<&str>, tir: Option<&str
             }
         }
         println!("  verdict: {}", r.verdict);
+        println!("  Technical checks only. {MODEL_ADMISSION_NOTE}");
         println!("  ceilings: {}", r.ceilings_source);
         if r.program_bytes > 0 {
             println!("  program: {} bytes, {} blocks, {} nodes", r.program_bytes, r.blocks, r.nodes);
@@ -3201,6 +3205,7 @@ fn declare_layout(
         }
         Ok(()) => {
             println!("  ADMISSIBLE      {at}");
+            println!("  Technical checks only. {MODEL_ADMISSION_NOTE}");
             Ok(())
         }
         Err(why) => {
@@ -3290,6 +3295,7 @@ fn preflight(view: &NetworkView, path: &std::path::Path, wanted: Option<&str>) -
     let sdk = sdk_for(view);
     let artifact = sdk.load_artifact(path)?;
     println!("{}", artifact.summary);
+    println!("  Technical checks only. {MODEL_ADMISSION_NOTE}");
     // RFC-0002 Phase F: an IR artifact is its own class — gated as a `--palw-register-class` run
     // gates it, at the point the network's `palw_tir_v1` fence arms (or refused: not armed).
     let tir = misaka_palw_sdk::tir_registration::tir_entries_of_v1(std::slice::from_ref(&artifact));
@@ -3326,7 +3332,7 @@ fn preflight(view: &NetworkView, path: &std::path::Path, wanted: Option<&str>) -
                 at,
             ) {
                 Ok(_) => println!(
-                    "  ADMISSIBLE (admission v10 {}; the live chain's terms decide the rest)  {}  root {}",
+                    "  ADMISSIBLE (technical gate v10 {})  {}  root {}",
                     gate.note(),
                     entry.model_id,
                     entry.artifact_root

@@ -92,6 +92,7 @@ pub(crate) async fn inspect(ctx: &Ctx, profile: Profile, artifact: PathBuf) -> C
         return Ok(());
     }
     println!("{}", loaded.summary);
+    println!("Technical checks only. {}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
     println!("lineage          {}", loaded.lineage_id);
     for (entry, paired) in sdk.pairings(&loaded) {
         match paired {
@@ -253,6 +254,7 @@ fn inspect_tir(
         return Ok(());
     }
     println!("{}", loaded.summary);
+    println!("Technical checks only. {}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
     println!("lineage          {}  (an IR class: a PALW-TIR program under its declared layout)", loaded.lineage_id);
     for (entry, verdict) in &rows {
         let l = &entry.class.layout;
@@ -480,6 +482,7 @@ pub(crate) async fn preflight(ctx: &Ctx, profile: Profile, artifact: PathBuf) ->
     println!("class_id           {}", resp.class_id);
     println!("artifact_root      {}", resp.artifact_root);
     println!("ctx / layers       {} / {}", resp.n_ctx, resp.layer_count);
+    println!("{}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
     println!("admissible         {}  {}", tick(resp.admissible), resp.processor_verdict);
     if !resp.reject_code.is_empty() {
         println!("reject_code        {}", resp.reject_code);
@@ -665,6 +668,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
         ));
     }
     println!("class_id              {}", resp.class_id);
+    println!("{}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
     println!("Model request virtual DAA {} · selected hash unreported", resp.tip_daa);
     println!("model                 {}  ctx {}", resp.model_name, resp.n_ctx);
     println!("class status          {}", resp.class_status);
