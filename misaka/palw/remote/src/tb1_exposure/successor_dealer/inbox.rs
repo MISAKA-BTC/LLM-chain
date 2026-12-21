@@ -51,19 +51,37 @@ impl Delivery {
 }
 
 fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
-    save_inner(record, storage, body, expected, None)
+    save_inner(record, storage, body, expected, SaveMode::Other)
+}
+
+enum SaveMode<'a> {
+    Other,
+    CommonReady,
+    CommonInbound(&'a dyn Fn() -> io::Result<()>),
+}
+
+// A common Holder shares the poll with peer handshakes and funded duties.
+// Return WouldBlock on contention so a new poll can recheck the selected
+// assignment and original cut. Other custody users keep their existing lock.
+fn lock_directory(path: &Path, nonblocking: bool) -> io::Result<File> {
+    let directory = File::open(path)?;
+    let flags = if nonblocking { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+    // SAFETY: the returned directory owns the descriptor through the final fsync.
+    if unsafe { libc::flock(directory.as_raw_fd(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(directory)
 }
 
 fn save_inner<const N: usize>(
-    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N],
-    inbound_view: Option<&dyn Fn() -> io::Result<()>>,
+    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N], mode: SaveMode<'_>,
 ) -> io::Result<()> {
+    let directory = lock_directory(record.path.parent().expect("custody directory"), !matches!(mode, SaveMode::Other))?;
+    let inbound_view = match mode {
+        SaveMode::CommonInbound(current) => Some(current),
+        _ => None,
+    };
     let inbound = inbound_view.is_some();
-    let directory = File::open(record.path.parent().expect("custody directory"))?;
-    // SAFETY: directory owns the descriptor through the final fsync. A crash releases the lock.
-    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
     let commit = || {
         if inbound {
             receipt::link(record)?;

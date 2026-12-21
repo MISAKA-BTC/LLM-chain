@@ -64,9 +64,9 @@ pub(super) fn accept(
 ) -> io::Result<()> {
     current()?;
     if cross {
-        save_inner(record, storage, body, decode_fields::<2>(body)?, Some(&current))?;
+        save_inner(record, storage, body, decode_fields::<2>(body)?, SaveMode::CommonInbound(&current))?;
     } else {
-        save_inner(record, storage, body, decode_fields::<4>(body)?, Some(&current))?;
+        save_inner(record, storage, body, decode_fields::<4>(body)?, SaveMode::CommonInbound(&current))?;
     }
     current()
 }
