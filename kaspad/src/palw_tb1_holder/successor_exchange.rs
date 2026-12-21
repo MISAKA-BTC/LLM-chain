@@ -174,6 +174,7 @@ pub(super) struct Exchange {
     minimal_review: Option<minimal_review::Worker>,
     resident_mining: Option<resident_mining::Worker>,
     standby_ready: bool,
+    standby_probe: Option<(Hash64, Hash64, u64, bool)>,
     duty_keys: Option<duty_keys::Worker>,
     deferred_duty: Option<duty_keys::deferred::Pending>,
     additional_successor: Option<AdditionalSuccessor>,
@@ -301,6 +302,7 @@ impl Exchange {
             minimal_review: minimal_review::Worker::open(root, params)?,
             resident_mining: resident_mining::Worker::open(root, params)?,
             standby_ready,
+            standby_probe: None,
             duty_keys,
             deferred_duty,
             additional_successor,
@@ -578,6 +580,18 @@ impl Exchange {
         freeze.and(shares)
     }
 
+    // The native ballot is evaluated at the selected parent. Recheck the
+    // candidate before using it, including when a cached vote is relayed.
+    fn handover_view(isolated: bool, native: &dyn ConsensusApi, tip: Hash64, import: u64, end: u64) -> io::Result<()> {
+        handover_votes::current(native, tip, import)?;
+        if isolated {
+            let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+            duty_keys::Worker::binding_open(Some(end), native.get_virtual_daa_score(), candidate)?;
+            handover_votes::current(native, tip, import)?;
+        }
+        Ok(())
+    }
+
     fn prepare_handover_vote(
         &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
@@ -587,7 +601,8 @@ impl Exchange {
         let Some((statement, opening)) = native.palw_tb1_handover_ballot(
             tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
         )? else { return Ok(None) };
-        let current = || handover_votes::current(native, tip, import_epoch);
+        let isolated = self.duty_keys.as_ref().is_some_and(|worker| worker.isolated_generation());
+        let current = || Self::handover_view(isolated, native, tip, import_epoch, statement.deadline_exclusive_daa);
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
         let directory = handover_votes::directory(&self.root, &statement)?;
@@ -600,7 +615,8 @@ impl Exchange {
             bytes.to_vec()
         } else {
             current()?;
-            let sig = ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32])
+            let sig = timing::timed("handover_vote_sign_us", ||
+                ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
                 .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
             let mut vote = vec![seat as u8];
             vote.extend_from_slice(sig.as_slice());
@@ -817,7 +833,10 @@ impl Exchange {
         let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, &current);
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
-            result = result.and(self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &current));
+            let isolated = self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation());
+            let check_vote = || Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa);
+            result = result.and(timing::timed("handover_vote_exchange_us", ||
+                self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
         }
         let closes = self.relay_closes(native, tip, epoch, false)?;
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));

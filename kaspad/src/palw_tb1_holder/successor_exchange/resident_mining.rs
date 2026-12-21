@@ -12,7 +12,21 @@ pub(super) struct Plan{
     pub payloads:Vec<Vec<u8>>,pub stage:serde_json::Value,pub group_cap:u64,
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
+impl Plan {
+    pub(super) fn check_original_window(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        if let Some(packet) = &self.original {
+            let (_, daa) = native.palw_tb1_candidate_clock(self.parent)?;
+            if self.deadline != packet.deadline_exclusive || daa >= self.deadline
+                || native.get_virtual_daa_score() >= self.deadline {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Original window closed; retain signed group and inputs"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Worker{
+    original_watch: Option<misaka_palw_remote::tb1_exposure::runtime_events::OriginalWatch>,
     pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
     resume_scans:bool,reap_after:Option<Hash64>,defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
@@ -253,7 +267,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
@@ -385,6 +399,9 @@ impl Worker{
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
         available: impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
     ) -> io::Result<Option<Plan>> {
+        if self.original_watch.as_mut().is_some_and(|watch| watch.poll(native, tip, epoch)) {
+            self.original_watch = None;
+        }
         let mut unavailable = None;
         if let Some((id, parent)) = self.active_group()? {
             let saved = self.groups.iter().find(|r| r.group == id)
@@ -570,6 +587,7 @@ impl Worker{
         if bounded_packet(&path,MAX_RESIDENT_RECORD)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
         let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
         let members:Vec<_>=row.transactions.iter().collect();
+        plan.check_original_window(native)?;
         let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
             profile.max_jobs_per_cycle.saturating_add(3))?;
         if permit!=action_journal::SendPermit::Ready{return Ok(false)}
@@ -579,6 +597,12 @@ impl Worker{
         let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&temporary)?;
         file.write_all(&bytes)?;file.sync_all()?;
         handover_votes::current(native,tip,epoch)?;
+        if let Some(packet) = &plan.original {
+            self.original_watch = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
+                Some((packet.offer, packet.claim)), tip, plan.deadline, &row.transactions);
+            plan.check_original_window(native)?;
+            handover_votes::current(native,tip,epoch)?;
+        }
         std::fs::rename(&temporary,path)?;std::fs::File::open(&self.root)?.sync_all()?;
         Ok(true)
     }

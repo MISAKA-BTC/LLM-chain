@@ -184,6 +184,26 @@ pub fn poll_selected_original(
 pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
     poll_inner(native,params,tip,root,|_, _| Ok(Some(offer)),None::<fn(u64)->io::Result<bool>>)
 }
+// Separate numerical work (safe to resume) from the first irreversible
+// signing call. The existing per-authority writer lock covers both files.
+fn signing_status(root: &Path, scope: Hash64, binding: Hash64, completed: bool) -> io::Result<String> {
+    let name = format!("minimal-original-{scope}.signing");
+    if let Some(bytes) = optional_file(&root.join(&name), 64)? {
+        if !completed || bytes.as_slice() != binding.as_byte_slice() {
+            return Err(invalid("SigningStateUncertain: reconcile Original signing intent with the retained outcome"));
+        }
+    }
+    // Complete pre-marker outcomes still use the original binding checks.
+    Ok(name)
+}
+
+fn original_open(daa: u64, policy: &Terms, deadline: u64) -> io::Result<()> {
+    if !(policy.not_before_daa..policy.expires_exclusive_daa.min(deadline)).contains(&daa) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "Original deadline closed; retain duty and outcome"));
+    }
+    Ok(())
+}
+
 fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     select:impl FnOnce(&[u8], &[Job])->io::Result<Option<Hash64>>,
     admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
@@ -236,11 +256,32 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         None => false,
     };
     let output_name=format!("minimal-original-{scope}.outcome");
+    let original_deadline = registration.deadline_exclusive_daa;
+    let check_open = || {
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+        let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+        original_open(daa.max(native.get_virtual_daa_score()).max(candidate), &auth.terms, original_deadline)
+    };
     if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
         let prior:Outcome=borsh::from_slice(&bytes)?;
         if !resuming || prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
+        signing_status(root, scope, binding, prior.packet.is_some())?;
+        if let Some(packet) = &prior.packet {
+            if packet.offer != offer || packet.registration != registration_id
+                || packet.lease != work.offer.offer.lease || packet.deadline_exclusive != registration.deadline_exclusive_daa
+                || packet.original_fee_input != work.offer.offer.original_fee.input
+                || packet.original_fee_payer != work.offer.offer.original_fee.payer_key
+                || packet.original_fee_maximum != work.offer.offer.original_fee.maximum_fee
+                || packet.response_inputs != funding.inputs || packet.payloads.len() != 4
+                || !registration.ticket_qualifies(&prior.ticket).map_err(invalid)? {
+                return Err(invalid("SigningStateUncertain: retained Original no longer matches its duty"));
+            }
+            check_open()?;
+        }
         return Ok(prior.packet)
     }
+    let signing = signing_status(root, scope, binding, false)?;
+    check_open()?;
     let Some(admit) = admit else { return Ok(None) };
     let numeric_name = format!("minimal-original-{scope}.numerical");
     let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
@@ -290,12 +331,19 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:None})?)?;
         return Ok(None)
     }
+    let observation = super::runtime_events::producer(&work);
+    check_open()?;
+    retain_once(root, &signing, binding.as_byte_slice())?;
+    check_open()?;
+    let phase = observation.begin("original_sign_started", "original_sign_finished", concat!(file!(), "::poll_inner"));
     let packet=execution::sign(&work,&numeric,&job.prompt,&keys,terms,funding,supplier_actor)?;
     if packet.registration!=registration_id||borsh::to_vec(&packet)?.len()>duty.signed_bytes as usize{
         return Err(invalid("Original packet exceeds finite signing authority"))
     }
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+    // Preserve the exact signed result even if the view changed while signing.
     retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:Some(packet.clone())})?)?;
+    phase.finish("ok", Some(packet.claim), None);
+    check_open()?;
     Ok(Some(packet))
 }
 
@@ -322,6 +370,26 @@ mod tests{
         }
         assert!(slot.idle().is_err());
         assert!(slot.idle().unwrap());
+    }
+    #[test]
+    fn original_expiry_and_interrupted_signing_keep_the_same_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let t = terms();
+        let path = signing_status(root.path(), h(1), h(2), false).unwrap();
+        original_open(49, &t, 50).unwrap();
+        retain_once(root.path(), &path, h(2).as_byte_slice()).unwrap();
+        assert!(signing_status(root.path(), h(1), h(2), false).is_err());
+        assert!(signing_status(root.path(), h(1), h(3), true).is_err());
+        for daa in [50, 51, 100] {
+            assert_eq!(original_open(daa, &t, 50).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert!(original_open(100, &t, 120).is_err());
+        // Reorg may reopen the window but never a second signature.
+        original_open(49, &t, 50).unwrap();
+        assert!(signing_status(root.path(), h(1), h(2), false).is_err());
+        assert_eq!(signing_status(root.path(), h(1), h(2), true).unwrap(), path);
+        assert_eq!(std::fs::read(root.path().join(path)).unwrap(), h(2).as_byte_slice());
     }
     fn terms()->Terms{
         let h=Hash64::from_u64_word;

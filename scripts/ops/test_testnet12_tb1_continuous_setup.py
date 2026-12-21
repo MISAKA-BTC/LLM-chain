@@ -243,3 +243,41 @@ class ContinuousSetupTest(TestCase):
         (root/setup.PIN).write_bytes(grant+b' ')
         with self.assertRaises(ValueError):
             self.review()
+
+    def test_unsigned_316_all_candidates_capacity_and_legacy_opening(self):
+        from types import SimpleNamespace
+        import testnet12_tb1_common_search as search
+        trial = search.search(setup.decode((h.isolated.gen.preview.E/'tb1-calendar-1220.json').read_bytes()),
+                              (316,))['candidate']
+        plan = self.plan
+        rules = h.isolated.descriptor(plan['before'], plan['before']['manifestSha256'], trial, 141)
+        generation = dict(rules=rules, id=h.tb.generation_rule_id(rules),
+                          inputSha256=setup.sha256(setup.canonical(rules)).hexdigest())
+        plan['installed']['tb1Generation'] = generation
+        proposal, role, _ = h.unsigned_seven(self.manifest, plan['before'], plan['installed'], plan['predecessor'],
+                                             {i: fixtures.material(i) for i in range(8)}, plan['proposal'], trial, blue=120)
+        plan.update(proposal=proposal, roleTermsHex=role.hex())
+        (Path(plan['manifest']).parent / 'trial').mkdir(mode=0o700)
+        self.authority = setup.Authority('misaka', plan, Path(plan['manifest']).parent / 'trial')
+        fs = SimpleNamespace(f_bavail=12, f_frsize=1 << 30)
+        with patch.object(setup.os, 'statvfs', return_value=fs):
+            self.stage()
+            _, report = self.review()
+            capacity = report['isolated316']
+            self.assertEqual(capacity['rolesIndexedFreeBytes'], 6084)
+            self.assertEqual(capacity['fullLoadFeesAtCapSompi'], 468*10**6)
+            self.assertEqual(len(capacity['volumes']), 1)
+            self.assertLess(capacity['volumes'][0]['projectedAboveFloorBytes'], 0)
+            self.assertFalse(capacity['liveQuoteConfirmed'] or capacity['signingAuthorized'])
+            for key, value in [('actions', 467), ('bytes_per_action', 41475)]:
+                with patch.dict(plan['payer'], {key: value}), self.assertRaisesRegex(ValueError, 'full-load'):
+                    self.review()
+            with patch.dict(plan['limits'], protected_input=1), self.assertRaisesRegex(ValueError, 'protected'):
+                self.review()
+            fs.f_bavail = 11
+            with self.assertRaisesRegex(ValueError, '12 GiB'):
+                self.review()
+            fs.f_bavail = 13
+            (Path(plan['candidates'][7]['root'])/'initial-successor-schedule.borsh').write_bytes(bytes(400))
+            with self.assertRaisesRegex(ValueError, 'fixed predecessor'):
+                self.review()

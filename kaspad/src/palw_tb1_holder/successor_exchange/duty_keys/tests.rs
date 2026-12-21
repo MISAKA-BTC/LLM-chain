@@ -418,3 +418,86 @@ fn six_successor_intents_restore_without_reopening_the_signed_scope() {
     assert!(exhausted.reserve_intent(&rotation(7), 32_150).is_err());
     assert!(exhausted.reserve_intent(&rotation(6), 33_100).is_err());
 }
+
+#[cfg(feature = "private-integration-config")]
+#[test]
+fn isolated_duty_intent_requires_the_original_packet_even_before_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    // Journal-only fixture. No signable policy, native eligibility or elected seat.
+    let reopen = || {
+        let mut w = worker(dir.path());
+        w.terms.version = 4;
+        w.terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+        w.id = w.terms.id().unwrap();
+        w.restore_intents().unwrap();
+        w
+    };
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let mut first = reopen();
+    let index = first.reserve_intent(&original, 5).unwrap();
+    let mut restarted = reopen();
+    for daa in [6, 10, 20, 7] {
+        assert!(restarted.signing_record(&original, daa, true).is_err());
+    }
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    let saved = original.quote_packet();
+    let name = first.name(index, "packet");
+    retain_once(dir.path(), &name, &saved).unwrap();
+    let mut restored = reopen();
+    assert_eq!(restored.signing_record(&original, 19, false).unwrap(), (0, Some(saved)));
+    assert!(restored.signing_record(&original, 20, true).is_err());
+    std::fs::write(dir.path().join(name), b"TB1KEY02").unwrap();
+    assert!(restored.signing_record(&original, 7, true).is_err());
+}
+
+#[cfg(feature = "private-integration-config")]
+#[test]
+fn isolated_316_six_role_windows_restore_exactly_six_bindings_through_g7() {
+    // Journal and clock boundaries only. Quote bytes never pass native admission.
+    let dir = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut w = worker(dir.path());
+        let width = common_keys::SCHEDULE_PAYLOAD_LEN as u64;
+        w.terms.version = 4;
+        w.terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+        w.terms.maximum_successor_generations = 6;
+        w.terms.maximum_bindings = 6;
+        w.terms.maximum_signed_bytes = 6 * width;
+        w.terms.maximum_retained_bytes = 12 * width;
+        w.terms.expires_daa = 5 + 7 * 316;
+        w.terms.drain_until_daa = w.terms.expires_daa + 144;
+        w.terms.maximum_service_until_daa = w.terms.expires_daa;
+        w.terms.maximum_evidence_until_daa = w.terms.drain_until_daa;
+        w.id = w.terms.id().unwrap();
+        w.restore_intents().unwrap();
+        w
+    };
+    for g in 1..=6u16 {
+        let n = u64::from(g);
+        let end = 5 + n * 316;
+        let original = Intent {
+            parent_assignment: h(n + 2), parent_authority: h(20 + n), generation: g,
+            assignment: h(n + 3), seat: (g % 4) as u8, terms: Hash64::default(), proposal: vec![],
+        };
+        let mut w = reopen();
+        let i = w.reserve_intent(&original, end - 2).unwrap();
+        assert_eq!(i, usize::from(g - 1));
+        let bytes = original.quote_packet();
+        retain_once(dir.path(), &w.name(i, "packet"), &bytes).unwrap();
+        let mut restarted = reopen();
+        for (selected, candidate) in [(end - 1, end), (end, end), (end + 1, end - 1)] {
+            assert!(Worker::binding_open(Some(end), selected, candidate).is_err());
+        }
+        // The original selected view returns. No extra reservation, changed
+        // seat, replacement signature or fresh admission is permitted.
+        Worker::binding_open(Some(end), end - 2, end - 1).unwrap();
+        assert_eq!(restarted.signing_record(&original, end - 1, false).unwrap(), (i, Some(bytes)));
+        let changed = Intent { seat: (original.seat + 1) % 4, ..original };
+        assert!(restarted.reserve_intent(&changed, end - 1).is_err());
+        assert_eq!(restarted.intents.len(), i + 1);
+    }
+    let mut w = reopen();
+    let extra = Intent { terms: Hash64::default(), proposal: vec![], ..intent(27, 10, 7) };
+    assert!(w.reserve_intent(&extra, 5 + 6 * 316).is_err());
+    assert_eq!(w.intents.len(), 6);
+}

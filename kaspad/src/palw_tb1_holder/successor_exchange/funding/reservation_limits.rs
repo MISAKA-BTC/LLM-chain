@@ -56,6 +56,55 @@ impl Policy {
         self.has_split_sources() && self.terms.authorized_sources.len() >= 3
     }
 
+    // A quote only. No action, source pin, child mandate or change receipt is
+    // created before election. Actual signing must repeat all native checks.
+    pub(in crate::palw_tb1_holder) fn standby_key_quote(
+        &self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64, epoch: u64,
+        worker: Hash64, payer: &ml_dsa_87::MLDSA87VerificationKey, cap: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool,
+    ) -> io::Result<u64> {
+        use kaspa_consensus_core::palw_tb1::common_keys;
+        let daa = native.get_virtual_daa_score();
+        let grant = self.continuation.as_ref().ok_or_else(|| invalid("missing TB1 continuation"))?;
+        self.check_continuation_send(daa)?;
+        self.check_configured(&config.params)?;
+        if grant.terms.duty_policy != worker || self.has_reservation(Hash64::default()) {
+            return Err(invalid("wrong standby authority or invalid reservation"));
+        }
+        let mut packet = vec![0; common_keys::PAYLOAD_LEN];
+        packet[..8].copy_from_slice(common_keys::TAG);
+        let selected = self.selected_payments(native)?;
+        let mut exposure = Exposure::default();
+        for r in self.reservations.values() {
+            exposure.add(r, selected.contains(&r.action))?;
+        }
+        let sources = self.role_sources(root, Hash64::default(), FeeUse::Successor)?.ok_or(io::ErrorKind::WouldBlock)?;
+        let terms = &grant.terms;
+        let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
+        for point in sources {
+            if spent(point) || locked.contains(&point)
+                || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some() {
+                continue;
+            }
+            let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
+            if entry.is_coinbase || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
+                != Some(self.terms.payer) || exposure.admit(FeeUse::Successor, entry.amount, terms.maximum_pending_actions,
+                    terms.maximum_pending_input_sompi, terms.protected_input_sompi).is_err() {
+                continue;
+            }
+            let cost = PacketCost::single(&packet, cap.min(self.terms.maximum_fee_per_action_sompi));
+            if !cost.affordable(config, point, &entry, self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input))? {
+                continue;
+            }
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+                config, payer, point, &entry, packet.clone(), cap).map_err(io::Error::other)?;
+            let quote = reservation(Hash64::default(), &[], &[(point, entry)], SourceClass::SpendableNative,
+                &prepared, tip, epoch, daa)?;
+            if self.check_new(&quote).is_ok() { return Ok(quote.fee_sompi); }
+        }
+        Err(io::Error::new(io::ErrorKind::WouldBlock, "no independent successor input within the current fee and reservation limits"))
+    }
+
     // A crash after the owner key is used but before the payer intent
     // exists cannot silently offer the same input to another action. The
     // already fsynced reservation count advances only with the exact row.

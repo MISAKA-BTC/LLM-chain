@@ -161,6 +161,15 @@ impl Worker {
         }
         self.time(daa, self.original_binding() && !saved)
     }
+    pub(super) fn check_standby_authority(&self, daa: u64, generation: u64) -> io::Result<()> {
+        self.time(daa, true)?;
+        self.terms.check_isolated_generation(&self.params, daa)?;
+        if generation == 0 || generation > u64::from(self.terms.maximum_successor_generations)
+            || self.intents.len() >= usize::from(self.terms.maximum_bindings) {
+            return Err(invalid("no remaining successor binding allowance"));
+        }
+        self.check_staged_custody()
+    }
     pub(super) fn check_staged_custody(&self) -> io::Result<()> {
         if self.staged_duty() {
             super::read_key(&self.root.join("common-87-keys/storage.key"))?;
@@ -239,7 +248,7 @@ impl Worker {
             .ok_or_else(|| invalid("missing ROLE predecessor duty"))?;
         Ok(Some(epoch.plan.rounds[2].deadline_exclusive_daa.min(duty.service_until_exclusive)))
     }
-    fn binding_open(end: Option<u64>, selected: u64, candidate: u64) -> io::Result<()> {
+    pub(super) fn binding_open(end: Option<u64>, selected: u64, candidate: u64) -> io::Result<()> {
         if end.is_some_and(|until| selected >= until || candidate >= until) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock,
                 "ROLE predecessor certification window closed; retain original duty intent and await selected-state recovery"));
@@ -391,6 +400,7 @@ impl Worker {
                     || old.generation != generation + 1 {
                     return Err(invalid("SigningStateUncertain: native successor differs from its original key intent"));
                 }
+                self.check_original_packet(index, old)?;
                 let daa = native.get_virtual_daa_score();
                 self.time(daa, false)?;
                 if self.staged_duty() && (!new_payload_allowed || daa >= self.terms.expires_daa) {
@@ -513,8 +523,25 @@ impl Worker {
         self.intents.push(intent.clone());
         Ok(index)
     }
+    // An isolated v4 intent is the last durable boundary before invoking the
+    // owner and worker. Never recreate either signature after a crash. Check
+    // before selecting/pinning any payment, and again at the signing boundary.
+    fn check_original_packet(&self, index: usize, intent: &Intent) -> io::Result<()> {
+        if !self.isolated_generation() { return Ok(()); }
+        let (tag, len) = intent.wire_format();
+        let packet = bounded_packet(&self.journal.join(self.name(index, "packet")), len)?;
+        if packet.is_none_or(|raw| raw.len() != len || !raw.starts_with(tag))
+            || bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)? != Some(borsh::to_vec(intent)?)
+        {
+            return Err(invalid("SigningStateUncertain: retain original duty reservation until custody reconciles the packet"));
+        }
+        Ok(())
+    }
     fn signing_record(&mut self, intent: &Intent, daa: u64, admission: bool) -> io::Result<(usize, Option<Vec<u8>>)> {
-        if self.staged_duty() && !self.intents.contains(intent) {
+        let existing = self.intents.iter().position(|old| old == intent);
+        if let Some(index) = existing {
+            self.check_original_packet(index, intent)?;
+        } else if self.staged_duty() {
             self.check_signing_window(daa, admission, false)?;
             self.check_staged_custody()?;
         }
@@ -524,6 +551,9 @@ impl Worker {
             return Err(invalid("SigningStateUncertain: original duty intent missing or changed"));
         }
         let saved = bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
+        if self.isolated_generation() && existing.is_some() != saved.is_some() {
+            return Err(invalid("SigningStateUncertain: inconsistent isolated duty packet and intent"));
+        }
         self.check_signing_window(daa, admission, saved.is_some())?;
         Ok((index, saved))
     }
@@ -534,7 +564,6 @@ impl Worker {
         clock.check(native)?;
         let candidate = if self.staged_duty() { Some(native.palw_tb1_candidate_clock(tip)?.1) } else { None };
         clock.check(native)?;
-        let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
         let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
             else { Some(borsh::from_slice(&intent.proposal)?) };
         let expected = proposal.as_ref().map(|_| intent.terms);
@@ -543,6 +572,8 @@ impl Worker {
             if result.is_some() { return Err(invalid("duplicate duty signing source")); }
             self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
             handover_votes::current(native, tip, import)?;
+            clock.check(native)?;
+            let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
             let payload = if let Some(payload) = &saved {
                 let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                     self.params.net.to_string().as_bytes(), Some(self.params.genesis.hash));
@@ -569,6 +600,9 @@ impl Worker {
                 }
                 payload
             };
+            // A verified read may itself report a view change after the callback.
+            // Preserve the only signed copy before returning control to it.
+            retain_once(&self.journal, &self.name(index, "packet"), &payload)?;
             result = Some(payload);
             Ok(())
         };
@@ -580,8 +614,6 @@ impl Worker {
             native.palw_tb1_read_schedule_state(tip, tip, &mut |state| sign_at(state, state))?;
         }
         let payload = result.ok_or(io::ErrorKind::WouldBlock)?;
-        // Persist before checking a changing tip: recover the same signed bytes.
-        retain_once(&self.journal, &self.name(index, "packet"), &payload)?;
         handover_votes::current(native, tip, import)?;
         if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)? {
             return Err(io::ErrorKind::WouldBlock.into());

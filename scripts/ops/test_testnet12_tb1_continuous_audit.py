@@ -191,5 +191,41 @@ class ContinuousAuditTest(unittest.TestCase):
             audit.check_votes(cert[:-4628]+cert[-9256:-4628])
 
 
+class DeliveryTest(unittest.TestCase):
+    def test_successor_lanes_survive_change(self):
+        for n in range(3, 65):
+            for lane in range(n):
+                expected = 0 if lane < n//2 else 2 if lane >= n-max(1, n//8) else 1
+                for i, tag in enumerate([b'TB1VSP03', b'TB1HCR01', b'TB1KEY02']):
+                    if i == expected:
+                        audit.check_lane(tag, lane, n)
+                    else:
+                        with self.assertRaises(ValueError):
+                            audit.check_lane(tag, lane, n)
+
+    def test_restart_preserves_send_prefix_and_expiry_stops_retries(self):
+        raw = b'fixture bytes'
+        send = blake2b(raw).hexdigest()
+        def step(times, sent):
+            return dict(signedBorshHex=raw.hex(), signedSha256=sha256(raw).hexdigest(), sendId=send,
+                        sentTxids=[h(1)] if sent else [], sendJournal=[
+                            dict(id=send, index=i, leHex=struct.pack('<Q', at).hex()) for i, at in enumerate(times)])
+        event = dict(kind='restart', before=step([100], True), during=step([100], False),
+                     after=step([100, 1100], True))
+        audit.check_delivery(event, raw)
+        for times in ([], [100], [100, 1099], [101, 1101], [100, 1100, 3099], [100,1100,3100,7100,15100,31100]):
+            with patch.dict(event, after=step(times, True)), self.assertRaises(ValueError):
+                audit.check_delivery(event, raw)
+        with patch.dict(event['during'], signedBorshHex='dead'), self.assertRaises(ValueError):
+            audit.check_delivery(event, raw)
+        with self.assertRaises(ValueError):
+            audit.check_delivery(event, raw+b'foreign')
+        event['kind'] = 'expired'
+        with self.assertRaises(ValueError):
+            audit.check_delivery(event, raw)
+        event['after'] = step([100], False)
+        audit.check_delivery(event, raw)
+
+
 if __name__ == '__main__':
     unittest.main()

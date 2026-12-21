@@ -740,6 +740,8 @@ impl super::PalwHeartbeatMinerService {
         if !packet.matches(&candidate) {
             return Err("signed carriers, parent, deadline or native coinbase admission marker mismatch".into());
         }
+        let _ = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
+            None, packet.parent, packet.deadline, &packet.transactions);
         Ok(Some((candidate, earliest)))
     }
 
