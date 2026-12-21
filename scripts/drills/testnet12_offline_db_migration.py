@@ -690,7 +690,10 @@ def check_lead_history(report, pin, first_daa):
     need(count(report, "firstDaa") == first_daa and count(report, "priorDaa") < first_daa <= pin["daa"]
          and 0 < blocks <= pin["blue"] and prior != pin["block"] and (blocks == 1) == (prior == pin["parent"]),
          "incomplete Lead history interval")
-    count(report, "unattributedAttempts")
+    unknown = report.get("unattributed")
+    only_fields(unknown, ("missingBudget", "attempts", "riders"), "unattributed Lead history")
+    need(sum(count(unknown, k) for k in unknown) == count(report, "unattributedAttempts"),
+         "unattributed Lead history totals differ")
     need(isinstance(report.get("models"), list), "missing Lead history models")
     seen = set()
     for row in report["models"]:
@@ -710,7 +713,16 @@ def check_lead_history(report, pin, first_daa):
              and 0 < count(earliest, "blue") <= pin["blue"], "invalid earliest Attempt")
         for key in ("claim", "class", "acceptedBlock", "carryingBlock"):
             exact_hex(earliest.get(key), 128, key)
-        for key in ("epoch", "reservedBlockUnits", "reservedRewardSompi"):
+        need(type(earliest.get("dedicatedDebit")) is bool and "epoch" in earliest,
+             "missing Lead history debit type")
+        if earliest["dedicatedDebit"]:
+            need(earliest["epoch"] is None, "dedicated debit has an ordinary epoch")
+        else:
+            need(count(earliest, "epoch") <= earliest["daa"], "invalid ordinary debit epoch")
+        merged = earliest["carryingBlock"] != earliest["acceptedBlock"]
+        need((merged and counts["mergedAttempts"] > 0) or (not merged and counts["mergedAttempts"] < attempts),
+             "inconsistent earliest Attempt carrier")
+        for key in ("reservedBlockUnits", "reservedRewardSompi"):
             count(earliest, key)
 
 

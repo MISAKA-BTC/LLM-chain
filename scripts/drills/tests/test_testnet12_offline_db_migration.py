@@ -152,12 +152,12 @@ class OfflineMigration(unittest.TestCase):
         pin = dict(genesis="a"*128, params="b"*64, schedule="c"*64, block="d"*128, parent="e"*128, blue=100,
                    daa=120, utxoCommitment="f"*128, vestingStateRoot="1"*128, parentStateRoot="2"*128)
         earliest = dict(claim="3"*128, **{"class": "4"*128}, acceptedBlock="5"*128, carryingBlock="6"*128,
-                        daa=112, blue=95, epoch=4, reservedBlockUnits=1, reservedRewardSompi=320084650080)
+                        daa=112, blue=95, epoch=4, dedicatedDebit=False, reservedBlockUnits=1, reservedRewardSompi=320084650080)
         rows = [dict(model="7"*128, counts=dict(attempts=1, mergedAttempts=1, riders=0, earliestAttempt=earliest)),
                 dict(model="8"*128, counts=dict(attempts=0, mergedAttempts=0, riders=1, earliestAttempt=None))]
         report = dict(pin, scope="selected_lead_history_only", activationAllowed=False, ledgerWrites=False,
                       historyDigest="9"*128, firstDaa=110, priorBlock="a1"*64, priorDaa=108, checkedBlocks=8,
-                      models=rows, unattributedAttempts=2)
+                      models=rows, unattributedAttempts=2, unattributed=dict(missingBudget=1, attempts=0, riders=1))
         del report["parent"]
         del report["parentStateRoot"]
         return pin, report
@@ -172,7 +172,7 @@ class OfflineMigration(unittest.TestCase):
                        dict(firstDaa=109), dict(priorDaa=110), dict(priorBlock=pin["block"]), dict(checkedBlocks=0),
                        dict(checkedBlocks=1), dict(checkedBlocks=True), dict(historyDigest="f"*64), dict(daa=120.0),
                        dict(utxoCommitment="b"*128), dict(vestingStateRoot="9"*128), dict(unattributedAttempts=False),
-                       dict(unattributedAttempts=-1), dict(models={}), dict(models=[row, row])):
+                       dict(unattributedAttempts=-1), dict(unattributedAttempts=0), dict(unattributed={}), dict(models={}), dict(models=[row, row])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 migration.check_lead_history(report | change, pin, 110)
         for change in (dict(attempts=True), dict(riders=-1), dict(mergedAttempts=2), dict(earliestAttempt=None),
@@ -180,6 +180,18 @@ class OfflineMigration(unittest.TestCase):
             invalid = dict(row, counts=row["counts"] | change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 migration.check_lead_history(dict(report, models=[invalid]), pin, 110)
+
+    def test_history_keeps_dedicated_debits_out_of_ordinary_epochs(self):
+        pin, report = self.lead_report()
+        counts = report["models"][0]["counts"]
+        first = counts["earliestAttempt"]
+        first.update(epoch=None, dedicatedDebit=True)
+        migration.check_lead_history(report, pin, 110)
+        for change in (dict(epoch=2**64-1), dict(epoch=0), dict(dedicatedDebit=False), dict(dedicatedDebit=1),
+                       dict(carryingBlock=first["acceptedBlock"])):
+            counts["earliestAttempt"] = first | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                migration.check_lead_history(report, pin, 110)
 
     def test_archive_overlay_dispatch_preserves_source_and_separates_receipts(self):
         from unittest.mock import Mock, patch
