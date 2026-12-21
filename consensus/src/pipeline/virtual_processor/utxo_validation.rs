@@ -78,7 +78,7 @@ use kaspa_utils::refs::Refs;
 use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
 
 use rayon::prelude::*;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::iter::once;
 
 mod gc2_stage;
@@ -888,6 +888,61 @@ impl<'a> BondSpendFilter<'a> {
             })
         })
     }
+}
+
+type CheckedSpends<'a> = SmallVec<[(ValidatedTransaction<'a>, u32); 2]>;
+
+/// One immutable composed view per body. Body isolation excludes chains
+/// and double spends. Never merge windows across blocks or reserve shared
+/// funds here. Refund slots, burn and fees consume the ordered result.
+fn ordered_body<'a, A: Send>(
+    txs: &'a [Transaction],
+    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+    init: impl Fn() -> A + Sync,
+    add: impl Fn(&mut A, &ValidatedTransaction<'a>) + Sync,
+    combine: impl Fn(&mut A, A) + Sync,
+) -> (CheckedSpends<'a>, A) {
+    const WINDOW: usize = 128;
+    let empty = || (CheckedSpends::new(), init());
+    let mut result = empty();
+    for (window, chunk) in txs.get(1..).unwrap_or_default().chunks(WINDOW).enumerate() {
+        let offset = 1 + window * WINDOW;
+        let mut part = chunk.par_iter().enumerate().fold(empty, |mut acc, (index, tx)| {
+            if let Some(valid) = validate(tx) {
+                add(&mut acc.1, &valid);
+                acc.0.push((valid, (offset + index) as u32));
+            }
+            acc
+        }).reduce_with(|mut left, mut right| {
+            left.0.append(&mut right.0);
+            combine(&mut left.1, right.1);
+            left
+        }).expect("nonempty UTXO window");
+        // Reduction order is not an execution-order contract.
+        if !part.0.is_sorted_by_key(|(_, i)| *i) {
+            part.0.sort_unstable_by_key(|(_, i)| *i);
+        }
+        if window == 0 {
+            result = part;
+        } else {
+            result.0.append(&mut part.0);
+            combine(&mut result.1, part.1);
+        }
+    }
+    result
+}
+
+fn ordered_spends<'a>(
+    txs: &'a [Transaction],
+    daa: u64,
+    scheme: kaspa_muhash::MuHashScheme,
+    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+) -> (CheckedSpends<'a>, MuHash) {
+    ordered_body(
+        txs, validate, || MuHash::new_with_scheme(scheme),
+        |sum, valid| sum.add_transaction(valid, daa),
+        |left, right| { left.try_combine(&right).expect("same header mapping"); },
+    )
 }
 
 impl VirtualStateProcessor {
@@ -4374,25 +4429,14 @@ impl VirtualStateProcessor {
         flags: TxValidationFlags,
     ) -> Vec<(ValidatedTransaction<'a>, u32)> {
         self.thread_pool.install(|| {
-            txs.par_iter() // We can do this in parallel without complications since block body validation already ensured
-                // that all txs within each block are independent
-                .enumerate()
-                .skip(1) // Skip the coinbase tx.
-                // `None`: the own-body / template path is not mergeset acceptance; the legacy
-                // own-body bond gate (below the fence) covers it, see `verify_expected_utxo_state`.
-                .filter_map(|(i, tx)| {
-                    self.validate_native_input_context(
-                        tx,
-                        &utxo_view,
-                        pov_daa_score,
-                        registry,
-                        flags,
-                        None,
-                    )
-                    .ok()
-                    .map(|vtx| (vtx, i as u32))
-                })
-                .collect()
+            // Own-body, template and pruning import use the same order
+            // without computing another commitment. The own-body bond gate
+            // stays in verify_expected_utxo_state, outside mergeset acceptance.
+            ordered_body(
+                txs,
+                |tx| self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, None).ok(),
+                || (), |_, _| {}, |_, _| {},
+            ).0.into_vec()
         })
     }
 
@@ -4411,33 +4455,9 @@ impl VirtualStateProcessor {
     ) -> (SmallVec<[(ValidatedTransaction<'a>, u32); 2]>, MuHash) {
         let scheme = self.utxo_commitment_scheme_at(pov_daa_score);
         self.thread_pool.install(|| {
-            txs.par_iter() // We can do this in parallel without complications since block body validation already ensured
-                // that all txs within each block are independent
-                .enumerate()
-                .skip(1) // Skip the coinbase tx.
-                .filter_map(|(i, tx)| {
-                    self.validate_native_input_context(
-                        tx,
-                        &utxo_view,
-                        pov_daa_score,
-                        registry,
-                        flags,
-                        bond_filter,
-                    )
-                    .ok()
-                    .map(|vtx| {
-                        let mh = MuHash::from_transaction_with_scheme(&vtx, pov_daa_score, scheme);
-                        (smallvec![(vtx, i as u32)], mh)
-                    })
-                })
-                .reduce(
-                    || (smallvec![], MuHash::new_with_scheme(scheme)),
-                    |mut a, mut b| {
-                        a.0.append(&mut b.0);
-                        a.1.try_combine(&b.1).expect("transaction reducers share the accepting header's mapping");
-                        a
-                    },
-                )
+            ordered_spends(txs, pov_daa_score, scheme, |tx| {
+                self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, bond_filter).ok()
+            })
         })
     }
 
@@ -5252,6 +5272,7 @@ fn reserve_funded_buys(
 #[cfg(test)]
 mod tests {
     use itertools::Itertools;
+    use smallvec::smallvec;
 
     use super::*;
 
@@ -5298,10 +5319,56 @@ mod tests {
     }
 
     #[test]
+    fn ordered_spends_match_serial_root_fees_and_deadlines() {
+        use kaspa_consensus_core::{
+            mldsa87_primitives::p2pkh_mldsa87_spk, palw_state_v2::moe3_order::{Order, Side},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput,
+        };
+        use kaspa_muhash::MuHashScheme::{LegacyV1, Shake256V2};
+        let id = BlockHash::from_u64_word;
+        let txs: Vec<_> = (0..=259u64).map(|i| {
+            let order = Order { genesis: id(1), model: id(2), bond: None, deadline: 600 + i,
+                side: Side::Buy { gross: 2000, min_atoms: 1, sink_index: 0 } };
+            Transaction::new(0, vec![TransactionInput::new(TransactionOutpoint::new(id(i), 0), vec![], 0, 1)],
+                vec![TransactionOutput::new(2000, order.sink(id(1)))], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload())
+        }).collect();
+        // This tests the fold after signature verification. Model unavailable
+        // inputs on both sides of a window boundary, without generating keys.
+        fn checked(tx: &Transaction) -> Option<ValidatedTransaction<'_>> {
+            let order: Order = borsh::from_slice(&tx.payload[8..]).unwrap();
+            let fee = order.deadline - 600;
+            (fee % 7 != 0).then(|| ValidatedTransaction { tx,
+                entries: vec![UtxoEntry::new(2000 + fee, p2pkh_mldsa87_spk(&[1; 64]), 10, false)], calculated_fee: fee })
+        }
+        let summary = |rows: &CheckedSpends<'_>| rows.iter().map(|(v, index)| {
+            let order: Order = borsh::from_slice(&v.tx.payload[8..]).unwrap();
+            (*index, v.tx.id(), v.calculated_fee, order.deadline)
+        }).collect::<Vec<_>>();
+        for scheme in [LegacyV1, Shake256V2] {
+            let mut reference = MuHash::new_with_scheme(scheme);
+            let mut expected = CheckedSpends::new();
+            for (i, tx) in txs.iter().enumerate().skip(1) {
+                if let Some(v) = checked(tx) {
+                    reference.combine(&MuHash::from_transaction_with_scheme(&v, 99, scheme));
+                    expected.push((v, i as u32));
+                }
+            }
+            let root = reference.finalize();
+            for threads in [1, 2, 4] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                let (rows, mut hash) = pool.install(|| ordered_spends(&txs, 99, scheme, checked));
+                assert_eq!(hash.finalize(), root);
+                assert_eq!(summary(&rows), summary(&expected));
+                let (own, ()) = pool.install(|| ordered_body(&txs, checked, || (), |_, _| {}, |_, _| {}));
+                assert_eq!(summary(&own), summary(&expected));
+            }
+        }
+    }
+
+    #[test]
     fn test_rayon_reduce_retains_order() {
-        // this is an independent test to replicate the behavior of
-        // validate_txs_in_parallel and validate_txs_with_muhash_in_parallel
-        // and assert that the order of data is retained when doing par_iter
+        // Independent Rayon behavior check. The production paths also
+        // order each reduction window explicitly (tested above).
         let data: Vec<u16> = (1..=1000).collect();
 
         let collected: Vec<u16> = data

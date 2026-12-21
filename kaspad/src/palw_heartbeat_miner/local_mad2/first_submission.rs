@@ -39,7 +39,8 @@ impl Enrollment {
         }
         let invalid = || io::Error::other("first enrollment requires the reviewed, funded pair at its original boundary");
         let [register, consent] = packet.transactions.as_slice() else { return Err(invalid()) };
-        if !stage.accepts(daa)
+        if params.palw_t12_model_authority.is_some_and(|f| daa >= f.activation_daa)
+            || !stage.accepts(daa)
             || stage.end() != Some(packet.deadline)
             || stage.genesis != params.genesis.hash
             || packet.parent == Hash64::default()

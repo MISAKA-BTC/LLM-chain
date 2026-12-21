@@ -131,6 +131,9 @@ impl PaidPacket {
                 || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
             }
+            if params.palw_t12_model_authority.is_some_and(|f| daa >= f.activation_daa) {
+                return Err(io::Error::other("first enrollment closed at the T12 authority boundary"));
+            }
             let profile = mad2_first::carrier_profile(params, daa)
                 .ok_or_else(|| io::Error::other("funded MAD2 profile is inactive or enrollment is closed"))?;
             let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
@@ -451,7 +454,7 @@ impl LocalMad2 {
                 use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
                 let tx = Transaction::try_from(packet.transaction).map_err(|e| io::Error::other(e.to_string()))?;
                 let (tag, deadline) = match (packet.stage, packet.deadline_exclusive) {
-                    (SingleStage::Enrollment, None) => (mad2_authority::TAG, u64::MAX),
+                    (SingleStage::Enrollment, None) if params.palw_t12_model_authority.is_none_or(|f| daa < f.activation_daa) => (mad2_authority::TAG, u64::MAX),
                     (SingleStage::Vote, Some(end)) if end > 0 => (QUORUM_TAG, end),
                     (SingleStage::Stop, Some(end)) if daa < end && params.public_model_profile_at(daa).is_some() => {
                         use kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG;
@@ -1002,6 +1005,15 @@ mod tests {
         assert!(stage(body.clone()).into_local(&params, activation_daa - 1).is_err());
         let packet = stage(body.clone()).into_local(&params, activation_daa).unwrap();
         assert_eq!(packet.deadline, activation_daa + 4_096);
+        let mut migrated = params.clone();
+        let at = activation_daa + 100;
+        migrated.palw_t12_model_authority = Some(kaspa_consensus_core::palw_tb1::mad2_profile::t12::Fence {
+            genesis: params.genesis.hash, activation_daa: at,
+            prior_params: params.consensus_params_id(), prior_schedule: params.consensus_schedule_id(),
+        });
+        assert!(stage(body.clone()).into_local(&migrated, at - 1).is_ok());
+        assert!(stage(body.clone()).into_local(&migrated, at).is_err());
+        assert!(Enrollment::for_packet(&migrated, at, &packet).is_err());
         let intent = Enrollment::for_packet(&params, activation_daa, &packet).unwrap().unwrap();
         assert!(Enrollment::for_packet(&params, packet.deadline, &packet).is_err());
         assert!(Enrollment::for_packet(&params, activation_daa - 1, &packet).unwrap().is_none());

@@ -618,6 +618,16 @@ impl PalwChainStateV2 {
                 if binding != expected_binding {
                     return Err(invalid("MOE3 service policy differs from the funding source"));
                 }
+                if params.palw_t12_model_authority.is_some_and(|cut| funding.source_daa >= cut.activation_daa) {
+                    let policy = params.palw_bmr1_policy.filter(|p| funding.source_daa >= p.from_daa);
+                    let period = expected_binding.map_or(funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA, |v| v.1);
+                    let planned = self.read_bmr1_service_plan(policy, period)?.map(|p| p.0);
+                    let owner = source_service_owner(self, true, false, funding.source_daa,
+                        self.mad2_admission_authority().map(|a| a.block), planned)?;
+                    if owner != receipt.bft_authority || locked.as_ref().map_or(receipt.bft_paid, LockedAward::bft_service_planned) != planned.is_some() {
+                        return Err(invalid("migrated MOE3 award differs from original service entitlement"));
+                    }
+                }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
                     return Err(invalid("MOE3 funding source DAA differs from its header"));
                 }
@@ -1026,6 +1036,29 @@ fn service_owner(
     }
 }
 
+/// The original period plan was authenticated when it entered the
+/// selected ledger. A rotation between that decision and the T12 cut
+/// cannot redirect its money to the successor. This is a payee lookup,
+/// never an authority for a new decision.
+fn source_service_owner(
+    parent: &PalwChainStateV2,
+    migrated: bool,
+    genesis_autonomous: bool,
+    source_daa: u64,
+    enrolled: Option<Hash64>,
+    planned: Option<Hash64>,
+) -> Result<Hash64, PalwStateV2Error> {
+    if migrated && let (Some(current), Some(original)) = (enrolled, planned)
+        && current != original && original != Hash64::default()
+        && let Some((generation, _, _, until)) = parent.mad2_generation(original)
+        && source_daa < until
+        && parent.mad2_generation(current).is_some_and(|(next, _, _, _)| generation < next)
+    {
+        return Ok(original);
+    }
+    service_owner(migrated || genesis_autonomous, enrolled, planned)
+}
+
 pub(super) fn apply(
     builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2, award: Award,
 ) -> Result<(), PalwStateV2Error> {
@@ -1150,10 +1183,12 @@ pub(super) fn apply(
         None => source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA,
     };
     let service = parent.read_bmr1_service_plan(policy, period)?;
-    let bft_authority = service_owner(
-        builder.extras.t12_model_authority_cut.is_some_and(|cut| source_daa >= cut)
-            || (builder.extras.autonomous_genesis_models.is_some()
-                && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut)),
+    let bft_authority = source_service_owner(
+        parent,
+        builder.extras.t12_model_authority_cut.is_some_and(|cut| source_daa >= cut),
+        builder.extras.autonomous_genesis_models.is_some()
+            && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut),
+        source_daa,
         enrolled,
         service.as_ref().map(|(owner, _)| *owner),
     )?;

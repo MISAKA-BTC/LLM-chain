@@ -7045,17 +7045,22 @@ impl VirtualStateProcessor {
                 "UTXO import accumulator mapping differs from the target header's profile".into(),
             ));
         }
+        // Hash immutable wire rows outside both DB guards. Recheck the
+        // target before publishing anything, including for legacy callers.
+        drop(pruning);
+        let inner = self.install(|| utxo_commitment_v2::import_commitment(chunk, scheme));
+        let pruning = self.pruning_point_store.read();
+        let current = pruning.pruning_point().map_err(|e| {
+            PruningImportError::PruningPointImportContextUnavailable(target, e.to_string())
+        })?;
+        if current != target {
+            return Err(PruningImportError::ImportedUtxoPruningPointMismatch(target, current));
+        }
+        self.check_pruning_import_target_v1(&header)?;
         let mut meta = self.pruning_meta_stores.write();
-        meta.utxo_set.write_many(chunk).expect("writing an authorized UTXO import chunk cannot fail");
-        let inner = self.install(|| {
-            chunk.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
-                || MuHash::new_with_scheme(scheme),
-                |mut a, b| {
-                    a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
-                    a
-                },
-            )
-        });
+        meta.utxo_set.write_many(chunk).map_err(|e| {
+            PruningImportError::PruningPointImportContextUnavailable(target, format!("writing staged UTXOs: {e}"))
+        })?;
         multiset.try_combine(&inner).map_err(|why| {
             PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import accumulation: {why}"))
         })?;
@@ -7297,14 +7302,8 @@ impl VirtualStateProcessor {
         // Preserve the existing metadata -> virtual copy lock order. Never wait for a
         // pruning writer while holding virtual: that writer may be waiting on virtual.
         let pruning_meta_read = self.pruning_meta_stores.read();
-        let mut virtual_write = self.virtual_stores.write();
-        let pruning_point_read = self.pruning_point_store.try_read().ok_or_else(|| {
-            PruningImportError::PruningPointImportContextUnavailable(
-                new_pruning_point,
-                "UTXO pruning target is changing; retry import".into(),
-            )
-        })?;
-        require_target(pruning_point_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
+        // The metadata read guard pins the table. Allow virtual readers
+        // during the full scan, then recheck the target under the copy locks.
         // The supplied incremental hash describes a stream, not necessarily the
         // shared staging table after another append stream interleaved. Verify the
         // actual locked table before clearing a single virtual UTXO. Memory stays
@@ -7321,15 +7320,7 @@ impl VirtualStateProcessor {
                     })
                 })
                 .collect::<PruningImportResult<_>>()?;
-            let chunk_multiset = self.install(|| {
-                rows.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
-                    || MuHash::new_with_scheme(scheme),
-                    |mut a, b| {
-                        a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
-                        a
-                    },
-                )
-            });
+            let chunk_multiset = self.install(|| utxo_commitment_v2::import_commitment(&rows, scheme));
             staged_multiset.try_combine(&chunk_multiset).map_err(|why| {
                 PruningImportError::PruningPointImportContextUnavailable(
                     new_pruning_point,
@@ -7341,6 +7332,14 @@ impl VirtualStateProcessor {
         if staged_hash != new_pruning_point_header.utxo_commitment {
             return Err(PruningImportError::ImportedMultisetHashMismatch(new_pruning_point_header.utxo_commitment, staged_hash));
         }
+        let mut virtual_write = self.virtual_stores.write();
+        let pruning_point_read = self.pruning_point_store.try_read().ok_or_else(|| {
+            PruningImportError::PruningPointImportContextUnavailable(
+                new_pruning_point,
+                "UTXO pruning target is changing; retry import".into(),
+            )
+        })?;
+        require_target(pruning_point_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         // Check all retained maturity custody against this authenticated table
         // before replacing virtual. The PALW sidecar must name the same point.
         self.validate_maturity_import_utxos_v1(new_pruning_point, &pruning_meta_read.utxo_set)?;

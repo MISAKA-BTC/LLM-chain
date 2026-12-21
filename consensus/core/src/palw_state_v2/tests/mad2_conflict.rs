@@ -92,6 +92,49 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
 }
 
 #[test]
+fn autonomous_t12_stored_approval_and_stop_survive_committee_absence() {
+    use crate::palw_tb1::mad2_admission::control::{Action, Control};
+    let (mut parent, p, classes) = chain_with_classes(2, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[1];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let proposal = AdmissionProposal { model, artifact_root: artifact, ..admission_proposal() };
+    let opening = ctx(10, 10, 10);
+    let first = ctx(11, 11, 11);
+    let cut = Some(11);
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: cut, t12_model_authority_cut: Some(12), ..Default::default() };
+    // Selected rows after verification. No vote is synthesized by the cut.
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    assert!(!b.state.model_mining_authorized_at_cut(model, 21, cut));
+    let decision = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_decision(&mut b, &first, &decision).unwrap();
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    let approved = b.state.state_root();
+    for daa in [11, 12, 21, 4096] {
+        assert!(b.state.mad2_admission_authority().is_none());
+        assert!(b.state.model_mining_authorized_at_cut(model, daa, cut));
+        assert!(!b.state.model_mining_authorized_at_cut(classes[0], daa, cut));
+        assert_eq!(b.state.effective_admission_receipt_at_cut(model, daa, cut), Some((first.block, decision)));
+        assert_eq!(b.state.state_root(), approved);
+    }
+    let stop = Control {
+        model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
+        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+    };
+    let stopped = ctx(12, 12, 12);
+    common_admission::apply_safety(&mut b, &stopped, &stop).unwrap();
+    let held = b.state.state_root();
+    let release = Control {
+        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
+        predecessor: Some(stopped.block), ..stop
+    };
+    assert!(common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &release).is_err());
+    assert_eq!(b.state.state_root(), held);
+    assert!(!b.state.model_mining_authorized_at_cut(model, 4096, cut));
+}
+
+#[test]
 fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold() {
     use crate::palw_model_pause_v1::ModelPauseModeV1;
     use crate::palw_tb1::mad2_admission::{control::{Action, Control}, review};

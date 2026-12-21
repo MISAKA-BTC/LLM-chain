@@ -25,6 +25,11 @@ impl PalwChainStateV2 {
 
     pub fn check_gc2_configured_state(&self, params: &crate::config::params::Params) -> io::Result<()> {
         self.check_mad2_first(params.palw_mad2_first)?;
+        if let Some(fence) = params.palw_t12_model_authority
+            && self.last_point().is_some_and(|p| p.daa_score >= fence.activation_daa)
+        {
+            self.check_migrated_registration(fence.activation_daa)?;
+        }
         self.check_public_court(params.palw_public_court)?;
         self.check_gc2_protocol_profile(params.isolated_gc2_profile())
     }

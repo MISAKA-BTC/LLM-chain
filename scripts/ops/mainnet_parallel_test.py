@@ -48,6 +48,61 @@ class Compare(unittest.TestCase):
     def compare(self):
         return gate.evaluate(self.base, self.trial)
 
+    def t12_inputs(self):
+        for doc in (self.base, self.trial):
+            doc.update(schema='t12-parallel-v2', commit=self.trial['commit'], binary_sha256=self.trial['binary_sha256'])
+            for row in doc['runs']:
+                for node in row['nodes'].values():
+                    node['verification_units'] = 300
+                    for point in node['points'].values():
+                        point.update(dict.fromkeys(gate.T12_ROOTS, 'b'*128))
+                    node['points']['archival_ibd'] = node['points']['pruned_ibd'].copy()
+
+    def test_t12_width_requires_single_binary_and_matches_ledger(self):
+        self.t12_inputs()
+        self.assertEqual(gate.evaluate(self.base, self.trial, 'width')['status'], 'PASS')
+        self.base['binary_sha256'] = fake_hash(9)
+        with self.assertRaisesRegex(ValueError, 'executable'):
+            gate.evaluate(self.base, self.trial, 'width')
+
+    def test_t12_four_matching_nodes_cannot_hide_different_deadlines(self):
+        self.t12_inputs()
+        for node in self.trial['runs'][0]['nodes'].values():
+            node['points']['drained']['deadlines'] = 'a'*128
+        with self.assertRaisesRegex(ValueError, 'roots'):
+            gate.evaluate(self.base, self.trial, 'width')
+
+    def test_t12_archival_accounting_and_utxo_are_required(self):
+        self.t12_inputs()
+        node = self.trial['runs'][-1]['nodes']['n3']
+        for field in ('accounting', 'utxo'):
+            previous = node['points']['archival_ibd'].pop(field)
+            with self.assertRaisesRegex(KeyError, field):
+                gate.measurements(self.trial['runs'][-1], self.trial['setup'], 'width')
+            node['points']['archival_ibd'][field] = previous
+
+    def test_t12_zero_verification_fleet_is_not_a_signature_run(self):
+        self.t12_inputs()
+        row = next(r for r in self.trial['runs'] if r['target'] == 'signatures')
+        for node in row['nodes'].values():
+            node['verification_units'] = 0
+        with self.assertRaisesRegex(ValueError, 'signature verification'):
+            gate.measurements(row, self.trial['setup'], 'width')
+
+    def test_t12_delta_pins_next_source_and_accounts_verification(self):
+        self.t12_inputs()
+        self.base.update(commit=gate.T12_BASE, binary_sha256=fake_hash(1))
+        for row in self.base['runs']:
+            row['parallelism'] = 2
+        for row in self.trial['runs'][:5]:
+            row['nodes']['n4']['verification_units'] += 1
+        result = gate.evaluate(self.base, self.trial, 'delta')
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertIn(['tb1', 1, 'delay', 'n4/verification_units'], result['failures'])
+        self.base['commit'] = gate.BASE
+        with self.assertRaisesRegex(ValueError, 'commit'):
+            gate.evaluate(self.base, self.trial, 'delta')
+
     def test_fixed_matrix_exact_tolerance(self):
         for row in self.trial['runs'][:5]:
             row['nodes']['n1']['cpu_us'] = 102

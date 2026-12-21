@@ -69,6 +69,25 @@ mod tests {
     };
 
     #[test]
+    fn autonomous_t12_original_plan_survives_a_pre_cut_rotation_only_for_its_term() {
+        use crate::palw_state_v2::bmr1::model_service::GENERATION;
+        let id = Hash64::from_u64_word;
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default());
+        for n in [1u64, 2] {
+            let key = [GENERATION, id(n).as_byte_slice()].concat();
+            route.aux.insert((TABLE, key), borsh::to_vec(&(n, id(5), id(6), n * 100)).unwrap());
+        }
+        state.kernel_route = Some(route);
+        let owner = |migrated, daa, plan| source_service_owner(&state, migrated, false, daa, Some(id(2)), plan);
+        assert!(owner(false, 99, Some(id(1))).is_err());
+        assert_eq!(owner(true, 99, Some(id(1))).unwrap(), id(1));
+        assert!(owner(true, 100, Some(id(1))).is_err());
+        assert!(owner(true, 99, Some(id(8))).is_err());
+        assert_eq!(owner(true, 201, None).unwrap(), id(2));
+    }
+
+    #[test]
     fn autonomous_archive_only_accepts_a_filled_remainder_with_no_original_plan() {
         let id = Hash64::from_u64_word;
         let claim = id(1);
@@ -124,11 +143,51 @@ mod tests {
         assert!(!retained(&state, &receipt, IssuedFunding { source_daa: at - 1, ..funding }));
         assert!(!retained(&state, &receipt, IssuedFunding { expiry_close_slot: None, ..funding }));
         assert!(!retained(&state, &AwardReceipt { market_terminal: None, ..receipt.clone() }, funding));
+        // The fee surplus stays with the source in both cases. Only an
+        // original plan changes the service debit, never the market cash.
+        for paid in [false, true] {
+            let award = AwardReceipt { bft_paid: paid, ..receipt.clone() };
+            let service = market_expiry::ServiceDebit::from_award(claim, &award, &funding).unwrap();
+            let reserve = market_expiry::ReserveDebit::from_award(service, &award).unwrap();
+            let (_, remainder) = reserve.remainder_output().unwrap();
+            assert_eq!(remainder, if paid { 3 } else { 8 });
+            assert_eq!(reserve.reserve_sompi, 90);
+            assert_eq!(service.service_sompi + reserve.reserve_sompi + remainder, funding.output_value);
+            assert_eq!(reserve.source_daa, at);
+        }
         let plan = Plan { parent: id(12), period, payees: vec![id(13)] };
         let key = (TABLE, service_key(policy.id(), period));
         state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&(receipt.bft_authority, plan)).unwrap());
         assert!(!retained(&state, &receipt, funding));
         state.kernel_route.as_mut().unwrap().aux.remove(&key);
         assert!(retained(&state, &receipt, funding));
+
+        // Exercise the same source-policy check used by cold restore.
+        // A paid flag cannot create an entitlement and a retained plan
+        // cannot be discarded or transferred to another generation.
+        use crate::palw_state_v2::qf1_terminal_court::MAD2_AUTHORITY_KEY;
+        use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
+        let auth = AdmissionAuthorityReceipt {
+            block: receipt.bft_authority, policy: id(21), marker: [3; 64], version: 1,
+        };
+        let mut source = funding;
+        if !params.moe3_market_burn_active(at) {
+            source.expiry_close_slot = None;
+        }
+        let rows = &mut state.kernel_route.as_mut().unwrap().aux;
+        rows.insert((TABLE, MAD2_AUTHORITY_KEY.to_vec()), borsh::to_vec(&auth).unwrap());
+        rows.insert((TABLE, row(b'U', claim.as_byte_slice())), borsh::to_vec(&source).unwrap());
+        let award = (TABLE, row(b'r', claim.as_byte_slice()));
+        rows.insert(award.clone(), borsh::to_vec(&receipt).unwrap());
+        state.check_moe3_funding_policy(&params).unwrap();
+        let mut paid = AwardReceipt { bft_paid: true, ..receipt };
+        state.kernel_route.as_mut().unwrap().aux.insert(award.clone(), borsh::to_vec(&paid).unwrap());
+        assert!(state.check_moe3_funding_policy(&params).is_err());
+        let plan = Plan { parent: id(12), period, payees: vec![id(13)] };
+        state.kernel_route.as_mut().unwrap().aux.insert(key, borsh::to_vec(&(auth.block, plan)).unwrap());
+        state.check_moe3_funding_policy(&params).unwrap();
+        paid.bft_authority = id(22);
+        state.kernel_route.as_mut().unwrap().aux.insert(award, borsh::to_vec(&paid).unwrap());
+        assert!(state.check_moe3_funding_policy(&params).is_err());
     }
 }
