@@ -251,3 +251,147 @@ fn first_exec_queued_listing_cannot_create_an_eighth_preparation_slot() {
     assert_eq!(view(&b, queued, false).unwrap()["fundedSompi"], 1);
     assert_eq!(deduction(&b, e), 6);
 }
+
+#[test]
+fn first_exec_mixed_partials_keep_market_order_across_roll_and_ready_wait() {
+    let (_, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    let (earlier, later) = (h(70).max(h(71)), h(70).min(h(71)));
+    let waiting = h(72);
+    plan_opening(&mut b, waiting, h(80), 2300, &mut vec![]).unwrap();
+    fund(&mut b, 5, false);
+    plan_opening(&mut b, later, h(81), 2300, &mut vec![]).unwrap();
+    fund(&mut b, 2, false);
+    // Distinct selected blocks can have the same DAA. The older opening
+    // receives the last three units before the second proposal transfers.
+    on_opening(&mut b, earlier, 0, &mut vec![]).unwrap();
+    fund(&mut b, 3, false);
+    on_admitted_opening(&mut b, later, 1, h(81), 2159, &mut vec![]).unwrap();
+    assert_eq!(entry(&b, earlier).unwrap().capital as u64, 3);
+    assert_eq!(entry(&b, later).unwrap().capital as u64, 2);
+    assert_eq!(deduction(&b, e), 10);
+    for blocked in [false, true] {
+        let mut next: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+        if blocked {
+            on_admitted_opening(&mut next, waiting, 2, h(80), 2159, &mut vec![]).unwrap();
+        }
+        roll(&mut next, e + 1);
+        fund(&mut next, 2, !blocked);
+        assert_eq!(deduction(&next, e + 1), 2);
+        assert_eq!(entry(&next, earlier).unwrap().capital as u64, if blocked { 3 } else { 5 });
+        assert_eq!(entry(&next, later).unwrap().capital as u64, if blocked { 4 } else { 2 });
+        assert_eq!(matches(&next, earlier, 5), !blocked);
+        if blocked {
+            // The freeze never moves the first opening behind the transfer.
+            fund(&mut next, 2, true);
+            assert!(matches(&next, earlier, 5));
+            assert!(!matches(&next, later, 5));
+            assert!(matches(&next, waiting, 5));
+        }
+    }
+}
+
+#[test]
+fn first_exec_same_block_orders_empty_and_partly_transferred_listings_by_full_model_id() {
+    let mut low = [0x37; 64];
+    let a = Hash64::from_bytes(low);
+    low[63] += 1;
+    let z = Hash64::from_bytes(low);
+    for (queued, transfer) in [(a, z), (z, a)] {
+        let (_, mut b) = book();
+        plan_opening(&mut b, transfer, h(120), 2000, &mut vec![]).unwrap();
+        fund(&mut b, 2, false);
+        on_admitted_opening(&mut b, transfer, 0, h(120), 1500, &mut vec![]).unwrap();
+        on_opening(&mut b, queued, 0, &mut vec![]).unwrap();
+        fund(&mut b, 5, true);
+        assert!(matches(&b, a, 5));
+        assert_eq!(entry(&b, z).unwrap().capital as u64, 2);
+        assert!(!matches(&b, z, 5));
+    }
+}
+
+#[test]
+fn first_exec_full_preparation_rechecks_the_earliest_queue_when_a_slot_starts() {
+    let (_, mut b) = book();
+    let queued = h(94);
+    plan_opening(&mut b, h(95), h(105), 2000, &mut vec![]).unwrap();
+    fund(&mut b, 4, false);
+    on_opening(&mut b, queued, 0, &mut vec![]).unwrap();
+    on_admitted_opening(&mut b, h(95), 1, h(105), 1500, &mut vec![]).unwrap();
+    for i in 0..6 {
+        plan_opening(&mut b, h(110 + i), h(120 + i), 2000, &mut vec![]).unwrap();
+    }
+    assert!(!plans::has_room(&b));
+    fund(&mut b, 3, true);
+    assert!(matches(&b, h(95), 5));
+    assert_eq!(entry(&b, queued).unwrap().capital as u64, 2);
+    assert!(!plans::has_room(&b));
+    assert!(plans_match(&b, b.header.allocation.unwrap().index, 1501));
+}
+
+#[test]
+fn first_exec_batch_expiry_and_consumption_across_epoch_roll_do_not_double_debit() {
+    let (p, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    for i in 0..3 {
+        plan_opening(&mut b, h(140 + i), h(150 + i), 2160, &mut vec![]).unwrap();
+    }
+    fund(&mut b, 15, true);
+    let id = h(140);
+    on_admitted_opening(&mut b, id, 0, h(150), 2159, &mut vec![]).unwrap();
+    fund(&mut b, 0, true);
+    assert!(matches(&b, id, 5));
+    assert_eq!(deduction(&b, e), 15);
+
+    roll(&mut b, e + 1);
+    let before = b.clone();
+    let mut j = vec![];
+    plans::prune(&mut b, 2160, |_, _| true, &mut j).unwrap();
+    advance(&mut b, e + 1, 5, 0, true, |_| true, &mut j).unwrap();
+    // Two expired proposals from last epoch yield one standby and no credit.
+    assert_eq!(b.models[&pool()].capital >> 64, 5);
+    assert_eq!(plans::refunded(&b, e + 1), 0);
+    assert_eq!(deduction(&b, e + 1), 0);
+    assert!(plans_match(&b, e + 1, 2160));
+    assert!(matches(&b, id, 5));
+    let origin = PalwBudgetOriginV1::Moe2ExecBound { expires_at: 2200, close: h(159), slot: 1 };
+    let ask = PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() };
+    let reserve = |b: &mut Book, j: &mut Writes| {
+        b.reserve_first_exec_v1(&p, crate::constants::MAX_SOMPI, h(160), bond(), id, 2160, ask, origin, j)
+    };
+    assert_eq!(reserve(&mut b, &mut j), Ok(Some(u64::MAX)));
+    assert_eq!(reserve(&mut b, &mut j), Ok(None));
+    assert_eq!(entry(&b, id).unwrap().capital, USED);
+    assert_eq!(b.claim_row(&h(160)).unwrap().model, Some((id, u64::MAX)));
+    on_opening(&mut b, h(170), 1, &mut j).unwrap();
+    advance(&mut b, e + 1, 5, 0, true, |_| true, &mut j).unwrap();
+    assert!(matches(&b, h(170), 5));
+    assert_eq!(b.models[&pool()].capital, 0);
+
+    let after = b.clone();
+    for undo in [true, false] {
+        for i in 0..j.len() {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = &j[if undo { j.len() - i - 1 } else { i }] else { panic!() };
+            b.apply_row(*table, key, old, new, undo).unwrap();
+        }
+        assert_eq!(&b, if undo { &before } else { &after });
+    }
+}
+
+#[test]
+fn first_exec_bulk_openings_use_one_carried_price_and_seven_new_prices_in_order() {
+    let (_, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    fund(&mut b, 5, true);
+    roll(&mut b, e + 1);
+    for i in (0..12).rev() {
+        on_opening(&mut b, h(300 + i), i, &mut vec![]).unwrap();
+    }
+    fund(&mut b, 35, true);
+    assert_eq!(deduction(&b, e + 1), 35);
+    assert_eq!(b.models[&pool()].capital >> 64, 0);
+    for i in 0..12 {
+        assert_eq!(matches(&b, h(300 + i), 5), i < 8);
+    }
+    assert!(plans_match(&b, e + 1, 2160));
+}

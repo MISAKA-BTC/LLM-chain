@@ -10,6 +10,10 @@ type Writes = Vec<PalwBudgetWriteV1>;
 const MARKER: u64 = u64::MAX - 3;
 // Only a new authenticated opening can create this kind of record.
 const NEW_LISTING: u64 = u64::MAX - 4;
+// A partial transfer keeps its rank like any other opening, but unlike
+// ordinary work it may be topped up while another listing waits for Ready.
+// The adjacent three markers (-5..-7) belong to the proposal journal.
+const TRANSFERRED_PARTIAL: u64 = u64::MAX - 8;
 const WAIT_READY: u64 = u64::MAX;
 const QUEUED: u128 = 0;
 const USED: u128 = u128::MAX;
@@ -33,7 +37,7 @@ pub(super) fn is_record(r: &Row) -> bool {
     listing_record(r) || plans::auxiliary(r)
 }
 fn listing_record(r: &Row) -> bool {
-    matches!(r.reserved_sompi, MARKER | NEW_LISTING)
+    matches!(r.reserved_sompi, MARKER | NEW_LISTING | TRANSFERRED_PARTIAL)
 }
 fn put_row(b: &mut Book, k: Hash64, r: Row, j: &mut Writes) {
     if b.models.get(&k) != Some(&r) {
@@ -58,7 +62,7 @@ pub(super) fn deduction(b: &Book, epoch: u64) -> u64 {
 fn eligible(b: &Book, id: Hash64, epoch: u64) -> bool {
     // A first paid slot has its own previously funded allocation. No
     // registrant capital is pledged for it. The funding bond must still sign.
-    if entry(b, id).is_some_and(|r| r.reserved_sompi == NEW_LISTING && r.capital < LAPSED) {
+    if entry(b, id).is_some_and(|r| matches!(r.reserved_sompi, NEW_LISTING | TRANSFERRED_PARTIAL) && r.capital < LAPSED) {
         return true;
     }
     b.models.get(&id).is_some_and(|r| r.epoch == epoch && !Book::is_allocation_aux_row_v1(r) && r.capital > 0 && !r.weight.is_zero())
@@ -87,10 +91,12 @@ pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes
         // Retain opening order while a transferred proposal needs funding.
         // Only a complete price may enter the Ready wait or start its clock.
         let mut r = row(rank, id, held);
+        r.reserved_sompi = NEW_LISTING;
         if funded(&r) {
             r.epoch = WAIT_READY;
+        } else if held != 0 {
+            r.reserved_sompi = TRANSFERRED_PARTIAL;
         }
-        r.reserved_sompi = NEW_LISTING;
         put_row(b, key(id), r, j);
     }
     Ok(())
@@ -242,11 +248,13 @@ fn advance(
     // authorization in this very block. Its past debits stay deducted.
     let can_start = carve != 0 || control.capital >> 64 != 0;
     let mut partials = Vec::new();
-    let mut choice = None;
+    // At most seven fresh prices plus one standby price can reach
+    // previously empty listings. An existing partial occupies its own slot.
+    let mut queued = std::collections::BinaryHeap::new();
     let mut awaiting_service = false;
     let mut updates = Vec::new();
     for (k, r) in b.models.iter().filter(|(_, r)| listing_record(r) && r.capital < LAPSED) {
-        if *k == pk || (r.capital == QUEUED && (!can_start || !partials.is_empty() || awaiting_service)) {
+        if *k == pk || (r.capital == QUEUED && (!can_start || awaiting_service)) {
             continue;
         }
         let id = model(r);
@@ -256,12 +264,21 @@ fn advance(
         let valid = eligible(b, id, epoch) && authorized(id);
         if r.capital == QUEUED {
             if valid {
-                let v = (r.epoch, id);
-                choice = Some(choice.map_or(v, |old| std::cmp::min(old, v)));
+                let candidate = (r.epoch, id);
+                if queued.len() < first_lead::t12::EXEC_V4_MAX_PRICES as usize + 1 {
+                    queued.push(candidate);
+                } else if let Some(mut last) = queued.peek_mut()
+                    && *last > candidate
+                {
+                    *last = candidate;
+                }
             }
         } else if !valid || (funded(r) && r.epoch != WAIT_READY && !live(r, epoch)) {
             updates.push((*k, row(epoch, id, LAPSED)));
         } else if !funded(r) {
+            if partials.len() == first_lead::t12::EXEC_V4_MAX_PRICES as usize {
+                return Err("too many partial first EXEC listings");
+            }
             partials.push((r.epoch, id));
         } else if !ready && r.epoch == WAIT_READY {
             awaiting_service = true;
@@ -279,26 +296,23 @@ fn advance(
     let mut debit = control.capital as u64;
     let mut fresh = carve;
     control.weight = PalwAllocationWeightV1::ZERO;
-    // A full Ready wait freezes the ordinary queue, but a partially
-    // transferred proposal already owns a slot. Finish these in opening
-    // order before offering any remaining funds to undecided proposals.
-    if partials.is_empty() && !awaiting_service
-        && let Some((_, id)) = choice
-        && ((ready && bank.saturating_add(fresh) >= price) || plans::has_room(b))
-    {
-        partials.push((WAIT_READY, id));
-    }
+    // Compare openings by selected position and full ID across both
+    // queues. Reconsider the first blocked listing when a partial reaches
+    // Ready and frees a slot. Its original rank survives the epoch roll.
     partials.sort_unstable();
-    for (rank, id) in partials {
-        if rank == WAIT_READY && awaiting_service {
+    let mut partials = partials.into_iter().peekable();
+    let mut queued = queued.into_sorted_vec().into_iter().peekable();
+    while bank != 0 || fresh != 0 {
+        let start_queued = !awaiting_service
+            && queued.peek().is_some_and(|q| partials.peek().is_none_or(|p| q < p))
+            && ((ready && bank.saturating_add(fresh) >= price) || plans::has_room(b));
+        let next = if start_queued { queued.next() } else { partials.next() };
+        let Some((_, id)) = next else { break };
+        let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
+        if awaiting_service && r.reserved_sompi != TRANSFERRED_PARTIAL {
             continue;
         }
-        if bank == 0 && fresh == 0 {
-            break;
-        }
-        let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
         if r.capital == QUEUED {
-            r.epoch = WAIT_READY;
             r.capital = u128::from(price) << 64;
         }
         let target = (r.capital >> 64) as u64;
@@ -310,6 +324,9 @@ fn advance(
         fresh -= n;
         r.capital += u128::from(n + reused);
         if funded(&r) {
+            if r.reserved_sompi == TRANSFERRED_PARTIAL {
+                r.reserved_sompi = NEW_LISTING;
+            }
             r.epoch = if ready { epoch } else { WAIT_READY };
             awaiting_service |= !ready;
         }
