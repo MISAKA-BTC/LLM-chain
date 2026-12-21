@@ -1,0 +1,169 @@
+"""Offline RFC-0006 isolated VSS diagnostics for one selected duty.
+
+Pass report() the local log iterators keyed by node ID, the verified
+currentGeneration and its proposal. Optionally provide a selected PANEL
+snapshot with selected, blue, cuts (Blue to selected hash) and views
+(observer ID to raw tb1-successor-ready PANEL/selected response).
+The caller supplies verified identities, schedule and selected cut history.
+
+elapsed_ms is the worker's monotonic interval from begin_assignment to its
+last transfer. A completion header at or beyond either bound establishes only
+what the worker observed. Missing records do not establish a timeout. Local
+durations cannot establish qualification, causality or public timing.
+"""
+from collections import Counter, defaultdict
+import re
+
+import palw_holder_metrics as metrics
+import testnet12_tb1_isolated_publication as publication
+from testnet12_public_fence_preflight import require
+
+tb = publication.tb
+START = 'selected common duty prepared'
+END = 'VSS exchange complete'
+NO_HEADER = 'VSS completion header unavailable'
+FIELDS = {
+    START: 'generation assignment activation seat tip import',
+    END: ('assignment seat purpose exchange_tip exchange_blue exchange_daa elapsed_ms start_tip '
+          'start_import_epoch exchange_import_epoch completion_tip completion_blue completion_daa '
+          'exchange_cut_blue release_from_daa sample_usable transfers_contiguous'),
+    NO_HEADER: 'assignment seat purpose completion_tip',
+}
+
+
+def _record(line):
+    message = line.strip().partition('[palw-tb1-holder] ')[2]
+    for event, fields in FIELDS.items():
+        if not message.startswith(event + ' '):
+            continue
+        row = {}
+        for pair in message[len(event):].split():
+            key, _, value = pair.partition('=')
+            require(key not in row and value, 'invalid or repeated Holder log field')
+            if key in ('assignment', 'activation', 'tip') or key.endswith('_tip'):
+                tb.digest(value, 64)
+            elif key == 'purpose':
+                require(value in publication.PURPOSES, 'unknown VSS purpose')
+            elif key in ('sample_usable', 'transfers_contiguous'):
+                require(value in ('true', 'false'), 'invalid VSS flag')
+                value = value == 'true'
+            else:
+                require(re.fullmatch('0|[1-9][0-9]*', value), 'invalid Holder counter')
+                value = tb.uint(int(value), 128 if key == 'elapsed_ms' else 64)
+            row[key] = value
+        require(set(row) == set(fields.split()) and row['seat'] < 4, 'invalid Holder log schema')
+        return event, row
+    return None
+
+
+def _panel(panel, generation, proposal):
+    if panel is None or len(panel['views']) < 4:
+        return dict(state='Unknown', qualifiedDealers=None, dealerQuorumMet=None)
+    views = panel['views']
+    require(isinstance(views, dict) and len(views) <= 8 and all(isinstance(k, str) and k for k in views),
+            'expected distinct isolated PANEL observers')
+    scores = proposal['rounds']['PANEL']['vssAndFreezeBlue']
+    require(tb.uint(panel['blue']) >= scores[4], 'PANEL Ready cut not reached')
+    rows = list(views.values())
+    require(all(publication.isolated.canonical(row) == publication.isolated.canonical(rows[0]) for row in rows),
+            'different selected PANEL observations')
+    require(all(type(k) is int or isinstance(k, str) and re.fullmatch('0|[1-9][0-9]*', k)
+                for k in panel['cuts']), 'invalid PANEL cut coordinate')
+    cuts = {tb.uint(int(k)): v for k, v in panel['cuts'].items()}
+    require(len(cuts) == len(panel['cuts']), 'ambiguous PANEL cut')
+    # The existing four-peer verifier recounts each dealer's actual Ready
+    # seats and binds the reported round to the assignment and both cuts.
+    result = publication._check_ready(rows[:4], generation, proposal, 'PANEL', panel['selected'], cuts)
+    return dict(result, state='QuorumMet' if result['dealerQuorumMet'] else 'InsufficientQualifiedDealers',
+                selected=panel['selected'], blue=panel['blue'], matchingPeers=len(rows), readyCut=rows[0]['readyCut'])
+
+
+def _measure(row, start, ends, intervals):
+    if not ends:
+        return dict(row, observation='MissingCompletion' if start else 'MissingStartAndCompletion')
+    if len(ends) != 1:
+        return dict(row, observation='AmbiguousCompletion')
+    node, index, event, end, line = ends[0]
+    if event == NO_HEADER:
+        return dict(row, observation='CompletionHeaderUnavailable', completion_tip=end['completion_tip'])
+    require(row['exchange_cut_blue'] == end['exchange_cut_blue'] and row['release_from_daa'] == end['release_from_daa'],
+            'logged VSS window differs from assigned schedule')
+    if start is None:
+        return dict(row, observation='MissingStart')
+    source, first, opening = start
+    require(node == source and index > first and opening['tip'] == end['start_tip']
+            and opening['import'] == end['start_import_epoch'], 'different local VSS start')
+    require(end['exchange_blue'] < end['exchange_cut_blue'] and end['exchange_daa'] < end['release_from_daa'],
+            'exchange was not opened within the assigned window')
+    limits = [name for name, cut in [('completion_blue', 'exchange_cut_blue'), ('completion_daa', 'release_from_daa')]
+              if end[name] >= end[cut]]
+    if end['sample_usable']:
+        require(not limits and end['transfers_contiguous'] and end['start_import_epoch'] == end['exchange_import_epoch']
+                and end['exchange_blue'] <= end['completion_blue'] and end['exchange_daa'] <= end['completion_daa'],
+                'contradictory usable VSS sample')
+    metrics.observe(line, intervals, Counter())
+    return dict(row, **end, observation='Complete', limitsReached=limits,
+                timing='CutReachedAtCompletion' if limits else ('WithinWindow' if end['sample_usable'] else 'Unknown'))
+
+
+def report(logs, generation, proposal, *, panel=None):
+    """Return all 4 × 3 expected observations, even when no log lines survived.
+
+    Example using previously collected isolated records::
+
+        result = report(logs_by_node, committee['currentGeneration'], proposal,
+                        panel=dict(selected=committee['selectedTip'], blue=committee['selectedTipBlueScore'],
+                                   cuts=selected_cuts, views=panel_views_by_peer))
+
+    Check observationsComplete, allSamplesWithinWindow and panel.state
+    independently. A single view leaves panel.state Unknown.
+    """
+    assignment = generation['assignment']
+    tb.digest(assignment, 64)
+    number = tb.uint(generation['generation'])
+    require(number > 0 and tb.uint(generation['keysRegistered']) <= 4, 'invalid selected duty')
+    starts, ends = defaultdict(list), defaultdict(list)
+    for node, lines in logs.items():
+        require(isinstance(node, str) and node and not isinstance(lines, str), 'expected one log stream per node')
+        for index, line in enumerate(lines):
+            record = _record(line)
+            if record is None or record[1]['assignment'] != assignment:
+                continue
+            event, fields = record
+            seat = fields['seat']
+            if event == START:
+                require(fields['generation'] == number, 'different selected duty generation')
+                starts[seat].append((node, index, fields))
+            else:
+                ends[seat, fields['purpose']].append((node, index, event, fields, line.strip()))
+
+    # For the initial duty activation is the last selected key block. Later
+    # generations activate at handover. Never substitute the first startBlock.
+    openings = [rows[0] for rows in starts.values() if len(rows) == 1]
+    require(not openings or generation['keysRegistered'] == 4, 'prepared duty without all registered keys')
+    require(len({node for node, _, _ in openings}) == len(openings)
+            and len({r['activation'] for _, _, r in openings}) <= 1, 'inconsistent local duty starts')
+    if number > 1 and openings:
+        require(openings[0][2]['activation'] == generation['startBlock'], 'different handover block')
+
+    samples, summary = [], {}
+    for purpose in publication.PURPOSES:
+        schedule = proposal['rounds'][purpose]
+        scores = [tb.uint(x) for x in schedule['vssAndFreezeBlue']]
+        release = tb.uint(schedule['releaseFromDaa'])
+        require(len(scores) == 6 and scores == sorted(set(scores)) and scores[0] and release, 'invalid assigned window')
+        intervals = defaultdict(list)
+        for seat in range(4):
+            start = starts[seat][0] if len(starts[seat]) == 1 else None
+            row = dict(seat=seat, purpose=purpose, node=start[0] if start else None, start=start[2] if start else None,
+                       exchange_cut_blue=scores[0], release_from_daa=release, elapsed_ms=None, timing='Unknown')
+            if len(starts[seat]) > 1:
+                samples.append(dict(row, observation='AmbiguousStart'))
+            else:
+                samples.append(_measure(row, start, ends[seat, purpose], intervals))
+        summary[purpose] = metrics.describe(intervals['vss_ms'])
+    complete = all(row['observation'] == 'Complete' for row in samples)
+    return dict(scope='isolated VSS diagnostic only', generation=number, assignment=assignment, samples=samples,
+                usableElapsedMs=summary, observationsComplete=complete,
+                allSamplesWithinWindow=complete and all(row['timing'] == 'WithinWindow' for row in samples),
+                panel=_panel(panel, generation, proposal), jointPreparationConfirmed=False, publicTimingConfirmed=False)
