@@ -2,8 +2,10 @@
 
 Keep the existing source, fee, signed original and template checks in
 proposal(row). It may be called again when additional signed originals
-arrive under the same permit. Its template choice cannot change a live
-permit's anchor. Keep the session deadline, clock, worker and stop checks in
+arrive under the same permit. A ROLE key choice freezes all candidates before
+publication. Its transactionId is the initial template hint; only the signed
+original in inclusion()['included'] was carried. Other permits keep their
+original anchor. Keep the session deadline, clock, worker and stop checks in
 guard(). tick(stop) waits for the original wall ceiling, calls stop() before
 moving the clock, then advances one bounded interval, synchronizes all clocks
 and waits for the miner. The caller retains the same clock across cancellation.
@@ -19,10 +21,11 @@ An interrupted intent remains sealed, even if no child was recorded.
 import os
 import stat
 import time
+from copy import deepcopy
 
 import testnet12_tb1_trial_progress as prog
 from testnet12_tb1_trial_empty import EmptyPass
-from testnet12_tb1_trial_fleet import PendingPropagation
+from testnet12_tb1_trial_fleet import PendingPropagation, role_key_choice
 from testnet12_public_fence_preflight import digest64, require
 
 
@@ -63,6 +66,10 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         prog.issue_once(file, data)
         retained[file] = prog.canonical(data)
         require(prog.read(file, private=True) == retained[file], 'incomplete pass intent')
+
+    def seal(batch):
+        choice = role_key_choice(before, batch['transactions'])
+        return dict(deepcopy(batch), roleKeyChoice=choice) if choice else batch
 
     def fresh_proposal(point):
         guard()
@@ -122,6 +129,11 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             if active and active():
                 return None
             remember(current['transactions'])
+            if active and 'roleKeyChoice' in batch:
+                # remember() rechecked every original. Keep the exact permit,
+                # even if another signed key reached the hub after publication.
+                require(dict(current, transactions=batch['transactions'], roleKeyChoice=batch['roleKeyChoice']) == batch, error)
+                return batch
             if current == batch:
                 return batch
             require(current == dict(batch, transactions=current['transactions'])
@@ -151,9 +163,28 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             batch = dict(fresh, transactionId=anchor)
 
     same_parent()
+    # Only new choice intents carry this marker. Revalidate the selected
+    # predecessor before allowing a fresh proposal for its remaining keys.
+    previous = None
+    deferred_keys = {}
+    for prefix in ('request', 'replacement'):
+        file = directory / f"{prefix}-{before['parent']}.json"
+        if os.path.lexists(file):
+            data = prog.document(file)
+            prior_req = data.get('request')
+            if prior_req and 'roleKeyChoice' in prior_req:
+                require(previous is None, 'ambiguous previous ROLE key choice')
+                previous = (data['before'], before, prior_req)
+                retained[file] = prog.canonical(data)
+                included = fleet.inclusion(*previous)['included']
+                deferred_keys = {r['transactionId']: r for r in prior_req['transactions']
+                                 if r['transactionId'] not in included}
     req = proposal(before)
     if req is not None:
-        req = review_batch(req)
+        req = seal(review_batch(req))
+    if deferred_keys:
+        current = {r['transactionId']: r for r in req['transactions']} if req else {}
+        require(all(current.get(k) == v for k, v in deferred_keys.items()), 'missing or changed deferred ROLE key')
     same_parent()
     persist(intent, dict(before=before, request=req))
     late = {}
@@ -270,7 +301,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         if empty.cancelled:
             empty.check_cancelled()
             same_parent()
-            req = review_batch(fresh_proposal(before))
+            req = seal(review_batch(fresh_proposal(before)))
             same_parent()
             persist(replacement, dict(before=before, request=req))
             empty.check_cancelled()
@@ -286,8 +317,17 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
         guard()
-        wire = prog.canonical(dict(sink=parent, daa=empty.daa, transactionId=anchor))
-        with prog.permit(path, before, anchor):
+        if 'roleKeyChoice' in req:
+            wire = prog.canonical(req['roleKeyChoice'])
+            choice = role_key_choice(before, req['transactions'])
+            require(choice is not None and wire == prog.canonical(choice)
+                    and all(prog.read(file, private=True) == data for file, data in retained.items()),
+                    'changed ROLE key intent')
+            grant = prog.linked_permit(path, wire)
+        else:
+            wire = prog.canonical(dict(sink=parent, daa=empty.daa, transactionId=anchor))
+            grant = prog.permit(path, before, anchor)
+        with grant:
             run(wire)
 
     finish = time.monotonic() + 30
@@ -316,7 +356,10 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             require(prog.document(empty.record) == dict(cancelEmpty=parent, daa=empty.daa), 'changed cancellation')
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
+    if previous:
+        fleet.receipts(*previous, child)
     guard()
-    require(not os.path.lexists(path) and all(prog.read(file, private=True) == data for file, data in retained.items()),
+    require(submitted() == sealed and not os.path.lexists(path)
+            and all(prog.read(file, private=True) == data for file, data in retained.items()),
             'changed pass intent or active permit')
     return child, req

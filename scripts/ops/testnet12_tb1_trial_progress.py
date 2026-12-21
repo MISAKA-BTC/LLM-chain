@@ -60,6 +60,13 @@ def permit(path, point, transaction_id=None):
     else:
         require(digest64(transaction_id), 'missing transaction ID')
         raw = canonical(dict(sink=point['sink'], daa=point['virtual'], transactionId=transaction_id))
+    with linked_permit(path, raw):
+        yield
+
+
+@contextmanager
+def linked_permit(path, raw):
+    """Publish a complete validated wire exclusively, withdrawing only our own inode."""
     with staged(path, raw) as temporary:
         identity = temporary.stat()
         os.link(temporary, path)

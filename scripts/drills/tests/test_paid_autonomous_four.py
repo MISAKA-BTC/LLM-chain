@@ -117,6 +117,42 @@ class PaidFourFixture(unittest.TestCase):
         for i in (1, 4):
             self.assertEqual(commands[i][commands[i].index('--rpc')+1], '127.0.0.1:38023')
 
+    def test_award_followers_share_a_pinned_session_and_live_producer(self):
+        def bind(index, **changes):
+            worker = self.manifest['workers'][index]
+            worker['node'] = self.manifest['sourceProducer']
+            request = launch.read(worker['request']['path'])
+            request['operation']['source_authority'] = dict(
+                dict(directory=str(self.source), max_requests=3, session_max_requests=3,
+                     expected_producer_peer='current'), **changes)
+            worker['request'] = self.file(f'{index}.json', request)
+
+        bind(1)
+        with self.assertRaisesRegex(ValueError, 'award followers disagree'):
+            self.prepare()
+        for changes in (dict(expected_producer_peer='stale'), dict(session_max_requests=6),
+                        dict(session_max_requests=3.0), dict(max_requests=True)):
+            bind(4, **changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.prepare()
+        bind(4)
+        args = self.prepare()
+        self.assertEqual(args[0]['awardSource'], dict(node=2, peer='current', maxRequests=[3, 3], sessionMaxRequests=3))
+
+        def rpc(node, method):
+            if method == 'getPalwNodeStatus':
+                return dict(self.pin, genesisHash=self.pin['genesis'])
+            self.assertEqual(method, 'getInfo')
+            return dict(p2pId=str(node['ports']['json']))
+
+        with (patch.object(launch.signal, 'signal'), patch.object(launch, 'rpc', side_effect=rpc),
+              patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)),
+              patch.object(launch.subprocess, 'Popen') as spawn):
+            spawn.return_value.poll.return_value = None
+            with self.assertRaisesRegex(ValueError, 'running source producer'):
+                launch.supervise(*args, report=None)
+            self.assertEqual(spawn.call_count, 4)
+
     def relative_series(self, selectors=None):
         selectors = selectors or ['4' * 128, {'successor_of_job': 0}]
         genesis = self.pin['genesis']

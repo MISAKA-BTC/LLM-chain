@@ -133,6 +133,30 @@ class InitialVssHistory(unittest.TestCase):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_only_the_bound_producer_may_read_the_source_directory(self):
+        launch = dict(sourceProducer=0, sourceDirectory='/session/requests')
+        env = ['MISAKA_MOE3_SOURCE_REQUEST=/session/requests']
+        preflight.check_source_environment(launch, 0, env)
+        preflight.check_source_environment(launch, 1, [])
+        for index, raw in ((0, []), (0, env * 2), (1, env), (0, ['MISAKA_MOE3_SOURCE_REQUEST=/other']),
+                           (1, ['MISAKA_PRIVATE_MOE3_LAUNCH_DIR=/other']),
+                           (0, env + ['MISAKA_PRIVATE_MOE3_SOURCE_REQUEST=/other'])):
+            with self.subTest(index=index, raw=raw), self.assertRaisesRegex(ValueError, 'source request directory'):
+                preflight.check_source_environment(launch, index, raw)
+
+    def test_eight_node_awards_require_both_sealed_grants_and_the_same_running_producer(self):
+        source = dict(node=0, peer='node0', maxRequests=[3, 3], sessionMaxRequests=3)
+        fleet = dict(nodes=[dict(peer=f'node{i}') for i in range(8)])
+        preflight.check_award_source(source, fleet)
+        for changed in (None, dict(source, peer=None), dict(source, node=1, peer='node1'),
+                        dict(source, maxRequests=[3]), dict(source, maxRequests=[3, 4]),
+                        dict(source, sessionMaxRequests=None), dict(source, sessionMaxRequests=6)):
+            with self.subTest(source=changed), self.assertRaisesRegex(ValueError, 'two-job source'):
+                preflight.check_award_source(changed)
+        fleet['nodes'][0]['peer'] = 'restarted'
+        with self.assertRaisesRegex(ValueError, 'running source producer'):
+            preflight.check_award_source(source, fleet)
+
     def test_launch_reuses_reports_from_the_same_validated_prepare(self):
         from unittest.mock import patch
         workers = [{'command': 'mine-paid-series'}, {'command': 'follow-paid-claim'}]

@@ -1014,6 +1014,15 @@ def holder_and_producer(run,candidate,sources,nodes=None):
                 applies='prepared local configuration; actual process environment and selected ROLE must be verified')
 
 
+def check_source_environment(launch, index, raw):
+    # A second reader could process the same parent while both Award
+    # followers were checking a different producer's BASE waiting state.
+    keys = ('MISAKA_MOE3_SOURCE_REQUEST=', 'MISAKA_PRIVATE_MOE3_SOURCE_REQUEST=', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR=')
+    actual = [item for item in raw if item.startswith(keys)]
+    expected = [f"MISAKA_MOE3_SOURCE_REQUEST={launch['sourceDirectory']}"] if index == launch['sourceProducer'] else []
+    require(actual == expected, 'running source request directory differs or has multiple producers')
+
+
 def runtime_binding(run, candidate, launch, nodes):
     """On the isolated Mac, bind each listening port to the actual executable and custody configuration."""
     import ctypes
@@ -1042,11 +1051,10 @@ def runtime_binding(run, candidate, launch, nodes):
         import hashlib
         require(hashlib.blake2b((custody[0]/'pending-successor-scope-v1.json').read_bytes()).hexdigest()==
                 env['MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B'],'running holder scope differs')
+        check_source_environment(launch,i,raw)
         if i==launch['sourceProducer']:
             policy=run/'claim-worker-launch/strict-source.json'
-            require('--palw-strict-carrier-policy='+str(policy) in argv and
-                    f"MISAKA_MOE3_SOURCE_REQUEST={launch['sourceDirectory']}" in raw,
-                    'source producer lacks its strict policy or finite request directory')
+            require('--palw-strict-carrier-policy='+str(policy) in argv, 'source producer lacks its strict policy')
         result.append(dict(node=i,pid=pid,port=port))
     require(len({r['pid'] for r in result})==len(nodes),'RPC listeners alias one process')
     return dict(nodeBinarySha256=candidate['nodeBinary']['sha256'],processes=result)
@@ -1092,7 +1100,16 @@ def retry_cut(attempt, limit):
     return checks.rows,index
 
 
-def inspect_launch(manifest_path,candidate):
+def check_award_source(source, fleet=None):
+    """The isolated eight-node plan binds two jobs to one shared three-request allowance."""
+    require(source and source['node'] == 0 and source['peer'] and source['sessionMaxRequests'] == 3
+            and source['maxRequests'] == [3, 3], 'missing sealed two-job source producer or shared request limit')
+    if fleet is not None:
+        require(fleet['nodes'][source['node']]['peer'] == source['peer'],
+                'running source producer differs from award grants')
+
+
+def inspect_launch(manifest_path,candidate,*,award_source=None):
     require(manifest_path is not None,'supply --launch-manifest with the final normal worker topology and sealed grants')
     launch=read(manifest_path)
     require(launch['sourceCommit']==candidate['sourceCommit'] and launch['nodeBinary']==candidate['nodeBinary']
@@ -1108,6 +1125,10 @@ def inspect_launch(manifest_path,candidate):
                 and pin['consensusScheduleId']==candidate['schedule'], 'launch and candidate effective profiles differ')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']
     require(len(miners)==1,'one native series must cover the complete shared prospective job set')
+    if len(nodes) == 8:
+        check_award_source(pin.get('awardSource'))
+        if award_source is not None:
+            award_source.update(pin['awardSource'])
     details = [report if worker['command']=='follow-paid-claim' else None
                for worker,report in zip(launch['workers'],inspections)]
     return launch,nodes,miners[0][1],workers,details
@@ -1163,16 +1184,17 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
     if openings:
         checks.check('physical-volume-lower-bound','static',lambda:disk_report(run,openings,allnodes))
     launch_data=[]
+    award_source={}
     def sealed():
         require(checked is not None,'candidate binaries and source not verified')
-        launch_data.extend(inspect_launch(launch_path,candidate))
+        launch_data.extend(inspect_launch(launch_path,candidate,award_source=award_source))
         require(allnodes==launch_data[1] and observers==observation_indices(launch_data[0],len(allnodes)),
                 'running candidate topology differs from the pinned launch manifest')
         if fee_bindings is not None:
             require(funds_ok, 'unverified funding plan')
             series, = [w for w in launch_data[0]['workers'] if w['command'] == 'mine-paid-series']
             check_supplier_fees(series, pinned_plan(run, candidate), fee_bindings)
-        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),
+        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),awardSource=award_source,
                     candidates=len(allnodes),observationNodes=observers)
     checks.check('normal-miner-panel-final-award-authority','static',sealed)
     def connect(stack):
@@ -1199,8 +1221,12 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
             deadline=min((job['window']['latestExecCloseDaa'] for job in openings['jobs']), default=None) if openings else None
             connections=None
             if allpeers:
-                connections=checks.check('all-candidate-identities-and-connections','ledger',
-                                         lambda:candidate_connections(allpeers,candidate,deadline))
+                def connected():
+                    fleet=candidate_connections(allpeers,candidate,deadline)
+                    if award_source:
+                        check_award_source(award_source,fleet)
+                    return fleet
+                connections=checks.check('all-candidate-identities-and-connections','ledger',connected)
             else:
                 checks.block('all-candidate-identities-and-connections','ledger',connection_error)
             quote_error=None

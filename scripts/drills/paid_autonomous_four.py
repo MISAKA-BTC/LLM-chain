@@ -438,6 +438,7 @@ def prepare(manifest, *, authority_inspections=None):
             'worker lacks the pinned paid-devnet profile options')
     workers = []
     award_jobs = {}
+    award_sources = []
     miner_jobs = set()
     worker_jobs = []
     stages = {}
@@ -516,13 +517,18 @@ def prepare(manifest, *, authority_inspections=None):
             if operation['stage'] == 'award':
                 award_jobs[len(workers)] = job
                 authority = operation['source_authority']
+                peer = authority.get('expected_producer_peer')
                 if 'expected_producer_peer' in authority:
-                    peer = authority['expected_producer_peer']
                     require(isinstance(peer, str) and peer.strip() and seat == producer,
                             'pinned award request must use the source producer RPC')
+                total = authority.get('session_max_requests')
+                if 'session_max_requests' in authority:
+                    require(type(total) is int and 0 < total <= 65535, 'invalid shared source request limit')
+                award_sources.append((peer, total, authority['max_requests']))
                 path = Path(authority['directory'])
                 require(path.is_absolute() and path.resolve(strict=True) == directory
-                        and 0 < authority['max_requests'] <= 65535, 'award grant differs from producer source directory')
+                        and type(authority['max_requests']) is int and 0 < authority['max_requests'] <= 65535,
+                        'award grant differs from producer source directory')
             output = Path(worker['outputPacket']).resolve()
             require(output.parent.is_dir(), 'missing signed packet directory')
             command += ['follow-paid-claim', '--assignment', worker['assignment'], '--request', request,
@@ -534,6 +540,14 @@ def prepare(manifest, *, authority_inspections=None):
         workers.append(command)
     require(miner_jobs == stages.keys() and len(stages) >= 2 and all(roles == {'replay', 'final', 'award'} for roles in stages.values()),
             'each continuous drill job needs replay, Final and award authorizations')
+    # Legacy manifests omit both fields. Never let one follower bypass the
+    # producer check or spend outside another follower's directory-wide cap.
+    require(len({(peer, total) for peer, total, _ in award_sources}) == 1,
+            'award followers disagree on producer peer or shared source request limit')
+    peer, total, _ = award_sources[0]
+    if peer is not None or total is not None:
+        pin['awardSource'] = dict(node=producer, peer=peer, sessionMaxRequests=total,
+                                  maxRequests=[cap for _, _, cap in award_sources])
     grants = {job: {stage: [] for stage in ('mine', 'replay', 'final', 'award')} for job in miner_jobs}
     eligible = {}
     openings = {}
@@ -1104,6 +1118,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 require(status['genesisHash'] == pin['genesis'] and all(status[k] == pin[k] for k in
                         ('consensusParamsId', 'consensusScheduleId')), 'running node differs from inspected profile')
                 require(peer_id and peer_id not in ids, 'duplicate node identity')
+                source = pin.get('awardSource')
+                if source and source['node'] == index and source['peer'] is not None:
+                    require(source['peer'] == peer_id, 'running source producer differs from award grants')
                 ids.add(peer_id)
                 break
         fee = pin.get('producerFeeInspection')

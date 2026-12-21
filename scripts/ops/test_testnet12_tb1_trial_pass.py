@@ -120,6 +120,117 @@ class PassTest(TestCase):
         self.gate_check()
         self.assertFalse(self.path.exists())
 
+    def keys(self, *indices):
+        self.fx.nodes[0].pool = [fixtures.entry(i, tag='TB1KEY02') for i in indices]
+        return [entry['transaction'] for entry in self.fx.nodes[0].pool]
+
+    def test_role_key_choice_follows_one_signed_original_and_rechecks_each_remainder(self):
+        keys = self.keys(4, 3, 5, 6)
+        history = []
+        def tick(stop):
+            expected = sorted([dict(transactionId=tx['verboseData']['transactionId'], signedHash=tx['verboseData']['hash'])
+                               for tx in keys], key=lambda row: row['transactionId'])
+            wire = prog.document(self.path)
+            stored = prog.document(self.directory / f"request-{self.row['sink']}.json")['request']
+            if len(keys) > 1:
+                self.assertEqual(wire, dict(roleKeyChoiceSink=self.row['sink'], daa=self.row['virtual'], roleKeys=expected))
+                self.assertEqual(wire, stored['roleKeyChoice'])
+                self.assertNotEqual(stored['transactionId'], expected[-1]['transactionId'])
+            else:
+                self.assertEqual(wire, dict(sink=self.row['sink'], daa=self.row['virtual'],
+                                            transactionId=expected[0]['transactionId']))
+            self.assertFalse(stop())
+            chosen = next(t for t in keys if t['verboseData']['transactionId'] == expected[-1]['transactionId'])
+            self.submit([chosen])
+            keys.remove(chosen)
+            self.fx.nodes[0].pool = [item for item in self.fx.nodes[0].pool if item['transaction'] in keys]
+
+        while keys:
+            child, req = self.advance(tick)
+            self.assertEqual(prog.document(self.directory / f"request-{self.row['sink']}.json")['request'], req)
+            self.assertEqual(prog.read(self.gate.journal, private=True).hex(), self.row['sink'] + child['sink'])
+            history.append((self.row, child, req))
+            self.row = child
+        self.assertEqual(len(history), 4)
+        self.assertEqual(self.calls, [r[0]['sink'] for r in history])
+        accepted = self.fx.child([])
+        for i, (before, child, req) in enumerate(history):
+            report = self.fleet.receipts(before, child, req, accepted)
+            self.assertEqual(report['matchingSyncedPeers'], 8)
+            self.assertEqual([r['state'] for r in report['transactions']], ['NotIncluded']*(3-i) + ['Accepted'])
+            self.assertEqual(report['included'], [req['transactions'][-1]['transactionId']])
+            self.assertFalse(report['resendAuthorized'])
+
+    def test_live_arrival_does_not_expand_the_choice_or_reissue_it(self):
+        self.keys(3, 4)
+        def tick(stop):
+            wire = self.path.read_bytes()
+            late = self.keys(3, 4, 5)[-1]
+            self.assertFalse(stop())
+            self.assertEqual(wire, self.path.read_bytes())
+            self.submit([late])
+        with self.assertRaisesRegex(ValueError, 'one permitted ROLE key'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.directory.glob('expanded-*')))
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_role_key_choice_rejects_multiple_keys(self):
+        keys = self.keys(3, 4)
+        with self.assertRaisesRegex(ValueError, 'one permitted ROLE key'):
+            self.advance(lambda stop: self.submit(keys))
+
+    def test_role_key_choice_can_replace_only_a_cancelled_empty_pass(self):
+        def tick(stop):
+            if len(self.calls) == 1:
+                self.keys(3, 4)
+                self.assertTrue(stop())
+                return
+            self.gate_check()
+            saved = prog.document(self.directory / f"replacement-{self.row['sink']}.json")
+            self.assertEqual(saved['request']['roleKeyChoice'], prog.document(self.path))
+            self.submit([fixtures.transaction(4, tag='TB1KEY02')])
+        child, req = self.advance(tick)
+        self.assertEqual(len(req['roleKeyChoice']['roleKeys']), 2)
+        self.assertEqual(child['transactions'], 2)
+        self.gate_check()
+
+    def test_changed_role_key_witness_in_selected_body_is_refused(self):
+        self.keys(3, 4)
+        with self.assertRaisesRegex(ValueError, 'unexpected or changed'):
+            self.advance(lambda stop: self.submit([fixtures.transaction(4, tag='TB1KEY02', witness='abcd')]))
+
+    def test_missing_deferred_key_stops_before_the_next_permit(self):
+        keys = self.keys(3, 4)
+        self.row, _ = self.advance(lambda stop: self.submit(keys[:1]))
+        self.keys()
+        with self.assertRaisesRegex(ValueError, 'deferred ROLE key'):
+            self.advance(lambda stop: self.fail('unexpected empty permit'))
+        self.assertFalse(self.path.exists())
+
+    def test_next_pass_requires_selected_key_acceptance_on_all_peers(self):
+        keys = self.keys(3, 4)
+        self.row, _ = self.advance(lambda stop: self.submit(keys[:1]))
+        self.keys(4)
+        receipt = prog.carrier.receipt
+        def missing(reads, *args):
+            if reads.peer is self.fx.nodes[-1]:
+                return None
+            return receipt(reads, *args)
+        with patch.object(prog.carrier, 'receipt', missing), self.assertRaisesRegex(ValueError, 'ROLE key acceptance'):
+            self.advance(lambda stop: self.submit(keys[1:]))
+
+    def test_mixed_batch_still_requires_its_single_original_anchor(self):
+        tx = self.keys(3)[0]
+        self.fx.nodes[0].pool.append(fixtures.entry(4))
+        def tick(stop):
+            self.assertEqual(prog.document(self.path)['transactionId'], tx['verboseData']['transactionId'])
+            self.submit([fixtures.transaction(4)])
+        with self.assertRaisesRegex(ValueError, 'permit transaction absent'):
+            self.advance(tick, lambda point: self.fleet.pending(point, anchor=tx['verboseData']['transactionId']))
+
     def test_changed_pool_or_parent_blocks_replacement(self):
         def proposal(point):
             if len(self.calls) == 1:
