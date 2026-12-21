@@ -4313,6 +4313,24 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if matches!(request.view.as_str(), crate::model_nft::VIEW | crate::model_nft::SCOPE) {
+            let query = crate::model_nft::parse(&request.view, &request.key).map_err(|e| RpcError::General(e.to_string()))?;
+            static MODEL_NFT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = MODEL_NFT.try_acquire().map_err(|_| RpcError::General("model metadata reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, row) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("metadata reader changed")); }
+                let result = crate::model_nft::read(api, query)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("metadata reader changed")); }
+                Ok(result)
+            }).await.map_err(|_| RpcError::General("model metadata unavailable or invalid at the selected tip".into()))?;
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: row.is_some(), now_daa, view_json: row.unwrap_or_default(),
+            });
+        }
         if request.view == kaspa_consensus_core::pq_accounts::wallet::VIEW {
             if kaspa_consensus_core::pq_accounts::wallet::reader_launch(&self.config.params).is_none() {
                 return Err(RpcError::General("approved Falcon wallet profile required".into()));

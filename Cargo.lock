@@ -4808,6 +4808,7 @@ name = "kaspa-rpc-service"
 version = "1.1.0"
 dependencies = [
  "async-trait",
+ "base64",
  "borsh",
  "faster-hex 0.10.1",
  "kaspa-addresses",
@@ -4829,6 +4830,7 @@ dependencies = [
  "kaspa-utils",
  "kaspa-utils-tower",
  "kaspa-utxoindex",
+ "libc",
  "log",
  "serde_json",
  "tokio",

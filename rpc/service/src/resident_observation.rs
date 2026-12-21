@@ -364,7 +364,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
         "rowLimit":MAX_ROWS,"confirmationLimit":MAX_CONFIRMATIONS})))
 }
 
-fn import_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
+pub(crate) fn import_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
     let (status, stable) = native.pruning_import_status().map_err(other)?;
     if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported
         || !native.is_pruning_point_anticone_fully_synced() {
@@ -372,7 +372,7 @@ fn import_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
     }
     Ok(status.epoch)
 }
-fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, after_epoch: u64) -> io::Result<()> {
+pub(crate) fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, after_epoch: u64) -> io::Result<()> {
     if actual != expected || before_epoch != after_epoch { return Err(pending("resident observation selected point or import epoch advanced")); }
     Ok(())
 }
