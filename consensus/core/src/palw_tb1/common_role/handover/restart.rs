@@ -1,6 +1,9 @@
 //! Start review is independent of the availability of former operators.
 //! Native verification, capacity checks and atomic consumption remain mandatory.
 
+pub mod ledger;
+pub use ledger::RestartWindows;
+
 /// Never infer funding of the other seats from the one submitting the carrier.
 pub fn all_seats_backed<E>(mut backed: impl FnMut(usize) -> Result<bool, E>) -> Result<bool, E> {
     for seat in 0..4 {

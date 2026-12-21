@@ -2534,6 +2534,7 @@ impl ConsensusApi for Consensus {
                 // outage any of the four service lots may no longer be backed.
                 // Check them against the same selected parent as the receipt.
                 if receipt.assignment != successor || receipt.epoch_number != statement.generation
+                    || restart::ledger::admission(&self.config.params, state, &statement, daa)?.is_none()
                     || !restart::all_seats_backed(|seat| {
                         state.tb1_mining_duty_backed(successor, seat, daa, &mut *unspent).map_err(std::io::Error::other)
                     })?

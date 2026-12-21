@@ -168,7 +168,7 @@ impl CommonRoleFreeze {
         {
             if terms.next_suite != source.plan().suite
                 || !rules.fits(&terms) || !params.palw_tb1_stage_capacity_policy().is_some_and(|p|
-                    p.reserves_generation(terms.max_candidates, params.palw_common_role_release_v2.is_some())) {
+                    p.reserves_generation_with_restart(terms.max_candidates, params.palw_common_role_release_v2.is_some(), rules.restart.is_some())) {
                 return Err("generation rule outside signed service, activation or storage bounds");
             }
         }

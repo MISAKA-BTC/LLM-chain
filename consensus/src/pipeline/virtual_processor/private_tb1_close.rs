@@ -1471,6 +1471,7 @@ impl VirtualStateProcessor {
                 let Some(current) = current else { return Ok(None) };
                 let authenticated = state.tb1_cohort_authority(current.plan_id()).map_err(unavailable)?.is_some();
                 if authenticated != policy.authenticated_handover { return Ok(None); }
+                let mut permit = None;
                 if authenticated {
                     let statement = handover::authorization::Statement::selected(&self.native_redemption_params_v33, state, &receipt.opening);
                     let Some((statement, _)) = private_tb1_evidence_result(statement)? else { return Ok(None) };
@@ -1480,8 +1481,15 @@ impl VirtualStateProcessor {
                         || !state.tb1_cohort_successor(statement.parent_authority).map_err(unavailable)?
                             .is_some_and(|[assignment, cohort, _]| assignment == receipt.assignment && cohort == id)
                     { return Ok(None); }
+                    let daa = candidate.header.daa_score;
+                    let Some(checked) = private_tb1_evidence_result(handover::restart::ledger::admission(
+                        &self.native_redemption_params_v33, state, &statement, daa))?.flatten() else { return Ok(None) };
+                    if checked.requires_funding() && !handover::restart::all_seats_backed(|seat| {
+                        state.tb1_mining_duty_backed(receipt.assignment, seat, daa, &mut unspent).map_err(std::io::Error::other)
+                    }).map_err(unavailable)? { return Ok(None); }
+                    permit = Some(checked);
                 }
-                return Ok(Some(Qf1TerminalUpdate::CommonHandover(Box::new(receipt), Box::new(allocation))));
+                return Ok(Some(Qf1TerminalUpdate::CommonHandover(Box::new(receipt), Box::new(allocation), permit)));
             }
             if let Some(tx) = first
                 && tx.payload.starts_with(common_conflict::TAG)
