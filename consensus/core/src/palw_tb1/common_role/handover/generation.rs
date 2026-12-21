@@ -11,9 +11,15 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+mod clock;
+pub mod receipt;
+
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
 pub(crate) const BYTES: usize = 3 * 64 + 1 + super::authorization::OPENING_BYTES;
 const MAX_SHIFT: u8 = 15;
+// Successful opt-in decisions must remain distinguishable in a snapshot
+// without consulting the operator's current Params. Refusal codes stay 1..8.
+const RESTART_SELECTED: u8 = 0x80;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, BorshSerialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +31,18 @@ pub struct Rules {
     pub blue_after_result: [[u64; 6]; 3],
     pub daa_after_start: [[u64; 2]; 3],
     pub max_shift: u8,
+    // The historical Borsh tuple is the input to calendar_id. The domain
+    // selects its semantics and rules_id separately commits to the windows.
+    #[serde(default, skip_serializing_if = "disabled")]
+    #[borsh(skip)]
+    pub receipt_calendar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[borsh(skip)]
+    pub restart: Option<super::restart::RestartWindows>,
+}
+
+fn disabled(value: &bool) -> bool {
+    !*value
 }
 
 #[cfg(feature = "private-integration-config")]
@@ -50,7 +68,17 @@ impl Params {
 
 impl Rules {
     pub fn id(&self) -> Hash64 {
-        digest(b"MISAKA/TB1/selected-generation/rules/v1", &borsh::to_vec(self).expect("fixed generation rules"))
+        let base = self.calendar_id();
+        self.restart.map_or(base, |w| w.rules_id(base))
+    }
+
+    pub(crate) fn calendar_id(&self) -> Hash64 {
+        let domain = if self.receipt_calendar {
+            b"MISAKA/TB1/selected-generation/rules/v2"
+        } else {
+            b"MISAKA/TB1/selected-generation/rules/v1"
+        };
+        digest(domain, &borsh::to_vec(self).expect("fixed generation rules"))
     }
 
     /// A future profile must not reinterpret a commitment made before its Fence.
@@ -122,9 +150,11 @@ impl Rules {
     fn ordered(&self) -> bool {
         let [exec, panel, role] = self.blue_after_result;
         let [e, p, r] = self.daa_after_start;
+        let before_close = if self.receipt_calendar { 3 } else { 2 };
         self.max_shift <= MAX_SHIFT
+            && self.restart.is_none_or(|w| w.valid() && w.until_offset <= e[0])
             && self.blue_after_result.iter().all(|v| v[0] >= 8 && v.windows(2).all(|w| w[0] < w[1]))
-            && exec[5].saturating_sub(panel[4].max(exec[4])) >= 2
+            && exec[5].saturating_sub(panel[4].max(exec[4])) >= before_close
             && panel[5].saturating_sub(exec[5]) >= 9
             && role[5] > panel[5]
             && self.daa_after_start.iter().all(|v| 0 < v[0] && v[0] < v[1])
@@ -171,10 +201,14 @@ pub struct Decision {
 }
 
 impl Decision {
+    pub fn restart_enabled(&self) -> bool {
+        self.refusal == RESTART_SELECTED
+    }
+
     pub fn opening(&self) -> io::Result<&ScheduleOpening> {
         use AllocationRefusal::*;
         let reason = match self.refusal {
-            0 if self.opening.blue_stride == 0 => return Ok(&self.opening),
+            0 | RESTART_SELECTED if self.opening.blue_stride == 0 => return Ok(&self.opening),
             1 => PolicyUnavailable,
             2 => InvalidPolicy,
             3 => AlreadyReserved,
@@ -279,11 +313,36 @@ pub fn derive(
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "generation origin mismatch"));
     }
-    let [e, p, _] = &source.plan().rounds;
+    let [e, p, role] = &source.plan().rounds;
+    let anchor = clock::Point { blue, daa };
+    if rules.receipt_calendar {
+        let parent = state.last_point().ok_or(io::ErrorKind::InvalidData)?;
+        if !anchor.follows(clock::Point { blue: parent.blue_score, daa: parent.daa_score })
+            || !(role.release_from_daa..role.deadline_exclusive_daa).contains(&daa)
+            || state.tb1_common_role_freeze(selected.round)?.is_none_or(|r| r.block != freeze.block || r.id() != selected.freeze)
+            || state.tb1_short_freeze(selected.round)?.is_none_or(|[cert, block, id]| cert == block || block != freeze.block || id != selected.freeze)
+            || state.tb1_common_role_assignment(selected.round)?.is_some()
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing selected ROLE prerequisite"));
+        }
+    }
     let (opening, refusal) = search(&rules, terms, [e.freeze_policy, p.freeze_policy], blue, &selected.seats, |candidate| {
+        if rules.receipt_calendar {
+            let previous_end = source.plan().rounds.iter().map(|r| r.deadline_exclusive_daa).max().unwrap();
+            let first = candidate.rounds.iter().map(|r| r.vss_and_freeze_blue[0]).min().unwrap();
+            if !anchor.can_open(
+                previous_end.max(terms.service_from_daa),
+                candidate.rounds[0].release_from_daa,
+                first,
+                params.mergeset_size_limit_history().upper_bound(),
+            ) {
+                return Ok(Some(AllocationRefusal::ScheduleInfeasible));
+            }
+        }
         Ok(Allocation::review(params, state, selected.freeze, candidate, blue, daa, terms.evidence_until_exclusive)?.err())
     })?
     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid generation envelope"))?;
+    let refusal = if refusal == 0 && rules.restart.is_some() { RESTART_SELECTED } else { refusal };
     Ok(Some(Decision { source: selected.block, predecessor: source.plan_id(), rules: rules.id(), refusal, opening }))
 }
 
@@ -300,11 +359,40 @@ mod tests {
             prior_schedule: Hash::default(),
             genesis: id(9),
             activation_daa: 500,
+            receipt_calendar: false,
+            restart: None,
             blue_after_result: [[110, 130, 150, 170, 190, 210], [60, 80, 100, 120, 140, 230], [240, 260, 280, 300, 320, 340]],
             daa_after_start: [[100, 110], [112, 120], [160, 185]],
             max_shift: 3,
         }
     }
+    #[test]
+    fn receipt_calendar_is_a_separate_commitment_with_legacy_default() {
+        let r = rules();
+        let old = (r.prior_params, r.prior_schedule, r.genesis, r.activation_daa, r.blue_after_result, r.daa_after_start, r.max_shift);
+        let bytes = borsh::to_vec(&old).unwrap();
+        assert_eq!(borsh::to_vec(&r).unwrap(), bytes);
+        assert_eq!(r.id(), digest(b"MISAKA/TB1/selected-generation/rules/v1", &bytes));
+        let legacy = serde_json::to_value(r).unwrap();
+        assert!(legacy.get("receipt_calendar").is_none() && legacy.get("restart").is_none());
+        assert_eq!(serde_json::from_value::<Rules>(legacy).unwrap(), r);
+        let v2 = Rules { receipt_calendar: true, ..r };
+        assert_ne!(v2.id(), r.id());
+        assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(v2).unwrap()).unwrap(), v2);
+        let restart = super::super::restart::RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 };
+        let combined = Rules { restart: Some(restart), ..v2 };
+        assert!(combined.fits(&terms()));
+        assert_ne!(combined.id(), v2.id());
+        assert_eq!(combined.calendar_id(), v2.id());
+        assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(combined).unwrap()).unwrap(), combined);
+        let late = super::super::restart::RestartWindows { until_offset: 101, ..restart };
+        assert!(!Rules { restart: Some(late), ..combined }.fits(&terms()));
+        let mut narrow = r;
+        narrow.blue_after_result[0][4] = narrow.blue_after_result[0][5] - 2;
+        assert!(narrow.ordered());
+        assert!(!Rules { receipt_calendar: true, ..narrow }.ordered());
+    }
+
     fn carrier_rules() -> Rules {
         Rules {
             blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
@@ -371,6 +459,22 @@ mod tests {
     }
 
     #[test]
+    fn restart_marker_preserves_row_size_and_cannot_reopen_a_refusal() {
+        let opening = rules().candidate(&terms(), policies(), 500, 0).unwrap();
+        let mut decision = Decision { source: id(1), predecessor: id(2), rules: rules().id(), refusal: 0, opening };
+        assert!(!decision.restart_enabled());
+        let legacy = borsh::to_vec(&decision).unwrap();
+        decision.refusal = RESTART_SELECTED;
+        let wire = borsh::to_vec(&decision).unwrap();
+        assert_eq!(wire.len(), BYTES);
+        assert_eq!(legacy.iter().zip(&wire).filter(|(a, b)| a != b).count(), 1);
+        let restored: Decision = borsh::from_slice(&wire).unwrap();
+        assert!(restored.restart_enabled() && restored.opening().is_ok());
+        decision.refusal |= 1;
+        assert!(!decision.restart_enabled() && decision.opening().is_err());
+    }
+
+    #[test]
     fn operations_and_consensus_use_identical_rules_and_storage() {
         let rule = Rules {
             prior_params: Hash::from_bytes([1; 32]),
@@ -386,6 +490,72 @@ mod tests {
         assert!(policy.reserves_generation(3347, false));
         assert!(!policy.reserves_generation(3348, false));
         assert!(!policy.reserves_generation(3347, true));
+    }
+
+    #[test]
+    fn selected_receipts_are_reloaded_after_parent_replacement() {
+        use crate::{
+            palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::TABLE},
+            palw_tb1::{
+                common_role::handover::{Handover, RECORD, authorization::AUTHORITY},
+                rebootstrap::RecoveryPurpose::Role, short_freeze, split_windows::Service,
+                stage_capacity, vss_public::successor_ready::common_round_ref,
+            },
+        };
+        let (mut params, activation) = crate::palw_tb1::mad2_first::fixture();
+        params.install_mad2_first_activation(activation).unwrap();
+        let now = activation.activation_daa + 1000;
+        let rules = Rules { receipt_calendar: true, activation_daa: now - 100, ..carrier_rules() };
+        params.palw_tb1_generation = Some(rules);
+        let mut state = PalwChainStateV2::genesis();
+        let terms = CommonRoleTerms {
+            next_schedule: rules.id(), service_from_daa: now, service_until_exclusive: now + 200,
+            evidence_until_exclusive: now + 240, ..terms()
+        };
+        let assignment = id(111);
+        let opening = rules.candidate(&terms, policies(), 1100, 0).unwrap();
+        let decision = Decision { source: id(112), predecessor: id(113), rules: rules.id(), refusal: 0, opening: opening.clone() };
+        let receipt = Handover {
+            epoch_number: 2, block: id(114), parent: id(115), source_round: common_round_ref(decision.predecessor, Role),
+            assignment, plan: plan(&opening, &terms, &seats()).unwrap(), seats: seats(), opening,
+        };
+        let allocation = Allocation::review(&params, &state, assignment, &receipt.plan, 1110, now, terms.evidence_until_exclusive)
+            .unwrap().ok().unwrap();
+        let result = CommonRoleAssignment {
+            block: decision.source, parent: id(110), round: receipt.source_round, freeze: assignment, seats: receipt.seats,
+        };
+        let role = receipt.round();
+        let round = &receipt.plan.rounds[2];
+        let blue = round.vss_and_freeze_blue[5] + 5;
+        let daa = round.release_from_daa;
+        let freeze = CommonRoleFreeze {
+            block: id(116), parent: id(117), round: role, ready_cut: id(118), qual_root: id(119),
+            qualified_dealer_mask: 15, terms: next_terms(&terms).unwrap(), candidates: seats().to_vec(),
+        };
+        let key = |prefix: &[u8], value: Hash64| [prefix, value.as_byte_slice()].concat();
+        for (k, bytes) in [
+            (key(ROW, assignment), borsh::to_vec(&decision).unwrap()),
+            (key(b"TB1CRA01", receipt.source_round), borsh::to_vec(&result).unwrap()),
+            (key(RECORD, role), borsh::to_vec(&receipt).unwrap()),
+            (key(AUTHORITY, assignment), borsh::to_vec(&id(120)).unwrap()),
+            (key(stage_capacity::RECORD, assignment), borsh::to_vec(&allocation.reservation).unwrap()),
+            (key(b"TB1CRF01", role), borsh::to_vec(&freeze).unwrap()),
+        ] {
+            state.set_kernel_aux_row_for_tests(TABLE, k, Some(bytes));
+        }
+        let allowed = |state: &PalwChainStateV2, service, at| receipt::permits(&params, state, assignment, Role, service, blue, at).unwrap();
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 { block: id(121), blue_score: blue - 1, daa_score: daa, subsidy: 0 }));
+        assert!(allowed(&state, Service::ShortFreeze, daa));
+        assert!(!allowed(&state, Service::Release, daa));
+        let cert_key = key(short_freeze::TAG, role);
+        let cert = [id(121), freeze.block, freeze.id()];
+        state.set_kernel_aux_row_for_tests(TABLE, cert_key.clone(), Some(borsh::to_vec(&cert).unwrap()));
+        assert!(!allowed(&state, Service::ShortFreeze, daa));
+        assert!(allowed(&state, Service::Release, daa));
+        assert!(!allowed(&state, Service::Release, round.deadline_exclusive_daa));
+        state.set_last_point_for_tests(Some(PalwBlockContextV2 { block: id(122), blue_score: blue - 1, daa_score: daa, subsidy: 0 }));
+        state.set_kernel_aux_row_for_tests(TABLE, cert_key, None);
+        assert!(!allowed(&state, Service::Release, daa));
     }
 
     #[test]

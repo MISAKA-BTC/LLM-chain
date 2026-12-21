@@ -133,6 +133,8 @@ mod tests {
             prior_params: fence.prior_params,
             prior_schedule: fence.prior_schedule,
             activation_daa: fence.activation_daa,
+            receipt_calendar: false,
+            restart: None,
             blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
             daa_after_start: [[100, 110], [112, 120], [160, 185]],
             max_shift: 3,

@@ -590,7 +590,9 @@ impl VirtualStateProcessor {
                     if id != epoch.assignment.as_byte_slice() || state.tb1_common_joint_ready(epoch.assignment)?.is_some() {
                         return Ok(None);
                     }
-                    epoch.check_paid_window(&self.native_redemption_params_v33, template.block.header.blue_score, template.block.header.daa_score)?;
+                    kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                        &self.native_redemption_params_v33, &state, &epoch, template.block.header.blue_score, template.block.header.daa_score,
+                    )?;
                     let Some(ready) = common_joint_ready_for_header(&CloseHistory(self, Some(&state)), &epoch, parent, &template.block.header)?
                         else { return Ok(None) };
                     Ok(Some(QualifiedExecPanel::from_common_ready(&state, &epoch, &ready)?.commitment()))
@@ -1398,7 +1400,9 @@ impl VirtualStateProcessor {
                 if assignment != epoch.assignment.as_byte_slice() || state.tb1_common_joint_ready(epoch.assignment).map_err(unavailable)?.is_some() {
                     return Ok(None);
                 }
-                if private_tb1_evidence_result(epoch.check_paid_window(&self.native_redemption_params_v33, candidate.header.blue_score, candidate.header.daa_score))?.is_none() {
+                if private_tb1_evidence_result(kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                    &self.native_redemption_params_v33, state, &epoch, candidate.header.blue_score, candidate.header.daa_score,
+                ))?.is_none() {
                     return Ok(None);
                 }
                 let evidence = private_tb1_evidence_result(common_joint_ready_at_parent(&CloseHistory(self, Some(state)), &epoch, parent, candidate))?;
@@ -1764,7 +1768,10 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_tb1::split_windows::Service;
             // KEY05 release capacity is checked against its authenticated source parent in
             // BranchPublicationGate. The selected certificate parent owns only the new certificate.
-            if (!event && !state.tb1_service_permits_at(assignment, duty, Service::Release, batch_blue, batch_daa).map_err(|_| missing())?)
+            if !kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::permits(
+                &self.native_redemption_params_v33, state, assignment, duty, Service::Certificate, blue, daa,
+            ).map_err(|_| missing())?
+                || (!event && !state.tb1_service_permits_at(assignment, duty, Service::Release, batch_blue, batch_daa).map_err(|_| missing())?)
                 || !state.tb1_service_permits_at(assignment, duty, Service::Certificate, blue, daa).map_err(|_| missing())?
             { return Ok(None); }
             let Some(authority) = private_tb1_evidence_result(ReleaseAuthority::at_close(
