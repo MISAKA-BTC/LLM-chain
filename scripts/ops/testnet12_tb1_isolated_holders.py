@@ -658,15 +658,8 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
     return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
 
 
-def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None, uncertain_intents=None,
-                           selected_journal=None):
-    """Read one isolated ordinary payer's closed journals and selected UTXOs.
-
-    Inputs are the already verified payer_request terms, contiguous native
-    Reservation and Candidate records in journal order, and the full pinned
-    address index. This diagnoses a stalled source. Never unlock, sign or
-    infer that an unselected signed transaction is safe to replace.
-    """
+def verified_fee_roots(installed, policy, selected_utxos, virtual_daa, split):
+    """Resolve already verified payer terms to their exact genesis bond and split roots."""
     require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
             and installed['genesis'] != tb.GENESIS and installed['shortCourtProfile'] is False
             and all(installed[k] == policy[p] for k, p in (
@@ -696,6 +689,19 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
         values = [o['value'] for o in tx['outputs']]
     require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
             'not an isolated operating float')
+    return root, roots, values
+
+
+def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None, uncertain_intents=None,
+                           selected_journal=None):
+    """Read one isolated ordinary payer's closed journals and selected UTXOs.
+
+    Inputs are the already verified payer_request terms, contiguous native
+    Reservation and Candidate records in journal order, and the full pinned
+    address index. This diagnoses a stalled source. Never unlock, sign or
+    infer that an unselected signed transaction is safe to replace.
+    """
+    root, roots, values = verified_fee_roots(installed, policy, selected_utxos, virtual_daa, split)
     limit = policy['confirmed_change']
     # A held descendant also needs the original payments on the selected branch.
     receipts = None

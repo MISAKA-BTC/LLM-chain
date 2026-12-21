@@ -17,7 +17,38 @@ def inspect_publication(installed, generation, proposal, transaction, confirmed_
     return _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap)
 
 
-def _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap):
+def inspect_split_publication(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa,
+                              policy, split, selected_utxos):
+    """Check a first-generation packet spending an authorized split root.
+
+    Use the Holder's previously verified operation terms, its accepted split
+    with four pinned reads, and the pre-spend address index. No inference
+    about descendants, signature validity or selected acceptance is made.
+    """
+    from testnet12_tb1_isolated_holders import verified_fee_roots
+    require(tb.uint(generation['generation']) == 1 and split is not None
+            and tb.uint(policy['not_before_daa']) <= tb.uint(daa) < tb.uint(policy['expires_daa']),
+            'wrong generation, payment period or missing split')
+    root, roots, values = verified_fee_roots(installed, policy, selected_utxos, daa, split)
+    bond = root['index'] - 41
+    require(bond in confirmed_by_bond, 'different split owner')
+    source = confirmed_by_bond[bond]
+    point, entry = source['outpoint'], source['utxoEntry']
+    index = tb.uint(point['index'], 32)
+    require(index < len(roots) and isolated.canonical(roots[index]) == isolated.canonical(point)
+            and entry['amount'] == values[index]
+            and entry['scriptPublicKey'] == '000076c440'+policy['payer']+'88a6'
+            and entry['blockDaaScore'] == split['reads'][0]['outpoints'][index+1]['blockDaaScore']
+            and tb.uint(entry['blockDaaScore']) > 0, 'different authorized split output')
+    matches = [coin for coin in selected_utxos if coin['outpoint'] == point]
+    require(len(matches) == 1 and isolated.canonical(matches[0]) == isolated.canonical(source)
+            and all(coin['outpoint'] != root and coin['outpoint'] != split['transaction']['inputs'][0]['previousOutpoint']
+                    for coin in selected_utxos), 'split input still live or output not uniquely confirmed')
+    return _inspect(installed, generation, proposal, transaction, {bond: source}, cuts, blue, daa,
+                    policy['maximum_fee_per_action_sompi'], split_point=point)
+
+
+def _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap, *, split_point=None):
     require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
             and installed['shortCourtProfile'] is False and installed['genesis'] != tb.GENESIS
             and installed['tb1Generation']['rules']['genesis'] == installed['genesis']
@@ -62,7 +93,9 @@ def _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cu
             and isolated.canonical(point) == isolated.canonical(transaction['inputs'][0]['previousOutpoint'])
             and entry['isCoinbase'] is False and tb.uint(entry['blockDaaScore']) <= daa
             and output['scriptPublicKey'] == entry['scriptPublicKey'], 'wrong source or change')
-    if point['transactionId'] == installed['premineTxid']:
+    if split_point is not None:
+        require(point == split_point and point['transactionId'] != installed['premineTxid'], 'wrong split input')
+    elif point['transactionId'] == installed['premineTxid']:
         require(tb.uint(point['index'], 32) == 41+bond['index'], 'wrong reserved Holder input')
     else:
         require(any(tb.digest(point['transactionId'], 64)) and tb.uint(point['index'], 32) == 0

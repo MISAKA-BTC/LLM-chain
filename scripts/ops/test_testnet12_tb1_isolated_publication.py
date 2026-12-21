@@ -48,6 +48,49 @@ class PublicationTest(TestCase):
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 self.check()
 
+    def test_split_root_requires_the_signed_set_and_four_matching_reads(self):
+        from smol_admission_carriers import point
+        from testnet12_tb1_isolated_publication import inspect_split_publication
+        txid, payer = '71'*64, '72'*64
+        script = '000076c440'+payer+'88a6'
+        amount = 2_499_999_975
+        roots = [dict(transactionId=txid, index=i) for i in range(4)]
+        original = self.src['outpoint']
+        self.installed.update(consensusParamsId='81'*64, consensusScheduleId='82'*64)
+        policy = dict(genesis=self.installed['genesis'], consensus_params='81'*64, consensus_schedule='82'*64,
+                      version=1, service_income=None, payer=payer, change_recipient=payer, authorized_sources=roots,
+                      not_before_daa=120, expires_daa=300, maximum_fee_per_action_sompi=100)
+        outputs = [dict(value=amount, scriptPublicKey=script) for _ in roots]
+        tx = dict(subnetworkId='00'*20, payload='', verboseData=dict(transactionId=txid),
+                  inputs=[dict(previousOutpoint=original)], outputs=outputs)
+        coins = [dict(outpoint=point(original), present=False)]
+        coins += [dict(outpoint=point(o), present=True, amount=amount, blockDaaScore=140,
+                       isCoinbase=False, scriptVersion=0, scriptHex=script[4:]) for o in roots]
+        row = dict(available=True, sink='83'*64, virtualDaa=141, outpoints=coins)
+        split = dict(selected=row['sink'], virtualDaa=141, transaction=tx, reads=[row]*4)
+        entry = dict(scriptPublicKey=script, amount=amount, blockDaaScore=140, isCoinbase=False)
+        coin = dict(outpoint=roots[3], utxoEntry=entry)
+        self.tx['inputs'][0]['previousOutpoint'] = roots[3]
+        self.tx['outputs'][0].update(scriptPublicKey=script, value=amount-100)
+
+        def check(index):
+            return inspect_split_publication(self.installed, self.generation, self.proposal, self.tx, {2: coin},
+                                             self.cuts, 419, 210, policy, split, index)
+
+        self.assertEqual(check([coin])['feeSompi'], 100)
+        for index in ([], [coin, coin], [coin, self.src]):
+            with self.assertRaises(ValueError):
+                check(index)
+        for target, fields in [(policy, dict(authorized_sources=roots[:3])), (policy, dict(expires_daa=210)),
+                               (policy, dict(consensus_params='91'*64)), (split, dict(reads=[row]*3)),
+                               (entry, dict(amount=amount-1)), (entry, dict(blockDaaScore=141)),
+                               (coin, dict(outpoint=roots[2])), (self.tx['outputs'][0], dict(value=amount-101))]:
+            with patch.dict(target, fields), self.assertRaises(ValueError):
+                check([coin])
+        with self.assertRaises(ValueError):
+            inspect_publication(self.installed, self.generation, self.proposal, self.tx, {2: coin},
+                                self.cuts, 419, 210, 100)
+
     def test_first_split_joint_uses_only_scheduled_shared_roots(self):
         from testnet12_tb1_isolated_publication import inspect_first_split_joint
         self.installed.update(consensusParamsId='12'*32, consensusScheduleId='23'*32)
