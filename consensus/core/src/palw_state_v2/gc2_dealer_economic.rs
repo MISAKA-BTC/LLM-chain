@@ -123,7 +123,7 @@ impl PalwChainStateV2 {
                 }
                 let pending = self.reward_pending(offence).map_or(0, |reward| reward.amount);
                 if self.reward_pending(offence).is_some_and(|reward| reward.evidence_id != receipt.evidence)
-                    || !recovery_is_accounted(&receipt, pending)
+                    || !recovery_is_accounted(&receipt, pending, bmr1::qf1::service_split(route, reservation)?)
                 {
                     return Err(invalid("GC2 native recovery and finder custody do not reconcile"));
                 }
@@ -193,10 +193,10 @@ fn matches_recovery_lot(receipt: &Qf1RecoveryReceipt, reservation: Hash64, lot: 
         && [receipt.decision, receipt.case, receipt.evidence_case, receipt.evidence].iter().all(|id| *id != Hash64::default())
 }
 
-fn recovery_is_accounted(receipt: &Qf1RecoveryReceipt, pending: u64) -> bool {
+fn recovery_is_accounted(receipt: &Qf1RecoveryReceipt, pending: u64, split: crate::palw_bmr1::CourtSplit) -> bool {
     // The dealer's offence pairs with one original liability lot and one
     // native debit receipt. Distribution is priced on the actual debit.
-    let finder = (u128::from(receipt.principal_debit) * 49 / 100) as u64;
+    let finder = split.reserve(u128::from(receipt.principal_debit)) as u64;
     receipt.finder_reserve == finder
         && receipt.initial_burn.checked_add(receipt.finder_reserve) == Some(receipt.principal_debit)
         && receipt.awarded.checked_add(receipt.terminal_burn).and_then(|paid| paid.checked_add(pending))
@@ -218,6 +218,9 @@ crate::palw_native_resource_v1::native_struct!(SeatLot; bond, index, owner);
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn legacy_accounted(receipt: &Qf1RecoveryReceipt, pending: u64) -> bool {
+        recovery_is_accounted(receipt, pending, crate::palw_bmr1::CourtSplit::Legacy49)
+    }
     use crate::tx::TransactionOutpoint;
 
     #[test]
@@ -255,16 +258,19 @@ mod tests {
         };
         assert!(matches_recovery_lot(&receipt, id(4), lot, 100));
         assert!(!matches_recovery_lot(&receipt, id(4), Lot { index: 4, ..lot }, 100));
-        assert!(recovery_is_accounted(&receipt, 49));
-        assert!(!recovery_is_accounted(&receipt, 0));
+        assert!(legacy_accounted(&receipt, 49));
+        let current = Qf1RecoveryReceipt { finder_reserve: 40, initial_burn: 60, ..receipt };
+        assert!(recovery_is_accounted(&current, 40, crate::palw_bmr1::CourtSplit::Finder40));
+        assert!(!legacy_accounted(&current, 40));
+        assert!(!legacy_accounted(&receipt, 0));
         receipt.finder_output = Some(id(9));
         receipt.awarded = 49;
-        assert!(recovery_is_accounted(&receipt, 0));
-        assert!(!recovery_is_accounted(&receipt, 49));
+        assert!(legacy_accounted(&receipt, 0));
+        assert!(!legacy_accounted(&receipt, 49));
         receipt.initial_burn = 50;
-        assert!(!recovery_is_accounted(&receipt, 0));
+        assert!(!legacy_accounted(&receipt, 0));
         receipt.finder_reserve = 50;
         receipt.awarded = 50;
-        assert!(!recovery_is_accounted(&receipt, 0));
+        assert!(!legacy_accounted(&receipt, 0));
     }
 }

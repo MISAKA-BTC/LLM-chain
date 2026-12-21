@@ -531,7 +531,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             for j in 0..r.vote.positions.len() {
                 let debit = detail(route, &src, &r, j)?.ok_or_else(|| invalid("missing P2 signer recovery"))?;
                 let next = cumulative.checked_add(u128::from(debit.principal_debit)).ok_or_else(|| invalid("P2 cumulative debit overflow"))?;
-                let share = split.reserve(next) - split.reserve(cumulative);
+                let share = split.individual_share(cumulative, debit.principal_debit);
                 if (debit.evidence, debit.evidence_case, debit.filing_daa) != filing || debit.decision != refutation.decision
                     || debit.case != refutation.case || u128::from(debit.finder_reserve) != share {
                     return Err(invalid("P2 Court recovery or cumulative reporter entitlement differs on restore"));

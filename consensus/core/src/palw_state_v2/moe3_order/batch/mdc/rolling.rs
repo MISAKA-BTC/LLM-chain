@@ -1,6 +1,7 @@
 //! v5, fresh paid Devnet only. Generation accounting has a bounded working
 //! set. At most one new timestamp and four old timestamps change per write.
 //! Source splits are historical receipts, never replayed on block admission.
+pub(super) mod credits;
 use super::*;
 use crate::palw_model_market_v1::moe3::mdc24::{HORIZON, TICK, WINDOW, checkpoint::Snapshot};
 pub(in crate::palw_state_v2::moe3_order::batch) const MAX_PENDING: u32 = 256;
@@ -34,8 +35,11 @@ pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -
     } else if suffix(OWNER, 64) {
         Some(u64::scan_native_wire_v1(frame))
     } else {
-        None
+        credits::scan(key, frame)
     }
+}
+pub(super) fn owned(r:&PalwKernelRouteStateV1,id:Hash64)->bool {
+    r.aux.contains_key(&(TABLE,index(OWNER,id)))
 }
 pub(super) fn present(r: &PalwKernelRouteStateV1) -> bool {
     rows(r, PREFIX).next().is_some()
@@ -141,7 +145,7 @@ pub(super) fn issue(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, debit
     save(b, h, &l)
 }
 
-pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, ready: Vec<(Hash64, u64)>) -> Checked<()> {
+pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, daa: u64, bound: u64, ready: Vec<(Hash64, u64)>) -> Checked<()> {
     let r = route(&b.state)?;
     let (mut h, mut l) = load(r, trial, now)?;
     let mut ordered = Vec::with_capacity(ready.len());
@@ -155,6 +159,9 @@ pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, read
     // All markets of a round share a DAA and thus mature together. The
     // shared remainder makes a same-clock batch independent of map order.
     ordered.sort_unstable();
+    if history::migrated(r, trial)? {
+        credits::record(b, now, daa, bound, h.3, &ordered)?;
+    }
     for (period, id, burn) in ordered {
         h.1 = Some(period);
         h.3 = h.3.checked_add(burn.into()).ok_or(DeltaMismatch("MDC burn overflow"))?;
@@ -166,8 +173,29 @@ pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, read
 
 /// Run only on authenticated checkpoint import. Walk the immutable splits
 /// and the compact time index in lockstep, with no per-award scratch map.
-fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head) -> Checked<()> {
+fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) -> Checked<()> {
     let bad = || DeltaMismatch("MDC award checkpoint mismatch");
+    // Replay the historical allowance even after TIME rows have been trimmed.
+    // SPLIT is ordered by cumulative issued amount. A second cursor expires
+    // complete timestamps at the open left endpoint, without a history buffer.
+    let mut left = rows(r, SPLIT).peekable();
+    let mut retired = 0u64;
+    let mut migration = history::replay::start(r)?;
+    let mut window = |ms: u64, total: u64| -> Checked<u64> {
+        if let Some(cut) = ms.checked_sub(WINDOW) {
+            while let Some(&(key, raw)) = left.peek() {
+                let at = decode_row::<u64>(raw.get(..8).ok_or_else(bad)?)?;
+                if at > cut {
+                    break;
+                }
+                retired = number(key)?;
+                left.next();
+            }
+        }
+        total.checked_sub(retired).ok_or_else(bad)
+    };
+    let mut budget = trial.open()?;
+    let mut used = (0u64, 0u64);
     let mut seen = 0usize;
     let mut total = 0u64;
     let mut extra = 0u128;
@@ -206,14 +234,38 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head) -> Checked<()> {
         if let Some(t) = last.filter(|&t| t != ms) {
             match_span(t, total)?;
         }
+        if last.is_none_or(|t| t / TICK != ms / TICK) {
+            budget.advance(ms).map_err(|_| bad())?;
+            used = (0, 0);
+        }
+        if base != amount.min(budget.base() - used.0) {
+            return Err(bad());
+        }
+        used.0 += base;
+        used.1 = used.1.checked_add(amount - base).ok_or_else(bad)?;
+        if used.1 > 4 * budget.base() {
+            return Err(bad());
+        }
+        if let Some(old) = &mut migration {
+            old.advance(ms, total, &mut window)?;
+        }
         last = Some(ms);
         total = total.checked_add(amount).ok_or_else(bad)?;
+        let recent = window(ms, total)?;
+        if recent > 5 * trial.base_30_days {
+            return Err(bad());
+        }
+        if let Some(old) = &migration {
+            old.check(ms, total, recent)?;
+        }
         if number(key)? != total || r.aux_row::<u64>(TABLE, &index(OWNER, id)) != Some(total) {
             return Err(bad());
         }
         let claim: Hash64 = r.aux_row(TABLE, &row(b's', id.as_byte_slice())).ok_or_else(bad)?;
         let award: AwardReceipt = r.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or_else(bad)?;
-        if r.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice())) != Some(claim)
+        let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, &award).map_err(DeltaMismatch)?;
+        if actual != amount || award.check_conservation().is_err()
+            || r.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice())) != Some(claim)
             || (award.source, award.work, award.reservation, award.model, award.coinbase) != (id, work, ticket, model, cap)
             || blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&award.miner).map_err(|_| bad())?) != recipient
         {
@@ -241,6 +293,9 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head) -> Checked<()> {
         }
         seen += 1;
     }
+    if let Some(old) = &mut migration {
+        old.advance(now, total, &mut window)?;
+    }
     if let Some(t) = last {
         match_span(t, total)?;
     }
@@ -259,7 +314,10 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
         return Err(DeltaMismatch("mixed MDC rows or overbooked clearing"));
     }
     let (h, _) = load(r, trial, now)?;
-    audit_splits(r, &h)?;
+    audit_splits(r, &h, trial, now)?;
+    if history::migrated(r, trial)? {
+        credits::audit(r, trial, &h)?;
+    }
     let bad = || DeltaMismatch("invalid MDC credited clearing");
     let venue=r.aux_row::<Clock>(TABLE,CLOCK).is_some_and(|c|c.2.listing.is_some());
     let mut waiting = BTreeMap::new();

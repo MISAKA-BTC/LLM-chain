@@ -25,11 +25,11 @@ fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: 
         model: id(10),
         reservation: id(i + 30000),
         miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(7), 0)),
-        coinbase: 100,
-        purchase: 70,
-        lp_cash: 20,
-        panel: 5,
-        bft: 5,
+        coinbase: amount,
+        purchase: amount - amount / 5 - 2 * (amount / 20),
+        lp_cash: amount / 5,
+        panel: amount / 20,
+        bft: amount / 20,
         bft_authority: id(10),
         bft_paid: false,
         deadline: 55,
@@ -40,7 +40,7 @@ fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: 
         miner_atoms: 0,
     };
     let recipient = blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&receipt.miner).unwrap());
-    issue(b, trial, now, ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, amount, 100)))?;
+    issue(b, trial, now, ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, amount, amount)))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b'r', claim.as_byte_slice()), Some(&receipt))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b's', receipt.source.as_byte_slice()), Some(&claim))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b'w', receipt.work.as_byte_slice()), Some(&claim))
@@ -108,5 +108,86 @@ fn old_clearing_cannot_reenter_after_expiry_and_backpressure_is_released() {
         assert_eq!(l.credit(), (24371, 0, 24371, 1));
         assert!(enqueue(b, t, 100, first.unwrap(), 7).is_err());
         assert!(super::super::restore(route(&b.state).unwrap(), None).is_err());
+    });
+}
+
+#[test]
+fn mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes() {
+    run(|b, t| {
+        award(b, t, 0, 1, 100).unwrap();
+        award(b, t, TICK, 2, 100).unwrap();
+        award(b, t, 2 * TICK, 3, 100).unwrap();
+        let r = b.state.kernel_route.as_mut().unwrap();
+        restore(r, t, 2 * TICK).unwrap();
+        // Keep total issuance, ownership, the current tick and all TIME spans
+        // consistent while doubling the allowance of the first tick.
+        let key = (TABLE, numbered(SPLIT, 200));
+        let mut split: Split = decode_row(r.aux.get(&key).unwrap()).unwrap();
+        split.0 = TICK - 1;
+        r.aux.insert(key, borsh::to_vec(&split).unwrap());
+        let span = r.aux.remove(&(TABLE, numbered(TIME, TICK))).unwrap();
+        r.aux.insert((TABLE, numbered(TIME, TICK - 1)), span);
+        assert!(restore(r, t, 2 * TICK).is_err());
+    });
+}
+
+#[test]
+fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
+    run(|b, t| {
+        let h = Hash64::from_u64_word;
+        let id = receipt_id(h(11), h(12), 0, h(13));
+        let receipt: Receipt = ((h(11), h(12), 0, h(13)), (10, 2, 0, 900, 9), h(14));
+        b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
+        enqueue(b, t, 10, id, 900).unwrap();
+        let before = b.state.state_root();
+        let start = b.entries.len();
+        // Exercise the migration writer separately, leaving the network
+        // approval unset for the ordinary fresh-devnet fold.
+        let key = [b"MOE3/mdc24/confirmed/v1/".as_slice(), &900u128.to_be_bytes()].concat();
+        let raw = {
+            let mut stage = TransitionBuilder::new(&b.state, b.params, false, false, false, false, b.extras);
+            credits::record(&mut stage, PERIOD_MS, 12, 11, 0, &[(0, id, 900)]).unwrap();
+            route(&stage.state).unwrap().aux[&(TABLE, key.clone())].clone()
+        };
+        super::super::mature(b, t, PERIOD_MS, 12).unwrap();
+        b.write_kernel_row(TABLE, key.clone(), Some(raw)).unwrap();
+        assert!(award(b, t, PERIOD_MS, 1, 101).is_err());
+        award(b, t, PERIOD_MS + TICK, 2, 101).unwrap();
+        award(b, t, PERIOD_MS + (HORIZON + 1) * TICK, 3, 100).unwrap();
+        let r = route(&b.state).unwrap();
+        let saved = head(r).unwrap();
+        assert_eq!((saved.0.generated, saved.0.consumed, saved.0.expired), (720, 1, 719));
+        assert!(saved.0.generations.is_empty());
+        credits::audit(r, t, &saved).unwrap();
+        for changed in [
+            (PERIOD_MS + TICK, 12u64, 11u64, vec![(10u64, id)]),
+            (PERIOD_MS, 11, 11, vec![(10, id)]),
+            (PERIOD_MS, 12, 10, vec![(10, id)]),
+            (PERIOD_MS, 12, 11, vec![(10, id), (10, id)]),
+        ] {
+            let mut bad = r.clone();
+            bad.aux.insert((TABLE, key.clone()), borsh::to_vec(&changed).unwrap());
+            assert!(credits::audit(&bad, t, &saved).is_err());
+        }
+        let mut missing = r.clone();
+        missing.aux.remove(&(TABLE, key));
+        assert!(credits::audit(&missing, t, &saved).is_err());
+        let mut wrong = r.clone();
+        let split_key = (TABLE, numbered(SPLIT, 101));
+        let mut split: Split = decode_row(&wrong.aux[&split_key]).unwrap();
+        split.3[0].0 -= 1;
+        wrong.aux.insert(split_key, borsh::to_vec(&split).unwrap());
+        assert!(credits::audit(&wrong, t, &saved).is_err());
+        let after = b.state.state_root();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries[start..]).unwrap()).unwrap();
+        for e in journal.iter().rev() {
+            apply_delta_entry(&mut b.state, e, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), before);
+        for e in &journal {
+            apply_delta_entry(&mut b.state, e, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), after);
+        credits::audit(route(&b.state).unwrap(), t, &saved).unwrap();
     });
 }

@@ -162,6 +162,7 @@ pub(in crate::palw_state_v2) fn principal(
         return Ok(());
     }
     if take {
+        super::qf1::bind_producer(builder, id, claim.accepted_daa)?;
         move_escrow(builder, id, None, Some(claim))?;
     } else {
         move_escrow(builder, id, Some(claim), None)?;

@@ -15,7 +15,8 @@ impl PalwChainStateV2 {
             value["period"]=Value::Null;
             value["contract"]=json!("listing-clob-v1");
         }
-        value["reservedBudget"] = json!(profile.budget(open_count(self) as u64));
+        let migration = mdc::history::migration(Hash64::from_bytes(route.header.policy.network_domain), profile)?;
+        value["reservedBudget"] = json!(profile.budget_with_history(open_count(self) as u64, migration));
         if let Some(ledger) = self.mdc_trial()? {
             let (generated, used, expired, remainder) = ledger.credit();
             let (pending, issued) = ledger.balances();
