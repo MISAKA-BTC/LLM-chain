@@ -89,7 +89,9 @@ class AssignmentFollow(TestCase):
         peers=[Mock() for _ in range(4)]
         for peer in peers:
             peer.call.return_value=deepcopy(self.view)
-        nodes=[dict(peer=i,importEpoch=4) for i in range(4)]
+        self.cp.update(parent="22"*64, blue=131000, palwCommitment="23"*64, utxoCommitment="24"*64)
+        nodes=[dict(peer=str(i), importEpoch=4, sink=self.cp["block"], selectedDaa=self.cp["daa"],
+                    virtualDaa=self.cp["virtualDaa"]) for i in range(4)]
         current=dict(candidateMiningAuthorized=True, marketExists=True,
                      marketMigrationPending=False, marketMigrationWaitingClaim=None, selectedTip=self.cp["block"], matchingPeers=4,
                      descriptor="34"*64, decisionBlock="35"*64, decisionMarker="36"*64,
@@ -115,6 +117,12 @@ class AssignmentFollow(TestCase):
         self.assertTrue(result["acceptanceVerified"])
         self.assertFalse(result["cliAcknowledged"] or result["resendAuthorized"])
         self.assertEqual(result["state"]["phase"],"pending")
+        for key, changed in (("daa", 32798), ("parent", "99"*64), ("blue", 130999),
+                             ("palwCommitment", "99"*64), ("utxoCommitment", "99"*64)):
+            with self.subTest(field=key), patch.dict(live["before"]["checkpoint"], {key:changed}):
+                self.assertRaisesRegex(ValueError, "wrong assignment tip", run)
+        with patch.dict(nodes[0], virtualDaa=32800):
+            self.assertRaisesRegex(ValueError, "virtual clock", run)
         for change in (dict(selectedBlock="cd"*64), dict(selectedDaa=32798), dict(nowDaa=32801),
                        dict(authorityEnrolled=False)):
             with self.subTest(change=change), patch.dict(admission, change):
@@ -130,7 +138,65 @@ class AssignmentFollow(TestCase):
         with patch.object(f, "sample", return_value=sample) as probe:
             self.assertEqual(review()["state"]["producer"], sample)
             self.assertEqual(probe.call_count, 4)
+            calls = [0]*4
+            def changed(peer, profile):
+                i = peers.index(peer)
+                calls[i] += 1
+                moved = i == 0 and calls[i] == 3
+                return nodes[i], self.cp, parents[i] + (["cd"*64] if moved else [])
+            with patch.object(f.capital, "_pin", side_effect=changed):
+                self.assertRaisesRegex(ValueError, "after fleet observation", review)
         with patch.object(f, "sample", side_effect=lambda peer, *_: dict(sample, index=peers.index(peer))):
             self.assertRaisesRegex(ValueError, "different assignment readers", review)
+        self.check_reward_readers(review, current, peers, admission)
         peers[-1].call.return_value["outpoints"][2]["amount"] -= 1
         self.assertRaisesRegex(ValueError,"different assignment readers",run)
+
+    def check_reward_readers(self, review, current, peers, admission):
+        # Same net 95 on all four services, even when a reader substitutes
+        # a different cumulative reward and debit, or a different bond liability.
+        self.model.update(registeredTirInventoryRoot=f.c.INVENTORY, miningAuthorized=True,
+                          containerBinding=dict(containerRoot=f.c.CONTAINER, boundDaa=31891),
+                          selectedEpochAllocation=dict(epoch=19, epochStartDaa=32080, weight="2",
+                                                       availableSompi=95, availableBlockUnits=0))
+        current["modelViewSha256"] = f.capital.model_digest(self.model)
+        facts = dict(available=True, bondKnown=True, isBaseClass=False, chainPoint=self.cp["block"],
+                     daaScore=self.cp["virtualDaa"], classId=f.c.CLASS, artifactRoot=f.c.INVENTORY,
+                     lockedBondOutpoints=[f.c.REGISTRANT_BOND], bondOperatorId="32"*64, bondCollateral=400,
+                     bondProducerFloorShortfall=0, bondCommitted="0", bondClaimExposure="0", notReadyReason="")
+        row = dict(model=f.c.CLASS, epoch=19, capitalSompi="2", weight="2", reservedSompi=5,
+                   cPermille=1000, coefficientSource="commonAdmissionEpoch", availableSompi=95, availableBlockUnits=None)
+        allocation = dict(kind="palwModelAllocation", version=1, engine=True, allocationRollPending=True,
+                          tipBlock=self.cp["block"], nowDaa=32800, blockUnitsPerBlock=1_000_000, fence=self.row["fence"],
+                          truncated=False, modelCount=1, models=[row],
+                          epoch=dict(index=19, startDaa=32080, sumA="2", accruedSompi=100), nextAllocationEpochDaa=32800)
+        used = dict(claims=1, blockUnits=0, rewardSompi=25, roundRights=0, finalWeight="0")
+        bond = dict(kind="palwBondBudget", version=1, engine=True, bond=f.c.REGISTRANT_BOND, capitalSompi=400,
+                    fence=self.row["fence"], nowDaa=32800, withdrawalHeld=True, caps=dict(used, claims=10, rewardSompi=100),
+                    window=used, openClaims=1, latestReleaseDaa=33000, liabilityHoldUntil=33000,
+                    openLiabilitySompi="10", openFinalWeight="0")
+        documents = {"mad2-admission":admission, "capital-assignment":self.row,
+                     "model-allocation":allocation, "bond-budget":bond}
+        fourth = deepcopy(documents)
+        def view(peer, name, key):
+            return (fourth if peer is peers[-1] else documents)[name]
+        def call(method, query):
+            return {"getPalwAcceptanceReads":self.view, "getPalwProducerFacts":facts}[method]
+        for peer in peers:
+            peer.call.side_effect = call
+        try:
+            with patch.object(f.capital, "_view", side_effect=view), patch.object(f.capital, "registrant_key"):
+                result = review()["state"]["producer"]
+                room = result["room"]
+                self.assertEqual((room["selectedEpoch"], room["accruedSompi"], room["reservedSompi"],
+                                  room["selectedRewardRoomSompi"]), (19, 100, 5, 95))
+                self.assertEqual(result["allocationViewSha256"], f.capital.model_digest(allocation))
+                self.assertEqual(result["bondBudgetViewSha256"], f.capital.model_digest(bond))
+                other = fourth["model-allocation"]
+                with patch.dict(other["epoch"], accruedSompi=101), patch.dict(other["models"][0], reservedSompi=6):
+                    self.assertRaisesRegex(ValueError, "different assignment readers", review)
+                with patch.dict(fourth["bond-budget"], openLiabilitySompi="11"):
+                    self.assertRaisesRegex(ValueError, "different assignment readers", review)
+        finally:
+            for peer in peers:
+                peer.call.side_effect = None

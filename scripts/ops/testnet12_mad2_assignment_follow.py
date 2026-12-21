@@ -108,7 +108,13 @@ def collect(args, peers, *, observe, inspect_producer=False):
 
     def read(peer):
         who, cp, parents = capital._pin(peer, req["profile"])
-        require(cp["block"] == decision["selectedTip"] and cp["daa"] >= req["daa"], "wrong assignment tip")
+        # Match the selected header and prospective clock to the enclosing
+        # admission observation, not just to the other assignment readers.
+        header = ("block", "parent", "daa", "blue", "palwCommitment", "utxoCommitment")
+        require(cp["daa"] >= req["daa"] and all(same(cp[k], pinned["checkpoint"][k]) for k in header)
+                and len(pinned["nodes"]) == 4 and all(n["sink"] == cp["block"]
+                    and same(n["selectedDaa"], cp["daa"]) and same(n["virtualDaa"], cp["virtualDaa"])
+                    for n in pinned["nodes"]), "wrong assignment tip or virtual clock")
         observed = observe_group(peer, req["tip"], cp["block"],
                                  [(record["transactionId"], record["signedHash"])], verify=receipt)
         accepted, = observed["receipts"]
@@ -126,12 +132,22 @@ def collect(args, peers, *, observe, inspect_producer=False):
         coins = balances(peer, cp, term, record, accepted)
         if inspect_producer:
             require(accepted is not None, "producer check requires a selected assignment")
-            state["producer"] = sample(peer, cp, model, coins["bondAmount"])
-        require(capital._pin(peer, req["profile"]) == (who, cp, parents), "assignment reader changed")
+            state["producer"] = sample(peer, cp, model, coins["bondAmount"], (who, cp, parents))
+        require(same(capital._pin(peer, req["profile"]), (who, cp, parents)), "assignment reader changed")
         return who, dict(point=cp, virtualParents=sorted(parents), acceptance=accepted, state=state, coins=coins)
+
+    def recheck(peer, reading):
+        # The outer admission sweep does not include virtual parent sets.
+        # A merge on an early responder need not change its selected sink.
+        who, cp, parents = capital._pin(peer, req["profile"])
+        earlier, state = reading
+        require(same(who, earlier) and same(cp, state["point"]) and same(sorted(parents), state["virtualParents"]),
+                "assignment reader changed after fleet observation")
 
     with ThreadPoolExecutor(4) as pool:
         readings = list(pool.map(read, peers))
+        if inspect_producer:
+            list(pool.map(recheck, peers, readings))
     first = readings[0][1]
     require(len({who["peer"] for who,_ in readings}) == 4
             and {who["peer"]:who["importEpoch"] for who,_ in readings} ==

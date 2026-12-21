@@ -60,6 +60,9 @@ class Producer(TestCase):
                 self.assertTrue(observed["room"]["oneLeadBlockFits"])
                 self.assertIs(observed["execRewardRoom"]["selectedModelRewardFits"], False)
                 self.assertFalse(observed["jobVerified"] or observed["workerVerified"] or observed["signingAuthorized"])
+            for wrong in ((dict(who, importEpoch=2), *pin[1:]), (who, self.cp, ["32"*64])):
+                with self.assertRaisesRegex(ValueError, "different producer checkpoint"):
+                    p.sample(peer, self.cp, self.model, 400, wrong)
             pin_check.side_effect = (pin, (dict(who, importEpoch=2), *pin[1:]))
             with self.assertRaisesRegex(ValueError, "profile or checkpoint changed"):
                 p.sample(peer, self.cp, self.model, 400)
@@ -122,6 +125,20 @@ class Producer(TestCase):
             with patch.dict(target, change):
                 self.assertRaises(ValueError, self.check)
 
+    def test_unrelated_model_and_epoch_numbers_must_match_the_native_view(self):
+        self.view["models"].append(dict(self.row, model="22"*64, availableSompi=45))
+        self.view.update(modelCount=2)
+        self.view["epoch"].update(sumA="4")
+        self.row.update(availableSompi=45, availableBlockUnits=500000)
+        self.selected.update(availableSompi=45, availableBlockUnits=0)
+        self.assertEqual(self.check()["selectedRewardRoomSompi"], 45)
+        for target, change in ((self.view["models"][1], dict(reservedSompi=4)),
+                               (self.view["models"][1], dict(availableSompi=46)),
+                               (self.view["epoch"], dict(index=18.0)),
+                               (self.selected, dict(epoch=18.0))):
+            with self.subTest(change=change), patch.dict(target, change):
+                self.assertRaises(ValueError, self.check)
+
     def test_weight_uses_epoch_average_not_only_total(self):
         for capital in ("0", "1", "3", "02", None, 2, str(1 << 128)):
             with patch.dict(self.row, capitalSompi=capital):
@@ -142,7 +159,7 @@ class Producer(TestCase):
 
     def test_separate_reservation_and_block_units(self):
         self.view["epoch"]["sumA"] = "4"
-        self.view["models"].append(dict(self.row, model="22"*64))
+        self.view["models"].append(dict(self.row, model="22"*64, availableSompi=45))
         self.view["modelCount"] = 2
         self.row.update(availableSompi=45, availableBlockUnits=500000)
         self.selected.update(availableSompi=45, availableBlockUnits=0)
@@ -157,7 +174,7 @@ class Producer(TestCase):
     def test_exec_room_rounds_down_and_counts_reservations(self):
         required = 444_562_014_000
         self.view["epoch"]["sumA"] = "4"
-        self.view["models"].append(dict(self.row, model="22"*64))
+        self.view["models"].append(dict(self.row, model="22"*64, availableSompi=45))
         self.view["modelCount"] = 2
         self.row.update(availableBlockUnits=500000)
         self.selected.update(availableBlockUnits=0)
@@ -165,6 +182,7 @@ class Producer(TestCase):
         # threshold is rounded down. The existing 5-sompi debit still applies.
         for gross, fits in ((2 * (required + 5) - 1, False), (2 * (required + 5), True)):
             self.view["epoch"]["accruedSompi"] = gross
+            self.view["models"][1]["availableSompi"] = gross // 2 - 5
             self.row["availableSompi"] = self.selected["availableSompi"] = gross // 2 - 5
             self.assertFalse(self.check()["oneLeadBlockFits"])
             self.assertEqual(self.exec_room(), dict(status="selectedModelReward", requiredSompi=required,
@@ -179,6 +197,10 @@ class Producer(TestCase):
         self.view["models"].append(dict(self.row, model="22"*64, epoch=18))
         self.view["modelCount"] = 2
         self.model["selectedEpochAllocation"] = None
+        with self.assertRaisesRegex(ValueError, "allocation reward room"):
+            self.exec_room()
+        self.row["availableSompi"] = 0
+        self.assertIsNone(self.check()["reservedSompi"])
         result = self.exec_room()
         self.assertEqual(result["status"], "staleModelRow")
         self.assertIsNone(result["selectedModelRewardFits"])
