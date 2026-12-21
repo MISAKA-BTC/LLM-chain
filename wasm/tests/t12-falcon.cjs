@@ -53,9 +53,9 @@ try {
         evmExists: true, balance: (180000).toString(16).padStart(64, '0'), nonce: 117,
         depositLocked: false, positionOrSettlement: false
     };
-    const selected = (patch = {}, gas = 90000n, value = Buffer.alloc(32)) => wallet.signSelectedCall(
-        id(5), JSON.stringify({ ...snapshot, ...patch }), id(1), id(2), id(3), 0n, id(4),
-        4n, 42, 4n, 10n, 0n, digest, 10n, 12n, 117n, Buffer.alloc(20, 3), value,
+    const selected = (patch = {}, gas = 90000n, value = Buffer.alloc(32), nonce = 117n) => wallet.signSelectedCall(
+        id(5), typeof patch === 'string' ? patch : JSON.stringify({ ...snapshot, ...patch }), id(1), id(2), id(3), 0n, id(4),
+        4n, 42, 4n, 10n, 0n, digest, 10n, 12n, nonce, Buffer.alloc(20, 3), value,
         gas, fee, fee, Buffer.from('bid')
     );
     // The randomized signature can differ. Every signed field must match.
@@ -65,6 +65,30 @@ try {
         { account: { ...snapshot.account, falcon: [1, digest.toString('hex')] } },
         { balance: (179999).toString(16).padStart(64, '0') }, { evmExists: false }]) {
         assert.throws(() => selected(patch));
+    }
+    const view = JSON.stringify(snapshot);
+    const wide = 9007199254740993n;
+    const precise = view.replace('"nonce":117', '"nonce":' + wide);
+    assert.equal(Buffer.from(selected(precise, 90000n, Buffer.alloc(32), wide)).readBigUInt64BE(192), wide);
+    assert.throws(() => selected(JSON.stringify(JSON.parse(precise)), 90000n, Buffer.alloc(32), wide));
+    assert.throws(() => selected(view.replace('"nonce":117', '"nonce":118,"nonce":117')));
+    assert.throws(() => selected(view.replace('"falcon":', '"unknown":')));
+    assert.throws(() => selected(view + ' '.repeat(8192)));
+    const dest = Buffer.alloc(20, 3);
+    const wideQuote = quoteFalconCall(wide, dest, Buffer.alloc(32), 21000n, Buffer.alloc(16, 255), fee, Buffer.alloc(0));
+    try {
+        const cap = BigInt('0x' + Buffer.from(wideQuote.gasFeeCap).toString('hex'));
+        assert.equal(cap, 21000n * ((1n << 128n) - 1n));
+    } finally {
+        wideQuote.free();
+    }
+    for (const bad of [
+        [117n, dest, Buffer.alloc(32), 21000n, Buffer.alloc(16), fee, Buffer.alloc(0)],
+        [117n, dest, Buffer.alloc(32), 21000n, fee, fee, Buffer.from([0])],
+        [117n, Buffer.alloc(0), Buffer.alloc(32), 21000n, fee, fee, Buffer.alloc(0)],
+        [(1n << 64n) - 1n, dest, Buffer.alloc(32), 21000n, fee, fee, Buffer.alloc(0)]
+    ]) {
+        assert.throws(() => quoteFalconCall(...bad));
     }
     assert.throws(() => selected({}, 21047n));
     assert.throws(() => selected({}, 90000n, Buffer.alloc(32, 255)));

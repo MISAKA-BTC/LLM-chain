@@ -191,6 +191,7 @@ impl Command {
                 "activationDaa":launch.activation_daa, "registerFrom":schedule.register_from, "spendFrom":schedule.spend_from,
                 "generation":schedule.generation, "suite":schedule.suite, "phase":phase,
                 "recoveryGeneration":launch.recovery_generation, "recoverySeats":launch.recovery_roster.len(),
+                "slhVerifyGas":launch.slh_verify_gas.get(),
                 "registryAvailable":registry.is_some(), "owner":requested,
             });
             if let Some(registry) = registry {

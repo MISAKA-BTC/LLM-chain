@@ -77,6 +77,16 @@ def space(home):
     require(shutil.disk_usage(home).free >= 12 * 2**30 + 80 * 2**20, "low disk, stopping private trial")
 
 
+def falcon_terms(raw):
+    # Re-encoding untrusted JSON into the pinned descriptor would silently
+    # discard an earlier copy of a duplicate setting.
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate Falcon setting")
+        return obj
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def falcon_file(home, base, terms):
     expected = {"activation_daa", "register_from", "spend_from", "generation", "suite",
                 "slh_verify_gas", "recovery_generation", "recovery_roster"}
@@ -89,16 +99,27 @@ def falcon_file(home, base, terms):
 
 def check_falcon(manifest, point, readings):
     trial = manifest["falconTrial"]
-    require(len(readings) == 4 and all(row == readings[0] for row in readings), "wallet status differs")
-    row = readings[0]
-    for k in ("activationDaa", "registerFrom", "spendFrom", "generation", "suite", "recoveryGeneration", "recoverySeats"):
-        require(row[k] == trial[k], "Falcon profile mismatch "+k)
-    for key, expected in (("genesis", "genesis"), ("paramsId", "params"), ("scheduleId", "schedule"),
-                          ("committedBy", "block"), ("selectedParent", "parent"), ("parentDaa", "parentDaa"),
-                          ("root", "parentStateRoot"), ("committedRoot", "palwCommitment")):
-        require(row[key] == point[expected], "wrong Falcon header or identity "+key)
-    require(row["phase"] == "before-pq" and point["parentDaa"] < trial["activationDaa"]
+    fields = ("activationDaa", "registerFrom", "spendFrom", "generation", "suite", "recoveryGeneration",
+              "recoverySeats", "slhVerifyGas")
+    require(all(type(trial.get(k)) is int and 0 <= trial[k] < 2**64 for k in fields), "invalid Falcon integer")
+    require(0 < trial["suite"] < 2**32 and trial["slhVerifyGas"] > 0
+            and 4 <= trial["recoverySeats"] <= 64 and trial["recoverySeats"] % 3 == 1,
+            "invalid Falcon suite, verification gas or roster")
+    require(type(point["parentDaa"]) is int and 0 <= point["parentDaa"] < trial["activationDaa"]
+            <= trial["registerFrom"] < trial["spendFrom"] < 2**64 - 1
             and trial["publicDeployment"] is False, "not a pre-activation trial")
+    require(len(readings) == 4 and all(row == readings[0] for row in readings), "wallet status differs")
+    for row in readings:
+        # Python equality alone would admit True as generation 1 and 0.0
+        # as the selected parent DAA. Check every peer before comparing.
+        for k in fields:
+            require(type(row.get(k)) is int and row[k] == trial[k], "Falcon profile mismatch "+k)
+        for key, expected in (("genesis", "genesis"), ("paramsId", "params"), ("scheduleId", "schedule"),
+                              ("committedBy", "block"), ("selectedParent", "parent"), ("parentDaa", "parentDaa"),
+                              ("root", "parentStateRoot"), ("committedRoot", "palwCommitment")):
+            require(type(row.get(key)) is type(point[expected]) and row[key] == point[expected],
+                    "wrong Falcon header or identity "+key)
+        require(row["phase"] == "before-pq", "wrong Falcon phase")
 
 
 def restore_inputs(source, home, stores):
@@ -216,7 +237,7 @@ def main():
             raw = stream.read(16385)
         require(len(raw) <= 16384 and hashlib.sha256(raw).hexdigest() == expected, "wrong Falcon terms pin")
         base = manifest
-        profile.extend(falcon_file(home, base, json.loads(raw)))
+        profile.extend(falcon_file(home, base, falcon_terms(raw)))
         manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
                                                       cwd=home, env=env, timeout=args.timeout))
         trial = manifest["falconTrial"]

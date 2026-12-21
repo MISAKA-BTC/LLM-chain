@@ -64,7 +64,7 @@ class Reopen(unittest.TestCase):
 class FalconProbe(unittest.TestCase):
     def test_wallet_binds_profile_and_parent(self):
         trial = dict(activationDaa=41, registerFrom=42, spendFrom=48, generation=4, suite=42,
-                     recoveryGeneration=1, recoverySeats=4, publicDeployment=False)
+                     recoveryGeneration=1, recoverySeats=4, slhVerifyGas=500_000, publicDeployment=False)
         point = dict(genesis="g", params="p", schedule="s", parent="a", block="b",
                      parentDaa=0, parentStateRoot="r", palwCommitment="c")
         row = dict(trial, phase="before-pq", genesis="g", paramsId="p", scheduleId="s", selectedParent="a",
@@ -78,3 +78,19 @@ class FalconProbe(unittest.TestCase):
                 check([dict(row, **change)]*4)
         with self.assertRaises(ValueError):
             check([row]*3+[dict(row, root="other")])
+
+        for change in (dict(parentDaa=False), dict(recoveryGeneration=True), dict(generation=4.0),
+                       dict(slhVerifyGas=499_999)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check([row]*3+[dict(row, **change)])
+        # Four matching wallets cannot legitimize an invalid manifest.
+        for change in (dict(suite=0), dict(suite=2**32), dict(spendFrom=42), dict(spendFrom=2**64-1),
+                       dict(registerFrom=40), dict(recoverySeats=5), dict(publicDeployment=True),
+                       dict(slhVerifyGas=0), dict(generation=-1), dict(recoveryGeneration=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                probe.check_falcon(dict(falconTrial=dict(trial, **change)), point, [dict(row, **change)]*4)
+
+    def test_duplicate_trial_terms_are_not_rewritten(self):
+        with self.assertRaisesRegex(ValueError, "duplicate Falcon setting"):
+            probe.falcon_terms(b'{"suite":0,"suite":42}')
+        self.assertEqual(probe.falcon_terms(b'{"suite":42}'), {"suite": 42})
