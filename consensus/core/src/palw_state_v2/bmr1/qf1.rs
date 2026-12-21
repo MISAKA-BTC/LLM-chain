@@ -34,6 +34,9 @@ const MS_DUTY: u8 = 19;
 const FINDER40: u8 = 20;
 pub(super) const SERVICE40: u8 = 21;
 pub(super) const PRODUCER40: u8 = 22;
+const PRODUCER_RECOVERY: u8 = 23;
+mod producer_award;
+pub(in crate::palw_state_v2) use producer_award::open_producer;
 mod accounting;
 pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
 pub(super) use accounting::bind_producer;
@@ -242,6 +245,7 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
+        Some((&PRODUCER_RECOVERY, id)) if id.len() == 64 => producer_award::Payment::scan_native_wire_v1(frame),
         Some((&(FINDER40 | SERVICE40 | PRODUCER40), id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
         Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
@@ -1041,10 +1045,19 @@ impl Qf1TerminalUpdate {
     }
 }
 
+// A second settlement cannot remove a pending reserve without accounting
+// for its terminal disposition. Legacy offences without a receipt are unchanged.
+pub(in crate::palw_state_v2) fn has_court_reserve(state: &PalwChainStateV2, id: Hash64) -> bool {
+    state.kernel_route.as_ref().is_some_and(|r| [PRODUCER_RECOVERY, COLLECTION].into_iter()
+        .any(|tag| r.aux.contains_key(&(TABLE, row(tag, id.as_byte_slice())))))
+}
+
 pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_>, offence: Hash64, amount: u64, payee: Option<Hash64>)
     -> Result<(), PalwStateV2Error> {
     let key = row(COLLECTION, offence.as_byte_slice());
-    let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else { return Ok(()) };
+    let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
+        return producer_award::finish(b, offence, amount, payee);
+    };
     if amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
         || receipt.initial_burn.checked_add(amount) != Some(receipt.principal_debit)
     { return Err(INVALID); }

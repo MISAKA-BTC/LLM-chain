@@ -20291,6 +20291,9 @@ fn sweep_reward_reveals(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlockCont
                     )?
                 };
                 if !once.pays() {
+                    if bmr1::qf1::has_court_reserve(&builder.state, offence_key) {
+                        return Err(PalwStateV2Error::DeltaMismatch("Court reserve already consumed before reporter sweep"));
+                    }
                     continue;
                 }
                 if !builder.award_native_reporter_v1(ctx.daa_score, offence_key, winner, pending.amount)? {

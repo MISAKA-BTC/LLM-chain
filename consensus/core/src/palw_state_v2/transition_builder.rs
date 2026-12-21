@@ -4265,28 +4265,42 @@ impl<'a> TransitionBuilder<'a> {
         if self.state.reward_pending.contains_key(&offence_key) || self.state.reporter_rewards.contains_key(&offence_key) {
             return refuse("a reward under this key is already pending or awarded");
         }
-        // The share is fixed by the conviction's close (`now_daa`, which is the record's `accepted_daa`):
-        // 10% below `Params::palw_reporter_share_v2`, 49% at or past it (lane INTF).
-        let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(offence_key)).flatten();
-        let amount = match collection {
-            Some(row) if row.offence.collected == collected && extracted == 0
-                && matches!(basis, PalwConvictionBasisV1::CourtVerdict { .. }) => row.finder_allocation,
-            Some(_) => return refuse("Court finder allocation differs from the collected source"),
-            None => palw_reporter_reward_amount_at_bps_v1(collected, extracted, self.params.reporter_reward_bps_at(now_daa)),
+        // New producer terms bind both live verdicts and post-Final lot
+        // collections to the original claim. Other offences keep their
+        // established close-time or lot-based pricing.
+        let producer = if let PalwConvictionBasisV1::CourtVerdict { challenger } = basis {
+            bmr1::qf1::open_producer(self, offence_key, challenger, extracted)?
+        } else {
+            None
+        };
+        let amount = if let Some((amount, _)) = producer {
+            amount
+        } else {
+            let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(offence_key)).flatten();
+            match collection {
+                Some(row) if row.offence.collected == collected && extracted == 0
+                    && matches!(basis, PalwConvictionBasisV1::CourtVerdict { .. }) => row.finder_allocation,
+                Some(_) => return refuse("Court finder allocation differs from the collected source"),
+                None => palw_reporter_reward_amount_at_bps_v1(collected, extracted, self.params.reporter_reward_bps_at(now_daa)),
+            }
         };
         if amount == 0 {
             return Ok(None);
         }
         let reveal_until =
             now_daa.checked_add(self.params.window_receipt()).ok_or(PalwStateV2Error::Overflow("reporter reveal window"))?;
-        let best = named.filter(|reporter| self.reporter_is_independent(accused, *reporter)).and_then(|reporter| {
-            self.state.bonds.get(&reporter).map(|bond| PalwRewardWinnerV1 {
-                committed_daa: 0,
-                commitment: Hash64::default(),
-                reporter,
-                payload: bond.payout_payload,
+        let best = if let Some((_, fixed)) = producer {
+            fixed
+        } else {
+            named.filter(|reporter| self.reporter_is_independent(accused, *reporter)).and_then(|reporter| {
+                self.state.bonds.get(&reporter).map(|bond| PalwRewardWinnerV1 {
+                    committed_daa: 0,
+                    commitment: Hash64::default(),
+                    reporter,
+                    payload: bond.payout_payload,
+                })
             })
-        });
+        };
         if let Some(winner) = best {
             self.bind_native_reporter_v1(now_daa, offence_key, winner, amount, now_daa)?;
         }

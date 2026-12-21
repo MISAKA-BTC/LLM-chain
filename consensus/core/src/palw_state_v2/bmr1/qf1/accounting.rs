@@ -21,7 +21,7 @@ pub(in crate::palw_state_v2) fn service_split(route: &PalwKernelRouteStateV1, id
     split_for(route, SERVICE40, id)
 }
 
-fn records(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = Checked<(Hash64, &[u8])>> {
+pub(super) fn records(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = Checked<(Hash64, &[u8])>> {
     let offset = prefix.len();
     route
         .aux
@@ -60,7 +60,8 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         }
     }
 
-    // Producer escrow may span two lots. Its receipt is separate from the QF1 totals.
+    // A post-Final producer's lot receipt describes the debit. Only its
+    // corresponding new-contract payment enters the combined counters.
     for entry in records(route, b"BMR1/court-collection/".to_vec()) {
         let (id, raw) = entry?;
         let c: crate::palw_bmr1::CourtCollection = borsh::from_slice(raw).map_err(|_| INVALID)?;
@@ -70,12 +71,13 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             || split.reserve(amount.into()) != u128::from(c.finder_allocation)
             || c.finder_allocation.checked_add(c.initial_burn) != Some(amount)
             || state.qf1_bmr1_recovery(id).is_some()
+            || (split == CourtSplit::Finder40 && !producer_award::matches_debit(state, id, &c))
         {
             return Err(INVALID);
         }
     }
 
-    let mut sums = SupplyTotals::default();
+    let mut sums = producer_award::audit(state, route)?;
     for entry in records(route, row(COLLECTION, &[])) {
         let (id, raw) = entry?;
         let r: RecoveryReceipt = borsh::from_slice(raw).map_err(|_| INVALID)?;
