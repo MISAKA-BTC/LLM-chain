@@ -189,3 +189,47 @@ fn mdc24_partial_ticks_cannot_exceed_either_rolling_cap() {
     assert_eq!(used + expired, generated);
     assert_eq!(l.extra(), 0);
 }
+
+#[test]
+fn mdc24_import_checks_mixed_debt_between_new_awards_after_window_retirement() {
+    let cap = 5 * BASE_30_DAYS;
+    let cut = WINDOW + 1;
+    let profile = Profile { mdc: Some(Trial { supply_limit: cap + 1, ..trial() }), ..profile() };
+    let prior = [
+        PriorSource { source: src(1), reserved_ms: 1, amount: cap - 2, status: PriorStatus::Issued { at_ms: 4 } },
+        PriorSource { source: src(2), reserved_ms: 1, amount: 2, status: PriorStatus::Pending { deadline_ms: cut + 4 } },
+    ];
+    let opening = Opening {
+        cut_ms: cut,
+        covered_from_ms: 1,
+        issued_before_window: 0,
+        issued_total: cap - 2,
+        reserved_window: 0,
+        outstanding: 2,
+        sources: 2,
+    };
+    let m = Manifest { network: h(1), parent: h(2), parent_root: h(3), profile, opening, rows: &prior, retired: &[] };
+    let book = Book::authenticate(m, m.digest().unwrap()).unwrap();
+    run(false, |b| {
+        let route = route(&b.state).unwrap();
+        let mut unpaid = replay::Replay::new(&book, route).unwrap();
+        let mut all_fresh = |_: u64, n: u64| Ok(n);
+        unpaid.advance(4, 1, &mut all_fresh).unwrap();
+        assert!(unpaid.check(4, 2, 2).is_err());
+        unpaid.advance(5, 1, &mut all_fresh).unwrap();
+        unpaid.check(5, 2, 2).unwrap();
+        for ms in [2u64, 3] {
+            // The first issue leaves at elapsed 3. A simultaneous legacy
+            // payment fits then, but at elapsed 2 it exceeds the limit by 1.
+            let mut paid = route.clone();
+            paid.aux.insert((TABLE, index(PAID, h(2))), borsh::to_vec(&(ms, h(2), true)).unwrap());
+            let mut mixed = replay::Replay::new(&book, &paid).unwrap();
+            mixed.advance(1, 0, &mut all_fresh).unwrap();
+            mixed.check(1, 1, 1).unwrap();
+            let end = WINDOW + 5;
+            let empty = View::from(&book.trial.open().unwrap());
+            assert_eq!(book.view(&paid, end, empty).unwrap().windows(), (0, 0));
+            assert_eq!(mixed.advance(end, 1, &mut all_fresh).is_ok(), ms == 3);
+        }
+    });
+}

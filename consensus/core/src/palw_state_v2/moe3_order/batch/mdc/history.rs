@@ -2,6 +2,7 @@
 //! no RPC, transaction flag or fallback to a fresh-genesis opening. The parent and
 //! digest are journalled. The immutable opening must also ship to pruned readers.
 use super::*;
+pub(super) mod replay;
 use crate::palw_model_market_v1::moe3::mdc24::{
     WINDOW,
     opening::{BASE_30_DAYS, Opening, PriorSource, PriorStatus},

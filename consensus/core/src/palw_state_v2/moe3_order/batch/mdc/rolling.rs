@@ -169,13 +169,27 @@ pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, read
 
 /// Run only on authenticated checkpoint import. Walk the immutable splits
 /// and the compact time index in lockstep, with no per-award scratch map.
-fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial) -> Checked<()> {
+fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) -> Checked<()> {
     let bad = || DeltaMismatch("MDC award checkpoint mismatch");
     // Replay the historical allowance even after TIME rows have been trimmed.
     // SPLIT is ordered by cumulative issued amount. A second cursor expires
     // complete timestamps at the open left endpoint, without a history buffer.
     let mut left = rows(r, SPLIT).peekable();
     let mut retired = 0u64;
+    let mut migration = history::replay::start(r)?;
+    let mut window = |ms: u64, total: u64| -> Checked<u64> {
+        if let Some(cut) = ms.checked_sub(WINDOW) {
+            while let Some(&(key, raw)) = left.peek() {
+                let at = decode_row::<u64>(raw.get(..8).ok_or_else(bad)?)?;
+                if at > cut {
+                    break;
+                }
+                retired = number(key)?;
+                left.next();
+            }
+        }
+        total.checked_sub(retired).ok_or_else(bad)
+    };
     let mut budget = trial.open()?;
     let mut used = (0u64, 0u64);
     let mut seen = 0usize;
@@ -228,20 +242,17 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial) -> Checked<(
         if used.1 > 4 * budget.base() {
             return Err(bad());
         }
+        if let Some(old) = &mut migration {
+            old.advance(ms, total, &mut window)?;
+        }
         last = Some(ms);
         total = total.checked_add(amount).ok_or_else(bad)?;
-        if let Some(cut) = ms.checked_sub(WINDOW) {
-            while let Some(&(key, raw)) = left.peek() {
-                let at = decode_row::<u64>(raw.get(..8).ok_or_else(bad)?)?;
-                if at > cut {
-                    break;
-                }
-                retired = number(key)?;
-                left.next();
-            }
-        }
-        if total.checked_sub(retired).is_none_or(|n| n > 5 * trial.base_30_days) {
+        let recent = window(ms, total)?;
+        if recent > 5 * trial.base_30_days {
             return Err(bad());
+        }
+        if let Some(old) = &migration {
+            old.check(ms, total, recent)?;
         }
         if number(key)? != total || r.aux_row::<u64>(TABLE, &index(OWNER, id)) != Some(total) {
             return Err(bad());
@@ -278,6 +289,9 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial) -> Checked<(
         }
         seen += 1;
     }
+    if let Some(old) = &mut migration {
+        old.advance(now, total, &mut window)?;
+    }
     if let Some(t) = last {
         match_span(t, total)?;
     }
@@ -296,7 +310,7 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
         return Err(DeltaMismatch("mixed MDC rows or overbooked clearing"));
     }
     let (h, _) = load(r, trial, now)?;
-    audit_splits(r, &h, trial)?;
+    audit_splits(r, &h, trial, now)?;
     let bad = || DeltaMismatch("invalid MDC credited clearing");
     let venue=r.aux_row::<Clock>(TABLE,CLOCK).is_some_and(|c|c.2.listing.is_some());
     let mut waiting = BTreeMap::new();
