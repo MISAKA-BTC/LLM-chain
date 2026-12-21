@@ -415,7 +415,7 @@ impl RegistrationIntent {
                 Phase::InspectOrdinary(&public_key)
             }
         };
-        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_, _| Ok(None))
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_, _, _| Ok(None))
     }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
@@ -442,6 +442,17 @@ impl RegistrationIntent {
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
         preloaded: Option<&CloseModel>,
         reserve: impl FnOnce(&serde_json::Value, &[&[u8]]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.sign_admitted(params, state, preparation, rounds, parent, blue, daa, snapshot, opening,
+            preloaded, |report, retained, _| reserve(report, retained))
+    }
+
+    /// Let the miner recheck the exact unsigned Original context before any signing intent.
+    /// No placeholder signature or proposed packet is exported.
+    pub fn sign_admitted(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
+        preloaded: Option<&CloseModel>,
+        reserve: impl FnOnce(&serde_json::Value, &[&[u8]], &[u8]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("candidate outside signed EXEC close".into()); }
         prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening), preloaded, reserve)
@@ -537,14 +548,14 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_, _| Ok(None))
+    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_, _, _| Ok(None))
 }
 
 fn prepare_reserved<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
     preloaded: Option<&CloseModel>,
-    reserve: impl FnOnce(&serde_json::Value, &[&[u8]]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
+    reserve: impl FnOnce(&serde_json::Value, &[&[u8]], &[u8]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let declared_owner = request.declared_owner()?;
     let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
@@ -1085,6 +1096,12 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         slot:request.slot, funding_ref, quote_consent:Some(&placeholder) };
     let unsigned_close = ExecCloseCarrier::encode_signed_batch(&mut closure, preparation, Hash64::from_bytes(rounds.commitment()),
         &[unsigned_row], 1, params.max_block_mass as usize).map_err(|e| format!("invalid unsigned paid close dimensions: {e:?}"))?;
+    // HEX64 binds request.parent to the reviewed close parent above. Older offline
+    // requests retain their explicitly supplied freeze parent.
+    let freeze = closure.commitment(parent);
+    let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
+        state, &rounds.exec().chain_id, &freeze, close_daa, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
+    )?;
     let config = Config::new(params.clone());
     let mut checked_fees=vec![request.close_funding.clone(),request.program_funding.clone()];
     checked_fees.extend(panel_directions.iter().map(|(_,fee)|fee.clone()));
@@ -1125,7 +1142,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     }
     if let Some(model) = preloaded { model.check_file()?; }
     let retained: Vec<_> = panel_directions.iter().map(|(payload, _)| payload.as_slice()).collect();
-    if let Some(saved) = reserve(&report, &retained)? { return Ok(saved); }
+    if let Some(saved) = reserve(&report, &retained, &context)? { return Ok(saved); }
     let signature = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
@@ -1151,12 +1168,9 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         params.max_block_mass as usize,
     )
     .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
-    // HEX64 binds request.parent to the reviewed close parent above. Older offline
-    // requests retain their explicitly supplied freeze parent.
-    let freeze = closure.commitment(parent);
-    let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
-        state, &rounds.exec().chain_id, &freeze, close_daa, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
-    )?;
+    if closure.commitment(parent) != freeze {
+        return Err("signed EXEC changed the reviewed PANEL freeze".into());
+    }
     let mut transactions = vec![fund(&config, request.close_funding, close)?, fund(&config, request.program_funding, program)?];
     for (payload, funding) in panel_directions {
         transactions.push(fund(&config, funding, payload)?);
