@@ -308,6 +308,29 @@ pub fn prepare_ready<'a>(
     Ok(Some(PreparedReady { native, tip, dir, round, dealer, holder, end, value, storage }))
 }
 
+fn ready_output(dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd) -> Delivery {
+    let mut label = b"ready".to_vec();
+    label.extend(end.end_anchor);
+    label.extend(end.transcript_root);
+    entry(dir, round, &label, dealer, holder, holder)
+}
+
+/// Reopen the exact release share without recreating a missing record or
+/// exposing its value. The local publisher separately authenticates the packet.
+pub fn check_local_ready_custody(root: &Path, assignment: Hash64, holder: usize, packet: &[u8]) -> io::Result<()> {
+    let (round, dealer, end) = kaspa_consensus_core::palw_tb1::ready_carrier::common_ready_custody_target(packet, assignment, holder)
+        .ok_or_else(|| invalid("different local common Ready assignment or seat"))?;
+    let dir = root.join(format!("common-tb1-{assignment}"));
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+        return Err(invalid("invalid common duty custody directory"));
+    }
+    let storage = Zeroizing::new(crate::tb1_exposure::common_keys::read_key(&root.join("common-87-keys/storage.key"))?);
+    ready_output(&dir, round, dealer, holder, end).read::<1>(&storage)
+        .map_err(|e| io::Error::new(e.kind(), format!("common Ready custody for dealer {dealer}, holder {holder}: {e}")))?;
+    Ok(())
+}
+
 fn retain_ready_output(
     dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
@@ -317,10 +340,7 @@ fn retain_ready_output(
     // The reservation key excludes the fork-specific end. Only its original
     // message may proceed to creation of an end-specific encrypted share.
     retain_once(dir, &format!("reserved-ready-{round}-{dealer}-{holder}"), &message)?;
-    let mut label = b"ready".to_vec();
-    label.extend(end.end_anchor);
-    label.extend(end.transcript_root);
-    let out = entry(dir, round, &label, dealer, holder, holder);
+    let out = ready_output(dir, round, dealer, holder, end);
     save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
     if out.read::<1>(storage)? != [value] {
         return Err(invalid("common duty Ready custody mismatch"));
@@ -397,6 +417,57 @@ mod tests {
         assert_eq!(retain_ready_output(dir.path(), round, 1, 0, first, value, &key).unwrap(), message);
         assert!(retain_ready_output(dir.path(), round, 1, 0, other, value, &key).is_err());
         assert_eq!(count(), 2);
+    }
+
+    #[test]
+    fn common_ready_dispatch_reopens_only_the_original_release_share() {
+        use kaspa_consensus_core::palw_tb1::{
+            ready_carrier::COMMON_READY_PACKET_BYTES, vss_public::successor_ready::common_round_ref,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let assignment = Hash64::from_bytes([15; 64]);
+        let dir = root.path().join(format!("common-tb1-{assignment}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let keys = root.path().join("common-87-keys");
+        std::fs::create_dir(&keys).unwrap();
+        let storage = [21; 32];
+        retain_once(&keys, "storage.key", &storage).unwrap();
+        let value = Tb1Field::from_bytes(&[0; 66]).unwrap();
+        let end = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
+        let round = common_round_ref(assignment, RecoveryPurpose::Panel);
+        // Only the custody lookup is under test. The local funding gate
+        // authenticates the full signature before entering that lookup.
+        let packet = |round: Hash64, dealer, end| {
+            let mut bytes = common_ready_message(&Tb1Ready {
+                round_ref: round.as_byte_slice(), dealer_slot: dealer, holder_slot: 1, end, signature: &[], position: 0,
+            }).unwrap();
+            bytes.resize(COMMON_READY_PACKET_BYTES, 0);
+            bytes
+        };
+        let original = packet(round, 2, end);
+        let check = |bytes: &[u8]| check_local_ready_custody(root.path(), assignment, 1, bytes);
+        let record = ready_output(&dir, round, 2, 1, end).path;
+        assert!(check(&original).is_err());
+        assert!(!record.exists());
+        retain_ready_output(&dir, round, 2, 1, end, value, &storage).unwrap();
+        check(&original).unwrap();
+        assert!(check_local_ready_custody(root.path(), assignment, 0, &original).is_err());
+        assert!(check_local_ready_custody(root.path(), Hash64::from_bytes([16; 64]), 1, &original).is_err());
+        assert!(check(&packet(common_round_ref(assignment, RecoveryPurpose::Exec), 2, end)).is_err());
+        assert!(check(&packet(round, 3, end)).is_err());
+        assert!(check(&packet(round, 2, Tb1VssEnd { end_anchor: [4; 64], ..end })).is_err());
+        assert!(check(&packet(round, 2, Tb1VssEnd { transcript_root: [5; 64], ..end })).is_err());
+        assert!(check(&original[..original.len() - 1]).is_err());
+        let mut ciphertext = std::fs::read(&record).unwrap();
+        ciphertext[32] ^= 1;
+        std::fs::write(&record, &ciphertext).unwrap();
+        assert!(check(&original).is_err());
+        assert_eq!(std::fs::read(&record).unwrap(), ciphertext);
+        std::fs::remove_file(&record).unwrap();
+        assert_eq!(check(&original).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!record.exists());
+        assert!(dir.join(format!("reserved-ready-{round}-2-1")).exists());
     }
 
     #[test]

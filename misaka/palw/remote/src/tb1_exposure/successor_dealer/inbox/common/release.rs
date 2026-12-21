@@ -492,10 +492,7 @@ impl CommonRoleJournals {
         if !service_allowed(Service::Release)? { return Ok(None); }
         let mut shares = Vec::new();
         for (dealer, end) in ends {
-            let mut label = b"ready".to_vec();
-            label.extend(end.end_anchor);
-            label.extend(end.transcript_root);
-            let [value] = entry(&dir, round, &label, dealer, seat, seat).read::<1>(storage)?;
+            let [value] = ready_output(&dir, round, dealer, seat, end).read::<1>(storage)?;
             shares.push((dealer, value));
         }
         let context = Tb1ReleaseContext { round_ref: round.as_byte_slice(), qual_root: freeze.qual_root, freeze_id: freeze.freeze_id };
