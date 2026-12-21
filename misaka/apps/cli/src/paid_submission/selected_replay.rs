@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
-use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, FinalNotReady};
+use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, FinalNotReady, worker_timing::WorkerTiming};
 use std::{fs::File, path::Path, time::Duration};
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
@@ -181,6 +181,11 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
     let mut last_tip = None;
     let mut waiting_for_pin = false;
     let mut retry = SignedRetry::default();
+    let mut replay_started = None;
+    let mut replay_timing = None;
+    let mut final_timing = None;
+    let mut replay_attempted = saved.is_some();
+    let mut final_attempted = saved.is_some();
     loop {
         let tip = match worker_sink(&node).await {
             Ok(tip) => tip,
@@ -192,6 +197,11 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 last_tip = None;
                 cached_close = None;
                 inspected_duty = None;
+                replay_started = None;
+                replay_timing = None;
+                final_timing = None;
+                replay_attempted = true;
+                final_attempted = true;
                 continue;
             }
             Err(e) => return Err(e),
@@ -350,7 +360,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         let Some(actor) = auth.actor else {
-            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry).await? {
+            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry,
+                &mut final_timing, &mut final_attempted).await? {
                 return Ok(());
             }
             continue;
@@ -373,6 +384,15 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Ok(());
         }
         let duty = (claim, intake.original_block, draw.duty);
+        if !replay_attempted {
+            replay_attempted = true;
+            replay_started = WorkerTiming::start().map(|clock| (duty, clock));
+        } else if replay_started.as_ref().is_some_and(|(key, _)| *key != duty) {
+            replay_started = None;
+        }
+        if replay_timing.as_ref().is_some_and(|(recorded, _)| *recorded != duty) {
+            replay_timing = None;
+        }
         if saved.is_none() && inspected_duty != Some(duty) {
             if auth.retained_court_handoff(claim, intake.original_block, &draw.duty).map_err(error)?.is_some() {
                 court_handoff = Some(duty);
@@ -399,7 +419,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 return Err(error("G14 duty is closed without an approval receipt"));
             }
             if saved.is_none() {
-                let packet = match auth.prepare(&node.client, &node.params, &view.state, &head, close, intake.original_block).await {
+                let mut clock = replay_started.take().map(|(_, clock)| clock);
+                let packet = match auth.prepare_timed(&node.client, &node.params, &view.state, &head, close,
+                    intake.original_block, clock.as_mut()).await {
                     Ok(packet) => packet,
                     Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue,
                     Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
@@ -424,6 +446,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 };
                 save(output, tip, &node.params, &packet)?;
                 saved = Some(serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?);
+                replay_timing = clock.map(|clock| (duty, clock));
             }
         }
         if let Some(stage) = &saved {
@@ -452,6 +475,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     continue;
                 }
                 if let Err(e) = submit_selected_claim(ctx, stage, tip, view.parent).await {
+                    replay_timing = None;
                     if retry.await_selected(tip, e.code, std::time::Instant::now()) {
                         eprintln!("G14 awaiting selected reconciliation: {}", e.msg);
                         continue;
@@ -461,11 +485,15 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     }
                     return Err(e);
                 }
+                if let Some((_, clock)) = replay_timing.as_mut() { clock.submitted(); }
                 continue;
             }
         }
         if worker_sink(&node).await? != tip {
             continue;
+        }
+        if let (Some((_, clock)), Some(block)) = (replay_timing.take(), approval) {
+            clock.selected("approval", node.params.genesis.hash, claim, intake.original_block, Some(block), tip);
         }
         println!(
             "{}",
@@ -518,9 +546,21 @@ async fn follow_final(
     output: &Path,
     saved: &mut Option<SignedStage>,
     retry: &mut SignedRetry,
+    timing: &mut Option<((Hash64, Hash64, Hash64), WorkerTiming)>,
+    attempted: &mut bool,
 ) -> Result<bool, CliError> {
     let state = &view.state;
     let approval = state.qf1_panel_approval_block(claim);
+    let timing_key = approval.map(|block| (claim, original, block));
+    if timing.as_ref().is_some_and(|(key, _)| Some(*key) != timing_key) {
+        *timing = None;
+    }
+    if !*attempted && saved.is_none() {
+        if let Some(key) = timing_key {
+            *attempted = true;
+            *timing = WorkerTiming::start().map(|clock| (key, clock));
+        }
+    }
     let mut marker = state.qf1_post_final_subject(claim);
     if let Some(stage) = saved.as_ref() {
         let terms = stage.public_final.ok_or_else(|| error("saved packet lacks public Final terms"))?;
@@ -572,6 +612,9 @@ async fn follow_final(
         if worker_sink(node).await? != head.hash {
             return Ok(false);
         }
+        if let Some((_, clock)) = timing.take() {
+            clock.selected("final", node.params.genesis.hash, claim, original, None, head.hash);
+        }
         println!(
             "{}",
             serde_json::json!({"outcome":"public_final","claim":claim,"originalBlock":original,
@@ -606,7 +649,10 @@ async fn follow_final(
     if saved.is_none() {
         let packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
             Ok(packet) => packet,
-            Err(e) if e.is::<FinalNotReady>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => return Ok(false),
+            Err(e) if e.is::<FinalNotReady>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => {
+                *timing = None;
+                return Ok(false);
+            }
             Err(e) => return Err(error(e)),
         };
         save(output, head.hash, &node.params, &packet)?;
@@ -622,6 +668,7 @@ async fn follow_final(
         return Err(error("signed Final reservation expired"));
     }
     if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
+        *timing = None;
         if retry.await_selected(head.hash, e.code, std::time::Instant::now()) {
             eprintln!("Final awaiting selected reconciliation: {}", e.msg);
             return Ok(false);
@@ -629,6 +676,8 @@ async fn follow_final(
         if worker_sink(node).await? == head.hash {
             return Err(e);
         }
+    } else if let Some((_, clock)) = timing.as_mut() {
+        clock.submitted();
     }
     Ok(false)
 }
