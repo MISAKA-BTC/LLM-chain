@@ -1,0 +1,205 @@
+//! Exercise the selected Final fold from an already admitted one-seat Original.
+//! The fixture supplies the accepted draw and approval, not their wire verification.
+use super::*;
+use crate::{
+    palw_bond_budget_v1::{PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetOriginV1, PalwBudgetVectorV1},
+    palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    palw_rfc0018_v1::PalwRfc0018MirrorV1,
+    palw_security_certification_v1::{PALW_SECURITY_CERTIFICATION_TABLE_V1, certification_fow1_key_v1},
+    palw_tb1::exec_registration::bonded_beneficiary,
+};
+
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+
+fn at(daa: u64) -> PalwBlockContextV2 {
+    PalwBlockContextV2 { block: h(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 }
+}
+
+fn fixture() -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 { gate_c_from_daa: Some(1), ..Default::default() }));
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h(1),
+            ruleset_digest: h(2),
+            ..Default::default()
+        }),
+        private_common_admission: true,
+        current_protocol_cut: Some(1),
+        testnet_winner_contracts: true,
+        ..Default::default()
+    };
+    let miner = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(7), 0));
+    let model = h(8);
+    let claim = h(80);
+    let source = Moe2AwardReference { claim, attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
+    let mut state = PalwChainStateV2::genesis();
+    state.bonds.insert(
+        miner,
+        PalwBondStateV2 {
+            pubkey: vec![1],
+            operator_id: h(11),
+            collateral: 10000,
+            slashed: 0,
+            status: PalwBondStatusV2::Active,
+            registered_daa: 0,
+            payout_payload: h(101),
+            capable_classes: Default::default(),
+        },
+    );
+    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+    let mut budget = PalwBondBudgetStateV1::new(0, &policy);
+    budget
+        .reserve_liable(
+            &policy,
+            10_000,
+            source.reservation,
+            miner,
+            Some((model, 0)),
+            3,
+            PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() },
+            1200,
+            PalwBudgetOriginV1::Moe2ExecBound { expires_at: 30, close: source.close, slot: source.slot },
+            true,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.bond_budget = Some(budget);
+    let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut b, &at(1)).unwrap();
+    b.write_class(
+        model,
+        Some(PalwClassStateV2 {
+            artifact_root: h(97),
+            slash_value_per_pwu: 1,
+            pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
+            status: PalwClassStatusV2::Active,
+            registered_daa: 0,
+            registrant_bond: None,
+            fused_attention: false,
+        }),
+    )
+    .unwrap();
+    super::super::common_admission::install_genesis_market(&mut b, model, h(97)).unwrap();
+    let draw = PanelReplayDuty {
+        chain: h(1).as_bytes(),
+        original: claim,
+        original_block: h(82),
+        certificate: h(88),
+        deadline: 12,
+        duty: h(89).as_bytes(),
+        selected: vec![h(3)],
+    };
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'R', &claim.as_bytes()), Some(&(draw.original_block, draw.deadline))).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'b', &claim.as_bytes()), Some(&miner)).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'D', &claim.as_bytes()), Some(&draw)).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'A', &claim.as_bytes()), Some(&h(83))).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &public_key(WINNER_TRACE_DESCRIPTOR, claim), Some(&h(98))).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &public_key(PUBLIC_ORIGINAL, claim), Some(&draw.original_block)).unwrap();
+    b.state.last_point = Some(at(11));
+    let subject = Fow1CertificationSubjectV1::from_qf1(
+        &draw.chain,
+        draw.original_block,
+        10,
+        source,
+        &h(92).as_bytes(),
+        bonded_beneficiary(&miner, h(101)),
+        model,
+        h(93),
+        draw.deadline,
+    )
+    .with_original_producer(&b.state, &[])
+    .unwrap();
+    let ready = b.state.clone();
+    drop(b);
+    (params, extras, ready, subject)
+}
+
+fn close(b: &mut TransitionBuilder<'_>, subject: Fow1CertificationSubjectV1, daa: u64) -> Result<(), PalwStateV2Error> {
+    let parent = b.state.last_point().unwrap().block;
+    let point = at(daa);
+    fold_terminal_court(b, Some(parent), &point, Qf1TerminalUpdate::SuccessFinal(Fow1SuccessfulFinalV1 { parent, point, subject }))
+}
+
+fn has_gate_c(state: &PalwChainStateV2, subject: &Fow1CertificationSubjectV1) -> bool {
+    state
+        .kernel_route
+        .as_ref()
+        .unwrap()
+        .aux
+        .contains_key(&(PALW_SECURITY_CERTIFICATION_TABLE_V1, certification_fow1_key_v1(subject.id())))
+}
+
+#[test]
+fn public_g14_cannot_fall_back_to_a_carried_gate_c_commit() {
+    let (params, mut extras, ready, subject) = fixture();
+    let claim = subject.source.claim;
+    for row in [None, Some(vec![1]), Some(borsh::to_vec(&h(99)).unwrap())] {
+        let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+        b.write_kernel_row(TABLE, public_key(PUBLIC_ORIGINAL, claim), row).unwrap();
+        let before = b.state.state_root();
+        assert!(close(&mut b, subject, 12).is_err());
+        assert!(!has_gate_c(&b.state, &subject));
+        assert_eq!(b.state.state_root(), before);
+    }
+    // Historical private contracts never recorded either G14 identity row.
+    // The very same first crossing must still create the independent commitment.
+    extras.private_moe2_registration = true;
+    extras.testnet_winner_contracts = false;
+    let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+    b.write_kernel_row(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim), None).unwrap();
+    b.write_kernel_row(TABLE, public_key(PUBLIC_ORIGINAL, claim), Some(vec![1])).unwrap();
+    assert!(close(&mut b, subject, 12).is_err());
+    assert!(!has_gate_c(&b.state, &subject));
+    b.write_kernel_row(TABLE, public_key(PUBLIC_ORIGINAL, claim), None).unwrap();
+    close(&mut b, subject, 12).unwrap();
+    assert!(has_gate_c(&b.state, &subject));
+    assert!(b.state.fow1_public_final_receipt(subject.id()).is_none());
+}
+
+#[test]
+fn public_g14_final_without_a_committee_obeys_the_original_court_and_funding_bounds() {
+    let (params, extras, ready, subject) = fixture();
+    assert!(ready.mad2_admission_authority().is_none());
+    assert!(ready.model_mining_authorized_at_cut(subject.class, 12, extras.current_protocol_cut));
+    let claim = subject.source.claim;
+    let status = key(b'O', &claim.as_bytes());
+    for (k, v) in [
+        (status.clone(), Some(borsh::to_vec(&CourtStatus { pending: 1, refuted: false }).unwrap())),
+        (status, Some(borsh::to_vec(&CourtStatus { pending: 0, refuted: true }).unwrap())),
+        (public_key(MATERIAL_PENDING, claim), Some(borsh::to_vec(&1u64).unwrap())),
+        (key(b'A', &claim.as_bytes()), None),
+        (key(b'z', &subject.class.as_bytes()), None),
+    ] {
+        let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+        b.write_kernel_row(TABLE, k, v).unwrap();
+        let before = b.state.state_root();
+        assert!(close(&mut b, subject, 12).is_err());
+        assert_eq!(b.state.state_root(), before);
+        assert!(!has_gate_c(&b.state, &subject));
+    }
+    for daa in [11, 30] {
+        let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+        assert!(close(&mut b, subject, daa).is_err());
+        assert_eq!(b.state.state_root(), ready.state_root());
+    }
+    for daa in [12, 29] {
+        let mut parent = ready.clone();
+        parent.last_point = Some(at(daa - 1));
+        let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        close(&mut b, subject, daa).unwrap();
+        let receipt = b.state.fow1_public_final_receipt(subject.id()).unwrap();
+        assert_eq!((receipt.claim, receipt.actor, receipt.approval, receipt.final_daa), (claim, h(3), h(83), daa));
+        assert!(!has_gate_c(&b.state, &subject));
+        assert!(close(&mut b, subject, daa).is_err());
+        let delta = PalwStateDeltaV2 { point: at(daa), entries: b.entries.clone() };
+        let undo = revert_delta_v2(&b.state, &delta, &params).unwrap();
+        assert_eq!(undo.state_root(), parent.state_root());
+        let redo = apply_delta_v2(&undo, &delta, &params).unwrap();
+        assert_eq!(redo.fow1_public_final_receipt(subject.id()), Some(receipt));
+        assert!(!has_gate_c(&redo, &subject));
+    }
+}

@@ -4,6 +4,8 @@ mod shared_openings;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
+#[cfg(test)]
+mod g14_final_tests;
 
 use super::*;
 use crate::palw_tb1::{
@@ -4841,6 +4843,17 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
             let subject = &finality.subject;
+            let claim = subject.source.claim;
+            let public = builder.state.fow1_public_original(claim).is_some();
+            // Only public_final intake can write a winner trace. A missing
+            // marker on that contract or an undecodable marker on any contract
+            // must not select the carried Gate C path. Check before Court writes.
+            if !public && builder.state.kernel_route.as_ref().is_some_and(|route|
+                route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim)))
+                    || route.aux.contains_key(&(TABLE, public_key(PUBLIC_ORIGINAL, claim))))
+            {
+                return Err(mismatch("G14 Final lacks its original public contract"));
+            }
             super::court6h::accept_final(builder, point, subject.source.claim, Hash64::from_bytes(*subject.id()))?;
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score)
                 || (builder.extras.private_common_admission && (builder.state.common_model_stopped(subject.class)
@@ -4865,7 +4878,7 @@ pub(super) fn fold_terminal_court(
             {
                 return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
             }
-            if builder.state.fow1_public_original(subject.source.claim).is_some() {
+            if public {
                 let receipt = builder.state.fow1_public_final_cut(subject, point.daa_score)
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay or its registered Court conditions"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
