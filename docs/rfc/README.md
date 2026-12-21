@@ -1,6 +1,6 @@
 # MISAKA RFC — 実装設計
 
-MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)
+MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)・[日程・復旧・Job受付の必須3条件](../rfc/0020-devnet-release-and-migration.md#autonomy-gates)
 
 現行の設計仕様は **0001〜0020の20本**です。旧71本文・旧本文の複製・RFC-v1/RFC-v2の別体系はこの配布物に含めません。
 

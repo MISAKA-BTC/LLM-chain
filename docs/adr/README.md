@@ -1,6 +1,6 @@
 # ADR — 設計を選んだ理由
 
-MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)
+MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)・[日程・復旧・Job受付の必須3条件](../rfc/0020-devnet-release-and-migration.md#autonomy-gates)
 
 [総合入口](../README.md) · [番号順](INDEX.md) · [分野別](TOPICS.md) · [旧参照対応](MAPPING.md) · [RFC](../rfc/README.md)
 

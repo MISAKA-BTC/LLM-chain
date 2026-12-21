@@ -53,6 +53,8 @@ genesisに固定された稼働可能なモデルと発効済みの認可は、�
 
 TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、Court、Final、発行・成熟・決済、DAG選択、同期・再編のいずれにもBFTの稼働、追加投票、署名、承認済みモデルの再認可を要求しない。各役務固有の適格性、定足数、署名、原期限、証拠と資産保護は必須とする。障害時の代行権もBFTに与えない。[RFC-0001](rfc/0001-principles-and-governance.md#palw-independence)・[公開前の実証](rfc/0020-devnet-release-and-migration.md#palw-liveness)
 
+[Mainnet初回公開の必須3条件](rfc/0020-devnet-release-and-migration.md#autonomy-gates)は、実受理に基づくTB1日程、停止・満了時に事前認証の範囲内で再開する自律復旧、Job開始前の全資源の一括審査と予約である。復旧のために新規投票、管理者による時刻変更、抽選のやり直しを要求する構成は不合格とする。必要な権限が失われた場合は該当する新規受付だけを止め、既存の義務と独立案件を保護する。
+
 ## 3. モデル追加はBFTのみ
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。
