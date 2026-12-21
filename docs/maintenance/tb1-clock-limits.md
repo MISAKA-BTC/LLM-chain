@@ -91,10 +91,21 @@ python3 -B -m unittest test_testnet12_tb1_common_search
 
 ```sh
 export PYTHONPATH=scripts/ops:scripts/drills
-python3 -B scripts/ops/testnet12_tb1_common_search.py docs/evidence/palw/testnet12-fence-30835-rc1/tb1-calendar-1220.json --services 316 --require-budget --budget-ms 11157 13500 10787 5000 5000
+python3 -B scripts/ops/testnet12_tb1_common_search.py docs/evidence/palw/testnet12-fence-30835-rc1/tb1-calendar-1220.json --services 316 --budget-ms 11157 13500 10787 5000 5000
 ```
 
-引数は生成、資料確認込み再実行、Original追加時間、承認追加時間、Final追加時間の順。後三者は各工程の認証、未完の入出力、署名、搬送、余裕を含む。例の追加時間は境界試験の仮定値である。Original追加時間だけを10,788 msへ増やすと拒否する。`--budget-ms` 省略時は保存済み処理時間を照合し、後三者を未測定とする。`--require-budget` では候補なし・未測定・予算不足なら終了2。合格は指定予算の履歴上の必要条件のみ。署名や公開実行を許可せず、履歴の時間値で日程を選び直さない。
+引数は生成、資料確認込み再実行、Original追加時間、承認追加時間、Final追加時間の順。例の追加時間は境界試験の仮定値。Original追加時間を10,787 msから10,788 msへ増やすと、履歴上の余裕を超える。数値だけの `fitsNumericProjection` と、実測に基づく `fitsSuppliedBudget` を区別する。数値だけ、または保存済みの部分計測だけでは `--require-budget` は終了2になる。
+
+通常workerの実測を判定する際は、対象Jobの入力と実行環境を別に固定し、同一ClaimのOriginal、承認、Finalが選択された記録を検証する。次の例では出所を確認した2件のSHA256をそれぞれ指定する。ダイジェストは記録の真正性や合意成立を保証しない。
+
+```sh
+python3 -B scripts/ops/testnet12_tb1_common_search.py docs/evidence/palw/testnet12-fence-30835-rc1/tb1-calendar-1220.json \
+  --services 316 --require-budget \
+  --timing-target "${TARGET_JSON:?}" "${TARGET_SHA256:?}" \
+  --timing-capture "${CAPTURE_JSON:?}" "${CAPTURE_SHA256:?}"
+```
+
+各段階のローカル単調時計で経過時間を算出し、異なるホストの時計を差し引かない。形式は `testnet12_tb1_service_time.py` の `Workload` と `pinned_timing` を参照。通常workerの全段階実測は未取得。履歴上で時間予算が成立しても公開署名や発効の承認にはならない。
 
 ### 316 DAA の未署名入力と責任範囲
 
