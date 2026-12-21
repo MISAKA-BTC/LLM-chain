@@ -4027,8 +4027,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             Some(block) => block,
             None => session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?,
         };
-        let served =
-            session.spawn_blocking(move |c| c.palw_state_carriage_page_v1(block, request.offset, request.limit_bytes as usize)).await;
+        let manager = self.consensus_manager.clone();
+        let served = session
+            .spawn_blocking(move |c| {
+                palw_carriage_from_current_instance(
+                    || manager.is_current_consensus_v1(c),
+                    || c.palw_state_carriage_page_v1(block, request.offset, request.limit_bytes as usize),
+                )
+            })
+            .await;
         match served {
             Err(reason) => Ok(GetPalwStateCarriageResponse { reason, ..Default::default() }),
             Ok(page) => Ok(GetPalwStateCarriageResponse {
@@ -8391,6 +8398,20 @@ impl PalwRegistrationReadV1 {
     }
 }
 
+/// The page reader checks the import epoch within one consensus instance. A staging
+/// swap can retire that instance without changing its local epoch during the read.
+fn palw_carriage_from_current_instance<T>(current: impl Fn() -> bool, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    const CHANGED: &str = "PALW carriage consensus instance changed during observation";
+    if !current() {
+        return Err(CHANGED.into());
+    }
+    let page = read()?;
+    if !current() {
+        return Err(CHANGED.into());
+    }
+    Ok(page)
+}
+
 fn palw_settlement_read_agrees_v1(
     before_sink: kaspa_consensus_core::BlockHash,
     before_pruning: kaspa_consensus_core::BlockHash,
@@ -8530,6 +8551,25 @@ mod native_fp_quote_price_response_tests {
 mod palw_settlement_read_tests {
     use super::*;
     use kaspa_consensus_core::{BlockHash, pruning::PruningImportSessionStateV1};
+
+    #[test]
+    fn carriage_rejects_a_retired_instance_even_if_its_page_read_succeeded() {
+        let current = std::cell::Cell::new(true);
+        let page = vec![7u8; 32];
+        assert_eq!(palw_carriage_from_current_instance(|| current.get(), || Ok(page.clone())).unwrap(), page);
+        let failed = palw_carriage_from_current_instance::<Vec<u8>>(|| current.get(), || Err("carriage import is incomplete".into()));
+        assert_eq!(failed.unwrap_err(), "carriage import is incomplete");
+        let swapped = palw_carriage_from_current_instance(
+            || current.get(),
+            || {
+                current.set(false);
+                Ok(page)
+            },
+        );
+        assert!(swapped.unwrap_err().contains("consensus instance changed"));
+        let retired = palw_carriage_from_current_instance::<Vec<u8>>(|| current.get(), || panic!("retired database was read"));
+        assert!(retired.is_err());
+    }
 
     #[test]
     fn native_and_legacy_settlement_reads_cannot_cross_import_or_pruning_generations() {
