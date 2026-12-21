@@ -2442,7 +2442,7 @@ fn exec_publication_expired(committed_daa: u64, deadline_exclusive: u64, has_cer
 
 async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, checkpoint: Option<PaidCheckpoint>, shared_exec: bool) -> CliResult {
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
-    use misaka_cli::paid_hex64::{fetch_authenticated_body, mine_selected_registration};
+    use misaka_cli::paid_hex64::{fetch_authenticated_body, mine_selected_registration_timed};
 
     let saved: Option<SignedStage> = signing_journal::read(output, 64 << 20)?;
     let node = wallet::connect(ctx).await?;
@@ -2464,6 +2464,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     let miss_path = miss_file.as_path();
     let mut last_tip = None;
     let mut waiting_attempt = None;
+    let mut timing_start = None;
+    let mut timed_attempt = false;
     'selected: loop {
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
@@ -2530,6 +2532,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             if receipt.selected_parent() != stage.pinned_block
                 || receipt.preparation_for(child) != Some(close.preparation)
                 || (!shared_exec && receipt.freeze_id != freeze) { continue; }
+            let observed = misaka_cli::paid_hex64::worker_timing::WorkerTiming::start();
             let body = match view.state.qf1_retained_source_body(child).map_err(error)? {
                 Some(body) => body,
                 None => fetch_authenticated_body(&node.client, child).await.map_err(error)?,
@@ -2545,6 +2548,13 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 .map_err(|e| error(format!("invalid registered miner slot: {e:?}")))?;
             let binding = registration_resume::CertifiedAttempt { genesis: stage.genesis, registration_tx: signed_hash,
                 slot, close: child, certificate: cert.certificate() };
+            let timing_key = (child, cert.certificate());
+            if !timed_attempt {
+                timed_attempt = true;
+                timing_start = observed.map(|clock| (timing_key, clock));
+            } else if timing_start.as_ref().is_some_and(|(first, _)| *first != timing_key) {
+                timing_start = None;
+            }
             let slot_binding = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..binding };
             binding.check_recorded(registration)?;
             slot_binding.check_recorded(registration)?;
@@ -2573,7 +2583,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 if (original.genesis, reference.close, reference.slot) != (stage.genesis, child, slot) {
                     return Err(error("saved Original differs from this registration"));
                 }
-                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint).await;
+                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, None).await;
             }
             if registered.ticket_qualified_panel {
                 let end = IntakeEnd::selected(header.blue_score, header.daa_score, rounds.panel().close_blue_score,
@@ -2613,6 +2623,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             if shared_exec {
                 authorization.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
             }
+            let mut timing = timing_start.take().map(|(_, clock)| clock);
             if waiting_attempt.is_some() {
                 // Both reservations were durably synced by this worker. Never
                 // re-create a missing journal or overwrite a changed binding.
@@ -2621,7 +2632,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 slot_binding.reserve(registration)?;
                 binding.reserve(registration)?;
             }
-            let packet = match mine_selected_registration(&node.client, &node.params, &view.state, authorization.clone(), &header, body).await {
+            let packet = match mine_selected_registration_timed(&node.client, &node.params, &view.state, authorization.clone(), &header, body, timing.as_mut()).await {
                 Ok(packet) => packet,
                 Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
                 Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() || e.is::<PanelClockWait>() || e.is::<FinalClockWait>() => {
@@ -2653,7 +2664,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 return Ok(());
             }
             let original = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
-            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint).await;
+            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, timing).await;
         }
         // A funded registration cannot produce a Ticket after the original
         // EXEC publication window closes without a certified registration.
@@ -2692,7 +2703,7 @@ fn contains_signed_group(block: &[Transaction], expected: &[Transaction]) -> boo
 /// exact signed group. A tip body can already carry it one header before that.
 pub async fn follow_original(ctx: &Ctx, path: &Path) -> CliResult {
     let stage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
-    follow_original_stage(ctx, stage, None, None).await
+    follow_original_stage(ctx, stage, None, None, None).await
 }
 
 /// Only the post-tip native state can price a conditional claim. A carriage opened by
@@ -2801,7 +2812,8 @@ fn require_empty_intake(
     Ok(())
 }
 
-async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>) -> CliResult {
+async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>,
+    mut timing: Option<misaka_cli::paid_hex64::worker_timing::WorkerTiming>) -> CliResult {
     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
 
@@ -2866,6 +2878,9 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                 return Err(error("selected claim receipt differs from signed Original group"));
             }
             if worker_sink(&node).await? != tip { continue; }
+            if let Some(clock) = timing.take() {
+                clock.selected("original", stage.genesis, job.claim, block, Some(block), tip);
+            }
             println!("{}", serde_json::json!({"outcome":"original_included","claim":job.claim,"originalBlock":block,
                 "execClose":job.close,"slot":job.slot,"certificate":selected.certificate(),"deadline":deadline,
                 "sink":tip,"selectedParent":live.parent,"stateRoot":live.committed_root}));
@@ -2914,7 +2929,9 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
             }
             // The regular submission path checks current UTXOs and accepts exact mempool duplicates.
             match submit_selected_packet(ctx, &stage, tip, live.parent, panel_close).await {
-                Ok(Submission::Complete) => (),
+                Ok(Submission::Complete) => {
+                    if let Some(clock) = timing.as_mut() { clock.submitted(); }
+                }
                 Ok(Submission::WaitFinalClock) => {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     last_tip = None;
@@ -2930,6 +2947,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                     continue;
                 }
                 Err(e) => {
+                    timing = None;
                     if worker_sink(&node).await? != tip { continue; }
                     return Err(e);
                 }
