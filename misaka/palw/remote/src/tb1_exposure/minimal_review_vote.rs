@@ -88,8 +88,27 @@ fn candidate_daa(clock: io::Result<(u64, u64)>, assigned_blue: u64, parent_daa: 
     Ok((blue > assigned_blue).then_some(daa))
 }
 
+/// Check one short history + candidate read, never the duration of inference.
+/// The selected parent and DAA can both stay fixed across a virtual publication.
+/// A value or error observed across two different views cannot authorize a duty
+/// or retire a queued approval.
+pub fn read_replay_state(
+    native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    visit: &mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<()>,
+) -> io::Result<()> {
+    use kaspa_consensus_core::palw_fast_worker_v1::current;
+    let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+    current(native, tip, epoch)?;
+    let result = native.palw_tb1_read_schedule_state(tip, tip, visit);
+    current(native, tip, epoch)?;
+    if native.palw_producer_read_generation_v1() != Some(generation) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    result
+}
+
 /// Shared by the local replay worker and the collector before funding.
-/// Call only for a selected allocation checked by replay_locator. The
+/// Call inside read_replay_state for an allocation checked by replay_locator. The
 /// published candidate may move without changing the selected parent.
 pub fn replay_candidate_daa(
     native: &dyn ConsensusApi, params: &Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
@@ -108,9 +127,8 @@ pub fn replay_candidate_daa(
 
 fn read_scope(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,claim:Hash64,role:ReviewRoleV1,cfg:&MinimalReviewSettingsV2)
     ->io::Result<Option<(Scope, u64)>>{
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     let mut called=false;let mut result=None;
-    native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
+    let read = read_replay_state(native,tip,epoch,&mut |state|{
         if called{return Err(invalid("minimal duty callback repeated"));}called=true;
         let Some(set)=state.minimal_review_candidate_set(claim)? else{return Ok(())};
         let Some((allocation, allocated_ms))=state.minimal_review_allocation_with_clock(claim,role)? else{return Ok(())};
@@ -120,13 +138,20 @@ fn read_scope(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,claim
         let selected=allocation.selected().ok_or_else(||invalid("minimal allocation has no selected candidate"))?;
         let candidate=set.candidates.iter().find(|c|c.panel_id==selected).ok_or_else(||invalid("minimal allocation lost candidate"))?;
         if candidate.operator_id!=cfg.operator{return Ok(())}
-        let Some(daa) = replay_candidate_daa(native, params, state, &allocation, allocated_ms, set.policy.response_timeout_ms)?
-            else { return Ok(()) };
+        let daa = match replay_candidate_daa(native, params, state, &allocation, allocated_ms, set.policy.response_timeout_ms) {
+            Ok(Some(daa)) => daa,
+            Ok(None) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => return Ok(()),
+            Err(error) => return Err(error),
+        };
         result=Some((Scope{source:set.source,allocation,candidate:candidate.clone(),execution_anchor}, daa));Ok(())
-    })?;
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
-    if !called{return Err(io::ErrorKind::WouldBlock.into())}
-    Ok(result)
+    });
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+        Ok(()) if !called => Err(io::ErrorKind::WouldBlock.into()),
+        Ok(()) => Ok(result),
+    }
 }
 fn approval(s:&Scope)->MinimalReplayApprovalV1{
     let a=s.source;
@@ -271,11 +296,9 @@ pub fn poll_local_review(
         return Err(invalid("SigningStateUncertain: original role already locked another replay"));
     }
     let max_facts=profile.meter.ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"canonical meter unavailable"))?.max_facts_bytes as usize;
-    let recheck=||->io::Result<()>{
-        if read_scope(native,params,tip,epoch,claim,role,&cfg)?.is_none_or(|(current, daa)| current != scope || daa != admitted_daa) {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+    let recheck = || -> io::Result<bool> {
+        Ok(read_scope(native,params,tip,epoch,claim,role,&cfg)?
+            .is_some_and(|(current, daa)| current == scope && daa == admitted_daa))
     };
     if let Some(payload)=optional_file(&directory.join(format!("{name}.approval")),review::MAX_APPROVAL_BYTES)?{
         if intent.is_none()||review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{
@@ -284,7 +307,8 @@ pub fn poll_local_review(
         let facts=optional_file(&directory.join(format!("{name}.facts")),max_facts)?
             .ok_or_else(||invalid("minimal approval lost locally replayed facts"))?;
         check_accounting(native,tip,epoch,&scope,&borsh::from_slice(&facts)?)?;
-        recheck()?;authorize(&policy)?;
+        if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
+        authorize(&policy)?;
         return Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}));
     }
     let diagnostic = format!("{name}.mismatch-v1");
@@ -313,7 +337,7 @@ pub fn poll_local_review(
         move || record.retain(&journal, &filename))? {
         ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
         ReplayStatus::Mismatch(notice) => {
-            recheck()?;
+            if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
             return Ok(MinimalReviewPoll::Mismatch {
                 diagnostic,
                 first_observation: notice == Some(Ok(true)),
@@ -322,18 +346,19 @@ pub fn poll_local_review(
         }
         ReplayStatus::Matched(facts) => facts,
     };
-    recheck()?;check_accounting(native,tip,epoch,&scope,&facts)?;authorize(&policy)?;
+    if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
+    check_accounting(native,tip,epoch,&scope,&facts)?;authorize(&policy)?;
     let signer=ml_dsa_87::generate_key_pair(read_operator_seed(&seed_path)?);
     if signer.verification_key.as_slice()!=scope.candidate.signing_key{return Err(invalid("minimal seed differs from assigned operator"));}
     retain_once(directory,&format!("{name}.facts"),&borsh::to_vec(&facts)?)?;
     retain_once(directory,&format!("{name}.intent"),&message)?;
-    recheck()?;
+    if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
     let sig=ml_dsa_87::sign(&signer.signing_key,&message,role.domain(),[0;32])
         .map_err(|_|invalid("minimal replay signing failed"))?;
     let payload=[message.as_slice(),sig.as_slice()].concat();
     if review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{return Err(invalid("minimal signature changed statement"));}
     retain_once(directory,&format!("{name}.approval"),&payload)?;
-    recheck()?;
+    if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
     Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}))
 }
 
@@ -342,6 +367,53 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{palw_canonical_ccu_v1::WorkAccountingBindingV1, palw_state_v2::PalwBlockContextV2,
         tx::TransactionOutpoint};
+
+    #[test]
+    fn replay_read_defers_a_changed_publication_parent_or_import_epoch() {
+        use kaspa_consensus_core::{errors::pruning::PruningImportError, palw_state_v2::PalwChainStateV2,
+            pruning::PruningImportSessionStateV1};
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+        struct Ledger { parent: AtomicU64, epoch: AtomicU64, generation: AtomicU64 }
+        impl ConsensusApi for Ledger {
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(self.parent.load(SeqCst)) }
+            fn pruning_import_status(&self) -> Result<(PruningImportSessionStateV1, bool), PruningImportError> {
+                Ok((PruningImportSessionStateV1 { epoch: self.epoch.load(SeqCst), ..Default::default() }, true))
+            }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                let value = self.generation.load(SeqCst);
+                (value != 0).then_some(value)
+            }
+            fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+                visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>) -> io::Result<()> {
+                assert_eq!((tip, block), (self.get_sink(), self.get_sink()));
+                visit(&PalwChainStateV2::genesis())
+            }
+        }
+        let ledger = Ledger { parent: AtomicU64::new(1), epoch: AtomicU64::new(2), generation: AtomicU64::new(3) };
+        let tip = ledger.get_sink();
+        let read = |visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>| read_replay_state(&ledger, tip, 2, visit);
+        read(&mut |_| Ok(())).unwrap();
+        assert_eq!(read(&mut |_| Err(invalid("stable error"))).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        for field in [&ledger.generation, &ledger.epoch, &ledger.parent] {
+            let old = field.load(SeqCst);
+            let changed = read(&mut |_| {
+                field.fetch_add(1, SeqCst);
+                Ok(())
+            });
+            assert_eq!(changed.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            field.store(old, SeqCst);
+        }
+        let mixed = read(&mut |_| {
+            ledger.generation.store(4, SeqCst);
+            Err(invalid("mixed view"))
+        });
+        assert_eq!(mixed.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        read(&mut |_| Ok(())).unwrap();
+        ledger.generation.store(0, SeqCst);
+        assert_eq!(read(&mut |_| panic!("unpublished view")).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn advancing_blue_can_keep_daa_and_an_unknown_candidate_does_not_authorize() {

@@ -214,7 +214,7 @@ impl Worker{
         if payload.starts_with(review::miner::MINER_ADMISSION_TAG){return self.miner_disposition(native,tip,epoch,payload,funding)}
         let(row,_)=review::decode_approval(payload)?;
         let mut result=None;
-        native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
+        let read = misaka_palw_remote::tb1_exposure::minimal_review_vote::read_replay_state(native,tip,epoch,&mut|state|{
             if let Some(old)=state.minimal_review_signed_approval(row.claim,row.role)?{
                 result=Some(if old==payload{Disposition::Complete}else{Disposition::Obsolete});return Ok(());
             }
@@ -244,8 +244,12 @@ impl Worker{
                     native, &self.params, state, &allocation, allocated_ms, set.policy.response_timeout_ms,
                 ))?
             }else{Disposition::Obsolete});Ok(())
-        })?;
-        handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
+        });
+        match read {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Disposition::Waiting),
+            Err(error) => Err(error),
+            Ok(()) => result.ok_or(io::ErrorKind::WouldBlock.into()),
+        }
     }
     pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut (impl Read+Write))->io::Result<()>{
         let mut n=[0;4];stream.read_exact(&mut n)?;let n=u32::from_le_bytes(n)as usize;
