@@ -188,7 +188,7 @@ def review(session, through=6):
             point = points[uint(snap['blue'])]
             require(same(current, committee(dict(selected=point, committee=snapshot['committee']), n))
                     and snap['selected'] == point['sink'] and set(snap['views']) == set(peers)
-                    and all(chain.cuts[int(k)] == v for k, v in snap['cuts'].items()), 'foreign Ready snapshot')
+                    and all(int(k) in chain.cuts and chain.cuts[int(k)] == v for k, v in snap['cuts'].items()), 'foreign Ready snapshot')
             report = ready_snapshot(current, proposal, purpose, snap)
             require(report['dealerQuorumMet'] is True and same(report, snapshot['report']), 'unconfirmed Ready')
             snapshots[purpose] = snap
@@ -243,4 +243,10 @@ if __name__ == '__main__':
     parser.add_argument('session', type=Path)
     parser.add_argument('--through', type=int, choices=range(1, 7), default=6)
     args = parser.parse_args()
-    print(json.dumps(review(args.session, args.through), indent=2))
+    try:
+        result = review(args.session, args.through)
+    except (audit.Missing, FileNotFoundError) as exc:
+        parser.exit(2, f'incomplete isolated role record: {exc}\n')
+    except (OSError, KeyError, TypeError, ValueError, IndexError, struct.error) as exc:
+        parser.exit(1, f'invalid isolated role record: {exc}\n')
+    print(json.dumps(result, indent=2))
