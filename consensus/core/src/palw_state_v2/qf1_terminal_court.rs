@@ -4,6 +4,7 @@ mod shared_openings;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
+mod restart_receipts;
 #[cfg(test)]
 mod g14_final_tests;
 
@@ -814,6 +815,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     supplier_turn::validate_retries(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
+    restart_receipts::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
     shared_openings::validate_snapshot(route)?;
@@ -1624,6 +1626,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(handover::restart::ledger::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[u8; handover::restart::ledger::BYTES]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(handover::generation::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
         return <[u8; handover::generation::BYTES]>::scan_native_wire_v1(frame);
     }
@@ -1749,7 +1754,7 @@ pub enum Qf1TerminalUpdate {
     CommonJointReady(Box<JointReadyReceipt>, Hash64),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
-    CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
+    CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>, Option<handover::restart::ledger::Permit>),
     CohortAuthorization(Box<handover::authorization::Verified>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
     CommonRoleAssignment(Box<CommonRoleAssignment>, Option<Box<handover::generation::Decision>>),
@@ -4545,12 +4550,24 @@ pub(super) fn fold_terminal_court(
                 || builder.state.tb1_cohort_authority(verified.assignment).map_err(|_| mismatch("invalid TB1 cohort"))?.is_some() {
                 return Err(mismatch("stale or duplicate TB1 cohort authorization"));
             }
+            if verified.restart.is_some() != builder.state.tb1_generation_decision(verified.assignment)
+                .map_err(|_| mismatch("invalid TB1 generation decision"))?.is_some_and(|decision| decision.restart_enabled()) {
+                return Err(mismatch("TB1 authorization differs from restart contract"));
+            }
+            if let Some((key, record)) = verified.restart {
+                if record.assignment != verified.assignment || record.authority != verified.id
+                    || record.certified_block != point.block || record.certified_at != point.daa_score
+                    || builder.state.tb1_restart_record(key).map_err(|_| mismatch("invalid TB1 restart row"))?.is_some() {
+                    return Err(mismatch("stale or duplicate TB1 restart authorization"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::restart::ledger::ROW, key), Some(&record))?;
+            }
             builder.write_kernel_row_encoded_v1(TABLE, &public_key(COHORT_CERTIFICATE, verified.assignment), Some(&verified.certificate))?;
             builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::AUTHORITY, verified.assignment), Some(&verified.id))?;
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::SUCCESSOR, verified.parent_authority),
                 Some(&[verified.assignment, verified.id, point.block]));
         }
-        Qf1TerminalUpdate::CommonHandover(receipt, allocation) => {
+        Qf1TerminalUpdate::CommonHandover(receipt, allocation, permit) => {
             let origin = crate::palw_tb1::common_role::RoleSource::selected(&builder.state)
                 .map_err(|_| mismatch("invalid current TB1 epoch"))?.ok_or(mismatch("absent TB1 epoch"))?;
             let round = receipt.round();
@@ -4558,6 +4575,24 @@ pub(super) fn fold_terminal_court(
                 || origin.epoch_number().checked_add(1) != Some(receipt.epoch_number)
                 || builder.state.tb1_common_handover(round).map_err(|_| mismatch("invalid handover state"))?.is_some()
             { return Err(mismatch("stale or duplicate ROLE handover")); }
+            if permit.is_some() != builder.state.tb1_cohort_authority(origin.plan_id()).map_err(|_| mismatch("invalid TB1 predecessor"))?.is_some() {
+                return Err(mismatch("missing or unexpected authenticated TB1 start permit"));
+            }
+            let start = permit.and_then(|p| p.row);
+            if start.is_some() != builder.state.tb1_generation_decision(receipt.assignment)
+                .map_err(|_| mismatch("invalid TB1 generation decision"))?.is_some_and(|decision| decision.restart_enabled()) {
+                return Err(mismatch("TB1 start differs from restart contract"));
+            }
+            if let Some(row) = start {
+                let (key, record, daa) = *row;
+                if record.assignment != receipt.assignment || daa != point.daa_score
+                    || builder.state.tb1_restart_record(key).map_err(|_| mismatch("invalid TB1 start slot"))? != Some(record)
+                    || builder.state.tb1_cohort_authority(receipt.assignment).map_err(|_| mismatch("invalid TB1 authority"))? != Some(record.authority) {
+                    return Err(mismatch("stale TB1 start permit"));
+                }
+                let used = record.consume(point.block, daa).map_err(|_| mismatch("TB1 start already consumed"))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::restart::ledger::ROW, key), Some(&used))?;
+            }
             commit_stage_allocation(builder, point, receipt.assignment, &allocation)?;
             let k = [handover::RECORD, round.as_byte_slice()].concat();
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(receipt.as_ref()))?;

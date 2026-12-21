@@ -305,6 +305,7 @@ impl Statement {
 #[derive(Clone)]
 pub struct Verified {
     pub(crate) certificate: Vec<u8>,
+    pub(crate) restart: Option<(Hash64, super::restart::ledger::Record)>,
     pub(crate) block: Hash64,
     pub(crate) parent: Hash64,
     pub(crate) parent_assignment: Hash64,
@@ -356,6 +357,7 @@ impl Verified {
             block,
             parent,
             certificate: [statement.message().as_slice(), payload].concat(),
+            restart: super::restart::ledger::Record::authorize(params, state, &statement, block, daa, signers)?,
             parent_assignment: source.assignment,
             parent_authority: statement.parent_authority,
             assignment: statement.freeze,

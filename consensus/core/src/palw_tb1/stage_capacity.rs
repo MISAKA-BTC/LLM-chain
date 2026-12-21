@@ -192,10 +192,16 @@ impl Policy {
         self.reserves_public_evidence_with_role_rows(max_candidates, extra_role + COMMON_ROLE_RELEASE_V2_BYTES)
     }
 
+    #[cfg(test)]
     pub(crate) fn reserves_generation(&self, max_candidates: u32, indexed: bool) -> bool {
+        self.reserves_generation_with_restart(max_candidates, indexed, false)
+    }
+
+    pub(crate) fn reserves_generation_with_restart(&self, max_candidates: u32, indexed: bool, restart: bool) -> bool {
+        let receipt = if restart { 1 + 4 + 8 + 64 + 4 + super::common_role::handover::restart::ledger::BYTES as u64 } else { 0 };
         let row = 1 + 4 + 8 + 64 + 4 + super::common_role::handover::generation::BYTES as u64;
         let index = if indexed { COMMON_ROLE_RELEASE_V2_BYTES } else { 0 };
-        self.reserves_public_evidence_with_role_rows(max_candidates, row + index)
+        self.reserves_public_evidence_with_role_rows(max_candidates, row + index + receipt)
     }
 
     fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
