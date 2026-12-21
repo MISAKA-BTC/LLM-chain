@@ -119,7 +119,13 @@ impl Book {
             issued: Suffix::default(),
         };
         for source in m.rows.iter().map(|r| r.source).chain(m.retired.iter().map(|r| r.0)) {
-            if !book.ids.insert(source.id) || !book.works.insert(source.work) || !book.tickets.insert(source.ticket) {
+            // A zero-filled gap in either replay can balance the opening but
+            // prevent the real owner from collecting a pending obligation.
+            if [source.id, source.work, source.ticket, source.recipient].contains(&Hash64::default())
+                || !book.ids.insert(source.id)
+                || !book.works.insert(source.work)
+                || !book.tickets.insert(source.ticket)
+            {
                 return Err(BAD);
             }
         }

@@ -515,6 +515,17 @@ fn mdc24_offline_replay_matches_selected_award_and_v2_digest_without_activation(
         assert_eq!(audit(older.clone()).unwrap(), m.digest().unwrap());
         assert!(decode(input.clone()).compare_replay(decode(older)).is_err());
 
+        // Neither the retired issue nor the pending debt has an award
+        // receipt here. Two replays can agree on the same missing input.
+        for index in [0usize, 2] {
+            for field in ["id", "work", "ticket", "recipient"] {
+                let mut missing = input.clone();
+                missing["sources"][index]["source"][field] = json!(Hash64::default());
+                decode(missing.clone()).compare_replay(decode(missing.clone())).unwrap();
+                assert!(audit(missing).is_err(), "accepted zero {field} for source {index}");
+            }
+        }
+
         for field in ["network", "parent", "parent_root"] {
             let mut bad = input.clone();
             bad[field] = json!(h(60));
