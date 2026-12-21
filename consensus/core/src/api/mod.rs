@@ -1139,6 +1139,21 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Selected, display-only MAD2 assignment. An unavailable assignment never
+    /// blocks normal PALW processing.
+    fn palw_model_metadata_scope(
+        &self, _parent: BlockHash, _model: BlockHash, _anchor: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::mad2_admission::metadata::Scope>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Verify an off-chain display packet at this exact selected parent.
+    fn palw_verify_model_metadata(
+        &self, _parent: BlockHash, _model: BlockHash, _bundle: &crate::palw_tb1::mad2_admission::metadata::Bundle,
+    ) -> std::io::Result<BlockHash> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_common_admission_decision(
         &self, _parent: BlockHash, _accepted: BlockHash,
     ) -> std::io::Result<Option<crate::palw_tb1::mad2_admission::AdmissionDecision>> {
