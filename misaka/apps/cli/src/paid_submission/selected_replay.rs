@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
-use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, FinalNotReady, worker_timing::WorkerTiming};
+use misaka_cli::paid_hex64::{ApprovalClockWait, AssignmentClaimAuthorization, FinalNotReady, worker_timing::WorkerTiming};
 use std::{fs::File, path::Path, time::Duration};
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
@@ -423,7 +423,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 let packet = match auth.prepare_timed(&node.client, &node.params, &view.state, &head, close,
                     intake.original_block, clock.as_mut()).await {
                     Ok(packet) => packet,
-                    Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue,
+                    Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() || e.is::<ApprovalClockWait>() => continue,
                     Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                         eprintln!("{e}");
                         // The local model fetch can finish while the selected tip is unchanged.
@@ -504,10 +504,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
     }
 }
 
-// A reorg can reopen the original challenge interval after the group was
-// durably signed. Only a typed pending review may defer that validation.
-pub(super) fn final_review_error(e: Box<dyn std::error::Error>) -> CliError {
-    if e.is::<FinalNotReady>() {
+// Recheck the saved group on a new tip after a candidate-only G14
+// deadline crossing or a pending Final review. Neither permits a send.
+pub(super) fn claim_review_error(e: Box<dyn std::error::Error>) -> CliError {
+    if e.is::<FinalNotReady>() || e.is::<ApprovalClockWait>() {
         CliError::new(crate::exit::NOT_READY, e.to_string())
     } else {
         error(e)
@@ -711,8 +711,26 @@ mod short_close_tests {
         assert_eq!(selected_marker(Some(id(1)), Some(id(1))).unwrap(), Some(id(1)));
         assert!(selected_marker(Some(id(1)), None).is_err());
         assert!(selected_marker(Some(id(1)), Some(id(2))).is_err());
-        assert_eq!(final_review_error(Box::new(FinalNotReady)).code, crate::exit::NOT_READY);
-        assert_ne!(final_review_error("invalid disclosure".into()).code, crate::exit::NOT_READY);
+        assert_eq!(claim_review_error(Box::new(FinalNotReady)).code, crate::exit::NOT_READY);
+        assert_ne!(claim_review_error("invalid disclosure".into()).code, crate::exit::NOT_READY);
+    }
+
+    #[test]
+    fn g14_late_template_preserves_both_original_approval_bounds() {
+        use misaka_cli::paid_hex64::check_approval_clock;
+        for (hard, duty) in [(20, 24), (24, 20), (20, 20)] {
+            let check = |tip, candidate| check_approval_clock(tip, candidate, hard, duty);
+            let pending = check(Some(19), 20).unwrap_err();
+            assert!(pending.is::<ApprovalClockWait>());
+            assert_eq!(claim_review_error(pending).code, crate::exit::NOT_READY);
+            // A later selected child may have the same DAA, including on
+            // replay of a saved packet. Neither clock moves the deadline.
+            assert_eq!(check(Some(19), 19).unwrap(), 20);
+            assert_ne!(claim_review_error(check(Some(20), 19).unwrap_err()).code, crate::exit::NOT_READY);
+            for tip in [Some(20), Some(21), None] {
+                assert_ne!(claim_review_error(check(tip, 21).unwrap_err()).code, crate::exit::NOT_READY);
+            }
+        }
     }
 
     #[test]
