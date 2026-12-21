@@ -177,6 +177,26 @@ fn precut_native_consent_and_frozen_balance() {
         let keys = PrecutWitnessV1 { old_key, old_signature: old_sig.as_slice(), new_keys: &new_keys, new_signatures: &possession };
         let second_source = |id| Ok((id == unsigned_outpoint).then_some(&unsigned_source));
         pair.accept(second, keys, view(inclusion), second_source, second_source, &acceptance_rights).unwrap();
+        let mut bytes = Vec::new();
+        pair.write_checkpoint(&mut bytes).unwrap();
+        let first_event = || Ok(PrecutReplayV1 { view: view(inclusion), consent, witness: valid_witness() });
+        let second_event = || {
+            Ok(PrecutReplayV1 {
+                view: view(inclusion),
+                consent: second,
+                witness: PrecutWitnessV1 {
+                    old_key,
+                    old_signature: old_sig.as_slice(),
+                    new_keys: &new_keys,
+                    new_signatures: &possession,
+                },
+            })
+        };
+        let lookup = |_, id| Ok(rows.iter().find(|(k, _)| *k == id).map(|(_, v)| v.clone()));
+        let replay =
+            |events: [_; 2]| PrecutInventoryV1::restore_checkpoint(context, bytes.as_slice(), events, lookup, &acceptance_rights);
+        assert!(replay([second_event(), first_event()]).is_err());
+        let mut pair = replay([first_event(), second_event()]).unwrap();
         assert!(pair.revert(inclusion, consent).is_err());
         assert_eq!(pair.successors[&new_owner], (target.key_commitment, 2));
         assert_eq!(pair.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap().migrated_total, 63);
@@ -185,6 +205,39 @@ fn precut_native_consent_and_frozen_balance() {
         assert_eq!(pair.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap(), result);
         pair.revert(inclusion, consent).unwrap();
         assert!(pair.successors.is_empty());
+    }
+    {
+        let mut checkpoint = Vec::new();
+        state.write_checkpoint(&mut checkpoint).unwrap();
+        let event = || Ok(PrecutReplayV1 { view: view(inclusion), consent, witness: valid_witness() });
+        let read = |p, id| {
+            assert!(p == context.base || p == acceptance_parent);
+            assert_eq!(id, outpoint);
+            Ok(Some(source.clone()))
+        };
+        let restore = |bytes: &[u8]| PrecutInventoryV1::restore_checkpoint(context, bytes, [event()], read, &acceptance_rights);
+        let mut reopened = restore(&checkpoint).unwrap();
+        assert_eq!(reopened.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap(), result);
+        assert_eq!(accept(&mut reopened, consent, valid_witness(), inclusion), Err("precut nonce already used"));
+        reopened.revert(inclusion, consent).unwrap();
+        let mut empty = Vec::new();
+        reopened.write_checkpoint(&mut empty).unwrap();
+        assert!(restore(&empty).is_err());
+        assert!(restore(&checkpoint[..checkpoint.len() - 1]).is_err());
+        let mut corrupt = checkpoint.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(restore(&corrupt).is_err());
+        let mut extended = checkpoint.clone();
+        extended.push(0);
+        assert!(restore(&extended).is_err());
+        let wrong = PrecutReplayV1 { view: view(point(16, 15)), consent, witness: valid_witness() };
+        let bad_sig = PrecutReplayV1 { view: view(inclusion), consent, witness: witness(old_signature.as_slice(), &corrupted) };
+        for item in [Ok(wrong), Ok(bad_sig), Err("selected history unavailable")] {
+            assert!(PrecutInventoryV1::restore_checkpoint(context, checkpoint.as_slice(), [item], read, &acceptance_rights).is_err());
+        }
+        let missing = |_, _| Err("selected UTXO unavailable");
+        let saved = PrecutInventoryV1::restore_checkpoint(context, checkpoint.as_slice(), [event()], missing, &acceptance_rights);
+        assert_eq!(saved.unwrap_err(), UTXOS_UNAVAILABLE);
     }
     let mut branch = state.clone();
     assert!(branch.revert(point(17, 15), consent).is_err());

@@ -2,6 +2,9 @@
 //! Callers supply independently authenticated base and selected-branch data.
 //! These rows do not pay, register an account, or mutate consensus state.
 
+mod checkpoint;
+pub use checkpoint::PrecutReplayV1;
+
 use std::collections::BTreeMap;
 
 use borsh::BorshSerialize;
@@ -21,14 +24,14 @@ const BODY: &[u8] = b"MISAKA/T12/PQ/precut/native-utxo/v1";
 const MIGRATED: &[u8] = b"MISAKA/T12/PQ/precut/native-migrated/v1";
 const FROZEN: &[u8] = b"MISAKA/T12/PQ/precut/native-frozen/v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, borsh::BorshDeserialize)]
 pub struct PrecutPointV1 {
     pub block: Hash64,
     pub daa_score: u64,
     pub utxo_commitment: Hash64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, borsh::BorshDeserialize)]
 pub struct PrecutContextV1 {
     pub network: Hash64,
     pub genesis: Hash64,
