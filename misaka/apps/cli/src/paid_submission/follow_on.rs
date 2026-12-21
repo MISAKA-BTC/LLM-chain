@@ -153,12 +153,7 @@ pub(super) fn supplier_response_inputs(inputs:&MinerInputs)->Result<Vec<Transact
 }
 
 pub(super) fn check_unique_fees<'a>(fees: impl IntoIterator<Item=&'a Funding>, spent: &mut HashSet<TransactionOutpoint>) -> CliResult {
-    for fee in fees {
-        if fee.approved_fee_cap()==0 || fee.output.value==0 || !spent.insert(fee.point) {
-            return Err(error("finite series repeats a fee input or has an empty/unfunded fee authorization"));
-        }
-    }
-    Ok(())
+    reserve_public_inputs(fees, [], spent)
 }
 
 /// Validate exactly the public grant inventory used by the unsigned series
@@ -167,13 +162,9 @@ pub(super) fn reserve_public_inputs<'a>(
     fees: impl IntoIterator<Item=&'a Funding>, replies: impl IntoIterator<Item=TransactionOutpoint>,
     spent: &mut HashSet<TransactionOutpoint>,
 ) -> CliResult {
-    check_unique_fees(fees, spent)?;
-    for point in replies {
-        if !spent.insert(point) {
-            return Err(error("finite series repeats a supplier response or fee input"));
-        }
-    }
-    Ok(())
+    super::admission::stage_inputs(spent, fees.into_iter().map(|fee| {
+        (fee.point, fee.output.value, fee.approved_fee_cap())
+    }), replies).map_err(error)
 }
 
 /// Re-read only named public fee records. Future records may be absent, but
@@ -644,17 +635,15 @@ impl JobGuard {
         if quote["p2OpeningDigest"]!=json!(opening_digest(&opening)?) {
             return Err(error("P2 opening changed after its native unsigned registration quote"));
         }
-        let fees=public_fees(&inputs)?;
-        misaka_cli::paid_hex64::check_fee_inputs(&view.state,&fees.iter().map(|(_,f)|f.clone()).collect::<Vec<_>>()).map_err(error)?;
-        for (_,fee) in fees {
-            if let Some(reason) = super::fee_input_hold(node,&fee).await? {
-                println!("{}",json!({"outcome":"follow_on_funding_pending","job":self.index,
-                    "point":fee.point,"selectedParent":view.parent,"reason":reason,"newSignatures":0,
-                    "resumeCondition":"same approved input selectable on the synchronized parent"}));
-                return Ok(Decision::Wait);
-            }
+        let fees: Vec<_> = public_fees(&inputs)?.into_iter().map(|(_, fee)| fee).collect();
+        misaka_cli::paid_hex64::check_fee_inputs(&view.state,&fees).map_err(error)?;
+        if let Some((point, reason)) = super::fee_inputs_hold(node, &fees).await? {
+            println!("{}",json!({"outcome":"follow_on_funding_pending","job":self.index,
+                "point":point,"selectedParent":view.parent,"reason":reason,"newSignatures":0,
+                "resumeCondition":"same approved input selectable on the synchronized parent"}));
+            return Ok(Decision::Wait);
         }
-        let extra=panel_fee_quotes(node,view,&inputs)?;
+        let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;
         check_quote_group_mass(&node.params,quote,&extra)?;
         let (ready,_)=self.prerequisites(node,view,head,Some(assignment),true).await?;
         if !ready {return Ok(Decision::Wait);}
@@ -898,10 +887,10 @@ async fn accepted_payment(node:&wallet::NodeView,view:&PalwStateCarriageVerified
         "nativeAcceptedSpend":proof,"inputValueAndScriptVerified":true,"historyBound":bound})))
 }
 
-fn panel_fee_quotes(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,inputs:&MinerInputs)->Result<Vec<Value>,CliError> {
+pub(super) fn panel_fee_quotes(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,signers:Option<&[super::panel_directions::Signer]>)->Result<Vec<Value>,CliError> {
     use kaspa_consensus_core::{config::Config,palw_state_v2::PalwBondKeyV2,palw_tb1::panel_payee,tx::UtxoEntry};
     use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature,MLDSA87VerificationKey};
-    let Some(signers)=&inputs.signers else{return Ok(Vec::new())};
+    let Some(signers)=signers else{return Ok(Vec::new())};
     // Dummy fixed-width signatures are used only by native unsigned Mass quoting.
     let key=MLDSA87VerificationKey::new([0;2592]);let signature=MLDSA87Signature::new([0;4627]);
     let config=Config::new(node.params.clone());
@@ -920,7 +909,7 @@ fn panel_fee_quotes(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,inp
     Ok(quotes)
 }
 
-fn check_quote_group_mass(params:&kaspa_consensus_core::config::params::Params,quote:&Value,extra:&[Value])->CliResult {
+pub(super) fn check_quote_group_mass(params:&kaspa_consensus_core::config::params::Params,quote:&Value,extra:&[Value])->CliResult {
     let fees=quote["feeQuotes"].as_array().ok_or_else(||error("native registration quote has no fee rows"))?;
     for axis in ["computeMass","transientMass","storageMass"] {
         let sum=fees.iter().chain(extra).try_fold(0u64,|sum,row|sum.checked_add(row[axis].as_u64()?))
@@ -956,7 +945,7 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
     let intent=misaka_cli::paid_registration::RegistrationIntent::from_bytes(&inputs.registration_bytes).map_err(error)?;
     match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref()) {
         Ok(mut quote)=>{
-            let extra=panel_fee_quotes(node,view,inputs)?;check_quote_group_mass(&node.params,&quote,&extra)?;
+            let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;check_quote_group_mass(&node.params,&quote,&extra)?;
             quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)
         }
         Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() =>
@@ -1058,6 +1047,22 @@ mod tests {
     }
 
     #[test]
+    fn job_mass_includes_pending_panel_directions_on_every_axis() {
+        let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let limit = params.max_block_mass;
+        let row = |mass: u64| json!({"computeMass":mass,"transientMass":mass,"storageMass":mass});
+        let quote = json!({"feeQuotes":[row(limit - 1)]});
+        check_quote_group_mass(&params, &quote, &[row(1)]).unwrap();
+        for axis in ["computeMass","transientMass","storageMass"] {
+            for invalid in [json!(2), json!(u64::MAX), Value::Null] {
+                let mut extra = row(1);
+                extra[axis] = invalid;
+                assert!(check_quote_group_mass(&params, &quote, &[extra]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn unsigned_input_inventory_includes_both_directions_of_cross_job_reuse() {
         let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
         let funding = |i| serde_json::from_value::<Funding>(json!({
@@ -1067,7 +1072,9 @@ mod tests {
         let mut first = HashSet::new();
         reserve_public_inputs([&funding(1)], [point(2), point(3)], &mut first).unwrap();
         for (fee, reply) in [(1,5), (2,5), (4,1), (4,3), (4,4), (4,6)] {
-            assert!(reserve_public_inputs([&funding(fee)], [point(reply),point(6)], &mut first.clone()).is_err());
+            let before = first.clone();
+            assert!(reserve_public_inputs([&funding(fee)], [point(reply),point(6)], &mut first).is_err());
+            assert_eq!(first, before);
         }
         reserve_public_inputs([&funding(4)], [point(5),point(6)], &mut first).unwrap();
         assert_eq!(first.len(),6);

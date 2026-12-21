@@ -1086,14 +1086,27 @@ impl MinerAuthorization {
     pub fn check_proposed_slot(&self, params: &Params, state: &PalwChainStateV2, close: &ExecCloseCarrier<'_>)
         -> Result<(), Box<dyn std::error::Error>> {
         let (bytes, registration) = close.proposed_registration(self.slot()).map_err(|e| format!("invalid proposed miner slot: {e:?}"))?;
-        let (owner, _, bond_key) = self.mining_actors(state)?;
+        self.check_slot_terms(params, state, bytes, registration).map(|_| ())
+    }
+
+    /// Match the owner's planned slot and price the future Original before
+    /// reserving a signature. The actual carrier is still checked on submission.
+    pub fn check_unsigned_slot(&self, params: &Params, state: &PalwChainStateV2, context: &[u8])
+        -> Result<(Hash64, Hash64, PalwBondKeyV2), Box<dyn std::error::Error>> {
+        let row = ExecRegistration::inspect_context(context).map_err(|e| format!("invalid unsigned miner slot: {e:?}"))?;
+        self.check_slot_terms(params, state, context.len(), row)
+    }
+
+    fn check_slot_terms(&self, params: &Params, state: &PalwChainStateV2, bytes: usize, registration: ExecRegistration<'_>)
+        -> Result<(Hash64, Hash64, PalwBondKeyV2), Box<dyn std::error::Error>> {
+        let (owner, producer, bond_key) = self.mining_actors(state)?;
         let bond = state.bond(&bond_key).ok_or("missing Original producer bond")?;
         if owner != actor_id(&ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner))
             || registration.beneficiary != bonded_beneficiary(&bond_key, bond.payout_payload) {
             return Err("proposed registration differs from authorized miner owner or producer beneficiary".into());
         }
         self.check_original_mass(params, bytes, registration.gc2_terms.map(|_| registration.job_tokens))?;
-        Ok(())
+        Ok((owner, producer, bond_key))
     }
 
     /// Price the miner's single-input, single-change Original carriers before paying for registration.

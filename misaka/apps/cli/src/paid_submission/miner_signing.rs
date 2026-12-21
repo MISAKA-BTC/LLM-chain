@@ -5,7 +5,7 @@ use super::{
     error,
     signing_journal::{self, Journal, Pending, Step, digest},
 };
-use crate::CliError;
+use crate::{CliError, CliResult};
 use kaspa_consensus_core::Hash64;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -29,6 +29,21 @@ impl Registration {
             return Err(error("protected stop: miner reservation lost its signed result"));
         }
         Ok(Some(parent))
+    }
+
+    /// Bind the payer grants before taking the signing reservation. A legacy
+    /// marker without these digests remains readable only via the saved step.
+    pub(super) fn bind_panel(path: &Path, pin: &mut Value, grants: &[Hash64], replay: bool) -> CliResult {
+        if replay {
+            let saved = signing_journal::read::<Value>(&path.with_extension("reserved"), 4096)?
+                .ok_or_else(|| error("missing protected miner reservation"))?;
+            let Some(prior) = saved["pin"].get("panelFunding") else { return Ok(()) };
+            if *prior != json!(grants) {
+                return Err(error("PANEL payer authorization changed after miner reservation"));
+            }
+        }
+        if !grants.is_empty() { pin["panelFunding"] = json!(grants); }
+        Ok(())
     }
 
     pub(super) fn reserve(path: &Path, pin: &Value, report: &Value) -> Result<(Self, Option<Value>), CliError> {
@@ -71,6 +86,28 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_panel_pins_survive_restart_and_reject_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("grant.json");
+        let base = json!({"parent":Hash64::from_u64_word(1)});
+        let grant = Hash64::from_u64_word(2);
+        let mut pin = base.clone();
+        Registration::bind_panel(&path, &mut pin, &[grant], false).unwrap();
+        let (fresh, _) = Registration::reserve(&path, &pin, &base).unwrap();
+        fresh.complete(&json!({"transactions":[]})).unwrap();
+        let mut replay = base.clone();
+        assert!(Registration::bind_panel(&path, &mut replay, &[], true).is_err());
+        assert!(Registration::bind_panel(&path, &mut replay, &[Hash64::default()], true).is_err());
+        Registration::bind_panel(&path, &mut replay, &[grant], true).unwrap();
+        assert_eq!(replay, pin);
+        let legacy = tmp.path().join("legacy.json");
+        Registration::reserve(&legacy, &base, &base).unwrap().0.complete(&json!({})).unwrap();
+        let mut old = base.clone();
+        Registration::bind_panel(&legacy, &mut old, &[grant], true).unwrap();
+        assert_eq!(old, base);
+    }
 
     #[test]
     fn miner_packet_survives_payee_failure_only_for_that_parent() {

@@ -25,6 +25,7 @@ pub(crate) mod assignment;
 pub(crate) mod miner_series;
 mod ordinary_capacity;
 mod first_exec;
+mod admission;
 mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]
@@ -222,17 +223,31 @@ async fn check_spendable_fee_input(node: &wallet::NodeView, input: &misaka_cli::
 }
 
 async fn fee_input_hold(node: &wallet::NodeView, input: &misaka_cli::paid_hex64::Funding) -> Result<Option<&'static str>, CliError> {
-    let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
-    let available = wallet::page_all(node, &address).await?;
-    if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
-        && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
-        return Ok(Some("fee input differs from a spendable wallet output"));
-    }
-    let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
-    let point = kaspa_rpc_core::RpcTransactionOutpoint::from(input.point);
-    if pending.iter().flat_map(|group| group.sending.iter().chain(&group.receiving))
-        .any(|entry| entry.transaction.inputs.iter().any(|tx_input| tx_input.previous_outpoint == point)) {
-        return Ok(Some("fee input already spent by a pending transaction"));
+    Ok(fee_inputs_hold(node, std::slice::from_ref(input)).await?.map(|(_, reason)| reason))
+}
+
+/// One wallet page walk and mempool lookup per payer script in this candidate.
+/// The caller rechecks the synchronized parent and template after this review.
+async fn fee_inputs_hold(
+    node: &wallet::NodeView, fees: &[misaka_cli::paid_hex64::Funding],
+) -> Result<Option<(kaspa_consensus_core::tx::TransactionOutpoint, &'static str)>, CliError> {
+    for (index, first) in fees.iter().enumerate() {
+        let script = &first.output.script_public_key;
+        if fees[..index].iter().any(|fee| &fee.output.script_public_key == script) { continue; }
+        let address = kaspa_txscript::extract_script_pub_key_address(script, node.params.prefix()).map_err(error)?;
+        let available = wallet::page_all(node, &address).await?;
+        let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
+        for input in fees[index..].iter().filter(|fee| &fee.output.script_public_key == script) {
+            if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
+                && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
+                return Ok(Some((input.point, "fee input differs from a spendable wallet output")));
+            }
+            let point = kaspa_rpc_core::RpcTransactionOutpoint::from(input.point);
+            if pending.iter().flat_map(|group| group.sending.iter().chain(&group.receiving))
+                .any(|entry| entry.transaction.inputs.iter().any(|tx_input| tx_input.previous_outpoint == point)) {
+                return Ok(Some((input.point, "fee input already spent by a pending transaction")));
+            }
+        }
     }
     Ok(None)
 }
@@ -2095,7 +2110,6 @@ async fn mine_authorized_assignment(
         Some(pin) => Some(pin.open(&node).await?),
         None => None,
     };
-    let ordinary_series = series.is_some() && guard.is_none();
     let mut series = series;
     let mut model = None;
     let mut poll_ms = 500;
@@ -2267,23 +2281,29 @@ async fn mine_authorized_assignment(
         // A series can remain connected across many maturity boundaries.
         // exec_candidate verified the synchronized virtual DAA and parent set.
         node.virtual_daa = daa;
-        if ordinary_series && reserved_parent.is_none() {
+        if reserved_parent.is_none() {
+            // Every new registration, including a single Job, must leave its
+            // Original, supplier replies and collateral independently usable.
+            let mut points: Vec<_> = intent.fee_authorizations().iter().map(|fee| fee.point).collect();
+            for signer in signers.iter_mut().flatten() {
+                if signer.funding_pin().is_none() { signer.reserve_funding()?; }
+                points.push(signer.read_funding()?.0.point);
+            }
+            miner.check_registration_funding(&view.state, points).map_err(error)?;
+        }
+        // Follow-on jobs apply this check together with their custody guard.
+        // Never require an already signed replay to spend fresh wallet inputs.
+        if guard.is_none() && reserved_parent.is_none() {
             let fees: Vec<_> = follow_on::authorized_fees(&intent, &miner, signers.as_deref())?
                 .into_iter().map(|(_, fee)| fee).collect();
             misaka_cli::paid_hex64::check_fee_inputs(&view.state, &fees).map_err(error)?;
-            let mut held = false;
-            for fee in &fees {
-                if let Some(reason) = fee_input_hold(&node, fee).await? {
-                    println!("{}", serde_json::json!({"outcome":"job_funding_pending","assignment":assignment,
-                        "point":fee.point,"sink":tip,"candidateDaa":daa,"reason":reason,
-                        "resumeCondition":"same approved input selectable on the synchronized parent",
-                        "newSignatures":0}));
-                    held = true;
-                    break;
-                }
-            }
+            let held = fee_inputs_hold(&node, &fees).await?;
             if worker_view(&node).await? != observed { continue; }
-            if held {
+            if let Some((point, reason)) = held {
+                println!("{}", serde_json::json!({"outcome":"job_funding_pending","assignment":assignment,
+                    "point":point,"sink":tip,"candidateDaa":daa,"reason":reason,
+                    "resumeCondition":"same approved input selectable on the synchronized parent",
+                    "newSignatures":0}));
                 // A mempool reservation may clear at an unchanged parent.
                 last_view = None;
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -2343,7 +2363,7 @@ async fn mine_authorized_assignment(
         }
         miner.check_supplier_sequence(&node.params, &view.state, daa).map_err(error)?;
         if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }
-        let pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
+        let mut pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
             "parent":tip, "stateAt":view.parent, "root":view.committed_root, "blue":blue, "daa":daa,
             "slot":intent.slot(), "opening":signing_journal::digest(&opening)?});
         // Opening lookup and follow-on review can span a merge. Do not
@@ -2353,22 +2373,27 @@ async fn mine_authorized_assignment(
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         }
-        for signer in signers.iter().flatten().filter(|s| s.funding_pin().is_some()) {
-            signer.read_funding()?;
-        }
+        let grants = signers.iter_mut().flatten().map(panel_directions::Signer::reserve_funding)
+            .collect::<Result<Vec<_>, _>>()?;
+        miner_signing::Registration::bind_panel(journal, &mut pin, &grants, reserved_parent.is_some())?;
         let mut reserved = None;
-        let mut packet = match request.sign_reserved_with_directions(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
-            snapshot, opening.as_ref(), model.as_ref(), |report, retained| {
-                // A shared EXEC gets its directions from the assembling producer.
-                // Existing reservations retain their original recovery checks.
-                if !shared_exec && reserved_parent.is_none() && node.params.isolated_gc2_profile_at(daa).is_none()
-                    && report["requiresPanelPayees"].as_bool() == Some(true)
-                {
-                    let actors = miner.mining_actors(&view.state)?;
-                    panel_directions::check_before_registration(
-                        &node.params, &view.state, daa, report, &rounds.exec().chain_id, retained,
-                        signers.as_deref().unwrap_or_default(), actors,
-                    ).map_err(|e| e.msg)?;
+        let mut packet = match request.sign_admitted(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+            snapshot, opening.as_ref(), model.as_ref(), |report, retained, context| {
+                if reserved_parent.is_none() {
+                    let actors = miner.check_unsigned_slot(&node.params, &view.state, context)?;
+                    // The assembling producer prices shared drafts as an entire batch.
+                    if !shared_exec {
+                        let extra = follow_on::panel_fee_quotes(&node, &view, signers.as_deref()).map_err(|e| e.msg)?;
+                        follow_on::check_quote_group_mass(&node.params, report, &extra).map_err(|e| e.msg)?;
+                        if node.params.isolated_gc2_profile_at(daa).is_none()
+                            && report["requiresPanelPayees"].as_bool() == Some(true)
+                        {
+                            panel_directions::check_before_registration(
+                                &node.params, &view.state, daa, report, &rounds.exec().chain_id, retained,
+                                signers.as_deref().unwrap_or_default(), actors,
+                            ).map_err(|e| e.msg)?;
+                        }
+                    }
                 }
                 let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
                 reserved = Some(stage);
