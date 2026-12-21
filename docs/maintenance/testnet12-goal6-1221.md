@@ -16,6 +16,7 @@
 | `a844562760` | 隔離4台のCLIで既存のSLH検証gas、登録・支出境界、復旧席数を照合。重複設定や真偽値と数値の混同を拒否。WASMに2^53超のnonce、JSON精度欠落、重複項目、128 bit超のgas総額を追加。 |
 | `cb2cceea23` | 隔離native移行台帳のwrite_checkpointとrestore_checkpoint。受理順に保存した収録点と本文digestを、独立した選択履歴、元署名、基準・選択UTXO、権利照会で再検証。二件の順序逆転、切詰め、余剰、改変、誤枝、署名不一致、読取不能を拒否。 |
 | `b6da188ade` | `wallet falcon call --owner OWNER --manifest INPUT --quote-only` は選択状態を照合し最大引落額と検証量をJSON表示。`--secret` と `--submit` の併用をそれぞれ拒否する。 |
+| `7eb4a826b6` | 隔離v6の市場集計RPCをCLIと4台観測に接続。認証済み親の時計と選択先端の照合を追加。 |
 
 ## 市場の経路と期待結果
 
@@ -31,6 +32,15 @@ RFC-0016 §11.1–11.8、ADR-0016。対象は隔離paid devnetのlisting-clob-v1
 | FIFO `full_book_bulk_restore_matches_incremental_fifo_and_releases`、`capped_fifo_prevents_self_trade_and_keeps_partial_priority` | 同値・逆順IDのmakerを保存順から復元。最良価格、受付順位、部分約定の残順位、自家約定防止を照合。8枠使用時に9件目の未約定を拒否し、残枠を消費しない即時約定を許す。対向上限超過・nonce再使用は部分変更なし。previewと適用の同じmaker走査を比較。 |
 | 資産 `all_markets_reserve_before_admission`、`cross_market_and_cancel_do_not_net_unsettled_income` | 売り全量のPOSITION、買い上限額を事前拘束。別市場、取消、差替、同一原資の再利用、未決済収入の先取りを試す。選択親ごとに注文、残量、価格段、所有者別予約、支払先、手数料、実消却額を突合。観測した一意のwallet残高と売り拘束量の和はholderAtoms以下。 |
 | 復元・実動（担当1） | 同じ入力を4台へ与え、境界前後のDB中断・restart・reorg・Pruned/Archival IBDで選択ブロック、root、板、順位、予約、約定、支払とreceiptを比較。欠落・重複・期限切れ・索引破損を拒否。再実行による二重支払なし。 |
+
+隔離v6ではCLIとRPCを同じ版に揃える。`getPalwFenceSchedule` の `view=moe3-listing-v1` と
+`key=TIP/MODEL` で選択先端の仮の市場集計を読む。個別注文や未署名の注文内容は問い合わせない。
+`listing_read_requires_only_tip_and_market` は余分なキー・ゼロIDを拒否する。
+CLIはPOSITIONの親とroot、paramsId、DAA、開設点、上場回を照合し、認証済み親から再計算した取消停止・受付終了・期限・連続板移行に反する場合は署名前に停止する。
+親と先端が異なる回を指すときは後続ヘッダーで新しい回が確認できるまで待つ。未対応RPCでも停止する。選択先端の応答で合意検証を代替しない。
+4台観測は各先端の集計と、直後の子ヘッダーから再取得した同じ状態の集計を比較する。
+`test_named_orders_and_market_use_identical_witness` と `test_selected_market_must_match_the_committing_child` が対象。
+旧記録の再読込には当時の仮の応答を要求しない。
 
 両段階とも `batch::close` / `venue::continuous::execute` → CLOSE receipt → `mdc::enqueue(builder,trial,daa,id,burn)`。
 同一journalで実消却済み分を渡す。HEIGHT、leg=0の一意性、保護prefixと成熟後の会計は担当5。発行会計の変更なし。
@@ -78,7 +88,7 @@ UTXOはML-DSA-87を維持。通常Account/EVMの切替後はFalcon-padded-512固
 
 ## 実行記録と未実行コマンド
 
-担当6の軽量検査は次のとおり。Python 3.14.6で順に52件、4件、5件、32件の計93件合格。移行準備の既存コードはzip(strict=True)を使用し、Mac標準Python 3.9.6では32件中1 failure・1 errorとなったため、既設の3.14で再検証した。JSは構文のみ。Rustは変更22ファイルのrustfmt構文読取のみ。
+担当6の軽量検査は次のとおり。Python 3.14.6で順に53件、4件、5件、32件の計94件合格。市場集計照会に未対応の模擬RPCを更新し、再実行で合格。移行準備の既存コードはzip(strict=True)を使用し、Mac標準Python 3.9.6では32件中1 failure・1 errorとなったため、既設の3.14で再検証した。JSは構文のみ。Rustは変更25ファイルのrustfmt構文読取のみ。
 
 ```sh
 p=/opt/homebrew/bin/python3
@@ -88,6 +98,9 @@ p=/opt/homebrew/bin/python3
 (cd scripts/ops && "$p" -B -m unittest test_testnet12_pq_prepare test_testnet12_pq_migration_inputs test_testnet12_pq_recovery_inputs)
 node --check wasm/tests/t12-falcon.cjs
 git diff --check 6ba4408616
+git diff --name-only 6ba4408616 -- '*.rs' | while IFS= read -r f; do
+    rustfmt --edition 2024 --config skip_children=true --emit stdout "$f" >/dev/null || exit 1
+done
 ```
 
 以下は担当1の未実行候補。固定版・features・容量・共有targetを確認して直列実施。署名を伴う試験は許可済みの隔離試験条件が揃った場合だけ実施する。
@@ -95,6 +108,7 @@ CORE_TESTは対応するlib試験実行物、SDK_NODEは同じ版から作成し
 
 ```sh
 cargo test --locked --offline -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_model_market_v1::moe3::auction:: palw_state_v2::moe3_order:: config::params::pq_fence:: pq_accounts:: mldsa87_primitives:: --test-threads=1
+cargo test --locked --offline -p kaspa-rpc-service --lib -- listing_read_requires_only_tip_and_market --test-threads=1
 cargo test --locked --offline -p misaka-pq-auth --lib -- market_cache:: evm:: --test-threads=1
 cargo test --locked --offline -p kaspa-evm --lib -- falcon_cutover_preserves_sender_and_nonce_and_replays_once pq_positive_tip_rejects_the_whole_merge_without_changing_the_parent pq_candidate_and_accepted_trace_match_the_authorized_block --test-threads=1
 cargo check --locked --offline -p kaspa-consensus --features evm
