@@ -9,6 +9,7 @@ const ORIGIN: u64 = 18_400;
 const SPAN: u64 = 720;
 const FIRST: u64 = (FROM - ORIGIN) / SPAN;
 const PRICE: u64 = PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI;
+pub(crate) const EXEC_V4_MAX_PRICES: u64 = 7;
 pub(crate) const EXEC_V4_LEADS: u64 = 1;
 pub(crate) const EXEC_V4_EPOCHS: u64 = 2;
 
@@ -63,7 +64,7 @@ impl Testnet12Fence {
             // post-Final policy. Do not commit the legacy escrow as its price.
             return keyed64(
                 b"MISAKA/Testnet12/first-lead/v4",
-                &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS)), b"post-final/max_reward_sompi"],
+                &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
             );
         }
         keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])

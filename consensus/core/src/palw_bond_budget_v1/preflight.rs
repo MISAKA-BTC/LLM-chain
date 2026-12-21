@@ -224,6 +224,7 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
+    exec: Option<(&'a PalwChainStateV2, first_lead::Testnet12Fence, u64, Option<u64>)>,
     migration: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<BTreeMap<Hash64, u64>>, &'static str>,
     rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64, Option<&BTreeMap<Hash64, u64>>) -> Result<Option<first_lead::Rule>, &'static str>,
     mirror: &'a PalwBondBudgetMirrorV1,
@@ -243,6 +244,9 @@ impl Projection<'_> {
         let rule = (self.rule)(b, daa, None)?;
         let plan = |model| rule.as_ref().and_then(|r| r.plans.iter().find(|p| p.model == model));
         let dedicated = |t: &Target| {
+            if !t.user_escrow && t.block_units == 0 && self.exec.is_some() {
+                return first_exec::matches(b, t.model, t.reward_sompi);
+            }
             !t.user_escrow
                 && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
                 && plan(t.model).is_some_and(|p| p.reward_sompi == t.reward_sompi && p.usable(b, daa))
@@ -286,6 +290,7 @@ impl Projection<'_> {
                 || (!target.is_some_and(dedicated)
                     && (reward.as_ref().is_some_and(|r| r.shortage > 0) || blocks.as_ref().is_some_and(|r| r.shortage > 0)));
             let first_lead = match (target, &blocks, &reward) {
+                (Some(t), _, _) if t.block_units == 0 && self.exec.is_some() => None,
                 (Some(t), Some(units), Some(funds)) if !t.user_escrow => {
                     let block_units = PALW_BUDGET_BLOCK_UNIT_V1;
                     let accrued = first_lead::ordinary(
@@ -552,6 +557,8 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
+        exec: params.first_lead_testnet12.filter(|f| f.exec_v4()).zip(params.first_lead_policy)
+            .map(|(f, card)| (state, f, card.lead_reward, network.palw_current_protocol_cut())),
         migration: &|book, index| if let Some(fence) = params.first_lead_testnet12 {
             first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
         } else {
@@ -596,6 +603,12 @@ impl Projection<'_> {
         }
         next.assignments.clone_from(&budget.assignments);
         next.accrue(carve, &mut vec![]);
+        if let Some((state, fence, price, cut)) = self.exec {
+            // Only the concrete selected edge may earn another carve. Never
+            // manufacture future income in the hypothetical capital rolls.
+            next.claims.clone_from(&budget.claims);
+            first_exec::tick(&mut next, state, self.mirror, fence, price, daa, cut, carve, &mut vec![])?;
+        }
         if let Some(rule) = (self.rule)(&next, daa, None)? {
             rule.apply(&mut next, self.mirror, daa, |m| (self.authorized)(m, daa), &mut vec![])?;
         }
@@ -677,6 +690,7 @@ mod tests {
     }
     fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
         Projection {
+            exec: None,
             migration: &|_, _| Ok(None),
             rule: &|_, _, _| Ok(None),
             mirror: m,

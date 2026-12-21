@@ -16452,6 +16452,7 @@ fn apply_palw_transition_v7_inner(
         gc2_certification::fold(&mut builder,parent,*ctx,receipt)?;
         gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,receipt,evidence.as_ref())?;
     }
+    common_admission::finish_listings(&mut builder, ctx)?;
     gc2_panel_v2::sweep_one(&mut builder, parent, ctx.daa_score)?;
     // G14 lane court-f02 (RFC-0026 F02 / ADR-0192 A): this accepting block's actual reserved court service supply, after every
     // object (so the block's own unreserved court spend is known). Dormant: past `palw_tir_public_conviction_v1` with a pinned

@@ -704,7 +704,10 @@ pub fn palw_model_allocation_with_network_v1(
         }
         (None, _) => (Vec::new(), 0),
     };
-    if model.is_some() && rows.is_empty() && engine.is_some() {
+    let exec_pool = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::pool_view(
+        b, model, roll_pending, PALW_USER_STATUS_ROWS_V1,
+    ));
+    if model.is_some() && rows.is_empty() && engine.is_some() && exec_pool.is_none() {
         return None;
     }
     let mut result = budget_doc(
@@ -727,6 +730,13 @@ pub fn palw_model_allocation_with_network_v1(
             "models": rows,
         }),
     );
+    if let Some(pool) = exec_pool {
+        result["firstExecPool"] = pool;
+        if model.is_some() && result["models"].as_array().is_some_and(Vec::is_empty) {
+            result["modelCount"] = json!(0);
+            result["truncated"] = json!(false);
+        }
+    }
     if let Some(pool) = first_pool {
         result["firstLeadPool"] = pool;
     }

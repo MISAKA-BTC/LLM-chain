@@ -617,7 +617,43 @@ pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
     if head != Some((point.block, position)) {
         builder.write_kernel_row_encoded_v1(TABLE, OPENING_HEAD, Some(&(point.block, position)))?;
     }
-    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&position))
+    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&position))?;
+    Ok(())
+}
+
+// This path is limited to a first MAD2 YES. Moving an old market,
+// reapproval and genesis installation must not recreate a first right.
+fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
+    model: Hash64, generation: u64) -> Result<(), PalwStateV2Error> {
+    note_opening(builder, point, model)?;
+    if generation == 1 && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa) {
+        let position = builder.state.first_lead_market_position(model)
+            .ok_or(PalwStateV2Error::DeltaMismatch("missing first EXEC opening position"))?;
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |b, _, j| {
+            crate::palw_bond_budget_v1::first_exec::on_opening(b, model, position, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
+    Ok(())
+}
+
+/// Assign only after the last accepted opening. Simultaneous listings
+/// compete by model ID, never by object order. The pre-block tick already
+/// credited this block's actual worker carve.
+pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
+    let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    else { return Ok(()) };
+    let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
+    if !head.is_some_and(|(block, _)| block == point.block) { return Ok(()) }
+    let params = builder.params;
+    let mirror = params.bond_budget().ok_or(PalwStateV2Error::InvalidParams("missing EXEC budget"))?;
+    let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
+    let cut = builder.extras.current_protocol_cut;
+    let n = builder.state.bond_budget().map_or(0, |b| b.models.len());
+    builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n), |book, state, j| {
+        crate::palw_bond_budget_v1::first_exec::tick(book, state, mirror, fence, price, point.daa_score, cut, 0, j)
+    })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
+        .map_err(PalwStateV2Error::InvalidParams)
 }
 
 pub(super) fn activate_genesis_models(
@@ -700,7 +736,7 @@ pub(super) fn apply_registration(
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
         super::moe3_order::batch::venue::opened(builder, point, model)?;
-        note_opening(builder, point, model)?;
+        note_admitted_opening(builder, point, model, vote.proposal.generation)?;
     }
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
@@ -758,7 +794,7 @@ pub(super) fn record_decision(
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
                 super::moe3_order::batch::venue::opened(builder, point, model)?;
-                note_opening(builder, point, model)?;
+                note_admitted_opening(builder, point, model, vote.proposal.generation)?;
             }
         }
         // Reapproval on an already initialized market leaves inventory, balances,

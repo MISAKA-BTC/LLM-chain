@@ -1,4 +1,4 @@
-//! RFC-0012 §3.4. A first EXEC reservation is never a payment.
+//! RFC-0012 §3.5. A first EXEC reservation is never a payment.
 //! Auxiliary model rows share the existing journal, undo and carriage.
 use super::*;
 use crate::palw_state_v2::PalwChainStateV2;
@@ -6,6 +6,8 @@ type Row = PalwModelBudgetRowV1;
 type Book = PalwBondBudgetStateV1;
 type Writes = Vec<PalwBudgetWriteV1>;
 const MARKER: u64 = u64::MAX - 3;
+// Only a new authenticated opening can create this kind of record.
+const NEW_LISTING: u64 = u64::MAX - 4;
 const WAIT_READY: u64 = u64::MAX;
 const QUEUED: u128 = 0;
 const USED: u128 = u128::MAX;
@@ -26,7 +28,7 @@ fn row(epoch: u64, id: Hash64, capital: u128) -> Row {
     Row { epoch, weight: PalwAllocationWeightV1::from_le_bytes(id.as_bytes()), capital, reserved_sompi: MARKER }
 }
 pub(super) fn is_record(r: &Row) -> bool {
-    r.reserved_sompi == MARKER
+    matches!(r.reserved_sompi, MARKER | NEW_LISTING)
 }
 fn put_row(b: &mut Book, k: Hash64, r: Row, j: &mut Writes) {
     if b.models.get(&k) != Some(&r) {
@@ -40,6 +42,11 @@ pub(super) fn deduction(b: &Book, epoch: u64) -> u64 {
     b.models.get(&pool()).filter(|r| is_record(r) && r.epoch == epoch).map_or(0, |r| r.capital as u64)
 }
 fn eligible(b: &Book, id: Hash64, epoch: u64) -> bool {
+    // A first paid slot has its own previously funded allocation. No
+    // registrant capital is pledged for it. The funding bond must still sign.
+    if entry(b, id).is_some_and(|r| r.reserved_sompi == NEW_LISTING && r.capital < LAPSED) {
+        return true;
+    }
     b.models.get(&id).is_some_and(|r| r.epoch == epoch && !Book::is_allocation_aux_row_v1(r) && r.capital > 0 && !r.weight.is_zero())
 }
 fn funded(r: &Row) -> bool {
@@ -53,6 +60,16 @@ fn enroll(b: &mut Book, id: Hash64, rank: u64, used: bool, j: &mut Writes) {
         put_row(b, key(id), row(rank, id, if used { USED } else { QUEUED }), j);
     }
 }
+pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes) -> Result<(), &'static str> {
+    let rank = position.checked_add(7).ok_or("first EXEC market position overflow")?;
+    if !b.models.contains_key(&key(id)) {
+        let mut r = row(rank, id, QUEUED);
+        r.reserved_sompi = NEW_LISTING;
+        put_row(b, key(id), r, j);
+    }
+    Ok(())
+}
+
 pub fn census_digest(block: Hash64, daa: u64, cohort: &[(u64, Hash64)], unused: u8) -> Hash64 {
     keyed64(b"MISAKA/first-exec/census/v1", &[&enc(&(block, daa, cohort, unused))])
 }
@@ -112,6 +129,24 @@ fn migrate(
         enroll(b, id, rank, spent, j);
     }
 }
+// A previous generation's receipt cannot open a new reservation clock.
+fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
+    let (id, plan) = if let Some(round) = state.tb1_current_common_handover()? {
+        let Some(receipt) = state.tb1_common_handover(round)? else { return Ok(false) };
+        if receipt.round() != round {
+            return Ok(false);
+        }
+        (receipt.assignment, receipt.plan)
+    } else if let Some(receipt) = state.tb1_common_initial_recovery()? {
+        (receipt.terms.assignment(), receipt.terms.plan)
+    } else {
+        return Ok(false);
+    };
+    let exec = &plan.rounds[0];
+    Ok(now < exec.release_from_daa
+        && state.last_point().is_some_and(|pt| pt.blue_score < exec.vss_and_freeze_blue[5])
+        && state.tb1_common_joint_ready(id)?.is_some_and(|r| r.plan == id))
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tick(
     b: &mut Book,
@@ -138,23 +173,8 @@ pub(crate) fn tick(
     if !b.models.contains_key(&pool()) {
         migrate(b, state, mirror, f, now, cut, j);
     }
-    let ready = match state.tb1_common_initial_recovery().map_err(|_| "invalid TB1 initial recovery")? {
-        Some(receipt) => {
-            state.tb1_common_joint_ready(receipt.terms.assignment()).map_err(|_| "invalid common Ready")?.is_some()
-                || state.tb1_successor_joint_ready().map_err(|_| "invalid successor Ready")?.is_some()
-        }
-        None => false,
-    };
-    advance(
-        b,
-        epoch.index,
-        price,
-        carve,
-        ready,
-        |id| state.first_lead_market_position(id).and_then(|r| r.checked_add(7)),
-        |id| state.model_mining_authorized_at_cut(id, now, cut),
-        j,
-    )
+    let ready = current_ready(state, now).map_err(|_| "invalid selected TB1 service")?;
+    advance(b, epoch.index, price, carve, ready, |_| None, |id| state.model_mining_authorized_at_cut(id, now, cut), j)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,7 +194,11 @@ fn advance(
         return Err("first EXEC pool conflict");
     }
     let roll = prior.is_none_or(|p| p.epoch < epoch);
-    let mut control = prior.filter(|_| !roll).unwrap_or_else(|| row(epoch, Hash64::default(), 0));
+    let mut control = prior.filter(|_| !roll).unwrap_or_else(|| {
+        // The high half is a single unassigned slot. Carry it exactly once.
+        let bank = prior.map_or(0, |p| p.capital >> 64);
+        row(epoch, Hash64::default(), bank << 64)
+    });
     if roll {
         let new: Vec<_> = b
             .models
@@ -186,10 +210,18 @@ fn advance(
             enroll(b, id, rank, false, j);
         }
     }
+    // The standby may refill after assignment, including in the same epoch.
+    // Bound diversion even if several markets open in a burst.
+    let limit = price.checked_mul(first_lead::t12::EXEC_V4_MAX_PRICES).ok_or("first EXEC cap overflow")?;
+    let carve = carve.min(limit.saturating_sub(control.capital as u64));
+    let chosen = model(&control);
+    if chosen != Hash64::default() && entry(b, chosen).is_some_and(|r| funded(&r) || r.capital >= LAPSED) {
+        control.weight = PalwAllocationWeightV1::ZERO;
+    }
     let mut choice = None;
     let mut updates = Vec::new();
     for (k, r) in b.models.iter().filter(|(_, r)| is_record(r) && r.capital < LAPSED) {
-        if *k == pk || (!roll && r.capital == QUEUED) {
+        if *k == pk || (model(&control) != Hash64::default() && r.capital == QUEUED) {
             continue;
         }
         let id = model(r);
@@ -215,29 +247,48 @@ fn advance(
     for (k, r) in updates {
         put_row(b, k, r, j);
     }
+    // Only newly realized worker capital may replenish this reserve. A
+    // previous epoch's unused prefunding remains outside ordinary balances.
+    let mut bank = (control.capital >> 64) as u64;
+    let mut debit = control.capital as u64;
     if let Some((_, _, id)) = choice {
-        control = row(epoch, id, 0);
-        if entry(b, id).is_some_and(|r| r.capital == QUEUED) {
-            put_row(b, key(id), row(WAIT_READY, id, u128::from(price) << 64), j);
+        control.weight = PalwAllocationWeightV1::from_le_bytes(id.as_bytes());
+        let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
+        if r.capital == QUEUED {
+            r.epoch = WAIT_READY;
+            r.capital = (u128::from(price) << 64) | u128::from(bank);
+            bank = 0;
+            if ready && funded(&r) {
+                r.epoch = epoch;
+            }
+            put_row(b, key(id), r, j);
         }
     }
     let id = model(&control);
-    if let Some(mut r) = entry(b, id).filter(|r| r.capital > 0 && r.capital < LAPSED && !funded(r)) {
+    let take = if id == Hash64::default() {
+        let n = carve.min(price.checked_sub(bank).ok_or("first EXEC excess bank")?);
+        bank += n;
+        n
+    } else if let Some(mut r) = entry(b, id).filter(|r| r.capital > 0 && r.capital < LAPSED && !funded(r)) {
         let target = (r.capital >> 64) as u64;
-        if target != price {
+        if target != price || bank != 0 {
             return Err("changed first EXEC price");
         }
-        let take = carve.min(target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?);
-        r.capital += u128::from(take);
-        control.capital += u128::from(take);
-        if control.capital > u128::from(b.header.allocation.ok_or("missing first EXEC allocation")?.accrued_sompi) {
-            return Err("first EXEC exceeds worker carve");
-        }
+        let n = carve.min(target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?);
+        r.capital += u128::from(n);
         if ready && funded(&r) {
             r.epoch = epoch;
         }
         put_row(b, key(id), r, j);
+        n
+    } else {
+        0
+    };
+    debit = debit.checked_add(take).ok_or("first EXEC overflow")?;
+    if debit > b.header.allocation.ok_or("missing first EXEC allocation")?.accrued_sompi {
+        return Err("first EXEC exceeds worker carve");
     }
+    control.capital = (u128::from(bank) << 64) | u128::from(debit);
     put_row(b, pk, control, j);
     Ok(())
 }
@@ -266,14 +317,11 @@ impl PalwBondBudgetStateV1 {
         origin: PalwBudgetOriginV1,
         j: &mut Writes,
     ) -> Result<Option<u64>, PalwBudgetRefusalV1> {
-        let Some(r) = entry(self, id) else { return Ok(None) };
         let Some(e) = self.header.allocation else { return Ok(None) };
-        if !live(&r, e.index)
-            || !eligible(self, id, e.index)
+        if !matches(self, id, ask.reward_sompi)
             || !matches!(origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. })
             || ask.block_units != 0
             || ask.final_weight != 0
-            || ask.reward_sompi != r.capital as u64
         {
             return Ok(None);
         }
@@ -308,6 +356,43 @@ impl PalwBondBudgetStateV1 {
         mark_used(self, id, e.index, j);
         Ok(Some(first_lead::DEDICATED_DEBIT))
     }
+}
+
+/// Keep new listings visible before the first ordinary model allocation.
+pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool, limit: usize) -> Option<serde_json::Value> {
+    let e = b.header.allocation?;
+    let pk = pool();
+    let r = b.models.get(&pk).filter(|r| is_record(r) && r.epoch == e.index)?;
+    let mut items = Vec::new();
+    let mut count = 0usize;
+    for (k, record) in b.models.iter().filter(|(_, x)| is_record(x)) {
+        if *k == pk {
+            continue;
+        }
+        let id = model(record);
+        if selected.is_some_and(|want| *want != id) {
+            continue;
+        }
+        count += 1;
+        if items.len() < limit {
+            let mut item = view(b, id, roll_pending)?;
+            item["model"] = serde_json::json!(id);
+            items.push(item);
+        }
+    }
+    if selected.is_some() && count == 0 {
+        return None;
+    }
+    Some(serde_json::json!({
+       "epoch":e.index,"standbySompi":(r.capital>>64) as u64,
+       "deductedSompi":r.capital as u64,"ordinaryAccruedSompi":e.accrued_sompi.saturating_sub(r.capital as u64),
+       "truncated":count>items.len(),"count":count,"models":items
+    }))
+}
+
+pub(super) fn matches(b: &Book, id: Hash64, reward: u64) -> bool {
+    let Some(e) = b.header.allocation else { return false };
+    entry(b, id).is_some_and(|r| live(&r, e.index) && eligible(b, id, e.index) && reward == r.capital as u64)
 }
 
 pub(crate) fn view(b: &Book, id: Hash64, roll_pending: bool) -> Option<serde_json::Value> {
@@ -369,6 +454,94 @@ mod tests {
         advance(b, e, 5, carve, ready, |_| Some(1), |_| true, &mut vec![]).unwrap();
     }
     #[test]
+    fn first_exec_standby_funds_listing_without_an_assignment_or_daa_step() {
+        let (_, mut b) = book();
+        let id = h(9);
+        let e = b.header.allocation.unwrap().index;
+        assert!(b.model_row(&id).is_none());
+        b.accrue(9, &mut vec![]);
+        advance(&mut b, e, 5, 9, true, |_| None, |_| true, &mut vec![]).unwrap();
+        assert_eq!(deduction(&b, e), 5);
+        on_opening(&mut b, h(10), 0, &mut vec![]).unwrap();
+        on_opening(&mut b, id, 0, &mut vec![]).unwrap();
+        advance(&mut b, e, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        let winner = id.min(h(10));
+        assert_eq!(view(&b, winner, false).unwrap()["budgetReady"], true);
+        assert_eq!(entry(&b, id.max(h(10))).unwrap().capital, QUEUED);
+        assert_eq!(deduction(&b, e), 5);
+        assert_eq!(b.model_available(&winner), 0);
+        let status = pool_view(&b, Some(&winner), false, 1).unwrap();
+        assert_eq!(status["models"][0]["budgetReady"], true);
+        assert_eq!(status["standbySompi"], 0);
+        assert_eq!(status["ordinaryAccruedSompi"], 4);
+        b.accrue(5, &mut vec![]);
+        advance(&mut b, e, 5, 5, true, |_| None, |_| true, &mut vec![]).unwrap();
+        assert_eq!(view(&b, id.max(h(10)), false).unwrap()["budgetReady"], true);
+        assert_eq!(deduction(&b, e), 10);
+        mark_used(&mut b, winner, e, &mut vec![]);
+        on_opening(&mut b, winner, 1, &mut vec![]).unwrap();
+        assert_eq!(entry(&b, winner).unwrap().capital, USED);
+    }
+    #[test]
+    fn first_exec_standby_is_bounded_and_cannot_be_refilled_from_prior_ordinary_income() {
+        let (_, mut b) = book();
+        let epoch = b.header.allocation.unwrap().index;
+        b.accrue(100, &mut vec![]);
+        for i in 1..=10 {
+            let id = h(1000 + i);
+            on_opening(&mut b, id, i, &mut vec![]).unwrap();
+            b.accrue(9, &mut vec![]);
+            advance(&mut b, epoch, 5, 9, true, |_| None, |_| true, &mut vec![]).unwrap();
+            assert_eq!(deduction(&b, epoch), i.min(7) * 5);
+            assert_eq!(view(&b, id, false).unwrap()["budgetReady"], i <= 7);
+            assert!(b.header.allocation.unwrap().accrued_sompi - deduction(&b, epoch) >= 100);
+        }
+        let before = b.clone();
+        advance(&mut b, epoch, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        assert_eq!(b, before);
+    }
+    #[test]
+    fn first_exec_stopped_market_and_ordinary_use_cannot_reopen() {
+        let (_, mut b) = book();
+        let id = h(90);
+        let epoch = b.header.allocation.unwrap().index;
+        on_opening(&mut b, id, 0, &mut vec![]).unwrap();
+        b.accrue(5, &mut vec![]);
+        advance(&mut b, epoch, 5, 5, true, |_| None, |_| false, &mut vec![]).unwrap();
+        assert_eq!(view(&b, id, false).unwrap()["budgetReady"], false);
+        advance(&mut b, epoch, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        assert_eq!(view(&b, id, false).unwrap()["budgetReady"], true);
+        advance(&mut b, epoch, 5, 0, true, |_| None, |_| false, &mut vec![]).unwrap();
+        on_opening(&mut b, id, 1, &mut vec![]).unwrap();
+        assert_eq!(view(&b, id, false).unwrap()["status"], "expired");
+        mark_used(&mut b, h(91), epoch, &mut vec![]);
+        on_opening(&mut b, h(91), 2, &mut vec![]).unwrap();
+        assert_eq!(view(&b, h(91), false).unwrap()["status"], "used");
+    }
+    #[test]
+    fn first_exec_prefunded_job_transfers_at_the_listing_daa() {
+        let (p, mut b) = book();
+        let epoch = b.header.allocation.unwrap().index;
+        let id = h(89);
+        let price = 444_562_014_000;
+        b.accrue(price, &mut vec![]);
+        advance(&mut b, epoch, price, price, true, |_| None, |_| true, &mut vec![]).unwrap();
+        assert_eq!(pool_view(&b, None, false, 1).unwrap()["standbySompi"], price);
+        on_opening(&mut b, id, 1, &mut vec![]).unwrap();
+        advance(&mut b, epoch, price, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: 1520, offer: h(71), source_anchor: h(72) };
+        let ask = PalwBudgetAskV1 { reward_sompi: price, liability_sompi: 1_778_248_056_000, ..Default::default() };
+        assert_eq!(b.model_available(&id), 0);
+        let mut j = vec![];
+        assert_eq!(
+            b.reserve_first_exec_v1(&p, crate::constants::MAX_SOMPI, h(22), bond(), id, 1440, ask, origin, &mut j),
+            Ok(Some(u64::MAX))
+        );
+        assert_eq!(b.claim_row(&h(22)).unwrap().reserved.reward_sompi, price);
+        assert_eq!(deduction(&b, epoch), price);
+        assert_eq!(view(&b, id, false).unwrap()["status"], "used");
+    }
+    #[test]
     fn first_exec_partial_before_roll_then_wait_for_tb1_and_expire_once() {
         let (_, mut b) = book();
         b.accrue(100, &mut vec![]);
@@ -393,7 +566,7 @@ mod tests {
         roll(&mut b, 5);
         step(&mut b, 2, true);
         assert!(live(&entry(&b, id).unwrap(), 5));
-        assert_eq!(deduction(&b, 5), 0);
+        assert_eq!(deduction(&b, 5), 2); // standby for a future opening
         roll(&mut b, 6);
         step(&mut b, 5, true);
         assert_eq!(entry(&b, id).unwrap().capital, LAPSED);
