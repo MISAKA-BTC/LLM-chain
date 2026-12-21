@@ -6,7 +6,7 @@ import testnet12_tb1_initial_review as initial
 import testnet12_tb1_rc3 as rc
 from testnet12_mad2_handoff import same
 from testnet12_public_fence_observe import read_view
-from testnet12_public_fence_preflight import require, uint
+from testnet12_public_fence_preflight import digest64, require, uint
 
 
 def route(view, candidate_blue, candidate_daa):
@@ -18,6 +18,7 @@ def route(view, candidate_blue, candidate_daa):
     recovery = view["initialRecovery"]
     timing = view["timing"]
     if (not uint(candidate_blue) or not uint(candidate_daa)
+            or not uint(view.get("selectedTipBlueScore")) or not uint(view.get("nowDaa"))
             or candidate_blue <= view["selectedTipBlueScore"] or candidate_daa < view["nowDaa"]):
         return action("Hold", "CandidateClockMismatch")
     if bootstrap["state"] not in ("prepared", "absent") or recovery["state"] not in ("authorized", "absent"):
@@ -28,18 +29,49 @@ def route(view, candidate_blue, candidate_daa):
         if not recovery.get("authorizationBlock"):
             return action("Hold", "HistoryUnavailable")
         if recovery.get("profile") == "commonBondDuties":
-            current = view.get("currentGeneration") or {}
+            current = view.get("currentGeneration")
+            if not isinstance(current, dict):
+                return action("Hold", "HistoryUnavailable")
             phase = current.get("stage")
             if phase in ("CertificateExpired", "ScheduleRefused", "SuccessorExpired", "RoleExpired"):
                 return action("Hold", phase)
-            if not current.get("assignment") or current.get("signingAuthorized") is not False:
+            deadline = current.get("roleDeadlineExclusiveDaa")
+            if (not digest64(current.get("assignment")) or not digest64(recovery.get("assignment"))
+                    or not uint(current.get("generation")) or not uint(recovery.get("generation"))
+                    or current["generation"] < recovery["generation"]
+                    or ((current["generation"] == recovery["generation"]) != (current["assignment"] == recovery["assignment"]))
+                    or current.get("signingAuthorized") is not False
+                    or not uint(deadline) or not deadline):
                 return action("Hold", "HistoryUnavailable")
-            if phase == "RecheckSuccessorStart":
-                return action("ReviewSuccessor", phase)
+            # An old RPC stage refers to the selected tip. A new candidate can
+            # already be beyond the deadline, even before that stage changes.
+            if phase in ("WaitingForService", "RecheckSuccessorStart"):
+                successor = current.get("successor")
+                if (not isinstance(successor, dict) or "refusal" in successor
+                        or not uint(successor.get("keysRegistered")) or successor["keysRegistered"] != 4
+                        or not all(digest64(successor.get(k)) for k in
+                                   ("assignment", "authority", "resultBlock", "certificateBlock", "commitment"))
+                        or successor["assignment"] == current["assignment"]):
+                    return action("Hold", "MissingSuccessorCertificate")
+                start, end = successor.get("serviceFromDaa"), successor.get("serviceUntilExclusive")
+                if not uint(start) or not uint(end) or max(start, deadline) >= end:
+                    return action("Hold", "InvalidSuccessorWindow")
+                if candidate_daa >= end:
+                    return action("Hold", "SuccessorExpired")
+                if phase == "RecheckSuccessorStart":
+                    if view["nowDaa"] < max(start, deadline):
+                        return action("Hold", "PrematureSuccessorStart")
+                    return action("ReviewSuccessor", phase)
+                return action("RestoreOriginal", phase)
             if phase not in ("AwaitingInitialKeys", "AwaitingRoleFreeze", "AwaitingRolePublication",
-                             "AwaitingSuccessorKeys", "AwaitingCertificate", "WaitingForService"):
+                             "AwaitingSuccessorKeys", "AwaitingCertificate"):
                 return action("Hold", "HistoryUnavailable")
+            if candidate_daa >= deadline:
+                return action("Hold", "CertificateExpired" if phase in ("AwaitingSuccessorKeys", "AwaitingCertificate")
+                              else "RoleExpired")
             return action("RestoreOriginal", phase)
+        if "profile" in recovery or view.get("currentGeneration") is not None:
+            return action("Hold", "HistoryUnavailable")
         return action("RestoreOriginal", "InitialRecoveryConsumed")
     if bootstrap["state"] == "prepared":
         if not bootstrap.get("block"):

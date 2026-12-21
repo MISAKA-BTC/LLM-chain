@@ -1737,6 +1737,9 @@ impl Exchange {
             if let Some(policy) = fee_policy {
                 policy.note_signed_change(&self.root, action, &tx)?;
             }
+            if name == "epoch-start.packet" {
+                clock.recheck_start(native, &prepared.unsigned_transaction().payload, &tx.payload)?;
+            }
             if !common_publication_ready(native, tip, &name, &tx)? {
                 continue;
             }
@@ -1768,6 +1771,17 @@ impl CandidateGuard {
             .iter().any(|tag| packet.starts_with(*tag));
         if !clock_bound { return Ok(Self(None)); }
         generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::Unsupported.into())
+    }
+
+    // A durable signed start can only be restored for the very same opening
+    // rebuilt from the selected parent under this candidate generation.
+    fn recheck_start(self, native: &dyn ConsensusApi, selected: &[u8], restored: &[u8]) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::TAG;
+        self.check(native)?;
+        if self.0.is_none() || !selected.starts_with(TAG) || restored != selected {
+            return Err(invalid("restored epoch start differs from selected handover"));
+        }
+        Ok(())
     }
 
     pub(in crate::palw_tb1_holder) fn check(self, native: &dyn ConsensusApi) -> io::Result<()> {
@@ -1876,6 +1890,20 @@ mod tests {
             assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
+    }
+
+    #[test]
+    fn reopening_epoch_start_keeps_the_same_candidate_and_opening() {
+        struct View(u64);
+        impl ConsensusApi for View {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0) }
+        }
+        let packet = b"TB1CHO01selected";
+        let guard = CandidateGuard::for_packet(packet, Some(3)).unwrap();
+        assert!(guard.recheck_start(&View(3), packet, packet).is_ok());
+        assert!(guard.recheck_start(&View(3), packet, b"TB1CHO01changed").is_err());
+        assert!(guard.recheck_start(&View(4), packet, packet).is_err());
+        assert!(CandidateGuard(None).recheck_start(&View(3), packet, packet).is_err());
     }
 
     #[test]

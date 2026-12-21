@@ -408,6 +408,9 @@ impl Exchange {
                 Ok(())
             })?;
         policy.note_signed_change(&fees.journal, action, &tx)?;
+        if name == "epoch-start.packet" {
+            clock.recheck_start(native, &packet, &tx.payload)?;
+        }
         if !common_publication_ready(native, tip, name, &tx)? { return Ok(None); }
         handover_votes::current(native, tip, import)?;
         self.dispatchable_role(tx)
