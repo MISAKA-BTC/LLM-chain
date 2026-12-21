@@ -1,0 +1,187 @@
+"""Mock public trial data only. No key generation, socket, database or native process."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+import test_testnet12_tb1_isolated_holders as fixtures
+import testnet12_tb1_common_search as search
+import testnet12_tb1_trial_local as local
+
+
+class TrialLocal(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        data = local.decode((local.isolated.gen.preview.E/'tb1-calendar-1220.json').read_bytes())
+        cls.witness = search.search(data, (316,))
+
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name).resolve()
+        self.root, self.build = self.work/'session', self.work/'build'
+        self.trial = self.work/'search.json'
+        self.trial.write_bytes(local.canonical(self.witness))
+        self.pin = 'ab'*20
+        (self.build/'bin').mkdir(parents=True)
+        outputs = {}
+        for name in (local.NODE, 'misaka'):
+            path = self.build/'bin'/name
+            path.write_bytes(self.pin.encode())
+            path.chmod(0o700)
+            outputs[name] = dict(embedded=True, size=40, sha256=sha256(path.read_bytes()).hexdigest())
+        (self.build/'build.exit').write_bytes(b'0')
+        (self.build/'build.json').write_bytes(local.canonical(dict(pin=self.pin)))
+        (self.build/'output.json').write_bytes(local.canonical(outputs))
+        sample = fixtures.HolderTest()
+        sample.setUp()
+        h = local.holders
+        self.wire = sample.wire[:h.BOND_START-h.KEY_WIDTH] + bytes([1])*h.KEY_WIDTH + sample.wire[h.BOND_START:]
+        self.before = dict(sample.before, build=dict(sourceCommit=self.pin, privateIntegrationConfig=True),
+                           deferredAwardProfile=False, manifestSha256=sha256(self.wire).hexdigest())
+        self.native = self.enterContext(patch.object(local.subprocess, 'check_output', side_effect=self.inspect))
+        self.fresh = self.enterContext(patch.object(local.genesis, 'prepare', side_effect=self.generate))
+        self.enterContext(patch.object(local.secrets, 'token_hex', return_value='01'*64))
+        self.enterContext(patch.object(local, 'free_ports'))
+        self.enterContext(patch.object(local.shutil, 'disk_usage', return_value=SimpleNamespace(free=12 << 30)))
+
+    def generate(self, root, smollm2, short_court):
+        self.assertTrue(smollm2 and not short_court)
+        self.assertEqual(len(list(root.glob('node-*/keys'))), 4)
+        local.retained(root/'paid-genesis-v2.borsh', self.wire)
+        return self.before['manifestSha256']
+
+    def inspect(self, cmd, **opts):
+        self.assertNotIn('MISAKA_PAID_DEVNET_CLOCK', opts['env'])
+        if cmd[1] == '--version':
+            return 'misaka '+self.pin
+        self.assertEqual(cmd[1:3], ['--print-paid-devnet-genesis', 'devnet-1'])
+        if len(cmd) == 6:
+            return local.canonical(self.before)
+        self.assertEqual(cmd[6], '--tb1-generation-rules')
+        rules = local.decode(Path(cmd[7]).read_bytes())
+        self.assertEqual(rules['activation_daa'], 141)
+        binding = dict(rules=rules, inputSha256=cmd[8], id=local.holders.tb.generation_rule_id(rules))
+        return local.canonical(dict(self.before, tb1Generation=binding,
+                                    consensusParamsId='06'*32, consensusScheduleId='07'*32))
+
+    def prepare(self):
+        return local.prepare(self.root, self.build, self.trial, 141, 35000)
+
+    def test_fresh_inspection_has_no_runtime_or_successor_signing(self):
+        report = self.prepare()
+        self.assertFalse(report['started'] or report['signingAuthorized'])
+        cfg = local.decode((self.root/'start.json').read_bytes())
+        self.assertEqual(len(cfg['candidates']), 8)
+        self.assertEqual(len(set(cfg['addresses'])), 9)
+        self.assertEqual(len(cfg['ports']), 4)
+        self.assertEqual(self.native.call_count, 3)
+        with self.assertRaisesRegex(ValueError, 'new absolute'):
+            self.prepare()
+        self.fresh.assert_called_once()
+
+    def test_bad_build_and_port_range_stop_before_custody(self):
+        with self.assertRaisesRegex(ValueError, 'port range'):
+            local.prepare(self.root, self.build, self.trial, 141, 65500)
+        (self.build/'bin/misaka').write_bytes(b'x'*40)
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.prepare()
+        self.fresh.assert_not_called()
+        self.native.assert_not_called()
+
+    def test_launch_rebuilds_local_arguments_and_rejects_changes(self):
+        self.prepare()
+        cfg, _, _ = local.load_session(self.root, launch=True)
+        ports = set()
+        for i in range(4):
+            argv = local.command(self.root, cfg, i)
+            self.assertEqual(argv[1:3], ['--paid-devnet-node', 'devnet-1'])
+            self.assertIn('--devnet', argv)
+            self.assertIn('--outpeers=0', argv)
+            self.assertIn(f'--appdir={self.root}/node-{i+1}/db', argv)
+            self.assertEqual('--unsaferpc' in argv, i != 0)
+            self.assertFalse(any(arg.startswith(('--connect', '--addpeer', '--palw-', '--gc2-', '--minimal-'))
+                                 for arg in argv))
+            for name, port in zip(local.LISTENERS, cfg['ports'][i], strict=True):
+                self.assertIn(f'--{name}=127.0.0.1:{port}', argv)
+                ports.add(port)
+        self.assertEqual(len(ports | {c['port'] for c in cfg['candidates']}), 28)
+        cfg['extra'].append('--unsafe')
+        (self.root/'start.json').write_bytes(local.canonical(cfg))
+        with self.assertRaisesRegex(ValueError, 'session paths'):
+            local.load_session(self.root, launch=True)
+
+    def test_partial_start_stops_only_its_own_children_and_records_exit(self):
+        from unittest.mock import Mock
+        self.prepare()
+        proc = Mock(pid=123)
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        with patch.object(local.subprocess, 'Popen', side_effect=[proc, OSError('fixture')]) as start:
+            with self.assertRaisesRegex(OSError, 'fixture'):
+                local.run(self.root, 60)
+            self.assertEqual(start.call_count, 2)
+            proc.send_signal.assert_called_once_with(local.signal.SIGINT)
+            self.assertEqual(local.decode((self.root/'stopped.json').read_bytes()), dict(connected=False, exits=[0]))
+            with self.assertRaises(FileExistsError):
+                local.run(self.root, 60)
+            self.assertEqual(start.call_count, 2)
+
+    def test_addpeer_is_bound_to_the_four_verified_private_nodes(self):
+        from unittest.mock import Mock
+        self.prepare()
+        cfg, _, after = local.load_session(self.root)
+        status = dict(after, genesisHash=after['genesis'])
+        ids = list('abcd')
+        additions = []
+        def call(i, method, params):
+            if method == 'getInfo':
+                return dict(isUtxoIndexed=True, p2pId=ids[i])
+            if method == 'getPalwNodeStatus':
+                return status
+            if method == 'addPeer':
+                self.assertEqual(params, dict(peerAddress=dict(ip='127.0.0.1', port=35000), isPermanent=True))
+                additions.append(i)
+                return {}
+            self.assertEqual(method, 'getConnectedPeerInfo')
+            links = ids[1:] if not i else ids[:1]
+            return dict(peerInfo=[dict(id=h) for h in links] if len(additions) == 3 else [])
+        def peer(_cfg, i):
+            p = Mock()
+            p.call.side_effect = lambda method, params: call(i, method, params)
+            return p
+        check = Mock(side_effect=[None, None, AssertionError('extra pass')])
+        with patch.object(local, 'peer', side_effect=peer), patch.object(local.time, 'sleep'):
+            self.assertEqual(local.connect(cfg, after, check), ids)
+            self.assertEqual(additions, [1, 2, 3])
+            additions.clear()
+            status['genesisHash'] = '00'*64
+            with self.assertRaisesRegex(ValueError, 'wrong private observer'):
+                local.connect(cfg, after, lambda: None)
+            self.assertFalse(additions)
+
+    def test_unspent_requires_stable_selected_point_and_identical_four_balances(self):
+        from unittest.mock import Mock
+        peers = [Mock() for _ in range(4)]
+        entries = [dict(outpoint=dict(index=i)) for i in range(17)]
+        for p in peers:
+            p.call.return_value = dict(entries=entries)
+        cut = dict(allocation=dict(count=17), selected='ab'*64, preparation='absent', recovery='absent')
+        def verify():
+            return local.verify_funds(peers, dict(addresses=['misakadev:fixture']), self.wire, self.before)
+        with patch.object(local.holders, 'observe_unspent', return_value=cut) as observe, \
+             patch.object(local.holders, 'intact_premine', return_value=cut['allocation']), \
+             patch.object(local.holders, 'check_fee_sources', return_value=9) as fees:
+            self.assertEqual(verify()['rows'], entries)
+            self.assertEqual(fees.call_count, 4)
+            observe.side_effect = [cut, dict(cut, selected='cd'*64)]
+            with self.assertRaisesRegex(ValueError, 'moving selected'):
+                verify()
+            observe.side_effect = None
+            peers[-1].call.return_value = dict(entries=entries[:-1])
+            with self.assertRaisesRegex(ValueError, 'different or moving'):
+                verify()
+            with patch.dict(cut, preparation='present'), self.assertRaisesRegex(ValueError, 'already present'):
+                verify()
