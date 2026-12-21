@@ -71,6 +71,25 @@ def _epoch21(snapshot, evidence):
                 candidateBlockUnitDeficit=candidate_deficit, flags=flags)
 
 
+def exec_history(report, model):
+    """Summarize a validated native interval only. A historical write can
+    refute non-use even when the reservation no longer exists at either tip.
+    """
+    budget = report.get("execBudget")
+    if budget is None:
+        return dict(status="missingJournal", target=None, unattributed=None)
+    owners = {row["model"]: row["counts"] for row in budget["owners"]}
+    target, unknown = owners.get(model), owners.get(None)
+    if target:
+        status = "targetWriteObserved"
+    elif unknown:
+        status = "unattributedWrites"
+    else:
+        status = "noTargetWriteInInterval"
+    return dict(status=status, checkedBlocks=budget["checkedBlocks"], writes=budget["writes"],
+                target=target, unattributed=unknown)
+
+
 def audit_history(before, after=None):
     """Compare saved four-peer observations. The old receipt is context, not ancestry."""
     roster = sorted(row["classId"] for row in document(REFERENCE.read_bytes())["classes"])

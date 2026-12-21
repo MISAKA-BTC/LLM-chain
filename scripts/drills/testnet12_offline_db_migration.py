@@ -671,6 +671,61 @@ def archive_inputs(path, output, *, first_daa=None):
     return cfg
 
 
+def check_exec_budget(report, count):
+    # Older saved receipts do not cover EXEC. Keep them readable without
+    # inferring an empty journal. New reports inspect every selected delta.
+    if "execBudget" not in report:
+        return
+    budget = report["execBudget"]
+    only_fields(budget, ("checkedBlocks", "writes", "owners"), "EXEC history")
+    need(count(budget, "checkedBlocks") == report["checkedBlocks"] and isinstance(budget["owners"], list),
+         "incomplete EXEC history")
+    seen = set()
+    total = 0
+    kinds = ("reservations", "offers", "handoffs", "updates", "deletions")
+    for owner in budget["owners"]:
+        only_fields(owner, ("model", "counts"), "EXEC owner")
+        model = owner["model"]
+        if model is not None:
+            exact_hex(model, 128, "EXEC budget model")
+        need(model not in seen, "duplicate EXEC budget owner")
+        seen.add(model)
+        counts = owner["counts"]
+        only_fields(counts, (*kinds, "rewardReductions", "windowReleases", "closes", "consumptions", "earliestWrite"),
+                    "EXEC history counts")
+        writes = sum(count(counts, key) for key in kinds)
+        total += writes
+        need(writes > 0 and count(counts, "windowReleases") <= counts["updates"] + counts["deletions"]
+             and all(count(counts, k) <= counts["updates"] for k in ("rewardReductions", "closes", "consumptions")),
+             "inconsistent EXEC history counts")
+        event = counts["earliestWrite"]
+        only_fields(event, ("block", "daa", "blue", "reservation", "fundingTransaction", "fundingIndex", "origin",
+                            "acceptedDaa", "expiresAt", "oldRewardSompi", "newRewardSompi"), "earliest EXEC write")
+        for key in ("block", "reservation", "fundingTransaction"):
+            exact_hex(event[key], 128, "EXEC " + key)
+        at_tip = event["block"] == report["block"]
+        need(report["firstDaa"] <= count(event, "daa") <= report["daa"] and 0 < count(event, "blue") <= report["blue"]
+             and (event["blue"] == report["blue"]) == at_tip and (not at_tip or event["daa"] == report["daa"])
+             and event["block"] != report["priorBlock"] and (at_tip or report["checkedBlocks"] > 1)
+             and count(event, "acceptedDaa") <= event["daa"] and count(event, "expiresAt") > event["acceptedDaa"]
+             and count(event, "fundingIndex") < 2**32, "invalid EXEC write point or funding")
+        origin = event["origin"]
+        need(origin in ("moe2Exec", "moe2ExecBound", "fastJobOffer", "fastExecBound"), "unknown EXEC budget origin")
+        old, new = event["oldRewardSompi"], event["newRewardSompi"]
+        for key in ("oldRewardSompi", "newRewardSompi"):
+            if event[key] is not None:
+                count(event, key)
+        if old is None:
+            kind = {"fastJobOffer": "offers", "fastExecBound": "handoffs"}.get(origin, "reservations")
+            need(new is not None and counts[kind] > 0 and event["daa"] < event["expiresAt"]
+                 and (origin == "fastExecBound" or event["acceptedDaa"] == event["daa"]), "invalid EXEC insertion")
+        elif new is None:
+            need(counts["deletions"] > 0, "missing EXEC deletion")
+        else:
+            need(counts["updates"] > 0 and (old <= new or counts["rewardReductions"] > 0), "missing EXEC update")
+    need(total == count(budget, "writes"), "inconsistent EXEC journal totals")
+
+
 def check_lead_history(report, pin, first_daa):
     # A selected chain can skip or repeat a DAA. Its predecessor must be
     # strictly below the requested interval, even if the first DAA is skipped.
@@ -690,6 +745,7 @@ def check_lead_history(report, pin, first_daa):
     need(count(report, "firstDaa") == first_daa and count(report, "priorDaa") < first_daa <= pin["daa"]
          and 0 < blocks <= pin["blue"] and prior != pin["block"] and (blocks == 1) == (prior == pin["parent"]),
          "incomplete Lead history interval")
+    check_exec_budget(report, count)
     unknown = report.get("unattributed")
     only_fields(unknown, ("missingBudget", "attempts", "riders"), "unattributed Lead history")
     need(sum(count(unknown, k) for k in unknown) == count(report, "unattributedAttempts"),

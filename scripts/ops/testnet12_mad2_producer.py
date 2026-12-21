@@ -74,8 +74,8 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
             and view["blockUnitsPerBlock"] == UNIT and view["truncated"] is False
             and same(view["fence"], dict(status="active", fromDaa=START, allocationFromDaa=START,
                                          allocationEpoch=next_index))
-            and e["index"] == model["selectedAllocationEpoch"] == index and e["startDaa"] == base
-            and view["nextAllocationEpochDaa"] == model["nextAllocationBoundaryDaa"] == base+SPAN
+            and same(e["index"], index) and same(model["selectedAllocationEpoch"], index) and same(e["startDaa"], base)
+            and same(view["nextAllocationEpochDaa"], base+SPAN) and same(model["nextAllocationBoundaryDaa"], base+SPAN)
             and gate.uint(e["accruedSompi"]), "inconsistent allocation clock or incomplete list")
     rows = view["models"]
     require(isinstance(rows, list) and same(view["modelCount"], len(rows))
@@ -121,6 +121,13 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
         require(debits <= 1, "overcommitted first Lead pool")
     else:
         require(all(r.get("firstLead") is None for r in rows), "missing initial Lead pool")
+    # model_available returns zero for stale rows. The RPC still exposes
+    # their old reserves, which must not be debited against the new epoch.
+    for r in rows:
+        require(gate.uint(r["reservedSompi"]), "wrong allocation reserve")
+        gross = share(reward, weight(r["weight"]), total) if r["epoch"] == index else 0
+        require(same(r["availableSompi"], max(0, gross - r["reservedSompi"])),
+                "inconsistent allocation reward room")
     selected = model["selectedEpochAllocation"]
     row = current.get(class_id)
     require((row is None) == (selected is None), "missing selected model allocation")
@@ -128,10 +135,9 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     units = None if rolling or not total else 0
     if row is not None:
         numerator = weight(row["weight"])
-        require(gate.uint(row["reservedSompi"]), "wrong allocation reserve")
-        available = max(0, share(reward, numerator, total) - row["reservedSompi"])
-        require(same(row["availableSompi"], available) and selected["epoch"] == index
-                and selected["epochStartDaa"] == base and selected["weight"] == row["weight"]
+        available = row["availableSompi"]
+        require(same(selected["epoch"], index) and same(selected["epochStartDaa"], base)
+                and selected["weight"] == row["weight"]
                 and same(selected["availableSompi"], available), "inconsistent model reward room")
         held = selected["availableBlockUnits"]
         units = row["availableBlockUnits"]
@@ -150,6 +156,7 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     mode = "rollPending" if rolling else "bootstrap" if not total else "funded"
     earliest = None if units is None else lead_room_lower_bound(base, cp["nowDaa"], numerator, total, units, dedicated=dedicated)
     result = dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
+                selectedEpoch=index, accruedSompi=e["accruedSompi"], reservedSompi=row["reservedSompi"] if row else None,
                 candidateBlockUnits=units, oneLeadBlockFits=None if units is None else (usable or units >= UNIT))
     if pool is not None:
         result.update(firstLeadUsable=usable, ordinaryLeadLowerBoundDaa=earliest)
@@ -217,10 +224,11 @@ def bond_window(view, cp, collateral):
                 liabilityHoldUntil=view["liabilityHoldUntil"])
 
 
-def sample(peer, cp, model, bond_amount):
+def sample(peer, cp, model, bond_amount, expected_pin=None):
     """Called inside the stable peer/epoch checks of assignment_follow.collect."""
     who, selected, parents = capital._pin(peer, {})
-    require(same(selected, cp), "different producer checkpoint")
+    require(same(selected, cp) and (expected_pin is None or same((who, selected, parents), expected_pin)),
+            "different producer checkpoint or reader")
     tx, idx = c.REGISTRANT_BOND.split(":")
     facts = peer.call("getPalwProducerFacts", dict(classId=c.CLASS, withBond=True,
                       bondTransactionId=tx, bondIndex=int(idx)))
@@ -240,9 +248,14 @@ def sample(peer, cp, model, bond_amount):
             "inconsistent producer verdict")
     view = capital._view(peer, "model-allocation", "")
     room = allocation(cp, model, view)
-    budget = bond_window(capital._view(peer, "bond-budget", c.REGISTRANT_BOND), cp, facts["bondCollateral"])
+    bond = capital._view(peer, "bond-budget", c.REGISTRANT_BOND)
+    budget = bond_window(bond, cp, facts["bondCollateral"])
     require(same(capital._pin(peer, {}), (who, selected, parents)), "producer profile or checkpoint changed")
-    return dict(room=room, execRewardRoom=exec_reward_room(who, room, view), bondWindow=budget, operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
+    # Compare complete RPC documents on all four readers. Different debits
+    # can produce identical residual room after saturation or rounding.
+    return dict(room=room, execRewardRoom=exec_reward_room(who, room, view), bondWindow=budget,
+                allocationViewSha256=capital.model_digest(view), bondBudgetViewSha256=capital.model_digest(bond),
+                operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
                 producerFloorShortfallSompi=facts["bondProducerFloorShortfall"],
                 committedSompi=amount(facts["bondCommitted"]), claimExposureSompi=amount(facts["bondClaimExposure"]),
                 producerDaa=facts["daaScore"], producerHold=reason, miningAuthorized=model["miningAuthorized"],

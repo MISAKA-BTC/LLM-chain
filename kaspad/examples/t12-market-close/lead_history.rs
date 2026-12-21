@@ -1,4 +1,4 @@
-//! Inspect retained, selected claim admissions before a prospective first Lead.
+//! Inspect retained, selected claim admissions and paid EXEC budget writes before a prospective first Lead.
 //! The balance at the tip may omit both expired claims and bootstrap activity.
 //! Never infer lifetime eligibility from a bounded historical observation.
 use super::*;
@@ -29,8 +29,30 @@ struct Counts {
     earliest_attempt: Option<serde_json::Value>,
 }
 
+// Budget rows can be created, consumed and removed in the same selected
+// transition. Inspect the journal in order, never just its final state. Keep
+// one witness per owner so the report stays bounded on long archives.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecCounts {
+    reservations: u64,
+    offers: u64,
+    handoffs: u64,
+    updates: u64,
+    deletions: u64,
+    // Subsets of updates or deletions. Closing returns no room. Deleting a Fast
+    // offer may just move its key, and a reduction need not refund the model.
+    reward_reductions: u64,
+    window_releases: u64,
+    closes: u64,
+    consumptions: u64,
+    earliest_write: Option<serde_json::Value>,
+}
+
 #[derive(Default)]
 struct History {
+    exec: BTreeMap<Option<Hash64>, ExecCounts>,
+    exec_writes: u64,
     models: BTreeMap<Hash64, Counts>,
     missing_budget: u64,
     unassigned_attempts: u64,
@@ -89,14 +111,91 @@ impl History {
         Ok(())
     }
 
+    fn observe_exec(
+        &mut self,
+        point: &PalwBlockContextV2,
+        key: &[u8],
+        old: Option<PalwBudgetClaimRowV1>,
+        new: Option<PalwBudgetClaimRowV1>,
+    ) -> Result<()> {
+        let row = old.or(new).ok_or("empty budget claim write")?;
+        let classify = |origin: Origin| match origin {
+            Origin::Moe2Exec { expires_at } => Some(("moe2Exec", expires_at)),
+            Origin::Moe2ExecBound { expires_at, .. } => Some(("moe2ExecBound", expires_at)),
+            Origin::FastJobOffer { expires_at, .. } => Some(("fastJobOffer", expires_at)),
+            Origin::FastExecBound { expires_at, .. } => Some(("fastExecBound", expires_at)),
+            _ => None,
+        };
+        let Some((origin, expiry)) = classify(row.origin) else {
+            if new.is_some_and(|v| classify(v.origin).is_some()) {
+                return Err("budget row changed into EXEC in place".into());
+            }
+            return Ok(());
+        };
+        let id: Hash64 = borsh::from_slice(key)?;
+        if row.accepted_daa > point.daa_score
+            || expiry <= row.accepted_daa
+            || new.is_some_and(|v| (v.model, v.origin, v.bond, v.accepted_daa) != (row.model, row.origin, row.bond, row.accepted_daa))
+        {
+            return Err("inconsistent EXEC budget owner, origin or acceptance".into());
+        }
+        if old.is_none() {
+            // A Fast handoff preserves the offer's original acceptance DAA.
+            let matches_point = match row.origin {
+                Origin::FastExecBound { close, offer_accepted_daa, .. } => {
+                    close == point.block && offer_accepted_daa == row.accepted_daa
+                }
+                Origin::Moe2ExecBound { close, .. } => close == point.block && row.accepted_daa == point.daa_score,
+                _ => row.accepted_daa == point.daa_score,
+            };
+            if !matches_point || expiry <= point.daa_score {
+                return Err("EXEC reservation differs from accepting point".into());
+            }
+        }
+        // The allocation may be absent at bootstrap. There is no inference
+        // from a matching bond, slot or the current allocation in that case.
+        let counts = self.exec.entry(row.model.map(|(id, _)| id)).or_default();
+        self.exec_writes += 1;
+        match (old, new) {
+            (None, Some(_)) => match row.origin {
+                Origin::FastJobOffer { .. } => counts.offers += 1,
+                Origin::FastExecBound { .. } => counts.handoffs += 1,
+                _ => counts.reservations += 1,
+            },
+            (Some(before), Some(after)) => {
+                counts.updates += 1;
+                counts.reward_reductions += u64::from(before.reserved.reward_sompi > after.reserved.reward_sompi);
+                counts.window_releases += u64::from(before.in_window && !after.in_window);
+                counts.closes += u64::from(before.open && !after.open);
+                counts.consumptions += u64::from(before.consumed.claims < after.consumed.claims);
+            }
+            (Some(before), None) => {
+                counts.deletions += 1;
+                // The last window release directly drops an already retired
+                // row. Deleting a live offer during rekey is not a release.
+                counts.window_releases += u64::from(before.in_window && !before.live);
+            }
+            (None, None) => unreachable!(),
+        }
+        counts.earliest_write = Some(json!({
+            "block":point.block, "daa":point.daa_score, "blue":point.blue_score,
+            "reservation":id, "fundingTransaction":row.bond.0.transaction_id, "fundingIndex":row.bond.0.index,
+            "origin":origin, "acceptedDaa":row.accepted_daa, "expiresAt":expiry,
+            "oldRewardSompi":old.map(|v| v.reserved.reward_sompi),
+            "newRewardSompi":new.map(|v| v.reserved.reward_sompi),
+        }));
+        Ok(())
+    }
+
     fn observe(&mut self, delta: &PalwStateDeltaV2) -> Result<()> {
         let point = &delta.point;
-        // Join only first writes. A later consumption, close or deletion can
-        // neither create another acceptance nor hide the original one.
+        // Join only first writes for Attempt admissions. EXEC traces below
+        // also include later consumption, release and deletion.
         let mut claims = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         let mut budgets = BTreeMap::new();
-        for entry in &delta.entries {
+        // Walk newest first within each block as well as across blocks.
+        for entry in delta.entries.iter().rev() {
             match entry {
                 PalwDeltaEntryV2::Claim { key, old: None, new: Some(c) } if matches!(c.source, PalwClaimSourceV2::Attempt) => {
                     if (c.accepted_daa, c.accepted_blue_score) != (point.daa_score, point.blue_score) {
@@ -107,9 +206,13 @@ impl History {
                     }
                     claims.push((*key, Accepted { class: c.class_id, carrying: c.accepted_block, bond: c.bond }));
                 }
-                PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old: None, new: Some(raw) } => {
-                    let row: PalwBudgetClaimRowV1 = borsh::from_slice(raw)?;
-                    if matches!(row.origin, Origin::Attempt | Origin::Rider) {
+                PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old, new } => {
+                    let old = old.as_deref().map(borsh::from_slice).transpose()?;
+                    let new = new.as_deref().map(borsh::from_slice).transpose()?;
+                    self.observe_exec(point, key, old, new)?;
+                    if let (None, Some(row)) = (old, new)
+                        && matches!(row.origin, Origin::Attempt | Origin::Rider)
+                    {
                         let id: Hash64 = borsh::from_slice(key)?;
                         if budgets.insert(id, row).is_some() {
                             return Err("duplicate Attempt reservation in selected delta".into());
@@ -119,7 +222,7 @@ impl History {
                 _ => {}
             }
         }
-        for (id, accepted) in claims.into_iter().rev() {
+        for (id, accepted) in claims {
             self.record(point, id, accepted, budgets.remove(&id))?;
         }
         if !budgets.is_empty() {
@@ -197,7 +300,9 @@ pub(super) fn scan(
         return Err("unverified Lead history predecessor".into());
     }
     let models: Vec<_> = history.models.iter().map(|(id, counts)| json!({"model":id, "counts":counts})).collect();
+    let exec: Vec<_> = history.exec.iter().map(|(model, counts)| json!({"model":model, "counts":counts})).collect();
     Ok(json!({
+        "execBudget":{"checkedBlocks":n, "writes":history.exec_writes, "owners":exec},
         "scope":"selected_lead_history_only","activationAllowed":false,"ledgerWrites":false,
         "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
         "vestingStateRoot":pin.vesting_state_root,"utxoCommitment":pin.utxo_commitment,
@@ -273,6 +378,93 @@ mod tests {
                 },
             ],
         }
+    }
+
+    fn exec_row(origin: Origin) -> PalwBudgetClaimRowV1 {
+        let sample = admission(81, 81, origin);
+        let PalwDeltaEntryV2::BondBudgetRow { new: Some(raw), .. } = &sample.entries[1] else { unreachable!() };
+        let mut row: PalwBudgetClaimRowV1 = borsh::from_slice(raw).unwrap();
+        row.reserved.reward_sompi = 97;
+        row
+    }
+
+    fn write(id: u64, old: Option<PalwBudgetClaimRowV1>, new: Option<PalwBudgetClaimRowV1>) -> PalwDeltaEntryV2 {
+        PalwDeltaEntryV2::BondBudgetRow {
+            table: PALW_BUDGET_TABLE_CLAIMS_V1,
+            key: borsh::to_vec(&h(id)).unwrap(),
+            old: old.map(|v| borsh::to_vec(&v).unwrap()),
+            new: new.map(|v| borsh::to_vec(&v).unwrap()),
+        }
+    }
+
+    #[test]
+    fn exec_expiry_and_final_removal_are_evidence_even_without_an_attempt() {
+        let held = exec_row(Origin::Moe2ExecBound { expires_at: 32560, close: h(81), slot: 1 });
+        let mut released = held;
+        released.reserved.reward_sompi = 0;
+        let closed = PalwBudgetClaimRowV1 { open: false, ..released };
+        let retired = PalwBudgetClaimRowV1 { live: false, ..closed };
+        let mut delta = admission(84, 84, Origin::Attempt);
+        let mut history = History::default();
+        delta.point.daa_score = held.reuse_not_before;
+        delta.entries = vec![write(5, Some(retired), None)];
+        history.observe(&delta).unwrap();
+        assert_eq!(history.exec[&Some(h(33))].window_releases, 1);
+        delta.point = PalwBlockContextV2 { block: h(82), blue_score: 82, daa_score: 32560, subsidy: 0 };
+        delta.entries =
+            vec![write(5, Some(held), Some(released)), write(5, Some(released), Some(closed)), write(5, Some(closed), Some(retired))];
+        history.observe(&delta).unwrap();
+        let counts = &history.exec[&Some(h(33))];
+        assert_eq!((counts.reservations, counts.reward_reductions, counts.closes, counts.deletions), (0, 1, 1, 1));
+        assert_eq!(counts.earliest_write.as_ref().unwrap()["newRewardSompi"], 0);
+        delta.point = admission(81, 81, Origin::Attempt).point;
+        delta.entries = vec![write(5, None, Some(held))];
+        history.observe(&delta).unwrap();
+        let counts = &history.exec[&Some(h(33))];
+        assert_eq!((history.exec_writes, counts.reservations, counts.updates), (5, 1, 3));
+        assert_eq!(counts.earliest_write.as_ref().unwrap()["reservation"], json!(h(5)));
+        assert!(history.models.is_empty());
+    }
+
+    #[test]
+    fn fast_rekey_is_not_a_second_reservation_or_a_release() {
+        let offer = exec_row(Origin::FastJobOffer { expires_at: 32560, offer: h(1), source_anchor: h(2) });
+        let bound = exec_row(Origin::FastExecBound {
+            expires_at: 32560,
+            close: h(82),
+            slot: 1,
+            offer: h(1),
+            offer_accepted_daa: offer.accepted_daa,
+            source_anchor: h(2),
+        });
+        let mut spent = bound;
+        spent.consumed.claims = 1;
+        let mut delta = admission(82, 82, Origin::Attempt);
+        delta.entries = vec![write(4, Some(offer), None), write(5, None, Some(bound)), write(5, Some(bound), Some(spent))];
+        let mut history = History::default();
+        history.observe(&delta).unwrap();
+        let mut earlier = admission(81, 81, Origin::Attempt);
+        earlier.entries = vec![write(4, None, Some(offer))];
+        history.observe(&earlier).unwrap();
+        let counts = &history.exec[&Some(h(33))];
+        assert_eq!((counts.offers, counts.handoffs, counts.consumptions), (1, 1, 1));
+        assert_eq!((counts.reservations, counts.reward_reductions, counts.window_releases), (0, 0, 0));
+        assert_eq!(counts.earliest_write.as_ref().unwrap()["origin"], "fastJobOffer");
+    }
+
+    #[test]
+    fn model_less_bootstrap_exec_stays_unattributed_and_mixed_owners_stop() {
+        let mut delta = admission(81, 81, Origin::Attempt);
+        let known = exec_row(Origin::Moe2Exec { expires_at: 32560 });
+        let unknown = PalwBudgetClaimRowV1 { model: None, ..known };
+        delta.entries.push(write(5, None, Some(unknown)));
+        let mut history = History::default();
+        history.observe(&delta).unwrap();
+        assert_eq!(history.exec[&None].reservations, 1);
+        assert_eq!(history.exec.len(), 1);
+        assert_eq!(history.models[&h(33)].attempts, 1);
+        delta.entries = vec![write(5, Some(unknown), Some(known))];
+        assert!(history.observe(&delta).is_err());
     }
 
     #[test]
