@@ -1,0 +1,80 @@
+{
+  "acceptedPrior": [
+    {
+      "blue": 846,
+      "daa": 422,
+      "tag": "TB1CRF01"
+    },
+    {
+      "blue": 853,
+      "daa": 426,
+      "tag": "TB1SFR01"
+    },
+    {
+      "blue": 855,
+      "daa": 427,
+      "tag": "TB1REL03"
+    }
+  ],
+  "commit": "2f1b3366b87cff4d9ac1cc0004bfe2cff44aad40",
+  "genesis": "105279480a74412878cb034b89e3031e1c55f16ac279b13f0dd4ab28896580691a66263fadfe1663fd66de6dc5fc56fa2c0a2c08971d5755afbb84cf9d5d4941",
+  "includedOnly": {
+    "blue": 856,
+    "receiptObserved": false,
+    "tag": "TB1CRA01"
+  },
+  "keysRegistered": 0,
+  "matchingPeers": 8,
+  "network": "devnet-1",
+  "offlinePermitCheck": {
+    "integratedSource": "5d9a6a98f901b14c49e3edda2e74cba440f93736",
+    "mutatedFirstInputRejected": 4,
+    "permitBytes": 1347,
+    "permitSha256": "6d495b07aab15045b2191c694dba0ed6693a61ec26b2a0ae99e1225c8c9d1628",
+    "scope": "Extracted Rust template matcher with a synthetic coinbase and preserved signed transactions. No new chain execution.",
+    "signedBodiesMatched": 4,
+    "submission": false,
+    "testSourceSha256": "cdf90a1960fe4b6c0641e20b6f9e3906da074157ab41dca0f0cdfcec9bd9bc96"
+  },
+  "originalAnchor": "9931132211c228ed6ddae160751e03972ed15bfdc866b8af777f1ce5fdd41cfec72d36f6199d04a60e82f49487aea37935f620ac8f6c8403ebdd12153f6a62bd",
+  "pendingSignedKeys": 4,
+  "pendingSignedSha256": [
+    "2b9e3d639645f1a7f156b1c7ba5fbfe33c2ddd5821b8581d109f560bba57d479",
+    "961d8deebf9a03e081f5ce00c6ac33635f5dfac428c2ede246aa514e22339242",
+    "c59692a643048538b626c61d5768d849af6037b74be747ea7446ec528561c4f0",
+    "caa6fb9e91d9b03979413f0751445f55f7c38e859d1d1af3f1352e1c5a67da0d"
+  ],
+  "readOnlyTemplates": {
+    "5d93c904e92fbecde50d14ce3c4791dd8d3e4b4bbb61ab0fd11dec2aca287f7bffc6a8e535c822ea222245af7ff982dd2b7b0249b116d553eb8c6ca74aa0279d": 24
+  },
+  "sampledWithAnchor": 0,
+  "selectedBlue": 856,
+  "selectedDaa": 427,
+  "selectedTip": "88425b71e9130b6607c6949596a8acdf89cdfeec37c41529ed07725bee8c7c6d2ccd7cfb367844b9b9c57c2936097b8fafdb6db59addd1496262e12021626ddf",
+  "sha256": {
+    "body-846.json": "70e63a5d73c0f9569728a892cb865f83134db37dd298360733d1aea7fec56897",
+    "body-853.json": "4e81e9f47adc280993fc71abd75b351338c90b82fbcf64ccd2da22698e0ea8d7",
+    "body-855.json": "5ea6d1a9c5d85faef4b850a046b70b2a380b0987901311a63e80870c48bb896b",
+    "body-856.json": "48b5b30b0e4dab93d58b36fbb93294a61764130ab0bbd494f2486772d0600bf2",
+    "receipts-846.json": "01e10557ae8e125ddb08c8cee17f7f5b704382a0b44b56a8ae2564789b2405af",
+    "receipts-853.json": "31c3440febe9781628bc3b52d53d9ff7a1df9cae3407517b4b8601edbba17876",
+    "receipts-855.json": "8a5e680608accb141aad8ce65faf495be4e8ea9e11dbcc823c287700b9f2dcf9"
+  },
+  "shutdown": {
+    "exits": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "issues": []
+  },
+  "submittedChild": false,
+  "successorActivated": false,
+  "unattended": false,
+  "virtualDaa": 428
+}
