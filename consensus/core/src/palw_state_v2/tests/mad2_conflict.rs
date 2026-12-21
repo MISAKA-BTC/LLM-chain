@@ -135,6 +135,88 @@ fn autonomous_t12_stored_approval_and_stop_survive_committee_absence() {
 }
 
 #[test]
+fn paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_expiry() {
+    use crate::{
+        palw_model_market_v1::moe3::MarketAmounts,
+        palw_producer_v2::palw_producer_class_hold_v1,
+        palw_state_v2::{
+            bmr1::{model_service::GENERATION, qf1::service_key},
+            qf1_terminal_court::{MAD2_AUTHORITY_KEY, TABLE, key},
+        },
+        palw_tb1::{
+            mad2_admission::service::Plan, mad2_authority::AdmissionAuthorityReceipt, mad2_first,
+            qf1_original_carrier::check_winner_intake_authority,
+        },
+    };
+
+    let (mut network, first) = mad2_first::fixture();
+    network.install_mad2_first_activation(first).unwrap();
+    let start = first.activation_daa;
+    let profile = mad2_first::carrier_profile(&network, start).unwrap();
+    let until = profile.service_until_exclusive;
+    let policy = network.palw_bmr1_policy.unwrap();
+    let cut = network.palw_current_protocol_cut();
+    let (mut parent, params, classes) = chain_with_classes(2, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[1];
+    let authority = AdmissionAuthorityReceipt { block: h64(9), marker: [9; 64], policy: profile.policy_id, version: 1 };
+    let opening = ctx(10, start + 1, 10);
+    let accepted = ctx(11, start + 2, 11);
+    let proposal = AdmissionProposal {
+        model,
+        artifact_root: parent.class(&model).unwrap().artifact_root,
+        policy: authority.policy,
+        deadline_exclusive: start + 10,
+        ..admission_proposal()
+    };
+    let decision = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    let extras = PalwTransitionExtrasV1 {
+        current_protocol_cut: cut,
+        model_review_limit_daa: Some(profile.max_retirement_review_daa),
+        bmr1_policy: Some(policy),
+        ..Default::default()
+    };
+    let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+    // Model the selected rows after verification. Neither the committee
+    // nor its payment plan is renewed while the original YES stays live.
+    let generation = (1u64, profile.safety_assignment, profile.resume_assignment, until);
+    b.write_kernel_row_encoded_v1(TABLE, MAD2_AUTHORITY_KEY, Some(&authority)).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &[GENERATION, authority.block.as_byte_slice()].concat(), Some(&generation)).unwrap();
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    common_admission::record_decision(&mut b, &accepted, &decision).unwrap();
+    common_admission::link_live_approval(&mut b, model, accepted.block).unwrap();
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration())).unwrap();
+    let period = policy.period(accepted.daa_score + 1).unwrap() + 1;
+    let plan = Plan { parent: accepted.block, period, payees: vec![h64(40), h64(41), h64(42), h64(43)] };
+    let saved = (authority.block, plan);
+    b.write_kernel_row_encoded_v1(TABLE, &service_key(policy.id(), period), Some(&saved)).unwrap();
+    let end = policy.from_daa + (period + 1) * policy.service_period_daa;
+    assert!(proposal.deadline_exclusive < end && end < until);
+
+    for daa in [end - 1, end, until - 1, until, until + profile.evidence_window_daa] {
+        b.state.last_point = Some(ctx(daa, daa, daa));
+        let state = &b.state;
+        let root = state.state_root();
+        let current = state.model_governance_profile_at(&network, daa).unwrap();
+        assert_eq!(state.mad2_admission_authority(), Some(authority));
+        assert_eq!(current.service_until_exclusive, until);
+        assert_eq!(daa < current.service_until_exclusive, first.accepts(daa));
+        let live = state.read_bmr1_service_plan(Some(policy), policy.period(daa).unwrap()).unwrap();
+        assert_eq!(live.as_ref(), (daa < end).then_some(&saved));
+        assert_eq!(state.read_bmr1_service_plan(Some(policy), period).unwrap().as_ref(), Some(&saved));
+        assert_eq!(state.frozen_admission_authority(opening.block), Some(authority));
+        assert_eq!(state.effective_admission_receipt_at_cut(model, daa, cut), Some((accepted.block, decision)));
+        assert_eq!(palw_producer_class_hold_v1(state, model, daa, true, cut), None);
+        let intake = |block, descriptor, bond| check_winner_intake_authority(state, &params, cut, daa, (model, block, descriptor), bond);
+        intake(accepted.block, proposal.descriptor, bond_key(1)).unwrap();
+        assert!(intake(opening.block, proposal.descriptor, bond_key(1)).is_err());
+        assert!(intake(accepted.block, h64(50), bond_key(1)).is_err());
+        assert!(intake(accepted.block, proposal.descriptor, bond_key(2)).is_err());
+        assert_eq!(state.state_root(), root);
+    }
+}
+
+#[test]
 fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold() {
     use crate::palw_model_pause_v1::ModelPauseModeV1;
     use crate::palw_tb1::mad2_admission::{control::{Action, Control}, review};
