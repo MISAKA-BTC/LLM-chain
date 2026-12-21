@@ -80,7 +80,7 @@ impl Testnet12Fence {
             // The predecessor parameters already commit to the effective
             // post-Final policy. Do not commit the legacy escrow as its price.
             return keyed64(
-                b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1",
+                b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v2",
                 &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
             );
         }
@@ -306,6 +306,13 @@ mod tests {
         assert_eq!(serde_json::from_value::<Testnet12Fence>(json).unwrap(), old);
         let f = exec_fence(&p, FROM);
         let pin = f.exec_history.unwrap();
+        // The first draft neither retained partial opening order nor
+        // counted every preparing listing. It must not share a Fence ID.
+        let draft = keyed64(
+            b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1",
+            &[&enc(&f), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
+        );
+        assert_ne!(f.id(), draft);
         assert!(f.exec_v4() && f.valid_activation() && f.valid_history(100));
         assert_eq!(enc(&f), [legacy(f), enc(&pin)].concat());
         assert_eq!(enc(&f).len(), enc(&old).len() + 137);
