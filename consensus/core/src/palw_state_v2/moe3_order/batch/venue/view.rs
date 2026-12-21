@@ -8,7 +8,7 @@ impl PalwChainStateV2 {
         let r = db(self)?;
         let (start, current, p): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
         let policy = p.listing.ok_or_else(bad)?;
-        let Some((c, last)) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)? else {
+        let Some((c, _)) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)? else {
             return Ok(json!({"model":model,"phase":"not-listed","accepting":false}));
         };
         let phase = match c.phase() {
@@ -28,28 +28,25 @@ impl PalwChainStateV2 {
             info["clockAllowsOrders"] = json!(false);
             return Ok(info);
         }
-        let mut who = None;
-        let mut auction = if c.settled < ROUNDS { Some(restored(model, c, p)?) } else { None };
-        for (i, (k, raw)) in entries(r, OPEN).enumerate() {
-            if i >= p.max_orders as usize {
-                return Err(bad());
-            }
-            let row = decode(raw)?;
-            if row.0.0 == model {
-                if who.replace(creator(row)).is_some_and(|v| v != creator(row)) {
+        if c.settled < ROUNDS {
+            let mut who = None;
+            let mut book = restored(model, c, p)?;
+            for (i, (k, raw)) in entries(r, OPEN).enumerate() {
+                if i >= p.max_orders as usize {
                     return Err(bad());
                 }
-                if let Some(book) = &mut auction {
-                    // A signed expiry before this round's close can never
-                    // execute. Its reservation still exists until settlement.
+                let row = decode(raw)?;
+                if row.0.0 == model {
+                    if who.replace(creator(row)).is_some_and(|v| v != creator(row)) {
+                        return Err(bad());
+                    }
+                    // An earlier expiry is still reserved but cannot execute.
                     if row.1.3 >= (u64::from(c.settled) + 1) * ROUND_MS {
-                        restore_order(book, c, p, id(k)?, row)?;
+                        restore_order(&mut book, c, p, id(k)?, row)?;
                     }
                 }
             }
-        }
-        let creator = who.unwrap_or(Creator::Genesis);
-        if let Some(book) = auction {
+            let creator = who.unwrap_or(Creator::Genesis);
             info["round"] = json!(c.settled);
             info["roundNumber"] = json!(c.settled + 1);
             info["closeMs"] = json!(c.opened + (u64::from(c.settled) + 1) * ROUND_MS);
@@ -60,13 +57,13 @@ impl PalwChainStateV2 {
             let (tick, lots) = book.indication(policy, market, creator).map_err(|_| bad())?;
             info["indication"] = json!({"tick":tick,"lots":lots,"priceSompi":tick.map(|k|u64::from(k)*creator.fees(100).net)});
         } else {
-            let book = continuous::load(r, p, model, last, creator)?;
-            let (bid, ask) = book.best();
+            let levels = reservations::continuous_depth(self, model, p.rules())?;
+            let bid = levels.last_key_value().and_then(|(&(buy, tick), _)| buy.then_some(tick));
+            let ask = levels.first_key_value().and_then(|(&(buy, tick), _)| (!buy).then_some(tick));
             info["bestBid"] = json!(bid);
             info["bestAsk"] = json!(ask);
-            info["levels"] = json!(
-                book.levels().iter().map(|(&(buy, tick), &lots)| json!({"buy":buy,"tick":tick,"lots":lots})).collect::<Vec<_>>()
-            );
+            info["levels"] =
+                json!(levels.iter().map(|(&(buy, tick), &lots)| json!({"buy":buy,"tick":tick,"lots":lots})).collect::<Vec<_>>());
         }
         Ok(info)
     }
