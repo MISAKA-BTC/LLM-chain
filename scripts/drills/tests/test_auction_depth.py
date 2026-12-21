@@ -59,6 +59,10 @@ class Depth(unittest.TestCase):
         image = capture([(100, 1)])
         for obs in image["observations"]:
             obs["order"]["auction"]["burnOnly"] = True
+        with self.assertRaisesRegex(ValueError, "book fee schedule"):
+            analyze(image, **PARAMS)
+        for obs in image["observations"]:
+            obs["market"]["auction"]["burnOnly"] = True
         sale = analyze(image, **PARAMS)["sale"]
         self.assertEqual((sale["buyerSompi"], sale["sellerSompi"], sale["burnSompi"], sale["creatorSompi"]),
                          (10000, 9025, 975, 0))
