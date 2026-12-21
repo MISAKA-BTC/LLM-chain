@@ -136,6 +136,40 @@ class FirstBurn(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reversed"):
             self.run_credit()
 
+    def test_first_burn_across_mixed_usage_and_window_retirement(self):
+        # Independently keep the actual award timestamps. Check both sides of
+        # the left end of the window, including when rounding changes the base.
+        from collections import deque
+
+        for burn in (1, 975, 100_003):
+            policy = dict(POLICY, base_30_days=10*m.MONTH + 137)
+            generated, rem = divmod(4*burn, 5)
+            issued = used = expired = paid = 0
+            history = deque()
+            view = deepcopy(self.views[h(59)])
+            snap = view["auction"]
+            for k in range(m.MONTH + m.DAY + 2):
+                ms = k*m.TICK + (m.TICK - 1 if k < m.MONTH else 0)
+                while history and history[0][0] <= ms - m.MONTH*m.TICK:
+                    paid -= history.popleft()[1]
+                base = ((k+1)*policy["base_30_days"])//m.MONTH - (k*policy["base_30_days"])//m.MONTH
+                due = generated*k//m.DAY - generated*(k-1)//m.DAY if 1 <= k <= m.DAY else 0
+                extra = min(due, 4*base)
+                demand = (0, base-1, base, base+1, base+extra)[k % 5]
+                award = min(demand, base+extra)
+                history.append((ms, award))
+                issued += award
+                paid += award
+                debit = max(0, award-base)
+                used += debit
+                snap.update(elapsedMs=ms, period=k//3)
+                snap["mdcTrial"].update(base=base, extra=extra, generated=str(generated), remainderFifths=rem,
+                    expired=str(expired), used=str(used), issued=issued, issued30d=paid, reserved30d=paid,
+                    available=base+extra-award)
+                m.check_view(view, policy, burn, 0)
+                expired += due-debit
+            self.assertEqual(used + expired, generated)
+
     def test_cli_requires_four_identical_credit_histories(self):
         with TemporaryDirectory() as path:
             args = ["auction_four.py", "--cli", "misaka", "--genesis", h(1), "--params", "1"*64,
