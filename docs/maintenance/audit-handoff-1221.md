@@ -100,3 +100,13 @@ python3 -B scripts/sim/palw-mdc24-mixed-check.py
 
 - [Job原資](audit-reservations-1221.md) の `4cf92ac0f7` で、固定Jobと追加JobのSupplier応答用UTXOの競合を選択したJobごとに検査する。再起動後の同一権限の保存済み予約も手数料候補から除外する。次回のremote回帰に `tb1_exposure::minimal_producer::template::tests` を含め、別端末の同時使用は実台帳で確認する。
 - [Court回収](audit-reward-1221.md) の `510283c926` で、支払待ちの開示者と元の提出・登録・支払先を照合する。次回のcore回帰に `court_reveals_restore_the_first_commit_and_its_filing_across_reorg` と `producer_finder40_live_verdict_named_award_or_expiry_replays_once` を含める。複数人への配分や新契約の公開発効は未設定。
+
+## 第5回監査　起動期の受付履歴とTB1・最小検証の継続運転
+
+基点 `9a6665e34e`、監査枝の統合点 `db221f5aa6`。3担当の変更を取り込んだ。親枝 `e4f30a682e` との `git merge-tree` で競合なし。親枝の更新、重いCargo、ノード操作、署名・送信・配備はこの担当では行っていない。
+
+- [停止DBでの初回Lead調査](audit-lead-history-1221.md) は `03f4cef5b8`、`72b35bf29a`、`3f97c43d27`。指定区間の受理、Rider、帰属不明、専用振替を区別する。停止DBでの実行・実データの4台比較・区間外の利用確認は未了。通常の有償EXECの報酬予約を代替しない。
+- [TB1の巡回](audit-tb1-1221.md) は `00ced723d7`。早期受信後の自席処理を確保し、再送を保留中の後継鍵・ROLEと別入力の役務を分ける。実際の連続運転、再起動、期限内の受理は未確認。
+- [最小検証の候補時計](audit-g14-1221.md) は `b09ff710fe`、`16e09d6bdc`。選択席の実開始時刻と応答期限を使い、候補のDAA、Blue、収録時計、取込世代と公開世代を確認する。標準G14の予備交代には発効変更なし。選択後の自動提出、係争、4台Finalは未確認。
+
+Python 3.14の停止DB模擬試験16件と初回枠・TB1運転設定・監査28件が合格。変更Rust 11ファイルはrustfmt構文読取、差分は空白検査に合格。上記3文書の追加Rust回帰は親担当の次の一括試験に含める。型検査とRust試験の合否は未確定。QF1はREVIEW_HOLDを維持する。
