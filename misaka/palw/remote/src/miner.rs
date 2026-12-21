@@ -1005,6 +1005,7 @@ mod tests {
         template_parent: Cell<u8>,
         template_reads: Cell<usize>,
         ready_reads: Cell<usize>,
+        class_hold: Option<kaspa_consensus_core::palw_producer_v2::PalwProducerClassHoldV1>,
         reply: RefCell<Option<Reply>>,
         submitted: RefCell<Vec<Hash64>>,
         down: Cell<bool>,
@@ -1025,6 +1026,7 @@ mod tests {
                 template_parent: Cell::new(1),
                 template_reads: Cell::new(usize::MAX),
                 ready_reads: Cell::new(usize::MAX),
+                class_hold: None,
                 reply: RefCell::new(None),
                 submitted: RefCell::new(vec![]),
                 down: Cell::new(false),
@@ -1073,7 +1075,11 @@ mod tests {
                     pwu: 7_708,
                     min_trace_retention_daa: 3_000,
                     bond_pubkey: self.bond_pubkey.clone(),
-                    not_ready_reason: if remaining == 0 { "MAD2 not enrolled".into() } else { String::new() },
+                    not_ready_reason: if remaining == 0 {
+                        "MAD2 not enrolled".into()
+                    } else {
+                        self.class_hold.map(|hold| hold.detail(h(self.class))).unwrap_or_default()
+                    },
                 },
             })
         }
@@ -1674,13 +1680,17 @@ mod tests {
         out
     }
 
+    fn vstate_params() -> kaspa_consensus_core::palw_state_v2::PalwStateParamsV2 {
+        kaspa_consensus_core::palw_state_v2::PalwStateParamsV2::new(100, 1, 1, 1, 500, 1_000, h(30), 4, 1_000, 100, 1_000, 0).unwrap()
+    }
+
     /// The state the chain commits: class h(30) (the base class) over `root`, and the miner's bond (h(21):0) holding `pubkey`.
     fn vstate(pubkey: &[u8], root: Hash64) -> kaspa_consensus_core::palw_state_v2::PalwChainStateV2 {
         use kaspa_consensus_core::palw_state_v2::{
-            PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2 as Obj, PalwPwuRuleV2, PalwStateParamsV2,
+            PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2 as Obj, PalwPwuRuleV2,
             apply_palw_transition_v2,
         };
-        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1_000, h(30), 4, 1_000, 100, 1_000, 0).unwrap();
+        let params = vstate_params();
         let objects = vec![
             Obj::ClassRegistered {
                 class_id: h(30),
@@ -1704,6 +1714,59 @@ mod tests {
         ];
         let cx = PalwBlockContextV2 { block: h(10), daa_score: 1, blue_score: 1, subsidy: 0 };
         apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params, &cx, &objects, None).unwrap().0
+    }
+
+    #[test]
+    fn remote_worker_requires_selected_model_authorization_but_no_live_committee() {
+        use kaspa_consensus_core::{
+            palw_kernel_route_v1::PalwKernelRouteExtrasV1,
+            palw_producer_v2::palw_producer_class_hold_v1,
+            palw_state_v2::{PalwBlockContextV2, PalwTransitionExtrasV1, apply_palw_transition_v2_with_extras},
+        };
+        let signer = keypair();
+        let config = cfg(pk(&signer));
+        let model = config.class_id;
+        let root = config.template.held_artifact_root;
+        let parent = vstate(&pk(&signer), root);
+        let params = vstate_params();
+        let point = PalwBlockContextV2 { block: h(5), daa_score: 99, blue_score: 2, subsidy: 0 };
+
+        // The same class exists on both branches. Only a genesis-bound row
+        // authorizes work here. Neither branch has a committee or YES receipt.
+        for pinned in [false, true] {
+            let extras = PalwTransitionExtrasV1 {
+                private_common_admission: true,
+                current_protocol_cut: Some(point.daa_score),
+                autonomous_genesis_models: pinned.then(|| vec![(model, root)].into()),
+                kernel_route: Some(PalwKernelRouteExtrasV1 {
+                    network_domain: config.attempt.network_domain,
+                    ruleset_digest: h(2),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let (selected, _) =
+                apply_palw_transition_v2_with_extras(&parent, &params, &point, &[], None, false, false, false, false, &extras)
+                    .unwrap();
+            assert!(selected.mad2_admission_authority().is_none());
+            assert!(selected.effective_admission_receipt_at_cut(model, 100, extras.current_protocol_cut).is_none());
+            let hold = palw_producer_class_hold_v1(&selected, model, 100, true, extras.current_protocol_cut);
+            assert_eq!(hold.is_none(), pinned);
+
+            let (mut a, mut b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+            a.class_hold = hold;
+            b.class_hold = hold;
+            let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+            let out = run(&[&a, &b], &config, &mut state, &mut exec, &signer);
+            if pinned {
+                assert!(matches!(out, Ok(StepOutcome::Published(_))));
+                assert_eq!(exec.calls.get(), 1);
+            } else {
+                assert!(matches!(out, Err(MinerHalt::Template(TemplateRefusal::NotReady(_)))));
+                assert_eq!(exec.calls.get(), 0);
+                assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty());
+            }
+        }
     }
 
     fn ours() -> crate::verify::ClientRulesetV1 {
