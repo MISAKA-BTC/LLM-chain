@@ -334,6 +334,9 @@ pub(crate) fn after_transfer(work: Option<std::time::Duration>) -> std::time::Du
 }
 
 #[cfg(test)]
+mod loopback;
+
+#[cfg(test)]
 mod tests {
     use super::super::local_route_index;
     use super::*;
