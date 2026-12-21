@@ -308,6 +308,17 @@ pub(super) enum Decision { Admit, Wait, Stop }
 
 pub(super) struct Observation { pub decision:Decision, pub complete:bool, pub terminal:bool, pub report:Value }
 
+impl Observation {
+    fn released(mut report: Value, reservation: Hash64, expires_at: u64, released: u64) -> Self {
+        report["status"] = json!("target-unawarded-reservation-released");
+        report["terminal"] = json!(true);
+        report["reservation"] = json!(reservation);
+        report["expiresAt"] = json!(expires_at);
+        report["releasedSompi"] = json!(released);
+        Self { decision: Decision::Stop, complete: false, terminal: true, report }
+    }
+}
+
 impl Target {
     pub(super) fn load(base:&Path,root:&Path,genesis:Hash64,goal:&Goal)->Result<Arc<Self>,CliError> {
         let raw=read(&base.join(&goal.original),64<<20).map_err(error)?;
@@ -347,6 +358,9 @@ impl Target {
         let (carrier,registration,_,_)=authenticate_certified_original(&chain.as_bytes(),state,source,&close,&body).map_err(error)?;
         let annex=carrier.gc2.as_ref().ok_or_else(||error("finite confirmation target requires its native GC2 Original"))?;
         let terms=registration.gc2_terms.ok_or_else(||error("target registration omits its GC2 contract"))?;
+        if let Some((expires_at, released)) = super::selected_award::selected_release(view, job)? {
+            return Ok(Observation::released(report, job.reservation, expires_at, released));
+        }
         let Some(marker)=state.qf1_final_attempt_owner_for(*job).map_err(error)? else {return Ok(pending("awaiting-target-final"))};
         let finalized=state.fow1_public_final_receipt(&marker.as_bytes()).filter(|r|r.claim==job.claim)
             .ok_or_else(||error("target Final does not belong to the original Claim"))?;
@@ -917,6 +931,16 @@ fn input_binding(inputs:&MinerInputs)->Result<Value,CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn released_target_stops_fresh_jobs_without_claiming_settlement() {
+        let reservation = Hash64::from_u64_word(9);
+        let observed = Observation::released(json!({"complete":false,"signatures":0}), reservation, 20, 100);
+        assert_eq!(observed.decision, Decision::Stop);
+        assert!(observed.terminal && !observed.complete);
+        assert_eq!(observed.report, json!({"status":"target-unawarded-reservation-released", "complete":false,
+            "signatures":0, "terminal":true, "reservation":reservation, "expiresAt":20, "releasedSompi":100}));
+    }
+
     #[test]
     fn pipeline_needs_selected_booked_work_and_never_reuses_a_claim_or_slot() {
         let h = Hash64::from_u64_word;

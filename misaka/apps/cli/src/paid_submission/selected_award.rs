@@ -1,6 +1,7 @@
 //! Builder handoff from an accepted Final to the funded source and award child.
 use super::{SignedStage, worker_sink, checked_source_template, contains_signed_group, error, qf1_source_body, save, submit_selected_claim};
-use crate::{CliError, node::Ctx, wallet};
+use super::selected_replay::SignedRetry;
+use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     palw_state_v2::moe3_award, tx::Transaction,
@@ -171,6 +172,30 @@ where
     }
 }
 
+// Expiry is a selected release receipt, never an inference from the
+// current clock or the absence of an Award. Legacy jobs can have no row.
+pub(super) fn selected_release(
+    view: &PalwStateCarriageVerifiedV1, job: &Moe2AwardReference,
+) -> Result<Option<(u64, u64)>, CliError> {
+    let state = &view.state;
+    checked_release(state.qf1_expired_award(job.claim), job.reservation, view.parent_daa, || {
+        Ok(state.moe3_award_receipt(job.claim).is_some()
+            || state.moe3_issued_funding(job.claim).is_some()
+            || state.moe3_consumed_slot(job.reservation).map_err(error)?.is_some())
+    })
+}
+
+fn checked_release(
+    receipt: Option<(Hash64, u64, u64)>, reservation: Hash64, parent_daa: u64,
+    consumed: impl FnOnce() -> Result<bool, CliError>,
+) -> Result<Option<(u64, u64)>, CliError> {
+    let Some((owner, expires_at, released)) = receipt else { return Ok(None) };
+    if owner != reservation || parent_daa < expires_at || consumed()? {
+        return Err(error("unawarded expiry receipt differs from the registered job or its Ticket"));
+    }
+    Ok(Some((expires_at, released)))
+}
+
 pub(super) fn verify_receipt(
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     job: &Moe2AwardReference,
@@ -201,6 +226,26 @@ pub(super) fn verify_receipt(
     Ok(permit)
 }
 
+fn check_saved_peer(stage: &SignedStage, expected: Option<&str>) -> CliResult {
+    if stage.expected_producer_peer.as_deref() != expected {
+        return Err(error("saved award producer differs from the current grant"));
+    }
+    Ok(())
+}
+
+// Only a selected AwardReceipt completes the watch. The submission RPC can
+// report a duplicate before the accepting child's state is visible. Preserve
+// the signed group and its original acceptance pin across that gap.
+fn reconcile_submission(retry: &mut SignedRetry, tip: Hash64, result: CliResult, now: std::time::Instant) -> CliResult {
+    match result {
+        Err(e) if retry.await_selected(tip, e.code, now) => {
+            eprintln!("Award awaiting selected reconciliation: {}", e.msg);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 pub(super) async fn follow_tip(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -212,6 +257,7 @@ pub(super) async fn follow_tip(
     original: Hash64,
     output: &Path,
     saved: &mut Option<SignedStage>,
+    retry: &mut SignedRetry,
 ) -> Result<bool, CliError> {
     let state = &view.state;
     let body = qf1_source_body(node, state, original).await?;
@@ -240,7 +286,11 @@ pub(super) async fn follow_tip(
         return Ok(true);
     }
     let tip = qf1_source_body(node, state, head.hash).await?;
+    let peer = auth.source_authority.as_ref().and_then(|a| a.expected_producer_peer.as_deref());
     let native = if let Some(stage) = saved.as_ref() {
+        // After restart a saved group might belong to a different producer.
+        // Reject that mismatch before charging a new source request.
+        check_saved_peer(stage, peer)?;
         let txs = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
         if stage.genesis != node.params.genesis.hash
             || txs.len() != 3
@@ -312,11 +362,9 @@ pub(super) async fn follow_tip(
         *saved = Some(serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?);
     }
     let submission = saved.as_ref().ok_or_else(|| error("missing funded award packet"))?;
-    let peer = auth.source_authority.as_ref().and_then(|a| a.expected_producer_peer.as_deref());
-    if submission.expected_producer_peer.as_deref() != peer {
-        return Err(error("saved award producer differs from the current grant"));
-    }
-    if let Err(e) = submit_selected_claim(ctx, submission, head.hash, view.parent).await {
+    check_saved_peer(submission, peer)?;
+    let result = submit_selected_claim(ctx, submission, head.hash, view.parent).await;
+    if let Err(e) = reconcile_submission(retry, head.hash, result, std::time::Instant::now()) {
         if worker_sink(node).await? == head.hash {
             return Err(e);
         }
@@ -548,6 +596,38 @@ mod source_grant_tests {
     }
 
     #[test]
+    fn only_a_selected_unconsumed_release_ends_the_award_wait() {
+        let id = Hash64::from_u64_word(1);
+        let receipt = Some((id, 20, 100));
+        assert_eq!(checked_release(None, id, 30, || unreachable!()).unwrap(), None);
+        assert_eq!(checked_release(receipt, id, 20, || Ok(false)).unwrap(), Some((20, 100)));
+        assert!(checked_release(receipt, id, 19, || Ok(false)).is_err());
+        assert!(checked_release(receipt, Hash64::from_u64_word(2), 20, || Ok(false)).is_err());
+        assert!(checked_release(receipt, id, 21, || Ok(true)).is_err());
+        assert!(checked_release(receipt, id, 21, || Err(error("invalid Ticket"))).is_err());
+    }
+
+    #[test]
+    fn signed_award_duplicate_waits_for_the_receipt_without_resending() {
+        use crate::exit;
+        use std::time::{Duration, Instant};
+        let mut retry = SignedRetry::default();
+        let tip = Hash64::from_u64_word(9);
+        let next = Hash64::from_u64_word(10);
+        let now = Instant::now();
+        let failure = |code| Err(CliError::new(code, "submission unresolved"));
+        reconcile_submission(&mut retry, tip, failure(exit::PAID_SUBMISSION_UNCONFIRMED), now).unwrap();
+        assert!(!retry.take_due(next, now + Duration::from_secs(60)));
+        assert!(retry.take_due(tip, now + Duration::from_secs(2)));
+        reconcile_submission(&mut retry, tip, failure(exit::CONNECTION), now).unwrap();
+        reconcile_submission(&mut retry, tip, failure(exit::NOT_READY), now).unwrap();
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        for code in [exit::GENERIC, exit::PAID_WINDOW_EXPIRED] {
+            assert_eq!(reconcile_submission(&mut retry, tip, failure(code), now).unwrap_err().code, code);
+        }
+    }
+
+    #[test]
     fn saved_award_retains_producer_across_reconnect_and_reads_old_packets() {
         let mut packet = serde_json::json!({
             "genesis": Hash64::from_u64_word(1), "pinned_block": Hash64::from_u64_word(2),
@@ -555,10 +635,15 @@ mod source_grant_tests {
         });
         let old: SignedStage = serde_json::from_value(packet.clone()).unwrap();
         assert!(old.expected_producer_peer.is_none());
+        assert!(check_saved_peer(&old, None).is_ok());
+        assert!(check_saved_peer(&old, Some("node0")).is_err());
         assert_eq!(serde_json::to_value(old).unwrap(), packet);
         packet["expected_producer_peer"] = "node0".into();
         let pinned: SignedStage = serde_json::from_value(packet.clone()).unwrap();
         assert_eq!(pinned.expected_producer_peer.as_deref(), Some("node0"));
+        assert!(check_saved_peer(&pinned, Some("node0")).is_ok());
+        assert!(check_saved_peer(&pinned, Some("node2")).is_err());
+        assert!(check_saved_peer(&pinned, None).is_err());
         assert_eq!(serde_json::to_value(pinned).unwrap(), packet);
     }
 
