@@ -33,6 +33,12 @@ use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{CommonFeePlan
 pub(super) struct Fees {
     journal: std::path::PathBuf,
     rows: Vec<(Hash64, String, Option<TransactionOutpoint>)>,
+    // Exact scopes in the signed plan, indexed once for ordinary ROLE publication.
+    named_packets: HashSet<(Hash64, String)>,
+    named_inputs: HashSet<TransactionOutpoint>,
+    // A removed duty file cannot turn a resident reservation into a fresh
+    // named payment. This ID only vetoes duplicate use of the named row.
+    retained_role_worker: Option<Hash64>,
     // Static, original-generation packet/input entries in an authenticated two-generation plan.
     original_v7_inputs: HashMap<TransactionOutpoint, (Hash64, String)>,
     income_rows: HashSet<usize>,
@@ -234,10 +240,21 @@ impl Fees {
         if !income_rows.is_empty() && policy.as_ref().is_none_or(|policy| !policy.permits_income()) {
             return Err(invalid("service-income fee rows require signed finite income authority"));
         }
+        let retained_role_worker = if genesis == super::PALW_T12_GENESIS.hash && !role_publication_policies.is_empty() && !rows.is_empty() {
+            match bounded_packet(&journal.join("resident-duty-key-authority-v1"), 64)? {
+                Some(raw) => Some(Hash64::from_bytes(raw.try_into().map_err(|_| invalid("invalid retained ROLE authority"))?)),
+                None => None,
+            }
+        } else {
+            None
+        };
         Ok(Some(Self {
             journal: journal.into(),
+            retained_role_worker,
             batch_cursors: vec![None; rows.len()],
             rows,
+            named_packets: packets,
+            named_inputs: inputs,
             income_rows,
             resident_policies,
             resident_job_policies,
@@ -1358,6 +1375,23 @@ impl Exchange {
             let assignment = *assignment;
             let point = *point;
             let name = name.clone();
+            // An earlier resident action may already own this exact packet,
+            // even if its input is absent from the pool or the tip moved.
+            let worker = match self.duty_keys.as_ref() {
+                Some(worker) if role::ordinary_v3(worker) => Some(worker.id()),
+                None => fees.retained_role_worker,
+                _ => None,
+            };
+            if let Some(id) = worker.filter(|id| fees.role_publication_policies.contains(id)) {
+                let lane = fees.ordinary_role_lane(config.params.genesis.hash, id, assignment, &name)?;
+                if lane == role::Lane::Conflict
+                    && self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30))
+                {
+                    kaspa_core::warn!("[palw-tb1-holder] conflicting fee reservations retained for {assignment} {name}");
+                    self.last_warning = Some(std::time::Instant::now());
+                }
+                if lane != role::Lane::Named { continue; }
+            }
             let earned_income = fees.income_rows.contains(&index);
             let point = if earned_income {
                 let action = action_id(config.params.genesis.hash, assignment, &name)?;
