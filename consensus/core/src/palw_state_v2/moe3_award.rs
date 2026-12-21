@@ -11,6 +11,8 @@ use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
 
 #[cfg(test)]
+mod attempt_restore_tests;
+#[cfg(test)]
 mod debit_tests;
 mod bft_release;
 mod winner_permit;
