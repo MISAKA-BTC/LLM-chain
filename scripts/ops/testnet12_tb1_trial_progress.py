@@ -1,7 +1,11 @@
 """Advance a local 316 DAA trial started with trial_local run --heartbeat.
 
-Use PYTHONPATH=scripts/ops:scripts/drills. Only a single-parent, coinbase-only
-permit is issued. Native PoW, branch selection and all deadlines stay in force.
+Use PYTHONPATH=scripts/ops:scripts/drills. --target-daa issues coinbase-only
+permits. --transaction-id with --parent and --virtual-daa permits one child
+carrying an already submitted transaction, with no signing or resubmission.
+After a separately requested successor, repeat the transaction arguments with
+--receipt for a read-only selected acceptance check.
+Native PoW, branch selection and all deadlines stay in force.
 The accelerated private clock is unsuitable for public timing measurements.
 """
 import argparse
@@ -16,6 +20,8 @@ import stat
 import tempfile
 import time
 
+import testnet12_selected_carrier as carrier
+from smol_admission_carriers import block, point as outpoint
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS
 from testnet12_mad2_payments import canonical, private_directory, sync_directory
 from testnet12_public_fence_preflight import digest64, require, uint
@@ -44,10 +50,14 @@ def staged(path, data):
 
 
 @contextmanager
-def permit(path, point):
+def permit(path, point, transaction_id=None):
     # Link a complete wire record exclusively. Never replace another request,
     # downgrade to a general sink permit or modify the native child journal.
-    raw = canonical(dict(coinbaseOnlySink=point['sink'], daa=point['virtual']))
+    if transaction_id is None:
+        raw = canonical(dict(coinbaseOnlySink=point['sink'], daa=point['virtual']))
+    else:
+        require(digest64(transaction_id), 'missing transaction ID')
+        raw = canonical(dict(sink=point['sink'], daa=point['virtual'], transactionId=transaction_id))
     with staged(path, raw) as temporary:
         identity = temporary.stat()
         os.link(temporary, path)
@@ -149,10 +159,72 @@ def sample(peer, after, ids, i):
     return epoch, synced, point, stable
 
 
-def verify_child(before, child):
+def verify_child(before, child, *, transactions=1):
     require(child.get('parent') == before['sink'] and child['parents'] == [before['sink']]
-            and child['algo'] == 8 and child['transactions'] == 1 and child['blue'] > before['blue']
+            and child['algo'] == 8 and child['transactions'] == transactions and child['blue'] > before['blue']
             and child['daa'] == before['virtual'] >= before['daa'], 'unexpected selected heartbeat child')
+
+
+def issue_once(path, row):
+    # Even an interrupted write consumes the attempt. A timeout is not evidence
+    # that the worker failed to submit a solved child.
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as stream:
+        stream.write(canonical(row))
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(path.parent)
+
+
+def inputs(tx):
+    return [outpoint(entry['previousOutpoint']) for entry in tx['inputs']]
+
+
+def pending(peers, parent, txid):
+    # The Rust transactionId filter requires presence, but allows other pool
+    # entries in the same template. Check the isolated fleet including orphans.
+    pools = [peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
+             for peer in peers]
+    require(pools[0], 'transaction absent from hub')
+    candidates = [r for r in pools[0] if r['transaction']['verboseData']['transactionId'] == txid]
+    require(len(candidates) == 1 and candidates[0]['isOrphan'] is False, 'expected one non-orphan hub transaction')
+    tx = candidates[0]['transaction']
+    signed = carrier.transaction_hash(tx)
+    keys = inputs(tx)
+    require(keys and len(keys) == len(set(keys)) and tx['subnetworkId'] != '01'+'00'*19,
+            'missing or repeated transaction inputs')
+    for peer, pool in zip(peers, pools, strict=True):
+        for entry in pool:
+            other = entry['transaction']
+            if other['verboseData']['transactionId'] != txid:
+                require(set(keys).isdisjoint(inputs(other)), 'conflicting pool inputs')
+                raise ValueError('unrelated pending transaction could share the heartbeat')
+            require(entry['isOrphan'] is False and carrier.transaction_hash(other, identifier=True) == txid
+                    and carrier.transaction_hash(other) == other['verboseData']['hash'] == signed,
+                    'orphan or different signed transaction')
+        require(len(pool) <= 1, 'duplicate transaction in pool')
+        body = block(peer, parent, True)
+        meta = body['verboseData']
+        require(meta['isChainBlock'] is True and body['header']['hash'] == meta['hash'] == parent
+                and meta['transactionIds'] == [t['verboseData']['transactionId'] for t in body['transactions']]
+                and txid not in meta['transactionIds'] and body['transactions']
+                and carrier.verify_body(body, parent, meta['transactionIds'][0], body['transactions'][0]['verboseData']['hash'])
+                and all(set(keys).isdisjoint(inputs(t)) for t in body['transactions']),
+                'selected parent already contains transaction or conflicting inputs')
+    return dict(transactionId=txid, signedHash=signed, inputs=keys)
+
+
+def inclusion(peer, before, child, request):
+    source = child['sink']
+    body = block(peer, source, True)
+    header, meta, txs = body['header'], body['verboseData'], body['transactions']
+    txid = request['transactionId']
+    require(meta['isChainBlock'] is True and meta['hash'] == header['hash'] == source
+            and header['daaScore'] == before['virtual'] and header['powAlgoId'] == 8
+            and meta['selectedParentHash'] == before['sink'] and header['parentsByLevel'][0] == [before['sink']]
+            and len(txs) == 2 and txs[0]['subnetworkId'] == '01'+'00'*19 and not txs[0]['inputs']
+            and meta['transactionIds'] == [t['verboseData']['transactionId'] for t in txs]
+            and meta['transactionIds'][1] == txid and inputs(txs[1]) == request['inputs']
+            and carrier.verify_body(body, source, txid, request['signedHash']), 'wrong selected transaction body')
 
 
 class Progress:
@@ -224,17 +296,40 @@ class Progress:
                 return rows[0][2]
             time.sleep(.1)
 
-    def beat(self, before, steps):
-        with permit(self.path, before):
-            for _ in range(steps):
+    def beat(self, before, steps, request=None):
+        txid = request['transactionId'] if request else None
+        attempt = self.directory/f"carry-{before['sink']}.json"
+        journal = self.path.with_suffix('.submitted-child')
+
+        def submitted():
+            if not request or not os.path.lexists(journal):
+                return False
+            raw = read(journal, private=True)
+            require(len(raw) == 128, 'invalid native child record')
+            return raw[:64].hex() == before['sink']
+
+        if request:
+            require(not submitted() and not os.path.lexists(self.path.with_suffix('.submitted-child.tmp')),
+                    'prior native submission requires reconciliation')
+            issue_once(attempt, request)
+            self.check()
+        else:
+            require(not os.path.lexists(attempt), 'transaction attempt on this parent requires reconciliation')
+        with permit(self.path, before, txid):
+            for step in range(steps):
                 target = self.stamp + HEARTBEAT_INTERVAL_MS
                 # The private Rust clock also enforces the original 100x wall ceiling.
                 while self.origin + 100*(time.time_ns()//1_000_000 - self.origin) <= target + 1000:
                     self.check()
                     time.sleep(.025)
                 current = self.fleet()
-                if current != before:
+                if current != before or submitted():
                     break
+                if request and step:
+                    fresh = pending(self.peers, before['sink'], txid)
+                    require(all(request[k] == v for k, v in fresh.items()), 'pending transaction changed')
+                    if submitted():
+                        break
                 with staged(self.clock, self.command(target)) as path:
                     self.check()
                     os.replace(path, self.clock)
@@ -245,18 +340,76 @@ class Progress:
                 until = time.monotonic() + 1.1
                 while time.monotonic() < until:
                     self.check()
-                    if self.peers[0].call('getBlockDagInfo', {})['sink'] != before['sink']:
+                    if submitted() or self.peers[0].call('getBlockDagInfo', {})['sink'] != before['sink']:
                         break
                     time.sleep(.1)
+                if submitted():
+                    break
                 current = self.fleet()
                 if current != before:
                     break
             else:
                 raise TimeoutError('clock step limit reached without a selected child')
-        verify_child(before, current)
-        require(read(self.path.with_suffix('.submitted-child'), private=True).hex() == before['sink']+current['sink'],
+        # Once the native miner records a solution, revoke the transaction
+        # permit before waiting for selection. Do not request another slot.
+        while current == before:
+            current = self.fleet()
+            if current == before:
+                time.sleep(.1)
+        verify_child(before, current, transactions=2 if request else 1)
+        require(read(journal, private=True).hex() == before['sink']+current['sink'],
                 'selected heartbeat differs from the native submission journal')
         return current
+
+    def transaction(self, parent, virtual, txid, steps, *, receipt=False, signed_hash=None):
+        require(digest64(parent) and digest64(txid) and uint(virtual) and uint(steps) and 1 <= steps <= 60
+                and (signed_hash is None or digest64(signed_hash)), 'invalid parent, transaction or clock bounds')
+        self.barrier()
+        point = self.fleet(synced=True)
+        scope = dict(genesis=self.after['genesis'], rulesId=self.after['tb1Generation']['id'],
+                     commit=self.cfg['build']['commit'], peers=self.connected['peers'], importEpochs=self.epochs,
+                     parent=parent, virtualDaa=virtual, transactionId=txid)
+        self.record(scope=scope, receiptOnly=receipt, publicMeasurement=False)
+        attempt = self.directory/f'carry-{parent}.json'
+        included = self.directory/f'included-{parent}.json'
+        before = dict(sink=parent, virtual=virtual)
+        if receipt:
+            request = document(attempt)
+            require(point['sink'] != parent and all(request[k] == v for k, v in scope.items())
+                    and (signed_hash is None or request['signedHash'] == signed_hash), 'different transaction attempt')
+            if included.exists():
+                child = document(included)
+            else:
+                # A process may have stopped after submission, before observing
+                # the native child. Never infer inclusion from this pointer.
+                journal = read(self.path.with_suffix('.submitted-child'), private=True).hex()
+                require(len(journal) == 256 and journal[:128] == parent, 'no matching submitted child')
+                child = dict(sink=journal[128:])
+        else:
+            require(point['sink'] == parent and point['virtual'] == virtual, 'different selected parent or virtual DAA')
+            require(not os.path.lexists(attempt), 'transaction permit already attempted for this parent')
+            request = dict(scope, **pending(self.peers, parent, txid))
+            require(signed_hash is None or request['signedHash'] == signed_hash, 'different expected signed hash')
+            require(self.fleet(synced=True) == point, 'parent changed during pool inspection')
+            child = self.beat(point, steps, request)
+            point = child
+        for peer in self.peers:
+            inclusion(peer, before, child, request)
+        require(self.fleet(synced=True) == point, 'changed selection during inclusion review')
+        if not receipt:
+            issue_once(included, child)
+        self.record(includedBlock=child['sink'], signedHash=request['signedHash'], matchingPeers=4)
+        receipts = [carrier.receipt(peer, parent, point['sink'], txid, request['signedHash']) for peer in self.peers]
+        accepted = receipts[0]
+        require(receipts.count(accepted) == 4 and (accepted is None or
+                (accepted['sources'] == [child['sink']] and accepted['parent'] == child['sink']))
+                and self.fleet(synced=True) == point, 'different receipt, source or final selection')
+        result = dict(output=str(self.output), selected=point, matchingSyncedPeers=4, transactionId=txid,
+                      includedBlock=child['sink'], signedHash=request['signedHash'], receipt=accepted,
+                      state='Accepted' if accepted else 'IncludedAcceptanceUnconfirmed',
+                      resendAuthorized=False, privateClock=True, publicMeasurement=False)
+        self.record(final=result)
+        return result
 
     def advance(self, target, blocks, steps):
         require(uint(target) and uint(blocks) and blocks and uint(steps) and 1 <= steps <= 60, 'invalid progress bounds')
@@ -285,12 +438,24 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--target-daa', type=int, required=True, help='exact selected header DAA')
-    parser.add_argument('--max-blocks', type=int, required=True, help='including repeated selected DAA')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--target-daa', type=int, help='exact selected header DAA')
+    mode.add_argument('--transaction-id', '--txid', help='one pending transaction on an explicitly pinned parent')
+    parser.add_argument('--parent', help='exact selected parent for the transaction')
+    parser.add_argument('--virtual-daa', type=int, help='exact candidate DAA for the transaction')
+    parser.add_argument('--signed-hash', help='optional additional pin for the exact signed transaction')
+    parser.add_argument('--receipt', action='store_true', help='check the original transaction without issuing a permit')
+    parser.add_argument('--max-blocks', type=int, help='required for --target-daa, including repeated selected DAA')
     parser.add_argument('--steps-per-block', type=int, default=60, help='one to sixty clock intervals per child')
     parser.add_argument('--timeout', type=int, required=True, help='monotonic deadline in seconds')
     args = parser.parse_args()
     require(0 < args.timeout < 2**63, 'invalid timeout')
+    if args.transaction_id is None:
+        require(args.max_blocks is not None and args.parent is None and args.virtual_daa is None
+                and args.signed_hash is None and not args.receipt, 'expected only --target-daa and --max-blocks')
+    else:
+        require(args.max_blocks is None and args.parent and args.virtual_daa is not None,
+                'transaction mode requires --parent and --virtual-daa and permits at most one child')
     os.umask(0o077)
     with ExitStack() as stack:
         progress = Progress(local, args.root, stack, args.timeout)
@@ -301,7 +466,11 @@ def main():
         for sig in (signal.SIGINT, signal.SIGTERM):
             stack.callback(signal.signal, sig, signal.signal(sig, stop))
         try:
-            result = progress.advance(args.target_daa, args.max_blocks, args.steps_per_block)
+            if args.transaction_id is None:
+                result = progress.advance(args.target_daa, args.max_blocks, args.steps_per_block)
+            else:
+                result = progress.transaction(args.parent, args.virtual_daa, args.transaction_id, args.steps_per_block,
+                                              receipt=args.receipt, signed_hash=args.signed_hash)
         except Exception as exc:
             progress.record(failure=str(exc))
             raise

@@ -1,5 +1,6 @@
 """Offline fixtures only. No node processes, PoW, network or credentials."""
 from contextlib import ExitStack
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -18,16 +19,28 @@ def save(path, value):
     path.chmod(0o600)
 
 
+def transaction(*, coinbase=False, sequence=3, witness='1234'):
+    tx = dict(version=0, inputs=[] if coinbase else [
+        dict(previousOutpoint=dict(transactionId='3'*128, index=1), signatureScript=witness,
+             sigOpCount=1, sequence=sequence)], outputs=[dict(value=20, scriptPublicKey='0002ac')],
+        lockTime=0, subnetworkId=('01' if coinbase else '00')+'00'*19, gas=0,
+        payload=f'{sequence:02x}', mass=0)
+    tx['verboseData'] = dict(transactionId=trial.carrier.transaction_hash(tx, identifier=True),
+                             hash=trial.carrier.transaction_hash(tx))
+    return tx
+
+
 class Observer:
     def __init__(self, session, i):
         self.session, self.i, self.epoch = session, i, 1
         self.links = IDS[1:] if not i else IDS[:1]
         self.network = 'devnet-1'
+        self.pool = []
 
     def close(self):
         pass
 
-    def call(self, method, params):
+    def call(self, method, params=None):
         s = self.session
         sink = s.sink
         if method == 'getInfo':
@@ -40,12 +53,17 @@ class Observer:
             return dict(peerInfo=[dict(id=key) for key in self.links])
         if method == 'getBlockDagInfo':
             return dict(network=self.network, sink=sink, virtualParentHashes=[sink], virtualDaaScore=s.virtual)
+        if method == 'getMempoolEntries':
+            assert params == dict(includeOrphanPool=True, filterTransactionPool=False)
+            return dict(mempoolEntries=self.pool)
         if method == 'getBlock':
-            assert params['hash'] == sink
-            return dict(block=dict(header=dict(hash=sink, blueScore=s.blue, daaScore=s.daa, timestamp=ORIGIN+s.blue,
-                                               powAlgoId=8, parentsByLevel=[[s.parent]]),
-                                   verboseData=dict(hash=sink, selectedParentHash=s.parent, isChainBlock=True,
-                                                    transactionIds=['a'*128])))
+            return dict(block=s.blocks[params['hash']])
+        if method == 'getVirtualChainFromBlock':
+            chain = list(s.blocks)
+            added = chain[chain.index(params['startHash'])+1:]
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=added,
+                        acceptedTransactionIds=[dict(acceptingBlockHash=h, acceptedTransactionIds=s.groups[h])
+                                                for h in added])
         if method == 'getPalwStateCarriage':
             assert params['blockHash'] == sink
             return dict(available=True, totalBytes=20, offset=0, stateRoot='e'*128,
@@ -66,7 +84,10 @@ class ProgressTests(unittest.TestCase):
         self.parent, self.sink = None, GENESIS
         self.synced = self.mining = True
         self.ack = 4
-        self.wrong_journal = False
+        self.wrong_journal = self.journal_only = False
+        self.blocks, self.groups = {}, {}
+        self.pending_tx = None
+        self.store_block()
         self.peers = [Observer(self, i) for i in range(4)]
         self.connected = dict(originMs=ORIGIN, heartbeatNode=0, genesis=GENESIS, peers=IDS, pids=[1, 2, 3, 4],
                               ports=[[41000+10*i+j for j in range(5)] for i in range(4)])
@@ -106,18 +127,165 @@ class ProgressTests(unittest.TestCase):
         if nxt == self.stamp:
             return
         self.assertEqual(nxt, self.stamp + 120_000)
-        self.assertEqual(trial.document(self.permit), dict(coinbaseOnlySink=self.sink, daa=self.virtual))
+        if self.pending_tx:
+            self.assertEqual(trial.document(self.permit), dict(sink=self.sink, daa=self.virtual, transactionId=self.txid))
+        else:
+            self.assertEqual(trial.document(self.permit), dict(coinbaseOnlySink=self.sink, daa=self.virtual))
         self.stamp = nxt
         for i in range(1, self.ack+1):
             with (self.directory/f'node-{i}.log').open('a') as stream:
                 stream.write(f'[private-historical-clock] requested_ms={nxt} observed_ms={nxt}\n')
+        if self.journal_only:
+            journal = self.permit.with_suffix('.submitted-child')
+            journal.write_bytes(bytes.fromhex(self.sink+'a'*128))
+            journal.chmod(0o600)
         if self.mining:
             self.blue += 1
             self.parent, self.sink = self.sink, f'{self.blue+1:0128x}'
             self.daa, self.virtual = self.virtual, self.virtual+1
+            self.store_block()
             journal = self.permit.with_suffix('.submitted-child')
             journal.write_bytes(bytes.fromhex(self.parent+(GENESIS if self.wrong_journal else self.sink)))
             journal.chmod(0o600)
+
+    def store_block(self):
+        txs = [transaction(coinbase=True, sequence=self.blue)]
+        if self.pending_tx:
+            txs.append(deepcopy(self.pending_tx))
+            self.pending_tx = None
+        for tx in txs:
+            tx['verboseData']['blockHash'] = self.sink
+        root = trial.carrier.root([bytes.fromhex(tx['verboseData']['hash']) for tx in txs], trial.carrier.BODY).hex()
+        accepted = 'a'*128
+        if self.parent:
+            parent = self.blocks[self.parent]
+            self.groups[self.sink] = parent['verboseData']['transactionIds'][:]
+            accepted = trial.carrier.chained(parent['header']['acceptedIdMerkleRoot'], self.groups[self.sink])
+        self.blocks[self.sink] = dict(
+            header=dict(hash=self.sink, blueScore=self.blue, daaScore=self.daa, timestamp=ORIGIN+self.blue,
+                        powAlgoId=8, parentsByLevel=[[self.parent]], hashMerkleRoot=root, acceptedIdMerkleRoot=accepted),
+            verboseData=dict(hash=self.sink, selectedParentHash=self.parent, isChainBlock=True,
+                             mergeSetBluesHashes=[], mergeSetRedsHashes=[],
+                             transactionIds=[tx['verboseData']['transactionId'] for tx in txs]),
+            transactions=txs)
+
+    def submitted(self):
+        self.advance()
+        self.origin_parent, self.candidate = self.sink, self.virtual
+        self.pending_tx = transaction()
+        self.txid = self.pending_tx['verboseData']['transactionId']
+        for peer in self.peers:
+            peer.pool = [dict(isOrphan=False, transaction=deepcopy(self.pending_tx))]
+
+    def carry(self, steps=1, **options):
+        with ExitStack() as stack:
+            runner = trial.Progress(self, self.root, stack, 20)
+            return runner.transaction(self.origin_parent, self.candidate, self.txid, steps=steps, **options)
+
+    def test_inclusion_and_later_selected_receipt(self):
+        self.submitted()
+        result = self.carry()
+        self.assertEqual(result['state'], 'IncludedAcceptanceUnconfirmed')
+        self.assertIsNone(result['receipt'])
+        self.assertFalse(result['resendAuthorized'])
+        self.assertFalse(self.permit.exists())
+        source = self.sink
+        self.assertEqual(result['includedBlock'], source)
+        self.advance(target=3)
+        stamp = self.stamp
+        confirmed = self.carry(receipt=True)
+        self.assertEqual(confirmed['state'], 'Accepted')
+        self.assertEqual(confirmed['receipt']['sources'], [source])
+        self.assertEqual(confirmed['receipt']['acceptingBlock'], self.sink)
+        self.assertEqual(self.stamp, stamp)
+        self.groups[self.sink].remove(self.txid)
+        with self.assertRaisesRegex(ValueError, 'commitment'):
+            self.carry(receipt=True)
+
+    def test_wrong_signed_body_even_with_expected_txid(self):
+        self.submitted()
+        self.pending_tx = transaction(witness='5678')
+        self.assertEqual(self.pending_tx['verboseData']['transactionId'], self.txid)
+        with self.assertRaisesRegex(ValueError, 'signed carrier'):
+            self.carry()
+        self.assertFalse(self.permit.exists())
+
+    def test_transaction_explicit_parent_and_hash(self):
+        self.submitted()
+        stamp = self.stamp
+        self.candidate += 1
+        with self.assertRaisesRegex(ValueError, 'parent'):
+            self.carry()
+        self.candidate -= 1
+        with self.assertRaisesRegex(ValueError, 'signed hash'):
+            self.carry(signed_hash='3'*128)
+        self.origin_parent = GENESIS
+        with self.assertRaisesRegex(ValueError, 'parent'):
+            self.carry()
+        self.assertEqual(self.stamp, stamp)
+
+    def test_conflict_or_orphan_before_permit(self):
+        self.submitted()
+        self.peers[2].pool.append(dict(isOrphan=True, transaction=transaction(sequence=7)))
+        with self.assertRaisesRegex(ValueError, 'conflicting pool'):
+            self.carry()
+        self.peers[2].pool.clear()
+        self.peers[3].pool[0]['transaction'] = transaction(witness='0000')
+        with self.assertRaisesRegex(ValueError, 'signed transaction'):
+            self.carry()
+        self.peers[0].pool[0]['isOrphan'] = True
+        with self.assertRaisesRegex(ValueError, 'non-orphan'):
+            self.carry()
+        self.peers[0].pool.clear()
+        with self.assertRaisesRegex(ValueError, 'absent'):
+            self.carry()
+        self.assertFalse(list(self.directory.glob('carry-*.json')))
+
+    def test_native_submission_closes_permit_before_waiting(self):
+        self.submitted()
+        stamp = self.stamp
+        self.mining, self.journal_only = False, True
+        with self.assertRaisesRegex(TimeoutError, 'deadline'):
+            self.carry(steps=4)
+        self.assertFalse(self.permit.exists())
+        self.assertEqual(self.stamp, stamp+120_000)
+        self.assertEqual(self.sink, self.origin_parent)
+
+    def test_previous_source_conflict_or_partial_attempt(self):
+        self.submitted()
+        self.carry()
+        self.origin_parent, self.candidate = self.sink, self.virtual
+        self.pending_tx = transaction(sequence=6)
+        self.txid = self.pending_tx['verboseData']['transactionId']
+        for peer in self.peers:
+            peer.pool = [dict(isOrphan=False, transaction=deepcopy(self.pending_tx))]
+        with self.assertRaisesRegex(ValueError, 'selected parent already contains'):
+            self.carry()
+        (self.directory/f'carry-{self.sink}.json').touch()
+        with self.assertRaisesRegex(ValueError, 'already attempted'):
+            self.carry()
+
+    def test_read_only_recovery_rechecks_body_and_observer_session(self):
+        self.submitted()
+        self.carry()
+        (self.directory/f'included-{self.origin_parent}.json').unlink()
+        self.assertEqual(self.carry(receipt=True)['state'], 'IncludedAcceptanceUnconfirmed')
+        self.peers[1].epoch += 1
+        with self.assertRaisesRegex(ValueError, 'different transaction attempt'):
+            self.carry(receipt=True)
+
+    def test_no_new_permit_after_timeout(self):
+        self.submitted()
+        self.mining = False
+        with self.assertRaisesRegex(TimeoutError, 'clock step'):
+            self.carry()
+        self.assertFalse(self.permit.exists())
+        stamp = self.stamp
+        with self.assertRaisesRegex(ValueError, 'already attempted'):
+            self.carry()
+        with self.assertRaisesRegex(ValueError, 'reconciliation'):
+            self.advance(target=3)
+        self.assertEqual(self.stamp, stamp)
 
     def advance(self, target=1, blocks=4, steps=2):
         with ExitStack() as stack:
