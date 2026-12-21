@@ -1,15 +1,17 @@
 //! Resolve the ordinary Testnet12 profile for the read-only paid Final audit.
 //! The caller compares both resulting fingerprints to the selected four-node checkpoint.
-use kaspa_consensus_core::config::{
-    gc2_input::sha256_reader,
-    params::{OverrideParams, Params, palw_t12_shipped_params},
+use kaspa_consensus_core::{
+    config::{
+        gc2_input::sha256_reader,
+        params::{OverrideParams, Params, palw_t12_shipped_params},
+    },
+    network::{NetworkId, NetworkType},
 };
 use std::{error::Error, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 const MAX_PROFILE_BYTES: u64 = 4 << 20;
 
 pub(super) fn resolve(command: &str, config: &Path) -> Result<(Params, Option<String>), Box<dyn Error>> {
-    let base = palw_t12_shipped_params();
     // CONFIG is a placeholder for the other commands, including all signing and funding operations.
     if config == Path::new("-")
         || !matches!(
@@ -22,7 +24,7 @@ pub(super) fn resolve(command: &str, config: &Path) -> Result<(Params, Option<St
                 | "--read-t12-position"
         )
     {
-        return Ok((base, None));
+        return Ok((palw_t12_shipped_params(), None));
     }
 
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(config)?;
@@ -53,6 +55,7 @@ pub(super) fn resolve(command: &str, config: &Path) -> Result<(Params, Option<St
     if overrides.palw_common_duty.is_none() || fields.iter().any(|(key, value)| parsed.get(key) != Some(value)) {
         return Err("missing public common duty or unrecognized Testnet12 profile data".into());
     }
+    let base = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
     let params = base.override_params(overrides)?.validated_runtime_params()?;
     // The MAD2 boundary and all later fences extend the DAA 24,618 public contract.
     // Do not let an internally consistent alternate duty table replace that history.
@@ -70,6 +73,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{
         Hash64,
+        config::ConfigBuilder,
         palw_bond_budget_v1::first_lead::{ExecHistory, Testnet12Fence},
         palw_gc2::capacity_v1::CapacityAnchorV1,
         palw_tb1::{common_role::handover::generation::Rules, mad2_first::FirstEnrollmentV1},
@@ -138,10 +142,27 @@ mod tests {
         let raw = serde_json::to_vec(&input).unwrap();
         fs::write(&path, &raw).unwrap();
         let (loaded, digest) = resolve(FINAL, &path).unwrap();
+        // Build the same config that kaspad passes to getPalwNodeStatus. Profile IDs
+        // describe all installed fences, even at a point preceding their activation.
+        let base = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let node = ConfigBuilder::new(base.override_params(serde_json::from_slice(&raw).unwrap()).unwrap()).build();
+        assert_eq!(loaded.genesis.hash, node.params.genesis.hash);
+        assert_eq!(loaded.consensus_params_id(), node.params.consensus_params_id());
+        assert_eq!(loaded.consensus_schedule_id(), node.params.consensus_schedule_id());
+        assert_ne!(loaded.consensus_params_id(), prior.consensus_params_id());
+        assert_ne!(loaded.consensus_schedule_id(), prior.consensus_schedule_id());
         assert_eq!(loaded.palw_first_lead_t12, Some(fence));
         assert_eq!(loaded.palw_tb1_generation, Some(generation));
         assert_eq!(loaded.consensus_params_id_at_role_cut(33_619), prior.consensus_params_id());
         assert_eq!(digest, Some(sha256_reader(raw.as_slice()).unwrap()));
+        // The heights alone cannot distinguish two proposed histories at the same cut.
+        let mut other = input.clone();
+        other["palw_first_lead_t12"]["exec_history"]["census"] = json!(h(13));
+        fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+        let (other, _) = resolve(FINAL, &path).unwrap();
+        assert_eq!(loaded.fence_schedule_v1(), other.fence_schedule_v1());
+        assert_ne!(loaded.consensus_params_id(), other.consensus_params_id());
+        assert_ne!(loaded.consensus_schedule_id(), other.consensus_schedule_id());
         input["palw_tb1_generation"]["prior_schedule"] = json!(loaded.consensus_schedule_id());
         fs::write(&path, serde_json::to_vec(&input).unwrap()).unwrap();
         assert!(resolve(FINAL, &path).is_err());
