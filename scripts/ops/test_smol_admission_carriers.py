@@ -143,6 +143,12 @@ class FundingTests(unittest.TestCase):
                 return verify_enrollment(SimpleNamespace(db='unused'), Mock(call=call), **options)
             self.assertEqual(audit()['enrollmentDaa'], 30)
             report['model'] = dict(effectiveAdmissionAuthority=dict(report['authority']))
+            with patch.dict(report, authorityEnrolled=False, authority=None):
+                self.assertEqual(audit(decision_yes=True)['enrollmentBlock'], block)
+                with self.assertRaisesRegex(ValueError, 'committee not enrolled'):
+                    audit()
+                with self.assertRaisesRegex(ValueError, 'invalid decision audit'):
+                    audit(decision_yes=1)
             report['authority']['version'] = 2
             self.assertEqual(audit(decision_yes=True)['enrollmentBlock'], block)
             with self.assertRaisesRegex(ValueError, 'authority differs'):
@@ -200,6 +206,8 @@ class FundingTests(unittest.TestCase):
             rpc = Mock(call=call)
             with patch.dict(model, pendingAdmissionAuthority=None), self.assertRaisesRegex(ValueError, 'frozen proposal authority'):
                 verify_proposal(args, rpc)
+            with patch.dict(report, authorityEnrolled=False, authority=None), self.assertRaisesRegex(ValueError, 'committee not enrolled'):
+                verify_proposal(args, rpc)
             opening = verify_proposal(args, rpc)
             self.assertEqual((opening['commitment'], opening['proposalAcceptingBlock']), (commitment, decision))
             with patch.dict(model, pendingAdmissionAuthority=authority), patch.dict(report, authority=dict(authority, rosterMarker=anchor)):
@@ -221,6 +229,28 @@ class FundingTests(unittest.TestCase):
             with patch.dict(model, effectiveAdmissionAuthority=None), self.assertRaisesRegex(ValueError, 'frozen decision authority'):
                 verify_vote(args, rpc)
             result = verify_vote(args, rpc)
+            with patch.dict(report, authorityEnrolled=False), self.assertRaisesRegex(ValueError, 'inconsistent current'):
+                verify_vote(args, rpc)
+            with patch.dict(report, authorityEnrolled=False, authority=None):
+                self.assertEqual(verify_vote(args, rpc), result)
+                with patch.dict(model, effectiveAdmissionAuthority=None), self.assertRaisesRegex(ValueError, 'frozen decision'):
+                    verify_vote(args, rpc)
+                with patch.dict(model, effectiveAdmissionYes=False), self.assertRaisesRegex(ValueError, 'no effective'):
+                    verify_vote(args, rpc)
+                with patch.dict(model, miningAuthorized=True):
+                    assignment = dict(tipBlock=tip, bond=REGISTRANT_BOND, bondActive=True, fence=dict(status='active'),
+                                      assigned=True, sequence=1, pending=None, effective=[dict(model=CLASS, amountSompi=123)])
+                    def read(method, params=None):
+                        if method == 'getPalwFenceSchedule' and params['view'] == 'capital-assignment':
+                            return dict(available=True, found=True, viewJson=json.dumps(assignment))
+                        return call(method, params)
+                    args.assignment_sompi = 123
+                    audit = verify_assignment(args, Mock(call=read))
+                    self.assertTrue(audit['miningAuthorized'])
+                    self.assertEqual(audit['assignmentPhase'], 'effective')
+                    with patch.dict(blocks[decision]['transactions'][0], inputs=[dict(signatureScript='other')]):
+                        with self.assertRaisesRegex(ValueError, 'signed transaction'):
+                            verify_assignment(args, Mock(call=read))
             rejected = dict(block=decision, anchor=anchor, yes=False, marker=marker,
                             opening=model['effectiveAdmissionOpening'], authority=authority)
             status = dict(anchor=anchor, state='REJECTED_BY_VOTE', decisionBlock=decision)
@@ -1292,9 +1322,9 @@ class OverrideAuditTests(unittest.TestCase):
                       transaction={}, committeeConsent=consent, signedStage=dict(source_parent=self.parent,
                       pinned_block=self.accept, genesis=TESTNET12_GENESIS, transactions=[{}, pay]))
         decision = dict(terms, block='12'*64)
-        report = dict(selectedDaa=32003, authority=decision, model=dict(effectiveAdmissionAuthority=decision))
+        report = dict(selectedDaa=32003, authorityEnrolled=True, authority=decision, model=dict(effectiveAdmissionAuthority=decision))
         for stub in (patch('smol_admission_carriers.lookup_packet', return_value=packet),
-                     patch('smol_admission_carriers.selected_admission', return_value=(self.tip,report)),
+                     patch('smol_admission_carriers._selected_admission_view', return_value=(self.tip,report)),
                      patch('smol_admission_carriers.verify_inclusion', return_value=(32002,self.tip))):
             stub.start()
             self.addCleanup(stub.stop)
