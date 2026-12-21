@@ -15,10 +15,10 @@ const LAPSED: u128 = u128::MAX - 1;
 
 // Pool = (epoch, chosen model, standby << 64 | current epoch deduction).
 // Model = (opening rank or first ready epoch, model, target << 64 | funded).
-fn pool() -> Hash64 {
+pub(super) fn pool() -> Hash64 {
     keyed64(b"MISAKA/first-exec/pool/v1", &[])
 }
-fn key(id: Hash64) -> Hash64 {
+pub(super) fn key(id: Hash64) -> Hash64 {
     keyed64(b"MISAKA/first-exec/model/v1", &[id.as_byte_slice()])
 }
 fn model(r: &Row) -> Hash64 {

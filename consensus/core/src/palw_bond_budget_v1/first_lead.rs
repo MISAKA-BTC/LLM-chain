@@ -48,7 +48,7 @@ pub use t12::{ExecHistory, Testnet12Fence};
 pub use policy::Policy;
 pub(crate) use policy::{approved_rule, selected_plan};
 
-fn split_key() -> Hash64 {
+pub(super) fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
 }
 

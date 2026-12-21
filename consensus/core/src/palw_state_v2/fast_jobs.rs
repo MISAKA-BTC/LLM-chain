@@ -8,7 +8,10 @@ use crate::{
     api::ConsensusApi,
     config::params::Params,
     mldsa87_primitives::p2pkh_mldsa87_payload,
-    palw_bond_budget_v1::{PalwBudgetAskV1, PalwBudgetOriginV1},
+    palw_bond_budget_v1::{
+        PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetAskV1, PalwBudgetDimV1,
+        PalwBudgetOriginV1, PalwBudgetRefusalV1, PalwBudgetVectorV1, PalwBudgetWriteV1,
+    },
     palw_fast_final600::{
         ConsensusTimeMs, EXEC_RELEASE_END_MS, FastFinalProfileV1, ORIGINAL_WINDOW_MS, PREPARED_CYCLES_AHEAD,
         offer::{self, JobOfferV1},
@@ -294,6 +297,10 @@ pub enum ClaimCapacityHold {
     Material { bytes: u128 },
     #[error("original lease has no room for protected fault and terminal receipts: lease={lease} retained={retained} review={review}")]
     Lease { lease: Hash64, retained: u64, review: u64 },
+    #[error("FastJob reward capacity unavailable: {reason}")]
+    Reward { reason: PalwBudgetRefusalV1 },
+    #[error("wait for the selected allocation epoch before quoting a FastJob reward")]
+    AllocationRoll,
 }
 
 impl ClaimCapacityHold {
@@ -302,7 +309,79 @@ impl ClaimCapacityHold {
     }
 }
 
-/// Read-only native funding, Court capacity and exact initial-byte preflight for
+struct RewardReservation {
+    capital: u64,
+    claim: Hash64,
+    bond: PalwBondKeyV2,
+    model: Hash64,
+    daa: u64,
+    ask: PalwBudgetAskV1,
+    origin: PalwBudgetOriginV1,
+}
+
+impl RewardReservation {
+    fn new(row: &AcceptedJobOfferV1, offer: Hash64, capital: u64, ask: PalwBudgetAskV1) -> Option<Self> {
+        let quote = &row.offer.job.quote;
+        Some(Self {
+            capital,
+            claim: row.reward_reservation,
+            bond: quote.funding_bond,
+            model: quote.model,
+            daa: row.accepted.daa_score,
+            ask,
+            origin: PalwBudgetOriginV1::FastJobOffer {
+                expires_at: quote.deadline.checked_add(1)?,
+                offer,
+                source_anchor: row.offer.source_anchor,
+            },
+        })
+    }
+
+    fn reserve(
+        &self,
+        budget: &mut PalwBondBudgetStateV1,
+        policy: &PalwBondBudgetPolicyV1,
+        writes: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        if budget
+            .reserve_first_exec_v1(policy, self.capital, self.claim, self.bond, self.model, self.daa, self.ask, self.origin, writes)?
+            .is_some()
+        {
+            return Ok(budget.claim_row(&self.claim).expect("just reserved EXEC").reserved);
+        }
+        budget.reserve_claim_v1(policy, self.capital, self.claim, self.bond, Some(self.model), self.daa, self.ask, self.origin, writes)
+    }
+
+    fn preview(&self, budget: &PalwBondBudgetStateV1, mirror: &PalwBondBudgetMirrorV1) -> io::Result<()> {
+        if !mirror.active_at(self.daa) || mirror.policy.digest() != budget.header.policy_digest {
+            return Err(invalid("inactive or mismatched FastJob budget"));
+        }
+        // The selected parent cannot attest the next epoch's assignment or income.
+        if mirror.allocation_epoch_at(self.daa) != budget.header.allocation.map(|epoch| epoch.index) {
+            return Err(ClaimCapacityHold::AllocationRoll.into_error());
+        }
+        let grant = budget
+            .preview_fast_job_reward(self.bond, self.model, self.claim, |scratch| {
+                self.reserve(scratch, &mirror.policy, &mut Vec::new())
+            })
+            .map_err(|reason| {
+                use PalwBudgetRefusalV1::*;
+                match reason {
+                    Exhausted { .. } | OpenClaims | LiabilityExceedsCapital | UnsettledWeight | Burst { .. } => {
+                        ClaimCapacityHold::Reward { reason }.into_error()
+                    }
+                    _ => io::Error::new(io::ErrorKind::InvalidData, reason.to_string()),
+                }
+            })?;
+        if grant.reward_sompi != self.ask.reward_sompi {
+            let reason = PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward };
+            return Err(ClaimCapacityHold::Reward { reason }.into_error());
+        }
+        Ok(())
+    }
+}
+
+/// Read-only native funding, reward reservation, Court capacity and exact initial-byte preflight for
 /// one prospective Job at its exact selected source. This returns no admission
 /// token, reserves no funds and cannot prove a multi-Job or future horizon.
 pub fn preflight_unsigned(
@@ -318,7 +397,7 @@ pub fn preflight_unsigned(
     // Zero is a non-authoritative sizing sentinel for the not-yet-existing
     // accepting block. validate() and bind() cannot accept this projection.
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
-    let (row,_,_,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
+    let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
     let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
     let policy=lease.profile.court;
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
@@ -336,7 +415,13 @@ pub fn preflight_unsigned(
             Some(hold) => hold.into_error(),
             None => error,
         }
-    })
+    })?;
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(invalid("missing FastJob consensus bundle"));
+    };
+    let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
+    let budget = state.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
+    RewardReservation::new(&row, row.id(), capital, ask).ok_or_else(|| invalid("FastJob deadline overflow"))?.preview(budget, mirror)
 }
 
 fn project_offer(
@@ -571,31 +656,9 @@ pub(super) fn bind(
         _ => return Err(INVALID),
     }
     let policy = builder.params.bond_budget().ok_or(INVALID)?.policy.clone();
-    let origin = PalwBudgetOriginV1::FastJobOffer {
-        expires_at: offer.job.quote.deadline.checked_add(1).ok_or(INVALID)?,
-        offer: id,
-        source_anchor: offer.source_anchor,
-    };
+    let reservation = RewardReservation::new(row, id, proof.capital, proof.ask).ok_or(INVALID)?;
     let reserved = builder
-        .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| {
-            if budget.reserve_first_exec_v1(
-                &policy, proof.capital, row.reward_reservation, offer.job.quote.funding_bond, offer.job.quote.model,
-                point.daa_score, proof.ask, origin, writes,
-            )?.is_some() {
-                return Ok(budget.claim_row(&row.reward_reservation).expect("just reserved EXEC").reserved);
-            }
-            budget.reserve_claim_v1(
-                &policy,
-                proof.capital,
-                row.reward_reservation,
-                offer.job.quote.funding_bond,
-                Some(offer.job.quote.model),
-                point.daa_score,
-                proof.ask,
-                origin,
-                writes,
-            )
-        })?
+        .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| reservation.reserve(budget, &policy, writes))?
         .ok_or(INVALID)?
         .map_err(|why| PalwStateV2Error::BondBudgetRefused(why.to_string()))?;
     if reserved.reward_sompi != row.reserved_reward_sompi {
@@ -772,6 +835,113 @@ pub(super) use validation::{check_delta, finish_delta, validate_state};
 
 pub mod funding;
 pub mod execution;
+
+#[cfg(test)]
+mod reward_tests {
+    use super::*;
+    use crate::palw_bond_budget_v1::{
+        PalwHoldViewV1, first_exec, palw_bond_hold_shadow_bond_v1, palw_bond_hold_shadow_claim_v1,
+        palw_model_bond_allocation_estimate_v1,
+    };
+
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+
+    fn fixture() -> (PalwBondBudgetMirrorV1, PalwBondBudgetStateV1, RewardReservation) {
+        let policy = crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1();
+        let allocation = palw_model_bond_allocation_estimate_v1();
+        let mut budget = PalwBondBudgetStateV1::new(0, &policy);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(h(100), 1));
+        budget.assign(&allocation, bond, &[(h(1), 7000)], 1, 14000, 0, |_| true, &mut vec![]).unwrap();
+        budget.roll_epoch_v3(&allocation, 2, 1440, |_| (14000, true), &Default::default(), |_, a| a, &mut vec![]);
+        let mirror = PalwBondBudgetMirrorV1 { from_daa: 0, policy, allocation: Some((0, allocation)) };
+        let request = RewardReservation {
+            capital: crate::constants::MAX_SOMPI,
+            claim: h(21),
+            bond,
+            model: h(1),
+            daa: 1441,
+            ask: PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() },
+            origin: PalwBudgetOriginV1::FastJobOffer { expires_at: 2500, offer: h(42), source_anchor: h(13) },
+        };
+        (mirror, budget, request)
+    }
+
+    fn hold(result: io::Result<()>) -> ClaimCapacityHold {
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        *err.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>().unwrap()
+    }
+
+    #[test]
+    fn unsigned_fast_job_requires_full_ordinary_grant_and_current_epoch() {
+        let (mirror, mut budget, mut request) = fixture();
+        budget.accrue(4, &mut vec![]);
+        let before = budget.clone();
+        assert_eq!(budget.model_available(&request.model), 4);
+        assert_eq!(
+            hold(request.preview(&budget, &mirror)),
+            ClaimCapacityHold::Reward { reason: PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward } }
+        );
+        assert_eq!(budget, before);
+        budget.accrue(1, &mut vec![]);
+        let funded = budget.clone();
+        request.daa = 2160;
+        assert_eq!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::AllocationRoll);
+        request.daa = 2159;
+        request.preview(&budget, &mirror).unwrap();
+        let expired = RewardReservation {
+            origin: PalwBudgetOriginV1::FastJobOffer { expires_at: request.daa, offer: h(42), source_anchor: h(13) },
+            ..request
+        };
+        assert_eq!(expired.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(budget, funded);
+        request.reserve(&mut budget, &mirror.policy, &mut vec![]).unwrap();
+        assert_eq!(budget.claim_row(&request.claim).unwrap().model, Some((request.model, 2)));
+        assert_eq!(budget.model_available(&request.model), 0);
+        assert_eq!(request.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn unsigned_fast_job_previews_first_exec_once_without_spending_or_lending_it() {
+        let (mirror, mut budget, mut request) = fixture();
+        first_exec::prefunded_listing_for_test(&mut budget, h(8), 5);
+        let before = budget.clone();
+        assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
+        request.model = h(8);
+        request.preview(&budget, &mirror).unwrap();
+        request.preview(&budget, &mirror).unwrap();
+        assert_eq!(budget, before);
+        request.reserve(&mut budget, &mirror.policy, &mut vec![]).unwrap();
+        assert_eq!(budget.claim_row(&request.claim).unwrap().model, Some((request.model, u64::MAX)));
+        request.claim = h(22);
+        let spent = budget.clone();
+        assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
+        assert_eq!(budget, spent);
+    }
+
+    #[test]
+    fn unsigned_fast_job_checks_first_exec_liability_and_shadow_conflicts() {
+        let (mirror, mut budget, mut request) = fixture();
+        request.model = h(8);
+        first_exec::prefunded_listing_for_test(&mut budget, request.model, 5);
+        let liability = palw_bond_hold_shadow_bond_v1(PalwHoldViewV1::Liability, &request.bond);
+        budget.bonds.entry(liability).or_default().open_liability_sompi = u128::from(request.capital);
+        assert_eq!(
+            hold(request.preview(&budget, &mirror)),
+            ClaimCapacityHold::Reward { reason: PalwBudgetRefusalV1::LiabilityExceedsCapital }
+        );
+        budget.bonds.remove(&liability);
+        let mut accepted = budget.clone();
+        request.reserve(&mut accepted, &mirror.policy, &mut vec![]).unwrap();
+        let shadow = palw_bond_hold_shadow_claim_v1(PalwHoldViewV1::Burst, &request.claim);
+        budget.claims.insert(shadow, accepted.claims[&shadow]);
+        let before = budget.clone();
+        assert_eq!(request.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(budget, before);
+    }
+}
 
 #[cfg(test)]
 mod payer_tests {
