@@ -1,6 +1,6 @@
 """T12 1.7B allocation and registrant checks, no signatures or transaction submission."""
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import testnet12_mad2_producer as p
 
@@ -23,6 +23,39 @@ class Producer(TestCase):
                            fence=fence, nowDaa=31361, withdrawalHeld=True, caps=dict(self.used, claims=10, rewardSompi=100),
                            window=self.used, openClaims=0, latestReleaseDaa=(1<<64)-1, liabilityHoldUntil=0,
                            openLiabilitySompi="0", openFinalWeight="0")
+
+    def test_after_first_service_term_producer_reports_selected_authorization_and_holds(self):
+        # Use an epoch beyond the original committee service interval.
+        base = p.START + 32 * p.SPAN
+        self.cp.update(daa=base, virtualDaa=base, nowDaa=base+1)
+        self.view.update(nowDaa=base+1, nextAllocationEpochDaa=base+p.SPAN)
+        self.view["epoch"].update(index=32, startDaa=base)
+        self.view["fence"].update(allocationEpoch=32)
+        self.budget.update(nowDaa=base+1)
+        self.row.update(epoch=32)
+        self.selected.update(epoch=32, epochStartDaa=base)
+        self.model.update(selectedAllocationEpoch=32, nextAllocationBoundaryDaa=base+p.SPAN,
+                          model=p.c.CLASS, activeContainerRegistrantBond=p.c.REGISTRANT_BOND,
+                          registeredTirInventoryRoot=p.c.INVENTORY, effectiveAdmissionYes=True,
+                          containerBinding=dict(containerRoot=p.c.CONTAINER, boundDaa=31891))
+        peer = Mock()
+        facts = dict(available=True, bondKnown=True, isBaseClass=False, chainPoint=self.cp["block"],
+                     daaScore=base, classId=p.c.CLASS, artifactRoot=p.c.INVENTORY,
+                     lockedBondOutpoints=[p.c.REGISTRANT_BOND], bondOperatorId="32"*64,
+                     bondCollateral=400, bondProducerFloorShortfall=0, bondCommitted="0", bondClaimExposure="0")
+        peer.call.return_value = facts
+        views = {("model-allocation", ""): self.view, ("bond-budget", p.c.REGISTRANT_BOND): self.budget}
+        with patch.object(p.capital, "registrant_key"), patch.object(
+                p.capital, "_view", side_effect=lambda peer, view, key: views[view, key]):
+            for authorized, reason in ((True, ""), (True, "bond held"), (False, "model stopped")):
+                self.model["miningAuthorized"] = authorized
+                facts["notReadyReason"] = reason
+                observed = p.sample(peer, self.cp, self.model, 400)
+                self.assertIs(observed["miningAuthorized"], authorized)
+                self.assertEqual(observed["producerHold"], reason)
+                self.assertTrue(observed["room"]["oneLeadBlockFits"])
+                self.assertFalse(observed["jobVerified"] or observed["workerVerified"] or observed["signingAuthorized"])
+        self.assertEqual([call.args[0] for call in peer.call.call_args_list], ["getPalwProducerFacts"]*3)
 
     def check(self):
         return p.allocation(self.cp, self.model, self.view)

@@ -960,7 +960,8 @@ def verify_inclusion(rpc, digest, packet, ids, transactions, *, allow_later_pare
     return body['header']['daaScore'], child
 
 
-def selected_admission(rpc):
+def _selected_admission_view(rpc):
+    """Read the selected model. Current enrollment and frozen decision authority are distinct."""
     info = synced_dag_info(rpc)
     tip = info['sink']
     require(info['network'] == 'testnet-12' and rpc.call('getPalwNodeStatus')['genesisHash'] == TESTNET12_GENESIS,
@@ -968,14 +969,24 @@ def selected_admission(rpc):
     response = rpc.call('getPalwFenceSchedule', {'view':'mad2-admission', 'key':CLASS})
     require(response['available'] and response['found'], 'model admission view unavailable')
     report = json.loads(response['viewJson'])
-    require(report.get('selectedBlock') == tip and report['authorityEnrolled'] is True,
-            'committee not enrolled at the selected tip')
+    require(report.get('selectedBlock') == tip, 'admission differs from the selected tip')
+    enrolled = report.get('authorityEnrolled')
+    require((enrolled is True and isinstance(report.get('authority'), dict))
+            or (enrolled is False and 'authority' in report and report['authority'] is None),
+            'inconsistent current admission authority')
+    return tip, report
+
+
+def selected_admission(rpc):
+    tip, report = _selected_admission_view(rpc)
+    require(report['authorityEnrolled'] is True, 'committee not enrolled at the selected tip')
     return tip, report
 
 
 def verify_enrollment(args, rpc, *, decision_yes=None):
     packet = lookup_packet(args.db, 'enrollment')
-    tip, report = selected_admission(rpc)
+    require(decision_yes is None or type(decision_yes) is bool, 'invalid decision audit')
+    tip, report = selected_admission(rpc) if decision_yes is None else _selected_admission_view(rpc)
     authority = report['authority']
     model = report.get('model') or {}
     if decision_yes is True:
@@ -1094,7 +1105,9 @@ def verify_proposal_packets(args, rpc, packet, enrollment):
 
 def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
-    tip, report = selected_admission(rpc)
+    # Retrospective only. verify_vote_packets authenticates the frozen opening,
+    # the selected decision and both original carriers even after a rotation.
+    tip, report = _selected_admission_view(rpc)
     return verify_vote_packets(args, rpc, proposal, vote, tip, report)
 
 
