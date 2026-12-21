@@ -110,6 +110,10 @@ fn migrate(
         }
     }
     cohort.sort_unstable();
+    migrate_cohort(b, h, cohort, j);
+}
+
+fn migrate_cohort(b: &mut Book, h: first_lead::ExecHistory, cohort: Vec<(u64, Hash64)>, j: &mut Writes) {
     if cohort.is_empty()
         || cohort.len() > 7
         || h.unused_mask >> cohort.len() != 0
@@ -118,6 +122,9 @@ fn migrate(
         return;
     }
     let mut mask = h.unused_mask;
+    // Include later selected blocks at the checkpoint DAA. Retirement,
+    // cancellation and handoff keep the original owner in the budget window
+    // even after the model's reserved amount goes back to zero.
     for claim in b.claims.values() {
         if claim.accepted_daa < h.through_daa
             || !(claim.origin.moe2_exec_expiry().is_some()
@@ -540,6 +547,129 @@ mod tests {
         on_opening(&mut b, h(91), 2, &mut vec![]).unwrap();
         assert_eq!(view(&b, h(91), false).unwrap()["status"], "used");
     }
+    #[test]
+    fn first_exec_migration_retains_zero_reward_attempt_and_rider_at_the_pin_daa() {
+        for origin in [PalwBudgetOriginV1::Attempt, PalwBudgetOriginV1::Rider] {
+            let (p, mut b) = book();
+            let mut j = vec![];
+            let id = h(7);
+            assert!(b.model_row(&id).is_none());
+            let ask = PalwBudgetAskV1 { block_units: 1, ..Default::default() };
+            let grant = b
+                .reserve_claim_v1(&p, crate::constants::MAX_SOMPI, h(21), bond(), Some(id), 1441, ask, origin, &mut j)
+                .unwrap();
+            assert_eq!(grant.reward_sompi, 0);
+            if origin == PalwBudgetOriginV1::Attempt {
+                assert_eq!(b.consume(&h(21), PalwBudgetDimV1::BlockUnits, 1, true, &mut j), Some(Ok(1)));
+                b.transfer_block_units_v1(&h(21), 1, &mut j).unwrap();
+                assert_eq!(b.claim_row(&h(21)).unwrap().reserved.block_units, 0);
+            }
+            b.forget(&h(21), &mut j);
+            b.release_due(1441 + p.window_daa - 1, &mut j);
+            assert!(!b.claim_row(&h(21)).unwrap().live);
+            assert_only_owner_spent(&b, id, 1441);
+            b.release_due(1441 + p.window_daa, &mut j);
+            assert!(b.claim_row(&h(21)).is_none());
+        }
+    }
+
+    fn assert_only_owner_spent(book: &Book, id: Hash64, through_daa: u64) {
+        let cohort = vec![(0, id), (1, h(2))];
+        let history = first_lead::ExecHistory {
+            through_daa,
+            selected_block: h(50),
+            census: census_digest(h(50), through_daa, &cohort, 3),
+            unused_mask: 3,
+        };
+        let mut b = book.clone();
+        migrate_cohort(&mut b, history, cohort, &mut vec![]);
+        assert_eq!(entry(&b, id).unwrap().capital, USED);
+        assert_eq!(entry(&b, h(2)).unwrap().capital, QUEUED);
+    }
+
+    #[test]
+    fn first_exec_migration_unknown_owner_aborts_before_enrolling_any_market() {
+        let (p, mut b) = book();
+        let mut j = vec![];
+        let cap = crate::constants::MAX_SOMPI;
+        b.reserve_claim_v1(&p, cap, h(21), bond(), None, 1441, PalwBudgetAskV1::default(), PalwBudgetOriginV1::Attempt, &mut j).unwrap();
+        let cohort = vec![(0, h(1)), (1, h(2))];
+        let history = first_lead::ExecHistory {
+            through_daa: 1441,
+            selected_block: h(50),
+            census: census_digest(h(50), 1441, &cohort, 3),
+            unused_mask: 3,
+        };
+        j.clear();
+        migrate_cohort(&mut b, history, cohort, &mut j);
+        assert!(j.is_empty());
+    }
+
+    #[test]
+    fn first_exec_migration_counts_expired_exec_cancelled_offer_and_rekeyed_offer_once() {
+        use crate::palw_model_market_v1::moe2::{
+            Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan,
+            settlement::{Moe2ExecSlot, Moe2PreDrawQuote},
+        };
+        let (p, mut base) = book();
+        let id = h(1);
+        let mut j = vec![];
+        base.accrue(100, &mut j);
+        let ask = PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() };
+        let slot = Moe2ExecSlot {
+            registration: h(10).as_bytes(),
+            slot: 0,
+            close: h(11),
+            close_daa: 1443,
+            quote: Moe2PreDrawQuote {
+                funding_bond: bond(),
+                model: id,
+                artifact_root: h(12),
+                policy: p.digest(),
+                quote_anchor: h(13),
+                valid_from: 1442,
+                deadline: 1450,
+                limits: Moe2QuantityLimits {
+                    max_reward: 5,
+                    max_purchase_sompi: 0,
+                    min_out: 0,
+                    max_purchase_units: 0,
+                    max_lp_sompi: 0,
+                    max_lp_units: 0,
+                },
+                plan: Moe2WorkerPlan::Moe3Atoms,
+                price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
+            },
+        };
+        let cap = crate::constants::MAX_SOMPI;
+        let mut exec = base.clone();
+        let key = slot.reservation_key();
+        slot.reserve_budget(&mut exec, &p, cap, ask, &mut j).unwrap();
+        exec.release_due(1451, &mut j);
+        assert!(!exec.claim_row(&key).unwrap().live);
+        exec.release_due(2160, &mut j);
+        roll(&mut exec, 3);
+        assert_eq!(exec.model_row(&id).unwrap().reserved_sompi, 0);
+        assert_only_owner_spent(&exec, id, 1441);
+
+        let offer = h(41);
+        let old = h(42);
+        let source_anchor = slot.quote.quote_anchor;
+        let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: 1451, offer, source_anchor };
+        base.reserve_claim_v1(&p, cap, old, bond(), Some(id), 1442, ask, origin, &mut j).unwrap();
+        let mut cancelled = base.clone();
+        assert_eq!(cancelled.expire_unawarded_exec_reward(&old, &mut j), Ok(5));
+        assert_eq!(cancelled.model_row(&id).unwrap().reserved_sompi, 0);
+        assert_only_owner_spent(&cancelled, id, 1441);
+        base.adopt_fast_job_offer_v1(old, offer, source_anchor, &slot, ask, &mut j).unwrap();
+        assert!(base.claim_row(&old).is_none());
+        assert_eq!(base.claim_row(&key).unwrap().accepted_daa, 1442);
+        assert_eq!(base.expire_unawarded_exec_reward(&key, &mut j), Ok(5));
+        base.release_due(1451, &mut j);
+        assert_eq!(base.model_row(&id).unwrap().reserved_sompi, 0);
+        assert_only_owner_spent(&base, id, 1441);
+    }
+
     #[test]
     fn first_exec_census_matches_offline_ledger_reader() {
         let cohort = [(0, Hash64::from_bytes([0x22; 64])), (1, Hash64::from_bytes([0x33; 64]))];
