@@ -9,6 +9,7 @@ The final order-series report requires the previous outputs for both transaction
 Order cash flow aggregates the two orders and their fee inputs across payers.
 """
 import argparse
+from tempfile import TemporaryDirectory
 from contextlib import closing, ExitStack
 from functools import lru_cache
 import json
@@ -22,7 +23,7 @@ from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
 from protected_claim_observation import block_read, hash64, require
 from protected_registration_workflow import write_new
-from t12_paid_final import collect as collect_final
+from t12_paid_final import collect as collect_final, public_profile_bytes
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'scripts/ops'))
@@ -262,13 +263,26 @@ def service_payments(chain, award, credits, after, queue_at, open_body, accepted
 
 
 def collect(args, peers):
+    # Read once so a replaced configuration cannot change the reward or
+    # market rules between the two Final reads and settlement observations.
+    profile = getattr(args, 'profile', None)
+    if profile is None:
+        return _collect(args, peers, None)
+    with TemporaryDirectory(prefix='t12-public-profile-') as directory:
+        snapshot = Path(directory) / 'profile.json'
+        snapshot.write_bytes(public_profile_bytes(profile))
+        return _collect(args, peers, snapshot)
+
+
+def _collect(args, peers, profile):
+    config = str(profile) if profile is not None else '-'
     distribution_only = getattr(args, 'distribution_only', False)
     sides = () if distribution_only else ('buy', 'sell')
     if sides:
         require(all((args.buy_source, args.buy_tx, args.sell_source, args.sell_tx)), 'supply the buy and sell sources and transaction IDs')
         require(args.buy_tx != args.sell_tx, 'buy and sell require distinct transaction IDs')
     args.output.mkdir(parents=True, exist_ok=False)
-    final = collect_final(peers,args.final_child,args.claim,args.marker,args.attempt,args.fixture,args.output/'final')
+    final = collect_final(peers,args.final_child,args.claim,args.marker,args.attempt,args.fixture,args.output/'final',profile)
     claim = final['final']
     check_smol_winner(claim['winner'])
     first = observe(peers,args.end)
@@ -294,7 +308,7 @@ def collect(args, peers):
             sources[block] = path
     def read_position(evidence):
         return json.loads(subprocess.check_output([
-            str(args.fixture.resolve(strict=True)), '--read-t12-position', '-', 'testnet-12', str(carriage_path),
+            str(args.fixture.resolve(strict=True)), '--read-t12-position', config, 'testnet-12', str(carriage_path),
             carriage['parent'], carriage['root'], checkpoint['palwCommitment'], args.claim, args.attempt,
             claim['payout'], *evidence]))
 
@@ -345,7 +359,7 @@ def collect(args, peers):
 
     @lru_cache(maxsize=6)
     def market_at(block):
-        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-market', fields)
+        return read_committed_state(args.fixture, config, 'testnet-12', peers, block, '--read-t12-market', fields)
     before_cut, before = market_at(terminal)
     after_cut, after = market_at(child)
     require(before_cut['parent'] == chain[index - 1] and after_cut['parent'] == terminal,
@@ -402,12 +416,12 @@ def collect(args, peers):
         write_new(args.output/'position-distribution.json', result)
         return result
 
-    plan_cut, plan = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_block, '--read-t12-service',
+    plan_cut, plan = read_committed_state(args.fixture, config, 'testnet-12', peers, award_block, '--read-t12-service',
         [args.claim, state['minerBondTx'], str(state['minerBondIndex']), claim['close'], str(args.output/'final'/'exec-close.json'),
          str(state['panelSompi']), str(state['bftSompi']), state['bftAuthority']])
     payees = sorted({row['payload'] for role in ('panel', 'bft') for row in plan[role] if row['amount']})
-    prior_cut, prior = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_block, '--read-t12-queue', payees)
-    next_cut, following = read_committed_state(args.fixture, '-', 'testnet-12', peers, award_child, '--read-t12-queue', payees)
+    prior_cut, prior = read_committed_state(args.fixture, config, 'testnet-12', peers, award_block, '--read-t12-queue', payees)
+    next_cut, following = read_committed_state(args.fixture, config, 'testnet-12', peers, award_child, '--read-t12-queue', payees)
     require(prior_cut == plan_cut and prior_cut['parent'] == state['awardSource'] and next_cut['parent'] == award_block,
             'service queue snapshots do not bracket the award')
     result['serviceAccrual'] = dict(plan=plan, beforeCarriage=prior_cut, afterCarriage=next_cut,
@@ -415,7 +429,7 @@ def collect(args, peers):
         credits=service_accrual(state, plan, prior, following))
 
     def service_queue(block, keys):
-        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-queue', keys)
+        return read_committed_state(args.fixture, config, 'testnet-12', peers, block, '--read-t12-queue', keys)
 
     def service_body(block, keys):
         file = args.output/('service-' + block + '.json')
@@ -429,13 +443,13 @@ def collect(args, peers):
     move_index = args.sell_move_index
     require(move_index is None or 0 <= move_index < 2**32, 'sale move index outside native u32')
     if move_index is None:
-        _, located = read_committed_state(args.fixture, '-', 'testnet-12', peers, sell['child'], '--read-t12-sell-payout',
+        _, located = read_committed_state(args.fixture, config, 'testnet-12', peers, sell['child'], '--read-t12-sell-payout',
                                           [SMOL, args.sell_tx, str(daa), 'auto'])
         move_index = located['moveIndex']
     queue_fields = [SMOL, args.sell_tx, str(daa), str(move_index)]
 
     def queue_at(block, files=()):
-        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout',
+        return read_committed_state(args.fixture, config, 'testnet-12', peers, block, '--read-t12-sell-payout',
                                     [*queue_fields, *files])
 
     sale_bodies = {}
@@ -472,7 +486,7 @@ def collect(args, peers):
                 fields += ['--leg', role]
             if body is not None:
                 fields.append(body)
-            return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout', fields)
+            return read_committed_state(args.fixture, config, 'testnet-12', peers, block, '--read-t12-sell-payout', fields)
         next_cut, buy_after = buy_queue(buy['child'])
         buy_index = buy_after['moveIndex']
         prior_cut, buy_before = buy_queue(buy['acceptingBlock'])
@@ -501,6 +515,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ports',type=int,nargs=4,required=True)
     parser.add_argument('--fixture',type=Path,required=True)
+    parser.add_argument('--profile', type=Path, help='Public testnet-12 override JSON for Final and settlement. Omit for compiled parameters')
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--max-blocks',type=int,default=4096)
     parser.add_argument('--funding-block', type=hash64, action='append', default=[],

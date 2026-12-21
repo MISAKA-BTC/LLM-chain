@@ -25,6 +25,12 @@ class SelectedOrdersTests(unittest.TestCase):
                 series.check_smol_winner(dict(winner, **{key:'00'*64}))
 
     def test_distribution_before_any_market_orders(self):
+        self.distribution(False)
+
+    def test_distribution_pins_the_same_override_for_final_position_and_market(self):
+        self.distribution(True)
+
+    def distribution(self, override):
         import t12_smol_order_series as series
         final, source, award, child = 'final', 'source', 'award', 'child'
         claim = dict(claim='claim', attempt='attempt', winner=self.smol_winner(), finalBlock=final,
@@ -47,11 +53,22 @@ class SelectedOrdersTests(unittest.TestCase):
                                    end=child, funding_block=[], max_blocks=4)
             def stub(name, **kw):
                 return stack.enter_context(patch.object(series, name, **kw))
-            stub('collect_final', return_value=dict(final=claim, fleet=fleet))
+            if override:
+                args.profile = Path(root)/'deployed.json'
+                args.profile.write_bytes(b'{}')
+            def verify_final(*fields):
+                profile = fields[-1]
+                if override:
+                    args.profile.write_bytes(b'changed after Final')
+                    self.assertEqual(profile.read_bytes(), b'{}')
+                else:
+                    self.assertIsNone(profile)
+                return dict(final=claim, fleet=fleet)
+            final_reader = stub('collect_final', side_effect=verify_final)
             stub('observe', return_value=fleet)
             stub('pinned_carriage', return_value=dict(parent=award, root='root'))
             stub('selected_orders', side_effect=interval)
-            stub('read_committed_state', side_effect=[(dict(parent=source), {}), (dict(parent=award), {})])
+            state_reader = stub('read_committed_state', side_effect=[(dict(parent=source), {}), (dict(parent=award), {})])
             stub('check_trade', return_value={'minerAtoms':'12'})
             stub('block_read', return_value=dict(header=dict(hash=source, daaScore=15)))
             reader = stack.enter_context(patch.object(series.subprocess, 'check_output',
@@ -59,6 +76,12 @@ class SelectedOrdersTests(unittest.TestCase):
             result = series.collect(args, [Mock() for _ in range(4)])
             self.assertEqual(result['awardFunding']['acceptingBlock'], child)
             self.assertEqual(reader.call_count, 2)
+            snapshot = final_reader.call_args.args[-1]
+            config = str(snapshot) if override else '-'
+            self.assertEqual([call.args[0][2] for call in reader.call_args_list], [config]*2)
+            self.assertEqual([call.args[1] for call in state_reader.call_args_list], [config]*2)
+            if override:
+                self.assertFalse(snapshot.exists())
             self.assertEqual(json.loads((args.output/'position-distribution.json').read_text()), result)
             self.assertFalse((args.output/'order-series.json').exists())
 

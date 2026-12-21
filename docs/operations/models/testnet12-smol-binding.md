@@ -357,8 +357,10 @@ misaka --network testnet-12 --rpc "$WRPC" --output json mining submit-paid-hex64
 
 市場約定を記録したブロックに選択子が付いた時点で、売買前に配布額を照合できる。4台のJSON RPCをローカルポートへ転送し、同じ公開profileを読むreaderを指定する。ENDは市場約定の状態を確約する選択子またはその子孫とする。
 
+公開設定をファイルで適用した4台には、同じ設定の通常ファイルを `--profile` で指定する。読取専用の `t12_paid_final.py` と `t12_smol_order_series.py` が対応する。後者は開始時に一度だけファイルを読み、同じ内容でFinal、POSITION、報酬と市場決済を検査する。Finalの2回の読取りで `profileSha256` と4台のgenesis、params、scheduleを照合する。設定を読み込めない旧readerでの代用は不可。4台とも組込設定を使う場合のみ引数を省略する。
+
 ```bash
-python3 scripts/drills/t12_smol_order_series.py --distribution-only \
+python3 scripts/drills/t12_smol_order_series.py --distribution-only --profile "$PUBLIC_PROFILE" \
   --ports "$PORT1" "$PORT2" "$PORT3" "$PORT4" --fixture "$READER" --output "$NEW_DIRECTORY" \
   --claim "$CLAIM" --attempt "$ATTEMPT" --marker "$FINAL_MARKER" --final-child "$FINAL_CHILD" --end "$END"
 ```

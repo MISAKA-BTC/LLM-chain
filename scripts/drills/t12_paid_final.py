@@ -2,12 +2,16 @@
 
 Supply the selected child immediately following the Final block. Use one local
 wRPC tunnel per node and a tb1-ready-fixture built for the deployed consensus
-profile. The testnet-12 reader currently uses its compiled parameters. The output directory
+profile. Both Final reads must echo the supplied public profile digest and match
+the four nodes. Omit --profile for the compiled testnet-12 parameters. The output directory
 must be new. report.json is written only after all selected-chain checks pass.
 """
 import argparse
+from hashlib import sha256
 from contextlib import ExitStack, closing
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import subprocess
@@ -23,6 +27,16 @@ from tb1_recovery_request import GENESIS
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "misaka/palw/tir/lower/tools"))
 from check_decoder_work import work_ticket
+
+
+def public_profile_bytes(path):
+    # Apply the same regular-file and size bounds before copying or hashing
+    # the profile as the native reader applies when decoding it.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "expected a regular public profile")
+        data = stream.read((4 << 20) + 1)
+    require(0 < len(data) <= 4 << 20, "invalid public profile size")
+    return data
 
 
 def verify_winner(winner, attempt):
@@ -46,6 +60,8 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     for value in (child, claim, marker):
         hash64(value)
     require(re.fullmatch("[0-9a-f]{64}", attempt), "invalid EXEC attempt")
+    profile = profile.parent.resolve(strict=True) / profile.name if profile is not None else None
+    expected_profile = sha256(public_profile_bytes(profile)).hexdigest() if profile else None
     before = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
     checkpoint = before["checkpoint"]
     require(checkpoint["genesis"] == GENESIS, "wrong genesis")
@@ -73,13 +89,14 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
 
     final_block = save_block("final", carriage["parent"])
     committing_child = save_block("committing-child", child, False)
-    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", str(profile.resolve(strict=True)) if profile else "-", "testnet-12", str(carriage_path),
+    command = [str(fixture.resolve(strict=True)), "--read-t12-hex64-final", str(profile) if profile else "-", "testnet-12", str(carriage_path),
                carriage["parent"], carriage["root"], checkpoint["palwCommitment"], claim, marker, attempt,
                str(final_block), str(committing_child)]
     receipt = json.loads(subprocess.check_output(command))
     require(receipt["claim"] == claim and receipt["finalMarker"] == marker
             and receipt["finalBlock"] == carriage["parent"], "unexpected public Final")
     def check_checkpoint(report):
+        require(report.get("profileSha256") == expected_profile, "Final reader did not confirm the requested profile bytes")
         require(all(report.get(key) == checkpoint[key] for key in ("genesis", "params", "schedule")),
                 "Final reader consensus profile differs from the four nodes")
         require(report.get("committingChild") == child and report.get("committedRoot") == checkpoint["palwCommitment"]
@@ -149,8 +166,8 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ports", type=int, nargs=4, required=True)
-    p.add_argument("--profile", required=True, type=Path,
-                   help="Path passed to the fixture. The testnet-12 reader uses its compiled consensus parameters")
+    p.add_argument("--profile", type=Path,
+                   help="Public testnet-12 override JSON. Omit for compiled parameters")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     for name in ("child", "claim", "marker", "attempt"):

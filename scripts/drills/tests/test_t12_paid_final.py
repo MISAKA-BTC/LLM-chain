@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -29,7 +30,7 @@ class FinalCollectionTest(unittest.TestCase):
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), parentDaa=103, palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
         attempt = VECTORS[1]["attempt"]
-        report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
+        report = dict(profileSha256=sha256(b"{}").hexdigest(), claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
                       duty=h(19), daa=103, finalDaa=103, deadline=103, approvalBlock=h(10), attempt=attempt,
                       court="ReplayVerified", point=h(2), actor=h(13), committedRoot=h(4),
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
@@ -99,6 +100,8 @@ class FinalCollectionTest(unittest.TestCase):
             return change
 
         cases = [
+            ("requested profile bytes", lambda c, r, v, s: r.pop("profileSha256")),
+            ("requested profile bytes", lambda c, r, v, s: v.update(profileSha256="ef"*32)),
             ("Final duty", lambda c, r, v, s: v["g14Approval"].update(duty=h(20))),
             ("G14 approval DAA", lambda c, r, v, s: v["g14Approval"].update(daa=101)),
             ("exact unsigned integer", deadline(True)),
@@ -118,6 +121,20 @@ class FinalCollectionTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         self.collect(output, change=change)
                     self.assertFalse((output / "report.json").exists())
+
+    def test_profile_is_one_bounded_regular_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "override.json"
+            profile.write_bytes(b"{}")
+            self.assertEqual(t12.public_profile_bytes(profile), b"{}")
+            alias = Path(root) / "alias"
+            alias.symlink_to(profile)
+            with self.assertRaises(OSError):
+                t12.public_profile_bytes(alias)
+            with profile.open('wb') as stream:
+                stream.truncate((4 << 20)+1)
+            with self.assertRaisesRegex(ValueError, "profile size"):
+                t12.public_profile_bytes(profile)
 
     def test_ticket_vectors_and_strict_target(self):
         for vector in VECTORS:
