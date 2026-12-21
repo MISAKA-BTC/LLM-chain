@@ -44,7 +44,7 @@ pub(crate) struct Rule {
 mod policy;
 #[path = "first_lead_t12.rs"]
 pub(crate) mod t12;
-pub use t12::Testnet12Fence;
+pub use t12::{ExecHistory, Testnet12Fence};
 pub use policy::Policy;
 pub(crate) use policy::{approved_rule, selected_plan};
 
@@ -70,6 +70,7 @@ pub(crate) fn actual_carve(b: &PalwBondBudgetStateV1, epoch: u64) -> bool {
 /// Apply the legacy curve to only the ordinary fraction. Round down on
 /// each axis. An expired first grant cannot increase this fraction.
 pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
+    let gross = if blocks { gross } else { gross.saturating_sub(first_exec::deduction(b, epoch)) };
     let Some((total, first)) = split(b, epoch, blocks) else { return gross };
     if !blocks && actual_carve(b, epoch) {
         // DAA is not a block count. Reserve exactly one carve, even on a long plateau.
@@ -82,6 +83,7 @@ pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks
 }
 
 pub(super) fn required_gross(b: &PalwBondBudgetStateV1, epoch: u64, net: u64, blocks: bool) -> Option<u64> {
+    let net = if blocks || net == 0 { net } else { net.checked_add(first_exec::deduction(b, epoch))? };
     let Some((total, first)) = split(b, epoch, blocks) else { return Some(net) };
     if !blocks && actual_carve(b, epoch) {
         return if net == 0 { Some(0) } else { net.checked_add(first) };

@@ -351,3 +351,77 @@ fn ordinary_capacity(carves_per_daa: u64) -> (u64, Option<u64>) {
     assert!(full_daa >= paid_daa && full_daa >= model_full_reward_daa.unwrap());
     (block_daa.unwrap(), exec_reward_room.map(|(daa, _)| daa))
 }
+
+#[test]
+#[ignore = "requires pinned DAA 33240 parent and four-peer opening census"]
+fn first_exec_t12_selected_parent_roll_before_fence() {
+    use crate::palw_bond_budget_v1::{first_exec, first_lead::ExecHistory};
+    use super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1;
+    let (bytes, root, model) = selected_parent_fixture();
+    let prior = profile("T12_PRIOR_PROFILE");
+    let parent = restore(&prior, &bytes, root);
+    let mut f = profile("T12_FIRST_PROFILE").palw_first_lead_t12.unwrap();
+    let cut = prior.palw_current_protocol_cut();
+    // The frozen ledger supplies the real budget and voting inputs. The
+    // following synthetic empty interval is not a public non-use certificate.
+    let mut cohort = vec![];
+    for id in parent.class_ids() {
+        let Some((block, vote)) = parent.effective_admission_receipt_at_cut(id, 33520, cut) else { continue };
+        let Some(rank) = f.openings.iter().position(|v| v.is_some_and(|(_, k)| k == block)) else { continue };
+        if vote.yes && vote.proposal.generation == 1 && parent.moe3_market(id).is_some() && !parent.moe3_legacy_market_pending(id) {
+            cohort.push((rank as u64, id));
+        }
+    }
+    cohort.sort_unstable();
+    let mask = 1u8 << cohort.iter().position(|x| x.1 == model).unwrap();
+    let block = h64(33520);
+    f.activation_daa = 33620;
+    f.exec_history = Some(ExecHistory {
+        through_daa: 33520, selected_block: block, unused_mask: mask,
+        census: first_exec::census_digest(block, 33520, &cohort, mask),
+    });
+    let mut config: OverrideParams = serde_json::from_slice(&std::fs::read(std::env::var("T12_PRIOR_PROFILE").unwrap()).unwrap()).unwrap();
+    config.palw_first_lead_t12 = Some(f);
+    let next = palw_t12_shipped_params().override_params(config).unwrap();
+    assert_eq!(next.consensus_params_id_at_role_cut(33619), prior.consensus_params_id());
+    assert_ne!(next.consensus_params_id(), prior.consensus_params_id());
+    let PalwConsensusMode::ConsensusV2(bundle) = &next.palw_consensus_mode else { panic!() };
+    let params = &bundle.state;
+    let extras = PalwTransitionExtrasV1 {
+        private_common_admission: true, current_protocol_cut: cut,
+        escrow_carve: Some(crate::palw_reward_v2::PalwRewardParamsV2::new(920).unwrap()), ..Default::default()
+    };
+    let mut state = parent;
+    let price = next.palw_post_final_policy_at(33620).unwrap().max_reward_sompi;
+    for daa in [33520, 33620, 33621] {
+        let point = PalwBlockContextV2 {
+            block: h64(daa), subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+            ..ctx(daa, daa, state.last_point().unwrap().blue_score + 1)
+        };
+        let mut b = TransitionBuilder::new(&state, params, false, false, true, false, &extras);
+        tick_bond_budget_v1(&mut b, &point).unwrap();
+        b.entries.push(PalwDeltaEntryV2::LastPoint { old: state.last_point, new: Some(point) });
+        b.state.last_point = Some(point);
+        let delta = PalwStateDeltaV2 { point, entries: b.entries };
+        let child = b.state;
+        let restored = restore(&next, &borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap(), child.state_root());
+        let back = revert_delta_v2(&restored, &delta, params).unwrap();
+        assert!(back == state);
+        assert!(apply_delta_v2(&back, &delta, params).unwrap() == child);
+        let book = child.bond_budget().unwrap();
+        let view = first_exec::view(book, model, false);
+        assert!(first_lead::selected_plan(params, &child, book, daa, model).unwrap().is_none());
+        if daa == 33520 {
+            assert!(view.is_none());
+        } else {
+            let v = view.unwrap();
+            assert_eq!(v["rewardSompi"], price);
+            assert_eq!(v["budgetReady"], false);
+            let held = if daa == 33620 { PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI } else { price };
+            assert_eq!(v["fundedSompi"], held);
+            let epoch = book.header.allocation.unwrap();
+            assert_eq!(first_lead::ordinary(book, epoch.index, epoch.accrued_sompi, false), epoch.accrued_sompi - held);
+        }
+        state = child;
+    }
+}

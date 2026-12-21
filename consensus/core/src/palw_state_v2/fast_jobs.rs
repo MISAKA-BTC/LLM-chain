@@ -578,6 +578,12 @@ pub(super) fn bind(
     };
     let reserved = builder
         .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| {
+            if budget.reserve_first_exec_v1(
+                &policy, proof.capital, row.reward_reservation, offer.job.quote.funding_bond, offer.job.quote.model,
+                point.daa_score, proof.ask, origin, writes,
+            )?.is_some() {
+                return Ok(budget.claim_row(&row.reward_reservation).expect("just reserved EXEC").reserved);
+            }
             budget.reserve_claim_v1(
                 &policy,
                 proof.capital,

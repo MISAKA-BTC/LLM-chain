@@ -671,6 +671,9 @@ pub fn palw_model_allocation_with_network_v1(
             "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
             "coefficientSource": if uniform { "commonAdmissionEpoch" } else { "historicalTierView" },
         });
+        if let Some(v) = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::view(b, *id, roll_pending)) {
+            value["firstExec"] = v;
+        }
         if first_pool.is_some() && let Some(b) = engine {
             use crate::palw_bond_budget_v1::first_lead;
             value["firstLead"] = match first_lead::selected_plan(params, state, b, now, *id) {

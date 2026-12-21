@@ -109,6 +109,7 @@ mod allocation_v3;
 pub use allocation_v3::*;
 pub mod preflight;
 pub mod first_lead;
+pub mod first_exec;
 
 /// The user's rulings of 2026-10-15 on ADR-0176/0177 (C1–C5), dormant.
 mod decisions_1015;
@@ -2405,6 +2406,12 @@ impl PalwBondBudgetStateV1 {
             self.put_release((expires_at, claim_id), true, j);
         }
         self.write_hold_shadows_v1(policy, &claim_id, &bond, accepted_daa, &reservation, origin, j)?;
+        if let Some((id, epoch)) = model
+            && epoch != first_lead::DEDICATED_DEBIT
+            && (origin.moe2_exec_expiry().is_some() || matches!(origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Rider))
+        {
+            first_exec::mark_used(self, id, epoch, j);
+        }
         Ok(())
     }
 
