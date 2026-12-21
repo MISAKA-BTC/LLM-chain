@@ -1,8 +1,10 @@
-//! Isolated fresh-genesis accounting trial. All events originate in the selected
+//! Selected-state monetary accounting. All events originate in the selected
 //! fold. No message carries an amount to credit or a "confirmed" flag.
 //! v4 replays a fixed event journal. v5 uses current credit generations and
-//! an exact selected-clock prefix sum. Neither imports pre-fence issuance.
+//! an exact selected-clock prefix sum. A separately pinned migration adds
+//! predecessor windows and debts without changing fresh trial encodings.
 mod rolling;
+pub(in crate::palw_state_v2) mod history;
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_model_market_v1::moe3::mdc24::checkpoint::View;
@@ -56,7 +58,7 @@ pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -
     } else if key.strip_prefix(EVENTS).is_some_and(|k| k.len() == 4) {
         Some(Event::scan_native_wire_v1(frame))
     } else {
-        rolling::scan(key, frame)
+        history::scan(key, frame).or_else(||rolling::scan(key, frame))
     }
 }
 
@@ -125,6 +127,7 @@ fn replay(route: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Result<(Led
     Ok((ledger, n))
 }
 pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Result<(), PalwStateV2Error> {
+    history::restore(route,clock)?;
     let Some((start, current, Profile { mdc: Some(trial), .. })) = clock else {
         if rolling::present(route) || rows(route, PENDING).next().is_some() || rows(route, EVENTS).next().is_some() {
             return Err(DeltaMismatch("orphan MDC journal"));
@@ -160,7 +163,7 @@ impl PalwChainStateV2 {
         let now = current.checked_sub(start).ok_or(DeltaMismatch("invalid MDC clock"))?;
         let r = route(self)?;
         let ledger = if trial.rolling() { rolling::load(r, trial, now)?.1 } else { replay(r, trial, now)?.0 };
-        Ok(Some(View::from(&ledger)))
+        history::view(r,trial,now,View::from(&ledger)).map(Some)
     }
 }
 
@@ -222,6 +225,10 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
         if i >= trial.budget().max_records as usize || k != id.as_byte_slice() {
             return Err(DeltaMismatch("MDC pending key"));
         }
+        if builder.extras.batch_auction.is_some_and(|p|p.listing.is_some())
+            && r.aux_row::<u64>(TABLE,&index(venue::HEIGHT,id))!=Some(source) {
+            return Err(DeltaMismatch("MDC pending burn changed its selected source height"));
+        }
         if source < bound && daa.checked_sub(source).is_some_and(|age| age >= trial.maturity_daa) {
             ready.push((id, burn))
         }
@@ -240,8 +247,16 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
     Ok(())
 }
 
+fn recipient(miner:&PalwBondKeyV2)->Result<Hash64,PalwStateV2Error>{
+    Ok(blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(miner).map_err(|_| DeltaMismatch("MDC miner"))?))
+}
+fn source(receipt:&AwardReceipt)->Result<Source,PalwStateV2Error>{
+    Ok(Source{id:receipt.source,work:receipt.work,ticket:receipt.reservation,recipient:recipient(&receipt.miner)?})
+}
+
 pub(in crate::palw_state_v2) fn issue(
     builder: &mut TransitionBuilder<'_>,
+    claim: Hash64,
     receipt: &AwardReceipt,
     issued: u64,
     work_cap: u64,
@@ -253,8 +268,10 @@ pub(in crate::palw_state_v2) fn issue(
         return Ok(());
     }
     let now = builder.state.batch_elapsed_ms()?.ok_or(DeltaMismatch("missing MDC clock"))?;
-    let recipient = blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&receipt.miner).map_err(|_| DeltaMismatch("MDC miner"))?);
-    let debit = ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, issued, work_cap));
+    let source = source(receipt)?;
+    if issued > work_cap || receipt.coinbase != work_cap {return Err(DeltaMismatch("MDC nominal award mismatch"))}
+    if history::debit(builder, trial, now, source, issued, claim, false)? {return Ok(())}
+    let debit = ((source.id, source.work, source.ticket, source.recipient), (receipt.model, issued, work_cap));
     if trial.rolling() {
         return rolling::issue(builder, trial, now, debit);
     }

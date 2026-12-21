@@ -566,6 +566,9 @@ pub(super) fn fold_exec_award_v1(
         })?
         .ok_or_else(|| refuse(Moe2SettlementError::ReservationMismatch))?
         .map_err(refuse)?;
+    super::moe3_order::batch::mdc::history::old_award(
+        builder, claim, work, slot.reservation_key(), award.payees.miner, award.release.reward,
+    )?;
     // Full-width consumption is a separate authenticated aux row in this
     // same native journal. Its position precedes the work receipt for redo/undo.
     let gc2 = super::gc2_original_receipt::retain_attempt_consumption(builder, source.reference, work)?;

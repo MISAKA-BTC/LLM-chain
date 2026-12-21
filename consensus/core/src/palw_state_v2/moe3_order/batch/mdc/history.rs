@@ -1,0 +1,456 @@
+//! A historical activation must name one complete selected parent. There is
+//! no RPC, transaction flag or fallback to a fresh-genesis opening. The parent and
+//! digest are journalled. The immutable opening must also ship to pruned readers.
+use super::*;
+use crate::palw_model_market_v1::moe3::mdc24::{
+    WINDOW,
+    opening::{BASE_30_DAYS, Opening, PriorSource, PriorStatus},
+};
+use std::sync::OnceLock;
+
+const CUT: &[u8] = b"MOE3/mdc24/cut/v1";
+const PAID: &[u8] = b"MOE3/mdc24/prior-paid/v1/";
+type Anchor = (Hash64, Hash64, Hash64); // approved digest, selected parent, state root
+type Paid = (u64, Hash64, bool); // elapsed RateClock, claim, MOE2
+type Checked<T> = Result<T, PalwStateV2Error>;
+const BAD: PalwStateV2Error = DeltaMismatch("MDC selected issuance history mismatch");
+
+// A future integration supplies the authenticated replay export and its
+// independently approved digest in the consensus identity. No public default.
+const APPROVED: Option<(&Manifest<'static>, Hash64)> = None;
+#[derive(Clone, Copy, borsh::BorshSerialize)]
+struct Manifest<'a> {
+    network: Hash64,
+    parent: Hash64,
+    parent_root: Hash64,
+    profile: Profile,
+    opening: Opening,
+    rows: &'a [PriorSource],
+    // Issued identities before the moving windows, with gross sum pinned in opening.
+    retired: &'a [(Source, u64)],
+}
+impl Manifest<'_> {
+    fn digest(&self) -> Checked<Hash64> {
+        Ok(blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v1", &borsh::to_vec(self).map_err(|_| BAD)?))
+    }
+}
+
+// Exact suffix sums over the immutable input. Only still-live debts need
+// individual journal lookups. The old 30-day archive isn't replayed per block.
+#[derive(Default)]
+struct Suffix(BTreeMap<u64, u64>);
+impl Suffix {
+    fn insert(&mut self, cut: u64, at: u64, amount: u64) -> Checked<()> {
+        let age = cut.checked_sub(at).ok_or(BAD)?;
+        if age < WINDOW {
+            let v = self.0.entry(WINDOW - age).or_default();
+            *v = v.checked_add(amount).ok_or(BAD)?;
+        }
+        Ok(())
+    }
+    fn seal(&mut self) -> Checked<()> {
+        let mut total = 0u64;
+        for x in self.0.values_mut().rev() {
+            total = total.checked_add(*x).ok_or(BAD)?;
+            *x = total;
+        }
+        Ok(())
+    }
+    fn at(&self, now: u64) -> u64 {
+        self.0.range((std::ops::Bound::Excluded(now), std::ops::Bound::Unbounded)).next().map_or(0, |(_, x)| *x)
+    }
+}
+
+struct Book {
+    network: Hash64,
+    parent: Hash64,
+    parent_root: Hash64,
+    profile: Profile,
+    digest: Hash64,
+    trial: Trial,
+    opening: Opening,
+    prior: BTreeMap<Hash64, PriorSource>,
+    prior_issues: BTreeMap<Hash64, (Source, u64)>,
+    ids: BTreeSet<Hash64>,
+    works: BTreeSet<Hash64>,
+    tickets: BTreeSet<Hash64>,
+    reserved: Suffix,
+    issued: Suffix,
+}
+impl Book {
+    fn authenticate(m: Manifest<'_>, expected: Hash64) -> Checked<Self> {
+        let trial = m.profile.mdc.ok_or(BAD)?;
+        if !trial.rolling()
+            || !m.profile.valid()
+            || trial.base_30_days != BASE_30_DAYS
+            || m.digest()? != expected
+            || m.parent == Hash64::default()
+            || m.parent_root == Hash64::default()
+        {
+            return Err(BAD);
+        }
+        let profile = Budget { max_records: m.opening.sources.max(1), ..trial.budget() };
+        Ledger::from_selected_history(profile, m.opening, m.rows).map_err(|_| BAD)?;
+        let mut book = Self {
+            network: m.network,
+            parent: m.parent,
+            parent_root: m.parent_root,
+            profile: m.profile,
+            digest: expected,
+            trial,
+            opening: m.opening,
+            prior: BTreeMap::new(),
+            prior_issues: BTreeMap::new(),
+            ids: BTreeSet::new(),
+            works: BTreeSet::new(),
+            tickets: BTreeSet::new(),
+            reserved: Suffix::default(),
+            issued: Suffix::default(),
+        };
+        for source in m.rows.iter().map(|r| r.source).chain(m.retired.iter().map(|r| r.0)) {
+            if !book.ids.insert(source.id) || !book.works.insert(source.work) || !book.tickets.insert(source.ticket) {
+                return Err(BAD);
+            }
+        }
+        let mut older = 0u64;
+        for &(source, amount) in m.retired {
+            if amount == 0 {
+                return Err(BAD);
+            }
+            older = older.checked_add(amount).ok_or(BAD)?;
+            book.prior_issues.insert(source.id, (source, amount));
+        }
+        if older != m.opening.issued_before_window {
+            return Err(BAD);
+        }
+        for &r in m.rows {
+            book.reserved.insert(m.opening.cut_ms, r.reserved_ms, r.amount)?;
+            match r.status {
+                PriorStatus::Issued { at_ms } => {
+                    book.issued.insert(m.opening.cut_ms, at_ms, r.amount)?;
+                    book.prior_issues.insert(r.source.id, (r.source, r.amount));
+                }
+                PriorStatus::Pending { .. } => {
+                    if book.prior.len() >= rolling::MAX_PENDING as usize {
+                        return Err(BAD);
+                    }
+                    book.prior.insert(r.source.id, r);
+                }
+                PriorStatus::Forfeited => {}
+            }
+        }
+        book.reserved.seal()?;
+        book.issued.seal()?;
+        Ok(book)
+    }
+    fn check_previous(&self, r: &PalwKernelRouteStateV1, claim: Hash64, receipt: &AwardReceipt) -> Checked<()> {
+        let src = source(receipt)?;
+        let (stored, amount) = self.prior_issues.get(&src.id).ok_or(BAD)?;
+        let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, receipt).map_err(DeltaMismatch)?;
+        if *stored != src || *amount != actual {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+    fn anchor(&self) -> Anchor {
+        (self.digest, self.parent, self.parent_root)
+    }
+    fn check_anchor(&self, parent: Hash64, root: Hash64, p: Profile, origin: u64) -> Checked<()> {
+        if (parent, root, p, origin) != (self.parent, self.parent_root, self.profile, self.opening.cut_ms) {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+    fn view(&self, r: &PalwKernelRouteStateV1, now: u64, current: View) -> Checked<View> {
+        let mut paid = self.opening.issued_total;
+        let mut due = 0u64;
+        let mut window = self.issued.at(now);
+        for (id, prior) in &self.prior {
+            let PriorStatus::Pending { deadline_ms } = prior.status else { return Err(BAD) };
+            let until = deadline_ms.checked_sub(self.opening.cut_ms).ok_or(BAD)?;
+            if let Some(raw) = r.aux.get(&(TABLE, index(PAID, *id))) {
+                let (ms, _, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+                if ms > until || ms > now {
+                    return Err(BAD);
+                }
+                paid = paid.checked_add(prior.amount).ok_or(BAD)?;
+                if now - ms < WINDOW {
+                    window = window.checked_add(prior.amount).ok_or(BAD)?;
+                }
+            } else if now <= until {
+                due = due.checked_add(prior.amount).ok_or(BAD)?;
+            }
+        }
+        current.with_predecessor(self.trial.budget(), due, paid, self.reserved.at(now), window).map_err(|_| BAD)
+    }
+    fn debit(
+        &self,
+        b: &mut TransitionBuilder<'_>,
+        now: u64,
+        current: View,
+        source: Source,
+        amount: u64,
+        claim: Hash64,
+        moe2: bool,
+    ) -> Checked<bool> {
+        let r = route(&b.state)?;
+        let combined = self.view(r, now, current)?;
+        if let Some(prior) = self.prior.get(&source.id) {
+            let PriorStatus::Pending { deadline_ms } = prior.status else { return Err(BAD) };
+            let key = index(PAID, source.id);
+            if r.aux.contains_key(&(TABLE, key.clone()))
+                || source != prior.source
+                || amount != prior.amount
+                || now > deadline_ms.checked_sub(self.opening.cut_ms).ok_or(BAD)?
+                || combined.windows().1.checked_add(amount).is_none_or(|x| x > 5 * BASE_30_DAYS)
+            {
+                return Err(BAD);
+            }
+            b.write_kernel_row_encoded_v1(TABLE, &key, Some(&(now, claim, moe2)))?;
+            return Ok(true);
+        }
+        if moe2
+            || self.ids.contains(&source.id)
+            || self.works.contains(&source.work)
+            || self.tickets.contains(&source.ticket)
+            || amount > combined.available()
+        {
+            return Err(BAD);
+        }
+        Ok(false)
+    }
+}
+
+fn approved() -> Checked<Option<&'static Book>> {
+    static BOOK: OnceLock<Option<Book>> = OnceLock::new();
+    let Some((m, digest)) = APPROVED else { return Ok(None) };
+    BOOK.get_or_init(|| Book::authenticate(*m, digest).ok()).as_ref().map(Some).ok_or(BAD)
+}
+fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
+    Ok(approved()?.filter(|b| b.network.as_bytes() == r.header.policy.network_domain))
+}
+
+pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
+    if key == CUT {
+        Some(Anchor::scan_native_wire_v1(f))
+    } else if key.strip_prefix(PAID).is_some_and(|k| k.len() == 64) {
+        Some(Paid::scan_native_wire_v1(f))
+    } else {
+        None
+    }
+}
+
+pub(in crate::palw_state_v2) fn begin(
+    b: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+) -> Checked<()> {
+    let Some(book) = approved()? else { return Ok(()) };
+    if point.daa_score < book.profile.activation_daa {
+        return Ok(());
+    }
+    let Some(r) = parent.kernel_route.as_ref() else { return Ok(()) };
+    if r.header.policy.network_domain != book.network.as_bytes() {
+        return Ok(());
+    }
+    let p = b.extras.batch_auction.ok_or(BAD)?;
+    if !b.extras.private_common_admission || p != book.profile {
+        return Err(BAD);
+    }
+    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) {
+        return if r.aux_row(TABLE, CUT) == Some(book.anchor()) { Ok(()) } else { Err(BAD) };
+    }
+    let time = b.extras.exec_carrier.as_ref().and_then(|c| c.as_ref().ok()).ok_or(BAD)?.inclusion_window().rate_clock_ms;
+    let prev = parent.last_point().ok_or(BAD)?;
+    if prev.daa_score >= book.profile.activation_daa || r.aux.contains_key(&(TABLE, CUT.to_vec())) {
+        return Err(BAD);
+    }
+    let root = b.native_reservation.state_root_v2(parent).map_err(PalwStateV2Error::NativeResource)?;
+    book.check_anchor(prev.block, root, p, time)?;
+    // In addition to checking the externally pinned prefix, require coverage
+    // of every permanent native award still present at the selected cut.
+    for (key, raw) in rows(r, b"MOE3r") {
+        let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
+        let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|_| BAD)?;
+        book.check_previous(r, claim, &receipt)?;
+    }
+    for (claim, receipt) in &parent.private_moe2_exec_settlements {
+        let (src, amount) = book.prior_issues.get(claim).ok_or(BAD)?;
+        if src.ticket != receipt.reservation
+            || Some(*amount) != receipt.total_reward()
+            || parent.private_moe2_work_claim(&src.work) != Some(claim)
+        {
+            return Err(BAD);
+        }
+    }
+    b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor()))
+}
+
+pub(super) fn view(r: &PalwKernelRouteStateV1, trial: Trial, now: u64, current: View) -> Checked<View> {
+    let Some(book) = for_route(r)? else { return Ok(current) };
+    if trial != book.trial || r.aux_row(TABLE, CUT) != Some(book.anchor()) {
+        return Err(BAD);
+    }
+    book.view(r, now, current)
+}
+
+pub(super) fn debit(
+    b: &mut TransitionBuilder<'_>,
+    trial: Trial,
+    now: u64,
+    source: Source,
+    amount: u64,
+    claim: Hash64,
+    moe2: bool,
+) -> Checked<bool> {
+    let r = route(&b.state)?;
+    let Some(book) = for_route(r)? else { return Ok(false) };
+    if trial != book.trial || r.aux_row(TABLE, CUT) != Some(book.anchor()) {
+        return Err(BAD);
+    }
+    let current = View::from(&rolling::load(r, trial, now)?.1);
+    book.debit(b, now, current, source, amount, claim, moe2)
+}
+
+pub(in crate::palw_state_v2) fn old_award(
+    b: &mut TransitionBuilder<'_>,
+    claim: Hash64,
+    work: Hash64,
+    ticket: Hash64,
+    miner: PalwBondKeyV2,
+    amount: u64,
+) -> Checked<()> {
+    let Some(t) = b.extras.batch_auction.and_then(|p| p.mdc) else { return Ok(()) };
+    if for_route(route(&b.state)?)?.is_none() {
+        return Ok(());
+    }
+    let source = Source { id: claim, work, ticket, recipient: recipient(&miner)? };
+    let now = b.state.batch_elapsed_ms()?.ok_or(BAD)?;
+    if !debit(b, t, now, source, amount, claim, true)? {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+pub(super) fn restore(r: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Checked<()> {
+    let marked = r.aux.contains_key(&(TABLE, CUT.to_vec()));
+    let Some(book) = for_route(r)? else { return if marked || rows(r, PAID).next().is_some() { Err(BAD) } else { Ok(()) } };
+    let Some((start, current, p)) = clock else { return if marked || rows(r, PAID).next().is_some() { Err(BAD) } else { Ok(()) } };
+    restore_book(r, book, start, current, p)
+}
+fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u64, p: Profile) -> Checked<()> {
+    let (digest, parent, root): Anchor = r.aux_row(TABLE, CUT).ok_or(BAD)?;
+    if digest != book.digest || r.header.policy.network_domain != book.network.as_bytes() {
+        return Err(BAD);
+    }
+    book.check_anchor(parent, root, p, start)?;
+    let now = current.checked_sub(start).ok_or(BAD)?;
+    let current = View::from(&rolling::load(r, book.trial, now)?.1);
+    book.view(r, now, current)?;
+    // No award may be dropped from the opening, fresh splits or old debt journal.
+    for (key, raw) in rows(r, b"MOE3r") {
+        let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
+        let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|_| BAD)?;
+        let src = source(&receipt)?;
+        let fresh = rolling::owned(r, src.id);
+        let paid = r.aux_row::<Paid>(TABLE, &index(PAID, src.id));
+        if book.prior.contains_key(&src.id) {
+            if fresh || !paid.is_some_and(|(_, id, old)| !old && id == claim) {
+                return Err(BAD);
+            }
+        } else if book.ids.contains(&src.id) {
+            book.check_previous(r, claim, &receipt)?;
+            if fresh || paid.is_some() {
+                return Err(BAD);
+            }
+        } else if !fresh || paid.is_some() || book.tickets.contains(&src.ticket) || book.works.contains(&src.work) {
+            return Err(BAD);
+        }
+    }
+    for (key, raw) in rows(r, PAID) {
+        let id = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
+        let prior = book.prior.get(&id).ok_or(BAD)?;
+        let (_, claim, moe2): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+        if moe2 {
+            if claim != id {
+                return Err(BAD);
+            }
+        } else {
+            let receipt: AwardReceipt = r.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or(BAD)?;
+            let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, &receipt).map_err(DeltaMismatch)?;
+            if source(&receipt)? != prior.source || actual != prior.amount {
+                return Err(BAD);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<()> {
+    let Some(book) = approved()? else { return Ok(()) };
+    let Some(r) = &s.kernel_route else { return Ok(()) };
+    if book.network.as_bytes() != r.header.policy.network_domain {
+        return Ok(());
+    }
+    let after = s.last_point().is_some_and(|p| p.daa_score >= book.profile.activation_daa);
+    if after != r.aux.contains_key(&(TABLE, CUT.to_vec())) {
+        return Err(BAD);
+    }
+    if !after {
+        return Ok(());
+    }
+    for (key, raw) in rows(r, PAID) {
+        let (_, claim, moe2): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+        if !moe2 {
+            continue;
+        }
+        let prior = book.prior.get(&Hash64::from_bytes(key.try_into().map_err(|_| BAD)?)).ok_or(BAD)?;
+        let receipt = s.private_moe2_exec_settlements.get(&claim).ok_or(BAD)?;
+        if receipt.reservation != prior.source.ticket
+            || receipt.total_reward() != Some(prior.amount)
+            || s.private_moe2_work_uses.get(&prior.source.work) != Some(&claim)
+        {
+            return Err(BAD);
+        }
+    }
+    for (claim, receipt) in &s.private_moe2_exec_settlements {
+        if receipt.position.point.daa_score >= book.profile.activation_daa {
+            if !r.aux_row::<Paid>(TABLE, &index(PAID, *claim)).is_some_and(|(_, id, old)| old && id == *claim) {
+                return Err(BAD);
+            }
+        } else {
+            let (src, amount) = book.prior_issues.get(claim).ok_or(BAD)?;
+            if src.ticket != receipt.reservation
+                || Some(*amount) != receipt.total_reward()
+                || s.private_moe2_work_claim(&src.work) != Some(claim)
+            {
+                return Err(BAD);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Used by the candidate processor after authenticated coinbase validation.
+// Net supply changes, refunds and transfers of issued custody never enter here.
+impl PalwChainStateV2 {
+    pub fn mdc24_new_issuance(&self, parent: &Self) -> Checked<Option<u64>> {
+        let Some(book) = approved()? else { return Ok(None) };
+        let Some(r) = self.kernel_route.as_ref() else { return Ok(None) };
+        if book.network.as_bytes() != r.header.policy.network_domain
+            || self.last_point().is_none_or(|p| p.daa_score < book.profile.activation_daa)
+        {
+            return Ok(None);
+        }
+        let prior = if parent.last_point().is_some_and(|p| p.daa_score >= book.profile.activation_daa) {
+            parent.mdc_trial()?.ok_or(BAD)?.balances().1
+        } else {
+            book.opening.issued_total
+        };
+        let issued = self.mdc_trial()?.ok_or(BAD)?.balances().1;
+        Ok(Some(issued.checked_sub(prior).ok_or(BAD)?))
+    }
+}
+
+#[cfg(test)]
+mod tests;

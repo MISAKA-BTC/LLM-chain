@@ -25,11 +25,11 @@ fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: 
         model: id(10),
         reservation: id(i + 30000),
         miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(7), 0)),
-        coinbase: 100,
-        purchase: 70,
-        lp_cash: 20,
-        panel: 5,
-        bft: 5,
+        coinbase: amount,
+        purchase: amount - amount / 5 - 2 * (amount / 20),
+        lp_cash: amount / 5,
+        panel: amount / 20,
+        bft: amount / 20,
         bft_authority: id(10),
         bft_paid: false,
         deadline: 55,
@@ -40,7 +40,7 @@ fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: 
         miner_atoms: 0,
     };
     let recipient = blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&receipt.miner).unwrap());
-    issue(b, trial, now, ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, amount, 100)))?;
+    issue(b, trial, now, ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, amount, amount)))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b'r', claim.as_byte_slice()), Some(&receipt))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b's', receipt.source.as_byte_slice()), Some(&claim))?;
     b.write_kernel_row_encoded_v1(TABLE, &row(b'w', receipt.work.as_byte_slice()), Some(&claim))
@@ -108,5 +108,25 @@ fn old_clearing_cannot_reenter_after_expiry_and_backpressure_is_released() {
         assert_eq!(l.credit(), (24371, 0, 24371, 1));
         assert!(enqueue(b, t, 100, first.unwrap(), 7).is_err());
         assert!(super::super::restore(route(&b.state).unwrap(), None).is_err());
+    });
+}
+
+#[test]
+fn mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes() {
+    run(|b, t| {
+        award(b, t, 0, 1, 100).unwrap();
+        award(b, t, TICK, 2, 100).unwrap();
+        award(b, t, 2 * TICK, 3, 100).unwrap();
+        let r = b.state.kernel_route.as_mut().unwrap();
+        restore(r, t, 2 * TICK).unwrap();
+        // Keep total issuance, ownership, the current tick and all TIME spans
+        // consistent while doubling the allowance of the first tick.
+        let key = (TABLE, numbered(SPLIT, 200));
+        let mut split: Split = decode_row(r.aux.get(&key).unwrap()).unwrap();
+        split.0 = TICK - 1;
+        r.aux.insert(key, borsh::to_vec(&split).unwrap());
+        let span = r.aux.remove(&(TABLE, numbered(TIME, TICK))).unwrap();
+        r.aux.insert((TABLE, numbered(TIME, TICK - 1)), span);
+        assert!(restore(r, t, 2 * TICK).is_err());
     });
 }

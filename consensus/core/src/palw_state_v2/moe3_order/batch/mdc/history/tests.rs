@@ -1,0 +1,191 @@
+use super::*;
+use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+use crate::palw_model_market_v1::moe3::mdc24::{HORIZON, TICK};
+use misaka_palw_kernel::rows::LedgerScalarsV1;
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn src(n: u64) -> Source {
+    Source { id: h(n), ticket: h(n + 10), work: h(n + 20), recipient: h(n + 30) }
+}
+fn trial() -> Trial {
+    Trial { base_30_days: BASE_30_DAYS, supply_limit: 26, max_events: 0, maturity_daa: 2 }
+}
+fn profile() -> Profile {
+    Profile {
+        activation_daa: 10,
+        max_step_ms: TICK,
+        lot_atoms: 1,
+        max_tick: 150,
+        max_orders: 8,
+        max_lots: 50,
+        listing: None,
+        mdc: Some(trial()),
+    }
+}
+fn run(listing: bool, f: impl FnOnce(&mut TransitionBuilder<'_>)) {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route =
+        Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 }));
+    let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1 {
+        batch_protected_before: Some(13),
+        batch_auction: Some(Profile {
+            listing: listing.then_some(venue::Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+            ..profile()
+        }),
+        ..Default::default()
+    };
+    let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    f(&mut b)
+}
+
+#[test]
+fn mdc24_authenticated_cut_debt_replay_and_exact_clock() {
+    let cut = WINDOW + 1;
+    let opening = Opening {
+        cut_ms: cut,
+        covered_from_ms: 1,
+        issued_before_window: 10,
+        issued_total: 17,
+        reserved_window: 9,
+        outstanding: 9,
+        sources: 2,
+    };
+    let rows = [
+        PriorSource { source: src(1), amount: 7, reserved_ms: 1, status: PriorStatus::Issued { at_ms: 2 } },
+        PriorSource { source: src(2), amount: 9, reserved_ms: 3, status: PriorStatus::Pending { deadline_ms: cut + 1 } },
+    ];
+    let retired = [(src(3), 10)];
+    let m = Manifest { network: h(1), parent: h(2), parent_root: h(3), profile: profile(), opening, rows: &rows, retired: &retired };
+    let digest = m.digest().unwrap();
+    assert!(Book::authenticate(Manifest { rows: &rows[..1], ..m }, digest).is_err());
+    assert!(Book::authenticate(Manifest { parent_root: h(4), ..m }, digest).is_err());
+    let missing = Manifest { opening: Opening { covered_from_ms: 2, ..opening }, ..m };
+    assert!(Book::authenticate(missing, missing.digest().unwrap()).is_err());
+    let incomplete = Manifest { retired: &[], ..m };
+    assert!(Book::authenticate(incomplete, incomplete.digest().unwrap()).is_err());
+    let book = Book::authenticate(m, digest).unwrap();
+    assert!(book.check_anchor(h(2), h(3), Profile { max_step_ms: TICK - 1, ..profile() }, cut).is_err());
+    assert!(book.check_anchor(h(2), h(4), profile(), cut).is_err());
+    assert!(book.check_anchor(h(2), h(3), profile(), cut + 1).is_err());
+    let empty = View::from(&trial().open().unwrap());
+    run(false, |b| {
+        let before = b.state.state_root();
+        b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor())).unwrap();
+        let opening = book.view(route(&b.state).unwrap(), 0, empty).unwrap();
+        assert_eq!((opening.balances(), opening.windows(), opening.available()), ((9, 17), (9, 7), 0));
+        assert!(book.debit(b, 0, empty, src(4), 1, h(4), false).is_err());
+        assert!(book.debit(b, 1, empty, src(2), 8, h(2), true).is_err());
+        assert!(book.debit(b, 1, empty, Source { recipient: h(77), ..src(2) }, 9, h(2), true).is_err());
+        assert!(book.debit(b, 2, empty, src(2), 9, h(2), true).is_err());
+        assert!(book.debit(b, 1, empty, src(2), 9, h(2), true).unwrap());
+        assert!(book.debit(b, 1, empty, src(2), 9, h(2), true).is_err());
+        let verify = |s: &PalwChainStateV2| {
+            let r = route(s).unwrap();
+            restore_book(r, &book, cut, cut + 1, profile()).unwrap();
+            let paid = book.view(r, 1, empty).unwrap();
+            assert_eq!((paid.balances(), paid.windows(), paid.credit()), ((0, 26), (9, 9), (0, 0, 0, 0)));
+            assert_eq!(book.view(r, WINDOW + 1, empty).unwrap().windows(), (0, 0));
+            assert!(restore_book(r, &book, cut, cut, profile()).is_err());
+        };
+        verify(&b.state);
+        let after = b.state.state_root();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        for e in journal.iter().rev() {
+            apply_delta_entry(&mut b.state, e, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), before);
+        let expired = book.view(route(&b.state).unwrap(), 2, empty).unwrap();
+        assert_eq!((expired.available(), expired.windows()), (9, (0, 0)));
+        assert!(book.debit(b, 2, empty, src(3), 1, h(3), false).is_err());
+        assert!(!book.debit(b, 2, empty, src(4), 9, h(4), false).unwrap());
+        for e in &journal {
+            apply_delta_entry(&mut b.state, e, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), after);
+        verify(&b.state);
+        b.state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, CUT.to_vec()));
+        assert!(restore_book(route(&b.state).unwrap(), &book, cut, cut + 1, profile()).is_err());
+    })
+}
+
+#[test]
+fn mdc24_auction_and_clob_require_protection_and_maturity_before_next_tick() {
+    run(true, |b| {
+        let t = trial();
+        let mut ids = vec![];
+        for (n, period, daa, burn) in [(10, 39, 12, 450), (11, venue::CONTINUOUS, 12, 450), (12, venue::CONTINUOUS, 13, 900)] {
+            let id = receipt_id(h(n), h(7), period, h(8));
+            let receipt: Receipt = ((h(n), h(7), period, h(8)), (100, 1, 0, burn, 50), h(9));
+            b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
+            enqueue(b, t, daa, id, burn).unwrap();
+            ids.push(id);
+        }
+        mature(b, t, TICK - 1, 13).unwrap();
+        let snapshot = |s: &PalwChainStateV2, now| rolling::load(route(s).unwrap(), t, now).unwrap().1;
+        assert_eq!(snapshot(&b.state, TICK - 1).credit().0, 0);
+        mature(b, t, TICK, 15).unwrap();
+        let ledger = snapshot(&b.state, TICK);
+        assert_eq!((ledger.credit(), ledger.extra()), ((720, 0, 0, 0), 0));
+        assert_eq!(rows(route(&b.state).unwrap(), PENDING).count(), 1);
+        assert!(enqueue(b, t, 12, ids[0], 450).is_err());
+        mature(b, t, TICK, 16).unwrap();
+        assert_eq!(snapshot(&b.state, 2 * TICK).extra(), 1);
+        assert_eq!(snapshot(&b.state, (HORIZON + 2) * TICK).credit(), (720, 0, 720, 0));
+        let r = b.state.kernel_route.as_mut().unwrap();
+        r.aux.insert((TABLE, index(venue::HEIGHT, ids[2])), borsh::to_vec(&12u64).unwrap());
+        assert!(mature(b, t, 2 * TICK, 17).is_err());
+    })
+}
+
+#[test]
+fn mdc24_ibd_carriage_preserves_credit_and_rejects_unapproved_opening() {
+    run(false, |b| {
+        let p = profile();
+        let trial = p.mdc.unwrap();
+        let id = receipt_id(h(7), h(8), 0, h(9));
+        let receipt: Receipt = ((h(7), h(8), 0, h(9)), (100, 1, 0, 900, 30), h(10));
+        b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
+        enqueue(b, trial, 10, id, 900).unwrap();
+        mature(b, trial, PERIOD_MS, 12).unwrap();
+        let clock: Clock = (1, 1 + PERIOD_MS + TICK, p);
+        b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&clock)).unwrap();
+        let root = b.state.state_root();
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&b.state)).unwrap();
+        let carried: PalwStateCarriageV2 = borsh::from_slice(&bytes).unwrap();
+        let restored = carried.into_state(b.params, Some(root)).unwrap();
+        assert_eq!(restored.mdc_trial().unwrap(), b.state.mdc_trial().unwrap());
+        assert_eq!(restored.mdc_trial().unwrap().unwrap().extra(), 1);
+        let mut corrupt = PalwStateCarriageV2::from_state(&restored);
+        corrupt.kernel_route.as_mut().unwrap().aux.insert((TABLE, CUT.to_vec()), borsh::to_vec(&(h(1), h(2), h(3))).unwrap());
+        assert!(corrupt.into_state(b.params, None).is_err());
+        let mut missing = PalwStateCarriageV2::from_state(&restored);
+        missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(CLOSE, id)));
+        assert!(missing.into_state(b.params, None).is_err());
+    })
+}
+
+#[test]
+fn mdc24_partial_ticks_cannot_exceed_either_rolling_cap() {
+    let cap = 5 * BASE_30_DAYS;
+    let profile = Budget { base_30_days: BASE_30_DAYS, supply_limit: u64::MAX, max_records: 32 };
+    let mut l = Ledger::genesis(profile).unwrap();
+    l.advance(TICK - 1).unwrap();
+    l.credit_burn(BurnId { transaction: h(55), leg: 0 }, u64::MAX).unwrap();
+    l.advance(TICK).unwrap();
+    assert_eq!(l.available(), 5 * l.base());
+    for (reserved, issued) in [(cap - 1, 0), (0, cap - 1)] {
+        let view = View::from(&l).with_predecessor(profile, 0, cap, reserved, issued).unwrap();
+        assert_eq!(view.available(), 1);
+    }
+    let a = l.available();
+    l.reserve(src(1), a, a, TICK, &[(h(12), 1)]).unwrap();
+    l.issue(src(1)).unwrap();
+    assert!(View::from(&l).with_predecessor(profile, 0, cap, cap - a + 1, 0).is_err());
+    assert!(View::from(&l).with_predecessor(profile, 0, cap, 0, cap - a + 1).is_err());
+    l.advance((HORIZON + 1) * TICK).unwrap();
+    let (generated, used, expired, _) = l.credit();
+    assert_eq!(used + expired, generated);
+    assert_eq!(l.extra(), 0);
+}

@@ -137,6 +137,27 @@ impl From<&Ledger> for View {
     }
 }
 impl View {
+    /// Rolling checkpoints contain post-cut simultaneous reservations only.
+    /// Combine both exact legacy windows when quoting an immediately issued award.
+    pub(crate) fn with_predecessor(
+        mut self,
+        profile: Profile,
+        outstanding: u64,
+        issued: u64,
+        reserved_window: u64,
+        issued_window: u64,
+    ) -> Result<Self, Refusal> {
+        let cap = profile.base_30_days.checked_mul(5).ok_or(Overflow)?;
+        self.balances.0 = self.balances.0.checked_add(outstanding).ok_or(Overflow)?;
+        self.balances.1 = self.balances.1.checked_add(issued).ok_or(Overflow)?;
+        self.windows.0 = self.windows.0.checked_add(reserved_window).ok_or(Overflow)?;
+        self.windows.1 = self.windows.1.checked_add(issued_window).ok_or(Overflow)?;
+        let supply =
+            profile.supply_limit.checked_sub(self.balances.0).and_then(|x| x.checked_sub(self.balances.1)).ok_or(OutsideQuote)?;
+        let window = cap.checked_sub(self.windows.0.max(self.windows.1)).ok_or(OutsideQuote)?;
+        self.available = self.available.min(supply).min(window);
+        Ok(self)
+    }
     pub fn base(self) -> u64 {
         self.base
     }

@@ -17171,6 +17171,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
+    moe3_order::batch::mdc::history::begin(&mut builder, parent, ctx)?;
     if extras.private_common_admission {
         if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {
             moe3_migration::advance(&mut builder, ctx)?;
@@ -28141,6 +28142,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
         bmr1::qf1::validate_recoveries(&state)?;
+        moe3_order::batch::mdc::history::validate_state(&state)?;
         fast_jobs::validate_state(&state)?;
         minimal_review_fee::validate_state(&state)?;
         fast_vss::validate_restored_state(&state)?;

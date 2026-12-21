@@ -6,7 +6,7 @@ use super::*;
 
 pub const BASE_30_DAYS: u64 = 30_000_000 * 100_000_000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize)]
 pub struct Opening {
     pub cut_ms: u64,
     pub covered_from_ms: u64,
@@ -17,14 +17,14 @@ pub struct Opening {
     pub sources: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize)]
 pub enum PriorStatus {
     Issued { at_ms: u64 },
     Pending { deadline_ms: u64 },
     Forfeited,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize)]
 pub struct PriorSource {
     pub source: Source,
     pub amount: u64,
