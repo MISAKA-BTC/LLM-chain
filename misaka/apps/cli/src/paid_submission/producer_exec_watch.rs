@@ -251,6 +251,8 @@ pub(super) struct AssemblyGrant<'a> {
 }
 
 impl AssemblyGrant<'_> {
+    pub(super) fn resuming(&self) -> bool { self.original.is_some() }
+
     pub(super) fn assignment(&self) -> Hash64 { self.schedule.assignment }
 
     pub(super) fn approved(&self) -> Result<(Funding, Vec<panel_directions::Signer>), CliError> {

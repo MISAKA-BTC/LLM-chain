@@ -251,12 +251,23 @@ async fn assemble_stages(
     {
         return Err(error("paid EXEC candidate changed during the group budget review"));
     }
+    let mut points = vec![fee.point];
+    let mut grants = Vec::with_capacity(signers.len());
+    for signer in &mut signers {
+        grants.push(signer.reserve_funding()?);
+        points.push(signer.read_funding()?.0.point);
+    }
+    let prepared_grants = super::grant_inventory::prepare(node.params.genesis.hash, output, epoch.assignment, None,
+        (tip, view.parent, view.committed_root, blue, daa, signing_journal::digest(&payload)?,
+            fee.accepting_daa, fee.approved_fee_cap(), &fee.output, grants),
+        points, grant.is_some_and(|g| g.resuming()))?;
     // Bind all original public inputs and the exact clock before any producer signature.
     let journal = match grant {
         Some(grant) => Some(grant.reserve(&node.params, tip, view.parent, &close, &payload, fee.point,
             &slots, blue, daa, retained_stages.as_deref().ok_or_else(|| error("missing original EXEC drafts"))?)?),
         None => None,
     };
+    prepared_grants.commit().map_err(error)?;
     let transaction = if let Some(journal) = &journal {
         let request = serde_json::json!({"fee":fee.point,"payload":signing_journal::digest(&payload)?});
         match journal.begin("producer-fee", &request, 512 << 10)? {
