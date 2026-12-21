@@ -44,7 +44,8 @@ impl From<Qf1AwardPreparationError> for io::Error {
 }
 
 /// The envelope, target evaluation and numerical work identity on a
-/// candidate branch. Independent replay and Gate C precede reward authority.
+/// candidate branch. Reward eligibility depends on the original Claim's
+/// replay, Court and settlement contract.
 pub struct BranchQf1Execution {
     pub(super) close: Hash64,
     pub(super) registration: [u8; 64],
@@ -61,7 +62,8 @@ pub struct BranchQf1Execution {
 }
 
 /// A target-meeting execution and its complete replay approval on the same
-/// selected parent. Gate C certification and mining eligibility are separate.
+/// selected parent. Check mining eligibility and any additional certification
+/// required by the original contract separately.
 pub struct PanelApprovedQf1Execution {
     execution: BranchQf1Execution,
     approval: PublishedPanelApproval,
@@ -77,7 +79,8 @@ impl PanelApprovedQf1Execution {
     }
 
     /// Match the terminal Court read, signed quote and replay indexes against
-    /// the selected parent's reservation. Gate C and pricing have their own reads.
+    /// the selected parent's reservation. Pricing and any applicable independent
+    /// certification have their own reads.
     pub fn bind_moe2_funding(
         &self,
         native: &dyn ConsensusApi,

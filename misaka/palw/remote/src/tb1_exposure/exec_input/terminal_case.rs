@@ -374,7 +374,7 @@ pub struct PublishedTerminalCase {
 }
 
 /// Complete read of the terminal relations in the original case window
-/// on a pinned parent. Other Court relations and Gate C are separate inputs.
+/// on a pinned parent. Other Court relations and approvals are separate inputs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BranchTerminalCourt {
     parent: Hash64,
@@ -396,7 +396,9 @@ impl BranchTerminalCourt {
         &self.cases
     }
 
-    /// Success also requires other prosecution checks and independent Gate C.
+    /// A clear terminal window alone cannot authorize Final. Verify the
+    /// original Claim's other Court obligations and its assigned approvals.
+    /// Ordinary G14 has no independent Gate C duty.
     pub fn blocks_success(&self) -> bool {
         !self.window_elapsed
             || self.cases.iter().any(|case| !matches!(case.verdict, Some((_, TerminalOutcome::ChallengeNotEstablished))))

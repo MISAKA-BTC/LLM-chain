@@ -77,12 +77,12 @@ struct Install {
     changed: (i64, i64),
 }
 
-pub(super) struct Mailbox<'a> {
-    path: &'a std::path::Path,
-    seen: Option<Install>,
+pub(super) struct Mailboxes<'a> {
+    paths: [Option<&'a std::path::Path>; 2],
+    seen: [Option<Install>; 2],
 }
 
-impl<'a> Mailbox<'a> {
+impl<'a> Mailboxes<'a> {
     fn stamp(path: &std::path::Path) -> Option<Install> {
         use std::os::unix::fs::MetadataExt;
         let entry = std::fs::symlink_metadata(path).ok()?;
@@ -93,14 +93,20 @@ impl<'a> Mailbox<'a> {
         })
     }
 
-    pub(super) fn before_read(path: &'a std::path::Path) -> Self {
-        Self { path, seen: Self::stamp(path) }
+    pub(super) fn before_read(resident: Option<&'a std::path::Path>, operator: Option<&'a std::path::Path>) -> Option<Self> {
+        let paths = [resident, operator];
+        if paths.iter().all(Option::is_none) {
+            return None;
+        }
+        Some(Self { paths, seen: paths.map(|path| path.and_then(Self::stamp)) })
     }
 
     fn installed(&mut self) -> bool {
-        let now = Self::stamp(self.path);
+        // One normal rebuild reads both sources in authority order. Record
+        // both stamps before testing either so simultaneous arrivals coalesce.
+        let now = self.paths.map(|path| path.and_then(Self::stamp));
         let previous = std::mem::replace(&mut self.seen, now);
-        now.is_some() && previous != now
+        now.into_iter().zip(previous).any(|(new, old)| new.is_some() && new != old)
     }
 
     pub(super) async fn on_install<F: Future<Output = bool>>(mut self, mut eligible: impl FnMut() -> F) {
@@ -186,7 +192,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("packet.json");
         std::fs::write(&path, b"old").unwrap();
-        let mut watch = Mailbox::before_read(&path);
+        let mut watch = Mailboxes::before_read(Some(&path), None).unwrap();
         assert!(!watch.installed());
         std::fs::remove_file(&path).unwrap();
         assert!(!watch.installed());
@@ -203,11 +209,38 @@ mod tests {
         assert!(!watch.installed());
     }
 
+    #[test]
+    fn ordinary_paid_install_is_visible_with_an_idle_resident_and_no_pool_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let resident = dir.path().join("resident.json");
+        let operator = dir.path().join("operator.json");
+        let pending = dir.path().join("pending");
+        let install = |path: &std::path::Path, bytes: &[u8]| {
+            std::fs::write(&pending, bytes).unwrap();
+            std::fs::rename(&pending, path).unwrap();
+        };
+        assert!(Mailboxes::before_read(None, None).is_none());
+        install(&resident, b"stale");
+        let mut watch = Mailboxes::before_read(Some(&resident), Some(&operator)).unwrap();
+        assert!(!watch.installed());
+        install(&operator, b"G14");
+        assert!(watch.installed());
+        assert!(!watch.installed());
+        install(&operator, b"Final");
+        assert!(watch.installed());
+        install(&resident, b"next");
+        assert!(watch.installed());
+        install(&resident, b"next");
+        install(&operator, b"Final");
+        assert!(watch.installed());
+        assert!(!watch.installed());
+    }
+
     #[tokio::test]
     async fn late_packet_requires_eligible_rebuild_even_without_pool_activity() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("packet.json");
-        let watch = Mailbox::before_read(&path);
+        let watch = Mailboxes::before_read(Some(&path), None).unwrap();
         let refresh = Refresh::default();
         let signal = refresh.clone();
         let grind = tokio::spawn(async move {
@@ -238,7 +271,7 @@ mod tests {
     async fn refused_packet_is_not_retried_without_another_install() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("packet.json");
-        let watch = Mailbox::before_read(&path);
+        let watch = Mailboxes::before_read(Some(&path), None).unwrap();
         std::fs::write(&path, b"denied").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let grind = tokio::spawn(async move {

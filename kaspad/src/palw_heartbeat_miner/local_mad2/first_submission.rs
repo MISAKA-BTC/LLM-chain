@@ -163,7 +163,7 @@ mod tests {
         for solved in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("packet.json");
-            let mailbox = template_refresh::Mailbox::before_read(&path);
+            let mailbox = template_refresh::Mailboxes::before_read(None, Some(&path)).unwrap();
             let refresh = template_refresh::Refresh::default();
             let signal = refresh.clone();
             let (started, ready) = tokio::sync::oneshot::channel();
