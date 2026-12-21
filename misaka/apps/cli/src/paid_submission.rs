@@ -3017,7 +3017,7 @@ async fn submit_selected_packet(
     current.source_parent = parent;
     // Revalidate against the live tip, but search acceptance from the original
     // signature review. Replacing both pins loses already accepted carriers.
-    submit_saved_from(ctx, &current, None, stage.pinned_block, panel_close).await
+    submit_saved_from(ctx, &current, None, Some(stage), panel_close).await
 }
 
 async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
@@ -3025,11 +3025,11 @@ async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
 }
 
 async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, first: Option<&wallet::NodeView>) -> CliResult {
-    submit_saved_from(ctx, stage, first, stage.pinned_block, None).await?.require_complete()
+    submit_saved_from(ctx, stage, first, None, None).await?.require_complete()
 }
 
 async fn submit_saved_from(
-    ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>, acceptance_pin: Hash64,
+    ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>, review: Option<&SignedStage>,
     panel_close: Option<u64>,
 ) -> Result<Submission, CliError> {
     let mut delays = [250, 500, 1000].into_iter();
@@ -3037,10 +3037,10 @@ async fn submit_saved_from(
         // First send may share the authenticated connection. Transport retries
         // still reconnect, revalidate the profile and submit exactly the saved bytes.
         let result = match first.take() {
-            Some(node) => submit_connected(node, stage.clone(), true, acceptance_pin, panel_close).await,
+            Some(node) => submit_connected(node, stage.clone(), true, review, panel_close).await,
             None => {
                 let node = wallet::connect(ctx).await?;
-                submit_connected(&node, stage.clone(), true, acceptance_pin, panel_close).await
+                submit_connected(&node, stage.clone(), true, review, panel_close).await
             }
         };
         match result {
@@ -3055,8 +3055,7 @@ async fn submit_saved_from(
 
 async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
     let node = wallet::connect(ctx).await?;
-    let pin = stage.pinned_block;
-    submit_connected(&node, stage, require_pinned_tip, pin, None).await?.require_complete()
+    submit_connected(&node, stage, require_pinned_tip, None, None).await?.require_complete()
 }
 
 // A node can evict a carrier from its mempool before the accepting child
@@ -3153,7 +3152,7 @@ fn check_claim_group_acceptance(expected: &[Transaction], accepted: &[Hash64], t
 }
 
 fn checked_carrier_header(
-    block: kaspa_rpc_core::RpcBlock, parent: Hash64, accepting: Hash64,
+    block: kaspa_rpc_core::RpcBlock, parent: Hash64, accepting: Hash64, selected: bool,
 ) -> Result<(kaspa_consensus_core::header::Header, kaspa_rpc_core::RpcBlockVerboseData), CliError> {
     use kaspa_consensus_core::header::Header;
     let header = Header::try_from(&block.header).map_err(error)?;
@@ -3164,14 +3163,42 @@ fn checked_carrier_header(
         header.direct_parents().contains(&parent)
     };
     if block.header.hash != accepting || kaspa_consensus_core::hashing::header::hash(&header) != accepting
-        || verbose.hash != accepting || !verbose.is_chain_block || verbose.selected_parent_hash != parent || !parent_matches
+        || verbose.hash != accepting || verbose.is_chain_block != selected || verbose.selected_parent_hash != parent || !parent_matches
     {
         return Err(error("carrier accepting header differs from selected path"));
     }
     Ok((header, verbose))
 }
 
-async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &[Transaction]) -> Result<bool, CliError> {
+// A follower signed against the parent's authenticated state. If only its
+// committing child was replaced, include the sibling's entire acceptance
+// group in the scan, even when the sibling is the new sink.
+fn replace_review_child(
+    scan: &mut CarrierScan, page: &mut kaspa_rpc_core::GetVirtualChainFromBlockResponse,
+    parent: Hash64, old: kaspa_rpc_core::RpcBlock, sibling: kaspa_rpc_core::RpcBlock,
+) -> CliResult {
+    let pin = scan.cursor;
+    let child = page.added_chain_block_hashes.first().copied().ok_or_else(|| error("missing selected review sibling"))?;
+    if scan.pages != 0 || page.removed_chain_block_hashes != [pin] || parent == pin || child == pin
+        || child == parent || pin == scan.sink || parent == scan.sink {
+        return Err(error("claim review lost more than its committing child"));
+    }
+    let (old, _) = checked_carrier_header(old, parent, pin, false)?;
+    let (new, _) = checked_carrier_header(sibling, parent, child, true)?;
+    use kaspa_consensus_core::palw_state_proof_v1::state_root_of_pinned_header_v1;
+    let root = state_root_of_pinned_header_v1(&old, pin).map_err(|_| error("missing original claim review state"))?;
+    if state_root_of_pinned_header_v1(&new, child).ok() != Some(root) {
+        return Err(error("claim review siblings commit different parent states"));
+    }
+    scan.cursor = parent;
+    scan.seen.insert(parent);
+    page.removed_chain_block_hashes.clear();
+    Ok(())
+}
+
+async fn selected_carrier_accepted(
+    node: &wallet::NodeView, pin: Hash64, expected: &[Transaction], review_parent: Option<Hash64>,
+) -> Result<bool, CliError> {
     use kaspa_consensus_core::merkle::chained_accepted_id_root;
     let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
     let sink = worker_sink(node).await?;
@@ -3186,15 +3213,22 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
     let mut scan = CarrierScan::new(pin, sink);
     loop {
         let cursor = scan.cursor;
-        let page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
+        let mut page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
             .await.map_err(read_error)?;
         let first_added = page.added_chain_block_hashes.first().copied();
+        if let (Some(parent), Some(child)) = (review_parent, first_added)
+            && cursor == pin && page.removed_chain_block_hashes == [pin]
+        {
+            let old = read_with_transport_retry(|| node.client.get_block(pin, false)).await.map_err(read_error)?;
+            let sibling = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
+            replace_review_child(&mut scan, &mut page, parent, old, sibling)?;
+        }
         scan.advance(page, &ids)?;
         // A resumed page must start at the selected child of the previous
         // cursor, even when the carrier matched on a different page.
         if cursor != pin && let Some(child) = first_added {
             let block = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
-            checked_carrier_header(block, cursor, child)?;
+            checked_carrier_header(block, cursor, child, true)?;
         }
         if scan.cursor == sink { break; }
         if worker_sink(node).await? != sink {
@@ -3209,7 +3243,7 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
     };
     let accepting = group.accepting_block_hash;
     let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
-    let (header, verbose) = checked_carrier_header(block, parent, accepting)?;
+    let (header, verbose) = checked_carrier_header(block, parent, accepting, true)?;
     let mut sources = verbose.merge_set_blues_hashes;
     sources.extend(verbose.merge_set_reds_hashes);
     sources.push(parent);
@@ -3331,7 +3365,7 @@ async fn review_public_phases(
 }
 
 async fn submit_connected(
-    node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
+    node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, review: Option<&SignedStage>,
     panel_close: Option<u64>,
 ) -> Result<Submission, CliError> {
     check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
@@ -3865,6 +3899,12 @@ async fn submit_connected(
     // Never fill in missing claim group members after a partial selected spend.
     // Reconcile once before the first send, including retries of the original pin.
     let atomic_group = native.iter().any(|tx| claim_group_marker(&tx.payload));
+    let acceptance_pin = review.unwrap_or(&stage).pinned_block;
+    let review_parent = review.filter(|saved| atomic_group
+        && saved.genesis == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+        && !node.params.is_paid_devnet() && node.params.isolated_gc2_profile().is_none()
+        && (saved.g14_approval.is_some() != saved.public_final.is_some()))
+        .map(|saved| saved.source_parent);
     let report = |recovered| {
         if let Some(value) = submission_report(&native, recovered && require_pinned_tip) {
             println!("{value}");
@@ -3872,7 +3912,7 @@ async fn submit_connected(
         Ok(Submission::Complete)
     };
     if atomic_group {
-        if selected_carrier_accepted(node, acceptance_pin, &native).await? {
+        if selected_carrier_accepted(node, acceptance_pin, &native, review_parent).await? {
             return report(true);
         }
         if worker_sink(node).await? != tip {
@@ -3882,7 +3922,7 @@ async fn submit_connected(
     let mut pending = Vec::new();
     for tx in native.iter().filter(|tx| public_phase_packet(tx)) {
         if !atomic_group && acceptance_pin != stage.pinned_block
-            && selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(tx)).await? {
+            && selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(tx), None).await? {
             continue;
         }
         pending.push(tx);
@@ -3893,7 +3933,7 @@ async fn submit_connected(
         // A watcher may be one selected header ahead of its PALW receipt.
         // Reconcile each previously accepted carrier before any repeat send.
         if !atomic_group && acceptance_pin != stage.pinned_block {
-            if selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(expected)).await? { continue; }
+            if selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(expected), None).await? { continue; }
             if worker_sink(node).await? != stage.pinned_block {
                 return Err(error("selected tip changed during carrier reconciliation"));
             }
@@ -3956,7 +3996,7 @@ async fn submit_connected(
                 // A consensus duplicate must never enter the transport resend loop.
                 loop {
                     let members = if atomic_group { native.as_slice() } else { std::slice::from_ref(expected) };
-                    match selected_carrier_accepted(node, acceptance_pin, members).await {
+                    match selected_carrier_accepted(node, acceptance_pin, members, review_parent).await {
                         Ok(true) if atomic_group => return report(true),
                         Ok(true) => break,
                         Ok(false) => (),
@@ -4159,6 +4199,54 @@ mod tests {
         kaspa_rpc_core::GetVirtualChainFromBlockResponse::new(vec![], vec![block], vec![kaspa_rpc_core::RpcAcceptedTransactionIds {
             accepting_block_hash: block, accepted_transaction_ids: ids.to_vec(),
         }])
+    }
+
+    #[test]
+    fn g14_and_final_restart_scans_the_replacement_child_of_the_reviewed_parent() {
+        use kaspa_consensus_core::{header::Header, pow_layer0::POW_ALGO_ID_PALW_EXEC_V3};
+        use kaspa_rpc_core::{RpcBlock, RpcBlockVerboseData};
+        let [parent, root, other, a, b] = [1, 2, 3, 4, 5].map(Hash64::from_u64_word);
+        let block = |parent, root, selected| {
+            let mut header = Header::from_precomputed_hash(Hash64::default(), vec![parent]);
+            header.pow_algo_id = POW_ALGO_ID_PALW_EXEC_V3;
+            header.palw_state_root = root;
+            header.nonce = if selected { 1 } else { 0 };
+            header.finalize();
+            let verbose = RpcBlockVerboseData {
+                hash: header.hash, selected_parent_hash: parent, is_chain_block: selected,
+                blue_score: 0, difficulty: 1.0, transaction_ids: vec![], is_header_only: false,
+                children_hashes: vec![], merge_set_blues_hashes: vec![], merge_set_reds_hashes: vec![],
+                palw_merge_view: None, block_kind: String::new(), lane_class: String::new(), exec: None,
+            };
+            RpcBlock { header: header.into(), transactions: vec![], verbose_data: Some(verbose), evm_payload: vec![] }
+        };
+        let old = block(parent, root, false);
+        let sibling = block(parent, root, true);
+        let pin = old.header.hash;
+        let child = sibling.header.hash;
+        let check = |old: RpcBlock, new: RpcBlock, removed: Vec<Hash64>, ids: &[Hash64]| {
+            let mut scan = CarrierScan::new(pin, new.header.hash);
+            let mut page = carrier_page(new.header.hash, ids);
+            page.removed_chain_block_hashes = removed;
+            replace_review_child(&mut scan, &mut page, parent, old, new)?;
+            scan.advance(page, &[a, b])?;
+            Ok::<_, CliError>(scan.selected.map(|(p, group)| (p, group.accepting_block_hash, group.accepted_transaction_ids)))
+        };
+        for ids in [vec![], vec![a], vec![a, b]] {
+            // Keep a partial spend visible for the ordinary complete-group rejection.
+            let matched = check(old.clone(), sibling.clone(), vec![pin], &ids).unwrap();
+            assert_eq!(matched, (!ids.is_empty()).then_some((parent, child, ids)));
+        }
+        assert!(check(old.clone(), sibling.clone(), vec![pin], &[a, a]).is_err());
+        assert!(check(old.clone(), sibling.clone(), vec![pin, parent], &[]).is_err());
+        assert!(check(old.clone(), block(other, root, true), vec![pin], &[]).is_err());
+        assert!(check(old.clone(), block(parent, other, true), vec![pin], &[]).is_err());
+        let mut stale = sibling.clone();
+        stale.verbose_data.as_mut().unwrap().is_chain_block = false;
+        assert!(check(old.clone(), stale, vec![pin], &[]).is_err());
+        let mut forged = old;
+        forged.header.nonce += 2;
+        assert!(check(forged, sibling, vec![pin], &[]).is_err());
     }
 
     #[test]
