@@ -30,6 +30,9 @@ def share(accrued, numerator, denominator):
 
 FIRST_FROM = 33520
 FIRST_PRICE = 320_084_650_080
+EXEC_PRICE = 444_562_014_000  # RFC-0012 §3.5, T12 PostFinal ceiling and liability floor.
+EXEC_EPOCHS = 2
+EXEC_MAX_PRICES = 7
 
 
 def ordinary(gross, total, dedicated):
@@ -59,6 +62,46 @@ def lead_room_lower_bound(base, now, numerator, denominator, units, *, dedicated
     if candidate >= base + SPAN or share(ordinary((candidate - base + 1) * UNIT, total, dedicated), numerator, denominator) < required:
         return None
     return candidate
+
+
+def _exec_pool(view):
+    """Check the full model-allocation reply, including listings without a weight row."""
+    e, pool = view["epoch"], view.get("firstExecPool")
+    if pool is None:
+        require(all("firstExec" not in r for r in view["models"]), "missing first EXEC pool")
+        return e["accruedSompi"], {}
+    index = e["index"]
+    require(view.get("firstLeadPool") is None and index >= epoch(FIRST_FROM)
+            and same(pool["epoch"], index) and pool["truncated"] is False
+            and isinstance(pool["models"], list) and same(pool["count"], len(pool["models"]))
+            and gate.uint(pool["standbySompi"]) and pool["standbySompi"] <= EXEC_PRICE
+            and gate.uint(pool["deductedSompi"]) and pool["deductedSompi"] <= min(e["accruedSompi"], EXEC_MAX_PRICES*EXEC_PRICE)
+            and same(pool["ordinaryAccruedSompi"], e["accruedSompi"] - pool["deductedSompi"]),
+            "inconsistent first EXEC pool")
+    grants = {}
+    for item in pool["models"]:
+        model = item["model"]
+        status, funded, expiry = item["status"], item["fundedSompi"], item["expiresExclusiveEpoch"]
+        ready = item["budgetReady"]
+        require(gate.digest64(model) and model not in grants and type(ready) is bool
+                and item["requiresSignedQuoteAndServiceChecks"] is True
+                and (not ready or (status == "reserved" and not view["allocationRollPending"])),
+                "invalid first EXEC identity or readiness")
+        if status in ("queued", "used", "expired"):
+            require(item["rewardSompi"] is funded is expiry is None, "invalid inactive first EXEC")
+        else:
+            require(same(item["rewardSompi"], EXEC_PRICE) and gate.uint(funded)
+                    and ((status == "funding" and funded < EXEC_PRICE and expiry is None)
+                         or (status == "waitingForJointReady" and funded == EXEC_PRICE and expiry is None)
+                         or (status == "reserved" and funded == EXEC_PRICE and gate.uint(expiry)
+                             and index < expiry <= index + EXEC_EPOCHS and expiry >= epoch(FIRST_FROM)+EXEC_EPOCHS)),
+                    "invalid first EXEC funding or expiry")
+        grants[model] = {k: v for k, v in item.items() if k != "model"}
+    for row in view["models"]:
+        require(same(row.get("firstExec"), grants.get(row["model"])), "inconsistent first EXEC model record")
+    # Standby and active reserves may have been funded in a previous epoch.
+    # The current deduction is the only amount removed from this epoch.
+    return pool["ordinaryAccruedSompi"], grants
 
 
 def allocation(cp, model, view, *, class_id=c.CLASS):
@@ -93,7 +136,7 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     require(sum(weight(r["weight"]) for r in current.values()) == total, "wrong allocation weight sum")
     pool = view.get("firstLeadPool")
     dedicated = 0
-    reward = e["accruedSompi"]
+    reward, exec_grants = _exec_pool(view)
     usable = False
     if pool is not None:
         dedicated = UNIT
@@ -158,6 +201,8 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     result = dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
                 selectedEpoch=index, accruedSompi=e["accruedSompi"], reservedSompi=row["reservedSompi"] if row else None,
                 candidateBlockUnits=units, oneLeadBlockFits=None if units is None else (usable or units >= UNIT))
+    if view.get("firstExecPool") is not None:
+        result.update(firstExecModel=class_id, firstExec=exec_grants.get(class_id), ordinaryAccruedSompi=reward)
     if pool is not None:
         result.update(firstLeadUsable=usable, ordinaryLeadLowerBoundDaa=earliest)
         if usable:
@@ -166,27 +211,44 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     return result
 
 
-def exec_reward_room(identity, room, view):
-    """Judge only ordinary model reward already accrued at the selected parent."""
+def exec_reward_room(identity, room, view, *, class_id=c.CLASS, expected_profile=None):
+    """Separate the first paid reservation from ordinary model and Lead room."""
     # RC3's consensus identity is also used by the archived legacy-roll audit.
     from testnet12_first_lead_history import RC3
 
-    if not all(same(identity.get(k), value) for k, value in RC3.items()):
-        return dict(status="unknownProfile", requiredSompi=None, selectedModelRewardFits=None)
-    required = 444_562_014_000  # RC3: PostFinal cap and 250‰ export liability floor coincide.
-    if view.get("firstLeadPool") is not None:
+    rc3 = all(same(identity.get(k), value) for k, value in RC3.items())
+    v4 = view.get("firstExecPool") is not None
+    if not rc3:
+        if not (v4 and expected_profile and set(expected_profile) == set(RC3)
+                and expected_profile["genesis"] == RC3["genesis"] and expected_profile != gate.IDENTITY
+                and all(same(identity.get(k), value) for k, value in expected_profile.items())
+                and all(re.fullmatch("[0-9a-f]{64}", expected_profile[k]) and int(expected_profile[k], 16)
+                        for k in ("params", "schedule"))):
+            return dict(status="unknownProfile", requiredSompi=None, selectedModelRewardFits=None)
+    required = EXEC_PRICE
+    if view.get("firstLeadPool") is not None or (v4 and rc3):
         # The archived RC3 identity never has the first-Lead overlay.
         status = "inconsistentProfile"
     elif room["mode"] == "rollPending":
         status = "epochRollPending"
     elif room["mode"] == "bootstrap":
         status = "bootstrap"
-    elif any(r["model"] == c.CLASS and r["epoch"] != view["epoch"]["index"] for r in view["models"]):
+    elif any(r["model"] == class_id and r["epoch"] != view["epoch"]["index"] for r in view["models"]):
         status = "staleModelRow"
     else:
-        return dict(status="selectedModelReward", requiredSompi=required,
-                    selectedModelRewardFits=room["selectedRewardRoomSompi"] >= required)
-    return dict(status=status, requiredSompi=required, selectedModelRewardFits=None)
+        status = "selectedModelReward"
+    ordinary = room["selectedRewardRoomSompi"] >= required if status == "selectedModelReward" else None
+    result = dict(status=status, requiredSompi=required, selectedModelRewardFits=ordinary)
+    if v4 and not rc3:
+        require(room["firstExecModel"] == class_id and same(room["selectedEpoch"], view["epoch"]["index"]),
+                "different first EXEC target or epoch")
+        grant = room["firstExec"]
+        ready = grant is not None and grant["budgetReady"]
+        result.update(firstExecBudgetReady=ready, selectedExecRewardFits=True if ready else ordinary,
+                      requiresSignedQuoteAndServiceChecks=True)
+        if ready:
+            result["status"] = "firstExecReserved"
+    return result
 
 
 def bond_window(view, cp, collateral):
@@ -253,7 +315,8 @@ def sample(peer, cp, model, bond_amount, expected_pin=None):
     require(same(capital._pin(peer, {}), (who, selected, parents)), "producer profile or checkpoint changed")
     # Compare complete RPC documents on all four readers. Different debits
     # can produce identical residual room after saturation or rounding.
-    return dict(room=room, execRewardRoom=exec_reward_room(who, room, view), bondWindow=budget,
+    profile = {k: expected_pin[0][k] for k in gate.IDENTITY if k in expected_pin[0]} if expected_pin else None
+    return dict(room=room, execRewardRoom=exec_reward_room(who, room, view, expected_profile=profile), bondWindow=budget,
                 allocationViewSha256=capital.model_digest(view), bondBudgetViewSha256=capital.model_digest(bond),
                 operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
                 producerFloorShortfallSompi=facts["bondProducerFloorShortfall"],
