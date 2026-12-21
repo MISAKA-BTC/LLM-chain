@@ -9,6 +9,9 @@ Use --after for a saved legacy-roll census matching the archive tip. Use
 --execution INPUT PROFILE BINARY FULL_COMMIT to check the stopped-DB receipt
 and preservation record beside the report. No file named inside an input
 is opened. The expected commit and the independent pin come from the caller.
+For four --archive runs, --sources accepts a separate {"sources": [...]} file.
+Each row binds the original --after peer and importEpoch to the recorded
+backupManifestSha256 and pinSha256. A match does not establish provenance.
 """
 import argparse
 from contextlib import ExitStack
@@ -39,6 +42,7 @@ OPENING_BLOCK = ("0d9c92d9fe533983e796677c37147b140fcb87dae802e38a944a5da1e8f2fd
 # Same immutable parent as first_lead_capture.rs. Keep the carriage separate
 # from the chain observation: a verified file digest cannot join two branches.
 PARENT_SHA = "6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148"
+SOURCE_BINDING_FIELDS = ("peer", "importEpoch", "backupManifestSha256", "pinSha256")
 
 
 def retained_markers(raw):
@@ -447,7 +451,26 @@ def exec_census_preview(before, after, pin, report):
                 census=_census_digest(pin["block"], pin["daa"], cohort, mask),
                 lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False)
 
-def compare_archives(before, after, archives, reader):
+
+def _source_bindings(sources, after):
+    only_fields(sources, ("sources",), "archive source list")
+    rows = sources["sources"]
+    require(isinstance(rows, list) and len(rows) == 4, "expected four archive source bindings")
+    epochs = {p["peer"]: p["importEpoch"] for p, _ in after}
+    bindings = {}
+    for row in rows:
+        only_fields(row, SOURCE_BINDING_FIELDS, "archive source")
+        peer, generation = row["peer"], row["importEpoch"]
+        require(isinstance(peer, str) and peer in epochs and peer not in bindings,
+                "expected one source binding per observed peer")
+        require(uint(generation) and generation == epochs[peer], "different archive source importEpoch")
+        for field in ("backupManifestSha256", "pinSha256"):
+            exact_hex(row[field], 64, field)
+        bindings[peer] = row
+    return bindings
+
+
+def compare_archives(before, after, archives, reader, *, sources=None):
     """Compare four recorded sources. Peer labels are supplied by the collector.
 
     Equal reports only describe the common interval. Neither a copy with a
@@ -458,6 +481,7 @@ def compare_archives(before, after, archives, reader):
     expected = {p["peer"] for p, _ in after}
     require(len(archives) == len(expected) == 4 and {a[0] for a in archives} == expected,
             "expected one archive per observed peer")
+    bindings = _source_bindings(sources, after) if sources is not None else None
     profile, binary, commit = reader
     through = after[0][1]["point"]["block"]
     baseline = image = None
@@ -467,6 +491,10 @@ def compare_archives(before, after, archives, reader):
         pin, report = document(pin_bytes), document(report_bytes)
         evidence = check_execution(Path(report_file).parent, pin_bytes, report_bytes,
                                    Path(inputs), Path(profile), Path(binary), commit)
+        if bindings is not None:
+            require(bindings[peer]["backupManifestSha256"] == evidence["manifestSha256"],
+                    "different archive source manifest")
+            require(bindings[peer]["pinSha256"] == evidence["pinSha256"], "different archive source pin")
         require(evidence["manifestSha256"] not in manifests, "repeated archive manifest")
         manifests.add(evidence["manifestSha256"])
         current = evidence["binarySha256"]
@@ -483,12 +511,17 @@ def compare_archives(before, after, archives, reader):
                              entireHistoryDigest=full["historyDigest"], entireExecBudget=full["execBudget"],
                              entireTargetCounts=full["targetCounts"], unattributedAttempts=full["unattributedAttempts"],
                              execution=evidence))
+        if bindings is not None:
+            receipts[-1]["importEpoch"] = bindings[peer]["importEpoch"]
     preview = exec_census_preview(before, after, shared_pin, part)
-    return dict(scope="fourArchiveComparisonOnly", sources=receipts, commonBlock=through,
-                checkedBlocks=part["checkedBlocks"], historyDigest=part["historyDigest"],
-                firstDaa=part["firstDaa"], commonCensus=preview, sourceIdentityVerified=False,
-                lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False,
-                deploymentAuthorized=False, publicRequestsRequired=0)
+    result = dict(scope="fourArchiveComparisonOnly", sources=receipts, commonBlock=through,
+                  checkedBlocks=part["checkedBlocks"], historyDigest=part["historyDigest"],
+                  firstDaa=part["firstDaa"], commonCensus=preview, sourceIdentityVerified=False,
+                  lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False,
+                  deploymentAuthorized=False, publicRequestsRequired=0)
+    if bindings is not None:
+        result.update(sourceBindingsMatched=True, sourceBindingFields=list(SOURCE_BINDING_FIELDS))
+    return result
 
 
 def main(argv=None):
@@ -501,15 +534,21 @@ def main(argv=None):
     parser.add_argument("--archive", nargs=4, action="append", metavar=("PEER", "PIN", "REPORT", "INPUT"),
                         help="four saved runs with the same leadHistoryThroughBlock, one per peer")
     parser.add_argument("--reader", nargs=3, metavar=("PROFILE", "BINARY", "FULL_COMMIT"))
+    parser.add_argument("--sources", type=Path, action="append", metavar="FILE",
+                        help="independent source bindings for the four --archive runs")
     parser.add_argument("census", type=Path)
     parser.add_argument("streams", type=Path, nargs="*")
     args = parser.parse_intermixed_args(argv)
-    if args.archive or args.reader:
+    if args.archive or args.reader or args.sources:
+        if args.sources and len(args.sources) != 1:
+            parser.error("supply --sources only once")
         if (not args.archive or len(args.archive) != 4 or not args.reader or not args.after
                 or args.native or args.streams or args.execution or args.carriage or args.exec_census):
             parser.error("four --archive entries require --reader and --after in a separate comparison")
         before, after = (document(p.read_bytes())["observations"] for p in (args.census, args.after))
-        print(json.dumps(compare_archives(before, after, args.archive, args.reader), indent=2, allow_nan=False))
+        sources = document(args.sources[0].read_bytes()) if args.sources else None
+        result = compare_archives(before, after, args.archive, args.reader, sources=sources)
+        print(json.dumps(result, indent=2, allow_nan=False))
         return
     if args.exec_census and not args.after:
         parser.error("--exec-census requires --after and --native")

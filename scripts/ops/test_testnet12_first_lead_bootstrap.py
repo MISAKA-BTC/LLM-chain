@@ -1,6 +1,6 @@
 """Synthetic, header-bound parent rows for the old selected RC3 interval."""
 from copy import deepcopy
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -360,10 +360,13 @@ class Bootstrap(TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             preview()
 
-    def test_four_independent_stopped_tips_compare_one_common_prefix(self):
+    @contextmanager
+    def _four_archives(self):
         pin, report = self.exec_report()
         promoted = self.history.promoted()
         after = self.history.fleet(promoted)
+        for i in range(4):
+            self.before[i][0]["importEpoch"] = after[i][0]["importEpoch"] = i
         for key in ("block", "blue", "daa", "utxoCommitment"):
             pin[key] = report[key] = promoted["point"][key]
         pin.update(parent=promoted["point"]["parent"], parentStateRoot=promoted["point"]["palwCommitment"])
@@ -413,9 +416,16 @@ class Bootstrap(TestCase):
             args = [str(root/"before"), "--after", str(root/"after"), "--reader", str(profile), str(binary), commit]
             for i in range(4):
                 args.extend(pack(i, str(i+1)*64))
+            yield root, args, pack
+
+    def test_four_independent_stopped_tips_compare_one_common_prefix(self):
+        with self._four_archives() as (root, args, pack):
             with redirect_stdout(StringIO()) as stream:
                 audit.main(args)
             result = json.loads(stream.getvalue())
+            self.assertNotIn("sourceBindingsMatched", result)
+            self.assertNotIn("sourceBindingFields", result)
+            self.assertTrue(all("importEpoch" not in row for row in result["sources"]))
             self.assertEqual([s["additionalBlocks"] for s in result["sources"]], [1]*4)
             self.assertEqual(result["commonCensus"]["unusedMask"], 1)
             self.assertFalse(result["migrationAuthorized"] or result["sourceIdentityVerified"])
@@ -430,6 +440,50 @@ class Bootstrap(TestCase):
             (root/"3"/"failed.json").touch()
             with self.assertRaisesRegex(ValueError, "failed archive"):
                 audit.main(args)
+
+    def test_archive_bindings_match_original_generation_manifest_and_pin_by_peer(self):
+        with self._four_archives() as (root, args, _):
+            path = root/"sources.json"
+            rows = [dict(peer=str(i), importEpoch=i, backupManifestSha256=str(i+1)*64,
+                         pinSha256=audit.sha256((root/str(i)/"pin").read_bytes()).hexdigest())
+                    for i in range(4)]
+            path.write_text(json.dumps(dict(sources=rows[::-1])))
+            checked = args + ["--sources", str(path)]
+            with redirect_stdout(StringIO()) as stream:
+                audit.main(checked)
+            result = json.loads(stream.getvalue())
+            self.assertIs(result["sourceBindingsMatched"], True)
+            self.assertEqual(result["sourceBindingFields"], list(rows[0]))
+            self.assertEqual([(r["peer"], r["importEpoch"]) for r in result["sources"]],
+                             [(str(i), i) for i in range(4)])
+            for k in ("sourceIdentityVerified", "lifetimeNonUseConfirmed", "migrationAuthorized",
+                      "deploymentAuthorized", "signingAuthorized"):
+                self.assertIs(result[k], False)
+
+            # Both complete runs have valid receipts and the same common prefix.
+            swapped = checked.copy()
+            i = swapped.index("--archive")+1
+            swapped[i], swapped[i+5] = swapped[i+5], swapped[i]
+            with self.assertRaisesRegex(ValueError, "source manifest"):
+                audit.main(swapped)
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                audit.main(checked + ["--sources", str(path)])
+            for field, value, error in (
+                    ("peer", "1", "one source binding"), ("peer", "other", "one source binding"),
+                    ("importEpoch", False, "importEpoch"), ("importEpoch", 1, "importEpoch"),
+                    ("pinSha256", rows[1]["pinSha256"], "source pin"),
+                    ("backupManifestSha256", rows[1]["backupManifestSha256"], "source manifest"),
+                    ("extra", True, "source fields")):
+                bad = [*rows[1:], dict(rows[0], **{field: value})]
+                path.write_text(json.dumps(dict(sources=bad)))
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, error):
+                    audit.main(checked)
+            for bad in (None, dict(sources=rows[:-1]), dict(sources=rows, extra=1)):
+                path.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    audit.main(checked)
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                audit.main([args[0], "--sources", str(path)])
 
     def test_after_pin_checks_legacy_roll_and_does_not_join_a_different_anchor(self):
         pin, report = self.native()
