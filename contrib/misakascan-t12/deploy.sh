@@ -7,7 +7,7 @@
 #   ./deploy.sh db                   CREATE DATABASE $NEW_DB, create tables, seed the filler cursor at genesis
 #   ./deploy.sh units                filler + REST onto $NODE_GRPC / $NEW_DB (drop-in t12g.conf), restart them
 #   ./deploy.sh nginx                /kaspa, /kaspa-seed, /kaspa-hub, /evm onto the chosen node; nginx -t; reload
-#   ./deploy.sh files                stage app.js + index.html (new ?v=), upload, install; reset llm-jobs.json
+#   ./deploy.sh files                stage app.js + model-nft.js + index.html (new ?v=), upload, install; reset llm-jobs.json
 #   ./deploy.sh census               (optional) point the peer census at the t12 node's log
 #   ./deploy.sh verify               curl / wRPC / DB checks against the public site
 #   ./deploy.sh all                  preflight -> confirm -> backup -> db -> units -> nginx -> files -> verify
@@ -107,9 +107,11 @@ EOF
 
 preflight(){
   say "local files"
-  for f in app.js index.html probe.mjs; do [ -f "$HERE/$f" ] || die "missing $HERE/$f"; done
+  for f in app.js model-nft.js index.html probe.mjs; do [ -f "$HERE/$f" ] || die "missing $HERE/$f"; done
+  node --check "$HERE/model-nft.js" || die "model-nft.js does not parse"
   node --check "$HERE/app.js" || die "app.js does not parse"
   [ "$(grep -c '/app.js?v=' "$HERE/index.html")" = 1 ] || die "index.html must reference /app.js?v= exactly once"
+  [ "$(grep -c '/model-nft.js?v=' "$HERE/index.html")" = 1 ] || die "missing model NFT script"
   grep -q 'ebf44d0aa09ff7d1' "$HERE/app.js" || die "app.js lacks the 8k class row"
   echo "app.js $(sha "$HERE/app.js") ok"
   say "remote (read-only)"
@@ -179,6 +181,7 @@ set -euo pipefail
 install -d -m 0755 "$BK"
 cd "$SITE"
 cp -a app.js "app.js.bak-before-t12g-$TS"
+[ -f model-nft.js ] && cp -a model-nft.js "model-nft.js.bak-before-t12g-$TS"
 cp -a index.html "index.html.bak-before-t12g-$TS"
 [ -f llm-jobs.json ] && cp -a llm-jobs.json "llm-jobs.json.bak-before-t12g-$TS"
 cp -a "$NGX" "/root/misakascan.nginx.bak-before-t12g-$TS"
@@ -296,10 +299,12 @@ files(){
   local stage="$HERE/stage-$TS"
   say "stage $stage (?v=$BUSTER)"
   mkdir -p "$stage"
-  cp "$HERE/app.js" "$HERE/index.html" "$stage/"
+  cp "$HERE/app.js" "$HERE/model-nft.js" "$HERE/index.html" "$stage/"
   node --check "$stage/app.js"
-  BUSTER="$BUSTER" perl -pi -e 's{/app\.js\?v=[^"]*}{/app.js?v=$ENV{BUSTER}}g' "$stage/index.html"
+  node --check "$stage/model-nft.js"
+  BUSTER="$BUSTER" perl -pi -e 's{/(app|model-nft)\.js\?v=[^"]*}{/$1.js?v=$ENV{BUSTER}}g' "$stage/index.html"
   [ "$(grep -c "/app.js?v=$BUSTER\"" "$stage/index.html")" = 1 ] || die "buster not applied exactly once"
+  [ "$(grep -c "/model-nft.js?v=$BUSTER\"" "$stage/index.html")" = 1 ] || die "model NFT script buster failed"
   case "$NOTICE" in
     strip) perl -0pi -e 's{<details class="upgrade-note".*?</details>\s*}{}s' "$stage/index.html" ;;
     keep)  : ;;
@@ -311,16 +316,17 @@ files(){
   printf '{"rows": [], "fp_rows": [], "note": "reset for testnet-12 genesis %s at %s"}\n' "${GENESIS:0:16}" "$TS" > "$stage/llm-jobs.json"
   sha "$stage/app.js" > "$stage/app.js.sha256"
   echo "app.js $(cat "$stage/app.js.sha256")"
-  say "upload + install (app.js first, then index.html)"
+  say "upload + install (scripts first, then index.html)"
   "${SSH[@]}" "install -d -m 0700 /tmp/misakascan-t12g-$TS"
-  "${SCP[@]}" "$stage/app.js" "$stage/index.html" "$stage/llm-jobs.json" "$HOST:/tmp/misakascan-t12g-$TS/"
+  "${SCP[@]}" "$stage/app.js" "$stage/model-nft.js" "$stage/index.html" "$stage/llm-jobs.json" "$HOST:/tmp/misakascan-t12g-$TS/"
   remote <<'EOF'
 set -euo pipefail
 src=/tmp/misakascan-t12g-$TS
+install -m 0644 -o root -g root "$src/model-nft.js" "$SITE/model-nft.js"
 install -m 0644 -o root -g root "$src/app.js" "$SITE/app.js"
 install -m 0644 -o root -g root "$src/index.html" "$SITE/index.html"
 if [ "$RESET_JOBS" = 1 ]; then install -m 0644 -o root -g root "$src/llm-jobs.json" "$SITE/llm-jobs.json"; fi
-sha256sum "$SITE/app.js" "$SITE/index.html"
+sha256sum "$SITE/app.js" "$SITE/model-nft.js" "$SITE/index.html"
 grep -o '/app.js?v=[^"]*' "$SITE/index.html"
 EOF
 }
@@ -344,10 +350,12 @@ verify(){
   say "public site"
   idx=$(curl -fsS -m 20 "$SITE_URL/" | grep -o 'app.js?v=[^"]*' || true)
   echo "index: $idx"; [ "$idx" = "app.js?v=$BUSTER" ] || { echo "VERIFY FAIL: expected app.js?v=$BUSTER"; fail=1; }
-  if [ -f "$stage/app.js" ]; then
-    local got; got=$(curl -fsS -m 30 "$SITE_URL/app.js" | shasum -a 256 | awk '{print $1}')
-    [ "$got" = "$(sha "$stage/app.js")" ] && echo "app.js sha256 matches the staged file" || { echo "VERIFY FAIL: app.js sha256 $got"; fail=1; }
-  fi
+  local got asset
+  for asset in app.js model-nft.js; do
+    [ -f "$stage/$asset" ] || continue
+    got=$(curl -fsS -m 30 "$SITE_URL/$asset" | shasum -a 256 | awk '{print $1}')
+    [ "$got" = "$(sha "$stage/$asset")" ] && echo "$asset sha256 matches the staged file" || { echo "VERIFY FAIL: $asset sha256 $got"; fail=1; }
+  done
   curl -fsSI -m 20 "$SITE_URL/app.js" | grep -iE '^(HTTP|etag|cache-control)' || fail=1
   curl -fsS -m 20 "$SITE_URL/info/network" | grep -q '"networkName":"misaka-testnet-12"' \
     && echo "REST /info/network: misaka-testnet-12" || { echo "VERIFY FAIL: REST network"; fail=1; }
@@ -388,7 +396,7 @@ rollback(){
   TS="$ts" remote <<'EOF'
 set -euo pipefail
 cd "$SITE"
-for f in app.js index.html llm-jobs.json; do
+for f in app.js model-nft.js index.html llm-jobs.json; do
   [ -f "$f.bak-before-t12g-$TS" ] && cp -a "$f.bak-before-t12g-$TS" "$f"
 done
 if [ -f "/root/misakascan.nginx.bak-before-t12g-$TS" ]; then
