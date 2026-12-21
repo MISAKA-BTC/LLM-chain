@@ -761,6 +761,8 @@ def check_lead_history(report, pin, first_daa):
         attempts = count(counts, "attempts")
         need(count(counts, "mergedAttempts") <= attempts and count(counts, "riders") + attempts > 0
              and "earliestAttempt" in counts, "invalid Lead history counts")
+        if "classMismatches" in counts:
+            need(count(counts, "classMismatches") <= attempts + counts["riders"], "invalid class mismatch count")
         earliest = counts["earliestAttempt"]
         if attempts == 0:
             need(earliest is None, "unexpected earliest Attempt")

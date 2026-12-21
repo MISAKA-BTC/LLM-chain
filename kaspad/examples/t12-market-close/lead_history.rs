@@ -25,6 +25,9 @@ struct Counts {
     attempts: u64,
     merged_attempts: u64,
     riders: u64,
+    // The single earliest witness cannot exclude later claims charged to
+    // another model, or a Rider with no Attempt witness of its own.
+    class_mismatches: u64,
     // The walker is newest-first. Keep the earliest entry in the interval.
     earliest_attempt: Option<serde_json::Value>,
 }
@@ -93,6 +96,7 @@ impl History {
             return Err("impossible allocation epoch".into());
         }
         let count = self.models.entry(model).or_default();
+        count.class_mismatches += u64::from(accepted.class != model);
         match row.origin {
             Origin::Rider => count.riders += 1,
             Origin::Attempt => {
@@ -483,6 +487,21 @@ mod tests {
         assert_eq!(first["blue"], 81);
         assert_eq!(first["carryingBlock"], json!(h(72)));
         assert_eq!(first["class"], json!(h(32)));
+        assert_eq!(count.class_mismatches, 3);
+    }
+
+    #[test]
+    fn earliest_matching_class_does_not_hide_another_owners_later_work() {
+        let mut history = History::default();
+        history.observe(&admission(83, 83, Origin::Rider)).unwrap();
+        history.observe(&admission(82, 82, Origin::Attempt)).unwrap();
+        let mut earlier = admission(81, 72, Origin::Attempt);
+        let PalwDeltaEntryV2::Claim { new: Some(c), .. } = &mut earlier.entries[0] else { unreachable!() };
+        c.class_id = h(33);
+        history.observe(&earlier).unwrap();
+        let count = &history.models[&h(33)];
+        assert_eq!(count.earliest_attempt.as_ref().unwrap()["class"], json!(h(33)));
+        assert_eq!(json!(count)["classMismatches"], 2);
     }
 
     #[test]

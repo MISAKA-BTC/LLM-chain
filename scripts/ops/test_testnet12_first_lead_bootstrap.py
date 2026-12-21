@@ -338,6 +338,24 @@ class Bootstrap(TestCase):
         report["execBudget"].update(writes=0, owners=[])
         self.assertEqual(preview()["unusedMask"], 1)
         self.assertFalse(preview()["migrationAuthorized"])
+        report["models"] = self.native()[1]["models"]
+        counts = report["models"][0]["counts"]
+        self.assertEqual(counts["earliestAttempt"]["class"], audit.CLASS)
+        for riders, attempts in ((1, 1), (0, 2)):
+            counts.update(riders=riders, attempts=attempts)
+            for mismatch in (None, 1, False, 3):
+                if mismatch is None:
+                    counts.pop("classMismatches", None)
+                else:
+                    counts["classMismatches"] = mismatch
+                with self.assertRaises(ValueError):
+                    preview()
+            counts["classMismatches"] = 0
+            self.assertEqual(preview()["unusedMask"], 0)
+        counts.pop("classMismatches")
+        counts.update(riders=0, attempts=1)
+        self.assertEqual(preview()["unusedMask"], 0)
+        report["models"] = []
         report["firstDaa"] = 32507
         with self.assertRaisesRegex(ValueError, "incomplete"):
             preview()

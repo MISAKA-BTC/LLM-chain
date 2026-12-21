@@ -423,8 +423,15 @@ def exec_census_preview(before, after, pin, report):
     used = {r["model"] for r in budget["owners"]}
     require(None not in used, "unattributed historical EXEC")
     for row in report["models"]:
-        event = row["counts"]["earliestAttempt"]
-        require(event is None or event["class"] == row["model"], "ambiguous class and budget owner")
+        counts = row["counts"]
+        event = counts["earliestAttempt"]
+        # Old readers have exactly one class witness and none for Riders.
+        # A missing aggregate is sufficient only when that witness covers
+        # the entire row. Never infer non-use from the first Attempt alone.
+        complete = (counts["classMismatches"] == 0 if "classMismatches" in counts
+                    else counts["attempts"] == 1 and counts["riders"] == 0)
+        require(complete and (event is None or event["class"] == row["model"]),
+                "incomplete or ambiguous class and budget owner")
         used.add(row["model"])
     used.update(r["model"] for r in snap["budget"]["models"] if r["reservedSompi"])
     mask = sum(1 << i for i, (_, model) in enumerate(cohort) if model not in used)
