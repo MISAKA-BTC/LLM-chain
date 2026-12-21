@@ -1,5 +1,26 @@
 # 実装計画と進捗
 
+<a id="autonomy-implementation"></a>
+## Mainnet初回必須3条件の実装（2026-12-21、未発効）
+
+[受入条件](docs/rfc/0020-devnet-release-and-migration.md#autonomy-gates)を [Testnet12統合表](docs/maintenance/testnet12-mainnet-integration.md) に追加。基点は配布版の固定ソース 3c085571d3、文書 bcded05720。codex/t12-autonomy-p0 で実装を統合。進行中の配布版、現行の公開署名条件、初回復旧権と合意境界に変更なし。
+
+| 入力・変更 | 通常入口・保存と判定 | 公開前の残件 |
+|---|---|---|
+| de728331b4 選択親と候補Blue・DAA | palw_tb1_handover_ballot と Holder の publication_clock。候補世代が変わると再審査、署名済みの指定点と期限を保持 | 新版契約で前提受理から工程ごとの搬送位置を導出。進行比率の変動と容量競合下で第6世代までの無人交代と第7世代準備 |
+| 0961c0587c 通常再開と満了 | palw_tb1_epoch_start_payload で後継4席の拘束と未消費を照合。通常・常駐役務で保存原本と起動資料を再照合。起動診断は候補期限を確認 | restart::review_contingency は入力認証後の審査のみ。新規版の認証資料の符号化、署名・検証、保存、通常・復旧開始の共通キー消費、巻戻し、復元、再送に未接続。旧期限を延長しない |
+| 4c372738b6 予約前の有償Job | mine_authorized_assignment から費用入力・担保衝突、Originalの所有・受益・Mass、PANEL支払の点検。支払条件を署名意図に保存。連続Jobの仮入力集合は全件検査後に更新 | 別workerとの排他、共有EXEC・FastJobを含む全資源の台帳上一括予約・解放・再編試験、原期限内の応答。ローカルの空き確認で予約済みとしない |
+
+実証は旧履歴を保全した隔離試験と公開Testnet12を分ける。モデルBFT停止下で既存モデルを対象にし、同じ候補・同一Claimで復旧から4台のG14 Final一致までを照合する。新しい規則と定数は版・発効位置の採択と検証後に新規契約へ適用する。
+
+統合実装 95eab3a05b をMacで確認。Rust 1.93.0、既存のnative-target、incremental無効、dev debug 0。Gitの完全長commitをビルド前に照合し、Cargo.lock固定・offline・2並列・kaspad/evm、kaspadとmisaka-cliの両バイナリの cargo check は2分46秒で終了コード0。警告あり。実行物生成と実ネットワーク検証は含まない。
+
+- Rustは publication_clock、restart、admission の3モジュールを同時に rustc --edition=2024 --test -Dwarnings で検査し9件成功。
+- scripts/ops の test_testnet12_tb1_{startup,generation,generation_calendar,clock_limits,trial_handover,continuous_audit} と test_testnet12_first_exec_preflight の79件成功。初回のモジュール名指定ミスを trial_handover に直し全件再実行した。
+- test_testnet12_tb1_{blue_budget,duty_relay,selected_funding,service_time,successor_trace,worker_capture} と test_testnet12_first_exec{,_archive_pin,_archive_sources} の55件成功。Python集計134件。
+- 通常経路の追加回帰は reopening_epoch_start_keeps_the_same_candidate_and_opening、isolated_relay_rechecks_the_candidate_even_on_the_same_selected_parent、job_mass_includes_pending_panel_directions_on_every_axis、fresh_panel_pins_survive_restart_and_reject_replacement、unsigned_input_inventory_includes_both_directions_of_cross_job_reuse。実行は次の一括回帰に含める。ローカル記録は comparison-05/autonomy-check。
+- 同じ候補で kaspad・misaka-cli の cargo check --tests も警告あり、2分46秒で終了コード0。テストコードの型検査であり、実行済みの件数には含めない。
+
 ## 2026-12-21 モデルの採択直後に開始する初回有償EXEC
 
 [RFC-0007](docs/rfc/0007-bft-model-admission.md)・[RFC-0012 §3.5](docs/rfc/0012-bonds-budgets-and-slashing.md#first-paid-exec)・[ADR-0012](docs/adr/0012-role-bonds-budgets-and-slashing.md)。Testnet12 v4候補。公開の発効点と未使用履歴は未確定。Mainnetの数値と有効化は別途決める。
