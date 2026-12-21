@@ -66,6 +66,24 @@ fn records(b: &Book) -> Result<Vec<Plan>, &'static str> {
     Ok(out)
 }
 
+// Both a proposal and an admitted, still-preparing listing occupy one
+// slot. The pool itself is never a listing, even with a partial standby.
+fn occupied(b: &Book) -> usize {
+    let pk = pool();
+    b.models
+        .iter()
+        .filter(|(k, r)| {
+            r.reserved_sompi == PLAN
+                || (**k != pk && listing_record(r) && r.capital != QUEUED && r.capital < LAPSED && (!funded(r) || r.epoch == WAIT_READY))
+        })
+        .take(LIMIT as usize + 1)
+        .count()
+}
+
+pub(super) fn has_room(b: &Book) -> bool {
+    occupied(b) < LIMIT as usize
+}
+
 pub(crate) fn plan_opening(b: &mut Book, id: Hash64, anchor: Hash64, deadline: u64, j: &mut Writes) -> Result<(), &'static str> {
     if id == Hash64::default() || anchor == Hash64::default() || deadline == 0 {
         return Err("empty first EXEC proposal");
@@ -76,8 +94,7 @@ pub(crate) fn plan_opening(b: &mut Book, id: Hash64, anchor: Hash64, deadline: u
     if b.models.contains_key(&key(id)) || plans.iter().any(|p| model(&p.hold) == id || model(&p.from) == anchor) {
         return Ok(());
     }
-    let waiting = b.models.values().filter(|r| listing_record(r) && r.epoch == WAIT_READY && r.capital < LAPSED).count();
-    if plans.len() + waiting >= LIMIT as usize {
+    if !has_room(b) {
         return Ok(());
     }
     let Some(k) = (0..LIMIT).map(slot).find(|k| !b.models.contains_key(k)) else { return Ok(()) };
@@ -205,7 +222,7 @@ pub(super) fn valid(b: &Book, epoch: u64, now: u64) -> bool {
     let Ok(plans) = records(b) else { return false };
     let refund = b.models.get(&returns());
     let total = b.models.values().filter(|r| auxiliary(r)).count();
-    if total != plans.len() * 2 + usize::from(refund.is_some())
+    if occupied(b) > LIMIT as usize || total != plans.len() * 2 + usize::from(refund.is_some())
         || refund.is_some_and(|r| {
             r.reserved_sompi != RETURNS || r.epoch > epoch || r.capital > u128::from(u64::MAX) || model(r) != Hash64::default()
         })

@@ -81,10 +81,15 @@ pub(crate) fn on_admitted_opening(
     on_opening(b, id, position, j)
 }
 pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes) -> Result<(), &'static str> {
-    let rank = position.checked_add(7).ok_or("first EXEC market position overflow")?;
+    let rank = position.checked_add(7).filter(|rank| *rank != WAIT_READY).ok_or("first EXEC market position overflow")?;
     if !b.models.contains_key(&key(id)) {
         let held = plans::take(b, id, j)?;
-        let mut r = row(if held == 0 { rank } else { WAIT_READY }, id, held);
+        // Retain opening order while a transferred proposal needs funding.
+        // Only a complete price may enter the Ready wait or start its clock.
+        let mut r = row(rank, id, held);
+        if funded(&r) {
+            r.epoch = WAIT_READY;
+        }
         r.reserved_sompi = NEW_LISTING;
         put_row(b, key(id), r, j);
     }
@@ -236,12 +241,12 @@ fn advance(
     // A stale pointer must not skip queued listings when the old owner loses
     // authorization in this very block. Its past debits stay deducted.
     let can_start = carve != 0 || control.capital >> 64 != 0;
-    let mut partial = None;
+    let mut partials = Vec::new();
     let mut choice = None;
     let mut awaiting_service = false;
     let mut updates = Vec::new();
     for (k, r) in b.models.iter().filter(|(_, r)| listing_record(r) && r.capital < LAPSED) {
-        if *k == pk || (r.capital == QUEUED && (!can_start || partial.is_some() || awaiting_service)) {
+        if *k == pk || (r.capital == QUEUED && (!can_start || !partials.is_empty() || awaiting_service)) {
             continue;
         }
         let id = model(r);
@@ -254,11 +259,10 @@ fn advance(
                 let v = (r.epoch, id);
                 choice = Some(choice.map_or(v, |old| std::cmp::min(old, v)));
             }
-        } else if !valid || (r.epoch != WAIT_READY && !live(r, epoch)) {
+        } else if !valid || (funded(r) && r.epoch != WAIT_READY && !live(r, epoch)) {
             updates.push((*k, row(epoch, id, LAPSED)));
         } else if !funded(r) {
-            // Independently prepared proposals can transfer partial amounts.
-            partial = Some(partial.map_or(id, |old| std::cmp::min(old, id)));
+            partials.push((r.epoch, id));
         } else if !ready && r.epoch == WAIT_READY {
             awaiting_service = true;
         } else if ready && r.epoch == WAIT_READY {
@@ -273,43 +277,47 @@ fn advance(
     // previous epoch's unused prefunding remains outside ordinary balances.
     let mut bank = (control.capital >> 64) as u64;
     let mut debit = control.capital as u64;
-    // Do not keep diverting worker income into a backlog while TB1 is down.
+    let mut fresh = carve;
     control.weight = PalwAllocationWeightV1::ZERO;
-    if let Some(id) = partial.or_else(|| choice.map(|(_, id)| id)).filter(|_| !awaiting_service) {
-        control.weight = PalwAllocationWeightV1::from_le_bytes(id.as_bytes());
+    // A full Ready wait freezes the ordinary queue, but a partially
+    // transferred proposal already owns a slot. Finish these in opening
+    // order before offering any remaining funds to undecided proposals.
+    if partials.is_empty() && !awaiting_service
+        && let Some((_, id)) = choice
+        && ((ready && bank.saturating_add(fresh) >= price) || plans::has_room(b))
+    {
+        partials.push((WAIT_READY, id));
+    }
+    partials.sort_unstable();
+    for (rank, id) in partials {
+        if rank == WAIT_READY && awaiting_service {
+            continue;
+        }
+        if bank == 0 && fresh == 0 {
+            break;
+        }
         let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
         if r.capital == QUEUED {
             r.epoch = WAIT_READY;
-            r.capital = (u128::from(price) << 64) | u128::from(bank);
-            bank = 0;
-            if ready && funded(&r) {
-                r.epoch = epoch;
-            }
-            put_row(b, key(id), r, j);
+            r.capital = u128::from(price) << 64;
         }
-    }
-    let id = model(&control);
-    let take = if awaiting_service || id == Hash64::default() {
-        0
-    } else if let Some(mut r) = entry(b, id).filter(|r| r.capital > 0 && r.capital < LAPSED && !funded(r)) {
         let target = (r.capital >> 64) as u64;
         if target != price { return Err("changed first EXEC price"); }
         let need = target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?;
         let reused = need.min(bank);
         bank -= reused;
-        let n = carve.min(need - reused);
+        let n = fresh.min(need - reused);
+        fresh -= n;
         r.capital += u128::from(n + reused);
-        if ready && funded(&r) {
-            r.epoch = epoch;
+        if funded(&r) {
+            r.epoch = if ready { epoch } else { WAIT_READY };
+            awaiting_service |= !ready;
         }
+        control.weight = PalwAllocationWeightV1::from_le_bytes(id.as_bytes());
         put_row(b, key(id), r, j);
-        n
-    } else {
-        0
-    };
-    let mut fresh = carve - take;
+    }
     let planned = plans::fill(b, epoch, price, &mut bank, &mut fresh, j)?;
-    if !planned && !awaiting_service && id == Hash64::default() {
+    if !planned && !awaiting_service && model(&control) == Hash64::default() {
         let n = fresh.min(price.checked_sub(bank).ok_or("first EXEC excess bank")?);
         bank += n;
         fresh -= n;
@@ -431,7 +439,7 @@ pub(crate) fn view(b: &Book, id: Hash64, roll_pending: bool) -> Option<serde_jso
     let r = entry(b, id)?;
     let e = b.header.allocation?;
     let active = r.capital != QUEUED && r.capital < LAPSED;
-    let started = active && r.epoch != WAIT_READY;
+    let started = funded(&r) && r.epoch != WAIT_READY;
     let status = match r.capital {
         QUEUED => "queued",
         USED => "used",
