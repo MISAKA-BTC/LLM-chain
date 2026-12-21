@@ -17,8 +17,6 @@ VPS版との構成の違いは[`docs/design-ja.md`](docs/design-ja.md)を参照�
 - node同期確認
 - validator key作成
 - funding miner起動
-- Bond作成
-- validator sidecar起動
 
 ## 重要な注意
 
@@ -29,7 +27,6 @@ VPS版との構成の違いは[`docs/design-ja.md`](docs/design-ja.md)を参照�
 - PCをスリープするとnode/validator/minerが止まります
 - 自宅回線やNAT環境では外部から `26211/tcp` へ接続されにくいです
 - 公開peerとしてはVPSより弱いです
-- 長期validator運用には常時起動が必要です
 - Windows nativeではなく、まずはWSL2 Ubuntuを推奨します
 
 この機能の位置づけ:
@@ -71,7 +68,7 @@ Ubuntu / Debian系Linuxでは、初回起動時に必要なpackageが不足し�
 
 nodeが起動中なのにWeb UIが「node接続を確認する」のまま変わらない場合は、更新後にnodeを一度再起動してください。Local nodeはWeb UIの状態確認とvalidator操作に使うwRPC Borshを `127.0.0.1:27210` で明示的に起動します。
 
-旧版で作成済みのBondがtxidだけで保存されている場合、validator起動時にStakeBondのoutput index `:0`を自動補正します。Bond transactionを作り直す必要はありません。
+旧版で作成済みのBondがtxidだけで保存されている場合、状態確認時にStakeBondのoutput index `:0`を自動補正します。Bond transactionを作り直す必要はありません。
 
 旧版でminer開始DAAが保存されていない場合は、既存minerログの最初の採掘DAAからcoinbase maturityの目安を復元します。
 
@@ -105,8 +102,7 @@ mac/start-local-web-ui.command
 - setup画面
 - 自動node setup
 - 同期の動き
-- validator準備
-- miner / Bond操作
+- miner操作と旧Bondの照会
 - dashboard画面
 - 用語と仕組みの解説ページ
 - 現在状態に合わせた「次に押すボタン」の1操作表示
@@ -135,12 +131,6 @@ mac/start-misaka-local-node.command
 
 ```text
 mac/check-status.command
-```
-
-validator準備:
-
-```text
-mac/prepare-validator.command
 ```
 
 全停止:
@@ -177,12 +167,6 @@ windows/start-node-wsl.cmd
 
 ```text
 windows/check-status-wsl.cmd
-```
-
-validator準備:
-
-```text
-windows/prepare-validator-wsl.cmd
 ```
 
 全停止:
@@ -249,9 +233,6 @@ scripts/misaka-desktop-node.sh doctor
 # supportへ共有する診断bundle作成
 scripts/misaka-desktop-node.sh collect-support-log
 
-# validator準備をまとめて進める
-scripts/misaka-desktop-node.sh auto-validator
-
 # 同期完了まで監視
 scripts/misaka-desktop-node.sh wait-sync
 
@@ -267,12 +248,6 @@ scripts/misaka-desktop-node.sh miner-start
 # funding balance確認
 scripts/misaka-desktop-node.sh balance
 
-# Bond作成
-scripts/misaka-desktop-node.sh bond 10MSK
-
-# validator起動
-scripts/misaka-desktop-node.sh validator-start
-
 # 全停止
 scripts/misaka-desktop-node.sh stop-all
 
@@ -287,20 +262,7 @@ scripts/misaka-desktop-node.sh validator-logs
 
 ## 推奨フロー
 
-```mermaid
-flowchart TD
-  A["auto-node"] --> B["node起動"]
-  B --> C["wait-sync"]
-  C --> D["keygen"]
-  D --> E["miner-start"]
-  E --> F["balance"]
-  F --> G{"成熟済みUTXO足りる?"}
-  G -->|"No"| H["待つ"]
-  H --> F
-  G -->|"Yes"| I["bond 10MSK"]
-  I --> J["validator-start"]
-  J --> K["logsでattestation確認"]
-```
+ノードが同期し、P2P接続を確認できれば参加完了です。旧DNS validatorの新規Bondと役務は終了しました。既存の鍵とBond情報は保管してください。
 
 ## P2P受信について
 
