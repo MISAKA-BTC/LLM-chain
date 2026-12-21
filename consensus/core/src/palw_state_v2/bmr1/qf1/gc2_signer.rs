@@ -121,7 +121,7 @@ pub(in crate::palw_state_v2) fn collect_position(
     let previous = *cumulative;
     *cumulative = previous.checked_add(u128::from(debit)).ok_or(INVALID)?;
     let split = super::claim_split(&b.state, claim)?;
-    let reward = u64::try_from(split.reserve(*cumulative) - split.reserve(previous))
+    let reward = u64::try_from(split.individual_share(previous, debit))
         .map_err(|_| INVALID)?;
     let burn = debit.checked_sub(reward).ok_or(INVALID)?;
     b.write_consumed_offence(

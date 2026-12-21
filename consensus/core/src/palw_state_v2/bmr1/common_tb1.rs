@@ -104,6 +104,7 @@ pub(in crate::palw_state_v2) fn bind(
             return Err(INVALID);
         }
     }
+    super::qf1::bind_service(builder, id, point.daa_score)?;
     for &(_, bond) in seats {
         reserve_service_seat(builder, id, bond, exposure_sompi)?;
     }

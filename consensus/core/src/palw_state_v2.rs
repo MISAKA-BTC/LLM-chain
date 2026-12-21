@@ -28140,6 +28140,7 @@ impl PalwStateCarriageV2 {
         fast_cycle::validate_state(&state)
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
+        bmr1::qf1::validate_recoveries(&state)?;
         fast_jobs::validate_state(&state)?;
         minimal_review_fee::validate_state(&state)?;
         fast_vss::validate_restored_state(&state)?;

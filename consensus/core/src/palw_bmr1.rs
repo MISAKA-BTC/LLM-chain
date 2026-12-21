@@ -335,6 +335,16 @@ pub enum CourtSplit {
 }
 
 impl CourtSplit {
+    /// Historical filings rounded across roles. RFC-0017 §7.3 rounds each
+    /// offence separately. Multiple lots of that same offence still go
+    /// through Offence::collect with their cumulative actual debit.
+    pub(crate) fn individual_share(self, preceding_roles: u128, debit: u64) -> u128 {
+        match self {
+            Self::Legacy49 => self.reserve(preceding_roles + u128::from(debit)) - self.reserve(preceding_roles),
+            Self::Finder40 => self.reserve(u128::from(debit)),
+        }
+    }
+
     /// Cumulative actual debit across all eligible sources of one offence.
     pub fn reserve(self, collected: u128) -> u128 {
         let pct = match self {
@@ -474,6 +484,24 @@ mod tests {
         assert_eq!(source.reserved, 4000);
         let (source, released) = source.release(panel, 101, true, 0).unwrap();
         assert_eq!((source.reserved, released.remaining), (0, 0));
+    }
+
+    #[test]
+    fn finder40_split_two_then_three_binds_one_offence_after_replay() {
+        let (source, lot) = funded().reserve(5, id(7), Purpose::Mining, 5, Some(20)).unwrap();
+        let (plan, initial) = RecoveryPlan::open_for_contract(CourtSplit::Finder40, id(1), id(2), id(3),
+            lot.model, lot.owner, lot.purpose, 5, [(lot,5)]).unwrap();
+        let (partial, source, lot, a) = initial.collect(&plan, source, lot, 0, 2).unwrap();
+        assert_eq!((a.finder_reserve, a.burn), (0, 2));
+        let raw = borsh::to_vec(&(partial, source, lot)).unwrap();
+        let (partial, source, lot): (Offence,Source,Lot) = borsh::from_slice(&raw).unwrap();
+        assert!(partial.collect(&plan, source, lot, 0, 2).is_err());
+        let (done, source, lot, b) = partial.collect(&plan, source, lot, 1, 3).unwrap();
+        assert_eq!((done.collected, b.finder_reserve, a.burn+b.burn), (5, 2, 3));
+        assert!(done.collect(&plan, source, lot, 2, 1).is_err());
+        assert_eq!(CourtSplit::Finder40.individual_share(2,3), 1);
+        assert_eq!(CourtSplit::Legacy49.reserve(100), 49);
+        assert_eq!(CourtSplit::Finder40.reserve(100), 40);
     }
 
     #[test]

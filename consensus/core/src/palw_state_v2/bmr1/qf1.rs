@@ -32,6 +32,11 @@ const DEFERRED_RELEASE: u8 = 17;
 const RELEASE_CURSOR: u8 = 18;
 const MS_DUTY: u8 = 19;
 const FINDER40: u8 = 20;
+pub(super) const SERVICE40: u8 = 21;
+pub(super) const PRODUCER40: u8 = 22;
+mod accounting;
+pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
+pub(super) use accounting::bind_producer;
 use crate::palw_bmr1::{CourtSplit, Finder40Fence, APPROVED_FINDER40};
 
 // Bind every role (including later G14 and GC2 duties) to the accepted
@@ -40,13 +45,19 @@ use crate::palw_bmr1::{CourtSplit, Finder40Fence, APPROVED_FINDER40};
 fn bind_court_split(b: &mut TransitionBuilder<'_>, claim: Hash64, accepted: u64, profile: Hash64, fence: Option<Finder40Fence>)
     -> Result<(), PalwStateV2Error>
 {
+    bind_split(b, FINDER40, claim, accepted, profile, fence)
+}
+
+fn bind_split(b: &mut TransitionBuilder<'_>, tag: u8, claim: Hash64, accepted: u64, profile: Hash64, fence: Option<Finder40Fence>)
+    -> Result<(), PalwStateV2Error>
+{
     let Some(rule) = fence else { return Ok(()) };
     let cut = rule.activation_daa;
     if accepted < cut { return Ok(()) }
     let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
     if route.header.policy.network_domain != rule.network_domain.as_bytes() { return Ok(()) }
     if rule.responsibility_profile != profile { return Err(INVALID) }
-    let k = row(FINDER40, claim.as_byte_slice());
+    let k = row(tag, claim.as_byte_slice());
     if read::<(u64, u64)>(&b.state, k.clone())?.is_some() { return Err(INVALID) }
     b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(cut, accepted)))
 }
@@ -54,7 +65,13 @@ fn bind_court_split(b: &mut TransitionBuilder<'_>, claim: Hash64, accepted: u64,
 pub(in crate::palw_state_v2) fn split_from_route(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
 ) -> std::io::Result<CourtSplit> {
-    let Some(raw) = route.aux.get(&(TABLE, row(FINDER40, claim.as_byte_slice()))) else {
+    split_for(route, FINDER40, claim)
+}
+
+pub(super) fn split_for(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, tag: u8, claim: Hash64)
+    -> std::io::Result<CourtSplit>
+{
+    let Some(raw) = route.aux.get(&(TABLE, row(tag, claim.as_byte_slice()))) else {
         return Ok(CourtSplit::Legacy49);
     };
     let (cut, accepted): (u64, u64) = borsh::from_slice(raw)?;
@@ -225,7 +242,7 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
-        Some((&FINDER40, id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
+        Some((&(FINDER40 | SERVICE40 | PRODUCER40), id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
         Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
         Some((&RELEASE_CURSOR, [])) => <(Hash64,u8)>::scan_native_wire_v1(frame),
@@ -761,7 +778,7 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
         let previous = cumulative;
         cumulative += u128::from(debit);
         let split = claim_split(&b.state, claim)?;
-        let reward = (split.reserve(cumulative) - split.reserve(previous)) as u64;
+        let reward = split.individual_share(previous, debit) as u64;
         let receipt = RecoveryReceipt { claim, decision: p.block, case, evidence_case, evidence, funding: c.bond, lot: c.index,
             opening_sequence: lot.sequence, cap: c.cap, principal_debit: debit, finder_reserve: reward, initial_burn: debit - reward, filing_daa, finder_output: None, awarded: 0, terminal_burn: 0 };
         if b.state.consumed_offence(&offence).is_some() { return Err(INVALID); }
@@ -1349,7 +1366,7 @@ mod suspension_tests {
 
     #[test]
     fn timely_post_final_filing_collects_both_retained_lots_once() {
-        for (cut, expected) in [(None, 98), (Some(3), 98), (Some(2), 80), (Some(1), 80)] {
+        for (cut, expected) in [(None, 98), (Some(3), 98), (Some(2), 79), (Some(1), 79)] {
             check_post_final_split(cut, expected);
         }
     }
@@ -1377,11 +1394,11 @@ mod suspension_tests {
         let rule = cut.map(|activation_daa| Finder40Fence {
             network_domain: id(3), responsibility_profile: id(8), activation_daa,
         });
-        if expected == 80 {
+        if expected == 79 {
             assert!(bind_court_split(&mut b, claim, 2, id(9), rule).is_err());
         }
         bind_court_split(&mut b, claim, 2, id(8), rule).unwrap();
-        if expected == 80 {
+        if expected == 79 {
             assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Finder40);
             assert_eq!(claim_split(&state, claim).unwrap(), CourtSplit::Legacy49);
             assert!(bind_court_split(&mut b, claim, 2, id(8), rule).is_err());
@@ -1409,13 +1426,37 @@ mod suspension_tests {
         }
         let totals = b.state.bmr1_supply_totals().unwrap();
         assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, expected, 200 - expected));
+        // Two separate offences with 101 and 99 collected. Legacy rounds
+        // across the filing. The new plan floors each offender independently.
+        accounting::audit(&b.state, rule).unwrap();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        let root = b.state.state_root();
+        for entry in journal.iter().rev() { apply_delta_entry(&mut b.state, entry, true).unwrap(); }
+        assert_eq!(b.state.state_root(), state.state_root());
+        accounting::audit(&b.state, rule).unwrap();
+        for entry in &journal { apply_delta_entry(&mut b.state, entry, false).unwrap(); }
+        assert_eq!(b.state.state_root(), root);
+        accounting::audit(&b.state, rule).unwrap();
+        if expected == 79 {
+            assert!(accounting::audit(&b.state, None).is_err());
+            let mut wrong = b.state.clone();
+            wrong.kernel_route.as_mut().unwrap().aux.remove(&(TABLE,row(FINDER40,claim.as_byte_slice())));
+            assert!(accounting::audit(&wrong, rule).is_err());
+        }
         for (role, c) in duties {
             let receipt = b.state.qf1_bmr1_recovery(offence_id(claim, role, c)).unwrap();
-            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, (expected / 2) as u64, 7));
+            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, if expected == 98 {49} else {c.cap * 40 / 100}, 7));
             let bond = b.state.bond(&c.bond).unwrap();
             assert_eq!((bond.collateral, bond.slashed), (100_000 - c.cap, c.cap));
             assert_eq!(b.state.bmr1_lot(c.bond, c.index).unwrap().remaining, 0);
+            let offence = offence_id(claim, role, c);
+            b.write_reward_pending(offence, None).unwrap();
+            assert!(accounting::audit(&b.state, rule).is_err());
+            finish_distribution(&mut b, offence, receipt.finder_reserve, None).unwrap();
+            assert!(finish_distribution(&mut b, offence, receipt.finder_reserve, None).is_err());
+            accounting::audit(&b.state, rule).unwrap();
         }
+        assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 200);
     }
 
     #[test]

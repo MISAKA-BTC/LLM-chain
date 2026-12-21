@@ -480,10 +480,14 @@ impl PalwChainStateV2 {
         let split = if duties.iter().all(|lot| matches!(lot.duty,
             Duty::Qf1Miner | Duty::Qf1Panel | Duty::Qf1Supplier | Duty::Gc2G14 | Duty::Gc2GateC))
         {
-            qf1::split_from_route(route, claim).map_err(|_| Refusal::WrongSource)?
+            qf1::split_from_route(route, claim)
+        } else if duties.iter().all(|lot| matches!(lot.duty, Duty::Producer | Duty::Escrow)) {
+            qf1::split_for(route, qf1::PRODUCER40, claim)
+        } else if duties.iter().all(|lot| matches!(lot.duty, Duty::CommonService)) {
+            qf1::service_split(route, claim)
         } else {
-            crate::palw_bmr1::CourtSplit::Legacy49
-        };
+            Ok(crate::palw_bmr1::CourtSplit::Legacy49)
+        }.map_err(|_| Refusal::WrongSource)?;
         RecoveryPlan::open_for_contract(split, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
