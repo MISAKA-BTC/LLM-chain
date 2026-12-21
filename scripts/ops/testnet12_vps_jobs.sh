@@ -19,3 +19,24 @@ select_build_jobs() {
  export CARGO_BUILD_JOBS
  echo "phase=$1 nproc=$cpus availableKiB=$free_kib CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
 }
+
+# For a repeat of the same release profile after a four-job build.
+# Pass the observed drop in MemAvailable (KiB) from that build. Reserve
+# 8 GiB for recovery and at least 11 GiB for the largest compiler.
+# Increase by at most one job per measurement, with 1536 MiB headroom.
+release_retry_jobs() {
+ local cpus=$1 free_kib=$2 drop_kib=$3 room jobs estimate
+ (( cpus >= 1 && drop_kib > 0 && free_kib >= 19*1048576 )) || return 1
+ room=$((free_kib - 8*1048576))
+ estimate=$((11*1048576 + 3*524288))
+ if (( drop_kib > estimate ));then estimate=$drop_kib;fi
+ jobs=4
+ if (( room >= estimate + 1572864 ));then
+  jobs=5
+ elif (( room < estimate ));then
+  jobs=$((4 - (estimate - room + 524287) / 524288))
+  if (( jobs < 1 ));then jobs=1;fi
+ fi
+ if (( jobs > cpus ));then jobs=$cpus;fi
+ printf '%s\n' "$jobs"
+}

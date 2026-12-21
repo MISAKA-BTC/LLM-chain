@@ -82,3 +82,19 @@ class BuildJobs(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1 if expected is None else 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), '' if expected is None else str(expected))
+
+    def test_release_uses_previous_peak_and_never_exceeds_effective_cpus(self):
+        script = Path(__file__).with_name('testnet12_vps_jobs.sh')
+        for cores, available, drop, expected in (
+            (8, 22528, 12500, 5), (8, 22527, 12500, 4), (8, 24576, 16000, 4),
+            (8, 24576, 17000, 2), (3, 25000, 14000, 3), (8, 19456, 14000, 1), (8, 22767, 12593, 5), (8, 22866, 12581, 5),
+            (8, 19455, 14000, None), (8, 24576, 0, None), (0, 24576, 14000, None),
+        ):
+            with self.subTest(cores=cores, available=available, drop=drop):
+                result = subprocess.run(
+                    ['bash', '-euc', 'source "$1"; release_retry_jobs "$2" "$3" "$4"',
+                     'test', str(script), str(cores), str(available * 1024), str(drop * 1024)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1 if expected is None else 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), '' if expected is None else str(expected))
