@@ -19,9 +19,7 @@ RULES = dict(baseConsensusParamsId="4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87b
              initialRecoveryActivationDaa=24618, commonRolesActivationDaa=24618, stagePolicyId=recovery.ADOPTED_STAGE_POLICY_ID)
 MODES = ("dense", "lead")
 # Deliberately diagnostic domain. No committee has adopted these identifiers.
-SUITE = recovery.hash_bytes("MISAKA/testnet-12/TB1/preview-only/suite/v1",
-    b"AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256").hex()
-EXEC = recovery.hash_bytes("MISAKA/testnet-12/TB1/preview-only/EXEC/v1", bytes.fromhex(recovery.PUBLIC_T12_RECOVERY)).hex()
+SUITE, EXEC = recovery.PREVIEW_SUITE, recovery.PREVIEW_EXEC
 PANEL = recovery.hash_bytes("MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1", bytes([0, 0, 0, 1])).hex()
 MAXIMUM = 3352
 EXPOSURE = 100_000_000

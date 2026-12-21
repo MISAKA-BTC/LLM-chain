@@ -25,14 +25,17 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5,
+                 *, next_suite='dc'*64, next_exec=None):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
+        if purpose == 'EXEC' and next_exec is not None:
+            freeze = bytes.fromhex(next_exec)
         opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + release_gap*i, common_expiry or 355 + release_gap*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
-    terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
+    terms = dict(next_suite=next_suite, next_schedule=schedule.hex(), service_from_daa=300,
                  service_until_exclusive=400, evidence_until_exclusive=415, exposure_sompi=10, max_candidates=8)
     raw = bytes.fromhex(terms['next_suite']) + schedule + struct.pack('<4QI', 300, 400, 415, 10, 8)
     plan['rounds']['ROLE']['freezePolicy'] = r.hash_bytes('MISAKA/TB1/common-role/terms/v1', raw).hex()
@@ -481,6 +484,28 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
+            for suite, execution in ((r.PREVIEW_SUITE, r.PREVIEW_EXEC), (r.G1_SUITE, r.G1_EXEC)):
+                for field in ('suite', 'exec', 'next_suite', 'next_exec'):
+                    candidate = json.loads(json.dumps(plan))
+                    if field == 'suite':
+                        candidate['suite'] = suite
+                    if field == 'exec':
+                        candidate['rounds']['EXEC']['freezePolicy'] = execution
+                    next_terms, next_opening = continuation(candidate,
+                        next_suite=suite if field == 'next_suite' else plan['suite'],
+                        next_exec=execution if field == 'next_exec' else plan['rounds']['EXEC']['freezePolicy'])
+                    opening_path.write_bytes(next_opening)
+                    candidate_args = args.copy()
+                    candidate_args[2] = save('unsigned-plan', candidate)
+                    candidate_args += ['--role-continuation', save('unsigned-terms', next_terms), str(opening_path)]
+                    for option in ('--review-out', '--body-out', '--carrier-out'):
+                        errors = StringIO()
+                        command = [option if arg == '--review-out' else arg for arg in candidate_args]
+                        with self.subTest(field=field, option=option, suite=suite), patch('sys.argv', command), \
+                                redirect_stderr(errors), self.assertRaises(SystemExit):
+                            r.main()
+                        self.assertIn('unsigned preview or G1 policies', errors.getvalue())
+                        self.assertFalse(packet.exists())
             for gap in (7, 8, 9):
                 candidate = json.loads(json.dumps(plan))
                 candidate_terms, candidate_opening = continuation(candidate, close_gap=gap)

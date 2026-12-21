@@ -504,6 +504,24 @@ def paid_original_window(rounds, short_freeze):
 # Cross-checked against both native parameter sets in testnet12_tb1_shared.rs.
 PUBLIC_T12_RECOVERY = '161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e'
 
+# RFC-0006 §9.2 reserves both sets for unsigned comparisons. Keep the
+# identifiers shared with the preview and G1 tools, including on the legacy
+# rolling path where a different opening could otherwise reuse them.
+_SUITE_LABEL = b'AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256'
+PREVIEW_SUITE = hash_bytes('MISAKA/testnet-12/TB1/preview-only/suite/v1', _SUITE_LABEL).hex()
+PREVIEW_EXEC = hash_bytes('MISAKA/testnet-12/TB1/preview-only/EXEC/v1', bytes.fromhex(PUBLIC_T12_RECOVERY)).hex()
+G1_CONTEXT = bytes.fromhex(GENESIS + PUBLIC_T12_RECOVERY + ADOPTED_STAGE_POLICY_ID)
+G1_SUITE = hash_bytes('MISAKA/TB1/testnet12/generation/suite/v1', G1_CONTEXT + _SUITE_LABEL).hex()
+G1_EXEC = hash_bytes('MISAKA/TB1/testnet12/generation/EXEC/v1',
+                     G1_CONTEXT + bytes.fromhex(G1_SUITE) + b'MOE3/FOW1/unique-ticket/short-freeze').hex()
+
+
+def check_public_export_policies(proposal, terms, opening):
+    """Check the reviewed first plan and its committed successor before public export."""
+    policies = {proposal['suite'], proposal['rounds']['EXEC']['freezePolicy'], terms['next_suite'], opening[64:128].hex()}
+    if policies.intersection((PREVIEW_SUITE, PREVIEW_EXEC, G1_SUITE, G1_EXEC)):
+        raise ValueError('public recovery export cannot use unsigned preview or G1 policies')
+
 
 def public_paid_duty(ruleset):
     if recovery_ruleset(ruleset).hex() == PUBLIC_T12_RECOVERY:
@@ -1870,10 +1888,13 @@ def main():
             if local:
                 paid_duty = (local['courtTiming'] if expected_stage_policy == SHORT_DEVNET_STAGE_POLICY_ID
                              else json.loads(Path(economics).read_bytes())['palw_common_duty'])
+            opening = schedule_path.read_bytes()
             continuation = review_role_continuation(
-                proposal, terms, schedule_path.read_bytes(),
+                proposal, terms, opening,
                 reviewed_policy['profile'] if reviewed_policy else None,
                 paid_duty=paid_duty, parent_carriage=bool(exporting and not local))
+            if exporting and not local:
+                check_public_export_policies(proposal, terms, opening)
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)

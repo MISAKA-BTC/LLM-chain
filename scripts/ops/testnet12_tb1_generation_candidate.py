@@ -11,11 +11,7 @@ import testnet12_tb1_generation as gen
 tb = gen.tb
 review = gen.preview
 MAXIMUM = 3300
-CONTEXT = bytes.fromhex(tb.GENESIS + tb.PUBLIC_T12_RECOVERY + tb.ADOPTED_STAGE_POLICY_ID)
-SUITE = tb.hash_bytes("MISAKA/TB1/testnet12/generation/suite/v1",
-                      CONTEXT + b"AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256").hex()
-EXEC = tb.hash_bytes("MISAKA/TB1/testnet12/generation/EXEC/v1",
-                     CONTEXT + bytes.fromhex(SUITE) + b"MOE3/FOW1/unique-ticket/short-freeze").hex()
+CONTEXT, SUITE, EXEC = tb.G1_CONTEXT, tb.G1_SUITE, tb.G1_EXEC
 
 
 def storage(maximum):
