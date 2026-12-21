@@ -11,8 +11,12 @@ FORBIDDEN = {"private-integration-config", "private-integration-clock", "private
              "test-clock", "test-lattice-windows", "paid-devnet", "private-paid-fixture"}
 
 
-# Generic names in third-party crates need not expose our native wallet test API.
-PACKAGE_FORBIDDEN = {"kaspa-wallet-keys": {"test-utils"}, "kaspa-testing-integration": {"private-probe"}}
+# Restrict crate-specific test switches without blocking namesakes in dependencies.
+PACKAGE_FORBIDDEN = {
+    "kaspa-wallet-keys": {"test-utils"},
+    "kaspa-testing-integration": {"private-probe"},
+    "kaspa-consensus": {"g14-t-campaign-merged", "g14-t-campaign-intended-api"},
+}
 
 
 def verify(graph):

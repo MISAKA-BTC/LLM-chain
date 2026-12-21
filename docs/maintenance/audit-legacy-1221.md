@@ -26,3 +26,9 @@
 - `kaspad/src/args.rs` の隔離用設定と `palw_g14_gates_v1.rs` の隔離 genesis 判定を確認した。通常の公開設定で試験条件を採用する経路は今回の確認範囲で見つからなかった。設定、合意、履歴再生、IBD は変更していない。
 - `RegisterPaidHex64` の `prepare_online` は HEX64 省略時も候補テンプレートを要求していた。旧隔離 QF1 設定で他の条件が成立すると、試験機能のない版でも試験モデルや支払鍵の読取処理を経てから拒否する構造だった。公開受付や署名の成功は確認していない。`prepare` と `prepare_online` で入力を読んだ直後に判定し、試験用定数と artifact 読取を `private-paid-fixture` に限定した。試験版でも指定の隔離 genesis が必須。自動登録と P2 は引き続き HEX64 必須。旧 JSON の復号形式は維持した。
 - `one_shot_close_requires_hex64_except_for_explicit_private_fixture` を追加した。通常版と試験版で公開設定、旧隔離設定、旧 JSON の復号、自動登録の拒否を確認する。担当検査は rustfmt の構文読取と `git diff --check` のみ。型検査、両 feature 構成での回帰実行、再生と実動は未確認。
+
+## 配布グラフの試験機能検査
+
+基点 `d805465682`。Linux 配布グラフの模擬入力で、`kaspad/private-integration-config`、`misaka-cli/private-paid-fixture`、`misaka-cli/paid-devnet` と依存先の試験用設定を拒否することを確認した。変更前は `kaspa-consensus` の `g14-t-campaign-merged` と `g14-t-campaign-intended-api` が通常行でも重複行でも検査を通過した。現在の参照先は `virtual_processor` の `cfg(test)` 配下に限られる。製品で試験処理が実行された証拠はない。
+
+`testnet12_release_features.py` のパッケージ別禁止リストにこの2件を追加した。6パッケージの15組の機能について通常行と `(*)` 付きの重複行を試す回帰を追加。`PYTHONPATH=scripts/ops python3 -B -m unittest -v test_testnet12_release_features` は4件成功。`git diff --check` 成功。実際の Cargo 依存グラフと完成バイナリは今回再検査していない。
