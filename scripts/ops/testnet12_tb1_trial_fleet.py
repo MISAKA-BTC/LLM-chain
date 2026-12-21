@@ -27,6 +27,19 @@ class PendingPropagation(ValueError):
     """A checked leaf transaction has not arrived at the hub yet."""
 
 
+def role_key_choice(before, rows):
+    """Only a fully reviewed, ordered batch of 2–4 ROLE keys admits one-of selection."""
+    if not 2 <= len(rows) <= 4 or not all(row['tag'] == 'TB1KEY02' for row in rows):
+        return None
+    keys = [{k: row[k] for k in ('transactionId', 'signedHash')} for row in rows]
+    ids = [item['transactionId'] for item in keys]
+    require(digest64(before['sink']) and uint(before['virtual'])
+            and all(digest64(value) for item in keys for value in item.values())
+            and ids == sorted(set(ids)) and len({item['signedHash'] for item in keys}) == len(keys),
+            'ambiguous ROLE key choice')
+    return dict(roleKeyChoiceSink=before['sink'], daa=before['virtual'], roleKeys=keys)
+
+
 def _transaction(tx):
     txid = carrier.transaction_hash(tx, identifier=True)
     signed = carrier.transaction_hash(tx)
@@ -225,6 +238,11 @@ class Fleet:
         require(all(request[k] == v for k, v in self._scope(before).items()), 'different batch parent or session')
         planned = {r['transactionId']: r for r in request['transactions']}
         require(len(planned) == len(request['transactions']) and request['transactionId'] in planned, 'invalid batch journal')
+        choice = 'roleKeyChoice' in request
+        if choice:
+            wire = role_key_choice(before, request['transactions'])
+            require(wire is not None and progress.canonical(request['roleKeyChoice']) == progress.canonical(wire),
+                    'different ROLE key choice')
 
         def inspect(peer):
             body = _selected_body(peer, child)
@@ -233,7 +251,10 @@ class Fleet:
             require(header['powAlgoId'] == 8 and header['parentsByLevel'][0] == [before['sink']]
                     and meta['selectedParentHash'] == before['sink'], 'different carrier parent')
             included = meta['transactionIds'][1:]
-            require(request['transactionId'] in included, 'permit transaction absent')
+            if choice:
+                require(len(included) == 1 and included[0] in planned, 'expected one permitted ROLE key')
+            else:
+                require(request['transactionId'] in included, 'permit transaction absent')
             for tx in txs[1:]:
                 row = _transaction(tx)
                 require(planned.get(row['transactionId']) == row, 'unexpected or changed TB1 carrier')
@@ -246,6 +267,8 @@ class Fleet:
                     receipt, state = None, 'NotIncluded'
                     if txid in included:
                         receipt = carrier.receipt(reads, before['sink'], selected['sink'], txid, row['signedHash'])
+                        if choice and selected['sink'] != child['sink']:
+                            require(receipt is not None, 'missing selected ROLE key acceptance')
                         require(receipt is None or (receipt['parent'] == child['sink'] and receipt['sources'] == [child['sink']]),
                                 'unexpected accepting source')
                         state = 'Accepted' if receipt else 'IncludedAcceptanceUnconfirmed'

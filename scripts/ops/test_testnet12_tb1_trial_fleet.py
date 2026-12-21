@@ -147,6 +147,30 @@ class TrialFleet(TestCase):
         self.assertEqual({r['state'] for r in result['transactions']}, {'NotIncluded', 'Accepted'})
         self.assertFalse(result['resendAuthorized'])
 
+    def test_role_key_choice_requires_ordered_distinct_signed_originals_and_explicit_intent(self):
+        for node in self.nodes:
+            node.pool = [entry(i, tag='TB1KEY02') for i in (3, 4)]
+        req = self.fleet.pending(self.before)
+        rows = req['transactions']
+        first, second = rows
+        wire = batch.role_key_choice(self.before, rows)
+        for invalid in (rows[::-1], [first, first], [first, dict(second, signedHash=first['signedHash'])],
+                        [first, dict(second, signedHash='00'*64)]):
+            with self.assertRaisesRegex(ValueError, 'ambiguous ROLE key'):
+                batch.role_key_choice(self.before, invalid)
+        for other in (rows[:1], rows * 3, [first, dict(second, tag='TB1RDY03')]):
+            self.assertIsNone(batch.role_key_choice(self.before, other))
+        chosen = next(e['transaction'] for e in self.nodes[0].pool
+                      if e['transaction']['verboseData']['transactionId'] == second['transactionId'])
+        child = self.child([chosen])
+        # A retained legacy batch with identical members still requires its anchor.
+        with self.assertRaisesRegex(ValueError, 'permit transaction absent'):
+            self.fleet.inclusion(self.before, child, req)
+        for changed in (None, dict(wire, daa=True), dict(wire, roleKeyChoiceSink=child['sink']),
+                        dict(wire, roleKeys=wire['roleKeys'][::-1]), dict(wire, transactionId=second['transactionId'])):
+            with self.assertRaisesRegex(ValueError, 'different ROLE key'):
+                self.fleet.inclusion(self.before, child, dict(req, roleKeyChoice=changed))
+
     def retained_payments(self):
         points = {self.before['blue']: self.before}
         packets = {}
