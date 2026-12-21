@@ -1,6 +1,9 @@
 """Synthetic, header-bound parent rows for the old selected RC3 interval."""
 from copy import deepcopy
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import json
 import struct
 from unittest import TestCase
@@ -98,12 +101,13 @@ class Bootstrap(TestCase):
         f.old["opening"][0].update(block=first, blue=131798)
         f.old["allocation"]["tipBlock"] = f.old["budget"]["tipBlock"] = anchor
         self.before = f.fleet(f.old)
+        self.history = f
         self.peers = [deepcopy(p) for _ in self.before]
         for peer, (pin, _) in zip(self.peers, self.before):
             peer.pin = deepcopy(pin)
 
     def check(self):
-        return audit.observe_fleet(self.peers, self.before)
+        return audit._replay(self.peers, self.before)
 
     def test_same_daa_merge_and_disappearing_claim_are_recorded_separately(self):
         result = self.check()
@@ -117,10 +121,248 @@ class Bootstrap(TestCase):
         self.assertFalse(result["migrationAuthorized"] or result["lifetimeNonUseConfirmed"])
         for p in self.peers[1:]:
             self.assertNotIn("getPalwStateProof", [r["method"] for r in p.log])
-        saved = [audit.SavedPeer(BytesIO(b"".join(json.dumps(row).encode()+b"\n" for row in p.log)))
-                 for p in self.peers]
-        self.assertEqual(audit.observe_fleet(saved, self.before), result)
-        self.assertTrue(all(not s.stream.read() for s in saved))
+        saved = [BytesIO(b"".join(json.dumps(row).encode()+b"\n" for row in p.log)) for p in self.peers]
+        replay = audit.replay_fleet(saved, self.before)
+        count = replay.pop("savedReplyCount")
+        self.assertEqual(count, sum(len(p.log) for p in self.peers))
+        self.assertLessEqual(count, result["savedReplyUpperBound"])
+        self.assertEqual(replay, result)
+        self.assertTrue(all(not s.read() for s in saved))
+
+    def native(self):
+        anchor = self.before[0][1]["point"]
+        pin = dict(audit.RC3, **{k: anchor[k] for k in ("block", "parent", "daa", "blue", "utxoCommitment")},
+                   vestingStateRoot="ab"*64, parentStateRoot=anchor["palwCommitment"])
+        p = self.peers[0]
+        accepted = p.path[1]
+        carrier = p.blocks[accepted]["verboseData"]["mergeSetBluesHashes"][1]
+        event = dict(claim=self.cid, **{"class": audit.CLASS}, acceptedBlock=accepted, carryingBlock=carrier,
+                     daa=32506, blue=131800, epoch=19, dedicatedDebit=False, reservedBlockUnits=1000000,
+                     reservedRewardSompi=1234)
+        target = dict(model=audit.CLASS, counts=dict(attempts=1, mergedAttempts=1, riders=3, earliestAttempt=event))
+        report = dict(pin, scope="selected_lead_history_only", activationAllowed=False, ledgerWrites=False,
+                      firstDaa=32080, priorBlock="98"*64, priorDaa=32079, checkedBlocks=1200,
+                      models=[target], historyDigest="97"*64, unattributedAttempts=2,
+                      unattributed=dict(missingBudget=1, attempts=1, riders=0))
+        del report["parent"], report["parentStateRoot"]
+        return pin, report
+
+    def test_native_only_requires_no_calls_and_keeps_unknowns(self):
+        pin, native = self.native()
+        out = audit.compare_native(self.before, pin, native)
+        self.assertTrue(out["coversEpoch19ByDaa"])
+        self.assertEqual(out["unattributed"], dict(missingBudget=1, attempts=1, riders=0))
+        self.assertEqual(out["publicRequestsRequired"], 0)
+        self.assertFalse(any(p.log for p in self.peers))
+        self.assertFalse(out["countsAdditive"] or out["migrationAuthorized"] or out["lifetimeNonUseConfirmed"])
+        limited = dict(native, firstDaa=32506, priorDaa=32505, models=[])
+        out = audit.compare_native(self.before, pin, limited)
+        self.assertFalse(out["coversEpoch19ByDaa"] or out["lifetimeNonUseConfirmed"])
+        self.assertIsNone(out["targetCounts"])
+
+    def test_matching_native_merged_attempt_is_one_admission_riders_are_separate(self):
+        pin, native = self.native()
+        replay = self.check()
+        out = audit.compare_native(self.before, pin, native, replay)
+        self.assertEqual(out["earliestComparisons"][0]["match"], "sameAdmission")
+        self.assertEqual(out["targetCounts"]["attempts"], 1)
+        self.assertEqual(out["targetCounts"]["riders"], 3)
+        self.assertFalse(out["countsAdditive"])
+        native["models"][0]["model"] = "8a"*64
+        out = audit.compare_native(self.before, pin, native, replay)
+        self.assertIsNone(out["targetCounts"])
+        self.assertEqual(out["earliestComparisons"][0]["budgetModel"], "8a"*64)
+        self.assertEqual(out["earliestComparisons"][0]["match"], "sameAdmission")
+        native["models"][0]["model"] = audit.CLASS
+        native["models"][0]["counts"]["earliestAttempt"]["class"] = "8a"*64
+        out = audit.compare_native(self.before, pin, native, replay)
+        self.assertEqual(out["earliestComparisons"][0]["match"], "differentClaimClass")
+
+    def test_same_daa_before_decision_and_later_branch_are_not_joined(self):
+        pin, native = self.native()
+        replay = self.check()
+        event = native["models"][0]["counts"]["earliestAttempt"]
+        event.update(blue=131797, acceptedBlock="cc"*64)
+        out = audit.compare_native(self.before, pin, native, replay)
+        self.assertEqual(out["earliestComparisons"][0]["match"], "outsideOpeningWindow")
+        pin["block"] = native["block"] = "aa"*64
+        out = audit.compare_native(self.before, pin, native, replay)
+        self.assertFalse(out["sharedCensusAnchor"])
+        self.assertEqual(out["earliestComparisons"][0]["match"], "noSharedReplay")
+
+    def test_baseline_claim_does_not_count_as_opening_admission(self):
+        p = Peer()
+        parent = p.add("01"*64, 32506, 131797)
+        value = (b"\0" + bytes.fromhex(audit.CLASS) + bytes(68) +
+                 struct.pack("<QQBQ", 1, 32506, 0, 131797) + bytes.fromhex(parent))
+        first = p.add(parent, 32506, 131798, rows={self.cid: value})
+        end = p.add(first, 32800, 131799, rows={self.cid: value})
+        p.path = [first, end]
+        window, rows = audit._window(p, dict(block=first, daa=32506, blue=131798),
+                                      dict(block=end, blue=131799), True)
+        self.assertTrue(window["openingParentSameDaa"])
+        self.assertIn(self.cid, rows["preOpeningClaims"])
+        self.assertEqual(rows["targetClaims"], {})
+
+    def test_native_ambiguous_or_changed_data_fails_closed(self):
+        replay = self.check()
+        for field in ("anchor", "epoch", "dedicated", "carrier", "prior", "unknown"):
+            pin, native = self.native()
+            event = native["models"][0]["counts"]["earliestAttempt"]
+            if field == "anchor":
+                pin["parentStateRoot"] = "ac"*64
+            elif field == "epoch":
+                event["epoch"] = 20
+            elif field == "dedicated":
+                event.update(epoch=None, dedicatedDebit=True)
+            elif field == "carrier":
+                event["carryingBlock"] = "de"*64
+            elif field == "prior":
+                native["priorDaa"] = 32080
+            else:
+                native["unattributedAttempts"] = 0
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit.compare_native(self.before, pin, native, replay)
+
+    def test_zero_assigned_attempts_preserve_unknowns_and_riders(self):
+        pin, report = self.native()
+        report.update(models=[], unattributedAttempts=0, unattributed=dict(missingBudget=0, attempts=0, riders=0))
+        out = audit.compare_native(self.before, pin, report)
+        self.assertEqual((out["targetAttributedAttempts"], out["unattributedAttempts"]), (0, 0))
+        with self.assertRaisesRegex(ValueError, "exceed stopped-DB history"):
+            audit.compare_native(self.before, pin, report, self.check())
+        self.assertFalse(out["lifetimeNonUseConfirmed"] or out["budgetReleasesKnown"])
+        report.update(unattributedAttempts=3, unattributed=dict(missingBudget=1, attempts=1, riders=1),
+                      models=[dict(model=audit.CLASS, counts=dict(attempts=0, mergedAttempts=0,
+                                                               riders=2, earliestAttempt=None))])
+        out = audit.compare_native(self.before, pin, report)
+        self.assertEqual(out["targetCounts"]["riders"], 2)
+        self.assertEqual(out["targetAttributedAttempts"], 0)
+        self.assertEqual(out["unattributedAttempts"], 3)
+        self.assertEqual(out["earliestComparisons"], [])
+
+    def test_disappearing_claim_preserves_acceptance_without_inventing_a_budget_release(self):
+        replay = self.check()
+        pin, report = self.native()
+        out = audit.compare_native(self.before, pin, report, replay)
+        self.assertEqual(out["targetAttributedAttempts"], 1)
+        self.assertEqual(out["earliestComparisons"][0]["firstAbsentAt"], self.peers[0].path[2])
+        self.assertFalse(out["budgetReleasesKnown"] or replay["budgetReleasesKnown"])
+        self.assertFalse(out["lifetimeNonUseConfirmed"])
+
+    def test_after_pin_checks_legacy_roll_and_does_not_join_a_different_anchor(self):
+        pin, report = self.native()
+        promoted = self.history.promoted()
+        after = self.history.fleet(promoted)
+        for key in ("block", "blue", "daa", "utxoCommitment"):
+            pin[key] = report[key] = promoted["point"][key]
+        pin["parent"] = promoted["point"]["parent"]
+        pin["parentStateRoot"] = promoted["point"]["palwCommitment"]
+        out = audit.compare_native(self.before, pin, report, self.check(), after=after)
+        self.assertTrue(out["afterCensusMatched"])
+        self.assertFalse(out["sharedCensusAnchor"] or out["selectedAncestryConfirmed"])
+        self.assertEqual(out["earliestComparisons"][0]["match"], "noSharedReplay")
+        for key in ("parent", "parentStateRoot"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "anchor"):
+                audit.compare_native(self.before, dict(pin, **{key: "cc"*64}), report, after=after)
+        after[-1][0]["importEpoch"] += 1
+        with self.assertRaisesRegex(ValueError, "import"):
+            audit.compare_native(self.before, pin, report, after=after)
+
+    def test_saved_streams_keep_the_original_cli_contract_and_recheck_the_last_pin(self):
+        self.check()
+        with TemporaryDirectory() as tmp:
+            census = Path(tmp) / "before.json"
+            census.write_text(json.dumps(dict(observations=self.before)))
+            paths = [Path(tmp) / str(i) for i in range(4)]
+            for peer, path in zip(self.peers, paths):
+                path.write_text("".join(json.dumps(r)+"\n" for r in peer.log))
+            args = [str(p) for p in [census, *paths]]
+            with redirect_stdout(StringIO()) as stream:
+                audit.main(args)
+            out = json.loads(stream.getvalue())
+            self.assertEqual(out["model"], out["targetClaims"][self.cid]["model"])
+            pin, report = self.native()
+            p, r = Path(tmp) / "pin.json", Path(tmp) / "lead-history.json"
+            p.write_text(json.dumps(pin))
+            r.write_text(json.dumps(report))
+            with redirect_stdout(StringIO()) as stream:
+                audit.main([args[0], "--native", str(p), str(r), *args[1:]])
+            combined = json.loads(stream.getvalue())
+            self.assertEqual(combined["native"]["earliestComparisons"][0]["match"], "sameAdmission")
+            self.assertFalse(combined["native"]["countsAdditive"])
+            rows = self.peers[0].log
+            rows[-2]["result"]["importSessionEpoch"] += 1
+            paths[0].write_text("".join(json.dumps(r)+"\n" for r in rows))
+            with self.assertRaisesRegex(ValueError, "changed peer"):
+                audit.main(args)
+
+    def test_stopped_execution_checks_the_exact_files_and_embedded_commit_without_running_them(self):
+        pin, report = self.native()
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            def write(name, obj):
+                path = run / name
+                path.write_bytes(json.dumps(obj).encode())
+                return path
+
+            def sha(path):
+                return audit.sha256(path.read_bytes()).hexdigest()
+
+            census = write("before.json", dict(observations=self.before))
+            pin_file = write("pin.json", pin)
+            report_file = write("lead-history.json", report)
+            commit = "1a"*20
+            binary = run / "mock-image"
+            elf = bytearray(64)
+            elf[:6] = b"\x7fELF\x02\x01"
+            struct.pack_into("<H", elf, 18, 62)
+            binary.write_bytes(elf + commit.encode())
+            profile = write("profile.json", {})
+            cfg = dict(pinSha256=sha(pin_file), profileSha256=sha(profile), binarySha256=sha(binary),
+                       backupManifestSha256="ab"*32, binary="/unused/tool", backup="/unused/archive",
+                       profile="/unused/profile", pin="/unused/pin", minimumFreeBytes=12 << 30)
+            inputs = write("input.json", cfg)
+            receipt = dict(schema="misaka.selected-lead-history/v1", activationAllowed=False, ledgerWrites=False,
+                           inputSha256=sha(inputs), pinSha256=sha(pin_file), binarySha256=sha(binary),
+                           reportSha256=sha(report_file), profileSha256=sha(profile), sourceManifestSha256="ab"*32)
+            for key in ("scope", "firstDaa", "historyDigest", "checkedBlocks", "priorBlock", "priorDaa", "unattributedAttempts"):
+                receipt[key] = report[key]
+            write("receipt.json", receipt)
+            preserved = dict(manifestSha256="ab"*32, files=2, bytes=100,
+                             namespace=dict(backupReadOnly=True, interfaces=["lo"],
+                                            parent=dict(net="n1", mnt="m1"), child=dict(net="n2", mnt="m2")))
+            write("preserved.json", preserved)
+            args = [str(census), "--native", str(pin_file), str(report_file)]
+            with redirect_stdout(StringIO()) as stream:
+                audit.main(args)
+            self.assertIsNone(json.loads(stream.getvalue())["execution"])
+            args += ["--execution", str(inputs), str(profile), str(binary), commit]
+            with redirect_stdout(StringIO()) as stream:
+                audit.main(args)
+            result = json.loads(stream.getvalue())
+            self.assertEqual(result["execution"]["sourceCommit"], commit)
+            self.assertFalse(result["migrationAuthorized"] or result["signingAuthorized"])
+            self.assertFalse(any(p.log for p in self.peers))
+            for wrong in ("aa"*20, commit[:10]):
+                with self.subTest(commit=wrong), self.assertRaises(ValueError):
+                    audit.main([*args[:-1], wrong])
+            for key in ("reportSha256", "pinSha256", "profileSha256", "binarySha256", "inputSha256",
+                        "sourceManifestSha256", "historyDigest", "checkedBlocks", "priorDaa"):
+                write("receipt.json", dict(receipt, **{key: "cd"*32}))
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "receipt"):
+                    audit.main(args)
+            write("receipt.json", receipt)
+            write("preserved.json", dict(preserved, manifestSha256="fe"*32))
+            with self.assertRaisesRegex(ValueError, "preservation"):
+                audit.main(args)
+            write("preserved.json", preserved)
+            binary.write_bytes(binary.read_bytes()+b"changed")
+            with self.assertRaisesRegex(ValueError, "image"):
+                audit.main(args)
+            write("failed.json", {})
+            with self.assertRaisesRegex(ValueError, "failed archive"):
+                audit.main(args)
 
     def test_carriage_search_is_bounded_and_does_not_infer_non_use(self):
         marker = b"\0" + bytes.fromhex(audit.CLASS) + bytes(76)
@@ -176,6 +418,6 @@ class Bootstrap(TestCase):
                 audit._claim(data)
         prefix = b"\1"+struct.pack("<III", 2, 1, 0)+bytes.fromhex(audit.CLASS)+bytes(68)
         out = audit._claim(prefix+struct.pack("<QQBQQ", 1, 32506, 1, 32510, 131798)+bytes(64))
-        self.assertEqual((out["model"], out["daa"], out["blue"]), (audit.CLASS, 32506, 131798))
+        self.assertEqual((out["classId"], out["daa"], out["blue"]), (audit.CLASS, 32506, 131798))
         with self.assertRaisesRegex(ValueError, "wrong public parent"):
             audit.retained_markers(prefix)
