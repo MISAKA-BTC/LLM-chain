@@ -822,6 +822,69 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_role_publication_reopens_only_its_original_fee_reservation() {
+        use super::super::{Entry, Fees, Plan, action_id, role::Lane};
+        use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (config, key, mut terms) = fixture();
+        let (worker, assignment) = (Hash64::from_u64_word(51), Hash64::from_u64_word(52));
+        let genesis = terms.genesis;
+        let packet = "joint-ready.packet";
+        let row = |packet: &str, n| Entry {
+            assignment, packet: packet.into(), outpoint: format!("{}:0", point(n).transaction_id),
+        };
+        let plan = Plan {
+            genesis,
+            maximum_fee_sompi: 100,
+            entries: vec![
+                row(packet, 1),
+                row("role-freeze.packet", 3),
+                Entry { assignment: worker, packet: DUTY_KEY_FEE_TOKEN.into(), outpoint: "ordinary-policy".into() },
+            ],
+        };
+        plan.validate().unwrap();
+        terms.fee_plan = plan_id(&borsh::to_vec(&plan).unwrap());
+        terms.maximum_total_fees_sompi = 300;
+        let named = action_id(genesis, assignment, packet).unwrap();
+        let resident = action_id(genesis, worker, &format!("role-{assignment}-{packet}")).unwrap();
+        assert_ne!(named, resident);
+        for (first, expected) in [(named, Lane::Named), (resident, Lane::Resident)] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            std::fs::write(root.join("common-fees.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+            let seed = root.join("ready-fee.seed");
+            std::fs::write(&seed, [68; 32]).unwrap();
+            std::fs::set_permissions(seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+            save(root, &key, &terms);
+            let open = || Fees::open(root, genesis, false, None).unwrap().unwrap();
+            std::fs::write(root.join("resident-duty-key-authority-v1"), worker.as_bytes()).unwrap();
+            let lane = |fees: &Fees| fees.ordinary_role_lane(genesis, fees.retained_role_worker.unwrap(), assignment, packet).unwrap();
+            let mut fees = open();
+            assert_eq!(lane(&fees), Lane::Named);
+            assert_eq!(fees.named_inputs, HashSet::from([point(1), point(3)]));
+            assert_eq!(fees.ordinary_role_lane(genesis, worker, assignment, "epoch-start.packet").unwrap(), Lane::Resident);
+            assert_eq!(fees.ordinary_role_lane(genesis, worker, worker, packet).unwrap(), Lane::Resident);
+            let reservation = |action| Reservation { action, ..record(if action == named { 1 } else { 2 }) };
+            fees.policy.as_mut().unwrap().reserve(root, &config, reservation(first)).unwrap();
+            let mut restored = open();
+            assert_eq!(lane(&restored), expected);
+            assert_eq!(restored.ordinary_role_lane(genesis, worker, assignment, "role-freeze.packet").unwrap(), Lane::Named);
+            let policy = restored.policy.as_mut().unwrap();
+            let retry = Reservation { admitted_daa: 25, import_epoch: 2, selected_tip: worker, ..reservation(first) };
+            policy.reserve(root, &config, retry).unwrap();
+            assert_eq!(policy.reservations.len(), 1);
+            assert_eq!(policy.reserved_fees, 100);
+            // Simulate both historical IDs having been reserved by the old binary.
+            let other = if first == resident { named } else { resident };
+            policy.reserve(root, &config, reservation(other)).unwrap();
+            let conflict = open();
+            assert_eq!(lane(&conflict), Lane::Conflict);
+            assert_eq!(conflict.policy.unwrap().reservations.len(), 2);
+        }
+    }
+
+    #[test]
     fn policy_signature_binds_genesis_plan_owner_and_finite_limits() {
         let root = tempfile::tempdir().unwrap();
         let (_, key, terms) = fixture();

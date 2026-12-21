@@ -50,6 +50,40 @@ pub(in crate::palw_tb1_holder) fn original_fee_input(row: &Entry, assignment: Ha
     crate::palw_producer::parse_outpoint(&row.outpoint).map_err(|_| invalid("original ROLE fee requires its named input"))
 }
 
+pub(super) fn ordinary_v3(worker: &duty_keys::Worker) -> bool {
+    worker.staged_duty() && !worker.isolated_generation()
+}
+
+fn resident_action(genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
+    action_id(genesis, worker, &format!("role-{assignment}-{name}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lane { Named, Resident, Conflict }
+
+impl Fees {
+    /// Static and resident v3 publications use distinct historical action IDs.
+    /// Never create a second payment on a different input. A prior reservation
+    /// retains its original binding, including during drain and after reorg.
+    pub(super) fn ordinary_role_lane(
+        &self, genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str,
+    ) -> io::Result<Lane> {
+        if self.named_packets.is_empty() || !self.named_packets.contains(&(assignment, name.to_owned())) {
+            return Ok(Lane::Resident);
+        }
+        let policy = self.policy.as_ref().ok_or_else(|| invalid("ROLE publication missing its payer policy"))?;
+        if !policy.has_reservation(resident_action(genesis, worker, assignment, name)?) {
+            return Ok(Lane::Named);
+        }
+        if policy.has_reservation(action_id(genesis, assignment, name)?) {
+            // Preserve both records for reconciliation. Neither proves the
+            // other payment is impossible, so do not sign or resend either.
+            return Ok(Lane::Conflict);
+        }
+        Ok(Lane::Resident)
+    }
+}
+
 fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<String> {
     let mut names = vec!["role-freeze.packet".into(), "epoch-start.packet".into(), "joint-ready.packet".into()];
     for purpose in RecoveryPurpose::ORDERED {
@@ -142,9 +176,11 @@ impl Exchange {
         if policy.has_continuation() {
             policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
         }
+        let protect_named = ordinary_v3(worker) && !policy.has_reservation(action);
         let eligible = policy.available_role_sources(&fees.journal, native, action, FeeUse::Successor)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
             action, PacketCost { seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
+                || (protect_named && fees.named_inputs.contains(&p))
                 || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
@@ -212,6 +248,7 @@ impl Exchange {
     ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
         let continued = fees.policy.as_ref().is_some_and(|p| p.has_continuation());
+        let ordinary = ordinary_v3(worker);
         if fees.split_role && !worker.isolated_generation() {
             return Err(invalid("split ROLE mandate requires an isolated v4 worker"));
         }
@@ -264,15 +301,17 @@ impl Exchange {
         let publication_generation = native.palw_producer_read_generation_v1();
         let daa = native.get_virtual_daa_score();
         if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
-            // A static fee row already owns this exact packet if present.
             let name = "epoch-start.packet";
-            if fees.rows.iter().any(|(id, packet, _)| *id == epoch.assignment && packet == name) {
-                return Ok(None);
-            }
+            let resident = if ordinary {
+                fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
+            } else {
+                !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
+            };
+            if !resident { return Ok(None); }
             let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
             if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
             return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
-                epoch.assignment, name, packet, publication_generation, None);
+                epoch.assignment, name, packet, publication_generation, None, ordinary);
         }
         let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
         let v7 = worker.uses_v7_fee_pools();
@@ -293,10 +332,13 @@ impl Exchange {
             let name = &candidates[index];
             // Ordinary activation belongs exclusively to the incoming branch above.
             if worker.staged_duty() && name == "epoch-start.packet" { continue; }
+            if ordinary && fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? != Lane::Resident {
+                continue;
+            }
             let publication_generation = native.palw_producer_read_generation_v1();
             let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name, continued)? else { continue; };
             if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
-                epoch.assignment, name, packet, publication_generation, v7.then_some(generation))? {
+                epoch.assignment, name, packet, publication_generation, v7.then_some(generation), ordinary)? {
                 return Ok(Some(tx));
             }
         }
@@ -305,7 +347,7 @@ impl Exchange {
 
     fn fund_role_packet(&mut self, fees: &mut Fees, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint], worker_policy: Hash64,
-        assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>,
+        assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>, ordinary: bool,
     ) -> io::Result<Option<Transaction>> {
         let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
         clock.check(native)?;
@@ -314,7 +356,8 @@ impl Exchange {
             Some(pool)
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
-        let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", assignment))?;
+        let action = resident_action(config.params.genesis.hash, worker_policy, assignment, name)?;
+        let protect_named = ordinary && !policy.has_reservation(action);
         if policy.has_continuation() {
             policy.bind_continuation(worker_policy, assignment, action, native.get_virtual_daa_score())?;
         }
@@ -331,6 +374,7 @@ impl Exchange {
                 seat_source: (fees.split_role && eligible.is_none()).then_some(purpose == FeeUse::Seat),
                 ..PacketCost::single(&packet, fees.cap)
             }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
+                || (protect_named && fees.named_inputs.contains(&p))
                 || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
