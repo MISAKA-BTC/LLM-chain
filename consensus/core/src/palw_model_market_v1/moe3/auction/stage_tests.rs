@@ -395,3 +395,54 @@ fn depth_after_partial_fills_restore_rejection_and_expiry_matches_both_fee_contr
         assert!(book.levels().is_empty());
     }
 }
+
+#[test]
+fn noncrossing_orders_match_preview_limits_and_restore_on_both_sides() {
+    let creator = Creator::Registered;
+    let rules = Rules { max_orders: 4, max_lots: 6, ..RULES };
+    let mut b = Clob::default();
+    let submit = |b: &mut Clob, id: u64, order: Limit| {
+        let expected = b.projected_len(rules, creator, 4, order, 20, 0, 1);
+        let actual = b.submit(rules, creator, 4, h(id), order, 20, 0, 1, |_| true);
+        assert_eq!(expected.as_ref().copied(), actual.as_ref().map(|_| b.orders().len()));
+        actual
+    };
+    let bid = limit(1, Side::Buy, 5, 1);
+    assert!(b.submit(rules, creator, 4, h(1), bid, 20, 0, 1, |_| false).is_err());
+    assert!(b.submit(rules, creator, 4, h(1), bid, 20, 0, 21, |_| true).is_err());
+    assert!(submit(&mut b, 1, Limit { max_fee: 0, ..bid }).is_err());
+    assert_eq!(b, Clob::default());
+    for (id, side) in [(9, Side::Buy), (8, Side::Sell), (7, Side::Buy), (6, Side::Sell)] {
+        let tick = if side == Side::Buy { 5 } else { 6 };
+        let lots = if id > 7 { 2 } else { 1 };
+        let o = limit(id, side, tick, lots);
+        // Populate the depth view before every insertion.
+        assert_eq!(b.levels().values().sum::<u64>(), b.orders().values().map(|r| r.left).sum::<u64>());
+        if id == 6 {
+            let before = b.clone();
+            assert!(submit(&mut b, id, Limit { lots: 2, ..o }).is_err()); // one free slot, insufficient volume
+            assert_eq!(b, before);
+        }
+        let out = submit(&mut b, id, o).unwrap();
+        assert!(out.fills.is_empty());
+        assert_eq!(out.released, Assets::default());
+        assert_eq!(out.residual, Some(b.orders()[&h(id)]));
+        let before = b.clone();
+        assert!(b.submit(rules, creator, 4, h(id), o, 20, 0, 1, |_| panic!("duplicate reached eligibility")).is_err());
+        assert_eq!(b, before);
+    }
+    assert_eq!(b.best(), (Some(5), Some(6)));
+    assert_eq!(b.levels(), &BTreeMap::from([((true, 5), 3), ((false, 6), 3)]));
+    let mut rows: Vec<_> = b.orders().iter().map(|(&id, &r)| (id, r)).collect();
+    assert_eq!(Clob::restore(rules, creator, b.last(), rows.iter().copied()).unwrap(), b);
+    rows[0].0 = rows[1].0;
+    assert!(Clob::restore(rules, creator, b.last(), rows).is_err());
+    // Matching at the exact boundary frees capacity and preserves FIFO
+    // even though IDs are in reverse priority order.
+    for (id, side, tick, first, second) in [(10, Side::Sell, 5, 9, 7), (11, Side::Buy, 6, 8, 6)] {
+        let out = submit(&mut b, id, limit(id, side, tick, 3)).unwrap();
+        assert_eq!(out.fills.iter().map(|f| f.maker).collect::<Vec<_>>(), [h(first), h(second)]);
+    }
+    assert!(b.orders().is_empty());
+    assert!(b.levels().is_empty());
+}

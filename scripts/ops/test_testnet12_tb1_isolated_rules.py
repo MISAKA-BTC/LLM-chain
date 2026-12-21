@@ -40,3 +40,20 @@ class IsolatedRuleTest(TestCase):
                        dict(consensusScheduleId=self.summary["consensusScheduleId"])]:
             with self.assertRaises(ValueError):
                 isolated.compare(self.summary, rules, dict(after, **change))
+
+    def test_316_common_search_witness_is_private_descriptor_input(self):
+        import testnet12_tb1_common_search as search
+
+        data = json.loads((isolated.gen.preview.E/"tb1-calendar-1220.json").read_bytes())
+        witness = search.search(data, (316,))
+        self.assertEqual(witness["candidate"]["service"], 316)
+        rules = isolated.descriptor(self.summary, "03"*32, witness, 141)
+        self.assertEqual(rules, isolated.descriptor(self.summary, "03"*32, witness["candidate"], 141))
+        self.assertEqual(rules["daa_after_start"], [[136, 143], [144, 152], [284, 316]])
+        self.assertEqual(rules["genesis"], self.summary["genesis"])
+        self.assertEqual(rules["activation_daa"], 141)
+        for changed in (dict(stop="groups"), dict(candidate=None), dict(accepted=True),
+                        dict(signingAuthorized=True), dict(nativeAdmissionConfirmed=True),
+                        dict(publicTimingConfirmed=True)):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "unsigned"):
+                isolated.descriptor(self.summary, "03"*32, dict(witness, **changed), 141)

@@ -12,7 +12,19 @@ from testnet12_public_fence_preflight import require
 tb = gen.tb
 
 
+def candidate_trial(record):
+    """Accept a relative trial or a complete unsigned common-search witness."""
+    if "candidate" not in record:
+        return record
+    require(record.get("stop") == "witness" and isinstance(record["candidate"], dict)
+            and all(record.get(key) is False for key in (
+                "accepted", "signingAuthorized", "publicTimingConfirmed", "nativeAdmissionConfirmed",
+            )), "expected an unsigned common-search witness")
+    return record["candidate"]
+
+
 def descriptor(summary, manifest_sha256, trial, activation):
+    trial = candidate_trial(trial)
     tb.digest(manifest_sha256, 32)
     require(summary["network"] == "devnet-1" and summary["genesis"] != tb.GENESIS
             and summary["predecessorPlan"] != tb.PREDECESSOR and summary["manifestSha256"] == manifest_sha256
@@ -51,8 +63,9 @@ def main():
     import argparse
     from pathlib import Path
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("summary", "trial", "out"):
-        parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument("--trial", type=Path, required=True, help="relative trial or unsigned common-search JSON")
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--activation-daa", type=int, required=True)
     parser.add_argument("--installed", type=Path)

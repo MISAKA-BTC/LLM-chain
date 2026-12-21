@@ -34,6 +34,7 @@ use misaka_palw_tir_exec::{
 use serde::Deserialize;
 use std::{fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}};
 
+pub mod worker_timing;
 // Producer proposals and immutable selected replay inputs remain different
 // types. Both retain all 512 bits; only legacy execution renders attempt32.
 enum WorkerInput {
@@ -635,7 +636,7 @@ fn prepare_offline(
     // No online reviewer means no suspension. Preserve the synchronous API even
     // inside a runtime, and fail closed if an offline path ever starts waiting.
     use std::task::{Context, Poll, Waker};
-    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None, None));
+    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None, None, None));
     match preparation.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => Err("offline HEX64 preparation unexpectedly requires asynchronous work".into()),
@@ -873,7 +874,7 @@ pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_online_request(client, params, state, path, header, Request::load(path)?).await
+    prepare_online_request(client, params, state, path, header, Request::load(path)?, None).await
 }
 
 /// The miner's local authorization selects a slot and funding. The selected close
@@ -1069,9 +1070,17 @@ pub async fn mine_selected_registration(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     authorization: MinerAuthorization, header: &kaspa_rpc_core::RpcHeader, close: kaspa_consensus_core::block::Block,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    mine_selected_registration_timed(client, params, state, authorization, header, close, None).await
+}
+
+pub async fn mine_selected_registration_timed(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    authorization: MinerAuthorization, header: &kaspa_rpc_core::RpcHeader, close: kaspa_consensus_core::block::Block,
+    timing: Option<&mut worker_timing::WorkerTiming>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let MinerAuthorization { mut request, path } = authorization;
     request.close_block = SourceBody::Loaded(Box::new(close));
-    prepare_online_request(client, params, state, &path, header, request).await
+    prepare_online_request(client, params, state, &path, header, request, timing).await
 }
 
 #[derive(Clone, Deserialize)]
@@ -1234,6 +1243,13 @@ impl AssignmentClaimAuthorization {
     pub async fn prepare(&self, client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params,
         state: &PalwChainStateV2, header: &kaspa_rpc_core::RpcHeader, close: Hash64, original: Hash64,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.prepare_timed(client, params, state, header, close, original, None).await
+    }
+
+    pub async fn prepare_timed(&self, client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params,
+        state: &PalwChainStateV2, header: &kaspa_rpc_core::RpcHeader, close: Hash64, original: Hash64,
+        timing: Option<&mut worker_timing::WorkerTiming>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let mut request: Request = serde_json::from_slice(&self.bytes)?;
         match &mut request.operation {
             Operation::Replay { original_block, .. } | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } =>
@@ -1241,13 +1257,14 @@ impl AssignmentClaimAuthorization {
             _ => return Err("unexpected assignment operation".into()),
         }
         request.close_block = SourceBody::Selected { block_hash: close };
-        prepare_online_request(client, params, state, &self.path, header, request).await
+        prepare_online_request(client, params, state, &self.path, header, request, timing).await
     }
 }
 
 async fn prepare_online_request(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader, mut request: Request,
+    timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.online = true;
     match &mut request.operation {
@@ -1344,7 +1361,7 @@ async fn prepare_online_request(
         } else { None }
     } else { None };
     Box::pin(prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(),
-        gc2_proposal.as_ref(), Some((client, header)), panel_wait)).await
+        gc2_proposal.as_ref(), Some((client, header)), panel_wait, timing)).await
 }
 
 pub fn gc2_tip_mentions_slot(tip: &kaspa_consensus_core::block::Block, close: Hash64, slot: u64) -> bool {
@@ -1381,6 +1398,7 @@ async fn prepare_with_tip(
     gc2_proposal: Option<&kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1>,
     online: Option<(&kaspa_wrpc_client::KaspaRpcClient, &kaspa_rpc_core::RpcHeader)>,
     panel_wait: Option<PanelClockWait>,
+    mut timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
@@ -1904,6 +1922,7 @@ async fn prepare_with_tip(
             let (body, answer) = infer(&artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos,
                 journal.as_mut().map(|out| out as &mut dyn Write),
                 tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)), observation.as_ref())?;
+            if let Some(clock) = timing.as_deref_mut() { clock.execution_finished(); }
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
             if (mine || registration.ticket_qualified_panel) && !registration.ticket_qualifies(&body.ticket)? {
                 if let Some(o) = &observation { o.paid_ticket(None); }
@@ -2135,6 +2154,7 @@ async fn prepare_with_tip(
                     Err(e) => return Err(e.into()),
                 }
             }
+            if let Some(clock) = timing.as_deref_mut() { clock.execution_finished(); }
             let fast_journal = if registration.fast_final.is_some() {
                 let responsibility_pin=responsibility.as_ref().map(|(liability,owner,fee)|
                     -> Result<serde_json::Value,Box<dyn std::error::Error>> {

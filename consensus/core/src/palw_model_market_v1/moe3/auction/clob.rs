@@ -2,7 +2,7 @@
 //! enter this book. The caller journals debit, owner nonce and outputs together.
 use super::*;
 use crate::palw_model_market_v1::PalwModelFeeSplitV1;
-use std::sync::OnceLock;
+use std::{collections::btree_map::Entry, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Resting {
@@ -122,7 +122,6 @@ impl Clob {
                 || !ranks.insert(r.priority)
                 || r.gross % unit != 0
                 || !(done * u64::from(lo)..=done * u64::from(hi)).contains(&(r.gross / unit))
-                || book.live.contains_key(&id)
                 || book.live.len() >= rules.max_orders as usize
                 || r.left > rules.max_lots - book.volume
             {
@@ -132,7 +131,10 @@ impl Clob {
             // and sort each queue once instead of shifting every prefix.
             let queue = if limit.side == Side::Buy { &mut book.bids } else { &mut book.asks };
             queue.push((r.rank(), id));
-            book.record(id, r);
+            if book.live.insert(id, r).is_some() {
+                return Err(InvalidMarket);
+            }
+            book.volume += r.left;
         }
         // Unique priorities make this exactly the incremental ranking.
         book.bids.sort_unstable_by(|a, b| b.0.cmp(&a.0));
@@ -144,17 +146,14 @@ impl Clob {
         }
         Ok(book)
     }
-    fn insert(&mut self, id: Hash64, r: Resting) {
+    fn index(&mut self, id: Hash64, r: &Resting) {
         let buy = r.order.side == Side::Buy;
         let queue = if buy { &mut self.bids } else { &mut self.asks };
         let rank = r.rank();
-        let pos = queue.partition_point(|(key, _)| *key > rank);
+        // A new priority is always later than every order at the same tick.
+        let pos = queue.partition_point(|((price, _), _)| *price > rank.0);
         queue.insert(pos, (rank, id));
-        self.record(id, r);
-    }
-    fn record(&mut self, id: Hash64, r: Resting) {
         self.volume += r.left;
-        self.live.insert(id, r);
     }
     fn remove(&mut self, id: Hash64) -> Resting {
         let r = self.live.remove(&id).expect("live order");
@@ -192,11 +191,23 @@ impl Clob {
         daa: u64,
         eligible: impl Fn(Hash64) -> bool,
     ) -> Result<Execution, Refusal> {
-        if self.live.contains_key(&id) {
-            return Err(OutsideQuote);
-        }
-        let (out, partial, priority) = self.plan(rules, c, cap, order, deadline, now, daa, eligible)?;
         let buy = order.side == Side::Buy;
+        let makers = if buy { &self.asks } else { &self.bids };
+        let count = self.live.len();
+        let Entry::Vacant(slot) = self.live.entry(id) else { return Err(OutsideQuote) };
+        let taker = Self::validate_taker(rules, c, cap, order, deadline, now, daa, self.last, &eligible)?;
+        // No crossing means no maker can free capacity. Keep the result of
+        // the duplicate check and insert directly at that vacant position.
+        if makers.last().is_none_or(|&((price, _), _)| !crosses(buy, order.tick, price)) {
+            check_capacity(rules, count, self.volume, taker.left)?;
+            slot.insert(taker);
+            self.levels.take();
+            self.index(id, &taker);
+            self.last = taker.priority;
+            return Ok(Execution { fills: Vec::new(), released: Assets::default(), self_cancel: false, residual: Some(taker) });
+        }
+        let priority = taker.priority;
+        let (out, partial) = self.plan(rules, c, cap, taker, now, daa, eligible)?;
         self.levels.take();
         let n = out.fills.len() - usize::from(partial.is_some());
         if n != 0 {
@@ -214,7 +225,8 @@ impl Clob {
         }
         self.last = priority;
         if let Some(r) = out.residual {
-            self.insert(id, r);
+            self.live.insert(id, r);
+            self.index(id, &r);
         }
         Ok(out)
     }
@@ -231,12 +243,12 @@ impl Clob {
         now: u64,
         daa: u64,
     ) -> Result<usize, Refusal> {
-        let (out, partial, _) = self.plan(rules, c, cap, order, deadline, now, daa, |_| true)?;
+        let taker = Self::validate_taker(rules, c, cap, order, deadline, now, daa, self.last, |_| true)?;
+        let (out, partial) = self.plan(rules, c, cap, taker, now, daa, |_| true)?;
         Ok(self.live.len() - out.fills.len() + usize::from(partial.is_some()) + usize::from(out.residual.is_some()))
     }
 
-    fn plan(
-        &self,
+    fn validate_taker(
         rules: Rules,
         c: Creator,
         cap: u32,
@@ -244,13 +256,27 @@ impl Clob {
         deadline: u64,
         now: u64,
         daa: u64,
+        last: u64,
         eligible: impl Fn(Hash64) -> bool,
-    ) -> Result<(Execution, Option<Resting>, u64), Refusal> {
+    ) -> Result<Resting, Refusal> {
         order.checked(rules, c)?;
         if order.expires_ms < now || deadline < daa || !eligible(order.owner) || cap == 0 || cap > rules.max_orders {
             return Err(OutsideQuote);
         }
-        let mut taker = Resting { order, deadline, priority: self.last.checked_add(1).ok_or(Overflow)?, left: order.lots, gross: 0 };
+        Ok(Resting { order, deadline, priority: last.checked_add(1).ok_or(Overflow)?, left: order.lots, gross: 0 })
+    }
+
+    fn plan(
+        &self,
+        rules: Rules,
+        c: Creator,
+        cap: u32,
+        mut taker: Resting,
+        now: u64,
+        daa: u64,
+        eligible: impl Fn(Hash64) -> bool,
+    ) -> Result<(Execution, Option<Resting>), Refusal> {
+        let order = taker.order;
         let buy = order.side == Side::Buy;
         let queue = if buy { &self.asks } else { &self.bids };
         // Only the final maker may be partially consumed. Do not duplicate
@@ -262,10 +288,10 @@ impl Clob {
             if taker.left == 0 {
                 break;
             }
-            let k = if buy { price } else { u32::MAX - price };
-            if if buy { k > order.tick } else { k < order.tick } {
+            if !crosses(buy, order.tick, price) {
                 break;
             }
+            let k = if buy { price } else { u32::MAX - price };
             let mut other = self.live[&maker];
             if other.order.owner == order.owner {
                 out.self_cancel = true;
@@ -310,11 +336,20 @@ impl Clob {
             out.released.sompi = out.released.sompi.checked_add(improvement).ok_or(Overflow)?;
         }
         if !out.self_cancel && taker.left != 0 {
-            if remaining_orders >= rules.max_orders as usize || self.volume - (order.lots - taker.left) > rules.max_lots - taker.left {
-                return Err(OutsideQuote);
-            }
+            check_capacity(rules, remaining_orders, self.volume - (order.lots - taker.left), taker.left)?;
             out.residual = Some(taker);
         }
-        Ok((out, partial, taker.priority))
+        Ok((out, partial))
     }
+}
+
+fn crosses(buy: bool, limit: u32, maker_rank: u32) -> bool {
+    maker_rank <= if buy { limit } else { u32::MAX - limit }
+}
+
+fn check_capacity(rules: Rules, count: usize, volume: u64, left: u64) -> Result<(), Refusal> {
+    if count >= rules.max_orders as usize || volume > rules.max_lots - left {
+        return Err(OutsideQuote);
+    }
+    Ok(())
 }

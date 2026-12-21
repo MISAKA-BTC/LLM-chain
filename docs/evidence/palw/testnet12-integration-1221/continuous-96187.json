@@ -1,0 +1,162 @@
+{
+  "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "7a624b85915267cd277f478ad40fb27e7bc011a2792d8c19bc1c5e07de3fc164",
+  "source": "96187d0c01d65837634144d3e9b022d71222c850",
+  "scope": "component measurements only",
+  "contract": "continuous",
+  "arms": [
+    {
+      "admit_ns": null,
+      "arm": "solo",
+      "backlog": 0,
+      "cancel_ns": null,
+      "cancelled": 0,
+      "clob_ns": null,
+      "close_ns": null,
+      "contract": "continuous",
+      "db_ns": null,
+      "durable_actions": 0,
+      "hits": 0,
+      "issued_actions": 0,
+      "late": 0,
+      "max_bytes": 0,
+      "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "peak_burst_backlog": 0,
+      "rates": {
+        "auction_filled_orders_s": null,
+        "cancel_attempts_s": 0.0,
+        "continuous_matches_s": 0.0,
+        "durable_batches_s": 0.0,
+        "order_attempts_s": 0.0,
+        "successful_cancels_s": 0.0
+      },
+      "seconds": 8.010146875,
+      "tokens": 27853,
+      "tokens_s": 3477.214642209666,
+      "total_bytes": 0,
+      "trades": 0,
+      "verified": 0,
+      "rss_bytes": 71286784,
+      "cpu_s": 8.067245,
+      "wall_s": 8.09849900007248,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        267167,
+        272917
+      ],
+      "arm": "reference",
+      "backlog": 0,
+      "cancel_ns": [
+        266417,
+        275125
+      ],
+      "cancelled": 857,
+      "clob_ns": [
+        23588,
+        41130
+      ],
+      "close_ns": [
+        57667,
+        77917
+      ],
+      "contract": "continuous",
+      "db_ns": [
+        335000,
+        782083
+      ],
+      "durable_actions": 9600,
+      "hits": 0,
+      "issued_actions": 9600,
+      "late": 0,
+      "max_bytes": 36763,
+      "output": "8d51195403460bdd2bbe8afbac3bf2514525fbd3c39b3499064455a5af1315aec98fe7e14f796d9e7a4783df0efec8259086f4bb82980b5057f7c3dac16ec254",
+      "peak_burst_backlog": 112,
+      "rates": {
+        "auction_filled_orders_s": null,
+        "cancel_attempts_s": 759.7716977379187,
+        "continuous_matches_s": 1673.8720215788521,
+        "durable_batches_s": 47.485731108619916,
+        "order_attempts_s": 3039.0867909516746,
+        "successful_cancels_s": 339.1272630007272
+      },
+      "seconds": 2.527074917,
+      "tokens": 8541,
+      "tokens_s": 3379.7969116560225,
+      "total_bytes": 3774436,
+      "trades": 4230,
+      "verified": 19200,
+      "rss_bytes": 76496896,
+      "cpu_s": 5.103212,
+      "wall_s": 2.6401328751817346,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        135916,
+        140166
+      ],
+      "arm": "fast",
+      "backlog": 0,
+      "cancel_ns": [
+        135042,
+        139125
+      ],
+      "cancelled": 857,
+      "clob_ns": [
+        29417,
+        45206
+      ],
+      "close_ns": [
+        53042,
+        85708
+      ],
+      "contract": "continuous",
+      "db_ns": [
+        301333,
+        527708
+      ],
+      "durable_actions": 9600,
+      "hits": 9600,
+      "issued_actions": 9600,
+      "late": 0,
+      "max_bytes": 36763,
+      "output": "8d51195403460bdd2bbe8afbac3bf2514525fbd3c39b3499064455a5af1315aec98fe7e14f796d9e7a4783df0efec8259086f4bb82980b5057f7c3dac16ec254",
+      "peak_burst_backlog": 112,
+      "rates": {
+        "auction_filled_orders_s": null,
+        "cancel_attempts_s": 1479.3758069041523,
+        "continuous_matches_s": 3259.2498245857105,
+        "durable_batches_s": 92.46098793150952,
+        "order_attempts_s": 5917.503227616609,
+        "successful_cancels_s": 660.3255554775304
+      },
+      "seconds": 1.297844666,
+      "tokens": 4390,
+      "tokens_s": 3382.531141827723,
+      "total_bytes": 3774436,
+      "trades": 4230,
+      "verified": 9600,
+      "rss_bytes": 79577088,
+      "cpu_s": 2.647097,
+      "wall_s": 1.3794950421433896,
+      "exit": 0
+    }
+  ],
+  "fixture_sha256": "d56eb4fbbcb24659c0f1e6fa70ff8f85ac2a99b836202bedb6979ed46c1f09e7",
+  "checks": {
+    "identical_results": true,
+    "all_verified": true,
+    "latency": true,
+    "palw": true,
+    "resources": true,
+    "drain": true,
+    "durable_actions": true,
+    "contract": true,
+    "cancellations": true,
+    "trades": true,
+    "faster_match": false,
+    "match_latency": true
+  }
+}
