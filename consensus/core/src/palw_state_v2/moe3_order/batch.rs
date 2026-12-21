@@ -140,7 +140,10 @@ pub(super) fn check_snapshot(
         return Err(bad());
     }
     mdc::restore(route, clock).map_err(|_| bad())?;
-    venue::snapshot(route,clock,refunded,payouts).map_err(|_|bad())?;
+    venue::snapshot(route, clock, refunded, payouts).map_err(|e| match e {
+        PalwStateV2Error::NativeResource(_) => io::Error::new(io::ErrorKind::OutOfMemory, "auction snapshot workspace"),
+        _ => bad(),
+    })?;
     if clock.is_some_and(|c|c.2.listing.is_some()){return Ok(());}
     let mut expected = BTreeMap::new();
     let mut books = BTreeMap::new();

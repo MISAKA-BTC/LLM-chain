@@ -1,5 +1,6 @@
 //! Checkpoint-only reconciliation. Walk each trade twice, once in each
 //! party's order index. Do not retain an unbounded trade history in RAM.
+mod auction;
 use super::*;
 use kaspa_muhash::{MuHash, MuHashScheme};
 
@@ -25,16 +26,9 @@ impl Settlements {
         Ok(())
     }
 
-    fn check(mut self, r: &Route) -> ResultV<()> {
+    fn check(mut self, r: &Route, p: Profile) -> ResultV<()> {
         let mut actual = Self::new();
-        for (_, raw) in entries(r, CLOSE) {
-            let ((block, model, period, _), legs, root): Receipt = borsh::from_slice(raw).map_err(|_| bad())?;
-            if period == CONTINUOUS {
-                actual.add(block, model, legs, root)?;
-            } else if period >= u64::from(ROUNDS) {
-                return Err(bad());
-            }
-        }
+        auction::reconcile(r, p, &mut actual)?;
         if self.count != actual.count || self.burn != actual.burn || self.rows.finalize() != actual.rows.finalize() {
             return Err(bad());
         }
@@ -178,7 +172,7 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
         }
     }
     if let Some(totals) = settlements {
-        totals.check(r)?;
+        totals.check(r, p)?;
     }
     if visited != entries(r, TRADE).count() {
         return Err(bad());
