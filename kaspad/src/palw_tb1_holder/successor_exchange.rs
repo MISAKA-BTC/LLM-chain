@@ -988,8 +988,25 @@ impl Exchange {
             (false, RecoveryPurpose::Panel) => "vss-panel-inbound",
             (false, RecoveryPurpose::Role) => "vss-role-inbound",
         });
+        // A descendant may arrive while the peer is sending. Revalidate
+        // the original assignment and both exclusive cuts on that branch.
+        // A stale or closed observation cannot acknowledge a new receipt.
+        let live_route = || {
+            let now = native.get_sink();
+            if now != tip {
+                let header = native.get_header(now).map_err(io::Error::other)?;
+                if header.hash != now || header.blue_score >= cuts[p].0 || header.daa_score >= cuts[p].1
+                    || !native.is_chain_ancestor_of(tip, now).map_err(io::Error::other)?
+                    || !matches!(native.palw_tb1_role_source(now)?, Some(RoleSource::Common(ref next))
+                        if next.assignment == epoch.assignment && next.activated_at == epoch.activated_at)
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
+            handover_votes::current(native, now, status.epoch)
+        };
         misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
-            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream),
+            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream), live_route,
         )?;
         // Both endpoints observe the same directed transfer. Incoming peers
         // occupy lower peer indexes, which the outgoing scheduler never scans.

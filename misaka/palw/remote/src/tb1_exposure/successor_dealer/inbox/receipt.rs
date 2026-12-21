@@ -52,9 +52,83 @@ pub(super) fn link(record: &Delivery) -> io::Result<()> {
     }
 }
 
+/// The channel authenticates the complete incoming record before this
+/// callback and only acknowledges a successful return. Losing the selected
+/// view during sync must never erase the original or acknowledge it early.
+pub(super) fn accept(
+    record: &Delivery,
+    storage: &[u8; 32],
+    body: &[u8],
+    cross: bool,
+    current: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    current()?;
+    if cross {
+        save_inner(record, storage, body, decode_fields::<2>(body)?, true)?;
+    } else {
+        save_inner(record, storage, body, decode_fields::<4>(body)?, true)?;
+    }
+    current()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_retry_after_view_change_requires_the_same_durable_body() {
+        use libcrux_ml_dsa::ml_dsa_87::generate_key_pair;
+        use misaka_palw_tb1_channel::{Phase, Record};
+        use std::{cell::Cell, os::unix::net::UnixStream, time::Duration};
+        let sender = generate_key_pair([31; 32]);
+        let receiver = generate_key_pair([32; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        let row = Delivery {
+            path: dir.path().join("row"),
+            aad: vec![4; 64],
+        };
+        let key = [17; 32];
+        let attempt = |body: &[u8], fail_at: usize| {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            for socket in [&a, &b] {
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+            }
+            let wire = Record::new([7; 64], 0, 0, 1, Phase::Dealer, 0, 1).unwrap();
+            std::thread::scope(|scope| {
+                let send = scope
+                    .spawn(|| wire.send_common(&mut a, &sender, &receiver.verification_key, body));
+                let count = Cell::new(0);
+                let result =
+                    wire.receive_common(&mut b, &receiver, &sender.verification_key, |data| {
+                        accept(&row, &key, data, false, || {
+                            count.set(count.get() + 1);
+                            if count.get() == fail_at {
+                                return Err(io::ErrorKind::WouldBlock.into());
+                            }
+                            Ok(())
+                        })
+                    });
+                drop(b);
+                (result.is_ok(), send.join().unwrap().is_ok())
+            })
+        };
+        let body = [0; 264];
+        assert_eq!(attempt(&body, 1), (false, false));
+        assert!(!row.path.exists());
+        assert_eq!(attempt(&body, 2), (false, false));
+        assert!(read::<4>(&row, &key).is_ok());
+        let original = fs::read(&row.path).unwrap();
+        let mut other = body;
+        other[20] = 1;
+        assert_eq!(attempt(&other, 0), (false, false));
+        assert_eq!(attempt(&body, 0), (true, true));
+        assert_eq!(fs::read(&row.path).unwrap(), original);
+    }
 
     #[test]
     fn lost_name_cannot_authorize_different_input_and_retries_repair_either_name() {

@@ -166,6 +166,7 @@ pub fn transfer(
     own: &MLDSA87KeyPair,
     storage: &[u8; 32],
     stream: &mut (impl Read + Write),
+    current: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
@@ -177,7 +178,8 @@ pub fn transfer(
             return Err(invalid("common duty channel differs from authorized binding"));
         }
     }
-    transfer_bound(&directory(root,epoch),epoch.round_ref(purpose),cross_dealer,sender,recipient,local,keys,own,storage,stream)
+    let round = epoch.round_ref(purpose);
+    transfer_checked(&directory(root, epoch), round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream, Some(&current))
 }
 
 fn transfer_bound(
@@ -190,6 +192,14 @@ fn transfer_bound(
 fn transfer_bound_in_scope(
     dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
     keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+) -> io::Result<()> {
+    transfer_checked(dir, round, wire_scope, cross_dealer, sender, recipient, local, keys, own, storage, stream, None)
+}
+
+fn transfer_checked(
+    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
+    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+    common_view: Option<&dyn Fn() -> io::Result<()>>,
 ) -> io::Result<()> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
@@ -221,14 +231,20 @@ fn transfer_bound_in_scope(
                 body.extend(v.to_bytes());
             }
         }
+        if let Some(current) = common_view { current()?; }
         record.send_common(stream, own, &keys[1], &body)
     } else {
         let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
         record.receive_common(stream, own, &keys[0], |body| {
+            if let Some(current) = common_view {
+                return receipt::accept(&out, storage, body, cross, current);
+            }
+            // Separate schedule and GC2 custody retain their existing
+            // lifecycles and single-file storage format.
             if cross {
-                save_inner(&out, storage, body, decode_fields::<2>(body)?, true)
+                save(&out, storage, body, decode_fields::<2>(body)?)
             } else {
-                save_inner(&out, storage, body, decode_fields::<4>(body)?, true)
+                save(&out, storage, body, decode_fields::<4>(body)?)
             }
         })
     }
