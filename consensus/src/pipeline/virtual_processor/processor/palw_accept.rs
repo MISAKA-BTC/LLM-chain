@@ -4227,6 +4227,30 @@ impl VirtualStateProcessor {
         fence.check_retained_state(&header, state).map_err(|why| unavailable(why).into())
     }
 
+    /// Only cold start and the authenticated import path can afford the
+    /// registry scan. Ordinary reorg steps keep the per-point receipt check.
+    pub(super) fn check_pq_restored_state(
+        &self,
+        point: BlockHash,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    ) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        self.check_t12_pq_retained_state(point, Some(state))?;
+        if point == self.genesis.hash && state.last_point().is_none() {
+            return Ok(());
+        }
+        #[cfg(feature = "private-integration-config")]
+        if self.native_redemption_params_v33.is_paid_devnet() {
+            self.native_redemption_params_v33.check_paid_falcon_restore(state)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored paid Falcon registry", why))?;
+        }
+        if let Ok(Some(fence)) = &self.t12_pq_fence {
+            fence.check_restored_registry(state)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored T12 PQ registry", why))?;
+        }
+        Ok(())
+    }
+
     /// A post-cut pruning snapshot requires an independent authorized PQ
     /// origin. A peer's header and state commitment do not establish it.
     pub(super) fn check_t12_pq_pruning_target(&self, header: &Header) -> Result<(), PalwLocalTransitionFaultV1> {

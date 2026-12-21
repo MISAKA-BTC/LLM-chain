@@ -47,13 +47,22 @@ pub(super) fn check_delta(
 }
 
 impl PalwKernelRouteStateV1 {
-    pub(super) fn check_falcon_rows(&self) -> Result<()> {
+    pub(super) fn check_falcon_rows(&self, first_launch: Option<(u64, Schedule)>) -> Result<()> {
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, k), raw) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !k.starts_with(PREFIX) {
                 break;
             }
-            let ((owner, generation, _, _), _) = decode(network, k, raw)?;
+            let ((owner, generation, policy, suite), _) = decode(network, k, raw)?;
+            // Only a first Falcon launch can assert this. Its predecessor
+            // has no EVM registry. A later account recovery can leave a
+            // stale key, but cannot change the schedule that admitted it.
+            if let Some((daa, schedule)) = first_launch
+                && (daa < schedule.register_from
+                    || (policy, suite) != (schedule.generation, schedule.suite))
+            {
+                return Err(invalid("Falcon registration differs from first launch schedule"));
+            }
             let account = self
                 .pq_account(owner, internal_address(network, owner))?
                 .ok_or_else(|| invalid("orphan Falcon key"))?;
@@ -302,6 +311,8 @@ mod tests {
             .unwrap()
         };
         let mut reopened = load(&route);
+        assert!(reopened.check_first_falcon_registry(&rules, schedule.register_from - 1).is_err());
+        assert!(reopened.check_first_falcon_registry(&rules, schedule.register_from).is_ok());
         let ctx = |r: &PalwKernelRouteStateV1| {
             let (policy, falcon_key) = r
                 .evm_binding(owner, address, Some(schedule))

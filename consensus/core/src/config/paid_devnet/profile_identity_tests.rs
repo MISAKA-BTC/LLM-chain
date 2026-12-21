@@ -112,3 +112,39 @@ fn gc2_adoption_still_checks_each_original_pin_after_independent_installation() 
         Err(ProfileError::Network)
     );
 }
+
+#[test]
+fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() {
+    use crate::{
+        palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+        palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, PalwStateCarriageV2, PalwStateParamsV2},
+        pq_accounts::{FalconSchedule, LaunchRules},
+    };
+    let h = Hash64::from_u64_word;
+    let (mut params, manifest) = params_and_manifest();
+    let timing = FalconSchedule { genesis: params.genesis.hash, generation: 1, suite: 42, register_from: 12, spend_from: 15 };
+    params.evm_pq_launch = Some(LaunchRules {
+        falcon: Some(timing), activation_daa: 10, contracts: &[], legacy_reserved: &[],
+        slh_verify_gas: 100.try_into().unwrap(), recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        recovery_generation: 1,
+    });
+    let rules = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let restore = |network, receipt| {
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(network, h(42)), None,
+            misaka_palw_kernel::rows::LedgerScalarsV1 { daa: 15, burned: 0 },
+        );
+        if receipt {
+            let key = (crate::palw_state_v2::qf1_terminal_court::TABLE, crate::pq_accounts::T12_RECEIPT.to_vec());
+            let row: crate::pq_accounts::Adoption = (network, h(3), 10, h(4), h(5), h(6));
+            route.aux.insert(key, borsh::to_vec(&row).unwrap());
+        }
+        let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        stored.last_point = Some(PalwBlockContextV2 { block: h(7), daa_score: 15, blue_score: 8, subsidy: 0 });
+        stored.kernel_route = Some(route);
+        stored.into_state(&rules, None).unwrap()
+    };
+    assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_ok());
+    assert!(params.check_paid_falcon_restore(&restore(h(45), false)).is_err());
+    assert!(params.check_paid_falcon_restore(&restore(manifest.network, true)).is_err());
+}

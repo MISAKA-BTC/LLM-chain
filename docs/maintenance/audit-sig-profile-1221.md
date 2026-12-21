@@ -31,3 +31,12 @@
 - `kaspa-consensus-core` の `precut_scope_` 2件、`precut_native_consent_and_frozen_balance`、`pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets` と、ノード・exampleの型検査、停止済みDBでの読取・ピーク計測を一括検証する。Rust側は構文確認のみ。Python の `test_testnet12_pq*.py` は45件合格。CLI検査は合成資料を使用。
 
 未接続の権利reader、元の契約拘束と認可、同意の通常搬送・保存、EVMを含む全資産の合成、再編・両IBD、公開承認は引き続き必要。旧方式の支出条件、公開Fence、通常のFalcon発効条件に変更はない。
+
+## 選択状態を復元する際のFalcon登録と凍結記録
+
+基点 `752c85aa8a`。従来の復元では、行の構造、ownerと口座世代を照合しても、初回の登録開始時刻、suite、方針世代が実際の設定に合うかを検査していなかった。登録の実行時と支出受付時の検証は引き続き必要である。
+
+- [起動・取込の共通検査](../../consensus/src/pipeline/virtual_processor/processor/palw_accept.rs) で選択状態の検査後に [登録行](../../consensus/core/src/pq_accounts/falcon.rs) と [復旧名簿](../../consensus/core/src/pq_accounts.rs) を照合する。対象は独立に固定した初回Falcon設定に限る。通常の再編ステップ、ブロック生成、各注文の処理に全登録走査を足さない。
+- T12の切替済み状態は元の受領行、凍結済み権利と契約のアドレス占有も再確認する。既存口座の世代交代後は旧鍵の行を保持し、通常支出で使えないことを確認する。緊急凍結は署名対象の親・名簿・復旧世代・発効点から決定値を再計算する。元の署名と親の帰属は認証済み履歴で確認する必要がある。
+- 新規の有償隔離網は `private-integration-config` で同じ登録行検査を使い、genesis由来のnetworkとT12移行受領行の混入を確認する。従来のnative専用設定、旧口座の復号、発効DAA、全署名条件は維持する。
+- 親担当の次回core回帰には `t12_restored_registry_binds_the_original_schedule_and_recovery_roster`、`paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt`、`devnet_dual_authorization_to_falcon_carriage_and_rollback`、`pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets` を含める。ノードの起動と取込は別に試験する。PythonのPQ関連45件は資料検査のみ合格。今回のRust変更は構文読取のみ。T12の公開用目録と発効は引き続き未確定。

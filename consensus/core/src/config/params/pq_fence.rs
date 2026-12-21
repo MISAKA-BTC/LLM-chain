@@ -520,6 +520,17 @@ impl CheckedFence {
         self.check_retained_receipt(header.daa_score, state)
     }
 
+    /// Only for cold start and authenticated snapshot installation. Never
+    /// walk the registry on every template, delta or selected-chain step.
+    pub fn check_restored_registry(&self, state: &PalwChainStateV2) -> Result<(), &'static str> {
+        let daa = state.last_point().ok_or("missing restored T12 point")?.daa_score;
+        self.check_retained_receipt(daa, state)?;
+        if let Some(route) = state.kernel_route_state_v1() {
+            route.check_first_falcon_registry(&self.profile, daa).map_err(|_| "T12 restored authority differs from profile")?;
+        }
+        Ok(())
+    }
+
     fn check_retained_receipt(&self, daa_score: u64, state: &PalwChainStateV2) -> Result<(), &'static str> {
         let receipt = if state.kernel_route_state_v1().is_some() { self.selected_receipt(state)? } else { None };
         if self.requires_adoption(daa_score) {
@@ -1117,6 +1128,7 @@ mod tests {
                 let cold = PalwStateCarriageV2::from_state(&child).into_state(&params, None).unwrap();
                 assert_eq!(cold.state_root(), child.state_root());
                 assert_eq!(checked.check_retained_state(&child_header, &cold), Ok(()));
+                assert_eq!(checked.check_restored_registry(&cold), Ok(()));
                 let mut legacy = stored.clone();
                 legacy.last_point = Some(point);
                 let legacy = legacy.into_state(&params, None).unwrap();
@@ -1142,6 +1154,8 @@ mod tests {
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
                 assert_eq!(checked.check_retained_state(&header, &undone), Ok(()));
+                assert_eq!(checked.check_restored_registry(&undone), Ok(()));
+                assert_eq!(checked.check_restored_registry(&legacy), Err("wrong or missing parent PQ receipt"));
                 assert_eq!(checked.check_candidate_parent(&header, &undone, at + 2, unavailable), Err("missing inventory"));
                 assert_eq!(
                     checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),

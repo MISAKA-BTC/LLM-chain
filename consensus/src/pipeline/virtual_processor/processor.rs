@@ -7952,7 +7952,7 @@ impl VirtualStateProcessor {
                 ));
             }
         }
-        self.check_t12_pq_retained_state(pruning_point, Some(&state))
+        self.check_pq_restored_state(pruning_point, &state)
             .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
         // Install uses the actual typed, authenticated state and its rebuilt
         // indices, never the sender's byte length or local Serve metadata. Keep
