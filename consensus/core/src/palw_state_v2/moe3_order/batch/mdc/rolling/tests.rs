@@ -139,6 +139,22 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
         let receipt: Receipt = ((h(11), h(12), 0, h(13)), (10, 2, 0, 900, 9), h(14));
         b.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, id), Some(&receipt)).unwrap();
         enqueue(b, t, 10, id, 900).unwrap();
+        let profile = Profile {
+            activation_daa: 10,
+            max_step_ms: TICK,
+            max_orders: 8,
+            max_lots: 50,
+            lot_atoms: 1,
+            max_tick: 150,
+            mdc: Some(t),
+            listing: None,
+        };
+        let clock: Clock = (0, PERIOD_MS, profile);
+        b.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&clock)).unwrap();
+        let pending = route(&b.state).unwrap();
+        credits::check_selected_daa(pending, 10, 10).unwrap();
+        assert!(credits::check_selected_daa(pending, 10, 9).is_err());
+        assert!(credits::check_selected_daa(pending, 11, 12).is_err());
         let before = b.state.state_root();
         let start = b.entries.len();
         // Exercise the migration writer separately, leaving the network
@@ -146,6 +162,10 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
         let key = [b"MOE3/mdc24/confirmed/v1/".as_slice(), &900u128.to_be_bytes()].concat();
         let raw = {
             let mut stage = TransitionBuilder::new(&b.state, b.params, false, false, false, false, b.extras);
+            let mut equal = TransitionBuilder::new(&b.state, b.params, false, false, false, false, b.extras);
+            credits::record(&mut equal, PERIOD_MS, 12, 12, 0, &[(0, id, 900)]).unwrap();
+            assert!(credits::record(&mut stage, PERIOD_MS, 12, 13, 0, &[(0, id, 900)]).is_err());
+            assert!(credits::record(&mut stage, PERIOD_MS, 11, 11, 0, &[(0, id, 900)]).is_err());
             credits::record(&mut stage, PERIOD_MS, 12, 11, 0, &[(0, id, 900)]).unwrap();
             route(&stage.state).unwrap().aux[&(TABLE, key.clone())].clone()
         };
@@ -159,10 +179,14 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
         assert_eq!((saved.0.generated, saved.0.consumed, saved.0.expired), (720, 1, 719));
         assert!(saved.0.generations.is_empty());
         credits::audit(r, t, &saved).unwrap();
+        credits::check_selected_daa(r, 10, 12).unwrap();
+        assert!(credits::check_selected_daa(r, 10, 11).is_err());
         for changed in [
             (PERIOD_MS + TICK, 12u64, 11u64, vec![(10u64, id)]),
             (PERIOD_MS, 11, 11, vec![(10, id)]),
             (PERIOD_MS, 12, 10, vec![(10, id)]),
+            (PERIOD_MS, 12, 13, vec![(10, id)]),
+            (PERIOD_MS, 12, 11, vec![(9, id)]),
             (PERIOD_MS, 12, 11, vec![(10, id), (10, id)]),
         ] {
             let mut bad = r.clone();
@@ -189,5 +213,6 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
         }
         assert_eq!(b.state.state_root(), after);
         credits::audit(route(&b.state).unwrap(), t, &saved).unwrap();
+        credits::check_selected_daa(route(&b.state).unwrap(), 10, 12).unwrap();
     });
 }

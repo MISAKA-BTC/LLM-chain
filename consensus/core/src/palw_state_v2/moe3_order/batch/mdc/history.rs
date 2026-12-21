@@ -233,6 +233,16 @@ impl Book {
         }
         time.checked_sub(start).ok_or(BAD)
     }
+    // advance_at caps each market step. The market clock may lag the
+    // selected carrier but can never run ahead and prematurely retire debt.
+    fn check_selected_clock(&self, state: &PalwChainStateV2, r: &PalwKernelRouteStateV1) -> Checked<()> {
+        let elapsed = self.checked_clock(r)?;
+        let selected = state.selected_rate_clock_ms().map_err(|_| BAD)?.ok_or(BAD)?;
+        if selected.checked_sub(self.opening.cut_ms).is_none_or(|limit| elapsed > limit) {
+            return Err(BAD);
+        }
+        Ok(())
+    }
     fn view(&self, r: &PalwKernelRouteStateV1, now: u64, current: View) -> Checked<View> {
         let (due, paid, recent) = self.deadlines.balances(r, now)?;
         let paid = self.opening.issued_total.checked_add(paid).ok_or(BAD)?;
@@ -344,8 +354,7 @@ pub(in crate::palw_state_v2) fn begin(
     }
     let prev = parent.last_point().ok_or(BAD)?;
     if prev.daa_score >= book.profile.activation_daa {
-        book.checked_clock(r)?;
-        return Ok(());
+        return book.check_selected_clock(parent, r);
     }
     check_pre_cut(r)?;
     let time = b.extras.exec_carrier.as_ref().and_then(|c| c.as_ref().ok()).ok_or(BAD)?.inclusion_window().rate_clock_ms;
@@ -466,6 +475,10 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
 pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<()> {
     let Some(r) = &s.kernel_route else { return Ok(()) };
     let Some(book) = for_route(r)? else { return Ok(()) };
+    validate_selected(s, r, book)
+}
+
+fn validate_selected(s: &PalwChainStateV2, r: &PalwKernelRouteStateV1, book: &Book) -> Checked<()> {
     let after = s.last_point().is_some_and(|p| p.daa_score >= book.profile.activation_daa);
     if after != r.aux.contains_key(&(TABLE, CUT.to_vec())) {
         return Err(BAD);
@@ -473,6 +486,8 @@ pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<
     if !after {
         return Ok(());
     }
+    book.check_selected_clock(s, r)?;
+    rolling::credits::check_selected_daa(r, book.profile.activation_daa, s.last_point().ok_or(BAD)?.daa_score)?;
     book.check_moe2(s)
 }
 
