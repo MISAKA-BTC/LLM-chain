@@ -71,11 +71,15 @@ use historical_permit::HistoricalHeartbeatPermit;
 fn read_historical_heartbeat_permit(path: &std::path::Path) -> Result<HistoricalHeartbeatPermit, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(1025).read_to_end(&mut bytes)).map_err(|err| err.to_string())?;
-    if bytes.len() > 1024 {
+    std::fs::File::open(path).and_then(|file| file.take(2049).read_to_end(&mut bytes)).map_err(|err| err.to_string())?;
+    if bytes.len() > 2048 {
         return Err("oversized historical heartbeat permit".into());
     }
-    serde_json::from_slice(&bytes).map_err(|err| err.to_string())
+    let permit: HistoricalHeartbeatPermit = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    if bytes.len() > 1024 && !permit.role_key_choice() {
+        return Err("oversized historical heartbeat permit".into());
+    }
+    Ok(permit)
 }
 
 /// Nonces per adapted template before rebuilding. The lane's floor is 2²⁴ expected hashes; two
@@ -592,7 +596,7 @@ impl PalwHeartbeatMinerService {
             #[cfg(feature = "private-integration-clock")]
             if let Some(path) = &self.historical_permit_path
                 && let Ok(permit) = read_historical_heartbeat_permit(path)
-                && permit.transaction_id.is_none()
+                && !permit.filters_transactions()
                 && session.async_get_sink().await == permit.sink
                 && session.get_virtual_daa_score() == permit.daa
                 && session.heartbeat_yield_hint() == HeartbeatYieldHintV1::SlotTaken(opens)
@@ -622,6 +626,9 @@ impl PalwHeartbeatMinerService {
         let permit = if let Some(path) = &self.historical_permit_path {
             match read_historical_heartbeat_permit(path) {
                 Ok(permit) if session.async_get_sink().await == permit.sink && session.get_virtual_daa_score() == permit.daa => {
+                    if permit.role_key_choice() && !self.flow_context.config.params.is_paid_devnet() {
+                        return Err("ROLE key heartbeat permit requires isolated paid Devnet".into());
+                    }
                     if permit.coinbase_only && !self.flow_context.config.params.is_paid_devnet() {
                         return Err("coinbase-only heartbeat permit requires isolated paid Devnet".into());
                     }
@@ -660,7 +667,7 @@ impl PalwHeartbeatMinerService {
             *last_admission = admitted;
         }
         #[cfg(feature = "private-integration-clock")]
-        if permit.is_some_and(|permit| permit.transaction_id.is_some()) {
+        if permit.as_ref().is_some_and(HistoricalHeartbeatPermit::filters_transactions) {
             mining.clear_cached_template();
         }
         let template = mining.clone().get_block_template(session, miner_data.clone()).await.map_err(|e| format!("no block template: {e}"))?;
@@ -672,9 +679,17 @@ impl PalwHeartbeatMinerService {
             return Err("heartbeat template has no PALW V2 parent root; rebuild before mining".into());
         }
         #[cfg(feature = "private-integration-clock")]
-        if let Some(permit) = permit {
+        if let Some(permit) = permit.as_ref() {
             if template.selected_parent_hash != permit.sink || template.block.header.daa_score != permit.daa {
                 return Ok(PassOutcomeV1::Superseded);
+            }
+            if permit.role_key_choice() && !permit.allows_template(
+                self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
+                template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
+            ) {
+                self.say_hold(Some("private heartbeat waiting for one exact signed ROLE key".into()));
+                self.wait_for_slot(MIN_WAIT_MS).await;
+                return Ok(PassOutcomeV1::Waited);
             }
             if let Some(txid) = permit.transaction_id {
                 if !template.block.transactions.iter().any(|tx| tx.id() == txid) {
@@ -688,7 +703,7 @@ impl PalwHeartbeatMinerService {
             }
         }
         #[cfg(feature = "private-integration-clock")]
-        let allow_local_packet = match permit {
+        let allow_local_packet = match permit.as_ref() {
             Some(permit) if permit.require_local_paid_packet => {
                 if !self.flow_context.config.params.is_paid_devnet() || permit.transaction_id.is_some() {
                     return Err("local paid packet permit requires paid Devnet and no transaction filter".into());
@@ -719,7 +734,7 @@ impl PalwHeartbeatMinerService {
             None
         };
         #[cfg(feature = "private-integration-clock")]
-        if permit.is_some_and(|permit| permit.require_local_paid_packet)
+        if permit.as_ref().is_some_and(|permit| permit.require_local_paid_packet)
             && !local_candidate.as_ref().is_some_and(|(_, _, exact)| exact.is_some())
         {
             self.say_hold(Some("private heartbeat waiting for its exact signed paid packet".to_owned()));
@@ -740,8 +755,11 @@ impl PalwHeartbeatMinerService {
         }
         let local_packet = publication.is_some();
         #[cfg(feature = "private-integration-clock")]
-        if permit.is_some_and(|p| !p.allows_body(template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload)) {
-            self.say_hold(Some("private heartbeat waiting for a coinbase-only body on its sole permitted parent".into()));
+        if permit.as_ref().is_some_and(|p| !p.allows_template(
+            self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
+            template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
+        )) {
+            self.say_hold(Some("private heartbeat waiting for the permitted body on its sole parent".into()));
             self.wait_for_slot(MIN_WAIT_MS).await;
             return Ok(PassOutcomeV1::Waited);
         }
@@ -750,12 +768,12 @@ impl PalwHeartbeatMinerService {
         let now = kaspa_core::time::unix_now();
         if earliest > now {
             #[cfg(feature = "private-integration-clock")]
-            if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit)
-                && permit.transaction_id.is_none()
+            if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref())
+                && !permit.filters_transactions()
                 && session.async_get_sink().await == permit.sink
                 && session.get_virtual_daa_score() == permit.daa
             {
-                private_heartbeat::report_slot_request(path, &permit, earliest);
+                private_heartbeat::report_slot_request(path, permit, earliest);
             }
             let wait = (earliest - now).clamp(MIN_WAIT_MS, MAX_WAIT_MS);
             if cursor_governs {
@@ -1035,8 +1053,8 @@ impl PalwHeartbeatMinerService {
             GrindOutcomeV1::Shutdown => return Ok(PassOutcomeV1::Idle),
         };
         #[cfg(feature = "private-integration-clock")]
-        if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit) {
-            if read_historical_heartbeat_permit(path).ok() != Some(permit) {
+        if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref()) {
+            if read_historical_heartbeat_permit(path).ok().as_ref() != Some(permit) {
                 return Ok(PassOutcomeV1::Superseded);
             }
         }
@@ -1141,8 +1159,8 @@ impl PalwHeartbeatMinerService {
                     return Ok(false);
                 }
                 #[cfg(feature = "private-integration-clock")]
-                if let (Some(permit_path), Some(permit)) = (&self.historical_permit_path, permit)
-                    && read_historical_heartbeat_permit(permit_path).ok() != Some(permit)
+                if let (Some(permit_path), Some(permit)) = (&self.historical_permit_path, permit.as_ref())
+                    && read_historical_heartbeat_permit(permit_path).ok().as_ref() != Some(permit)
                 {
                     return Ok(false);
                 }
@@ -1157,14 +1175,17 @@ impl PalwHeartbeatMinerService {
         // Journal before submission so reopening the same private clock after a process exit
         // can distinguish a retained body awaiting virtual resolution from a failed submission.
         #[cfg(feature = "private-integration-clock")]
-        if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit) {
+        if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref()) {
             // Recheck the final immutable block after all adaptation, mining and native preflight.
-            // A revoked permit or a nonempty body must never consume the submitted-child journal.
-            if permit.coinbase_only
+            // A withdrawn permit or mismatched body must never consume the submitted-child journal.
+            if (permit.coinbase_only || permit.role_key_choice())
                 && (session.async_get_sink().await != permit.sink
                     || session.get_virtual_daa_score() != permit.daa
-                    || read_historical_heartbeat_permit(path).ok() != Some(permit)
-                    || !permit.allows_body(block.header.direct_parents(), &block.transactions, &block.evm_payload))
+                    || read_historical_heartbeat_permit(path).ok().as_ref() != Some(permit)
+                    || !permit.allows_template(
+                        self.flow_context.config.params.is_paid_devnet(), carrier_parent, block.header.daa_score,
+                        block.header.direct_parents(), &block.transactions, &block.evm_payload,
+                    ))
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
@@ -1177,6 +1198,27 @@ impl PalwHeartbeatMinerService {
         // the signal, and the pass reads as the shutdown it is.
         // Recheck the immutable carrier after ID recomputation. Keep any
         // one-shot intent sealed even if validation never starts.
+        #[cfg(feature = "private-integration-clock")]
+        let current_t12 = |ready: &kaspa_consensus_core::block::Block| {
+            if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref())
+                && permit.role_key_choice()
+            {
+                // Recheck after the journal write and transaction ID refresh.
+                // A changed permit leaves the pointer for the next reconciliation.
+                return permit.allows_template(
+                    self.flow_context.config.params.is_paid_devnet(), carrier_parent, ready.header.daa_score,
+                    ready.header.direct_parents(), &ready.transactions, &ready.evm_payload,
+                ) && submitted_child::read(path, permit.sink.as_bytes()).ok().flatten() == Some(ready.hash().as_bytes())
+                    && read_historical_heartbeat_permit(path).ok().as_ref() == Some(permit)
+                    && session.with_consensus_api_v1(|api| {
+                        let parents = api.get_virtual_parents();
+                        parents.len() == 1 && parents.contains(&permit.sink)
+                            && api.get_sink() == permit.sink && api.get_virtual_daa_score() == permit.daa
+                            && self.consensus_manager.is_current_consensus_v1(api)
+                    });
+            }
+            current_t12(ready)
+        };
         let submit = self.flow_context.submit_rpc_block_if_current(session, block, current_t12);
         let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await
         else {
