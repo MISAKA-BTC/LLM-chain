@@ -8,7 +8,9 @@ from testnet12_mad2_handoff import same
 from testnet12_mad2_producer import FIRST_FROM, SPAN, allocation as check_allocation, epoch
 
 
-def candidate(observations, roster, predecessor):
+def pending_census(observations, roster, predecessor):
+    """Validate a pending epoch-20 observation without conferring a Fence."""
+
     validate_model_ids(roster)
     require(len(roster) == 7 and len(observations) == 4, "expected seven models and four peers")
     peers = [who for who, _ in observations]
@@ -18,8 +20,8 @@ def candidate(observations, roster, predecessor):
         for p in peers) and all(same(s, snap) for _, s in observations), "different predecessor, peers or snapshots")
     cp = snap["point"]
     daa = cp["daa"]
-    require(uint(daa) and uint(cp["blue"]) and digest64(cp["block"]) and FIRST_FROM-SPAN <= daa < FIRST_FROM-100,
-            "no normal Fence before initial allocation")
+    require(uint(daa) and uint(cp["blue"]) and digest64(cp["block"]) and FIRST_FROM-SPAN <= daa < FIRST_FROM,
+            "not a pending allocation epoch")
     require(set(snap["models"]) == set(roster) and snap["budget"]["tipBlock"] == cp["block"]
             and snap["budget"]["epoch"]["index"] == epoch(daa)
             and snap["budget"]["nextAllocationEpochDaa"] == FIRST_FROM, "different allocation or model roster")
@@ -54,6 +56,12 @@ def candidate(observations, roster, predecessor):
         require(model in eligible and snap["models"][model]["miningAuthorized"] is True
                 and snap["models"][model]["selectedEpochAllocation"] is None
                 and uint(part["amountSompi"]) and part["amountSompi"] > 0, "unverified pending model")
+    return daa, seen
+
+
+def candidate(observations, roster, predecessor):
+    daa, seen = pending_census(observations, roster, predecessor)
+    require(daa + 100 < FIRST_FROM, "no normal Fence before initial allocation")
     return dict(prior_params=predecessor["params"], prior_schedule=predecessor["schedule"],
                 genesis=predecessor["genesis"], activation_daa=daa+100,
                 openings=[[blue, seen[blue]] for blue in sorted(seen)]+[None]*(7-len(seen)))
@@ -185,7 +193,7 @@ def observe_legacy_roll(clients, expected, roster, predecessor, before):
 def audit_legacy_roll(before, after, roster, predecessor):
     """Compare two snapshots. Absence of live reservations cannot establish non-use."""
     from testnet12_mad2_producer import UNIT, share, weight
-    candidate(before, roster, predecessor)
+    pending_census(before, roster, predecessor)
     old = before[0][1]
     require(len(after) == 4 and same([p for p, _ in before], [p for p, _ in after]),
             "peer, import or predecessor changed")

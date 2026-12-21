@@ -61,6 +61,25 @@ class History(TestCase):
     def audit(self, after):
         return history.audit_history(self.fleet(self.old), self.fleet(after))
 
+    def test_new_census_after_restart_is_evidence_only_and_keeps_all_four_identities(self):
+        from testnet12_first_lead import candidate
+        for daa in (33420, 33501):
+            snapshot = deepcopy(self.old)
+            snapshot["point"].update(daa=daa, nowDaa=daa+1, virtualDaa=daa)
+            for view in [snapshot["allocation"], snapshot["budget"], *snapshot["models"].values()]:
+                view["nowDaa"] = daa+1
+            before = self.fleet(snapshot)
+            after = self.fleet(self.promoted())
+            before[2][0]["peer"] = "after-restart"
+            with self.assertRaisesRegex(ValueError, "peer"):
+                history.audit_history(before, after)
+            after[2][0]["peer"] = "after-restart"
+            report = history.audit_history(before, after)
+            self.assertEqual(report["beforeDaa"], daa)
+            self.assertFalse(report["migrationAuthorized"] or report["signingAuthorized"])
+            with self.assertRaisesRegex(ValueError, "no normal Fence"):
+                candidate(before, self.roster, history.RC3)
+
     def test_before_only_reports_uncovered_bootstrap_and_no_forecast(self):
         before = self.fleet(self.old)
         saved = deepcopy(before)

@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from smol_admission_carriers import CLASS, REGISTRANT_BOND
-from testnet12_first_lead import audit_legacy_roll, candidate
+from testnet12_first_lead import audit_legacy_roll, pending_census
 from testnet12_mad2_first_preflight import document
 from testnet12_mad2_handoff import same
 from testnet12_mad2_models import REFERENCE
@@ -94,7 +94,7 @@ def audit_history(before, after=None):
     """Compare saved four-peer observations. The old receipt is context, not ancestry."""
     roster = sorted(row["classId"] for row in document(REFERENCE.read_bytes())["classes"])
     if after is None:
-        candidate(before, roster, RC3)  # Only reuse its census checks. Never emit a rule.
+        pending_census(before, roster, RC3)
         roll = None
     else:
         roll = audit_legacy_roll(before, after, roster, RC3)
