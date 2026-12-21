@@ -160,6 +160,75 @@ class Bootstrap(TestCase):
         self.assertFalse(out["coversEpoch19ByDaa"] or out["lifetimeNonUseConfirmed"])
         self.assertIsNone(out["targetCounts"])
 
+    def exec_report(self):
+        pin, report = self.native()
+        event = dict(block="35"*64, daa=32560, blue=131801, reservation="36"*64, fundingTransaction="39"*64,
+                     fundingIndex=2, origin="moe2ExecBound", acceptedDaa=32506, expiresAt=32560,
+                     oldRewardSompi=97, newRewardSompi=0)
+        counts = dict(reservations=0, offers=0, handoffs=0, updates=3, deletions=1, rewardReductions=1,
+                      windowReleases=1, closes=1, consumptions=0, earliestWrite=event)
+        report["execBudget"] = dict(checkedBlocks=report["checkedBlocks"], writes=4,
+                                    owners=[dict(model=audit.CLASS, counts=counts)])
+        return pin, report
+
+    def test_exec_release_only_and_unknown_bootstrap_are_distinct_from_missing_or_empty(self):
+        pin, native = self.exec_report()
+        def inspect():
+            out = audit.compare_native(self.before, pin, native)
+            self.assertFalse(out["lifetimeNonUseConfirmed"] or out["migrationAuthorized"] or out["signingAuthorized"])
+            return out["execBudget"]
+
+        native["models"] = []
+        budget = native["execBudget"]
+        self.assertEqual(inspect()["status"], "targetWriteObserved")
+        self.assertEqual(inspect()["target"]["rewardReductions"], 1)
+        budget["owners"][0]["model"] = None
+        self.assertEqual(inspect()["status"], "unattributedWrites")
+        self.assertEqual(inspect()["unattributed"]["windowReleases"], 1)
+        budget["owners"][0]["model"] = "42"*64
+        self.assertEqual(inspect()["status"], "noTargetWriteInInterval")
+        budget.update(owners=[], writes=0)
+        self.assertEqual(inspect()["status"], "noTargetWriteInInterval")
+        del native["execBudget"]
+        self.assertEqual(inspect()["status"], "missingJournal")
+
+    def test_exec_insertions_preserve_earlier_offer_clock_only_on_handoff(self):
+        pin, report = self.exec_report()
+        budget = report["execBudget"]
+        counts = budget["owners"][0]["counts"]
+        budget["writes"] += 1
+        event = counts["earliestWrite"]
+        event.update(oldRewardSompi=None, newRewardSompi=97, daa=32507, origin="fastExecBound")
+        counts["handoffs"] = 1
+        out = audit.compare_native(self.before, pin, report)
+        self.assertEqual(out["execBudget"]["target"]["handoffs"], 1)
+        event.update(origin="moe2ExecBound")
+        counts.update(handoffs=0, reservations=1)
+        with self.assertRaisesRegex(ValueError, "invalid EXEC insertion"):
+            audit.compare_native(self.before, pin, report)
+        event.update(daa=32506)
+        self.assertEqual(audit.compare_native(self.before, pin, report)["execBudget"]["target"]["reservations"], 1)
+
+    def test_exec_history_requires_full_coverage_distinct_owners_and_consistent_writes(self):
+        for scope, change in [
+            ("budget", dict(checkedBlocks=1199)), ("budget", dict(writes=5)), ("budget", dict(owners=[])),
+            ("counts", dict(rewardReductions=0)), ("counts", dict(windowReleases=5)),
+            ("counts", dict(closes=True)), ("counts", dict(consumptions=4)),
+            ("event", dict(daa=32079)), ("event", dict(acceptedDaa=32561)), ("event", dict(block="98"*64)),
+            ("event", dict(origin="attempt")), ("event", dict(oldRewardSompi=None)), ("event", dict(newRewardSompi=False)),
+        ]:
+            pin, report = self.exec_report()
+            budget = report["execBudget"]
+            counts = budget["owners"][0]["counts"]
+            {"budget": budget, "counts": counts, "event": counts["earliestWrite"]}[scope].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audit.compare_native(self.before, pin, report)
+        pin, report = self.exec_report()
+        report["execBudget"]["owners"] *= 2
+        report["execBudget"]["writes"] *= 2
+        with self.assertRaisesRegex(ValueError, "duplicate EXEC"):
+            audit.compare_native(self.before, pin, report)
+
     def test_matching_native_merged_attempt_is_one_admission_riders_are_separate(self):
         pin, native = self.native()
         replay = self.check()

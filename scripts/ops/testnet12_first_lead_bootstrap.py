@@ -18,7 +18,7 @@ import mmap
 from pathlib import Path
 import struct
 
-from testnet12_first_lead_history import CLASS, FIRST_FROM, RC3, SPAN, audit_history, document
+from testnet12_first_lead_history import CLASS, FIRST_FROM, RC3, SPAN, audit_history, document, exec_history
 from testnet12_mad2_producer import epoch
 from testnet12_mad2_handoff import same
 from testnet12_parent46 import header_bytes, keyed
@@ -348,6 +348,7 @@ def compare_native(before, pin, report, replay=None, *, after=None):
                 targetBudgetModel=CLASS, targetCounts=target,
                 targetAttributedAttempts=target["attempts"] if target else 0,
                 unattributedAttempts=report["unattributedAttempts"], unattributed=report["unattributed"],
+                execBudget=exec_history(report, CLASS),
                 earliestComparisons=links, budgetReleasesKnown=False, selectedAncestryConfirmed=False,
                 countsAdditive=False, publicRequestsRequired=0, lifetimeNonUseConfirmed=False,
                 migrationAuthorized=False, signingAuthorized=False)
