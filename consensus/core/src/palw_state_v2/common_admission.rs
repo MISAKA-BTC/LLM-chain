@@ -9,18 +9,41 @@ use crate::palw_tb1::mad2_admission::{retirement, review};
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
+// The private roster, proposal and ballot variants predate common admission.
+// Reject them at both restricted folds, independent of any fixture flags.
+fn outside_restricted_authority(update: &Qf1TerminalUpdate) -> bool {
+    use mad2_admission::control::Action;
+    match update {
+        Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)
+        | Qf1TerminalUpdate::AdmissionAuthority(_) | Qf1TerminalUpdate::AdmissionOpening(_)
+        | Qf1TerminalUpdate::AdmissionBallot { .. } => true,
+        Qf1TerminalUpdate::ModelSafety(control) => !matches!(control.control.action, Action::Stop { .. }),
+        _ => false,
+    }
+}
+
+pub(super) fn check_autonomous_authority(update: Option<&Qf1TerminalUpdate>) -> Result<(), PalwStateV2Error> {
+    let denied = match update {
+        Some(Qf1TerminalUpdate::RetirementReview(_) | Qf1TerminalUpdate::ModelRetirement(_)) => true,
+        // Markets come from the authenticated genesis list. Enrolling the
+        // committee later must never install a model or skip owner funding.
+        Some(Qf1TerminalUpdate::CommonAuthority { funded, genesis_models, .. }) => funded.is_none() || !genesis_models.is_empty(),
+        _ => update.is_some_and(outside_restricted_authority),
+    };
+    if denied {
+        return Err(PalwStateV2Error::DeltaMismatch("decision outside autonomous model authority"));
+    }
+    Ok(())
+}
+
 // New reviews cannot open at/after the cut. A rejection or certificate
 // still requires the exact selected pre-cut opening, collateral, original
 // authority, deadline and quorum. No migration-generated votes or releases.
 pub(super) fn check_migrated_authority(update: Option<&Qf1TerminalUpdate>) -> Result<(), PalwStateV2Error> {
-    use mad2_admission::control::Action;
     let denied = match update {
-        Some(Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)
-            | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::AdmissionAuthority(_)
-            | Qf1TerminalUpdate::AdmissionOpening(_) | Qf1TerminalUpdate::AdmissionBallot { .. }) => true,
-        Some(Qf1TerminalUpdate::ModelSafety(control)) => !matches!(control.control.action, Action::Stop { .. }),
+        Some(Qf1TerminalUpdate::CommonAuthority { .. }) => true,
         Some(Qf1TerminalUpdate::RetirementReview(case)) => case.opening_model().is_some(),
-        _ => false,
+        _ => update.is_some_and(outside_restricted_authority),
     };
     if denied {
         return Err(PalwStateV2Error::DeltaMismatch("decision outside migrated T12 model authority"));
