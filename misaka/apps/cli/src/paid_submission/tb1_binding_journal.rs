@@ -23,10 +23,54 @@ pub(super) fn retain(
     }
 }
 
+/// KPF01 is a binary request for the owner, never a funded transaction.
+/// Keep its original format and publish no success indication until the
+/// caller has separately rechecked the selected parent.
+pub(super) fn retain_possessions(
+    output: &Path,
+    sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
+) -> Result<usize, CliError> {
+    use std::{fs, io::Write};
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = fs::File::open(parent).map_err(error)?;
+    misaka_palw_remote::monetary_material::try_exclusive_lease(&directory).map_err(error)?;
+    match fs::symlink_metadata(output) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(error(e)),
+        Ok(_) => return Err(error("TB1 possession output already exists. Check the original before proceeding")),
+    }
+    let mut len = 0;
+    // Open the temporary output before accessing the duty keys.
+    super::persist_new(output, |file| {
+        let packet = sign()?;
+        len = packet.len();
+        file.write_all(&packet).map_err(error)
+    })?;
+    Ok(len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn possession_packet_survives_interrupted_tip_check() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("seat.kpf");
+        let packet = b"TB1KPF01\x00\xff";
+        assert_eq!(retain_possessions(&path, || {
+            assert!(retain_possessions(&path, || panic!("concurrent signing")).is_err());
+            Ok(packet.to_vec())
+        }).unwrap(), packet.len());
+        // Simulate losing the RPC response and restarting the command.
+        assert!(retain_possessions(&path, || panic!("repeated signing")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), packet);
+        let link = home.path().join("broken");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        assert!(retain_possessions(&link, || panic!("symlink target")).is_err());
+        assert!(retain_possessions(&home.path().join("missing/out"), || panic!("missing directory")).is_err());
+    }
 
     #[test]
     fn saved_before_post_sign_rpc_and_never_signs_again() {

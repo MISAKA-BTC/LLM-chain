@@ -1575,7 +1575,6 @@ pub async fn prove_tb1_keys(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
     split_terms: Option<Hash64>, proposal_path: Option<&Path>, funding: Option<&Path>,
 ) -> CliResult {
-    use std::io::Write;
     let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
@@ -1599,15 +1598,20 @@ pub async fn prove_tb1_keys(
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during binding fee preflight; no signature was made"));
     }
-    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_proposal(
-        &node.params, &view.state, assignment, seat, custody, split_terms,
-        reviewed.as_ref().map(|r| &r.proposal), reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state),
-    ).map_err(error)?;
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed while preparing TB1 possession signatures"));
+    // No RPC or await between creating all four signatures and fsync.
+    let proof_bytes = tb1_binding_journal::retain_possessions(output, || {
+        misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_proposal(
+            &node.params, &view.state, assignment, seat, custody, split_terms,
+            reviewed.as_ref().map(|r| &r.proposal), reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state),
+        ).map_err(error)
+    })?;
+    let current = node.client.get_block_dag_info().await.map_err(|e| error(format!(
+        "TB1 possession signatures saved but selected tip check failed ({e}). Recheck the original without signing again"
+    )))?;
+    if current.sink != pinned {
+        return Err(error("selected tip changed. TB1 possession signatures saved. Recheck the original without signing again"));
     }
-    persist_new(output, |file| file.write_all(&proofs).map_err(error))?;
-    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proof_bytes,
         "splitTerms":split_terms,"bindingFunding":binding_funding,"successorScheduleCommitment":reviewed.as_ref().map(|r| r.proposal.opening.commitment()),"output":output}));
     Ok(())
 }
