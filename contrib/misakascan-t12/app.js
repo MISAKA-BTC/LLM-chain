@@ -695,6 +695,25 @@ function registrySettlementView(s) {
     `<div class="kv">${rows.map(([k,v]) => `<div class="row"><div class="key">${k}</div><div class="val">${v}</div></div>`).join("")}</div>` +
     (typeof nativeReadinessView === "function" ? nativeReadinessView(s.nativeReadiness) : "");
 }
+// Attach only to registered class IDs, never line names or EVM facade IDs.
+// Bound concurrent image reads and drop detached cards after a repaint.
+async function scanModelArtwork(generation, compact) {
+  if (!window.MisakaModelNft || generation !== routeGen) return;
+  const slots = Array.from(viewFor(generation).querySelectorAll("[data-model-art]"));
+  if (!slots.length) return;
+  const sink = (await palwRead("getBlockDagInfo"))?.sink;
+  if (!sink) return;
+  let next = 0;
+  async function load() {
+    while (generation === routeGen && next < slots.length) {
+      const slot = slots[next++];
+      await window.MisakaModelNft.show(slot, palwRead, slot.dataset.modelArt, sink,
+        () => generation === routeGen && slot.isConnected, compact);
+    }
+  }
+  await Promise.all(Array.from({length: Math.min(3, slots.length)}, load));
+}
+
 async function renderRegistry() {
   const __g = routeGen;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -715,7 +734,7 @@ async function renderRegistry() {
       const name = d.name || (m && m.found && m.modelName) || "Registered model";
       const size = !c.isBaseClass && Number(c.artifactBytes) > 0 ? `${(Number(c.artifactBytes) / 1e9).toFixed(2)} GB` : null;
       return `<a class="card" href="#/models/${encodeURIComponent(id)}" style="display:block;text-align:left">
-        <b style="font-size:15px">${d.icon} ${esc(name)}</b>
+        <span${!c.isBaseClass && typeof c.classId === "string" && /^[0-9a-f]{128}$/.test(id) ? ` data-model-art="${id}"` : ""}><b style="font-size:15px">${d.icon} ${esc(name)}</b></span>
         <span style="display:block;color:var(--mut);margin:2px 0 8px">${esc(d.name ? d.sub : "Registered execution class")}${m && Number(m.nCtx) > 0 ? ` · context ${num(m.nCtx)}` : ""}</span>
         <span style="display:block">${c.isBaseClass ? "Built-in idle fallback" : `${num(c.inflightClaims || c.inflightNow || 0)} claims in flight`}</span>
         <span style="display:block;color:var(--mut)">Node-reported state: ${stateBadge(c.state)}</span>
@@ -729,6 +748,7 @@ async function renderRegistry() {
       <p style="color:var(--mut)">AI execution classes on the MISAKA network. <b>${num(cls.length)}</b> classes · <b>${num(live.length)}</b> with claims in flight. Built-in fallback is counted separately from real-model work.</p>
       ${registryProtocolView(node, r.tipDaa)}${claimRulesView()}<div class="cards">${cards || "No models reported."}</div>${tech}<div id="settleBox"></div>`;
     wireTech(paint);
+    void scanModelArtwork(__g, true);
     const s = await palwRead("getPalwSettlement", {daaScore: Number(r.tipDaa || 0)});
     if (__g !== routeGen || curSeg() !== "registry") return;
     const box = document.getElementById("settleBox");
@@ -1189,6 +1209,7 @@ async function renderModelClass(arg){
   if (curSeg() !== "models") return;
   const finalHead = `<div class="crumbs"><a href="#/">Home</a> › <a href="#/registry">Models</a> › ${esc(scanClaimClassName(classId))}</div>`;
   viewFor(__g).innerHTML = finalHead + `<h1 class="page">${esc(scanClaimClassName(classId))} <span class="dim" style="font-size:13px">model class</span></h1>
+    ${((okm && m.classId === classId) || regRow) && !regRow?.isBaseClass && /^[0-9a-f]{128}$/.test(classId) ? `<div data-model-art="${classId}"></div>` : ""}
     <div class="kv">${kv.map(x => `<div class="row"><div class="key">${x[0]}</div><div class="val">${x[1]}</div></div>`).join("")}</div>
     <h2 class="sec">Producers (${prod.size})</h2>
     <div class="note">${prod.size ? Array.from(prod, ([b, n]) => `<span class="scan-chip mono" title="${esc(b)}">${esc(short(b, 8))} · ${n} claim(s)</span>`).join("") : "No producer of this class among the bonds this page has seen (those that produced a round block in its window)."}</div>
@@ -1202,6 +1223,7 @@ async function renderModelClass(arg){
     <h2 class="sec">Claims (${claims.length}) <span class="dim" style="font-size:13px">Final / Court / Expired · rounds spent/permitted</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th class="num">Accepted DAA</th><th>Rounds</th><th>Producer</th></tr></thead>
       <tbody>${claimHtml || `<tr><td colspan="5" class="dim">no claim of this class among the known producers</td></tr>`}</tbody></table></div>`;
+  void scanModelArtwork(__g, false);
 }
 
 // ---- claim page: #/claim/<claim id>[/<executor bond>]
