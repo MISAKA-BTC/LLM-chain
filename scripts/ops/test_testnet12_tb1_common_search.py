@@ -94,3 +94,61 @@ class UnsignedSearch(unittest.TestCase):
         result = search.search(self.data, (368,), split=True)
         self.assertEqual(result["stop"], "subset_exhausted")
         self.assertIsNone(result["candidate"])
+
+    def test_cli_only_accepts_independently_pinned_worker_timing(self):
+        from dataclasses import asdict
+        from hashlib import sha256
+        from pathlib import Path
+        from subprocess import run
+        import sys
+        from tempfile import TemporaryDirectory
+
+        claim = "a"*128
+        target = timing.Workload("SmolLM2-1.7B", "b"*64, "c"*64, "d"*64, 98, 2)
+        def stage(block, *events):
+            return dict(claim=claim, selectedBlock=block*128,
+                        monotonicNs={event: i*1_000_001 for i, event in enumerate(events)})
+        record = dict(schema="paid-job-worker-events-v1", workload=asdict(target), claim=claim, stages=dict(
+            original=stage("1", "exec_observed", "producer_finished", "original_submitted"),
+            approval=stage("2", "panel_observed", "inventory_replay_finished", "approval_submitted"),
+            final=stage("3", "approval_observed", "final_submitted"),
+        ))
+
+        def pin(directory, name, doc):
+            raw = json.dumps(doc).encode()
+            path = directory/name
+            path.write_bytes(raw)
+            return str(path), sha256(raw).hexdigest()
+
+        cmd = [sys.executable, search.__file__, str(preview.E/"tb1-calendar-1220.json"),
+               "--services", "316", "--require-budget"]
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            target_pin = pin(directory, "target.json", asdict(target))
+            capture_pin = pin(directory, "capture.json", record)
+            result = run(cmd + ["--timing-target", *target_pin, "--timing-capture", *capture_pin],
+                         capture_output=True, check=True)
+            report = json.loads(result.stdout)["verification"]["timeBudget"]
+            self.assertTrue(report["fitsSuppliedBudget"])
+            self.assertFalse(report["publicTimingConfirmed"] or report["signingAuthorized"])
+            self.assertEqual(set(report["costsMs"].values()), {2})
+
+            bad_pin = capture_pin[0], "0"*64
+            result = run(cmd + ["--timing-target", *target_pin, "--timing-capture", *bad_pin],
+                         capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"digest mismatch", result.stderr)
+            result = run(cmd + ["--budget-ms", "2", "2", "2", "2", "2"], capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            report = json.loads(result.stdout)["verification"]["timeBudget"]
+            self.assertTrue(report["fitsNumericProjection"])
+            self.assertIsNone(report["fitsSuppliedBudget"])
+
+            record["workload"]["generated_tokens"] = 3
+            with self.assertRaisesRegex(ValueError, "workload mismatch"):
+                capture_pin = pin(directory, "capture.json", record)
+                timing.pinned_timing(Path(target_pin[0]), target_pin[1], Path(capture_pin[0]), capture_pin[1])
+
+            saved = preview.E/"paid-cli-557.json"
+            with self.assertRaisesRegex(ValueError, "invalid worker timing capture"):
+                timing.pinned_timing(Path(target_pin[0]), target_pin[1], saved, sha256(saved.read_bytes()).hexdigest())
