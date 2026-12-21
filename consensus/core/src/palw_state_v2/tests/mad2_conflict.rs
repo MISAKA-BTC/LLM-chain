@@ -541,7 +541,9 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
             common_admission::apply_safety(&mut b, &ballot, &control).unwrap();
         } else {
             let vote = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
-            fold_terminal_court(&mut b, Some(opening.block), &ballot, Qf1TerminalUpdate::CommonDecision(Box::new(vote))).unwrap();
+            // The accounting fixture starts at the decision fold. Only the
+            // separate quorum verifier can construct a VerifiedAdmission.
+            common_admission::record_decision(&mut b, &ballot, &vote).unwrap();
             assert!(b.state.moe3_market(model).is_some());
             assert_eq!(b.state.first_lead_market_position(model), Some(0));
             assert_eq!(b.state.bond_budget().unwrap().models.len(), initial.len() + 1);
