@@ -1,42 +1,10 @@
 #!/usr/bin/env sh
 set -eu
 
-VPS_IP="${1:-${VPS_IP:-}}"
-NETWORK="${MISAKA_NETWORK:-testnet-10}"
-WEB_PORT="${MISAKA_SETUP_PORT:-8787}"
-REMOTE_REPO="${MISAKA_REPO_DIR:-/opt/misakas}"
-REPO_URL="${MISAKA_REPO_URL:-https://github.com/MISAKA-BTC/misakas.git}"
-RUN_TESTS="${MISAKA_RUN_TESTS:-0}"
-
-if [ -z "$VPS_IP" ]; then
-  echo "Usage: $0 <VPS_PUBLIC_IP>"
-  echo
-  echo "Example:"
-  echo "  $0 203.0.113.10"
-  exit 2
-fi
-
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LOCAL_REPO=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-
-make_token() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex 24
-  else
-    date "+%s" | shasum | awk '{print $1}'
-  fi
-}
-
-TOKEN="${MISAKA_SETUP_TOKEN:-$(make_token)}"
-URL="http://${VPS_IP}:${WEB_PORT}/setup?token=${TOKEN}"
-
-echo "== MISAKA local Web UI redeploy =="
-echo "VPS:      ${VPS_IP}"
-echo "Network:  ${NETWORK}"
-echo "Port:     ${WEB_PORT}"
-echo "Local:    ${LOCAL_REPO}"
-echo "Remote:   ${REMOTE_REPO}"
-echo
+. "$SCRIPT_DIR/misaka-local-webui-common.sh"
+misaka_webui_init "${1:-}" "redeploy"
+RUN_TESTS="${MISAKA_RUN_TESTS:-0}"
 
 echo "== check remote repo and cargo =="
 ssh root@"$VPS_IP" "MISAKA_REPO_DIR='$REMOTE_REPO' bash -s" <<'REMOTE'
@@ -60,14 +28,7 @@ fi
 cargo --version
 REMOTE
 
-echo
-echo "== sync local working tree to VPS =="
-rsync -av --delete \
-  --exclude '.git' \
-  --exclude 'target' \
-  --exclude '.DS_Store' \
-  "$LOCAL_REPO"/ \
-  root@"$VPS_IP":"$REMOTE_REPO"/
+misaka_webui_sync
 
 echo
 echo "== build/install misaka CLI and restart Web UI =="
@@ -112,21 +73,4 @@ sleep 2
 tmux has-session -t misaka-setup-web
 REMOTE
 
-echo
-echo "MISAKA Setup Web UI:"
-echo "  ${URL}"
-echo
-
-if command -v open >/dev/null 2>&1; then
-  open "$URL"
-elif command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "$URL" >/dev/null 2>&1 || true
-else
-  echo "Open the URL above in your browser."
-fi
-
-echo "Remote Web UI is running in tmux session: misaka-setup-web"
-echo "To reopen or show the URL again:"
-echo "  ssh root@${VPS_IP} 'misaka --network ${NETWORK} setup web-resume'"
-echo "To stop it:"
-echo "  ssh root@${VPS_IP} 'misaka --network ${NETWORK} setup web-stop'"
+misaka_webui_open

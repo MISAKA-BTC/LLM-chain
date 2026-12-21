@@ -81,7 +81,7 @@ Options:\n  \
     --node-rpc <HOST:PORT>         Node wRPC Borsh endpoint (alias: --node-wrpc-borsh, --rpc)\n  \
     --network <NETWORK_ID>         Network id for default endpoint resolution (alias: --network-id)\n  \
     --stake-bond <TXID:INDEX>      Stake-bond outpoint to report (default: ~/.misaka/validator.toml's)\n  \
-    --config <FILE>                The validator file `misaka validator setup` wrote\n  \
+    --config <FILE>                Historical validator file (default ~/.misaka/validator.toml)\n  \
     -h, --help                     Print help\n\n\
 Global options such as --output json may be passed before `validator`."
     );
@@ -123,7 +123,7 @@ fn dns_health_name(health: u32) -> &'static str {
 async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> CliResult {
     use crate::operator::finding::paint;
     use crate::operator::profile::ValidatorToml;
-    // What `misaka validator setup` wrote fills what the flags do not say.
+    // Retain defaults from a historical validator file.
     let file = args
         .config
         .as_ref()
