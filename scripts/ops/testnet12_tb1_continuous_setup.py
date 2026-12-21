@@ -249,7 +249,10 @@ def _review(phase, plan, manifest, authority):
             require(holders.tb.uint(plan['virtualDaa']) < duty['expires_daa'], 'setup reached original expiry')
         archive = settings[i][FILES['managed-archives']]
         if stage == 0 and not duty_only:
-            authority.call('inspect', 'managed-archives', archive, canonical(archive))
+            # Pin the native identity before signing, so verify-duty can
+            # reconcile both documents without dropping the archive check.
+            checked, _ = authority.call('inspect', 'managed-archives', archive, canonical(archive))
+            identities[i]['managed-archives'] = checked['authorityId']
             outputs[i].update({name: canonical(value) for name, value in settings[i].items()})
             outputs[i][ROLE] = role
             prepare(i, DUTY, duty)

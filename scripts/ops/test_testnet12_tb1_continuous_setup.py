@@ -123,6 +123,21 @@ class ContinuousSetupTest(TestCase):
                         data = setup.canonical(dict(terms=doc['terms'], **public))
                     setup.retained(root/name, data)
 
+    def test_duty_preparation_pins_the_same_archive_and_duty_ids_as_verification(self):
+        projection, before = self.review('prepare-duty')
+        self.assertFalse(before['allSignaturesVerified'])
+        self.assertEqual(set(before['authorities']), set(range(8)))
+        for i, ids in before['authorities'].items():
+            self.assertEqual(set(ids), {setup.DUTY, 'managed-archives'})
+            archive = setup.decode(projection[i][setup.FILES['managed-archives']])
+            self.assertEqual(ids['managed-archives'], identity('managed-archives', archive))
+            request = setup.decode(projection[i][setup.DUTY + '.prepared.json'])
+            self.assertEqual(ids[setup.DUTY], request['authority_id'])
+        self.stage(1)
+        _, after = self.review(setup.VERIFY_DUTY)
+        self.assertEqual(setup.canonical(before['authorities']), setup.canonical(after['authorities']))
+        self.assertFalse(after['allSignaturesVerified'] or after['nativeAdmissionConfirmed'])
+
     def test_duty_only_preview_uses_planned_horizon_before_change_exists(self):
         self.plan['successors'] = 7
         for row in self.plan['candidates']:
