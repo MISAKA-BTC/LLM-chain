@@ -1,11 +1,13 @@
-"""Read-only TB1 batch checks for an isolated hub and seven leaves.
+"""TB1 batch checks and single-use empty permits for an isolated hub and seven leaves.
 
 The caller owns RPC connections, ClockLog objects, the session deadline,
-the original request journal and all permit and clock writes. Persist the
+the exclusive session lock, transaction permits and clock writes. Persist the
 exact pending() result before granting its transactionId. Recheck pending
 after any wait and retain the original even on a partial or failed carry.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import os
 import time
 
 import testnet12_tb1_trial_progress as progress
@@ -130,9 +132,54 @@ class Fleet:
         return dict(genesis=self.after['genesis'], peers=list(self.ids), importEpochs=list(self.epochs),
                     parent=before['sink'], virtualDaa=before['virtual'])
 
-    def pending(self, before, expected=None, *, anchor=None):
-        """Return the hub batch in ID order, or None when all eight pools are empty."""
-        require(self.fleet(synced=True) == before, 'different parent before batch')
+    @contextmanager
+    def empty_permit(self, request_dir, path, before):
+        """Use one private request directory for both empty and transaction attempts.
+
+        Hold the session lock throughout. For example::
+
+            with fleet.empty_permit(request_dir, path, before) as watch:
+                for step in range(steps):
+                    advance_bounded_clock_step()
+                    if watch.poll() is not None:
+                        break
+            result = fleet.reconcile_empty(request_dir, path, before)
+
+        Stop on Unresolved. Never upgrade or repeat this permit. Only after
+        EmptyChildConfirmed may the caller recheck pending on the new parent,
+        persist it via issue_once(request_dir / f"request-{child['sink']}.json",
+        pending) and grant that batch once. Do not sign or resend arrivals.
+        """
+        watch = _EmptyWatch(self, request_dir, path, before)
+        require(self.fleet() == before, 'different empty permit parent')
+        seen, _, _ = self._observed()
+        require(not seen and self.fleet() == before, 'pending transaction or changed empty permit parent')
+        watch.reserve()
+        with progress.permit(path, before):
+            yield watch
+
+    def reconcile_empty(self, request_dir, path, before):
+        """Observe a withdrawn empty permit. Absence of a native record never proves cancellation."""
+        watch = _EmptyWatch(self, request_dir, path, before)
+        child = watch.observe(active=False)
+        result = dict(state='Unresolved', selected=before, pending=None, resendAuthorized=False, signingAuthorized=False)
+        if child is None:
+            return result
+        watch.unused(child)
+        seen, _, _ = self._observed()
+        watch.remember(seen)
+        pending = self.pending(child) if seen else None
+        current = {row['transactionId']: row for row in pending['transactions']} if pending else {}
+        watch.remember(current)
+        for file in watch.late.iterdir():
+            require(file.suffix == '.json' and file.stem in current and current[file.stem] == progress.document(file),
+                    'missing or changed late TB1 original')
+        require(self.fleet() == child, 'changed selection after empty permit')
+        watch.confirm(child, active=False)
+        watch.unused(child)
+        return dict(result, state='EmptyChildConfirmed', selected=child, pending=pending)
+
+    def _observed(self):
         pools = self._all(_pool)
         seen, spent = {}, set()
         for pool in pools:
@@ -144,7 +191,13 @@ class Fleet:
                     spent.update(row['inputs'])
                     seen[txid] = row
         require(all(key.split(':')[0] not in seen for key in spent), 'dependent batch inputs')
-        if set(seen) != set(pools[0]):
+        return seen, spent, set(pools[0])
+
+    def pending(self, before, expected=None, *, anchor=None):
+        """Return the hub batch in ID order, or None when all eight pools are empty."""
+        require(self.fleet(synced=True) == before, 'different parent before batch')
+        seen, spent, hub = self._observed()
+        if set(seen) != hub:
             raise PendingPropagation('TB1 transaction not yet at hub')
         if expected is not None:
             require({k: row['signedHash'] for k, row in seen.items()} == expected, 'unexpected TB1 batch')
@@ -206,3 +259,98 @@ class Fleet:
 
     def receipts(self, before, child, request, selected):
         return self._review(before, child, request, selected, receipts=True)
+
+
+class _EmptyWatch:
+    """Observe arrivals even when only a leaf has the signed transaction."""
+
+    def __init__(self, fleet, directory, path, before):
+        progress.private_directory(directory)
+        progress.private_directory(path.parent)
+        require(digest64(before['sink']) and uint(before['virtual']), 'invalid empty permit parent')
+        self.fleet, self.directory, self.path, self.before = fleet, directory, path, dict(before)
+        self.request = directory / f"request-{before['sink']}.json"
+        self.late = directory / f"late-{before['sink']}"
+        self.wire = dict(coinbaseOnlySink=before['sink'], daa=before['virtual'])
+
+    def unused(self, point):
+        for name in ('request', 'carry'):
+            require(not os.path.lexists(self.directory / f"{name}-{point['sink']}.json"),
+                    'prior request on this parent requires reconciliation')
+
+    def pointer(self):
+        temporary = self.path.with_suffix('.submitted-child.tmp')
+        require(not os.path.lexists(temporary), 'incomplete native child record')
+        journal = self.path.with_suffix('.submitted-child')
+        pointer = None
+        if os.path.lexists(journal):
+            identity = journal.lstat()
+            raw = progress.read(journal, private=True)
+            after = journal.lstat()
+            require(len(raw) == 128 and os.path.samestat(identity, after) and identity.st_ctime_ns == after.st_ctime_ns,
+                    'invalid or changed native child record')
+            pointer = raw.hex()
+        require(not os.path.lexists(temporary), 'incomplete native child record')
+        return pointer
+
+    def intent(self):
+        return dict(**self.fleet._scope(self.before), before=self.before, permit=self.wire)
+
+    def reserve(self):
+        self.unused(self.before)
+        prior = self.pointer()
+        require(prior is None or prior == self.before.get('parent', '') + self.before['sink'],
+                'prior native submission requires reconciliation')
+        require(not os.path.lexists(self.path), 'active heartbeat permit')
+        progress.issue_once(self.request, self.intent())
+        self.late.mkdir(mode=0o700)
+        progress.sync_directory(self.directory)
+        require(self.pointer() == prior, 'native journal changed before empty permit')
+
+    def remember(self, seen):
+        progress.private_directory(self.late)
+        for txid, row in seen.items():
+            file = self.late / f'{txid}.json'
+            if not os.path.lexists(file):
+                progress.issue_once(file, row)
+            require(progress.document(file) == row, 'changed late TB1 original')
+
+    def check(self, active):
+        if active:
+            require(progress.document(self.path) == self.wire, 'different active heartbeat permit')
+        else:
+            require(not os.path.lexists(self.path), 'heartbeat permit still active')
+        require(progress.document(self.request) == self.intent()
+                and not os.path.lexists(self.directory / f"carry-{self.before['sink']}.json"),
+                'different empty permit request')
+
+    def confirm(self, child, *, active):
+        self.check(active)
+        require(self.pointer() == self.before['sink'] + child['sink'], 'different native child record')
+
+    def observe(self, *, active):
+        point = self.fleet.fleet()
+        self.check(active)
+        seen, _, _ = self.fleet._observed()
+        self.remember(seen)
+        if point == self.before:
+            # A native worker can still be between its last permit read and
+            # the journal write. Stay on this permit, even if the hub is busy.
+            return None
+        progress.verify_child(self.before, point)
+        self.confirm(point, active=active)
+
+        def inspect(peer):
+            body = _selected_body(peer, point)
+            header = body['header']
+            require(len(body['transactions']) == 1 and header['powAlgoId'] == 8
+                    and header['parentsByLevel'][0] == [self.before['sink']]
+                    and body['verboseData']['selectedParentHash'] == self.before['sink'], 'different empty carrier')
+        self.fleet._all(inspect)
+        require(self.fleet.fleet() == point, 'changed empty selection')
+        self.confirm(point, active=active)
+        return point
+
+    def poll(self):
+        """Return None while the original permit is outstanding, otherwise its verified empty child."""
+        return self.observe(active=True)
