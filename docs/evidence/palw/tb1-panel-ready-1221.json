@@ -1,0 +1,86 @@
+{
+  "controllerPassFix": "4a62636863",
+  "dateJst": "2026-12-21",
+  "elapsedMsAfterRestart": {
+    "EXEC": {
+      "count": 4,
+      "maximum": 57771,
+      "p50": 57252,
+      "p95": 57771,
+      "p99": 57771
+    },
+    "PANEL": {
+      "count": 4,
+      "maximum": 36821,
+      "p50": 36342,
+      "p95": 36821,
+      "p99": 36821
+    },
+    "ROLE": {
+      "count": 4,
+      "maximum": 68061,
+      "p50": 67551,
+      "p95": 68061,
+      "p99": 68061
+    }
+  },
+  "exchangeComplete": true,
+  "feesSompi": 4608000,
+  "finalVerified": false,
+  "generation": 1,
+  "interrupted": true,
+  "jointPreparationConfirmed": false,
+  "panel": {
+    "blue": 418,
+    "dealerQuorumMet": true,
+    "jointPreparationConfirmed": false,
+    "matchingPeers": 8,
+    "purpose": "PANEL",
+    "qualifiedDealers": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "readyCut": "263f478deed4c557f3952ec26cda48933461df35d2328b589b55160b58fbaecfc02dad4cba2b91f6855fec40848030b1a9418fa989c510dbf87ac7bbe5b16021",
+    "readyHolders": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "selected": "56d257eadb90fa8a129702fd3506900163fd9878a730260cc59637265193395b47cbfeaba79de7d31758697f097cacaca31e07f4c3d4d1d284dbb438d05a194e",
+    "state": "QuorumMet"
+  },
+  "profile": "isolated-316-03",
+  "publicTestnet": false,
+  "readyBatches": [
+    {
+      "accepted": 10,
+      "blue": 402,
+      "matchingPeers": 8
+    },
+    {
+      "accepted": 6,
+      "blue": 403,
+      "matchingPeers": 8
+    }
+  ],
+  "scope": "First-generation VSS and selected PANEL Ready after restart only",
+  "selectedCuts": {
+    "401": "96bf22898bbdc27a3d40d2dbb124832bf40c726e43dc277800cd10ec77db95ca6f966b7786abea9bed4417fe6b71c037e2749911de178a9d9741e567b887761d",
+    "417": "263f478deed4c557f3952ec26cda48933461df35d2328b589b55160b58fbaecfc02dad4cba2b91f6855fec40848030b1a9418fa989c510dbf87ac7bbe5b16021"
+  },
+  "sha256": {
+    "body-402.json": "8afd48138daf9265b3027ea200394afe4d00e7cfd2c23c9b21f8224cef12611f",
+    "body-403.json": "fcc0e8006dcac1341afc3c4b2501fbe0b39eefc19f7a84ceab6f9896db8f7ace",
+    "metrics418.json": "70d5ea073f0a05e94a66c48546b46e76baaa1568be5e29ae615f6fb9418a0aa4",
+    "observer-report.json": "0ae8c5bb5d0976638ec71df0218229c32d00fae205fad0abf7a919d353b52fbf",
+    "panel418.json": "55e439ebfb6ec653bdfd3c6b0023300eb7314a537974ba15a4ec75eef410fbc4",
+    "receipts-402.json": "712c0fb5c913556c6c8d211fa03e1d3e1e64515f7127a5c60aff6805da303791",
+    "receipts-403.json": "5146f676e4d8b06e17eb7404607143eb2a6490f1a46ad0cbd3c1c843267df2dd"
+  },
+  "source": "2f1b3366b87cff4d9ac1cc0004bfe2cff44aad40",
+  "unattended": false,
+  "withinWindow": true
+}
