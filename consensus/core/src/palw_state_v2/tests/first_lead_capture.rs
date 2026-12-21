@@ -356,7 +356,6 @@ fn ordinary_capacity(carves_per_daa: u64) -> (u64, Option<u64>) {
 #[ignore = "requires pinned DAA 33240 parent and four-peer opening census"]
 fn first_exec_t12_selected_parent_roll_before_fence() {
     use crate::palw_bond_budget_v1::{first_exec, first_lead::ExecHistory};
-    use super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1;
     let (bytes, root, model) = selected_parent_fixture();
     let prior = profile("T12_PRIOR_PROFILE");
     let parent = restore(&prior, &bytes, root);
@@ -398,16 +397,13 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
             block: h64(daa), subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
             ..ctx(daa, daa, state.last_point().unwrap().blue_score + 1)
         };
-        let mut b = TransitionBuilder::new(&state, params, false, false, true, false, &extras);
-        tick_bond_budget_v1(&mut b, &point).unwrap();
-        // Include the normal block's cohort bookkeeping before committing the
-        // point. No synthetic Claim or service receipt is added on this edge.
-        super::super::palw_claim_local_execution_cohort_census_v15::observe_fold_v15(&mut b, &state, &point).unwrap();
-        b.entries.push(PalwDeltaEntryV2::LastPoint { old: state.last_point, new: Some(point) });
-        b.state.last_point = Some(point);
-        super::super::palw_claim_local_execution_cohort_census_v15::finish_compact_observations_v15(&mut b);
-        let delta = PalwStateDeltaV2 { point, entries: b.entries };
-        let child = b.state;
+        // A DAA jump crosses deadlines on the captured parent. Run the empty
+        // block through normal preparation and finalization so the incremental
+        // deadline index can be compared with both restore and delta replay.
+        let (child, delta) = super::super::apply_palw_transition_v2_with_extras(
+            &state, params, &point, &[], None, false, false, true, false, &extras,
+        )
+        .unwrap_or_else(|err| panic!("empty transition at {daa}: {err:?}"));
         let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap();
         let restored = restore(&next, &bytes, child.state_root());
         assert!(f.exec_checkpoint_matches(daa, restored.bond_budget()), "checkpoint at {daa}");
