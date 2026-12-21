@@ -24,7 +24,8 @@ def candidate(observations, roster, predecessor):
             and snap["budget"]["epoch"]["index"] == epoch(daa)
             and snap["budget"]["nextAllocationEpochDaa"] == FIRST_FROM, "different allocation or model roster")
     budget = snap["budget"]
-    require(budget.get("firstLeadPool") is None and all(r["model"] in roster for r in budget["models"]),
+    require(budget.get("firstLeadPool") is budget.get("firstExecPool") is None
+            and all(r["model"] in roster for r in budget["models"]),
             "unexpected prior grant or unknown allocation model")
     for model, status in snap["models"].items():
         check_allocation(cp, status, budget, class_id=model)
@@ -114,6 +115,62 @@ def _read_fleet(clients, expected, roster, predecessor):
     return observations
 
 
+def observe_first_exec(clients, expected, profile, model, *, registration=None):
+    """Read a pinned T12 successor without requiring an ordinary assignment or its journal.
+
+    An optional unsigned paid-registration preview must name this selected
+    parent. Neither a preview nor a reserved budget is evidence of a signed Job.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from testnet12_mad2_follow import model_status
+    from testnet12_mad2_producer import EXEC_PRICE, exec_reward_room
+    from testnet12_paid_producer import _pin, _view
+
+    require(digest64(model) and len(clients) == len(expected) == 4
+            and len({p["peer"] for p in expected}) == 4, "incomplete first EXEC fleet or model")
+
+    def read(peer, pin):
+        who, cp, parents = _pin(peer, profile)
+        require(same(who, pin), "unexpected first EXEC reader")
+        authority, status = model_status(peer, model, cp, cp["virtualDaa"])
+        require(authority is not None and status["commonAdmissionActive"] is True
+                and status["effectiveAdmissionYes"] is status["marketExists"] is True
+                and status["authorized"] is status["miningAuthorized"] is True
+                and status["stopped"] is status["burnPaused"] is status["marketMigrationPending"] is False
+                and status["marketMigrationWaitingClaim"] is None, "unconfirmed model opening or mining authority")
+        view = _view(peer, "model-allocation", "")
+        room = check_allocation(cp, status, view, class_id=model)
+        funds = exec_reward_room(who, room, view, class_id=model, expected_profile=profile)
+        require("firstExecBudgetReady" in funds, "missing first EXEC profile or selected pool")
+        return dict(point=cp, parents=parents, authority=authority, modelStatus=status, budget=view,
+                    room=room, execRewardRoom=funds)
+
+    def recheck(peer, pin, data):
+        require(same(_pin(peer, profile), (pin, data["point"], data["parents"])), "first EXEC reader changed")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        readings = list(pool.map(read, clients, expected))
+        list(pool.map(recheck, clients, expected, readings))
+    result = readings[0]
+    require(all(same(r, result) for r in readings), "different first EXEC observations")
+    if registration is not None:
+        cp = result["point"]
+        preview = registration["fundingAtParent"]
+        daa = registration["candidateDaa"]
+        liability = EXEC_PRICE * 4  # T12 export cap 250 per mille.
+        require(result["execRewardRoom"]["firstExecBudgetReady"] is True
+                and registration["point"] == preview["block"] == cp["block"] and registration["class"] == model
+                and registration["ticketQualifiedPanel"] is True and same(registration["signatures"], 0)
+                and registration["fundsCommitted"] is False and preview.get("firstExecDebit") is True
+                and uint(daa) and daa >= cp["daa"] and same(preview["evaluatedAtDaa"], daa)
+                and same(preview["allocationEpoch"], epoch(daa)) and epoch(daa) == epoch(cp["daa"])
+                and same(preview["rewardSompi"], EXEC_PRICE) and preview["minimumLiabilitySompi"] == str(liability)
+                and uint(preview["bondCollateralSompi"]) and preview["bondCollateralSompi"] >= liability,
+                "inconsistent first EXEC registration preview")
+    return dict(result, model=model, matchingPeers=4, profile=profile, fundingPreviewMatched=registration is not None,
+                jobVerified=False, workerVerified=False, lifetimeNonUseConfirmed=False, signingAuthorized=False)
+
+
 def observe_fleet(clients, expected, roster, predecessor):
     observations = _read_fleet(clients, expected, roster, predecessor)
     return candidate(observations, roster, predecessor), observations
@@ -146,7 +203,7 @@ def audit_legacy_roll(before, after, roster, predecessor):
             and same(a["sequence"], 1) and same(a["effective"], prior["pending"])
             and a["pending"] is None and a["pendingPromotionDaa"] is None
             and a["pendingPromotionEpoch"] is None, "changed or unpromoted assignment")
-    require(set(s["models"]) == set(roster) and budget.get("firstLeadPool") is None
+    require(set(s["models"]) == set(roster) and budget.get("firstLeadPool") is budget.get("firstExecPool") is None
             and all(r["model"] in roster for r in budget["models"])
             and same(s["opening"], old["opening"]), "market history or pool changed")
     for model, status in s["models"].items():
