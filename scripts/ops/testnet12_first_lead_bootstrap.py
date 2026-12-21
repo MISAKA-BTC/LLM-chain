@@ -1,19 +1,25 @@
-"""Read-only SmolLM2 bootstrap audit, RC3. Supply four pinned RPC adapters.
+"""Offline SmolLM2 RC3 diagnostics. No public requests.
 
-observe_fleet(clients, before) only reads. Replay the same calls offline with
-a saved epoch-20 census and four JSONL streams, one per peer in census order.
-Each line is {"method": ..., "params": ... or null, "result": ...}. Peer 0
-supplies the complete claims tables committed by the four matching headers.
-Neither a missing claim nor a carrying block establishes lifetime non-use.
+Prefer one stopped-DB --lead-history 32080 scan through the selected pin.
+Supply its PIN and lead-history.json via --native. Optionally replay four
+existing JSONL streams, in epoch-20 census order, one object per line:
+{"method": ..., "params": ... or null, "result": ...}. Only peer 0 needs
+claims tables, committed by all four headers. Never add the sources' counts.
+Use --after for a saved legacy-roll census matching the archive tip. Use
+--execution INPUT PROFILE BINARY FULL_COMMIT to check the stopped-DB receipt
+and preservation record beside the report. No file named inside an input
+is opened. The expected commit and the independent pin come from the caller.
 """
 import argparse
 from contextlib import ExitStack
 from hashlib import sha256
 import json
+import mmap
 from pathlib import Path
 import struct
 
-from testnet12_first_lead_history import CLASS, FIRST_FROM, SPAN, audit_history, document
+from testnet12_first_lead_history import CLASS, FIRST_FROM, RC3, SPAN, audit_history, document
+from testnet12_mad2_producer import epoch
 from testnet12_mad2_handoff import same
 from testnet12_parent46 import header_bytes, keyed
 from testnet12_parent46_signatures import DOMAIN, ML_PUBLIC_KEY_BYTES, ML_SIGNATURE_BYTES, attempt_id
@@ -22,7 +28,9 @@ from testnet12_registrant_observation import digest
 from paid_devnet_resume import wire_bytes
 from palw_fleet_pin import identity, selected
 from testnet12_reopen_claims import _parent_rows
+from testnet12_offline_db_migration import check_lead_history, exact_hex, only_fields
 
+EPOCH19 = FIRST_FROM - 2 * SPAN
 OPEN = 32506
 END = FIRST_FROM - SPAN
 # Pinned RC3 decision in the 33,278 census listed in first-lead-history.md.
@@ -69,7 +77,7 @@ def _claim(raw):
     daa = struct.unpack_from("<Q", raw, pos + 140)[0]
     blue_pos = pos + 149 + raw[pos+148] * 8
     require(len(raw) >= blue_pos + 72, "missing claim acceptance")
-    return dict(model=raw[pos:pos+64].hex(), source="freePrompt" if raw[0] else "attempt",
+    return dict(classId=raw[pos:pos+64].hex(), source="freePrompt" if raw[0] else "attempt",
                 daa=daa, blue=struct.unpack_from("<Q", raw, blue_pos)[0],
                 carrier=raw[blue_pos+8:blue_pos+72].hex())
 
@@ -88,7 +96,7 @@ def _claims(peer, h):
     found = {}
     for row in reply["rows"]:
         value = _claim(wire_bytes(row["value"]))
-        if value["model"] == CLASS:
+        if value["classId"] == CLASS:
             found[wire_bytes(row["key"]).hex()] = value
     return root, found
 
@@ -138,6 +146,7 @@ def _window(peer, start, anchor, read_claims):
     selected_ids = set(route)
     prev = None
     headers, roots, attempts, claims, sides = [], [], [], {}, set()
+    baseline, present, disappeared = {}, set(), {}
     for key in route:
         h, v, attempt = _header(peer, key, True)
         if prev is None:
@@ -156,10 +165,22 @@ def _window(peer, start, anchor, read_claims):
             # itself supplies the baseline, the first epoch-20 child closes coverage.
             root, current = _claims(peer, h)
             roots.append(root)
+            # A missing Claim in the next committed post-state is observable.
+            # Its budget may have been released, consumed or moved separately.
+            for cid in present.difference(current):
+                disappeared.setdefault(cid, prev["block"])
+            present = set(current)
             for cid, item in current.items():
                 require(item["daa"] <= prev["daa"] and item["blue"] <= prev["blue"], "future claim")
+                # The opening header commits pre-existing claims. Never fold those
+                # into the in-window admissions, even at the same DAA.
+                if len(headers) == 1:
+                    baseline[cid] = item
+                if cid in baseline:
+                    require(item == baseline[cid], "changed pre-opening claim")
+                    continue
                 if cid not in claims:
-                    require(len(headers) == 1 or (item["daa"], item["blue"]) == (prev["daa"], prev["blue"]),
+                    require((item["daa"], item["blue"]) == (prev["daa"], prev["blue"]),
                             "missing earlier claim observation")
                     claims[cid] = dict(item, firstObservedAt=prev["block"])
                 require(all(claims[cid][k] == val for k, val in item.items()), "claim identity changed")
@@ -178,18 +199,25 @@ def _window(peer, start, anchor, read_claims):
     require(prev and prev["daa"] < END <= daa, "missing boundary child")
     return (dict(opening=start["block"], openingParent=opening_parent, anchor=anchor["block"], pathSha256=digest(route),
                  headerAndMergeSha256=digest(headers), transitions=len(headers)-1, sideHeaders=len(sides),
+                 openingParentSameDaa=opening_parent["daa"] == OPEN, selectedPathLength=len(route),
                  lastEpoch19=prev, boundaryChild=key, boundaryDaa=daa, targetCarriers=attempts),
-            dict(claimRootsSha256=digest(roots), claimSnapshots=len(roots), targetClaims=claims))
+            dict(claimRootsSha256=digest(roots), claimSnapshots=len(roots), targetClaims=claims,
+                 preOpeningClaims=baseline, firstAbsentAfterPresence=disappeared,
+                 budgetReleasesKnown=False))
 
 
-def observe_fleet(clients, before):
-    """Caller supplies authenticated read adapters in the same order as the census."""
+def _census(before):
     report = audit_history(before)
-    require(len(clients) == 4 and any(m["model"] == CLASS for m in report["models"]), "wrong fleet or model")
+    require(any(m["model"] == CLASS for m in report["models"]), "wrong fleet or model")
     s = before[0][1]
     start = next(r for r in s["opening"] if r["model"] == CLASS)
     require(start["block"] == OPENING_BLOCK and start["blue"] == 131798, "different SmolLM2 decision")
-    anchor = s["point"]
+    return start, s["point"]
+
+
+def _replay(clients, before):
+    start, anchor = _census(before)
+    require(len(clients) == 4, "four reply streams required")
 
     def pin(peer, expected):
         require(same(identity(peer), expected), "changed peer or import")
@@ -207,7 +235,14 @@ def observe_fleet(clients, before):
         item = evidence["targetClaims"].get(record["claim"])
         record["sameClaimAndCarrierObserved"] = bool(item and item["source"] == "attempt"
             and item["carrier"] == record["carrier"] and item["firstObservedAt"] == record["acceptingCandidate"])
-    return dict(**common, **evidence, headerPeers=4, claimTablePeers=1, model=CLASS,
+    # Per peer: 2 x (identity + anchor) = 6, opening parent = 1, then
+    # selected and side headers plus at most one page per selected edge.
+    # Only peer 0 reads H claims tables. Red headers cannot be bounded by Blue.
+    h = evidence["claimSnapshots"]
+    maximum = 4 * (7 + h + common["sideHeaders"] + common["selectedPathLength"] - 1) + h
+    return dict(**common, **evidence, headerPeers=4, claimTablePeers=1, classId=CLASS,
+                savedReplyUpperBound=maximum, publicRequestsRequired=0,
+                claimBudgetOriginsKnown=False, countsAdditive=False,
                 missingEvidence=["nativeBudgetRowsAndReleases", "artifactToModelHistory",
                                  "sameTransitionRemovalAndNonClaimReservations", "otherEpochs"],
                 lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False)
@@ -216,25 +251,185 @@ def observe_fleet(clients, before):
 class SavedPeer:
     def __init__(self, stream):
         self.stream = stream
+        self.count = 0
 
     def call(self, method, params=None):
         line = self.stream.readline()
+        self.count += 1
         require(line, "missing saved RPC reply")
         item = document(line)
         require(item["method"] == method and same(item["params"], params), "mismatched saved RPC request")
         return item["result"]
 
 
-if __name__ == "__main__":
+def replay_fleet(streams, before):
+    """Read recorded JSONL, never pass live RPC adapters to the walker."""
+    peers = [SavedPeer(stream) for stream in streams]
+    result = _replay(peers, before)
+    require(all(not peer.stream.readline() for peer in peers), "unconsumed RPC replies")
+    result["savedReplyCount"] = sum(peer.count for peer in peers)
+    require(result["savedReplyCount"] <= result["savedReplyUpperBound"], "excess reply coverage")
+    return result
+
+
+def check_anchor(anchor, pin):
+    require(all(same(anchor.get(k), pin[k]) for k in ("block", "parent", "daa", "blue", "utxoCommitment"))
+            and pin["parentStateRoot"] == anchor.get("palwCommitment"), "different anchor commitments")
+
+
+def compare_native(before, pin, report, replay=None, *, after=None):
+    """Reuse the stopped-DB receipt validator. An archive can have a different tip.
+
+    The native aggregate reports *only the earliest* Attempt per budget model.
+    Its merged count is a subset, Riders have no individual IDs, and the
+    direct claims table identifies a class, not the allocation owner.
+    """
+    start, anchor = _census(before)
+    only_fields(pin, (*RC3, "block", "parent", "daa", "blue", "utxoCommitment", "parentStateRoot", "vestingStateRoot"),
+                "independent pin")
+    require(all(pin[k] == v for k, v in RC3.items()) and pin["block"] != pin["parent"]
+            and all(uint(pin[k]) and pin[k] > 0 for k in ("blue", "daa"))
+            and all(digest64(pin[k]) for k in ("block", "parent", "vestingStateRoot", "utxoCommitment",
+                                              "parentStateRoot")), "invalid RC3 archive pin")
+    first = report["firstDaa"]
+    require(uint(first) and first > 0, "invalid history start")
+    check_lead_history(report, pin, first)
+    shared = pin["block"] == anchor["block"]
+    if shared:
+        check_anchor(anchor, pin)
+    if after is not None:
+        audit_history(before, after)
+        check_anchor(after[0][1]["point"], pin)
+    if replay is not None:
+        require(replay["opening"] == start["block"] and replay["anchor"] == anchor["block"]
+                and replay["classId"] == CLASS, "different saved replay")
+    links = []
+    target = None
+    for row in report["models"]:
+        counts = row["counts"]
+        if row["model"] == CLASS:
+            target = counts
+        event = counts["earliestAttempt"]
+        if event is None:
+            continue
+        require(not event["dedicatedDebit"] and event["epoch"] == epoch(event["daa"]),
+                "unexpected debit under legacy RC3")
+        if row["model"] != CLASS and event["class"] != CLASS:
+            continue
+        match = "noSharedReplay"
+        if shared and replay is not None:
+            if event["blue"] < start["blue"] or event["daa"] >= END:
+                match = "outsideOpeningWindow"
+            elif event["class"] != CLASS:
+                match = "differentClaimClass"
+            else:
+                claim = replay["targetClaims"].get(event["claim"])
+                match = "notInPostState"
+                if claim is not None:
+                    require(claim["source"] == "attempt" and claim["firstObservedAt"] == event["acceptedBlock"]
+                            and claim["carrier"] == event["carryingBlock"] and claim["daa"] == event["daa"]
+                            and claim["blue"] == event["blue"], "different earliest acceptance")
+                    match = "sameAdmission"
+        absent = replay["firstAbsentAfterPresence"].get(event["claim"]) if match == "sameAdmission" else None
+        links.append(dict(budgetModel=row["model"], claimClass=event["class"], claim=event["claim"],
+                          match=match, firstAbsentAt=absent))
+    if shared and replay is not None:
+        # Every new Attempt in the common post-state interval must fit in
+        # the archive totals, whatever its class-to-budget attribution.
+        observed = sum(row["source"] == "attempt" and row["daa"] >= first
+                       for row in replay["targetClaims"].values())
+        total = report["unattributedAttempts"] + sum(row["counts"]["attempts"] + row["counts"]["riders"]
+                                                    for row in report["models"])
+        require(observed <= total, "saved admissions exceed stopped-DB history")
+    return dict(scope="offlineSelectedHistory", firstDaa=first, throughDaa=pin["daa"],
+                checkedBlocks=report["checkedBlocks"], historyDigest=report["historyDigest"],
+                coversEpoch19ByDaa=first <= EPOCH19 and pin["daa"] >= END,
+                sharedCensusAnchor=shared, afterCensusMatched=after is not None,
+                targetBudgetModel=CLASS, targetCounts=target,
+                targetAttributedAttempts=target["attempts"] if target else 0,
+                unattributedAttempts=report["unattributedAttempts"], unattributed=report["unattributed"],
+                earliestComparisons=links, budgetReleasesKnown=False, selectedAncestryConfirmed=False,
+                countsAdditive=False, publicRequestsRequired=0, lifetimeNonUseConfirmed=False,
+                migrationAuthorized=False, signingAuthorized=False)
+
+
+def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commit):
+    """Bind already saved artifacts without opening the DB or executing the binary."""
+    exact_hex(commit, 40, "expected full execution commit")
+    require(not (run / "failed.json").exists(), "failed archive run")
+    receipt = document((run / "receipt.json").read_bytes())
+    preserved = document((run / "preserved.json").read_bytes())
+    source = inputs.read_bytes()
+    cfg = document(source)
+    report = document(report_bytes)
+    manifest = exact_hex(cfg.get("backupManifestSha256"), 64, "backup manifest")
+    expected = dict(schema="misaka.selected-lead-history/v1", activationAllowed=False, ledgerWrites=False,
+                    inputSha256=sha256(source).hexdigest(), sourceManifestSha256=manifest,
+                    pinSha256=sha256(pin_bytes).hexdigest(), reportSha256=sha256(report_bytes).hexdigest(),
+                    profileSha256=sha256(profile.read_bytes()).hexdigest(),
+                    binarySha256=exact_hex(cfg.get("binarySha256"), 64, "archive binary"))
+    for key in ("scope", "firstDaa", "historyDigest", "checkedBlocks", "priorBlock", "priorDaa", "unattributedAttempts"):
+        expected[key] = report[key]
+    require(all(same(receipt.get(k), v) for k, v in expected.items())
+            and all(cfg.get(k) == expected[k] for k in ("pinSha256", "profileSha256")),
+            "different stopped-DB execution receipt")
+    namespace = preserved.get("namespace")
+    require(preserved.get("manifestSha256") == manifest
+            and all(uint(preserved.get(k)) and preserved[k] > 0 for k in ("bytes", "files"))
+            and isinstance(namespace, dict) and namespace.get("backupReadOnly") is True
+            and namespace.get("interfaces") == ["lo"]
+            and all(isinstance(namespace.get(side), dict)
+                    and all(isinstance(namespace[side].get(k), str) and namespace[side][k] for k in ("net", "mnt"))
+                    for side in ("parent", "child"))
+            and all(namespace["parent"][k] != namespace["child"][k] for k in ("net", "mnt")),
+            "different archive preservation record")
+    # Check the exact image whose SHA-256 the wrapper recorded. Never use a
+    # package version, the helper checkout HEAD or the node's commit here.
+    with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        require(len(image) >= 64 and image[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", image, 18)[0] == 62
+                and sha256(image).hexdigest() == expected["binarySha256"] and image.find(commit.encode("ascii")) >= 0,
+                "different archive image or missing embedded full commit")
+    return dict(sourceCommit=commit, binarySha256=expected["binarySha256"], inputSha256=expected["inputSha256"],
+                pinSha256=expected["pinSha256"], reportSha256=expected["reportSha256"], manifestSha256=manifest)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carriage", type=Path, help="optional saved 33,240 parent.bin for separate marker scan")
+    parser.add_argument("--native", type=Path, nargs=2, metavar=("PIN", "REPORT"))
+    parser.add_argument("--after", type=Path, help="optional saved epoch-21 census matching the archive pin")
+    parser.add_argument("--execution", nargs=4, metavar=("INPUT", "PROFILE", "BINARY", "FULL_COMMIT"))
     parser.add_argument("census", type=Path)
-    parser.add_argument("streams", type=Path, nargs=4)
-    args = parser.parse_args()
+    parser.add_argument("streams", type=Path, nargs="*")
+    args = parser.parse_intermixed_args(argv)
+    if (args.after or args.execution) and not args.native:
+        parser.error("--after and --execution require --native PIN REPORT")
+    if len(args.streams) not in (0, 4) or not (args.native or args.streams):
+        parser.error("provide --native PIN REPORT and/or four saved reply streams")
+    before = document(args.census.read_bytes())["observations"]
     with ExitStack() as stack:
-        peers = [SavedPeer(stack.enter_context(p.open("rb"))) for p in args.streams]
-        result = observe_fleet(peers, document(args.census.read_bytes())["observations"])
-        require(all(not peer.stream.readline() for peer in peers), "unconsumed RPC replies")
+        streams = [stack.enter_context(p.open("rb")) for p in args.streams]
+        replay = replay_fleet(streams, before) if streams else None
+        result = dict(savedClaims=replay, publicRequestsRequired=0, migrationAuthorized=False,
+                      signingAuthorized=False, lifetimeNonUseConfirmed=False, execution=None)
+        if args.native:
+            pin, report = (p.read_bytes() for p in args.native)
+            after = document(args.after.read_bytes())["observations"] if args.after else None
+            result["native"] = compare_native(before, document(pin), document(report), replay, after=after)
+            if args.execution:
+                inputs, profile, binary, commit = args.execution
+                result["execution"] = check_execution(args.native[1].parent, pin, report,
+                                                      Path(inputs), Path(profile), Path(binary), commit)
+        else:
+            # Keep the original four-stream CLI shape. Its legacy "model"
+            # field is the Claim class, never a verified budget owner.
+            result = dict(replay, model=replay["classId"])
+            result["targetClaims"] = {cid: dict(row, model=row["classId"])
+                                      for cid, row in replay["targetClaims"].items()}
         if args.carriage:
             result["retainedMarkers"] = retained_markers(args.carriage.read_bytes())
         print(json.dumps(result, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
