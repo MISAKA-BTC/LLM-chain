@@ -32,11 +32,12 @@ KATs, sighash vectors, wallet test vectors — that predate PALW and cannot be a
 genesis set. Excluding them is a judgement, stated here rather than hidden in a regex.
 
 **How the baseline was classified.** The five MOVES entries are measured, not assumed: each one
-went red in this cut's own run when the derive tree and the class set moved. The rest are
+went red in this cut's own run when the derive tree and the class set moved. The other original entries are
 baselined FROZEN on the same evidence — they carry frozen literals and did NOT go red in that
 run. That is real evidence and it is not proof: a pin with no test wired to it would sit in the
 frozen list looking innocent. Which is the same defect one layer up, and is why this file says so
-instead of implying otherwise.
+instead of implying otherwise. Later entries classified by reading their consumers are marked
+separately in FROZEN.
 
     usage:  python3 scripts/ci/check-repin-enumeration.py            # check
             python3 scripts/ci/check-repin-enumeration.py --list     # print the derived re-pin set
@@ -180,6 +181,12 @@ FROZEN = [
     "misaka/palw/sdk/tests/improve_composite_node.rs",
     "misaka/palw/sdk/tests/improve_composite_scale.rs",
     "misaka/palw/sdk/tests/improve_composite_tools.rs",
+    # Reviewed separately in docs/maintenance/audit-repin-1221.md. These are
+    # inputs independent of the shipped genesis, never expected chain IDs.
+    "consensus/core/src/config/drill.rs",  # Scalar bound and test salt.
+    "consensus/core/src/config/paid_devnet/profile_identity_tests.rs",  # Deliberately wrong IDs.
+    "consensus/core/src/config/params/pq_fence/market.rs",  # Mock EVM accounts.
+    "consensus/core/src/config/private_population.rs",  # Two independent test salts.
 ]
 
 
