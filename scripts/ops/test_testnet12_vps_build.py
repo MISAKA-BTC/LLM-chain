@@ -1,3 +1,5 @@
+import subprocess
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
 import testnet12_vps_build as vps
@@ -65,3 +67,18 @@ class Build(unittest.TestCase):
             self.execute()
         terminate.assert_called_once()
         self.assertEqual(self.actions(), ['stop', 'start'])
+
+
+class BuildJobs(unittest.TestCase):
+    def test_parallelism_with_recovery_reserve(self):
+        script = Path(__file__).with_name('testnet12_vps_jobs.sh')
+        for cores, mib, expected in ((8, 19456, 8), (8, 18432, 8), (8, 13312, 4),
+                                     (8, 8192, 1), (3, 21504, 3), (8, 8191, None)):
+            with self.subTest(cores=cores, available_mib=mib):
+                result = subprocess.run(
+                    ['bash', '-euc', 'source "$1"; build_job_limit "$2" "$3"',
+                     'test', str(script), str(cores), str(mib * 1024)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1 if expected is None else 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), '' if expected is None else str(expected))
