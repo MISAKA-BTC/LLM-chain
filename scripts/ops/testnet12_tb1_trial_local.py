@@ -22,6 +22,7 @@ import time
 
 import mac_paid_devnet_genesis as genesis
 from misaka_wrpc_json import WsRpc
+from testnet12_role_recovery import node_stack_prefix
 import testnet12_tb1_isolated_holders as holders
 import testnet12_tb1_isolated_rules as isolated
 from testnet12_tb1_continuous_setup import decode, read
@@ -276,11 +277,57 @@ def observe(root):
     return dict(output=str(output), **result['cut'])
 
 
+def exit_detail(logs, number, proc, code):
+    log = logs/f'node-{number}.log'
+    reason = f'exit {code}'
+    if code < 0:
+        try:
+            reason += f' ({signal.Signals(-code).name})'
+        except ValueError:
+            pass
+    try:
+        with log.open('rb') as stream:
+            stream.seek(max(0, stream.seek(0, os.SEEK_END)-8192))
+            tail = stream.read(8192).lower()
+        if b'stack overflow' in tail or b'overflowed its stack' in tail:
+            reason += ', stack overflow'
+    except OSError:
+        pass
+    return f'node-{number} PID {proc.pid} {reason}, log {log}'
+
+
+def stop_nodes(active, logs):
+    exits, issues = [], []
+    for number, proc in enumerate(active, 1):
+        try:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+        except OSError as err:
+            issues.append(f'node-{number} interrupt failed: {err}')
+    for number, proc in enumerate(active, 1):
+        try:
+            try:
+                code = proc.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                code = proc.wait(timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            code = None
+            issues.append(f'node-{number} PID {proc.pid} shutdown unconfirmed: {err}')
+        exits.append(code)
+        if code:
+            issues.append(exit_detail(logs, number, proc, code))
+    return exits, issues
+
+
 def run(root, timeout, *, heartbeat=False):
     require(timeout > 0, 'a positive shutdown deadline is required')
     cfg, _, after = load_session(root, launch=True)
     if heartbeat:
         require(after['build'].get('privateIntegrationClock') is True, 'heartbeat requires the private clock build')
+    # RUST_MIN_STACK affects Rust workers. The main thread inherits the soft
+    # stack limit at exec. Raise it in each Darwin child only, preserving PID.
+    prefix = node_stack_prefix()
     free_ports(cfg)
     require(not (root/'STOP').exists() and all(not os.path.lexists(root/f'node-{i+1}'/'db') for i in range(4)),
             'stopped session or prior database')
@@ -296,31 +343,44 @@ def run(root, timeout, *, heartbeat=False):
     started = time.monotonic()
     shutdown = False
 
+    class StopRequested(Exception):
+        pass
+
     def stop_requested(*_):
         nonlocal shutdown
         shutdown = True
 
     def check():
         space(root)
-        require(all(proc.poll() is None for proc in active), 'private node exited')
+        for number, proc in enumerate(active, 1):
+            code = proc.poll()
+            if code is not None:
+                phase = 'operation' if ready else 'startup'
+                raise RuntimeError(f'private node exited during {phase}: {exit_detail(logs, number, proc, code)}')
         if time.monotonic()-started >= timeout:
             raise TimeoutError('private session deadline')
         if shutdown or (root/'STOP').exists():
-            raise InterruptedError('stop requested')
+            raise StopRequested
 
     prior = {sig: signal.signal(sig, stop_requested) for sig in (signal.SIGINT, signal.SIGTERM)}
     ready = False
+    failure = None
     try:
         for i in range(4):
             check()
             home = root/f'node-{i+1}'
             argv, env = launch_settings(root, cfg, i, origin)
             require(not os.path.lexists(logs/'heartbeat-permit.json'), 'unexpected permit before connection')
-            with (logs/f'node-{i+1}.log').open('xb') as out:
-                proc = subprocess.Popen(argv, cwd=home, env=env, start_new_session=True,
-                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
-                active.append(proc)
-            retained(logs/f'node-{i+1}.json', canonical(dict(pid=proc.pid, argv=argv)))
+            log = logs/f'node-{i+1}.log'
+            try:
+                with log.open('xb') as out:
+                    proc = subprocess.Popen(prefix + argv, cwd=home, env=env, start_new_session=True,
+                                            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+                    active.append(proc)
+            except OSError as err:
+                err.add_note(f'node-{i+1} startup failed, log {log}')
+                raise
+            retained(logs/f'node-{i+1}.json', canonical(dict(pid=proc.pid, argv=argv, stackPrefix=prefix)))
         ids = connect(cfg, after, check)
         check()
         snapshot = dict(genesis=after['genesis'], peers=ids, ports=cfg['ports'], pids=[p.pid for p in active],
@@ -332,23 +392,27 @@ def run(root, timeout, *, heartbeat=False):
         while True:
             check()
             time.sleep(1)
-    except InterruptedError:
-        if not shutdown and not (root/'STOP').exists():
-            raise
+    except StopRequested:
+        pass
+    except BaseException as err:
+        failure = err
+        raise
     finally:
-        for proc in active:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-        for proc in active:
-            try:
-                proc.wait(timeout=90)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-        for sig, handler in prior.items():
-            signal.signal(sig, handler)
-        exits = [proc.wait(timeout=60) for proc in active]
-        retained(root/'stopped.json', canonical(dict(exits=exits, connected=ready)))
-        require(all(code == 0 for code in exits), 'unclean private node shutdown')
+        try:
+            exits, issues = stop_nodes(active, logs)
+            record = dict(exits=exits, connected=ready)
+            if issues:
+                record['diagnostics'] = issues
+            retained(root/'stopped.json', canonical(record))
+            if issues:
+                raise RuntimeError('unclean private node shutdown: ' + ' | '.join(issues))
+        except Exception as cleanup:
+            if failure is None:
+                raise
+            failure.add_note(f'Shutdown diagnostics: {cleanup}')
+        finally:
+            for sig, handler in prior.items():
+                signal.signal(sig, handler)
     return dict(stopped=True, connected=ready, exits=exits)
 
 
