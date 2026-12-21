@@ -3475,6 +3475,9 @@ async fn submit_connected(
         if closes.next().is_some() {
             return Err(error("signed stage contains multiple EXEC closes"));
         }
+        producer_exec::check_exec_inputs(
+            native.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)), &Default::default(),
+        )?;
         let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
             .map_err(|e| error(format!("invalid EXEC close: {e:?}")))?;
         let round = &close.closure.round;
