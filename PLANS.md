@@ -1,5 +1,30 @@
 # 実装計画と進捗
 
+## 2026-12-21 13:09 JST 公開Final引継ぎ後の照合
+
+公開Testnet12の3台は13:07にselected DAA 33,422、Blue 133,652、SmolLM2認可あり、配賦予定33,520で一致。Linux配布用ビルドは前担当から引き継ぎ継続。公開4台の復帰、署名、配備、発効、Job、Claim、Finalは未確認。公開用の新規署名・台帳変更操作は実施していない。通常の将来Fence（直前の正規4台一致＋100）では初回Lead V3の厳密な33,520前の条件に間に合わない。遡及せず、発効後に通常経路の配賦と債務を再観測する。EXECの通常報酬枠444,562,014,000 sompi、正規見積、liability、準備済み役務、選出資料を別々に確認する。初回Attempt可否を有償EXECの判定に転用しない。
+
+### 隔離316候補の段階別結果
+
+通常Courtの新規有償devnet-1、非GC2、非FastFinal、ノードとCLIは16ca53a05c。公開固有のsuite、日程、初回権には転用しない。最初の会期は起動時スタック不足で終了。別の新規会期でDarwinノードの主スレッド上限を設定。初期の接続・選択ブロック再配送に操作を含むため、一連の無人実証には数えない。
+
+- 4台で同一の選択親を起点とし、前任3席による初回復旧をDAA 145、Blue 292で受理確認。Blue 300までに4つの役務鍵を受理。初回の分割取引はRPCのis_orphan表記差で中断したため、既存の署名原本とpoolを照合して再署名・再送信せず回収。ブロック収容と後続の選択受理を分けた。
+- Blue 308、DAA 153、virtual 154で8席に各16件、合計128件の独立した支払入力を確認。8席の役務・費用・継続委任署名をネイティブCLIで検証。4台を新規DBから同期し8台で選択親、役務、UTXOの一致を検査。全台通常停止後に同一DB、同一時計原点で再起動し、全8台の受信プロセスと4席の役務準備を確認。
+- PythonのRPC修正はdc1115546c（同等3094600f85）、8台の取引照合は81e78555a9。実行時には対象ファイルを作業ツリー外の専用領域から読み込んだ。端末の手順は隔離会期固有。後継世代、再編、公開BFTや公開Finalを証明しない。
+
+保管済みの隔離原票を以下のSHA256で識別する。原本や署名用の資料は配布しない。
+
+| 対象 | SHA256 |
+|---|---|
+| 隔離設定 after.json | 8316a926002a38fc479c236bbe40e818dbacd50a3686c5644b86ef685e1e7a25 |
+| 初回復旧と鍵受理 submitted-and-confirmed.json | 5d364edcf468c5d6bc76b59e0a63d066ef8108e7255737132dad02b980a58192 |
+| 後継候補の分割 accepted-7.json | 69b79779bd5bc7e5b7d22cca6e9cb6914eb2bdbba30abd51210bf747e7a3c1e8 |
+| 8席の署名検査 verify.json | 331949a6c3afea8e2e7daf5683c74f47dba2114a9379a39c828ea90cb854bc6c |
+| IBD照合参照 readers-ready.json | b2c9cce3fad9b0ccbbc51271b8311366473110abcf64de2bfe092a746dbbef76 |
+| 再起動後の8台 observer-report.json | 653596aba3ea76d7d2b9d5f09df32fd11c9adf139e8fcad6cadfb3c224ae138a |
+
+13:10 JST の稼働3台はDAA 33,423、Blue 133,654で一致。統合候補 `ad2ae84f42` に[公開役務費の監査](docs/maintenance/tb1-public-funding-1221.md)、隔離8台の取引検査と通常IndividualのEXEC署名予約前のPANEL候補支払先検査を統合。TB1日程・隔離会期・継続委任・初回枠履歴等のPython回帰106件成功。CLI変更3ファイルはRust構文確認済み。型検査・実行試験は未実施。隔離第1世代はBlue 380時点で役務資料交換にタイムアウトがあり、PANELの期限内の完了と後継への移行は未検証。
+
 12月20日 [Mainnet必須機能の統合表](docs/maintenance/testnet12-mainnet-integration.md)。公開Testnet12で初回配賦DAA 33,520の両枠予約と最初の有償Finalを優先し、後続の経済・市場・認証を同じ網で実証する。両更新とも未配備。
 
 [公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い104件を照合。Blue 1,644でDAA 821となりROLE確定条件を満たさず停止。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
