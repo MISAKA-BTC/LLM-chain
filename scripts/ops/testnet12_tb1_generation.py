@@ -17,6 +17,10 @@ PURPOSES = ("EXEC", "PANEL", "ROLE")
 DECISION_BYTES = 1 + 4 + 8 + 64 + 4 + 3 * 64 + 1 + 400
 
 
+# Native TB1RST01 row and table/key/value framing.
+RESTART_BYTES = 1 + 4 + 8 + 64 + 4 + 5 * 64 + 6 * 8 + 1
+
+
 def review(proposal, terms, rules, identity, profile, *, indexed):
     """Refuse an old contract, a different network or a release row that no longer fits."""
     tb.fields(terms, "next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates")
@@ -36,7 +40,7 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
     tb.check_public_carriers(profile, dict(rounds={
         p: dict(vssAndFreezeBlue=cuts) for p, cuts in zip(PURPOSES, rules["blue_after_result"], strict=True)
     }))
-    minimum = tb.public_evidence_bytes(maximum)["ROLE"] + DECISION_BYTES + 207*indexed
+    minimum = tb.public_evidence_bytes(maximum)["ROLE"] + DECISION_BYTES + 207*indexed + RESTART_BYTES*("restart" in rules)
     limit = profile["phases"]["ROLE"][8][5]
     require(minimum <= limit, "generation evidence exceeds ROLE reservation")
     raw = tb.digest(terms["next_suite"], 64) + tb.digest(terms["next_schedule"], 64) + struct.pack(

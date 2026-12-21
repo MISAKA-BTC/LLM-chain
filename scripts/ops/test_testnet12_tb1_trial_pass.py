@@ -92,6 +92,16 @@ class PassTest(TestCase):
         self.gate.check_submitted(child['sink'])
         self.assertFalse((self.directory / f"replacement-{self.row['sink']}.json").exists())
 
+    def test_role_freeze_never_issues_empty_or_slides_its_cut(self):
+        self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"] + 1)
+        with patch.object(passes, "PROPAGATION_SECONDS", 0), self.assertRaisesRegex(TimeoutError, "only eligible"):
+            self.advance(lambda _: self.fail("empty tick at ROLE"))
+        self.assertFalse(self.path.exists())
+        self.assertFalse((self.directory / f"request-{self.row['sink']}.json").exists())
+        self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"])
+        with self.assertRaisesRegex(ValueError, "release boundary"):
+            self.advance(lambda _: self.fail("expired ROLE"))
+
     def test_normal_empty_and_paid_passes_keep_the_same_clock_contract(self):
         def empty(stop):
             self.assertFalse(stop())

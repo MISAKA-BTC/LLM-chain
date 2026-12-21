@@ -43,20 +43,34 @@ def uint(value, bits=64):
 
 
 def generation_rule_id(rules):
-    fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift")
+    optional = "".join(" " + name for name in ("receipt_calendar", "restart") if isinstance(rules, dict) and name in rules)
+    fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift" + optional)
+    receipt = rules.get("receipt_calendar", False)
+    if type(receipt) is not bool:
+        raise ValueError("expected a boolean receipt calendar")
     cuts, windows = rules["blue_after_result"], rules["daa_after_start"]
     if not (isinstance(cuts, list) and isinstance(windows, list)
             and all(isinstance(row, list) and all(type(n) is int for n in row) for row in cuts+windows)
             and len(cuts) == len(windows) == 3 and uint(rules["max_shift"], 8) <= 15
             and all(len(row) == 6 and row[0] >= 8 and all(a < b for a, b in zip(row, row[1:])) for row in cuts)
-            and cuts[0][-1] >= max(cuts[0][4], cuts[1][4])+2 and cuts[0][-1]+9 <= cuts[1][-1] < cuts[2][-1]
+            and cuts[0][-1] >= max(cuts[0][4], cuts[1][4])+(3 if receipt else 2) and cuts[0][-1]+9 <= cuts[1][-1] < cuts[2][-1]
             and all(len(row) == 2 and 0 < row[0] < row[1] for row in windows)
             and windows[0][1] <= windows[1][0] and windows[1][1] <= windows[2][0]):
         raise ValueError("invalid generation envelope")
     prior = digest(rules["prior_params"], 32) + digest(rules["prior_schedule"], 32) + digest(rules["genesis"], 64)
     values = [rules["activation_daa"], *(n for row in cuts+windows for n in row)]
     wire = prior + struct.pack("<25QB", *map(uint, values), rules["max_shift"])
-    return hash_bytes("MISAKA/TB1/selected-generation/rules/v1", wire).hex()
+    domain = "MISAKA/TB1/selected-generation/"
+    calendar = hash_bytes(domain + ("rules/v2" if receipt else "rules/v1"), wire)
+    if "restart" not in rules:
+        return calendar.hex()
+    restart = rules["restart"]
+    names = "normal_until_offset from_offset until_offset"
+    fields(restart, names)
+    normal, start, end = (uint(restart[k]) for k in names.split())
+    if not 0 < normal <= start < end <= windows[0][0]:
+        raise ValueError("invalid TB1 restart windows")
+    return hash_bytes(domain + "restart/v1", calendar + struct.pack("<3Q", normal, start, end)).hex()
 
 
 def review_generation_opening(proposal, terms, rules, opening, result_blue, shift):

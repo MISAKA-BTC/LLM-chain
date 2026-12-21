@@ -18,7 +18,7 @@ class Observations(TestCase):
         self.fleet = SimpleNamespace(ids=list(map(str, range(8))), epochs=[0]*8,
                                      after=dict(network='devnet-1', genesis='aa'*64, build=dict(privateIntegrationClock=True)))
         self.gen = dict(generation=1, keysRegistered=4, assignment=vss.ASSIGNMENT, stage='AwaitingRoleFreeze')
-        self.plan = dict(rounds={kind: dict(vssAndFreezeBlue=[x+10*i for x in (100, 110, 120, 130, 140, 170)])
+        self.plan = dict(rounds={kind: dict(releaseFromDaa=200, vssAndFreezeBlue=[x+10*i for x in (100, 110, 120, 130, 140, 170)])
                                  for i, kind in enumerate(rounds.publication.PURPOSES)})
 
     def test_each_ready_uses_the_first_child_not_the_cut_or_another_generation(self):

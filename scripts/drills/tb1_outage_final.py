@@ -79,7 +79,7 @@ def monitor(root, stop):
             return dict(samples=count + 1, maxGapSeconds=gap, custody=initial)
 
 
-def profile(root, manifest, cfg):
+def profile(manifest, cfg):
     network, wire, digest, economics = cfg["profile"]
     flag, rules, rule_pin = cfg["extra"][:3]
     require(network == manifest["network"] == "devnet-1" and flag == "--tb1-generation-rules",
@@ -87,7 +87,12 @@ def profile(root, manifest, cfg):
     require(sha256(Path(wire).read_bytes()).hexdigest() == digest == manifest["manifestSha256"]
             and sha256(Path(rules).read_bytes()).hexdigest() == rule_pin == manifest["tb1Generation"]["inputSha256"],
             "genesis or calendar pin differs")
+    from tb1_common_recovery_request import generation_rule_id
     ruleset = json.loads(Path(rules).read_bytes())
+    require(manifest["tb1Generation"]["rules"] == ruleset
+            and generation_rule_id(ruleset) == manifest["tb1Generation"]["id"], "calendar identity differs")
+    require(manifest["build"]["sourceCommit"] == cfg["build"]["commit"] and manifest["build"]["privateIntegrationConfig"] is True
+            and manifest["build"]["privateIntegrationClock"] is True, "different private build")
     require(ruleset["genesis"] == manifest["genesis"] and ruleset.get("receipt_calendar") is True
             and isinstance(ruleset.get("restart"), dict), "receipt calendar and restart windows required")
     return [wire, digest, economics, flag, rules, rule_pin]
@@ -114,7 +119,7 @@ def run(root, model, output, fixture, timeout):
         peers = [stack.enter_context(closing(WsRpc("127.0.0.1", p[2], timeout=90))) for p in cfg["ports"][:4]]
         if fixture is None:
             return snapshot(peers, model, manifest)
-        args = profile(root, manifest, cfg)
+        args = profile(manifest, cfg)
         output.mkdir(exist_ok=False)
         stop = threading.Event()
         watcher = stack.enter_context(ThreadPoolExecutor(1)).submit(monitor, root, stop)

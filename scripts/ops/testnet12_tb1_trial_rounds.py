@@ -89,6 +89,13 @@ class RoundCapture:
                 'expected first isolated committee')
         self.point, self.records, self.ready = point, [], {}
         self.predecessor = self.certified = None
+        self.arm_role_freeze()
+
+    def arm_role_freeze(self):
+        # Only an authenticated opening supplies a one-edge publication cut.
+        # This hint can block an empty permit. It cannot authorize a carrier.
+        role = self.proposal["rounds"]["ROLE"]
+        self.fleet.role_freeze_cut = (role["vssAndFreezeBlue"][5], role["releaseFromDaa"])
 
     def save(self, number, kind, data):
         path = self.directory / f'generation-{number}-{kind}.json'
@@ -147,6 +154,7 @@ class RoundCapture:
                         self.proposal = publication.successor_proposal(
                             self.manifest, self.fleet.after, current,
                             dict(predecessor=self.predecessor, records=self.records))
+                        self.arm_role_freeze()
                         self.save(number, 'start', dict(selected=point, committee=view, records=self.records,
                                                        proposal=self.proposal))
                         self.records, self.ready, self.predecessor = [], {}, None

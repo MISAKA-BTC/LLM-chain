@@ -23,7 +23,7 @@ def candidate_trial(record):
     return record["candidate"]
 
 
-def descriptor(summary, manifest_sha256, trial, activation):
+def descriptor(summary, manifest_sha256, trial, activation, *, restart=None):
     trial = candidate_trial(trial)
     tb.digest(manifest_sha256, 32)
     require(summary["network"] == "devnet-1" and summary["genesis"] != tb.GENESIS
@@ -39,6 +39,8 @@ def descriptor(summary, manifest_sha256, trial, activation):
     rules = dict(genesis=summary["genesis"], prior_params=summary["consensusParamsId"],
                  prior_schedule=summary["consensusScheduleId"], activation_daa=activation,
                  blue_after_result=trial["successor"], daa_after_start=windows, max_shift=15)
+    if restart is not None:
+        rules.update(receipt_calendar=True, restart=restart)
     gen.rule_id(rules)
     _, _, profile, _ = gen.preview.inputs()
     rounds = {name: dict(vssAndFreezeBlue=cuts, releaseFromDaa=lo, deadlineExclusiveDaa=hi)
@@ -69,9 +71,11 @@ def main():
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--activation-daa", type=int, required=True)
     parser.add_argument("--installed", type=Path)
+    parser.add_argument("--restart", type=Path, help="private receipt calendar and explicit three-offset restart JSON")
     args = parser.parse_args()
     summary = document(args.summary.read_bytes())
-    rules = descriptor(summary, args.manifest_sha256, document(args.trial.read_bytes()), args.activation_daa)
+    rules = descriptor(summary, args.manifest_sha256, document(args.trial.read_bytes()), args.activation_daa,
+                       restart=document(args.restart.read_bytes()) if args.restart else None)
     raw = canonical(rules)
     path = args.out.absolute()
     private_directory(path.parent)

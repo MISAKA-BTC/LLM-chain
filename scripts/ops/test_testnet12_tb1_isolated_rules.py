@@ -31,6 +31,15 @@ class IsolatedRuleTest(TestCase):
             with self.assertRaises(ValueError):
                 self.derive(dict(self.summary, **{key:value}))
 
+    def test_isolated_restart_requires_separate_rule_identity(self):
+        old = self.derive(self.summary)
+        start = dict(normal_until_offset=4, from_offset=8, until_offset=10)
+        new = isolated.descriptor(self.summary, "03"*32, self.trial, 141, restart=start)
+        self.assertEqual(new, dict(old, receipt_calendar=True, restart=start))
+        self.assertNotEqual(isolated.gen.rule_id(new), isolated.gen.rule_id(old))
+        with self.assertRaises(ValueError):
+            isolated.descriptor(self.summary, "03"*32, self.trial, 141, restart=dict(start, from_offset=1))
+
     def test_after_reopen_only_expected_fence_may_change(self):
         rules = self.derive(self.summary)
         descriptor = dict(rules=rules, id=isolated.gen.rule_id(rules), inputSha256=sha256(isolated.canonical(rules)).hexdigest())

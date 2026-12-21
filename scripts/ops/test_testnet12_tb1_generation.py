@@ -21,6 +21,28 @@ class GenerationTest(TestCase):
         with self.assertRaises(ValueError):
             g.rule_id(v)
 
+    def test_signed_receipt_and_restart_domains(self):
+        import hashlib
+        v = rules()
+        start = dict(normal_until_offset=4, from_offset=8, until_offset=100)
+        material = (bytes([1])*32 + bytes([2])*32 + bytes([3])*64
+                    + struct.pack("<25QB", 500, *sum(v["blue_after_result"] + v["daa_after_start"], []), 3))
+        calendar = hashlib.sha3_512(b"MISAKA/TB1/selected-generation/rules/v2" + material).digest()
+        v.update(receipt_calendar=True)
+        self.assertEqual(g.rule_id(v), calendar.hex())
+        v.update(restart=start)
+        expected = hashlib.sha3_512(b"MISAKA/TB1/selected-generation/restart/v1" + calendar
+                                   + struct.pack("<3Q", 4, 8, 100)).hexdigest()
+        self.assertEqual(g.rule_id(v), expected)
+        self.assertEqual(g.RESTART_BYTES, 450)
+        for change in (dict(from_offset=3), dict(until_offset=101), dict(normal_until_offset=True),
+                       dict(extra=1), dict(from_offset=100)):
+            with self.assertRaises(ValueError):
+                g.rule_id(dict(v, restart=dict(start, **change)))
+        v["blue_after_result"][0][4] = 208
+        with self.assertRaises(ValueError):
+            g.rule_id(v)
+
     def test_retention_and_signed_terms(self):
         v = dict(rules(), genesis=g.tb.GENESIS)
         identity = dict(genesis=g.tb.GENESIS, params=v["prior_params"], schedule=v["prior_schedule"])

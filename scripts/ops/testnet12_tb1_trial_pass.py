@@ -209,9 +209,26 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         included = fleet.inclusion(*previous)['included']
         deferred_keys = {r['transactionId']: r for r in previous[2]['transactions']
                          if r['transactionId'] not in included}
+    cut = getattr(fleet, "role_freeze_cut", None)
+    freeze = cut is not None and before["blue"] + 1 == cut[0]
+    if freeze:
+        require(before["virtual"] < cut[1], "ROLE freeze outside signed release boundary")
+    deadline = time.monotonic() + PROPAGATION_SECONDS
     req = proposal(before)
+    # On a private single-parent clock a heartbeat could otherwise consume
+    # the only exact Blue while the holder is still preparing its payment.
+    # Never move a cut, tick the test clock, sign, or retry a sealed intent.
+    while freeze and req is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("missing ROLE freeze on the only eligible edge")
+        time.sleep(.05)
+        same_parent()
+        req = proposal(before)
     if req is not None:
         req = seal(review_batch(req))
+        if freeze:
+            require(any(r["tag"] == "TB1CRF01" and r["transactionId"] == req["transactionId"]
+                        for r in req["transactions"]), "template does not carry required ROLE freeze")
     if deferred_keys:
         current = {r['transactionId']: r for r in req['transactions']} if req else {}
         require(all(current.get(k) == v for k, v in deferred_keys.items()), 'missing or changed deferred ROLE key')
