@@ -6,7 +6,7 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 pub use crate::palw_model_market_v1::moe3::auction::listing::Policy;
 use crate::palw_model_market_v1::moe3::auction::{
     clob::{Clob, Match as TradeRow, Resting},
-    listing::{self, Clock as Listing, Phase, ROUND_MS, ROUNDS},
+    listing::{Clock as Listing, Phase, ROUND_MS, ROUNDS},
 };
 use std::collections::btree_map::Entry;
 mod audit;
@@ -89,6 +89,11 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
     }
     b.write_kernel_row_encoded_v1(TABLE, &index(NEW, model), Some(&ctx.block))
 }
+// In addition to Listing::validate, reject any evidence of a successful
+// draw. Isolated v6 closes at the first missing sample, even on replay.
+fn trial_draws(clock: Listing) -> bool {
+    clock.tested == u8::from(clock.cutoff.is_some())
+}
 fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     let a = read::<State>(r, ACTIVE, model)?;
     let c = read::<State>(r, RUN, model)?;
@@ -104,9 +109,7 @@ fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     clock.validate().map_err(|_| bad())?;
     clock.observed = now;
     clock.validate().map_err(|_| bad())?;
-    // The only accepted v6 trial has no provider. A structurally plausible
-    // later cutoff (or still-open intake) cannot be restored on this branch.
-    if clock.settled < ROUNDS && clock.elapsed() % ROUND_MS >= listing::RANDOM_MS && (clock.tested != 1 || clock.cutoff.is_none()) {
+    if !trial_draws(clock) {
         return Err(bad());
     }
     Ok(Some((clock, rank)))
@@ -155,7 +158,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     for (k, raw) in entries(r, ACTIVE) {
         let model = id(k)?;
         let (old, rank): State = borsh::from_slice(raw).map_err(|_| bad())?;
-        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model {
+        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model || old.settled >= ROUNDS || !trial_draws(old) {
             return Err(bad());
         }
         // The isolated v6 network has no adopted random provider. Fail closed

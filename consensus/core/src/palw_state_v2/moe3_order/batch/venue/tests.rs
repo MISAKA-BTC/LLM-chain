@@ -115,8 +115,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let mut corrupt = db(&b.state).unwrap().clone();
         let (mut c, rank) = read::<State>(&corrupt, ACTIVE, model).unwrap().unwrap();
         c.tested = 2;
-        c.cutoff = Some(c.cutoff.unwrap() + listing::SLOT_MS);
+        c.cutoff = Some(c.cutoff.unwrap() + crate::palw_model_market_v1::moe3::auction::listing::SLOT_MS);
         c.validate().unwrap();
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        fork.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(c, rank))).unwrap();
+        assert!(advance_at(&mut fork, &ctx(16), p, 500 + SWITCH_MS).is_err());
         corrupt.aux.insert((TABLE, index(ACTIVE, model)), borsh::to_vec(&(c, rank)).unwrap());
         assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
     }

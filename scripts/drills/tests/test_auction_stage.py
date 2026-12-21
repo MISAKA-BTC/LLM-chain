@@ -129,6 +129,18 @@ class Stage(unittest.TestCase):
                 audit()
             row[name] = old
 
+    def test_reserved_position_cannot_also_be_spendable(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        self.positions[h(2)]["balanceAtoms"] = "18"
+        audit()  # 18 seller + 1 buyer + 1 resting
+        self.positions[h(2)]["balanceAtoms"] = "19"
+        with self.assertRaisesRegex(ValueError, "reserved POSITION"):
+            audit()
+        self.positions[h(2)].update(holderAtoms="21", inventoryAtoms="79")
+        with self.assertRaisesRegex(ValueError, "inconsistent selected market"):
+            audit()
+
     def test_consistent_but_misallocated_fees_and_levels(self):
         def audit():
             check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
@@ -179,6 +191,11 @@ class Stage(unittest.TestCase):
                     clockAllowsOrders=False,clockAllowsCancel=False,round=39,roundNumber=40,closeMs=111+40*SPAN,
                     priceBand=[90,110],referenceTick=100,indication={"tick":None,"lots":0},cutoffElapsedMs=39*SPAN+750000)
         self.assertEqual(stage_clock(view),39)
+        late = dict(view, elapsedMs=39*SPAN+765000, cutoffElapsedMs=39*SPAN+765000)
+        missing = dict(view, phase="cancel-locked", clockAllowsOrders=True, cutoffElapsedMs=None)
+        for forged in (late, missing):
+            with self.assertRaisesRegex(ValueError, "v6 cutoff"):
+                stage_clock(forged)
         for bad in [dict(view,clockAllowsOrders=True),dict(view,round=40),dict(view,orders=[])]:
             with self.assertRaises(ValueError):
                 stage_clock(bad)

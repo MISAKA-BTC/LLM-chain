@@ -164,6 +164,28 @@ fn precut_native_consent_and_frozen_balance() {
     assert_eq!(result.rows[0], PrecutRowV1 { outpoint, original: source.clone(), migration: Some(consent) });
     assert_eq!(result.rows[1], PrecutRowV1 { outpoint: unsigned_outpoint, original: unsigned_source.clone(), migration: None });
     assert_eq!(result.parent, parent);
+    // Two inputs may name one successor in the same block. Undo must
+    // follow selected order and retain the first input's key constraint.
+    {
+        let mut pair = state.clone();
+        let second = PrecutConsentV1 { outpoint: unsigned_outpoint, old_utxo: old_utxo_commitment(&unsigned_source), ..consent };
+        let digest = second.signing_digest();
+        let old_sig = sign(&old.signing_key, digest.as_byte_slice(), RELEASE, [9; 32]).unwrap();
+        let ml = sign(&new.signing_key, digest.as_byte_slice(), POSSESSION, [10; 32]).unwrap();
+        let slh = slh_sk.try_sign_with_rng(&mut StdRng::from_seed([11; 32]), digest.as_byte_slice(), POSSESSION, false).unwrap();
+        let possession = [ml.as_slice(), &slh].concat();
+        let keys = PrecutWitnessV1 { old_key, old_signature: old_sig.as_slice(), new_keys: &new_keys, new_signatures: &possession };
+        let second_source = |id| Ok((id == unsigned_outpoint).then_some(&unsigned_source));
+        pair.accept(second, keys, view(inclusion), second_source, second_source, &acceptance_rights).unwrap();
+        assert!(pair.revert(inclusion, consent).is_err());
+        assert_eq!(pair.successors[&new_owner], (target.key_commitment, 2));
+        assert_eq!(pair.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap().migrated_total, 63);
+        pair.revert(inclusion, second).unwrap();
+        assert_eq!(pair.successors[&new_owner], (target.key_commitment, 1));
+        assert_eq!(pair.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap(), result);
+        pair.revert(inclusion, consent).unwrap();
+        assert!(pair.successors.is_empty());
+    }
     let mut branch = state.clone();
     assert!(branch.revert(point(17, 15), consent).is_err());
     assert!(branch.revert(inclusion, PrecutConsentV1 { nonce: 1, ..consent }).is_err());
