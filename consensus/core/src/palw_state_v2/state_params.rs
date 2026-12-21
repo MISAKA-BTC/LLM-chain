@@ -202,8 +202,8 @@ impl PalwStateParamsV2 {
             kernel_route_panel_one_from_daa: None,
             model_panel_one_from_daa: None,
             model_panel_one_retention_v1_from_daa: None,
+            #[cfg(any(test, feature = "private-integration-config"))]
             kernel_panel_one_test_only_external_gain_bound_v1: None,
-            kernel_court_admission_test_only_v1: None,
             court_clock_v2_from_daa: None,
             panel_da_disclosure_from_daa: None,
             cell_coverage_closure_from_daa: None,
@@ -844,43 +844,29 @@ impl PalwStateParamsV2 {
         self
     }
 
-    /// **TEST ONLY (lane F03k2)**: a fixture's external gain bound for the Panel=1 class censorship relation. No preset calls this.
-    ///
-    /// **WARNING (AUDIT-2 m4): test-only, but NOT `#[cfg(test)]`** — the `kaspa-consensus` crate's G14 kernel-route e2e tests call it,
-    /// and gating it behind a feature would need that crate's test build to enable one. Production code must never call it: the
-    /// production external gain bound comes only from the pinned 17,000 values. Release check:
-    /// `grep -rn with_test_only_kernel_panel_one_external_gain_bound_v1 --include=*.rs . | grep -v /tests` must list only this definition.
+    /// Used by the cross-crate G14 kernel-route fixtures.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn with_test_only_kernel_panel_one_external_gain_bound_v1(mut self, bound: Option<u64>) -> Self {
         self.kernel_panel_one_test_only_external_gain_bound_v1 = bound;
         self
     }
 
-    /// **TEST ONLY (G14 stages S1/S2)**: a fixture's kernel-route court admission schedule. No preset calls this.
-    pub fn with_test_only_kernel_court_admission_v1(
-        mut self,
-        schedule: Option<crate::palw_kernel_court_admission_v1::KernelCourtAdmissionScheduleV1>,
-    ) -> Self {
-        self.kernel_court_admission_test_only_v1 = schedule;
-        self
-    }
-
-    /// The kernel-route court admission schedule the processor folds with at `daa_score`: a fixture's test-only schedule, else the
-    /// production `PALW_KERNEL_COURT_ADMISSION_SCHEDULE_V1` — the latter ONLY past `palw_kernel_route_panel_one_v1` (lane G14-FIX
-    /// SPEC-1), so below that fence the extras stay `None` exactly as before the schedule was pinned.
+    /// Only the pinned schedule is available, and only from the original Panel=1 fence.
     pub fn kernel_court_admission_schedule_v1(
         &self,
         daa_score: u64,
     ) -> Option<crate::palw_kernel_court_admission_v1::KernelCourtAdmissionScheduleV1> {
-        self.kernel_court_admission_test_only_v1.or_else(|| {
-            crate::palw_kernel_court_admission_v1::PALW_KERNEL_COURT_ADMISSION_SCHEDULE_V1
-                .filter(|_| self.kernel_route_panel_one_governs_v1(daa_score))
-        })
+        crate::palw_kernel_court_admission_v1::PALW_KERNEL_COURT_ADMISSION_SCHEDULE_V1
+            .filter(|_| self.kernel_route_panel_one_governs_v1(daa_score))
     }
 
-    /// The external gain bound the Panel=1 class relation uses: a fixture's test-only value, else `palw_g14_values_v1`'s (`None`).
+    /// The production fold always uses the pinned gain bound.
     pub fn kernel_panel_one_external_gain_bound_v1(&self) -> Option<u64> {
-        self.kernel_panel_one_test_only_external_gain_bound_v1
-            .or(crate::palw_g14_values_v1::PALW_G14_KERNEL_PANEL_ONE_EXTERNAL_GAIN_BOUND_SOMPI_V1)
+        #[cfg(any(test, feature = "private-integration-config"))]
+        if let Some(bound) = self.kernel_panel_one_test_only_external_gain_bound_v1 {
+            return Some(bound);
+        }
+        crate::palw_g14_values_v1::PALW_G14_KERNEL_PANEL_ONE_EXTERNAL_GAIN_BOUND_SOMPI_V1
     }
 
     /// `Params::palw_kernel_route_panel_one_v1`'s height, if armed (the mirror).
