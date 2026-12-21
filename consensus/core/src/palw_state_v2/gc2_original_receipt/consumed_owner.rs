@@ -86,6 +86,29 @@ mod tests {
         palw_kernel_route_v1::palw_kernel_route_policy_v1,
         palw_state_v2::{PalwBlockContextV2, PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, revert_delta_v2}};
     #[test]
+    fn final_preflight_separates_legacy_moe2_and_gc2_attempt_ownership() {
+        let h = Hash64::from_u64_word;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
+        let manifest = super::super::source::tests::forfeiture_manifest_fixture();
+        let claim = super::super::source::tests::install_forfeiture_source(&mut route, &manifest, h(7), 3, h(81), h(31), h(5), 30);
+        let source = read_source(&route, claim).unwrap().unwrap();
+        let label = crate::palw_gc2::container_attempt_label(source.subject.attempt);
+        let gc2 = Moe2AwardReference { claim, attempt: label, close: h(7), slot: 3, reservation: h(81) };
+        let legacy = Moe2AwardReference { claim: h(88), ..gc2 };
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        legacy.check_parent_unspent(&state).unwrap();
+        state.private_moe2_attempt_uses.insert(label, h(89));
+        assert!(legacy.check_parent_unspent(&state).is_err());
+        gc2.check_parent_unspent(&state).unwrap();
+        let wrong_slot = Moe2AwardReference { slot: 4, ..gc2 };
+        assert!(wrong_slot.check_parent_unspent(&state).is_err());
+        let consumed = (TABLE, key(source.subject.attempt));
+        state.kernel_route.as_mut().unwrap().aux.insert(consumed, borsh::to_vec(&(claim, source.subject.work_key)).unwrap());
+        assert!(gc2.check_parent_unspent(&state).is_err());
+    }
+
+    #[test]
     fn gc2_consumption_is_full_width_single_use_and_journaled() {
         let h = Hash64::from_u64_word;
         let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41),h(42)),None,Default::default());
