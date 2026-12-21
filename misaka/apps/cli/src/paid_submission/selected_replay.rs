@@ -486,6 +486,18 @@ fn selected_marker(post: Option<Hash64>, attempt: Option<Hash64>) -> Result<Opti
     Ok(attempt)
 }
 
+// The committing tip may already carry a different payer's request for
+// this exact Original. This only defers local signing/submission for one
+// tip. Only the selected parent receipt below can complete the watch.
+fn final_in_tip(txs: &[Transaction]) -> Option<Moe2AwardReference> {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure}};
+    let mut requests = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG);
+    requests.next()?;
+    if requests.next().is_some() { return None; }
+    work_disclosure(txs).ok()?;
+    Moe2AwardReference::from_transactions(txs).ok()
+}
+
 async fn follow_final(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -521,22 +533,28 @@ async fn follow_final(
         if marker.is_some_and(|id| id != terms.marker) {
             return Err(error("selected Final owner differs from the signed marker"));
         }
-    } else if marker.is_none() && approval.is_some()
-        && !state.qf1_has_post_final_contract(claim)
-        && matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::ReplayVerified))
-    {
-        // A second authorized watcher can restart after another submitter
-        // succeeded. Older contracts do not create a post-Final subject row.
-        let body = qf1_source_body(node, state, original).await?;
-        let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
-        if (job.claim, job.close, job.slot) != (claim, close, auth.slot) {
-            return Err(error("Final attempt differs from selected assignment"));
+    } else {
+        // Another authorized watcher may have succeeded. Reconcile GC2 from
+        // retained source metadata, including after the bodies were pruned.
+        let owner = state.gc2_final_owner_at_slot(claim, original, close, auth.slot).map_err(error)?;
+        if owner.is_some() {
+            marker = selected_marker(marker, owner)?;
+        } else if marker.is_none() && approval.is_some() && !state.qf1_has_post_final_contract(claim)
+            && matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::ReplayVerified))
+        {
+            // Older contracts do not create a post-Final subject row.
+            let body = qf1_source_body(node, state, original).await?;
+            let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+            if (job.claim, job.close, job.slot) != (claim, close, auth.slot) {
+                return Err(error("Final attempt differs from selected assignment"));
+            }
+            marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
         }
-        marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
     }
     if let Some(id) = marker {
         let receipt = state.fow1_public_final_receipt(&id.as_bytes()).ok_or_else(|| error("Final owner missing selected receipt"))?;
         if receipt.claim != claim
+            || receipt.final_daa > view.parent_daa
             || Some(receipt.approval) != approval
             || receipt.duty != draw.duty
             || draw.selected.as_slice() != [receipt.actor]
@@ -565,6 +583,19 @@ async fn follow_final(
         }
         return Ok(false);
     }
+    let tip = qf1_source_body(node, state, head.hash).await?;
+    if let Some(candidate) = final_in_tip(&tip.transactions)
+        && (candidate.claim, candidate.close, candidate.slot) == (claim, close, auth.slot)
+    {
+        let body = qf1_source_body(node, state, original).await?;
+        let expected = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+        if candidate == expected {
+            return Ok(false);
+        }
+    }
+    if worker_sink(node).await? != head.hash {
+        return Ok(false);
+    }
     if saved.is_none() {
         let packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
             Ok(packet) => packet,
@@ -577,7 +608,6 @@ async fn follow_final(
     let stage = saved.as_ref().ok_or_else(|| error("missing signed Final"))?;
     let terms = stage.public_final.ok_or_else(|| error("missing Final terms"))?;
     let group = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
-    let tip = qf1_source_body(node, state, head.hash).await?;
     if contains_signed_group(&tip.transactions, &group) {
         return Ok(false);
     }
@@ -604,6 +634,23 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn competing_final_is_a_tip_local_wait_and_never_a_receipt() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG}};
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim: h(1), close: h(2), slot: 3, reservation: h(4), attempt: [5; 32] };
+        let tx = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let mut tip = vec![tx(FINAL_TAG.to_vec()), tx(reference.encode().to_vec())];
+        assert_eq!(final_in_tip(&tip), None);
+        tip.push(tx([TAG.as_slice(), &[1]].concat()));
+        assert_eq!(final_in_tip(&tip), Some(reference));
+        assert_eq!(selected_marker(None, None).unwrap(), None);
+        assert_eq!(final_in_tip(&[]), None); // sibling without the competing request
+        tip.push(tx(FINAL_TAG.to_vec()));
+        assert_eq!(final_in_tip(&tip), None);
+        assert_eq!(selected_marker(Some(h(7)), Some(h(7))).unwrap(), Some(h(7)));
+    }
 
     #[test]
     fn final_recovery_uses_selected_ownership_and_defers_only_pending_review() {

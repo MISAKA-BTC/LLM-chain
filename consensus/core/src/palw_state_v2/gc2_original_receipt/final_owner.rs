@@ -41,6 +41,20 @@ impl PalwChainStateV2 {
     pub fn gc2_final_attempt_owner(&self, attempt: Hash64) -> io::Result<Option<Hash64>> {
         self.kernel_route.as_ref().map_or(Ok(None), |route| owner(route, attempt))
     }
+    /// A watcher with no local packet can still reconcile a retained GC2
+    /// Original without fetching pruned transaction bodies. No label fallback.
+    pub fn gc2_final_owner_at_slot(&self, claim: Hash64, original: Hash64, close: Hash64, slot: u64) -> io::Result<Option<Hash64>> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(source) = source_for_claim(route, claim)? else { return Ok(None) };
+        if (source.original_block, source.work.execution_anchor, source.work.exec_slot) != (original, close, slot) {
+            return Err(invalid());
+        }
+        let selected = owner(route, source.subject.attempt)?;
+        if self.qf1_post_final_subject(claim).is_some_and(|marker| selected != Some(marker)) {
+            return Err(invalid());
+        }
+        Ok(selected)
+    }
     pub(crate) fn gc2_final_attempt_for(&self, reference: Moe2AwardReference) -> io::Result<Option<Hash64>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let Some(source) = source_for_claim(route, reference.claim)? else { return Ok(None) };
@@ -129,9 +143,13 @@ mod tests {
         let delta = PalwStateDeltaV2 { point, entries: builder.entries };
         let applied = apply_delta_v2(&parent, &delta, &bundle.state).unwrap();
         assert_eq!(applied.qf1_final_attempt_owner_for(reference).unwrap(), Some(h(251)));
+        let at_slot = |state: &PalwChainStateV2, slot| state.gc2_final_owner_at_slot(claim, source.original_block, reference.close, slot);
+        assert_eq!(at_slot(&applied, reference.slot).unwrap(), Some(h(251)));
+        assert!(at_slot(&applied, reference.slot + 1).is_err());
         validate_snapshot(applied.kernel_route.as_ref().unwrap()).unwrap();
         let reverted = revert_delta_v2(&applied, &delta, &bundle.state).unwrap();
         assert_eq!(reverted.kernel_route, parent.kernel_route);
+        assert_eq!(at_slot(&reverted, reference.slot).unwrap(), None);
         assert_eq!(reverted.qf1_final_attempt_owner_for(reference).unwrap(), None);
         let mut wrong = reference; wrong.slot += 1;
         assert!(applied.qf1_final_attempt_owner_for(wrong).is_err());

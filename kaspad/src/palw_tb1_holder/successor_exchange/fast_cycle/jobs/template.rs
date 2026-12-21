@@ -2,12 +2,6 @@
 //! The v1 template keeps its exact lease and never gains these permissions.
 use super::*;
 pub(super) use misaka_palw_remote::tb1_exposure::resident_authority::JobTemplateV2 as TemplateV2;
-use kaspa_consensus_core::{
-    palw_minimal_review_v1::MinimalReviewJobTermsV1,
-    palw_state_v2::{PalwChainStateV2, fast_cycle::FastCycleLeaseReceipt},
-    palw_tb1::vss_public::successor_ready::CommonVssEpoch,
-};
-
 pub(super) const DOMAINS_V2: [&[u8]; 3] = [
     b"MISAKA/resident-job-template/input/v2",
     b"MISAKA/resident-job-template/reward/v2",
@@ -15,7 +9,6 @@ pub(super) const DOMAINS_V2: [&[u8]; 3] = [
 ];
 pub(super) trait LocalTemplateV2 {
     fn validate(&self,params:&Params,authority:&authority::Authority)->io::Result<usize>;
-    fn selected_lease(&self,state:&PalwChainStateV2,sequence:u64)->io::Result<Option<FastCycleLeaseReceipt>>;
 }
 impl LocalTemplateV2 for TemplateV2 {
     fn validate(&self, params: &Params, authority: &authority::Authority) -> io::Result<usize> {
@@ -40,40 +33,6 @@ impl LocalTemplateV2 for TemplateV2 {
             return Err(bad("v2 Job source borrows its miner responsibility Bond"));
         }
         Ok(count)
-    }
-
-    fn selected_lease(&self, state: &PalwChainStateV2, sequence: u64) -> io::Result<Option<FastCycleLeaseReceipt>> {
-        let Some(initial) = state.fast_cycle_lease(self.base.lease)? else { return Ok(None) };
-        if state.tb1_cohort_authority(initial.lease.role_assignment)? != Some(self.initial_authority) {
-            return Err(bad("initial Job authority differs from its certified native lease"));
-        }
-        let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Ok(None) };
-        let mut assignment = initial.lease.role_assignment;
-        let mut authority = self.initial_authority;
-        let mut seen = BTreeSet::new();
-        for generation in 0..=self.maximum_successor_generations {
-            if !seen.insert(authority) { return Err(bad("native Job successor chain repeats an authority")); }
-            if assignment == epoch.assignment && epoch.authority_id == Some(authority) {
-                let mut selected = None;
-                for lease in state.fast_cycle_leases()? {
-                    if lease.profile.id() != self.base.profile || lease.closed()
-                        || lease.lease.role_assignment != assignment || lease.lease.role_epoch != epoch.epoch_number
-                        || !lease.lease.admits_sequence(sequence) { continue; }
-                    if generation == 0 && lease.id() != self.base.lease { continue; }
-                    if selected.replace(lease).is_some() {
-                        return Err(bad("native successor has ambiguous authorized cycle leases"));
-                    }
-                }
-                return Ok(selected);
-            }
-            if generation == self.maximum_successor_generations { break; }
-            let Some(next) = state.tb1_cohort_successor(authority)? else { return Ok(None) };
-            if next.contains(&Hash64::default()) || state.tb1_cohort_authority(next[0])? != Some(next[1]) {
-                return Err(bad("Job successor edge lacks its exact certified key authority"));
-            }
-            assignment = next[0]; authority = next[1];
-        }
-        Ok(None)
     }
 }
 

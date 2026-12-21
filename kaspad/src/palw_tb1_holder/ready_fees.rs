@@ -322,7 +322,7 @@ impl PanelAnswer {
                 Ok(Some(pair)) => return Ok(Some(pair)),
                 Ok(None) => (),
                 Err(e) if native.get_sink() != tip => return Err(e),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => self.deferred = true,
+                Err(e) if opening_source_unavailable(&e) => self.deferred = true,
                 Err(e) => kaspa_core::warn!("[palw-tb1-holder] unusable opening for {claim} at {opening:?}: {e}"),
             }
         }
@@ -946,10 +946,9 @@ impl ReadyFees {
             // same pending transaction while its paired input is still available.
             let (packet, reference) = match end_material_request_for_draw(native, tip, draw, opening, seat, [0; 32]) {
                 Ok(pair) => pair,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
-                    // A pruned Original must not starve other eligible seats on this tip.
-                    plan.deferred_draw = true;
-                    plan.scan = Some((view, Some(draw.original)));
+                Err(e) if opening_source_unavailable(&e) && plan.spec.original.is_none() && native.get_sink() == tip => {
+                    // Re-fetch missing local history after visiting other seats.
+                    defer_pair_retry(&mut plan.scan, &mut plan.deferred_draw, view, draw.original);
                     return Ok(None);
                 }
                 Err(e) => return Err(e),
@@ -1081,7 +1080,7 @@ impl ReadyFees {
                         break;
                     }
                     Ok(None) => {}
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
+                    Err(error) if opening_source_unavailable(&error) && plan.spec.original.is_none() && native.get_sink() == tip => {
                         plan.deferred_draw = true
                     }
                     Err(error) => return Err(error),
@@ -1364,6 +1363,16 @@ mod tests {
             assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
+    }
+
+    #[test]
+    fn deferred_material_retries_only_unavailable_history() {
+        use kaspa_database::prelude::StoreError;
+        assert!(opening_source_unavailable(&io::ErrorKind::NotFound.into()));
+        assert!(opening_source_unavailable(&io::ErrorKind::WouldBlock.into()));
+        assert!(opening_source_unavailable(&io::Error::other(StoreError::LocalResourceUnavailable("restoring".into()))));
+        assert!(!opening_source_unavailable(&invalid("opening commitment differs")));
+        assert!(!opening_source_unavailable(&io::ErrorKind::PermissionDenied.into()));
     }
 
     #[test]
