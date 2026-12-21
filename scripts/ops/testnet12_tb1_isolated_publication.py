@@ -48,6 +48,65 @@ def inspect_split_publication(installed, generation, proposal, transaction, conf
                     policy['maximum_fee_per_action_sompi'], split_point=point)
 
 
+def inspect_role_change_publication(installed, generation, proposal, transaction, cuts, blue, daa, policy, split,
+                                    selected_utxos, parent_transaction, parent_cuts, parent_blue, parent_daa,
+                                    parent_receipt):
+    """Trace a ROLE Ready to the accepted change of one split-funded EXEC or PANEL Ready.
+
+    Supply the original pre-spend split index and the parent's Fleet.receipts
+    transaction row. The caller pins both block headers, cuts and fleet records
+    to one selection and checks unique spends and ROLE acceptance separately.
+    """
+    import testnet12_selected_carrier as carrier
+
+    for tx in (parent_transaction, transaction):
+        meta = tx['verboseData']
+        require(len(tx['inputs']) == len(tx['outputs']) == 1 and tx['inputs'][0]['signatureScript']
+                and any(tb.digest(meta['blockHash'], 64))
+                and carrier.transaction_hash(tx, identifier=True) == meta['transactionId']
+                and carrier.transaction_hash(tx) == meta['hash'], 'different signed Ready body')
+
+    meta = parent_transaction['verboseData']
+    parent_id = meta['transactionId']
+    require(isinstance(parent_receipt, dict) and parent_receipt.get('state') == 'Accepted'
+            and isinstance(parent_receipt.get('receipt'), dict), 'missing selected acceptance for parent Ready')
+    receipt = parent_receipt['receipt']
+    require(parent_receipt['transactionId'] == receipt['transactionId'] == parent_id
+            and parent_receipt['signedHash'] == receipt['signedHash'] == meta['hash']
+            and receipt['parent'] == meta['blockHash'] and receipt['sources'] == [meta['blockHash']]
+            and meta['blockHash'] != transaction['verboseData']['blockHash']
+            and any(tb.digest(receipt['acceptingBlock'], 64)) and receipt['acceptingBlock'] != receipt['parent']
+            and any(tb.digest(receipt['acceptedRoot'], 64)) and tb.uint(receipt['acceptedCount']) > 0
+            and tb.uint(parent_blue) < tb.uint(blue)
+            and tb.uint(parent_daa) <= tb.uint(receipt['acceptingDaa']) <= tb.uint(daa),
+            'wrong Ready parent or missing selected acceptance')
+
+    source = parent_transaction['inputs'][0]['previousOutpoint']
+    matches = [coin for coin in selected_utxos if coin['outpoint'] == source]
+    require(split is not None and len(matches) == 1, 'missing or duplicate parent split input')
+    original = (split['bindingChange']['payment']['fundingOutpoint'] if 'bindingChange' in split
+                else split['transaction']['inputs'][0]['previousOutpoint'])
+    bond = tb.uint(original['index'], 32) - 41
+    prior = inspect_split_publication(installed, generation, proposal, parent_transaction, {bond: matches[0]},
+                                      parent_cuts, parent_blue, parent_daa, policy, split, selected_utxos)
+    require(prior['phase'] == 3 and prior['purpose'] in ('EXEC', 'PANEL'), 'expected an earlier service Ready')
+    limit = policy.get('confirmed_change')
+    require(tb.uint(policy['not_before_daa']) <= daa < tb.uint(policy['expires_daa'])
+            and limit is not None and tb.uint(limit['maximum_depth']) >= 1 and tb.uint(limit['maximum_outputs']) >= 1
+            and prior['changeSompi'] <= tb.uint(limit['maximum_total_sompi']), 'change outside payer authority')
+
+    # Reconstruct only the accepted output, without assuming a fresh UTXO read.
+    output = parent_transaction['outputs'][0]
+    change = dict(outpoint=dict(transactionId=parent_id, index=0),
+                  utxoEntry=dict(amount=output['value'], scriptPublicKey=output['scriptPublicKey'],
+                                 blockDaaScore=receipt['acceptingDaa'], isCoinbase=False))
+    result = inspect_publication(installed, generation, proposal, transaction, {bond: change}, cuts, blue, daa,
+                                 policy['maximum_fee_per_action_sompi'])
+    require(result['purpose'] == 'ROLE' and result['phase'] == 3 and result['seat'] == prior['seat'],
+            'expected ROLE Ready from the same Holder')
+    return dict(result, parentTransactionId=parent_id, parentPurpose=prior['purpose'], parentFeeSompi=prior['feeSompi'])
+
+
 def _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap, *, split_point=None):
     require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
             and installed['shortCourtProfile'] is False and installed['genesis'] != tb.GENESIS

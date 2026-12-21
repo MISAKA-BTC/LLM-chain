@@ -48,9 +48,8 @@ class PublicationTest(TestCase):
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 self.check()
 
-    def test_split_root_requires_the_signed_set_and_four_matching_reads(self):
+    def split_fixture(self):
         from smol_admission_carriers import point
-        from testnet12_tb1_isolated_publication import inspect_split_publication
         txid, payer = '71'*64, '72'*64
         script = '000076c440'+payer+'88a6'
         amount = 2_499_999_975
@@ -73,6 +72,15 @@ class PublicationTest(TestCase):
         self.tx['inputs'][0]['previousOutpoint'] = roots[3]
         self.tx['outputs'][0].update(scriptPublicKey=script, value=amount-100)
 
+        return policy, split, coin
+
+    def test_split_root_requires_the_signed_set_and_four_matching_reads(self):
+        from testnet12_tb1_isolated_publication import inspect_split_publication
+        policy, split, coin = self.split_fixture()
+        roots, row = policy['authorized_sources'], split['reads'][0]
+        entry = coin['utxoEntry']
+        amount = entry['amount']
+
         def check(index):
             return inspect_split_publication(self.installed, self.generation, self.proposal, self.tx, {2: coin},
                                              self.cuts, 419, 210, policy, split, index)
@@ -90,6 +98,85 @@ class PublicationTest(TestCase):
         with self.assertRaises(ValueError):
             inspect_publication(self.installed, self.generation, self.proposal, self.tx, {2: coin},
                                 self.cuts, 419, 210, 100)
+
+    def role_change_fixture(self, *, service='PANEL', seat=1, fee=90, slot=0, recipient=None, parent_vss=False):
+        from testnet12_selected_carrier import transaction_hash
+        policy, split, coin = self.split_fixture()
+        policy['confirmed_change'] = dict(maximum_depth=1, maximum_outputs=1, maximum_total_sompi=coin['utxoEntry']['amount'])
+        self.proposal['rounds']['EXEC'].update(vssAndFreezeBlue=[340,404,428,452,476,672])
+        self.proposal['rounds']['ROLE'] = dict(vssAndFreezeBlue=[410,474,498,522,546,742], releaseFromDaa=371)
+
+        def ready(index, dealer, holder, cut, source, value, script, block):
+            ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes([51])*64+struct.pack('<Q', index)).digest()
+            packet = b'TB1RDY03'+struct.pack('>I',64)+ref+struct.pack('>II',dealer,holder)+bytes(64)+cut+bytes(4627)
+            tx = dict(version=0, subnetworkId=self.tx['subnetworkId'], lockTime=0, gas=0, mass=1,
+                      inputs=[dict(previousOutpoint=source, signatureScript='0102', sigOpCount=1, sequence=1)],
+                      outputs=[dict(value=value, scriptPublicKey=script)], payload=packet.hex())
+            if parent_vss and index == 1:
+                tx['payload'] = self.raw.hex()
+            tx['verboseData'] = dict(transactionId=transaction_hash(tx, identifier=True),
+                                     hash=transaction_hash(tx), blockHash=block)
+            return tx
+
+        script = coin['utxoEntry']['scriptPublicKey']
+        amount = coin['utxoEntry']['amount']-100
+        parent = ready(('EXEC','PANEL').index(service), 3, 1, self.cut, coin['outpoint'], amount, script, 'a1'*64)
+        tid, signed = parent['verboseData']['transactionId'], parent['verboseData']['hash']
+        receipt = dict(parent='a1'*64, sources=['a1'*64], acceptingDaa=226, acceptingBlock='a2'*64,
+                       acceptedCount=3, acceptedRoot='a3'*64, transactionId=tid, signedHash=signed)
+        row = dict(transactionId=tid, signedHash=signed, state='Accepted', receipt=receipt)
+        change = dict(transactionId=tid, index=slot)
+        child = ready(2, 2, seat, bytes([6])*64, change, amount-fee, recipient or script, 'a4'*64)
+        parent_cut = 418 if parent_vss else self.proposal['rounds'][service]['vssAndFreezeBlue'][3]
+        return dict(installed=self.installed, generation=self.generation, proposal=self.proposal, transaction=child,
+                    cuts={522:'06'*64}, blue=523, daa=260, policy=policy, split=split, selected_utxos=[coin],
+                    parent_transaction=parent, parent_cuts={parent_cut:self.cut.hex()}, parent_blue=parent_cut+1,
+                    parent_daa=225, parent_receipt=row)
+
+    def test_role_ready_spends_selected_parent_change(self):
+        from testnet12_tb1_isolated_publication import inspect_role_change_publication
+        for service in ('PANEL', 'EXEC'):
+            args = self.role_change_fixture(service=service)
+            result = inspect_role_change_publication(**args)
+            self.assertEqual(result, dict(purpose='ROLE', phase=3, dealer=2, seat=1, bond=2, cut='06'*64,
+                                          feeSompi=90, changeSompi=2_499_999_785, parentPurpose=service,
+                                          parentTransactionId=args['parent_receipt']['transactionId'], parentFeeSompi=100))
+
+    def test_role_requires_exact_parent_body_and_selected_acceptance(self):
+        from testnet12_selected_carrier import transaction_hash
+        from testnet12_tb1_isolated_publication import inspect_role_change_publication
+        args = self.role_change_fixture()
+        row, parent = args['parent_receipt'], args['parent_transaction']
+        receipt = row['receipt']
+        other = 'ff'*64
+        for target, fields in [(row, dict(state='IncludedAcceptanceUnconfirmed')), (row, dict(receipt=None)),
+                               (row, dict(signedHash=other)), (row, dict(transactionId=other)),
+                               (receipt, dict(transactionId=other)), (receipt, dict(signedHash=other)),
+                               (receipt, dict(acceptingDaa=224)), (receipt, dict(acceptingDaa=261)),
+                               (receipt, dict(parent=other, sources=[other])), (receipt, dict(sources=[other])),
+                               (receipt, dict(acceptedCount=0)), (receipt, dict(acceptingBlock=receipt['parent'])),
+                               (args, dict(parent_cuts={442:other})), (args, dict(cuts={522:other})),
+                               (args, dict(selected_utxos=[])), (args, dict(daa=300)),
+                               (args, dict(split=None)), (args, dict(parent_receipt=None)),
+                               (args['policy'], dict(confirmed_change=None)),
+                               (args['policy']['confirmed_change'], dict(maximum_depth=0)),
+                               (args['policy']['confirmed_change'], dict(maximum_total_sompi=1)),
+                               (args['transaction']['inputs'][0], dict(signatureScript='abcd'))]:
+            with self.subTest(fields=fields), patch.dict(target, fields), self.assertRaises(ValueError):
+                inspect_role_change_publication(**args)
+        # Same transaction ID and internally consistent body, different original witness.
+        parent['inputs'][0]['signatureScript'] = '0103'
+        parent['verboseData']['hash'] = transaction_hash(parent)
+        self.assertEqual(transaction_hash(parent, identifier=True), row['transactionId'])
+        with self.assertRaisesRegex(ValueError, 'selected acceptance'):
+            inspect_role_change_publication(**args)
+
+    def test_role_rejects_other_holder_wrong_input_amount_or_parent_phase(self):
+        from testnet12_tb1_isolated_publication import inspect_role_change_publication
+        for fields in [dict(seat=0), dict(slot=1), dict(fee=0), dict(fee=101), dict(recipient='0001'),
+                       dict(parent_vss=True)]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                inspect_role_change_publication(**self.role_change_fixture(**fields))
 
     def test_first_split_joint_uses_only_scheduled_shared_roots(self):
         from testnet12_tb1_isolated_publication import inspect_first_split_joint
