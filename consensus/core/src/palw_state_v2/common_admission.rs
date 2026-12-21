@@ -443,6 +443,41 @@ impl PalwChainStateV2 {
             && self.common_admission_conflict(anchor).is_none()).then_some(p)
     }
 
+    /// A plan follows the selected first proposal, never the current committee.
+    /// A YES consumes the pending row. Only its unconsumed registration pointer
+    /// may keep that same plan alive, and only until the original deadline.
+    pub(crate) fn first_exec_plan_live(&self, model: Hash64, anchor: Hash64, now: u64) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
+        if head != Some((anchor, 1)) || self.common_admission_conflict(anchor).is_some()
+            || self.first_lead_market_position(model).is_some() || self.moe3_market(model).is_some()
+            || self.legacy_market_closed_for_new_order(model) || self.model_market(&model).is_some()
+            || self.common_model_stopped(model) || self.retirement_review(model).is_some_and(|case| case.active(now))
+        {
+            return false;
+        }
+        let pending: Option<AdmissionProposal> = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()));
+        let proposal = match (pending, self.first_admission_decision(anchor)) {
+            (Some(proposal), None) => proposal,
+            (None, Some((block, vote))) if vote.yes && vote.anchor == anchor
+                && route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(block) => vote.proposal,
+            _ => return false,
+        };
+        if proposal.model != model || proposal.generation != 1 || now >= proposal.deadline_exclusive
+            || self.retired_artifact(proposal.artifact_root)
+        {
+            return false;
+        }
+        // Existing HEX64 classes may open their first atom market directly.
+        // A whole-market migration and an ordinary re-registration cannot.
+        match self.class(&model) {
+            Some(class) => self.registered_hex64_opening_matches(model, anchor)
+                && class.artifact_root == proposal.artifact_root && self.tir_class_v1(&model).is_some()
+                && self.check_registered_hex64_market(model).is_ok() && !self.registered_market_requires_migration(model),
+            None => !self.registered_hex64_opening_matches(model, anchor),
+        }
+    }
+
     /// Generation permitted by the selected branch when opening a new model proposal.
     pub fn next_admission_generation(&self, model: Hash64, daa: u64) -> Option<u64> {
         let route = self.kernel_route.as_ref()?;
@@ -654,7 +689,7 @@ pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwB
     let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
     let cut = builder.extras.current_protocol_cut;
     let n = builder.state.bond_budget().map_or(0, |b| b.models.len());
-    builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n), |book, state, j| {
+    builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n.saturating_add(1)), |book, state, j| {
         crate::palw_bond_budget_v1::first_exec::tick(book, state, mirror, fence, price, point.daa_score, cut, 0, j)
     })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
         .map_err(PalwStateV2Error::InvalidParams)
@@ -764,7 +799,16 @@ pub(super) fn record_opening(
         key(b'm', &p.model.as_bytes()),
         Some(borsh::to_vec(&(point.block, p.generation)).expect("fixed generation")),
     )?;
-    builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))
+    builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))?;
+    if builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+        && builder.state.first_exec_plan_live(p.model, point.block, point.daa_score)
+    {
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
+            crate::palw_bond_budget_v1::first_exec::plan_opening(book, p.model, point.block, p.deadline_exclusive, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
+    Ok(())
 }
 
 pub(super) fn record_decision(
@@ -781,6 +825,14 @@ pub(super) fn record_decision(
     }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     let model = vote.proposal.model;
+    if !vote.yes && vote.proposal.generation == 1
+        && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    {
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
+            crate::palw_bond_budget_v1::first_exec::reject_plan(book, model, vote.anchor, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
     let hex64_opening = builder.state.registered_hex64_opening_matches(model, vote.anchor);
     if hex64_opening {
         builder.write_kernel_row(TABLE, retirement_key(REGISTERED_HEX64_OPENING, model), None)?;
