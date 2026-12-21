@@ -8,6 +8,63 @@ use super::*;
 use kaspa_consensus_core::palw_court_observation_v1::WorkClassRefusalV1;
 use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
 
+/// Check the pinned prefix on each branch's first crossing, before deriving
+/// any EXEC reservation. Unavailable local history is not a block refusal.
+fn first_exec_history_matches<E>(
+    activation: u64,
+    through: u64,
+    anchor: BlockHash,
+    parent: BlockHash,
+    child_daa: u64,
+    daa: impl Fn(BlockHash) -> Result<u64, E>,
+    ancestor: impl FnOnce(BlockHash, BlockHash) -> Result<bool, E>,
+) -> Result<bool, E> {
+    if child_daa < activation {
+        return Ok(true);
+    }
+    let parent_daa = daa(parent)?;
+    if parent_daa >= activation {
+        return Ok(true);
+    }
+    if anchor == parent {
+        return Ok(through == parent_daa);
+    }
+    Ok(through <= parent_daa && daa(anchor)? == through && ancestor(anchor, parent)?)
+}
+
+#[test]
+fn first_exec_history_checks_the_exact_crossing_parent_on_every_branch() {
+    let h = BlockHash::from_u64_word;
+    let check = |parent, child_daa, through, anchor| {
+        first_exec_history_matches(
+            100,
+            through,
+            h(anchor),
+            h(parent),
+            child_daa,
+            |block| match block {
+                b if b == h(1) || b == h(2) => Ok(97),
+                b if b == h(3) => Ok(99),
+                b if b == h(4) => Ok(100),
+                _ => Err("missing header"),
+            },
+            |block, at| {
+                if block == at {
+                    panic!("the selected parent is its own ancestor");
+                }
+                Ok(block == h(1) && at == h(3))
+            },
+        )
+    };
+    assert_eq!(check(3, 100, 99, 3), Ok(true));
+    assert_eq!(check(3, 102, 97, 1), Ok(true));
+    assert_eq!(check(3, 100, 98, 1), Ok(false));
+    assert_eq!(check(3, 100, 97, 2), Ok(false));
+    assert_eq!(check(3, 100, 97, 5), Err("missing header"));
+    assert_eq!(check(5, 99, 97, 5), Ok(true));
+    assert_eq!(check(4, 101, 97, 5), Ok(true));
+}
+
 // Read the same semantic partition as the fold, including rounds rejected by policy.
 fn merged_work_color(view: &kaspa_consensus_core::palw_mergeset_v1::ClassifiedMergesetV1, member: &BlockHash) -> &'static str {
     if view.genuine_reds().contains(member) {
@@ -473,6 +530,27 @@ impl VirtualStateProcessor {
                 stage: "state root",
                 why: format!("committed {}, this chain is at {}", header.palw_state_root, parent_root),
             });
+        }
+        if let Some(fence) = self.native_redemption_params_v33.palw_first_lead_t12
+            && let Some(pin) = fence.exec_history
+        {
+            let unavailable = || PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            );
+            if !first_exec_history_matches(
+                fence.activation_daa,
+                pin.through_daa,
+                pin.selected_block,
+                ctx.selected_parent(),
+                header.daa_score,
+                |hash| self.headers_store.get_daa_score(hash).map_err(|_| unavailable()),
+                |anchor, parent| self.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(|_| unavailable()),
+            )? {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "Testnet12 first EXEC",
+                    why: "history census is not anchored at the selected ancestor and DAA".into(),
+                });
+            }
         }
         let point = kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
             block: current,
