@@ -78,7 +78,14 @@ async fn assemble_stages(
         return Err(error("signed EXEC packet count exceeds the supported range"));
     }
     let (view, head) = selected_carriage(&node, tip).await?;
-    let fee = spendable_fee_input(&node, funding).await?;
+    let (fee, reserved_signers) = match grant {
+        Some(grant) => {
+            let (fee, signers) = grant.approved()?;
+            super::check_spendable_fee_input(node, &fee).await?;
+            (fee, Some(signers))
+        }
+        None => (spendable_fee_input(node, funding).await?, None),
+    };
     if view.state.bond(&PalwBondKeyV2(fee.point)).is_some() || view.state.qf1_supplier_input_reserved(fee.point) {
         return Err(error("shared EXEC requires a dedicated producer fee output"));
     }
@@ -202,7 +209,10 @@ async fn assemble_stages(
     let mut transactions = vec![transaction];
     transactions.extend(programs.values().map(|tx| kaspa_rpc_core::RpcTransaction::from(*tx)));
     let mut packet = serde_json::json!({"point":view.parent,"transactions":transactions});
-    let signers = panel_directions::from_bytes(&read(signers, 64 << 10).map_err(error)?)?;
+    let signers = match reserved_signers {
+        Some(group) => group,
+        None => panel_directions::from_bytes(&read(signers, 64 << 10).map_err(error)?)?,
+    };
     if let panel_directions::Attachment::SelectedTipChanged(why) =
         panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, daa, &mut packet, signers, journal.as_ref()).await?
     {

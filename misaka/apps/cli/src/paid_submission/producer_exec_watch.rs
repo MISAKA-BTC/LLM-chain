@@ -102,7 +102,8 @@ struct Inputs {
     funding: PathBuf,
     signers: PathBuf,
     fee: TransactionOutpoint,
-    files: Vec<(PathBuf, Hash64)>,
+    panel_fees: HashSet<TransactionOutpoint>,
+    signer_digest: Hash64,
     digest: Hash64,
 }
 
@@ -110,31 +111,73 @@ impl Inputs {
     fn load(grant: &Grant, base: &Path, spent: &mut HashSet<TransactionOutpoint>) -> Result<Self, CliError> {
         let funding = base.join(&grant.funding).canonicalize().map_err(error)?;
         let signers = base.join(&grant.panel_signers).canonicalize().map_err(error)?;
-        let fee_bytes = read(&funding, 64 << 10).map_err(error)?;
-        let fee: Funding = serde_json::from_slice(&fee_bytes).map_err(error)?;
+        let (inputs, fee, group) = Self::snapshot(funding, signers, None)?;
         fee.inspect_payer(spent).map_err(error)?;
-        let signer_bytes = read(&signers, 64 << 10).map_err(error)?;
-        for signer in panel_directions::from_bytes(&signer_bytes)? {
+        for signer in group {
             signer.inspect_funding(spent)?;
         }
+        Ok(inputs)
+    }
+
+    // Keep the v1 digest of canonical paths and raw bytes. Derive the payer
+    // pins from those very same bytes, before inspecting any signing key.
+    fn snapshot(
+        funding: PathBuf, signers: PathBuf, expected_signers: Option<Hash64>,
+    ) -> Result<(Self, Funding, Vec<panel_directions::Signer>), CliError> {
+        let fee_bytes = read(&funding, 64 << 10).map_err(error)?;
+        let fee: Funding = serde_json::from_slice(&fee_bytes).map_err(error)?;
+        let signer_bytes = read(&signers, 64 << 10).map_err(error)?;
+        let signer_digest = digest(&signer_bytes);
+        if expected_signers.is_some_and(|expected| expected != signer_digest) {
+            return Err(error("EXEC signer authorization changed after reservation"));
+        }
+        // Validate the bounded signer list before following any grant paths.
+        panel_directions::from_bytes(&signer_bytes)?;
         // Signer funding paths retain the existing CLI's working-directory semantics.
         #[derive(Deserialize)]
         struct FeePath { funding: PathBuf }
         let paths: Vec<FeePath> = serde_json::from_slice(&signer_bytes).map_err(error)?;
-        let mut files = vec![(funding.clone(), digest(&fee_bytes)), (signers.clone(), digest(&signer_bytes))];
+        let mut files = vec![(funding.clone(), digest(&fee_bytes)), (signers.clone(), signer_digest)];
+        let mut pins = Vec::new();
+        let mut panel_fees = HashSet::new();
         for path in paths {
             let path = path.funding.canonicalize().map_err(error)?;
-            files.push((path.clone(), digest(&read(&path, 64 << 10).map_err(error)?)));
+            let bytes = read(&path, 64 << 10).map_err(error)?;
+            let payment: Funding = serde_json::from_slice(&bytes).map_err(error)?;
+            if payment.point == fee.point || !panel_fees.insert(payment.point) {
+                return Err(error("shared EXEC repeats a producer or PANEL fee input"));
+            }
+            pins.push(Some(signing_journal::digest(&bytes)?));
+            files.push((path, digest(&bytes)));
         }
+        let group = panel_directions::retry(&signer_bytes, &pins)?;
         let digest = digest(&serde_json::to_vec(&files).map_err(error)?);
-        Ok(Self { funding, signers, fee: fee.point, files, digest })
+        Ok((Self { funding, signers, fee: fee.point, panel_fees, signer_digest, digest }, fee, group))
+    }
+
+    fn approved(&self) -> Result<(Funding, Vec<panel_directions::Signer>), CliError> {
+        let (current, fee, group) = Self::snapshot(self.funding.clone(), self.signers.clone(), Some(self.signer_digest))?;
+        if current.digest != self.digest {
+            return Err(error("EXEC fee or signer authorization changed after reservation"));
+        }
+        Ok((fee, group))
     }
 
     fn check_unchanged(&self) -> CliResult {
-        for (path, expected) in &self.files {
-            if digest(&read(path, 64 << 10).map_err(error)?) != *expected {
-                return Err(error(format!("EXEC fee or signer authorization changed: {}", path.display())));
+        self.approved().map(|_| ())
+    }
+
+    // A legacy outbox may already contain signatures made after a grant
+    // changed. Preserve the packet but never send it under another reservation.
+    fn check_panel_inputs(&self, inputs: impl IntoIterator<Item = TransactionOutpoint>) -> CliResult {
+        let mut pending = self.panel_fees.clone();
+        for point in inputs {
+            if !pending.remove(&point) {
+                return Err(error("saved EXEC repeats or replaces a reserved PANEL fee input"));
             }
+        }
+        if !pending.is_empty() {
+            return Err(error("saved EXEC omits a reserved PANEL fee input"));
         }
         Ok(())
     }
@@ -208,6 +251,10 @@ pub(super) struct AssemblyGrant<'a> {
 
 impl AssemblyGrant<'_> {
     pub(super) fn assignment(&self) -> Hash64 { self.schedule.assignment }
+
+    pub(super) fn approved(&self) -> Result<(Funding, Vec<panel_directions::Signer>), CliError> {
+        self.inputs.approved()
+    }
 
     pub(super) fn clock(&self, current: (u64, u64)) -> Result<(u64, u64), CliError> {
         if self.original.is_some_and(|plan| (plan.blue, plan.daa) != current) {
@@ -307,6 +354,14 @@ fn restore_packet(
     {
         return Err(error("saved EXEC packet differs from its immutable authorization and freeze"));
     }
+    let mut panel_inputs = Vec::new();
+    for tx in native.iter().filter(|tx| tx.payload.starts_with(super::panel_payee::TAG)) {
+        let [input] = tx.inputs.as_slice() else {
+            return Err(error("saved EXEC requires one fee input per PANEL carrier"));
+        };
+        panel_inputs.push(input.previous_outpoint);
+    }
+    inputs.check_panel_inputs(panel_inputs)?;
     Ok(stage)
 }
 
@@ -678,6 +733,69 @@ pub(crate) async fn run_manifest(
 mod tests {
     use super::*;
 
+    fn fee_file(path: &Path, point: TransactionOutpoint, cap: u64) {
+        fs::write(path, serde_json::to_vec(&serde_json::json!({
+            "point":point, "output":{"value":1000,"scriptPublicKey":"000051"},
+            "accepting_daa":3, "payer_seed":"DO-NOT-OPEN", "fee_cap":cap
+        })).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn exec_preserves_v1_grant_and_pins_panel_input_through_assembly() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let producer = root.join("producer");
+        let first = root.join("first");
+        let next = root.join("next");
+        let link = root.join("panel-fee");
+        let signers = root.join("signers");
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        fee_file(&producer, point(1), 20);
+        fee_file(&first, point(2), 20);
+        fee_file(&next, point(3), 20);
+        symlink(&first, &link).unwrap();
+        fs::write(&signers, serde_json::to_vec(&serde_json::json!([{
+            "program":"DO-NOT-RUN", "actor":Hash64::from_u64_word(4), "bond":point(5), "funding":link
+        }])).unwrap()).unwrap();
+
+        let (inputs, _, initial) = Inputs::snapshot(producer.clone(), signers.clone(), None).unwrap();
+        let v1 = [&producer, &signers, &first].map(|path| (path, digest(&fs::read(path).unwrap())));
+        assert_eq!(inputs.digest, digest(&serde_json::to_vec(&v1).unwrap()));
+        let (fee, assembly) = inputs.approved().unwrap();
+        assert_eq!(fee.point, point(1));
+        assert_eq!(assembly[0].read_funding().unwrap().0.point, point(2));
+
+        // A following grant now occupies the same alias. The old canonical
+        // file still exists, so checking only its stored path would pass.
+        fs::remove_file(&link).unwrap();
+        symlink(&next, &link).unwrap();
+        assert!(inputs.check_unchanged().is_err());
+        assert!(initial[0].read_funding().is_err());
+        assert!(assembly[0].read_funding().is_err());
+        fs::remove_file(&link).unwrap();
+        symlink(&first, &link).unwrap();
+        fee_file(&first, point(2), 21);
+        assert!(assembly[0].read_funding().is_err());
+        fee_file(&first, point(2), 20);
+        inputs.check_unchanged().unwrap();
+        fee_file(&producer, point(1), 21);
+        assert!(inputs.approved().is_err());
+        fee_file(&producer, point(2), 20);
+        assert!(Inputs::snapshot(producer, signers, None).is_err());
+    }
+
+    #[test]
+    fn exec_resume_requires_every_reserved_panel_input_exactly_once() {
+        let (_, _, mut inputs, _) = plan_fixture();
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        inputs.panel_fees = HashSet::from([point(1), point(2)]);
+        inputs.check_panel_inputs([point(2), point(1)]).unwrap();
+        assert!(inputs.check_panel_inputs([point(1)]).is_err());
+        assert!(inputs.check_panel_inputs([point(1), point(1)]).is_err());
+        assert!(inputs.check_panel_inputs([point(1), point(3)]).is_err());
+    }
+
     #[test]
     fn finite_grants_reject_duplicate_authorities_and_unbounded_drafts() {
         let id = Hash64::from_u64_word(1);
@@ -722,7 +840,7 @@ mod tests {
         let schedule = Schedule { assignment:id(1), preparation:id(2), round:id(5), round_ref:id(6), qualified:id(7),
             close_blue:50, release_daa:30, deadline_daa:40 };
         let inputs = Inputs { funding:PathBuf::from("fee.json"), signers:PathBuf::from("signers.json"),
-            fee:TransactionOutpoint::new(id(8), 0), files:Vec::new(), digest:id(9) };
+            fee:TransactionOutpoint::new(id(8), 0), panel_fees:HashSet::new(), signer_digest:id(7), digest:id(9) };
         let attempt = Attempt {
             genesis:params.genesis.hash, assignment:schedule.assignment, grant_digest:inputs.digest,
             parent:id(3), state_parent:id(4), preparation:schedule.preparation, freeze:id(10),
