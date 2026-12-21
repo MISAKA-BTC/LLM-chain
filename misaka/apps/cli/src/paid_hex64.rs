@@ -602,7 +602,7 @@ pub fn review_final(
     let post_final = daa < deadline
         && state.permits_early_paid_final(params, source.reference.claim, source.reference.close)?;
     if (daa < deadline && !post_final) || state.tb1_exec_certificate(source.reference.close).is_none() {
-        return Err(FinalNotReady.into());
+        return wait_for_final(state, parent, source, close);
     }
     source.reference.check_parent_reservation(state, daa)?;
     // Follow the same Original-bound consumption lookup as Final admission.
@@ -614,6 +614,12 @@ pub fn review_final(
     if let Some(marker) = Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut()) {
         return Ok(marker);
     }
+    wait_for_final(state, parent, source, close)
+}
+
+fn wait_for_final(
+    state: &PalwChainStateV2, parent: Hash64, source: Moe2AwardSource<'_>, close: &kaspa_consensus_core::block::Block,
+) -> Result<[u8; 64], Box<dyn std::error::Error>> {
     // The reservation can outlive the signed Final window. A Court hold
     // cannot move that window. Only the committed parent can end the wait.
     let claim = source.reference.claim;
