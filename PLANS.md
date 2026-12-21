@@ -5433,3 +5433,13 @@ d153a6f22a の gate407-d153a6f22。回帰103、初回枠関連120、wallet72、c
 ### 統合 89a72a850f
 Linux gate407-d153a6f22 の combined-remote322 は28＋4件合格、release.probe.log の full commit は d153a6f22adee7d0bedff89ceef5f5754e583bef。release322 の終了・埋込・SHA256・復帰は別判定。
 次回作業枝は 902271a47f の旧配賦診断（6件合格）、1e11f4355e の資料要求再走査、c35bbf7d70 の受付可能Job巡回、604836ee9c の未署名316 DAA入力を統合。TB1 Python248件合格。selected_job_window、blocked_cycle_yields、completing_a_pending_job、unmatched_change_advances_only_the_original_cursor_and_revisits のRust回帰未実行。異なる原資Bondでの並行運転には認可済みの別holder設定が必要。後継費用・権限・保管・実動の合格は未確認。
+
+### 12月21日 11:00 JST　担当2〜6の統合と製品経路監査
+
+統合先 codex/t12-next。基点 6ba4408616 から担当2の 3b5f5b268b、3の 45f6008d08、4の 3395433828、5の a3ca623c3d、6の fd4d974b21 を cc50b70c2f に統合。追加提出の 7cf23e48c5（5% burnのみ、旧契約を維持）と d581b04972 を取り込み、e0611de13e で5枝の先端を git merge-base --is-ancestor により照合。管理checkoutと配布候補 d153a6f22a は変更していない。
+
+- [権限](docs/maintenance/audit-authority-1221.md) 7746a89fa2、[旧経路](docs/maintenance/audit-legacy-1221.md) 3c4b2f2451、[CLI・依存](docs/maintenance/audit-tooling-1221.md) d176d791cf を統合。4afbd5b769 は同じ担保用途でも受付時の規則を参照する表が異なる組合せを拒否。Producer＋Escrow は維持。単独の旧49%試験用入口を製品から除外。新40%の本番発効とは別。
+- 13de80c764 の通常Linux 3パッケージの依存グラフ検査は合格、private-integration-clock、paid-devnet、devnet-prealloc、rfc12-import-failpoints を別々に追加した4条件は拒否。これはビルド成果物の確認を代替しない。
+- 4aa456c574 で Homebrew Python 3.14 の TB1、初回枠、並列、台帳・市場試験367件合格（combined.log SHA256 230e2f43ab38f8e45b94510772d78ce8452053cf54588bdc40c9b767f40c2004）。e0611de13e の追加差分はAGENTS.mdのみ。Mac標準Pythonではpairwise等が不足。統合前後の重複試験を加算しない。Rust変更130ファイルはrustfmt構文読取、git diff --check成功。
+- Mac実行記録はDownloads/t12-audit-1221-cc50b70c2f。cc50b70c2f/run.log と exit は初回統合専用、共有native-target、Cargo PID 90146。追加変更は未検証。終了後にコンパイル診断を解消し、同一targetで直列に再確認。カバレッジに court_recovery_never_defaults_mixed_contracts_to_legacy、panel_gain_fixture、restricted_model_authority、active_claim、moe3、scheduled_palw_fence と各担当の対象を含める。Linuxは既存seat5 t12-regression407.serviceだけ。復帰と再同期、4台の再観測、埋込commitとSHA256照合が必要。直前4台が33,420以上の場合に33,520より前への遡及発効を行わない。
+- 未決の公開履歴・MDC切替と合流会計・複数立証者の認証・TB1 G1は推定で有効化しない。QF1 REVIEW_HOLD 維持。公開配備・Final、監査の残件と公開検証は未完了。
