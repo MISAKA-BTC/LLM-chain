@@ -243,6 +243,7 @@ struct AssemblyPlan {
 pub(super) struct AssemblyGrant<'a> {
     schedule: &'a Schedule,
     inputs: &'a Inputs,
+    pub(super) reserved: &'a HashSet<TransactionOutpoint>,
     attempt_path: &'a Path,
     plan_path: &'a Path,
     original: Option<&'a AssemblyPlan>,
@@ -332,8 +333,39 @@ fn check_plan(
     Ok(())
 }
 
+fn packet_program_inputs(
+    stage: &SignedStage, reserved: &HashSet<TransactionOutpoint>,
+) -> Result<HashSet<TransactionOutpoint>, CliError> {
+    let programs = stage.transactions.iter().filter(|tx| tx.payload.starts_with(super::BALLOT_PROGRAM_TAG));
+    super::check_exec_inputs(programs.flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint.into())), reserved)
+}
+
+// A reorg may reopen an earlier unsigned window while a later grant already
+// has a signed packet or a partial journal. Reserve both before the first job.
+fn retained_program_inputs(
+    directory: &Path, reserved: &HashSet<TransactionOutpoint>,
+) -> Result<HashSet<TransactionOutpoint>, CliError> {
+    for name in ["exec.json", "exec-ready.json"] {
+        if let Some(stage) = optional_json::<SignedStage>(&directory.join(name), 2 << 20)? {
+            return packet_program_inputs(&stage, reserved);
+        }
+    }
+    let Some(plan) = optional_json::<AssemblyPlan>(&directory.join("assembly-plan.json"), 4 << 20)? else {
+        return Ok(HashSet::new());
+    };
+    let drafts = plan.stages.into_iter().flat_map(|stage| stage.transactions)
+        .filter(|tx| tx.payload.starts_with(super::BALLOT_PROGRAM_TAG))
+        .map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let mut programs = std::collections::BTreeMap::new();
+    for tx in &drafts {
+        super::select_program(&mut programs, tx)?;
+    }
+    super::check_exec_inputs(programs.values().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)), reserved)
+}
+
 fn restore_packet(
     packet: &Path, attempt: &Attempt, schedule: &Schedule, inputs: &Inputs, node: &wallet::NodeView,
+    reserved: &HashSet<TransactionOutpoint>,
 ) -> Result<SignedStage, CliError> {
     let stage: SignedStage = optional_json(packet, 2 << 20)?
         .ok_or_else(|| error("EXEC signing was interrupted before its packet was saved; no automatic re-signing is authorized"))?;
@@ -355,13 +387,21 @@ fn restore_packet(
         return Err(error("saved EXEC packet differs from its immutable authorization and freeze"));
     }
     let mut panel_inputs = Vec::new();
-    for tx in native.iter().filter(|tx| tx.payload.starts_with(super::panel_payee::TAG)) {
+    for tx in &native {
+        if tx.subnetwork_id != super::SUBNETWORK_ID_PALW_LIFECYCLE {
+            return Err(error("saved shared EXEC contains a non-lifecycle transaction"));
+        }
+        if std::ptr::eq(tx, carrier) || tx.payload.starts_with(super::BALLOT_PROGRAM_TAG) { continue; }
+        if !tx.payload.starts_with(super::panel_payee::TAG) {
+            return Err(error("unexpected transaction in saved shared EXEC"));
+        }
         let [input] = tx.inputs.as_slice() else {
             return Err(error("saved EXEC requires one fee input per PANEL carrier"));
         };
         panel_inputs.push(input.previous_outpoint);
     }
     inputs.check_panel_inputs(panel_inputs)?;
+    packet_program_inputs(&stage, reserved)?;
     Ok(stage)
 }
 
@@ -417,6 +457,7 @@ fn status(last: &mut Option<(Hash64, &'static str)>, tip: Hash64, assignment: As
 async fn run_grant(
     ctx: &Ctx, node: &wallet::NodeView, grant: &Grant, inputs: &Inputs, inbox: &Path, directory: &Path,
     checkpoint: Option<PaidCheckpoint>, resolved: &mut HashSet<Hash64>, observed: &mut [Observed],
+    reserved: &HashSet<TransactionOutpoint>,
 ) -> CliResult {
     let packet = directory.join("exec.json");
     let attempt_path = directory.join("attempt.json");
@@ -439,11 +480,11 @@ async fn run_grant(
     let mut saved = match (&attempt, &schedule) {
         (Some(attempt), Some(schedule)) => {
             if optional_json::<SignedStage>(&packet, 2 << 20)?.is_some() {
-                Some(restore_packet(&packet, attempt, schedule, inputs, node)?)
+                Some(restore_packet(&packet, attempt, schedule, inputs, node, reserved)?)
             } else if optional_json::<SignedStage>(&ready_path, 2 << 20)?.is_some() {
                 // A completed stage is copied verbatim at the signature level, with no
                 // parent refresh, fee bump, signer call or fresh grant.
-                let stage = restore_packet(&ready_path, attempt, schedule, inputs, node)?;
+                let stage = restore_packet(&ready_path, attempt, schedule, inputs, node, reserved)?;
                 signing_journal::publish_exact(&ready_path, &packet, 2 << 20)?;
                 Some(stage)
             } else if plan.is_some() {
@@ -564,7 +605,7 @@ async fn run_grant(
                 if let Some(stages) = stages {
                         inputs.check_unchanged()?;
                         if let Some(anchor) = checkpoint { anchor.check(node).await?; }
-                        let guard = AssemblyGrant { schedule, inputs, attempt_path: &attempt_path,
+                        let guard = AssemblyGrant { schedule, inputs, reserved, attempt_path: &attempt_path,
                             plan_path:&plan_path, original:plan.as_ref(), watch_until_daa:grant.watch_until_daa };
                         let result = assemble_stages(node, tip, stages,
                             &inputs.funding, &inputs.signers, &packet, Some(&guard)).await;
@@ -577,7 +618,7 @@ async fn run_grant(
                         }
                         let stored: Attempt = optional_json(&attempt_path, 8192)?
                             .ok_or_else(|| error("missing EXEC attempt journal after assembly"))?;
-                        let stage = restore_packet(&packet, &stored, schedule, inputs, node)?;
+                        let stage = restore_packet(&packet, &stored, schedule, inputs, node, reserved)?;
                         pin_json(&directory.join("packet-seal.json"), &digest(&serde_json::to_vec(&stage).map_err(error)?))?;
                         attempt = Some(stored);
                         saved = Some(stage);
@@ -658,7 +699,7 @@ async fn watch_observed(
 
 async fn run_session(
     ctx: &Ctx, manifest_bytes: &[u8], manifest: &Manifest, inputs: &[Inputs], inbox: &Path,
-    root: &Path, checkpoint_pin: Option<PaidCheckpointPin>,
+    root: &Path, checkpoint_pin: Option<PaidCheckpointPin>, mut reserved: HashSet<TransactionOutpoint>,
 ) -> CliResult {
     let node = wallet::connect(ctx).await?;
     let result = async {
@@ -674,17 +715,27 @@ async fn run_session(
         let checkpoint = match checkpoint_pin { Some(pin) => Some(pin.open(&node).await?), None => None };
         let mut resolved = HashSet::new();
         let mut observed = Vec::new();
-        for (grant, inputs) in manifest.entries.iter().zip(inputs) {
+        let mut pending = Vec::with_capacity(manifest.entries.len());
+        for grant in &manifest.entries {
+            let points = retained_program_inputs(&root.join(grant.assignment.directory_name()), &reserved)?;
+            reserved.extend(points.iter().copied());
+            pending.push(points);
+        }
+        for ((grant, inputs), own) in manifest.entries.iter().zip(inputs).zip(pending) {
+            // Only this grant may resume its own retained inputs.
+            for point in own { reserved.remove(&point); }
             let directory = root.join(grant.assignment.directory_name());
             fs::create_dir_all(&directory).map_err(error)?;
             File::open(root).and_then(|parent| parent.sync_all()).map_err(error)?;
-            run_grant(ctx, &node, grant, inputs, inbox, &directory, checkpoint, &mut resolved, &mut observed).await?;
+            run_grant(ctx, &node, grant, inputs, inbox, &directory, checkpoint, &mut resolved, &mut observed, &reserved).await?;
             if let Some(close) = optional_json::<Hash64>(&directory.join("accepted.json"), 1024)? {
                 let schedule = optional_json(&directory.join("schedule.json"), 4096)?
                     .ok_or_else(|| error("observed EXEC has no original schedule"))?;
                 let attempt = optional_json(&directory.join("attempt.json"), 8192)?
                     .ok_or_else(|| error("observed EXEC has no original freeze"))?;
-                let stage = restore_packet(&directory.join("exec.json"), &attempt, &schedule, inputs, &node)?;
+                let stage = restore_packet(&directory.join("exec.json"), &attempt, &schedule, inputs, &node, &reserved)?;
+                let programs = packet_program_inputs(&stage, &reserved)?;
+                reserved.extend(programs);
                 observed.push(Observed { schedule, attempt, stage, close, watch_until_daa:grant.watch_until_daa, present:true });
             }
         }
@@ -718,7 +769,7 @@ pub(crate) async fn run_manifest(
     let inputs = manifest_data.entries.iter().map(|grant| Inputs::load(grant, base, &mut spent))
         .collect::<Result<Vec<_>, _>>()?;
     loop {
-        match run_session(ctx, &bytes, &manifest_data, &inputs, inbox, &root, checkpoint).await {
+        match run_session(ctx, &bytes, &manifest_data, &inputs, inbox, &root, checkpoint, spent.clone()).await {
             Err(e) if e.code == exit::CONNECTION => {
                 println!("{}", serde_json::json!({"outcome":"shared_exec_reconnecting","reason":e.msg,
                     "nextAction":"recheck_profile_checkpoint_and_original_outbox"}));
@@ -856,6 +907,63 @@ mod tests {
         (params, schedule, inputs, plan)
     }
 
+    fn program(descriptor: u8, point: TransactionOutpoint) -> kaspa_rpc_core::RpcTransaction {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+        let mut payload = super::super::BALLOT_PROGRAM_TAG.to_vec();
+        payload.extend_from_slice(&[descriptor; 64]);
+        let input = TransactionInput::new(point, Vec::new(), 0, 0);
+        kaspa_rpc_core::RpcTransaction::from(&Transaction::new(
+            0, vec![input], Vec::new(), 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload,
+        ))
+    }
+
+    #[test]
+    fn exec_pending_plan_reserves_only_canonical_program_inputs_before_other_jobs() {
+        let (_, _, _, mut plan) = plan_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assembly-plan.json");
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        let a = program(1, point(1));
+        let b = program(1, point(2));
+        let (selected, unused) = if Transaction::try_from(a.clone()).unwrap().id() < Transaction::try_from(b.clone()).unwrap().id() {
+            (point(1), point(2))
+        } else { (point(2), point(1)) };
+        plan.stages[0].transactions = vec![a];
+        plan.stages[1].transactions = vec![b];
+        fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+        let reserved = retained_program_inputs(dir.path(), &HashSet::from([unused])).unwrap();
+        assert_eq!(reserved, HashSet::from([selected]));
+        assert!(retained_program_inputs(dir.path(), &HashSet::from([selected])).is_err());
+        plan.stages[1].transactions = vec![program(2, point(1))];
+        fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert!(retained_program_inputs(dir.path(), &HashSet::new()).is_err());
+    }
+
+    #[test]
+    fn exec_ready_and_published_packets_cannot_reuse_other_jobs_or_repeat_inputs() {
+        let (_, _, inputs, mut plan) = plan_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        let mut stage = plan.stages.pop().unwrap();
+        let future_panel = point(9);
+        let fixed = HashSet::from([inputs.fee, future_panel]);
+        for name in ["exec-ready.json", "exec.json"] {
+            let path = dir.path().join(name);
+            for conflict in [inputs.fee, future_panel, point(1)] {
+                stage.transactions = vec![program(1, point(1)), program(2, conflict)];
+                fs::write(&path, serde_json::to_vec(&stage).unwrap()).unwrap();
+                assert!(retained_program_inputs(dir.path(), &fixed).is_err());
+            }
+            stage.transactions = vec![program(1, point(1)), program(2, point(2))];
+            fs::write(&path, serde_json::to_vec(&stage).unwrap()).unwrap();
+            let prior = retained_program_inputs(dir.path(), &fixed).unwrap();
+            assert_eq!(prior, HashSet::from([point(1), point(2)]));
+            assert!(packet_program_inputs(&stage, &prior).is_err());
+            stage.transactions = vec![program(1, point(3))];
+            assert!(packet_program_inputs(&stage, &prior).is_ok());
+        }
+    }
+
     #[test]
     fn exec_partial_restart_binds_original_profile_grant_and_signed_drafts() {
         let (params, schedule, mut inputs, plan) = plan_fixture();
@@ -883,7 +991,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let attempt_path = dir.path().join("attempt.json");
         let plan_path = dir.path().join("assembly-plan.json");
-        let grant = AssemblyGrant { schedule:&schedule, inputs:&inputs, attempt_path:&attempt_path,
+        let reserved = HashSet::from([inputs.fee]);
+        let grant = AssemblyGrant { schedule:&schedule, inputs:&inputs, reserved:&reserved, attempt_path:&attempt_path,
             plan_path:&plan_path, original:Some(&plan), watch_until_daa:35 };
         assert_eq!(grant.clock((49, 29)).unwrap(), (49, 29));
         assert!(grant.clock((50, 29)).is_err());
