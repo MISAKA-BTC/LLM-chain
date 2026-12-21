@@ -179,6 +179,12 @@ def inputs(tx):
     return [outpoint(entry['previousOutpoint']) for entry in tx['inputs']]
 
 
+def non_orphan(entry):
+    # RpcMempoolEntry has no serde rename_all. Its surrounding response and
+    # nested RpcTransaction both use camelCase.
+    return entry.get('is_orphan') is False and 'isOrphan' not in entry
+
+
 def pending(peers, parent, txid):
     # The Rust transactionId filter requires presence, but allows other pool
     # entries in the same template. Check the isolated fleet including orphans.
@@ -186,7 +192,7 @@ def pending(peers, parent, txid):
              for peer in peers]
     require(pools[0], 'transaction absent from hub')
     candidates = [r for r in pools[0] if r['transaction']['verboseData']['transactionId'] == txid]
-    require(len(candidates) == 1 and candidates[0]['isOrphan'] is False, 'expected one non-orphan hub transaction')
+    require(len(candidates) == 1 and non_orphan(candidates[0]), 'expected one non-orphan hub transaction')
     tx = candidates[0]['transaction']
     signed = carrier.transaction_hash(tx)
     keys = inputs(tx)
@@ -198,7 +204,7 @@ def pending(peers, parent, txid):
             if other['verboseData']['transactionId'] != txid:
                 require(set(keys).isdisjoint(inputs(other)), 'conflicting pool inputs')
                 raise ValueError('unrelated pending transaction could share the heartbeat')
-            require(entry['isOrphan'] is False and carrier.transaction_hash(other, identifier=True) == txid
+            require(non_orphan(entry) and carrier.transaction_hash(other, identifier=True) == txid
                     and carrier.transaction_hash(other) == other['verboseData']['hash'] == signed,
                     'orphan or different signed transaction')
         require(len(pool) <= 1, 'duplicate transaction in pool')
