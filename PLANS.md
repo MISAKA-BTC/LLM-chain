@@ -5443,3 +5443,9 @@ Linux gate407-d153a6f22 の combined-remote322 は28＋4件合格、release.prob
 - 4aa456c574 で Homebrew Python 3.14 の TB1、初回枠、並列、台帳・市場試験367件合格（combined.log SHA256 230e2f43ab38f8e45b94510772d78ce8452053cf54588bdc40c9b767f40c2004）。e0611de13e の追加差分はAGENTS.mdのみ。Mac標準Pythonではpairwise等が不足。統合前後の重複試験を加算しない。Rust変更130ファイルはrustfmt構文読取、git diff --check成功。
 - Mac実行記録はDownloads/t12-audit-1221-cc50b70c2f。cc50b70c2f/run.log と exit は初回統合専用、共有native-target、Cargo PID 90146。追加変更は未検証。終了後にコンパイル診断を解消し、同一targetで直列に再確認。カバレッジに court_recovery_never_defaults_mixed_contracts_to_legacy、panel_gain_fixture、restricted_model_authority、active_claim、moe3、scheduled_palw_fence と各担当の対象を含める。Linuxは既存seat5 t12-regression407.serviceだけ。復帰と再同期、4台の再観測、埋込commitとSHA256照合が必要。直前4台が33,420以上の場合に33,520より前への遡及発効を行わない。
 - 未決の公開履歴・MDC切替と合流会計・複数立証者の認証・TB1 G1は推定で有効化しない。QF1 REVIEW_HOLD 維持。公開配備・Final、監査の残件と公開検証は未完了。
+
+### 12月21日 11:24 JST　初回統合の結果と監査後の再検査
+
+- cc50b70c2f の Mac core は終了0。対象386件中378件合格・8件除外。試験実行物 SHA256 98fa5ce0378ded081f6f69e26e3b082c950fb3b9e430acfc03a63c49a40544a7。除外中、固定済み新旧profile・DAA 33,240の保存親・自律移行の前版照合3件と、独立した隔離genesis・規則の読込1件を同じ試験実行物で個別に実行して終了0。残る市場負荷準備と比較、旧Qwen移行、4台の権限移行は未実行。公開発効・採掘・Finalの証拠にはしない。
+- 次回統合には旧validator負荷生成除去 d213c78332、板料率拘束 f9bf95b697、役務割当と回収照合 1b2d5e271d、[固定値台帳の調査](docs/maintenance/audit-repin-1221.md) 65e3a8facf、署名前の選択親検査 2065090e89、[PQ移行時の旧規則照合](docs/maintenance/audit-sig-profile-1221.md) f94788aec1、手数料控除前表示 af0263139d を含めた。CLIと通常featureでの確認は別途必要。
+- 監査後のMac固定ソース af0263139d62cc9d6b9e9641d333220d06d4510a は audit-1221-court、Cargo PID 97286、共有native-target、Downloads/t12-audit-1221-cc50b70c2f/af0263139d の input.json、probe、run.log、exit を照合する。終了時に試験対象・失敗・除外と成果物を確認し、必要な保存親試験を同一実行物で行う。配布用Linux d153a6f22a の seat5 は別ジョブ。状態と復帰を再測定する。
