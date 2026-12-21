@@ -39,14 +39,19 @@ fn restore(p: &Params, bytes: &[u8], root: Hash64) -> PalwChainStateV2 {
     state
 }
 
-#[test]
-#[ignore = "requires pinned DAA 33240 parent and the corresponding two profiles"]
-fn first_lead_t12_selected_parent_budget_fold() {
-    use super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1;
+fn selected_parent_fixture() -> (Vec<u8>, Hash64, Hash64) {
     let bytes = std::fs::read(std::env::var("T12_FIRST_PARENT").unwrap()).unwrap();
     assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148");
     let root: Hash64 = "258fbd35c4cb2af10ea03b2e998fb16542c7de6790bcb0ae4903f70d4dae136c97d2b05e163ffbf7bff4a130841a781cdd964ba5b62f7b5a5532fccec3a29128".parse().unwrap();
     let model: Hash64 = "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370".parse().unwrap();
+    (bytes, root, model)
+}
+
+#[test]
+#[ignore = "requires pinned DAA 33240 parent and the corresponding two profiles"]
+fn first_lead_t12_selected_parent_budget_fold() {
+    use super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1;
+    let (bytes, root, model) = selected_parent_fixture();
     let prior = profile("T12_PRIOR_PROFILE");
     let next = profile("T12_FIRST_PROFILE");
     let parent = restore(&next, &bytes, root);
@@ -193,4 +198,110 @@ fn first_lead_t12_selected_parent_budget_fold() {
     }
     eprintln!("selected parent: first Lead at {at}, ordinary block threshold with fixed capital inputs {ready:?}");
     assert!(ready.is_some_and(|daa| daa >= at + 720));
+}
+
+#[test]
+#[ignore = "requires pinned DAA 33240 parent and old public profile"]
+fn first_lead_t12_selected_parent_ordinary_only() {
+    let (bytes, root, model) = selected_parent_fixture();
+    let prior = profile("T12_PRIOR_PROFILE");
+    assert!(prior.palw_first_lead_t12.is_none());
+    let parent = restore(&prior, &bytes, root);
+    let parent_point = parent.last_point().unwrap();
+    assert_eq!(parent_point.daa_score, 33_240);
+    let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else { panic!() };
+    let params = &bundle.state;
+    assert!(params.first_lead_testnet12.is_none());
+    let mirror = params.bond_budget().unwrap();
+    let book = parent.bond_budget().unwrap();
+    let (&bond, row) = book.assignments.iter().find(|(_, r)| r.pending.iter().flatten().any(|(m, _)| *m == model)).unwrap();
+    assert_eq!(row.pending.as_deref(), Some(&[(model, 20_165_333_013)][..]));
+
+    // Freeze the parent bond and verifier capital inputs used by the role budget roll.
+    // Advance the average on each epoch boundary with one reference subsidy per DAA.
+    // This projects admission capacity only. Real inference, selected blocks, and
+    // live role service and capital changes require separate observation.
+    let verifier = parent.bond_budget_verifier_capital_v1();
+    let capital_of =
+        |k: &PalwBondKeyV2| parent.bond(k).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
+    let cut = prior.palw_current_protocol_cut();
+    let units = PALW_BUDGET_BLOCK_UNIT_V1;
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: cut, ..Default::default() };
+    let mut builder = TransitionBuilder::new(&parent, params, false, false, true, false, &extras);
+    let boundary = first_lead::t12::FROM;
+    let mut block_daa = None;
+    let mut model_full_reward_daa = None;
+    let mut first_paid = None;
+    let mut first_full = None;
+    for daa in parent_point.daa_score + 1..boundary + 720 * 8 {
+        assert!(prior.palw_common_admission_active_at(daa));
+        let authorized = |m| parent.model_mining_authorized_at_cut(m, daa, cut);
+        let policy = mirror.allocation_at(daa).unwrap();
+        assert!(policy.average.is_some_and(|average| average.verifier_capital && average.block_opportunity));
+        let epoch = mirror.allocation_epoch_at(daa).unwrap();
+        let carve = if prior.palw_dns_retired_at(daa) {
+            Some(crate::palw_reward_v2::PalwRewardParamsV2::new(920).unwrap())
+        } else {
+            crate::config::params::palw_overlay_escrow_carve_at_v1(prior.palw_overlay_carve_fence(), daa, daa)
+        };
+        let price = params.worker_carve_at(PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, carve);
+        assert_eq!(price, PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI);
+        let budget = builder.state.bond_budget.as_mut().unwrap();
+        if budget.header.allocation.unwrap().index < epoch {
+            budget.roll_epoch_v3(
+                policy,
+                epoch,
+                daa,
+                capital_of,
+                &verifier,
+                |m, value| if authorized(*m) { value } else { 0 },
+                &mut vec![],
+            );
+        }
+        budget.accrue(price, &mut vec![]);
+        let room = budget.model_blocks_available_v1(&model, daa);
+        let available = budget.model_available(&model);
+        assert!(first_lead::selected_plan(params, &parent, budget, daa, model).unwrap().is_none());
+        if daa == boundary {
+            assert_eq!(epoch, 21);
+            assert!(authorized(model));
+            assert_eq!(budget.assignments[&bond].effective.as_slice(), &[(model, 20_165_333_013)]);
+            assert_eq!(budget.model_block_room_v1(policy, &model, daa), Some(room));
+            assert!(room < units);
+        }
+        if daa < boundary || !authorized(model) {
+            continue;
+        }
+        if available >= price {
+            model_full_reward_daa.get_or_insert(daa);
+        }
+        if room < units {
+            continue;
+        }
+        block_daa.get_or_insert(daa);
+        let point = PalwBlockContextV2 {
+            subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+            ..ctx(daa, daa, parent_point.blue_score + daa - parent_point.daa_score)
+        };
+        let ask =
+            PalwBudgetAskV1 { block_units: units, reward_sompi: price, liability_sompi: u128::from(price), ..Default::default() };
+        let plan = builder.plan_bond_budget_v1(&point, bond, Some(model), ask, PalwBudgetOriginV1::Attempt, units).unwrap().unwrap();
+        let reserved = plan.reservation().reward_sompi;
+        assert_eq!(reserved, price.min(available));
+        if reserved > 0 {
+            first_paid.get_or_insert((daa, reserved));
+        }
+        if reserved == price {
+            first_full = Some(daa);
+            break;
+        }
+    }
+    eprintln!(
+        "DAA {boundary} crossed under old profile, fixed parent capital: ordinary block {block_daa:?},          model full reward {model_full_reward_daa:?}, first paid ordinary (DAA, sompi) {first_paid:?},          first full reward ordinary {first_full:?}"
+    );
+    let (paid_daa, _) = first_paid.expect("ordinary paid capacity within the replay horizon");
+    assert!(paid_daa > boundary);
+    assert!(block_daa.unwrap() <= paid_daa);
+    let full_daa = first_full.expect("ordinary full reward capacity within the replay horizon");
+    assert!(full_daa >= paid_daa && full_daa >= model_full_reward_daa.unwrap());
 }
