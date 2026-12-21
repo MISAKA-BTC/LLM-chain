@@ -145,11 +145,14 @@ impl FinalWorkV1{
         use crate::palw_tb1::qf1_work_carrier::{FINAL_TAG,TAG,resolve_final_work,FinalPacketTerms};
         if state.verified_minimal_approval(claim)?.is_none(){return Ok(None)}
         let Some((origin,exec))=original_locator(state,claim)? else{return Ok(None)};
+        let source=state.gc2_original_source(claim)?.ok_or_else(||invalid("minimal Final source missing"))?;
+        // The selected full-width owner suppresses all payers. Re-read on
+        // every turn so a disconnected Final can resume its original group.
+        if state.gc2_final_attempt_owner(source.subject.attempt)?.is_some() { return Ok(None); }
         let (original, close) = load(origin, exec)?;
         let (original, close) = (&original, &close);
         if origin!=original.hash()||exec!=close.hash(){return Err(invalid("minimal Final history locator differs"));}
         let Some(history)=HistoryWork::for_minimal_original_v2(state,claim,original,close).map_err(history_error)? else{return Ok(None)};
-        let source=state.gc2_original_source(claim)?.ok_or_else(||invalid("minimal Final source missing"))?;
         let tokens=history.selected_gc2_replay_tokens(source.subject.attempt,source.subject.work_key)?;
         let job=tokens.get(crate::palw_gc2::runtime::SEED_TOKENS as usize..).ok_or_else(||invalid("minimal Final job opening missing"))?;
         let mut disclosure=TAG.to_vec();for token in job{disclosure.extend_from_slice(&token.to_le_bytes());}

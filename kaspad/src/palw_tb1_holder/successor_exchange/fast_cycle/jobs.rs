@@ -312,6 +312,10 @@ impl JobSource {
                 out.check_trial(&trial)?;
                 out.account(&trial)?;
                 out.trials.insert(ordinal, trial);
+            } else if authority.has_job_action(id, ordinal)? {
+                // reconcile_preparing has already promoted the only recoverable
+                // scratch record. Never omit a debit from the reconstructed caps.
+                return Err(bad("SigningStateUncertain: reserved Job lost its frozen intent"));
             }
         }
         Ok(Some(out))
@@ -455,21 +459,12 @@ impl JobSource {
                     let ordinal = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive,
                         self.terms.jobs_per_cycle, sequence, slot)?;
                     if self.trials.contains_key(&ordinal) { continue; }
-                    let point_fee = self.terms.original_fee_inputs[ordinal as usize];
-                    let Some(fee) = native.get_virtual_utxo_entry(point_fee) else { continue; };
-                    let payer = kaspa_hashes::blake2b_512_address_payload(&self.terms.original_fee.payer_key);
-                    if fee.amount < self.terms.original_fee.maximum_fee || locked.contains(&point_fee)
-                        || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&fee.script_public_key) != Some(payer)
-                        || fee.is_coinbase && fee.block_daa_score.checked_add(params.coinbase_maturity())
-                            .is_none_or(|at| at > point.daa_score) { continue; }
-                    if let Some(m) = &self.minimal {
-                        let review_point = m.review_fee_inputs[ordinal as usize];
-                        let Some(entry) = native.get_virtual_utxo_entry(review_point) else { continue; };
-                        if locked.contains(&review_point) || entry.amount < m.review.fee_maximum_sompi
-                            || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(payer)
-                            || entry.is_coinbase && entry.block_daa_score.checked_add(params.coinbase_maturity())
-                                .is_none_or(|at| at > point.daa_score) { continue; }
-                    }
+                    let review = self.minimal.as_ref().map(|m| (m.review_fee_inputs[ordinal as usize], m.review.fee_maximum_sompi));
+                    if !job_fees_ready(
+                        native, params, point.daa_score, &self.terms.original_fee.payer_key,
+                        (self.terms.original_fee_inputs[ordinal as usize], self.terms.original_fee.maximum_fee),
+                        review, |p| locked.contains(&p),
+                    ) { continue; }
                     let owner = state.bond(&self.terms.job.quote.funding_bond).ok_or_else(|| bad("template reward Bond absent"))?;
                     if owner.pubkey.as_slice() != self.keys[1].verification_key.as_slice() {
                         return Err(bad("template reward owner differs from actual native Bond"));
@@ -654,7 +649,27 @@ fn distinct_fee_sources<T: Eq + Copy>(
     original: (T, u64), review: Option<(T, u64)>, usable: impl Fn(T, u64) -> bool,
 ) -> bool {
     usable(original.0, original.1)
-        && review.is_none_or(|(point, minimum)| point != original.0 && usable(point, minimum))
+        // minimal_review_fee::prepare_reserve requires positive payer change.
+        && review.is_none_or(|(point, cap)| point != original.0 && cap.checked_add(1).is_some_and(|min| usable(point, min)))
+}
+
+// Both signing paths use the selected parent's DAA. Never project a future
+// reward or infer accelerated settlement without an authenticated anchor.
+fn job_fees_ready(
+    native: &dyn ConsensusApi, params: &Params, daa: u64, payer_key: &[u8; 2592],
+    original: (TransactionOutpoint, u64), review: Option<(TransactionOutpoint, u64)>,
+    locked: impl Fn(TransactionOutpoint) -> bool,
+) -> bool {
+    let payer = kaspa_hashes::blake2b_512_address_payload(payer_key);
+    distinct_fee_sources(original, review, |point, minimum| {
+        !locked(point) && native.get_virtual_utxo_entry(point).is_some_and(|coin| {
+            coin.amount >= minimum
+                && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
+                && (!coin.is_coinbase || kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                    coin.block_daa_score, daa, params.coinbase_spend_maturity(), None,
+                ))
+        })
+    })
 }
 
 // Fresh and recovered signed packets always enter through ready(). The
@@ -713,23 +728,12 @@ fn selected_offer_ready(
         if native.get_virtual_utxo_entry(body.job.quote.funding_bond.0).is_none_or(|coin| coin.amount < bond.collateral) {
             return Ok(());
         }
-        let payer = kaspa_hashes::blake2b_512_address_payload(&body.original_fee.payer_key);
         let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
-        let usable = |outpoint, minimum| {
-            !locked.contains(&outpoint) && native.get_virtual_utxo_entry(outpoint).is_some_and(|coin| {
-                coin.amount >= minimum
-                    && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
-                    && (!coin.is_coinbase || coin.block_daa_score.checked_add(params.coinbase_maturity())
-                        .is_some_and(|at| at <= point.daa_score))
-            })
-        };
-        if !distinct_fee_sources(
+        if !job_fees_ready(
+            native, params, point.daa_score, &body.original_fee.payer_key,
             (body.original_fee.input, body.original_fee.maximum_fee),
-            body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)),
-            usable,
-        ) {
-            return Ok(());
-        }
+            body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)), |p| locked.contains(&p),
+        ) { return Ok(()); }
         result = true;
         Ok(())
     })?;
@@ -785,12 +789,40 @@ mod tests {
     }
 
     #[test]
+    fn selected_job_window_rechecks_both_fee_maturities_after_rollback() {
+        use kaspa_consensus_core::{network::{NetworkId, NetworkType}, tx::UtxoEntry};
+        struct Coins([UtxoEntry; 2]);
+        impl ConsensusApi for Coins {
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.0.get(point.index as usize).cloned()
+            }
+        }
+        let key = [7; 2592];
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &kaspa_hashes::blake2b_512_address_payload(&key).as_bytes(),
+        );
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let at = 50 + params.coinbase_spend_maturity();
+        let [a, b] = [0, 1].map(|index| TransactionOutpoint::new(Hash64::from_u64_word(1), index));
+        for reward in [0, 1] {
+            let coins = Coins([0, 1].map(|i| UtxoEntry::new(11, script.clone(), 50, i == reward)));
+            let ready = |daa| job_fees_ready(&coins, &params, daa, &key, (a, 10), Some((b, 10)), |_| false);
+            assert!(ready(at));
+            assert!(!ready(at - 1));
+            assert!(ready(at));
+            assert!(!job_fees_ready(&coins, &params, at, &key, (a, 10), Some((b, 10)), |p| p == b));
+        }
+    }
+
+    #[test]
     fn missing_or_overlapping_service_funds_do_not_block_independent_jobs() {
         let usable = |id: usize, min| [0u64, 10, 6][id] >= min;
         assert!(!distinct_fee_sources((0, 1), Some((1, 4)), usable));
         assert!(!distinct_fee_sources((1, 4), Some((1, 4)), usable));
         assert!(!distinct_fee_sources((1, 4), Some((2, 7)), usable));
-        assert!(distinct_fee_sources((1, 10), Some((2, 6)), usable));
+        assert!(!distinct_fee_sources((1, 10), Some((2, 6)), usable));
+        assert!(!distinct_fee_sources((1, 10), Some((2, u64::MAX)), usable));
+        assert!(distinct_fee_sources((1, 10), Some((2, 5)), usable));
         assert!(distinct_fee_sources((2, 6), None, usable));
     }
 

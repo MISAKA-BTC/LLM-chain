@@ -108,6 +108,25 @@ fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array()
 fn resume_index(rows:&[Pending],after:Option<Hash64>)->usize{
     after.and_then(|a|rows.iter().position(|r|r.action==a)).map_or(0,|i|i+1)
 }
+// A retained statement may be for an earlier selected allocation. Only
+// native allocation history can establish succession. A missing history row
+// on a sibling is a wait, never authority to move the old signature.
+fn replaced_duty(
+    retained: bool,
+    previous: impl FnOnce() -> io::Result<Option<(u16, Option<Hash64>)>>,
+    position: u16,
+    panel: Hash64,
+) -> io::Result<Disposition> {
+    if !retained {
+        return Err(invalid("incoming minimal approval is not for the current allocation"));
+    }
+    match previous()? {
+        None => Ok(Disposition::Waiting),
+        Some(old) if old == (position, Some(panel)) => Ok(Disposition::Obsolete),
+        Some(_) => Err(invalid("retained approval differs from its original seat")),
+    }
+}
+
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
@@ -190,12 +209,23 @@ impl Worker{
             let Some(set)=state.minimal_review_candidate_set(row.claim)? else{result=Some(Disposition::Waiting);return Ok(())};
             let Some(allocation)=state.minimal_review_allocation(row.claim,row.role)? else{result=Some(Disposition::Waiting);return Ok(())};
             if set.source.profile!=self.settings.profile||!row.matches_source(&set.source)||row.verdict!=ReplayVerdictV1::Matches
-                ||allocation.id()!=row.allocation||allocation.position!=row.selected_position||allocation.selected()!=Some(row.panel_id){
-                return Err(invalid("minimal approval changes its actual source or assigned role"));
+            {
+                return Err(invalid("minimal approval changes its actual source or verdict"));
             }
             let candidate=set.candidates.iter().find(|c|c.panel_id==row.panel_id).ok_or_else(||invalid("minimal candidate missing"))?;
             if candidate.operator_id!=row.operator_id||review::verify_approval(payload,&candidate.signing_key)?!=row{
                 return Err(invalid("minimal approval changes its selected signer"));
+            }
+            if allocation.id() != row.allocation {
+                result = Some(replaced_duty(funding, || {
+                    let Some(old) = state.minimal_review_allocation_by_id(row.allocation)? else { return Ok(None) };
+                    review::check_replacement_scope(&set.policy, &old, &allocation)?;
+                    Ok(Some((old.position, old.selected())))
+                }, row.selected_position, row.panel_id)?);
+                return Ok(());
+            }
+            if allocation.position != row.selected_position || allocation.selected() != Some(row.panel_id) {
+                return Err(invalid("minimal approval changes its assigned seat"));
             }
             result=Some(if kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,row.claim,row.role,row.allocation)?.is_some(){
                 Disposition::Ready
@@ -236,17 +266,23 @@ impl Worker{
         Ok(next)
     }
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
-        if self.rows.is_empty(){return Ok(None)}
-        let index=self.next_index(Lane::Collector,self.cursor,native,tip)?;
-        let row=self.rows[index].clone();self.cursor=Some(index+1);
-        let result = self.disposition(native,tip,epoch,&row.payload,true);
-        if let Some(sample) = self.observations.get_mut(&row.action)
-            && sample.observe_scan(epoch, &result)
-        {
-            self.observations.remove(&row.action);
+        // Keep the last examined action as the restart cursor. A full owner
+        // queue or a superseded seat must yield to independent live approvals.
+        for _ in 0..self.rows.len().min(8) {
+            let index = self.next_index(Lane::Collector, self.cursor, native, tip)?;
+            self.cursor = Some(index + 1);
+            let row = &self.rows[index];
+            let result = self.disposition(native, tip, epoch, &row.payload, true);
+            if let Some(sample) = self.observations.get_mut(&row.action)
+                && sample.observe_scan(epoch, &result)
+            {
+                self.observations.remove(&row.action);
+            }
+            if result? == Disposition::Ready {
+                return Ok(Some(row.clone()));
+            }
         }
-        let state = result?;
-        Ok((state==Disposition::Ready).then_some(row))
+        Ok(None)
     }
     // Only the last examined row can be returned for dispatch. Bind the
     // attempt to exact bytes. Retrying must not reset the first start.
@@ -297,6 +333,18 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn retired_seat_never_transfers_an_approval_to_a_replacement() {
+        let seat = Hash64::from_u64_word(1);
+        let history = || Ok(Some((0, Some(seat))));
+        assert_eq!(replaced_duty(true, history, 0, seat).unwrap(), Disposition::Obsolete);
+        assert_eq!(replaced_duty(true, || Ok(None), 0, seat).unwrap(), Disposition::Waiting);
+        assert!(replaced_duty(false, || panic!("remote stale packet"), 0, seat).is_err());
+        assert!(replaced_duty(true, history, 1, seat).is_err());
+        assert!(replaced_duty(true, history, 0, Hash64::from_u64_word(2)).is_err());
+        assert!(replaced_duty(true, || Err(invalid("changed original deadline")), 0, seat).is_err());
+    }
 
     #[test]
     fn collector_resumes_after_exact_action_across_append_and_wrap() {

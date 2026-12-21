@@ -6,6 +6,7 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,tx::TransactionOutpoint,
     palw_fast_final600::{cycle::{CycleLeaseV1,PreparationPhasesV1},offer::{StaticJobV1,OriginalFeeV1}},
     palw_minimal_review_v1::MinimalReviewJobTermsV1,palw_tb1::stage_capacity::Resources};
 use std::io;
+use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, fast_cycle::FastCycleLeaseReceipt};
 pub mod legacy;
 pub mod duty_keys;
 fn bad(s:impl std::fmt::Display)->io::Error {io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
@@ -268,6 +269,45 @@ impl ReviewRandomnessTermsV2 {
 #[derive(Clone,PartialEq,Eq,BorshSerialize,BorshDeserialize)]
 pub struct ResidentJobTrialV1 {pub template:Hash64,pub ordinal:u64,pub offer:kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1}
 impl JobTemplateV2 {
+    /// Resolve only a lease on the certified successor chain for this
+    /// template. Shared by the offline grant reader's selected-state check
+    /// and the resident Job source before it freezes a trial.
+    pub fn selected_lease(&self, state: &PalwChainStateV2, sequence: u64) -> io::Result<Option<FastCycleLeaseReceipt>> {
+        use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch;
+        use std::collections::BTreeSet;
+        if !(self.base.first_sequence..self.base.end_sequence_exclusive).contains(&sequence) { return Ok(None); }
+        let Some(initial) = state.fast_cycle_lease(self.base.lease)? else { return Ok(None) };
+        if state.tb1_cohort_authority(initial.lease.role_assignment)? != Some(self.initial_authority) {
+            return Err(bad("initial Job authority differs from its certified native lease"));
+        }
+        let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Ok(None) };
+        let mut assignment = initial.lease.role_assignment;
+        let mut authority = self.initial_authority;
+        let mut seen = BTreeSet::new();
+        for generation in 0..=self.maximum_successor_generations {
+            if !seen.insert(authority) { return Err(bad("native Job successor chain repeats an authority")); }
+            if assignment == epoch.assignment && epoch.authority_id == Some(authority) {
+                let mut selected = None;
+                for lease in state.fast_cycle_leases()? {
+                    if lease.profile.id() != self.base.profile || lease.closed()
+                        || lease.lease.role_assignment != assignment || lease.lease.role_epoch != epoch.epoch_number
+                        || !lease.lease.admits_sequence(sequence) { continue; }
+                    if generation == 0 && lease.id() != self.base.lease { continue; }
+                    if selected.replace(lease).is_some() {
+                        return Err(bad("native successor has ambiguous authorized cycle leases"));
+                    }
+                }
+                return Ok(selected);
+            }
+            if generation == self.maximum_successor_generations { break; }
+            let Some(next) = state.tb1_cohort_successor(authority)? else { return Ok(None) };
+            if next.contains(&Hash64::default()) || state.tb1_cohort_authority(next[0])? != Some(next[1]) {
+                return Err(bad("Job successor edge lacks its exact certified key authority"));
+            }
+            assignment = next[0]; authority = next[1];
+        }
+        Ok(None)
+    }
     pub fn id(&self)->io::Result<Hash64> {Ok(authority_id(JOB_ID_DOMAIN_V2,&borsh::to_vec(self)?))}
     pub fn check_finite(&self)->io::Result<usize> {
         let b=&self.base;

@@ -129,12 +129,24 @@ pub(in crate::palw_state_v2) fn job_capacity_hold(
     policy: FastCourtPolicyV1,
     native: ServiceVector,
 ) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
+    projected_hold(state, daa, policy, native, 1)
+}
+
+// A batch preview shares all existing owners and legacy reservations.
+// Admission still calls this with exactly one Job per ordered transition.
+fn projected_hold(
+    state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector, jobs: usize,
+) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
+    if jobs == 0 || jobs > MAX_ACTIVE_SCAN { return Err(bad("invalid Job projection size")); }
     policy.validate().map_err(bad)?;
     let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
     let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(bad)?;
-    let after = add_service(used, policy.per_turn).map_err(bad)?;
+    let mut after = used;
+    for _ in 0..jobs {
+        after = add_service(after, policy.per_turn).map_err(bad)?;
+    }
     if marker { return Ok(Some(ClaimCapacityHold::Legacy)); }
-    if count >= usize::from(policy.max_active_claims) {
+    if jobs > usize::from(policy.max_active_claims).saturating_sub(count) {
         return Ok(Some(ClaimCapacityHold::Count { used: count, limit: policy.max_active_claims }));
     }
     for (name, demand, limit) in [
@@ -151,7 +163,7 @@ pub(in crate::palw_state_v2) fn job_capacity_hold(
         }
     }
     let bytes = state.winner_material_shortfall(
-        daa, std::iter::once(policy.work_material_cap().map_err(bad)?), Some(policy.network_stock_bytes),
+        daa, std::iter::repeat_n(policy.work_material_cap().map_err(bad)?, jobs), Some(policy.network_stock_bytes),
     ).map_err(bad)?;
     Ok((bytes != 0).then_some(ClaimCapacityHold::Material { bytes }))
 }
@@ -247,6 +259,29 @@ pub(in crate::palw_state_v2) fn release_job_capacity(
     super::super::fast_cycle::charge_retained_rows(b, booked.lease, stock_start)
 }
 impl PalwChainStateV2 {
+    /// Read-only common service and material projection at the committed
+    /// parent. Individual lease stock, timing, collateral and fees still
+    /// require the exact live offer checks at signing and native admission.
+    pub fn check_parallel_job_room(
+        &self, params: &crate::config::params::Params, profile_id: Hash64, sequence: u64, jobs: usize,
+    ) -> io::Result<usize> {
+        let daa = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
+        let profile = params.palw_fast_final600_at(daa).filter(|p| p.id() == profile_id && p.review.is_some())
+            .ok_or_else(|| io::Error::other("parallel Job profile not active at selected parent"))?;
+        let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(io::Error::other)?;
+        let used = self.fast_cycle_profile_occupancy(&profile, sequence, limit)?.len();
+        if jobs > limit.saturating_sub(used) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("cycle occupancy {used}/{limit}, requested {jobs}")));
+        }
+        let native = params.palw_winner_service_capacity_at(daa).ok_or_else(invalid)?;
+        match projected_hold(self, daa, profile.court, native, jobs).map_err(io::Error::other)? {
+            None => Ok(used),
+            Some(ClaimCapacityHold::Count { used, limit }) => Err(io::Error::new(io::ErrorKind::WouldBlock,
+                format!("Court phases {used}/{limit}, requested {jobs}"))),
+            Some(other) => Err(other.into_error()),
+        }
+    }
+
     /// Validate the original Job booking before Original, or its immutable
     /// transfer to this exact Claim afterwards. The returned bool distinguishes
     /// an actual Claim owner from an unconsumed prior Job booking.
@@ -460,6 +495,35 @@ mod capacity_preflight_tests {
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
         state
+    }
+
+    #[test]
+    fn parallel_jobs_share_all_native_axes_and_cannot_reuse_the_last_material_slot() {
+        let mut policy = crate::palw_tb1::winner_capacity::fast_court::test_policy();
+        let state = PalwChainStateV2::genesis();
+        let native = policy.aggregate_per_interval;
+        assert!(projected_hold(&state, 10, policy, native, 0).is_err());
+        assert_eq!(projected_hold(&state, 10, policy, native, 2).unwrap(), None);
+        for axis in 0..3 {
+            let mut one = native;
+            match axis {
+                0 => one.compute_mass = policy.per_turn.compute_mass,
+                1 => one.transient_mass = policy.per_turn.transient_mass,
+                _ => one.verification_units = policy.per_turn.verification_units,
+            }
+            assert_eq!(job_capacity_hold(&state, 10, policy, one).unwrap(), None);
+            assert!(matches!(projected_hold(&state, 10, policy, one, 2).unwrap(),
+                Some(ClaimCapacityHold::Service { scope: "shared native service", .. })));
+        }
+        let cap = policy.work_material_cap().unwrap();
+        let retained = legacy_window(5, 9, 18, policy.network_stock_bytes - cap);
+        let before = retained.kernel_route.clone();
+        assert_eq!(job_capacity_hold(&retained, 10, policy, native).unwrap(), None);
+        assert_eq!(projected_hold(&retained, 10, policy, native, 2).unwrap(),
+            Some(ClaimCapacityHold::Material { bytes: cap.into() }));
+        assert_eq!(retained.kernel_route, before);
+        policy.max_active_claims = 1;
+        assert_eq!(projected_hold(&state, 10, policy, native, 2).unwrap(), Some(ClaimCapacityHold::Count { used: 0, limit: 1 }));
     }
 
     #[test]

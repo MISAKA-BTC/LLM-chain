@@ -1,5 +1,6 @@
 //! Reviewable preparation and purpose-specific signing of finite local mandates.
 use super::*;
+mod parallel_jobs;
 use borsh::BorshSerialize;
 use serde::{Serialize,Deserialize,de::DeserializeOwned};
 use misaka_palw_remote::tb1_exposure::{
@@ -22,6 +23,17 @@ pub(crate) enum Kind {
 pub(crate) struct AuthorityArgs {#[command(subcommand)] command:Command}
 #[derive(clap::Subcommand, Debug)]
 enum Command {
+    /// Check one independent signed v2 Job and carrier mandate per holder.
+    ParallelJobs {
+        #[arg(long)] jobs:usize,
+        /// Also project aggregate Court and cycle capacity at this tip's committed parent.
+        #[arg(long)] pinned_block:Option<Hash64>,
+        #[arg(long)] sequence:u64,
+        #[arg(long)] daa:u64,
+        /// Directory containing public signed policies, fee plan and Job template. Repeat per holder.
+        #[arg(long,required=true)] holder:Vec<PathBuf>,
+        #[arg(long)] json:bool,
+    },
     /// Derive the exact public key identities used by local policies and native leases.
     KeyIdentity {
         #[arg(long)] public_key_file:PathBuf,
@@ -319,6 +331,17 @@ fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliErr
 
 pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
     match args.command {
+        Command::ParallelJobs{jobs,sequence,daa,holder,pinned_block,json}=>{
+            let report=match pinned_block {
+                None=>parallel_jobs::review(jobs,sequence,daa,&holder,None)?,
+                #[cfg(unix)]
+                Some(tip)=>parallel_jobs::selected(ctx,tip,jobs,sequence,daa,&holder).await?,
+                #[cfg(not(unix))]
+                Some(_)=>return Err(fail("selected state carriage requires Unix")),
+            };
+            emit(ctx,json,report,|v|serde_json::to_string_pretty(v).unwrap_or_default());
+            Ok(())
+        },
         Command::KeyIdentity{public_key_file,json}=>{
             let key=public(&public_key_file)?;
             let value=serde_json::json!({"publicKeyHex":faster_hex::hex_string(&key),
