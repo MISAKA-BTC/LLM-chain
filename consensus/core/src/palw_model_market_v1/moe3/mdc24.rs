@@ -63,7 +63,8 @@ pub struct BurnId {
     pub leg: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Source {
     pub id: Hash64,
     pub work: Hash64,

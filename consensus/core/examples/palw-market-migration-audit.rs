@@ -1,5 +1,5 @@
 //! Audit an exported selected PALW carriage against its authenticated header root.
-//! Arguments: optional --vesting, then --testnet12 or STATE_PARAMS.borsh, then CARRIAGE.borsh EXPECTED_PALW_ROOT.
+//! Arguments: optional audit mode, then --testnet12 or STATE_PARAMS.borsh, then CARRIAGE.borsh EXPECTED_PALW_ROOT.
 use std::{
     collections::BTreeSet,
     env,
@@ -10,7 +10,7 @@ use std::{
 use kaspa_consensus_core::{
     Hash64,
     palw_model_market_v1::moe3::POSITION_ATOMS_PER_WHOLE,
-    palw_state_v2::{PalwStateCarriageV2, PalwStateParamsV2},
+    palw_state_v2::{PalwStateCarriageV2, PalwStateParamsV2, moe3_order::batch::mdc::MigrationReplay},
     palw_user_views_v1::{palw_bond_key_text_v1, palw_claim_phase_text_v1},
     palw_vesting_v1::PalwVestingLegKindV1,
 };
@@ -20,31 +20,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let vesting_only = args.first().is_some_and(|arg| arg == "--vesting");
     let frozen_only = args.first().is_some_and(|arg| arg == "--frozen-positions");
-    let [params_file, carriage_file, expected_root] = &args[usize::from(vesting_only || frozen_only)..] else {
+    let mdc = match args.first().map(String::as_str) {
+        Some("--mdc-awards") => Some(0),
+        Some("--mdc-history") => Some(1),
+        Some("--mdc-compare") => Some(2),
+        _ => None,
+    };
+    let skip = mdc.map_or(usize::from(vesting_only || frozen_only), |n| 1 + n);
+    let [params_file, carriage_file, expected_root] = args.get(skip..).unwrap_or_default() else {
         return Err(
-            "usage: palw-market-migration-audit [--vesting | --frozen-positions] (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT"
+            "usage: palw-market-migration-audit [--vesting | --frozen-positions | --mdc-awards | --mdc-history REPLAY.json | --mdc-compare A.json B.json] (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT"
                 .into(),
         );
     };
     let root: Hash64 = expected_root.parse()?;
     let carriage: PalwStateCarriageV2 = borsh::from_reader(&mut BufReader::new(File::open(carriage_file)?))?;
-    let lines: BTreeSet<_> = carriage
-        .classes
-        .keys()
-        .chain(carriage.model_markets.keys())
-        .chain(carriage.model_positions.keys().map(|(line, _)| line))
-        .chain(carriage.model_lines.keys())
-        .copied()
-        .collect();
-    let holders: Vec<_> = carriage
-        .model_positions
-        .iter()
-        .map(|(&(line, owner), &units)| {
-            json!({ "line": line, "legacyOwner": owner, "whole": units.to_string(),
-            "atoms": (u128::from(units) * POSITION_ATOMS_PER_WHOLE).to_string(),
-            "holdingSinceDaa": carriage.model_position_since.get(&(line, owner)) })
-        })
-        .collect();
+    let (lines, holders) = if mdc.is_some() {
+        (BTreeSet::new(), Vec::new())
+    } else {
+        let lines: BTreeSet<_> = carriage
+            .classes
+            .keys()
+            .chain(carriage.model_markets.keys())
+            .chain(carriage.model_positions.keys().map(|(line, _)| line))
+            .chain(carriage.model_lines.keys())
+            .copied()
+            .collect();
+        let holders: Vec<_> = carriage
+            .model_positions
+            .iter()
+            .map(|(&(line, owner), &units)| {
+                json!({
+                    "line": line, "legacyOwner": owner, "whole": units.to_string(),
+                    "atoms": (u128::from(units) * POSITION_ATOMS_PER_WHOLE).to_string(),
+                    "holdingSinceDaa": carriage.model_position_since.get(&(line, owner))
+                })
+            })
+            .collect();
+        (lines, holders)
+    };
     let state = if params_file == "--testnet12" {
         use kaspa_consensus_core::{
             config::params::Params,
@@ -64,6 +78,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .map_err(|error| format!("invalid carriage or selected root: {error}"))?;
     let point = state.last_point().ok_or("carriage has no selected block")?;
+    if let Some(count) = mdc {
+        let route = state.kernel_route_state_v1().ok_or("missing selected kernel route")?;
+        let network = Hash64::from_bytes(route.header.policy.network_domain);
+        let (digest, summary) = if count > 0 {
+            let mut input: MigrationReplay = serde_json::from_reader(BufReader::new(File::open(&args[1])?))?;
+            if count == 2 {
+                let other = serde_json::from_reader(BufReader::new(File::open(&args[2])?))?;
+                input.compare_replay(other)?;
+            }
+            let opening = input.opening;
+            let limit = input.profile.mdc.ok_or("missing MDC profile")?.supply_limit;
+            let sources = input.sources.len();
+            let digest = state.mdc24_migration_digest(input)?;
+            let remaining = limit
+                .checked_sub(opening.issued_total)
+                .and_then(|n| n.checked_sub(opening.outstanding))
+                .ok_or("old issues and unpaid debt exceed gross supply limit")?;
+            (
+                Some(digest),
+                Some(json!({
+                    "cutMs":opening.cut_ms, "sourceCount":sources, "issuedSompi":opening.issued_total.to_string(),
+                    "issued30dSompi":(opening.issued_total-opening.issued_before_window).to_string(),
+                    "reserved30dSompi":opening.reserved_window.to_string(), "outstandingSompi":opening.outstanding.to_string(),
+                    "remainingSupplySompi":remaining.to_string(),
+                })),
+            )
+        } else {
+            (None, None)
+        };
+        let awards = state.mdc24_legacy_awards()?;
+        let total: u128 = awards.iter().map(|row| u128::from(row.issued_sompi)).sum();
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &json!({
+                "version": 1, "network": network, "selectedBlock": point.block, "daa": point.daa_score, "blue": point.blue_score,
+                "palwRoot": root, "parentRateClockMs": state.selected_rate_clock_ms()?,
+                "retainedAwardSompi": total.to_string(), "retainedAwards": awards,
+                "candidateDigest": digest, "replayInputs": count, "opening": summary, "activationAllowed": false, "ledgerWrites": false,
+            }),
+        )?;
+        return Ok(());
+    }
     if frozen_only {
         if params_file != "--testnet12" {
             return Err("frozen positions require the T12 profile".into());

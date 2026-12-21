@@ -238,18 +238,37 @@ impl CoinbaseManager {
         unentitled: &BlockHashSet,
         parent_withheld: u64,
         merged_withheld: &BlockHashMap<u64>,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
+        use kaspa_consensus_core::{BlockHash, palw_native_resource_v1::NativeCoverageV1};
         let classified = stream::CoinbaseMergesetV2::new(dag, rounds);
+        // The fee view can append detached EXEC blocks to the ordinary DAG.
+        // A repeated payable source must not back two issues, even when its
+        // combined value agrees with the post-fold journal. Keep local scratch
+        // failures distinct from an invalid source set.
+        let n = dag.mergeset_size();
+        let bytes = n
+            .checked_mul(size_of::<&BlockHash>())
+            .and_then(|b| u64::try_from(b).ok())
+            .ok_or_else(|| NativeCoverageV1::overflow::<Self>("MDC mergeset sources"))?;
+        let _lease = reserve_native_requests_v1(bytes)?;
+        let mut sources = Vec::<&BlockHash>::new();
+        sources.try_reserve_exact(n).map_err(|why| NativeCoverageV1::unsupported::<Self>("MDC mergeset sources", &why.to_string()))?;
         let mut total = 0u64;
         for id in classified.blues().chain(classified.genuine_reds()) {
             if non_daa.contains(id) || unentitled.contains(id) {
                 continue;
             }
             let held = if *id == dag.selected_parent { parent_withheld } else { merged_withheld.get(id).copied().unwrap_or(0) };
-            let issued = rewards.get(id)?.subsidy.checked_sub(held)?;
-            total = total.checked_add(issued)?;
+            let Some(issued) = rewards.get(id).and_then(|r| r.subsidy.checked_sub(held)) else { return Ok(None) };
+            if issued == 0 {
+                continue;
+            }
+            sources.push(id);
+            let Some(next) = total.checked_add(issued) else { return Ok(None) };
+            total = next;
         }
-        Some(total)
+        sources.sort_unstable();
+        Ok(sources.windows(2).all(|w| w[0] != w[1]).then_some(total))
     }
 
     pub fn new(
@@ -1384,7 +1403,7 @@ mod tests {
         let mut held = BlockHashMap::default();
         held.insert(h(2), 20);
         held.insert(h(3), 30);
-        let bound = |r, amount| CoinbaseManager::mdc24_subsidy_bound(&dag, r, &non_daa, &rounds, &excluded, amount, &held);
+        let bound = |r, amount| CoinbaseManager::mdc24_subsidy_bound(&dag, r, &non_daa, &rounds, &excluded, amount, &held).unwrap();
         assert_eq!(bound(&rewards, 10), Some(240));
         assert_eq!(bound(&rewards, 101), None);
         let cbm = create_manager(&MAINNET_PARAMS);
@@ -1396,6 +1415,16 @@ mod tests {
             ).unwrap();
             // In-window worker fees 1+2+3, out-of-window red 4 and round 5.
             assert_eq!(built.tx.outputs.iter().map(|o| o.value).sum::<u64>(), 240 + 15 + 70);
+        }
+        // Ordinary blue vs annex red, repeated red, and repeated blue.
+        for (blue, duplicate) in [(false, h(2)), (false, h(3)), (true, h(1))] {
+            let mut repeated = dag.clone();
+            let lane = if blue { &mut repeated.mergeset_blues } else { &mut repeated.mergeset_reds };
+            BlockHashes::make_mut(lane).push(duplicate);
+            assert_eq!(
+                CoinbaseManager::mdc24_subsidy_bound(&repeated, &rewards, &non_daa, &rounds, &excluded, 10, &held).unwrap(),
+                None
+            );
         }
         let mut missing = rewards.clone();
         missing.remove(&h(3));
