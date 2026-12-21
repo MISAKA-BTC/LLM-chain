@@ -18,7 +18,7 @@ pub(super) fn read<const N: usize>(
     let original = record.read::<N>(storage);
     let pin = retained(record);
     match original {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => pin.read(storage),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => pin.read::<N>(storage),
         Err(e) => Err(e),
         Ok(value) => {
             // Accept a legacy single record. A filesystem restore may also
@@ -29,7 +29,7 @@ pub(super) fn read<const N: usize>(
                 Ok(meta) => {
                     let primary = fs::symlink_metadata(&record.path)?;
                     if (meta.dev(), meta.ino()) != (primary.dev(), primary.ino())
-                        && pin.read(storage)? != value
+                        && pin.read::<N>(storage)? != value
                     {
                         return Err(invalid("conflicting retained common duty receipt"));
                     }
@@ -64,9 +64,9 @@ pub(super) fn accept(
 ) -> io::Result<()> {
     current()?;
     if cross {
-        save_inner(record, storage, body, decode_fields::<2>(body)?, true)?;
+        save_inner(record, storage, body, decode_fields::<2>(body)?, Some(&current))?;
     } else {
-        save_inner(record, storage, body, decode_fields::<4>(body)?, true)?;
+        save_inner(record, storage, body, decode_fields::<4>(body)?, Some(&current))?;
     }
     current()
 }
@@ -121,6 +121,10 @@ mod tests {
         assert_eq!(attempt(&body, 1), (false, false));
         assert!(!row.path.exists());
         assert_eq!(attempt(&body, 2), (false, false));
+        assert!(!row.path.with_extension("pending").exists());
+        assert!(!row.path.exists());
+        assert!(!retained(&row).path.exists());
+        assert_eq!(attempt(&body, 3), (false, false));
         assert!(read::<4>(&row, &key).is_ok());
         let original = fs::read(&row.path).unwrap();
         let mut other = body;
@@ -128,6 +132,46 @@ mod tests {
         assert_eq!(attempt(&other, 0), (false, false));
         assert_eq!(attempt(&body, 0), (true, true));
         assert_eq!(fs::read(&row.path).unwrap(), original);
+    }
+
+    #[test]
+    fn stale_synced_cross_is_not_visible_and_an_existing_original_survives_a_stale_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = Delivery {
+            path: dir.path().join("cross"),
+            aad: vec![9; 64],
+        };
+        let pending = record.path.with_extension("pending");
+        let pin = retained(&record);
+        let key = [13; 32];
+        let body = [0; 132];
+        let error = accept(&record, &key, &body, true, || {
+            assert!(!record.path.exists() && !pin.path.exists());
+            if pending.exists() {
+                assert_eq!(fs::metadata(&pending)?.len(), 32 + 132 + 16);
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(!pending.exists() && !record.path.exists() && !pin.path.exists());
+        assert_eq!(read::<2>(&record, &key).unwrap_err().kind(), io::ErrorKind::NotFound);
+
+        accept(&record, &key, &body, true, || Ok(())).unwrap();
+        let original = fs::read(&record.path).unwrap();
+        let checked = std::cell::Cell::new(false);
+        let error = accept(&record, &key, &body, true, || {
+            assert!(!pending.exists());
+            if checked.replace(true) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&record.path).unwrap(), original);
+        assert_eq!(fs::read(&pin.path).unwrap(), original);
     }
 
     #[test]
@@ -141,8 +185,7 @@ mod tests {
         let body = [0; 132];
         let mut other = body;
         other[0] = 1;
-        let save_received =
-            |bytes: &[u8]| save_inner(&record, &key, bytes, decode_fields::<2>(bytes)?, true);
+        let save_received = |bytes: &[u8]| accept(&record, &key, bytes, true, || Ok(()));
         let pin = retained(&record);
         assert_eq!(
             read::<2>(&record, &key).unwrap_err().kind(),

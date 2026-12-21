@@ -51,12 +51,14 @@ impl Delivery {
 }
 
 fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
-    save_inner(record, storage, body, expected, false)
+    save_inner(record, storage, body, expected, None)
 }
 
 fn save_inner<const N: usize>(
-    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N], inbound: bool,
+    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N],
+    inbound_view: Option<&dyn Fn() -> io::Result<()>>,
 ) -> io::Result<()> {
+    let inbound = inbound_view.is_some();
     let directory = File::open(record.path.parent().expect("custody directory"))?;
     // SAFETY: directory owns the descriptor through the final fsync. A crash releases the lock.
     if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -68,7 +70,7 @@ fn save_inner<const N: usize>(
         }
         directory.sync_all()
     };
-    let previous = if inbound { receipt::read(record, storage) } else { record.read(storage) };
+    let previous = if inbound { receipt::read::<N>(record, storage) } else { record.read::<N>(storage) };
     match previous {
         Ok(saved) if saved == expected => return commit(),
         Ok(_) => return Err(invalid("conflicting successor dealer delivery")),
@@ -91,6 +93,16 @@ fn save_inner<const N: usize>(
     file.write_all(&salt)?;
     file.write_all(&sealed)?;
     file.sync_all()?;
+    // The directory lock and pending-file sync can span a cut or reorg.
+    // Only a first publication needs this guard. Never unlink a retained
+    // original when the subsequent pre-acknowledgement check fails.
+    if let Some(current) = inbound_view
+        && let Err(error) = current()
+    {
+        std::fs::remove_file(&pending)?;
+        directory.sync_all()?;
+        return Err(error);
+    }
     std::fs::hard_link(&pending, &record.path)?;
     std::fs::remove_file(pending)?;
     commit()
