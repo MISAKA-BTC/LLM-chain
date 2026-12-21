@@ -57,6 +57,12 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             if tag == PRODUCER40 && state.claim(&id).is_some_and(|c| c.accepted_daa != accepted) {
                 return Err(INVALID);
             }
+            if tag == SERVICE40 {
+                let duty = state.tb1_common_service_duty(id)?.ok_or(INVALID)?;
+                if accepted >= duty.service_until_exclusive {
+                    return Err(INVALID);
+                }
+            }
         }
     }
 
@@ -130,4 +136,45 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         return Err(INVALID);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+    use crate::palw_state_v2::bmr1::common_tb1::{ASSIGNMENT, CommonServiceDuty};
+
+    #[test]
+    fn finder40_service_marker_requires_original_unexpired_assignment() {
+        let hash = Hash64::from_u64_word;
+        let fence = Some(Finder40Fence {
+            network_domain: hash(1),
+            responsibility_profile: hash(2),
+            activation_daa: 10,
+        });
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(hash(1), hash(3)), None, Default::default());
+        let id = hash(4);
+        let marker = (TABLE, row(SERVICE40, id.as_byte_slice()));
+        route.aux.insert(marker.clone(), borsh::to_vec(&(10u64, 11u64)).unwrap());
+        state.kernel_route = Some(route);
+        assert!(audit(&state, fence).is_err());
+
+        let duty = CommonServiceDuty {
+            seats: std::array::from_fn(|i| {
+                let owner = hash(20 + i as u64);
+                (owner, PalwBondKeyV2(crate::tx::TransactionOutpoint::new(owner, 0)))
+            }),
+            service_until_exclusive: 12,
+            evidence_until_exclusive: 14,
+            exposure_sompi: 10,
+        };
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE, [ASSIGNMENT, id.as_byte_slice()].concat()), borsh::to_vec(&duty).unwrap());
+        assert!(audit(&state, fence).is_ok());
+
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert(marker, borsh::to_vec(&(10u64, 12u64)).unwrap());
+        assert!(audit(&state, fence).is_err());
+    }
 }
