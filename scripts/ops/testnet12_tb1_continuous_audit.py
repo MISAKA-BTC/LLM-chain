@@ -257,10 +257,21 @@ def ordered_generation(chain, row):
     return dict(row, records=sorted(records[:4], key=lambda r: chain.blue(r['selectedBlock'])) + records[4:])
 
 
-def successor(chain, manifest, installed, current, previous, records, paid, previous_tip, tip):
+def successor(chain, manifest, installed, current, previous, records, paid, previous_tip, tip, *, accepted_at=None):
     for i, record in enumerate(records):
         tid = digest(record['txid'])
-        block, payload = chain.carrier(tid, record['selectedBlock'], through=previous_tip if i < 5 else tip)
+        through = previous_tip if i < 5 else tip
+        if i == 4 and record['selectedBlock'] == previous_tip:
+            # WaitingForService can end at the very child that accepts the
+            # certificate. Selected requires that exact parent/child edge.
+            through = current['startBlock']
+        block, payload = chain.carrier(tid, record['selectedBlock'], through=through)
+        if i == 4 and accepted_at is not None:
+            child = chain.accepted[tid]
+            require(accepted_at['sink'] == child and accepted_at['parent'] == block
+                    and u(accepted_at['blue']) == chain.blue(child) and u(accepted_at['daa']) == chain.daa(child)
+                    and u(accepted_at['transactions']) == len(chain.blocks[child]['transactions']),
+                    'different certificate acceptance point')
         require(tid not in paid and payload.hex() == record['payload'] and record['blue'] == chain.blue(block)
                 and record['daa'] == chain.daa(block), 'changed handover or duplicate payment')
         paid.add(tid)
@@ -356,7 +367,8 @@ def generations(manifest, installed, initial, observers):
             require(assignment == origin, 'different initial assignment')
             proposal = initial
         else:
-            proposal = successor(chain, manifest, installed, current, previous, row['records'], paid, trace[-1]['tip'], tip)
+            proposal = successor(chain, manifest, installed, current, previous, row['records'], paid, trace[-1]['tip'], tip,
+                                 accepted_at=trace[-1]['acceptedAt'])
         require(current['roleDeadlineExclusiveDaa'] == proposal['rounds']['ROLE']['deadlineExclusiveDaa'],
                 'changed ROLE deadline')
         if index == 5:
@@ -380,7 +392,7 @@ def generations(manifest, installed, initial, observers):
             seats[bytes.fromhex(r['payload'])[268]]: r['txid'] for r in row['records'][:4]}
         result = previous['successor']['resultBlock'] if previous else current['startBlock']
         trace.append(dict(assignment=assignment, seats=seats, start=current['startBlock'], tip=tip,
-                          result=result, keys=keys, joint=jid, readyPayers=payers))
+                          result=result, keys=keys, joint=jid, readyPayers=payers, acceptedAt=row.get('acceptedAt')))
         if index == 5:
             # Preparation is visible only after a selected ROLE result and at least one actual key.
             next_duty = current.get('successor')

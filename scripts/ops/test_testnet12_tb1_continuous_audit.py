@@ -48,7 +48,94 @@ def journal(prefix):
     return dict(rawHex=raw.hex(), sourcePinHex=pin.hex(), assignment=h(6), childHex=prefix+h(6)+h(5), txid=h(9))
 
 
+def handover(*, immediate):
+    """A selected four-key history with the certificate on the final eligible DAA."""
+    from test_testnet12_tb1_isolated_publication import SuccessorTest
+    sample = SuccessorTest()
+    sample.setUp()
+    previous = sample.history['predecessor']
+    records = sample.history['records']
+    cert, start = records[-2:]
+    cert.update(blue=1017, daa=508)
+    previous['roleDeadlineExclusiveDaa'] = 509
+    opening = bytearray.fromhex(start['payload'])[72:]
+    opening[320:384] = bytes(64)
+    votes = b''.join(bytes([seat])+bytes([seat+1])*4627 for seat in (0, 1, 3))
+    cert['payload'] = (b'TB1HCR01'+opening+votes).hex()
+    start['payload'] = start['payload'][:144]+opening.hex()
+    previous['successor'].update(
+        certificateBlock=cert['selectedBlock'], authority=sample.generation['authority'], resultBlock=h(1),
+        evidenceUntilExclusive=1000,
+        derivedSchedule=sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest())
+    rounds = sample.proposal()['rounds']
+    sample.installed['tb1Generation']['rules'].update(
+        max_shift=0, blue_after_result=[[x-910 for x in rounds[p]['vssAndFreezeBlue']] for p in audit.pub.PURPOSES],
+        daa_after_start=[[rounds[p][k]-509 for k in ('releaseFromDaa', 'deadlineExclusiveDaa')]
+                         for p in audit.pub.PURPOSES])
+    blocks, groups = [], []
+
+    def append(block, blue, daa, record=None):
+        parent = blocks[-1]['header']['hash'] if blocks else h(2)
+        if blocks:
+            groups.append(dict(acceptingBlockHash=block,
+                               acceptedTransactionIds=blocks[-1]['verboseData']['transactionIds'][1:]))
+        txs, ids = [{}], [h(90+len(blocks))]
+        if record:
+            ids.append(record['txid'])
+            txs.append(dict(verboseData=dict(transactionId=record['txid']), inputs=[],
+                            subnetworkId=audit.LIFECYCLE, payload=record['payload']))
+        blocks.append(dict(header=dict(hash=block, blueScore=blue, daaScore=daa),
+                           verboseData=dict(hash=block, isChainBlock=True, selectedParentHash=parent, transactionIds=ids),
+                           transactions=txs))
+        return dict(sink=block, parent=parent, blue=blue, daa=daa, transactions=len(txs))
+
+    append(h(1), 910, 455)
+    for r in records[:5]:
+        append(r['selectedBlock'], r['blue'], r['daa'], r)
+    if not immediate:
+        recheck = append(h(4), 1018, 509)
+    opened = append(start['selectedBlock'], start['blue'], start['daa'], start)
+    append(h(5), 1020, 510)
+    return sample, dict(blocks=blocks, acceptedTransactionIds=groups), opened if immediate else recheck
+
+
 class ContinuousAuditTest(unittest.TestCase):
+    def test_certificate_at_predecessor_tip_is_confirmed_by_its_direct_child(self):
+        for immediate in (True, False):
+            sample, ledger, acceptance = handover(immediate=immediate)
+            records = sample.history['records']
+            cert, start = records[-2:]
+            previous = sample.history['predecessor']
+
+            def inspect(before=cert['selectedBlock'], through=h(5), accepted_at=acceptance):
+                return audit.successor(audit.Selected(ledger), sample.manifest, sample.installed,
+                                       sample.generation, previous, records, set(), before, through,
+                                       accepted_at=accepted_at)
+
+            self.assertEqual(inspect(), sample.proposal())
+            if not immediate:
+                self.assertEqual(inspect(before=acceptance['sink'], accepted_at=None), sample.proposal())
+            for field, bad in (('sink', h(8)), ('parent', h(8)), ('daa', 508), ('blue', 1017), ('transactions', 3)):
+                with patch.dict(acceptance, {field: bad}), self.assertRaisesRegex(ValueError, 'acceptance point'):
+                    inspect()
+            with self.assertRaises(audit.Missing):
+                inspect(before=records[3]['selectedBlock'])
+            with self.assertRaises(audit.Missing):
+                inspect(through=start['selectedBlock'])
+            with patch.dict(previous, roleDeadlineExclusiveDaa=508), self.assertRaisesRegex(ValueError, 'deadline'):
+                inspect()
+            groups = ledger['acceptedTransactionIds']
+            with patch.dict(groups[5], acceptedTransactionIds=[]):
+                with self.assertRaises(audit.Missing):
+                    inspect()
+                with patch.dict(groups[6], acceptedTransactionIds=[cert['txid']]), self.assertRaisesRegex(
+                        ValueError, 'direct selected child'):
+                    inspect()
+            altered = cert['payload'][:-9254]+'00'*4627
+            with patch.dict(cert, payload=altered), patch.dict(ledger['blocks'][5]['transactions'][1], payload=altered), \
+                    self.assertRaisesRegex(ValueError, 'predecessor vote'):
+                inspect()
+
     def test_direct_selected_acceptance_must_be_visible_at_the_observation(self):
         view = sample()
         chain = audit.Selected(view)
