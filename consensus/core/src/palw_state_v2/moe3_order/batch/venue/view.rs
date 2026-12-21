@@ -84,6 +84,7 @@ impl PalwChainStateV2 {
         let can_cancel = matches!(next.phase(), Phase::Open(_) | Phase::Continuous);
         Ok(slot(old) == period
             && slot(next) == period
+            && latest["burnOnly"].as_bool() == Some(burn_only_book(r))
             && latest["model"] == json!(old.model)
             && latest["listingBlock"] == json!(old.listing)
             && latest["openedMs"].as_u64() == Some(old.opened)
@@ -111,7 +112,7 @@ impl PalwChainStateV2 {
         };
         let phase = phase_name(c);
         let mut info = json!({"model":model,"listingBlock":c.listing,"openedMs":c.opened,
-            "elapsedMs":c.elapsed(),"phase":phase,"signedPeriod":slot(c).to_string(),
+            "elapsedMs":c.elapsed(),"phase":phase,"signedPeriod":slot(c).to_string(),"burnOnly":burn_only_book(r),
             "lotAtoms":p.lot_atoms.to_string(),"switchMs":c.opened+ROUND_MS*u64::from(ROUNDS),
             "settledRounds":c.settled,"settlement":"provisional","clockAllowsOrders":!matches!(c.phase(),Phase::Closed(_)),
             "clockAllowsCancel":matches!(c.phase(),Phase::Open(_)|Phase::Continuous)});

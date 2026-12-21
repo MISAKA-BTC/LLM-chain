@@ -132,6 +132,12 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             assert!(!b.state.listing_clock_allows(p, action, 17, &latest).unwrap());
         }
         assert!(fork.state.listing_clock_allows(p, next, 17, &latest).unwrap());
+        assert_eq!(latest["burnOnly"], serde_json::json!(true));
+        for wrong_fee in [serde_json::json!(false), serde_json::Value::Null] {
+            let mut wrong = latest.clone();
+            wrong["burnOnly"] = wrong_fee;
+            assert!(!fork.state.listing_clock_allows(p, next, 17, &wrong).unwrap());
+        }
         advance_at(&mut fork, &ctx(18), p, 500 + SWITCH_MS + 30_001).unwrap();
         let late = fork.state.listing_status(model).unwrap();
         assert!(!fork.state.listing_clock_allows(p, next, 18, &late).unwrap());
