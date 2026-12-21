@@ -12,6 +12,20 @@
 | 正規の初回登録と再開 | 有効な採択を確認できるPREPARED、役務・担保・手数料・資料容量を確認。MOE3 EXECかFastJobで予約。台帳の消費とCLIの firstExecDebit を照合 | 統合候補のCargo、選択台帳の復元、期越え、失効、二重予約、再編、再起動、IBD、4台での照合が必要 |
 | 初回採掘からFinal | 採択・市場開設、予算利用可能、準備、Job受理、推論開始、Claim、G14、反証期間、公開4台のFinalを同じClaimで記録 | 未実証。TB1復旧と役務、独立原資、選出、原期限を維持。前版のビルドや予算の単体試験を公開合格に数えない |
 
+### 2026-12-21 BFT追加予定に応じた初回有償EXECの準備
+
+[RFC-0007](docs/rfc/0007-bft-model-admission.md)・[ADR-0007](docs/adr/0007-bft-only-model-admission.md)・[RFC-0012 §3.5](docs/rfc/0012-bonds-budgets-and-slashing.md#first-paid-exec)・[ADR-0012](docs/adr/0012-role-bonds-budgets-and-slashing.md)。実装候補 `e7a14c8645`。新規提案を対象にした未発効v4の合意IDを更新。単一の待機枠だけを使う旧候補の検査結果やIDをそのまま公開発効に使わない。
+
+| 段階 | 経路と照合点 |
+|---|---|
+| 受付・準備 | CommonOpening → record_opening → plan_opening。第1世代の提案ごとに原期限とアンカーを記録。選択予算のtickで既存の未割当額と新規実加算を使用。一般の配賦、既存契約、MOE3の準備金から流用しない |
+| 採否 | NOは同じ遷移で、失効や競合は次の予算更新で解放。YESと初回開設は元の案件を照合して移管。採択・開設前にFastJobやEXECで支出できない。署名担保・役務・資料容量・G14条件を維持 |
+| 観測 | model-allocation の firstExecPool.planned、refundedSompi、deductedSompi と mad2-admission の同じ提案を照合。会計期の総振替上限は返還を含め7件。既に上場したモデルは従来の履歴移行規則で別に確認する |
+| 検査 | 比較04の plans-first-exec/metadata4.log で固定版の既存依存を使った consensus-core のテスト含む rustc --emit=metadata 型検査成功。log4 でRust抽出13件成功。うち1件は1〜7提案の全採否と6通りの初期残高、計1,524ケース。Pythonは python.log の47件と related2.log の127件成功。後者は既存のuvキャッシュでcryptographyを有効にした |
+| 未実施 | 同版Cargoで first_exec、first_lead、mad2_conflict、G14、FastJobの統合実行、停止DBの履歴、IBD、公開用ビルド・配備・Fence、同時採択と4台の同一有償Claim Final。隔離316版 `63a63e777c` と再生待ち `c0a7d8dab1` は今回の実装を含まない |
+
+17:29 JST、旧RC3の公開4台でDAA 33,520到達とSmolLM2配賦発効を確認。33,501からの再読は同一結果。33,520の選択点と同DAAの直後の選択子も4台一致。比較04の listing/archive-33520-check2.log は公開観測のみで、停止DB照合は未完了。初回未使用、移行・署名・配備の可否をこの結果だけで判断しない。TB1初回復旧と初回EXEC枠は公開未発効。
+
 ### 17:19 JST 市場開設と初回有償EXECの競合範囲
 
 - [市場開設](consensus/core/src/palw_state_v2/common_admission.rs)ではモデルごとに [MOE3初期状態](consensus/core/src/palw_model_market_v1/moe3.rs) を作る。初期実準備金・拘束seedともに0。BFT承認済みの2市場に同時に外部LP資金を用意する条件はない。仮想準備金を支払いには使わない。
