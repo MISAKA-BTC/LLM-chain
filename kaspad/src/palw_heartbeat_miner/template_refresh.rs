@@ -93,6 +93,27 @@ impl<'a> Mailboxes<'a> {
         })
     }
 
+    // The miner owns this watch for one bounded nonce search. Outside
+    // public T12 only an empty ordinary template can be interrupted.
+    pub(super) fn for_grind(
+        params: &kaspa_consensus_core::config::params::Params,
+        daa: u64,
+        public_t12: bool,
+        resident: Option<&'a std::path::Path>,
+        operator: Option<&'a std::path::Path>,
+    ) -> Option<Self> {
+        if resident.is_none() && operator.is_none() {
+            return None;
+        }
+        if !public_t12
+            && (params.isolated_gc2_profile_at(daa).is_some()
+                || !(params.autonomous_model_governance_at(daa) || params.is_paid_devnet()))
+        {
+            return None;
+        }
+        Self::before_read(resident, operator)
+    }
+
     pub(super) fn before_read(resident: Option<&'a std::path::Path>, operator: Option<&'a std::path::Path>) -> Option<Self> {
         let paths = [resident, operator];
         if paths.iter().all(Option::is_none) {
@@ -207,6 +228,64 @@ mod tests {
         std::fs::rename(&source, &path).unwrap();
         assert!(watch.installed(), "same-length atomic replacement must be visible");
         assert!(!watch.installed());
+    }
+
+    #[test]
+    fn late_paid_install_after_committee_expiry_needs_no_governance_mailbox() {
+        use kaspa_consensus_core::{
+            Hash64,
+            config::params::{ForkActivation, MAINNET_PARAMS},
+            palw_tb1::mad2_profile::ModelGovernanceProfile,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resident.json");
+        let pending = dir.path().join("pending");
+        let profile = ModelGovernanceProfile {
+            activation_daa: 100,
+            full_protocol_daa: 90,
+            admission_plan: Hash64::from_u64_word(1),
+            policy_id: Hash64::from_u64_word(2),
+            safety_assignment: Hash64::from_u64_word(3),
+            resume_assignment: Hash64::from_u64_word(4),
+            pause_sompi: 0,
+            resume_sompi: 0,
+            service_until_exclusive: 190,
+            evidence_window_daa: 21,
+            service_bond_sompi: 13,
+            max_retirement_review_daa: 8,
+            registered_hex64: true,
+            service_grant: false,
+            retirement_review_grant: false,
+            retirement_grant: false,
+        };
+        let mut params = MAINNET_PARAMS;
+        let daa = profile.service_until_exclusive;
+        assert!(Mailboxes::for_grind(&params, daa, false, Some(&path), None).is_none());
+        params.genesis.coinbase_payload = Box::leak(profile.autonomous_genesis_trailer().unwrap().into_boxed_slice());
+        params.palw_full_protocol_v1 = Some(ForkActivation::new(profile.full_protocol_daa));
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(profile.activation_daa));
+        params.palw_common_admission_v1 = params.palw_current_protocol_v1;
+        assert!(Mailboxes::for_grind(&params, profile.activation_daa - 1, false, Some(&path), None).is_none());
+        assert!(Mailboxes::for_grind(&params, daa, false, None, None).is_none());
+        let operator = dir.path().join("operator.json");
+        let mut paid = Mailboxes::for_grind(&params, daa, false, None, Some(&operator)).unwrap();
+        let mut watch = Mailboxes::for_grind(&params, daa, false, Some(&path), None).unwrap();
+        assert!(!watch.installed());
+        std::fs::write(&pending, b"G14").unwrap();
+        std::fs::rename(&pending, &operator).unwrap();
+        assert!(paid.installed());
+        assert!(!watch.installed());
+        std::fs::write(&pending, b"Final").unwrap();
+        std::fs::rename(&pending, &path).unwrap();
+        assert!(watch.installed());
+        assert!(!watch.installed());
+        assert!(!paid.installed());
+
+        // Historical Mainnet profiles keep their original refresh policy.
+        let legacy = ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..profile };
+        params.genesis.coinbase_payload = Box::leak(legacy.genesis_trailer().unwrap().into_boxed_slice());
+        assert!(params.mainnet_model_profile_at(daa).is_some());
+        assert!(Mailboxes::for_grind(&params, daa, false, None, Some(&operator)).is_none());
     }
 
     #[test]

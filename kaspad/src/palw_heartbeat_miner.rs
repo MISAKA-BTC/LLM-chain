@@ -715,16 +715,22 @@ impl PalwHeartbeatMinerService {
         };
         #[cfg(not(feature = "private-integration-clock"))]
         let allow_local_packet = true;
-        // A T12 operator can install the first pair or a paid carrier while
-        // the pool is unchanged. Sample before the first local read.
+        // A local carrier can arrive while the pool is unchanged. Sample
+        // only the configured paths before the first authorized read.
         let t12 = ordinary
             && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
         let ordinary_t12 = t12 && self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_none();
         // The operator path also carries ordinary paid G14 and Final groups.
         // An idle resident publisher must not hide installations on that path.
-        let mailbox = if t12 && allow_local_packet {
-            template_refresh::Mailboxes::before_read(self.local_resident_path.as_deref(), self.local_mad2_path.as_deref())
+        let mailbox = if ordinary && allow_local_packet {
+            template_refresh::Mailboxes::for_grind(
+                &self.flow_context.config.params,
+                template.block.header.daa_score,
+                t12,
+                self.local_resident_path.as_deref(),
+                self.local_mad2_path.as_deref(),
+            )
         } else {
             None
         };
