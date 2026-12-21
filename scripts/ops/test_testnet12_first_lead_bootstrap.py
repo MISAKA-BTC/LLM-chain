@@ -319,6 +319,29 @@ class Bootstrap(TestCase):
         self.assertFalse(out["budgetReleasesKnown"] or replay["budgetReleasesKnown"])
         self.assertFalse(out["lifetimeNonUseConfirmed"])
 
+    def test_exec_census_matches_rust_and_excludes_released_jobs(self):
+        self.assertEqual(audit._census_digest("11"*64, 33520, [(0, "22"*64), (1, "33"*64)], 2),
+                         "d2affca366e06d1d3e6d6ebca7fac8f0524b7ef2541a08e073e8da1656cc9289b8d356aac6a3ef9ca2e6bb1c9fa5d2e9cc430b5af18201e0e1290c7056d15c36")
+        pin, report = self.exec_report()
+        promoted = self.history.promoted()
+        after = self.history.fleet(promoted)
+        for key in ("block", "blue", "daa", "utxoCommitment"):
+            pin[key] = report[key] = promoted["point"][key]
+        pin["parent"] = promoted["point"]["parent"]
+        pin["parentStateRoot"] = promoted["point"]["palwCommitment"]
+        report.update(models=[], unattributedAttempts=0, unattributed=dict(missingBudget=0, attempts=0, riders=0))
+        preview = lambda: audit.exec_census_preview(self.before, after, pin, report)
+        self.assertEqual(preview()["unusedMask"], 0)
+        report["execBudget"]["owners"][0]["model"] = None
+        with self.assertRaisesRegex(ValueError, "unattributed"):
+            preview()
+        report["execBudget"].update(writes=0, owners=[])
+        self.assertEqual(preview()["unusedMask"], 1)
+        self.assertFalse(preview()["migrationAuthorized"])
+        report["firstDaa"] = 32507
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            preview()
+
     def test_after_pin_checks_legacy_roll_and_does_not_join_a_different_anchor(self):
         pin, report = self.native()
         promoted = self.history.promoted()

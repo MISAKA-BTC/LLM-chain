@@ -606,7 +606,9 @@ impl Projection<'_> {
         if let Some((state, fence, price, cut)) = self.exec {
             // Only the concrete selected edge may earn another carve. Never
             // manufacture future income in the hypothetical capital rolls.
-            next.claims.clone_from(&budget.claims);
+            if first_exec::needs_census(budget) {
+                next.claims.clone_from(&budget.claims);
+            }
             first_exec::tick(&mut next, state, self.mirror, fence, price, daa, cut, carve, &mut vec![])?;
         }
         if let Some(rule) = (self.rule)(&next, daa, None)? {

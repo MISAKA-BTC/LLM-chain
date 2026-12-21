@@ -12,7 +12,7 @@ is opened. The expected commit and the independent pin come from the caller.
 """
 import argparse
 from contextlib import ExitStack
-from hashlib import sha256
+from hashlib import blake2b, sha256
 import json
 import mmap
 from pathlib import Path
@@ -394,15 +394,57 @@ def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commi
                 pinSha256=expected["pinSha256"], reportSha256=expected["reportSha256"], manifestSha256=manifest)
 
 
+
+def _census_digest(block, daa, cohort, mask):
+    """Borsh tuple and single length-framed part used by first_exec::census_digest."""
+    raw = (bytes.fromhex(block) + struct.pack("<QI", daa, len(cohort))
+           + b"".join(struct.pack("<Q", rank) + bytes.fromhex(model) for rank, model in cohort)
+           + bytes([mask]))
+    return blake2b(struct.pack("<Q", len(raw)) + raw, key=b"MISAKA/first-exec/census/v1").hexdigest()
+
+
+def exec_census_preview(before, after, pin, report):
+    """Read-only v4 cross-check for the initial RC3 roster. No operator-supplied mask.
+
+    This aggregate cannot resolve a past class change or a missing owner.
+    Refuse ambiguous intervals. A digest is only a check against native replay.
+    """
+    compare_native(before, pin, report, after=after)
+    snap = after[0][1]
+    opened = snap["opening"]
+    budget = report.get("execBudget")
+    require(opened and report["firstDaa"] <= min(o["daa"] for o in opened)
+            and budget is not None and report["unattributedAttempts"] == 0,
+            "incomplete first EXEC interval or unknown owner")
+    require(not snap["budget"]["allocationRollPending"] and snap["budget"].get("firstExecPool") is None,
+            "allocation roll or prior EXEC pool")
+    ranks = {blue: i for i, blue in enumerate(sorted({o["blue"] for o in opened}))}
+    cohort = sorted((ranks[o["blue"]], o["model"]) for o in opened)
+    used = {r["model"] for r in budget["owners"]}
+    require(None not in used, "unattributed historical EXEC")
+    for row in report["models"]:
+        event = row["counts"]["earliestAttempt"]
+        require(event is None or event["class"] == row["model"], "ambiguous class and budget owner")
+        used.add(row["model"])
+    used.update(r["model"] for r in snap["budget"]["models"] if r["reservedSompi"])
+    mask = sum(1 << i for i, (_, model) in enumerate(cohort) if model not in used)
+    return dict(scope="unsignedCensusComparisonOnly", cohort=cohort, throughDaa=pin["daa"],
+                selectedBlock=pin["block"], unusedMask=mask,
+                census=_census_digest(pin["block"], pin["daa"], cohort, mask),
+                lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False)
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carriage", type=Path, help="optional saved 33,240 parent.bin for separate marker scan")
     parser.add_argument("--native", type=Path, nargs=2, metavar=("PIN", "REPORT"))
+    parser.add_argument("--exec-census", action="store_true", help="compare an unsigned v4 census against a complete saved interval")
     parser.add_argument("--after", type=Path, help="optional saved epoch-21 census matching the archive pin")
     parser.add_argument("--execution", nargs=4, metavar=("INPUT", "PROFILE", "BINARY", "FULL_COMMIT"))
     parser.add_argument("census", type=Path)
     parser.add_argument("streams", type=Path, nargs="*")
     args = parser.parse_intermixed_args(argv)
+    if args.exec_census and not args.after:
+        parser.error("--exec-census requires --after and --native")
     if (args.after or args.execution) and not args.native:
         parser.error("--after and --execution require --native PIN REPORT")
     if len(args.streams) not in (0, 4) or not (args.native or args.streams):
@@ -417,6 +459,8 @@ def main(argv=None):
             pin, report = (p.read_bytes() for p in args.native)
             after = document(args.after.read_bytes())["observations"] if args.after else None
             result["native"] = compare_native(before, document(pin), document(report), replay, after=after)
+            if args.exec_census:
+                result["execCensus"] = exec_census_preview(before, after, document(pin), document(report))
             if args.execution:
                 inputs, profile, binary, commit = args.execution
                 result["execution"] = check_execution(args.native[1].parent, pin, report,

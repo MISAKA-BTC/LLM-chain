@@ -13,7 +13,7 @@ const QUEUED: u128 = 0;
 const USED: u128 = u128::MAX;
 const LAPSED: u128 = u128::MAX - 1;
 
-// Pool = (epoch, chosen model, actual carve withheld this epoch).
+// Pool = (epoch, chosen model, standby << 64 | current epoch deduction).
 // Model = (opening rank or first ready epoch, model, target << 64 | funded).
 fn pool() -> Hash64 {
     keyed64(b"MISAKA/first-exec/pool/v1", &[])
@@ -37,6 +37,9 @@ fn put_row(b: &mut Book, k: Hash64, r: Row, j: &mut Writes) {
 }
 fn entry(b: &Book, id: Hash64) -> Option<Row> {
     b.models.get(&key(id)).copied().filter(|r| is_record(r) && model(r) == id)
+}
+pub(crate) fn needs_census(b: &Book) -> bool {
+    !b.models.contains_key(&pool())
 }
 pub(super) fn deduction(b: &Book, epoch: u64) -> u64 {
     b.models.get(&pool()).filter(|r| is_record(r) && r.epoch == epoch).map_or(0, |r| r.capital as u64)
@@ -170,11 +173,11 @@ pub(crate) fn tick(
     {
         return Err("invalid first EXEC policy");
     }
-    if !b.models.contains_key(&pool()) {
+    if needs_census(b) {
         migrate(b, state, mirror, f, now, cut, j);
     }
     let ready = current_ready(state, now).map_err(|_| "invalid selected TB1 service")?;
-    advance(b, epoch.index, price, carve, ready, |_| None, |id| state.model_mining_authorized_at_cut(id, now, cut), j)
+    advance(b, epoch.index, price, carve, ready, |id| state.model_mining_authorized_at_cut(id, now, cut), j)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -184,7 +187,6 @@ fn advance(
     price: u64,
     carve: u64,
     ready: bool,
-    opening: impl Fn(Hash64) -> Option<u64>,
     authorized: impl Fn(Hash64) -> bool,
     j: &mut Writes,
 ) -> Result<(), &'static str> {
@@ -199,17 +201,6 @@ fn advance(
         let bank = prior.map_or(0, |p| p.capital >> 64);
         row(epoch, Hash64::default(), bank << 64)
     });
-    if roll {
-        let new: Vec<_> = b
-            .models
-            .iter()
-            .filter(|(_, r)| r.epoch == epoch && !Book::is_allocation_aux_row_v1(r))
-            .filter_map(|(&id, _)| opening(id).map(|rank| (rank, id)))
-            .collect();
-        for (rank, id) in new {
-            enroll(b, id, rank, false, j);
-        }
-    }
     // The standby may refill after assignment, including in the same epoch.
     // Bound diversion even if several markets open in a burst.
     let limit = price.checked_mul(first_lead::t12::EXEC_V4_MAX_PRICES).ok_or("first EXEC cap overflow")?;
@@ -219,6 +210,7 @@ fn advance(
         control.weight = PalwAllocationWeightV1::ZERO;
     }
     let mut choice = None;
+    let mut awaiting_service = false;
     let mut updates = Vec::new();
     for (k, r) in b.models.iter().filter(|(_, r)| is_record(r) && r.capital < LAPSED) {
         if *k == pk || (model(&control) != Hash64::default() && r.capital == QUEUED) {
@@ -240,8 +232,11 @@ fn advance(
             if roll {
                 choice = Some((0, 0, id));
             }
+        } else if !ready && r.epoch == WAIT_READY {
+            awaiting_service = true;
         } else if ready && r.epoch == WAIT_READY {
-            updates.push((*k, row(epoch, id, r.capital)));
+            // Starting the clock must preserve eligibility before ordinary allocation.
+            updates.push((*k, Row { epoch, ..*r }));
         }
     }
     for (k, r) in updates {
@@ -251,6 +246,10 @@ fn advance(
     // previous epoch's unused prefunding remains outside ordinary balances.
     let mut bank = (control.capital >> 64) as u64;
     let mut debit = control.capital as u64;
+    // Do not keep diverting worker income into a backlog while TB1 is down.
+    if awaiting_service {
+        choice = None;
+    }
     if let Some((_, _, id)) = choice {
         control.weight = PalwAllocationWeightV1::from_le_bytes(id.as_bytes());
         let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
@@ -265,7 +264,9 @@ fn advance(
         }
     }
     let id = model(&control);
-    let take = if id == Hash64::default() {
+    let take = if awaiting_service {
+        0
+    } else if id == Hash64::default() {
         let n = carve.min(price.checked_sub(bank).ok_or("first EXEC excess bank")?);
         bank += n;
         n
@@ -293,7 +294,7 @@ fn advance(
     Ok(())
 }
 pub(super) fn mark_used(b: &mut Book, id: Hash64, epoch: u64, j: &mut Writes) {
-    if !b.models.contains_key(&pool()) {
+    if needs_census(b) {
         return;
     }
     if entry(b, id).is_none_or(|r| r.capital < LAPSED) {
@@ -451,7 +452,10 @@ mod tests {
     fn step(b: &mut Book, carve: u64, ready: bool) {
         let e = b.header.allocation.unwrap().index;
         b.accrue(carve, &mut vec![]);
-        advance(b, e, 5, carve, ready, |_| Some(1), |_| true, &mut vec![]).unwrap();
+        for id in [h(1), h(2)] {
+            enroll(b, id, 1, false, &mut vec![]);
+        }
+        advance(b, e, 5, carve, ready, |_| true, &mut vec![]).unwrap();
     }
     #[test]
     fn first_exec_standby_funds_listing_without_an_assignment_or_daa_step() {
@@ -460,11 +464,11 @@ mod tests {
         let e = b.header.allocation.unwrap().index;
         assert!(b.model_row(&id).is_none());
         b.accrue(9, &mut vec![]);
-        advance(&mut b, e, 5, 9, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, e, 5, 9, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(deduction(&b, e), 5);
         on_opening(&mut b, h(10), 0, &mut vec![]).unwrap();
         on_opening(&mut b, id, 0, &mut vec![]).unwrap();
-        advance(&mut b, e, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, e, 5, 0, true, |_| true, &mut vec![]).unwrap();
         let winner = id.min(h(10));
         assert_eq!(view(&b, winner, false).unwrap()["budgetReady"], true);
         assert_eq!(entry(&b, id.max(h(10))).unwrap().capital, QUEUED);
@@ -475,7 +479,7 @@ mod tests {
         assert_eq!(status["standbySompi"], 0);
         assert_eq!(status["ordinaryAccruedSompi"], 4);
         b.accrue(5, &mut vec![]);
-        advance(&mut b, e, 5, 5, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, e, 5, 5, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(view(&b, id.max(h(10)), false).unwrap()["budgetReady"], true);
         assert_eq!(deduction(&b, e), 10);
         mark_used(&mut b, winner, e, &mut vec![]);
@@ -491,13 +495,13 @@ mod tests {
             let id = h(1000 + i);
             on_opening(&mut b, id, i, &mut vec![]).unwrap();
             b.accrue(9, &mut vec![]);
-            advance(&mut b, epoch, 5, 9, true, |_| None, |_| true, &mut vec![]).unwrap();
+            advance(&mut b, epoch, 5, 9, true, |_| true, &mut vec![]).unwrap();
             assert_eq!(deduction(&b, epoch), i.min(7) * 5);
             assert_eq!(view(&b, id, false).unwrap()["budgetReady"], i <= 7);
             assert!(b.header.allocation.unwrap().accrued_sompi - deduction(&b, epoch) >= 100);
         }
         let before = b.clone();
-        advance(&mut b, epoch, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, epoch, 5, 0, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(b, before);
     }
     #[test]
@@ -507,16 +511,48 @@ mod tests {
         let epoch = b.header.allocation.unwrap().index;
         on_opening(&mut b, id, 0, &mut vec![]).unwrap();
         b.accrue(5, &mut vec![]);
-        advance(&mut b, epoch, 5, 5, true, |_| None, |_| false, &mut vec![]).unwrap();
+        advance(&mut b, epoch, 5, 5, true, |_| false, &mut vec![]).unwrap();
         assert_eq!(view(&b, id, false).unwrap()["budgetReady"], false);
-        advance(&mut b, epoch, 5, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, epoch, 5, 0, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(view(&b, id, false).unwrap()["budgetReady"], true);
-        advance(&mut b, epoch, 5, 0, true, |_| None, |_| false, &mut vec![]).unwrap();
+        advance(&mut b, epoch, 5, 0, true, |_| false, &mut vec![]).unwrap();
         on_opening(&mut b, id, 1, &mut vec![]).unwrap();
         assert_eq!(view(&b, id, false).unwrap()["status"], "expired");
         mark_used(&mut b, h(91), epoch, &mut vec![]);
         on_opening(&mut b, h(91), 2, &mut vec![]).unwrap();
         assert_eq!(view(&b, h(91), false).unwrap()["status"], "used");
+    }
+    #[test]
+    fn first_exec_census_matches_offline_ledger_reader() {
+        let cohort = [(0, Hash64::from_bytes([0x22; 64])), (1, Hash64::from_bytes([0x33; 64]))];
+        let block = Hash64::from_bytes([0x11; 64]);
+        assert_eq!(
+            census_digest(block, 33520, &cohort, 2).to_string(),
+            "d2affca366e06d1d3e6d6ebca7fac8f0524b7ef2541a08e073e8da1656cc9289b8d356aac6a3ef9ca2e6bb1c9fa5d2e9cc430b5af18201e0e1290c7056d15c36"
+        );
+        assert_ne!(census_digest(block, 33520, &cohort, 1), census_digest(block, 33520, &cohort, 2));
+    }
+    #[test]
+    fn first_exec_delayed_ready_keeps_unallocated_listing_and_bounds_backlog() {
+        let (_, mut b) = book();
+        let e = b.header.allocation.unwrap().index;
+        let id = h(81);
+        let other = h(82);
+        on_opening(&mut b, id, 0, &mut vec![]).unwrap();
+        on_opening(&mut b, other, 1, &mut vec![]).unwrap();
+        for _ in 0..3 {
+            b.accrue(5, &mut vec![]);
+            advance(&mut b, e, 5, 5, false, |_| true, &mut vec![]).unwrap();
+            assert_eq!(view(&b, id, false).unwrap()["status"], "waitingForJointReady");
+            assert!(!matches(&b, id, 5));
+            assert_eq!(deduction(&b, e), 5);
+            assert_eq!(entry(&b, other).unwrap().capital, QUEUED);
+        }
+        advance(&mut b, e, 5, 0, true, |_| true, &mut vec![]).unwrap();
+        assert!(matches(&b, id, 5));
+        assert!(b.model_row(&id).is_none());
+        assert_eq!(deduction(&b, e), 5);
+        assert!(!matches(&b, other, 5));
     }
     #[test]
     fn first_exec_prefunded_job_transfers_at_the_listing_daa() {
@@ -525,10 +561,10 @@ mod tests {
         let id = h(89);
         let price = 444_562_014_000;
         b.accrue(price, &mut vec![]);
-        advance(&mut b, epoch, price, price, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, epoch, price, price, true, |_| true, &mut vec![]).unwrap();
         assert_eq!(pool_view(&b, None, false, 1).unwrap()["standbySompi"], price);
         on_opening(&mut b, id, 1, &mut vec![]).unwrap();
-        advance(&mut b, epoch, price, 0, true, |_| None, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, epoch, price, 0, true, |_| true, &mut vec![]).unwrap();
         let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: 1520, offer: h(71), source_anchor: h(72) };
         let ask = PalwBudgetAskV1 { reward_sompi: price, liability_sompi: 1_778_248_056_000, ..Default::default() };
         assert_eq!(b.model_available(&id), 0);
