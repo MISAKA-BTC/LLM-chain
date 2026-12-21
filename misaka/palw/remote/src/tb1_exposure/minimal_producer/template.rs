@@ -57,8 +57,20 @@ impl SignedOriginalTemplateV3 {
         }Ok(())
     }
 }
+// Keep the exact supplier rows verified for this selection. A replacement
+// of the public template path must not change the inventory during a poll.
+pub(super) struct Selected {
+    pub(super) job: Job,
+    ordinal: u64,
+    terms: OriginalTemplateTermsV3,
+}
+
+fn retained_name(authority: Hash64) -> String {
+    format!("minimal-original-template-authority-{authority}")
+}
+
 pub(super) fn selected(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,offer:Hash64,root:&Path,
-    cfg:&Settings,base:&Terms,authority:Hash64,keys:&[ml_dsa_87::MLDSA87KeyPair;3])->io::Result<Option<Job>> {
+    cfg:&Settings,base:&Terms,authority:Hash64,keys:&[ml_dsa_87::MLDSA87KeyPair;3])->io::Result<Option<Selected>> {
     let Some(raw)=optional_file(&root.join(FILE),8<<20)? else{return Ok(None)};
     let signed:SignedOriginalTemplateV3=serde_json::from_slice(&raw)?;
     let public=keys.each_ref().map(|k|*k.verification_key.as_ref());
@@ -109,16 +121,81 @@ pub(super) fn selected(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:
         if template.check_trial(&trial,profile.network).is_err(){continue}
         // Keep the original production authority ID and every previous debit.
         // The immutable extension cannot replenish the journal's job/byte limits.
-        retain_once(root,&format!("minimal-original-template-authority-{authority}"),&borsh::to_vec(&t)?)?;
-        return Ok(Some(Job{offer,prompt:j.prompt.clone(),supplier:j.supplier.clone()}));
+        retain_once(root,&retained_name(authority),&borsh::to_vec(&t)?)?;
+        let job = Job { offer, prompt: j.prompt.clone(), supplier: j.supplier.clone() };
+        return Ok(Some(Selected { job, ordinal: j.ordinal, terms: signed.terms }));
     }Ok(None)
 }
+/// The wallet exclusion list below is a set and loses duplicate owners.
+/// Check only the selected Job against its peers, before any new debit or
+/// signature. Existing signed outcomes are recovered independently.
+pub(super) fn check_new_sources(
+    root: &Path, authority: Hash64, fixed: &[Job], job: &Job, dynamic: Option<&Selected>,
+    original: TransactionOutpoint, review: Option<TransactionOutpoint>,
+) -> io::Result<()> {
+    let inventory;
+    let (extra, ordinal) = if let Some(selected) = dynamic {
+        (selected.terms.jobs.as_slice(), Some(selected.ordinal))
+    } else {
+        inventory = fixed_peers(root, authority)?;
+        (inventory.as_slice(), None)
+    };
+    let mut peers = fixed.iter().filter(|j| j.offer != job.offer).map(|j| &j.supplier)
+        .chain(extra.iter().filter(|j| Some(j.ordinal) != ordinal).map(|j| &j.supplier));
+    let own = &job.supplier;
+    let pays = |p| p == original || review == Some(p);
+    let protected = |s: &Supplier| pays(s.bond) || s.response_inputs.iter().copied().any(pays);
+    if protected(own) || own.response_inputs.contains(&own.bond) || peers.any(|other| {
+        protected(other) || other.response_inputs.contains(&own.bond)
+            || own.response_inputs.iter().any(|p| *p == other.bond || other.response_inputs.contains(p))
+    }) {
+        return Err(invalid("Original or review fees and supplier response inputs must not reuse another Job's stock or Bond"));
+    }
+    Ok(())
+}
+
+// The fixed path uses these rows only to exclude planned stock. Once a
+// template has run, removing or changing its JSON cannot release those inputs.
+fn fixed_peers(root: &Path, authority: Hash64) -> io::Result<Vec<TemplateJobV3>> {
+    let terms = if let Some(terms) = retained_terms(root, authority)? {
+        terms
+    } else if let Some(raw) = optional_file(&root.join(FILE), 8 << 20)? {
+        let terms = serde_json::from_slice::<SignedOriginalTemplateV3>(&raw)?.terms;
+        if terms.base_authority != authority { return Ok(Vec::new()); }
+        terms
+    } else {
+        return Ok(Vec::new());
+    };
+    terms.validate()?;
+    Ok(terms.jobs)
+}
+
+fn retained_terms(root: &Path, authority: Hash64) -> io::Result<Option<OriginalTemplateTermsV3>> {
+    // The 8 MiB JSON permits one-digit tokens plus separators, four bytes per token in Borsh.
+    let Some(raw) = optional_file(&root.join(retained_name(authority)), 16 << 20)? else { return Ok(None) };
+    let terms = borsh::from_slice::<OriginalTemplateTermsV3>(&raw)?;
+    if terms.base_authority != authority {
+        return Err(invalid("Original extension belongs to another production authority"));
+    }
+    Ok(Some(terms))
+}
+
 /// Fee selection must not consume explicitly planned supplier response stock.
 pub fn protected_sources(root:&Path)->io::Result<Vec<TransactionOutpoint>> {
     let mut out=Vec::new();
     if let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? {
         let cfg:Settings=serde_json::from_slice(&raw)?;
         for j in cfg.jobs {out.push(j.supplier.bond);out.extend(j.supplier.response_inputs);}
+    }
+    // Preserve existing reservations for the active authority even if its
+    // public extension has moved. This read can only exclude fee candidates.
+    if let Some(raw) = optional_file(&root.join("autonomous-minimal-original-policy-v2.json"), 65536)? {
+        let policy: Authority = serde_json::from_slice(&raw)?;
+        let authority = hash(&[DOMAIN, &borsh::to_vec(&policy.terms)?].concat());
+        if let Some(terms) = retained_terms(root, authority)? {
+            terms.validate()?;
+            for j in terms.jobs { out.push(j.supplier.bond); out.extend(j.supplier.response_inputs); }
+        }
     }
     if let Some(raw)=optional_file(&root.join(FILE),8<<20)? {
         let signed:SignedOriginalTemplateV3=serde_json::from_slice(&raw)?;signed.terms.validate()?;
@@ -145,6 +222,83 @@ mod tests {
         let sigs=keys.each_ref().map(|k|faster_hex::hex_string(ml_dsa_87::sign(&k.signing_key,&message,ORIGINAL_TEMPLATE_DOMAIN,[0;32]).unwrap().as_slice()));
         (SignedOriginalTemplateV3{terms,owner_signature:sigs[0].clone(),producer_signature:sigs[1].clone(),supplier_signature:sigs[2].clone()},public)
     }
+    fn fixed_job(id: u64, first: u64) -> Job {
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
+        Job {
+            offer: Hash64::from_u64_word(id), prompt: vec![1],
+            supplier: Supplier {
+                bond: point(5), lot: 1, principal: 20, maximum_total_fee: 10, max_until_exclusive: 100,
+                response_inputs: [point(first), point(first+1)], response_fees: [1,1], reuse_response_change: true,
+            },
+        }
+    }
+
+    #[test]
+    fn conflicting_fixed_jobs_do_not_consume_the_next_jobs_response_stock() {
+        let root = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let point = |i| TransactionOutpoint::new(h(i), 0);
+        let fixed = [fixed_job(1,10), fixed_job(2,11), fixed_job(3,20)];
+        let check = |index: usize, original, review| {
+            check_new_sources(root.path(), h(4), &fixed, &fixed[index], None, point(original), Some(point(review)))
+        };
+        assert!(check(0, 30, 31).is_err());
+        assert!(check(1, 30, 31).is_err());
+        check(2, 30, 31).unwrap();
+        for (original, review) in [(10,31), (30,12), (30,21), (5,31)] {
+            assert!(check(2, original, review).is_err());
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn retained_extension_and_fixed_jobs_protect_each_others_stock_across_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let point = |i| TransactionOutpoint::new(h(i), 0);
+        let fixed = [fixed_job(1,10), fixed_job(2,20)];
+        let policy = Authority {
+            terms: super::super::tests::terms(), owner_signature: String::new(),
+            producer_signature: String::new(), supplier_signature: String::new(),
+        };
+        let authority = hash(&[DOMAIN, &borsh::to_vec(&policy.terms).unwrap()].concat());
+        std::fs::write(root.path().join("autonomous-minimal-original-policy-v2.json"), serde_json::to_vec(&policy).unwrap()).unwrap();
+        let mut extra = fixed_job(3,11);
+        extra.supplier.bond = point(6);
+        let terms = OriginalTemplateTermsV3 {
+            version: 3, genesis: h(1), profile: h(2), base_authority: authority, job_template: h(4),
+            owner: h(5), producer: h(6), supplier: h(7),
+            jobs: vec![TemplateJobV3 { ordinal: 1, prompt: extra.prompt.clone(), supplier: extra.supplier.clone() }],
+            maximum_total_supplier_principal_sompi: 20, maximum_total_supplier_fees_sompi: 10,
+            maximum_total_response_fees_sompi: 2,
+        };
+        let file = root.path().join(FILE);
+        let grant = SignedOriginalTemplateV3 {
+            terms, owner_signature: String::new(), producer_signature: String::new(), supplier_signature: String::new(),
+        };
+        std::fs::write(&file, serde_json::to_vec(&grant).unwrap()).unwrap();
+        let check = |job: &Job, selected: Option<&Selected>| {
+            check_new_sources(root.path(), authority, &fixed, job, selected, point(30), Some(point(31)))
+        };
+        assert!(check(&fixed[0], None).is_err());
+        check(&fixed[1], None).unwrap();
+        retain_once(root.path(), &retained_name(authority), &borsh::to_vec(&grant.terms).unwrap()).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let protected = protected_sources(root.path()).unwrap();
+        assert_eq!(protected.len(), 3);
+        for i in [6,11,12] { assert!(protected.contains(&point(i))); }
+        assert!(check(&fixed[0], None).is_err());
+        check(&fixed[1], None).unwrap();
+        let selected = Selected { job: extra, ordinal: 1, terms: grant.terms };
+        assert!(check(&selected.job, Some(&selected)).is_err());
+        let mut other = fixed_job(4,40);
+        other.supplier.bond = point(12);
+        assert!(check(&other, None).is_err());
+        let other = fixed_job(4,6);
+        assert!(check(&other, None).is_err());
+        check_new_sources(root.path(), authority, &fixed[1..], &selected.job, Some(&selected), point(30), Some(point(31))).unwrap();
+    }
+
     #[test]
     fn template_permission_binds_prompt_ordinal_native_template_and_all_three_owners() {
         let(mut consent,keys)=signed();consent.verify(&keys).unwrap();
