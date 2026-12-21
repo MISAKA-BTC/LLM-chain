@@ -329,6 +329,63 @@ fn ordinary_t12_started_key02_requires_the_original_packet_without_reopening_key
 }
 
 #[test]
+fn ordinary_t12_owner_checks_the_retained_request_before_signing() {
+    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let other = ordinary_worker(dir.path());
+    let guard = source.lock_key02().unwrap();
+    assert_eq!(other.lock_key02().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    drop(guard);
+    assert!(other.lock_key02().unwrap().is_some());
+
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let index = source.reserve_intent(&original, 32_101).unwrap();
+    let binding = CommonDutyKeyBinding {
+        network: h(1), assignment: original.assignment, seat: original.seat, operator: h(10),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), 0)),
+        signing_key: source.keys[1], channels: source.terms.channels,
+    };
+    // Exercise the policy and journal part of the guard only. Native
+    // possession and selection checks run before it in authorize_proofs.
+    let mut request = vec![0; local_keys::COMMON_ROLE_KEY_PROOF_BYTES];
+    let retained = borsh::to_vec(&original).unwrap().len() + common_keys::BODY_LEN + request.len() + common_keys::PAYLOAD_LEN;
+    assert!(retained <= 2 * common_keys::SCHEDULE_PAYLOAD_LEN);
+    request[..8].copy_from_slice(b"TB1KPF01");
+    request[8..8 + common_keys::BODY_LEN].copy_from_slice(&borsh::to_vec(&binding).unwrap());
+    let check = |b: &CommonDutyKeyBinding| source.check_owner_request(index, &original, b, &request);
+    assert!(check(&binding).is_err());
+    retain_once(dir.path(), &source.name(index, "request"), &request).unwrap();
+    check(&binding).unwrap();
+    assert!(check(&CommonDutyKeyBinding { assignment: h(99), ..binding.clone() }).is_err());
+    assert!(check(&CommonDutyKeyBinding { seat: 1, ..binding.clone() }).is_err());
+    assert!(check(&CommonDutyKeyBinding { signing_key: source.keys[0], ..binding.clone() }).is_err());
+    for i in 0..3 {
+        let mut changed = binding.clone();
+        changed.channels[i] = h(99);
+        assert!(check(&changed).is_err());
+    }
+    let mut changed = request.clone();
+    changed[10] ^= 1;
+    assert!(source.check_owner_request(index, &original, &binding, &changed).is_err());
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    assert!(restarted.signing_record(&original, 32_102, true).is_err(),
+        "a request alone must never trigger a second signature");
+    retain_once(dir.path(), &source.name(index, "packet"), &original.quote_packet()).unwrap();
+    assert!(check(&binding).is_err(), "an existing original closes owner signing");
+}
+
+#[test]
+fn ordinary_t12_orphan_request_cannot_start_a_new_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    retain_once(dir.path(), &source.name(0, "request"), b"TB1KPF01").unwrap();
+    assert!(source.restore_intents().is_err());
+    assert!(source.intents.is_empty());
+}
+
+#[test]
 fn expired_predecessor_keeps_the_original_intent_for_a_selected_reorg() {
     let dir = tempfile::tempdir().unwrap();
     let mut worker = ordinary_worker(dir.path());

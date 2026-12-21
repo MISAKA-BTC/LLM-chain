@@ -69,7 +69,7 @@ pub fn sign_common_role_keys_with_proposal(
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
     let proofs = prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, proposal, source)?;
     // The same durable journal locked this seat to its original body and consent.
-    authorize_proofs(params, state, assignment, seat, &owner, None, &proofs, terms, proposal, source)
+    authorize_proofs(params, state, assignment, seat, &owner, None, &proofs, terms, proposal, source, |_| Ok(()))
 }
 
 // This envelope is exchanged between the duty host and its Bond owner off chain.
@@ -178,13 +178,38 @@ pub fn authorize_common_role_key_proofs_with_proposal(
     owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source)
+    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source, |_| Ok(()))
+}
+
+/// Only the original KEY02 contract. The Holder rechecks its finite mandate
+/// after the selected request and all four operational signatures are verified,
+/// immediately before the Bond owner's signature.
+pub fn authorize_checked_key02(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner_seed: &Path, owner_journal: &Path, proofs: &[u8],
+    before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let owner = selected_owner(state, assignment, seat, owner_seed)?;
+    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, None, None, None, before_sign)
+}
+
+/// Compare a retained TB1KPF01 request with a natively verified KEY02.
+/// The only additional field after the worker signature is the owner's signature.
+pub fn matches_key02_request(proofs: &[u8], packet: &[u8]) -> bool {
+    use kaspa_consensus_core::palw_tb1::common_keys::{TAG, PAYLOAD_LEN};
+    let Ok((body, possession, channels)) = open_key_proofs(proofs, BindingConsent::Original, None) else { return false; };
+    if packet.len() != PAYLOAD_LEN { return false; }
+    packet.strip_prefix(TAG.as_slice())
+        .and_then(|p| p.strip_prefix(body.as_slice()))
+        .and_then(|p| p.strip_prefix(possession.as_slice()))
+        .and_then(|p| p.get(4627..)) == Some(channels)
 }
 
 fn authorize_proofs(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &ml_dsa_87::MLDSA87KeyPair, owner_journal: Option<&Path>, proofs: &[u8], terms: Option<Hash64>,
     proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+    before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
     if !params.palw_tb1_common_roles_active_at(daa) {
@@ -202,6 +227,7 @@ fn authorize_proofs(
     if let Some(journal) = owner_journal {
         retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
     }
+    before_sign(&binding)?;
     let authorization = ml_dsa_87::sign(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
     let wire = [consent.tag().as_slice(), body.as_slice(), schedule.as_slice(),
@@ -426,6 +452,27 @@ mod tests {
         std::fs::remove_file(&seed).unwrap();
         assert!(schedule_channel_key(dir.path(),false).is_err());
         assert!(!seed.exists());
+    }
+
+    #[test]
+    fn key02_must_return_the_exact_request_with_only_the_owner_signature_inserted() {
+        use kaspa_consensus_core::palw_tb1::common_keys::TAG;
+        // Framing only. The native verifier authenticates all five signatures.
+        let mut request = vec![7; COMMON_ROLE_KEY_PROOF_BYTES];
+        request[..8].copy_from_slice(PROOF_TAG);
+        let cut = 8 + BODY_LEN + 4627;
+        let packet = [TAG.as_slice(), &request[8..cut], &[9; 4627], &request[cut..]].concat();
+        assert!(matches_key02_request(&request, &packet));
+        for offset in [0, 8, 8 + BODY_LEN, cut, cut + CHANNEL_ROW, cut + 2 * CHANNEL_ROW, request.len() - 1] {
+            let mut changed = request.clone();
+            changed[offset] ^= 1;
+            assert!(!matches_key02_request(&changed, &packet));
+        }
+        assert!(!matches_key02_request(&request[1..], &packet));
+        assert!(!matches_key02_request(&request, &packet[..packet.len() - 1]));
+        let mut other = packet.clone();
+        other[7] = b'3';
+        assert!(!matches_key02_request(&request, &other));
     }
 
     #[test]
