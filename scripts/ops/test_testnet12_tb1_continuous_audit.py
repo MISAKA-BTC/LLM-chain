@@ -49,6 +49,107 @@ def journal(prefix):
 
 
 class ContinuousAuditTest(unittest.TestCase):
+    def test_direct_selected_acceptance_must_be_visible_at_the_observation(self):
+        view = sample()
+        chain = audit.Selected(view)
+        with self.assertRaisesRegex(audit.Missing, 'after observation'):
+            chain.carrier(h(9), through=h(2))
+        self.assertEqual(chain.carrier(h(9), through=h(3))[0], h(2))
+        view['acceptedTransactionIds'][1]['acceptedTransactionIds'] = []
+        view['acceptedTransactionIds'][0]['acceptedTransactionIds'] = [h(9)]
+        with self.assertRaisesRegex(ValueError, 'direct selected child'):
+            audit.Selected(view)
+
+    def test_selected_ledger_rechecks_body_and_acceptance_commitments(self):
+        from test_testnet12_tb1_ledger_capture import Capture
+        capture = Capture()
+        capture.setUp()
+        _, ledger = capture.capture()
+        audit.check_selected_ledger(ledger)
+        with patch.dict(ledger['blocks'][1]['transactions'][0], payload='abcd'), self.assertRaises(ValueError):
+            audit.check_selected_ledger(ledger)
+        with patch.dict(ledger['acceptedTransactionIds'][0], acceptedTransactionIds=[h(99)]), self.assertRaises(ValueError):
+            audit.check_selected_ledger(ledger)
+
+    def test_six_generations_need_eight_complete_observers(self):
+        installed = dict(genesis=h(1), consensusParamsId=h(2), consensusScheduleId=h(3))
+        fleet = [dict(info=dict(p2pId=str(i), isSynced=True), dag=dict(sink=h(3)),
+                      status=dict(genesisHash=h(1), consensusParamsId=h(2), consensusScheduleId=h(3),
+                                  importSessionAvailable=True, pruningImportStable=True),
+                      ledger=sample(), generations=[{}]*6) for i in range(8)]
+        for n in (4, 5):
+            with patch.dict(fleet[-1], generations=[{}]*n), self.assertRaisesRegex(audit.Missing, '1 through 6'):
+                audit.generations(b'', installed, {}, fleet)
+        with self.assertRaisesRegex(audit.Missing, 'eight observers'):
+            audit.generations(b'', installed, {}, fleet[:7])
+        with patch.dict(fleet[-1]['ledger'], acceptedTransactionIds=[]), self.assertRaisesRegex(ValueError, 'ledger'):
+            audit.generations(b'', installed, {}, fleet)
+
+    def test_handover_orders_keys_by_selected_blocks_without_reordering_controls(self):
+        chain = audit.Selected(sample())
+        chain.blocks.update({h(i): dict(header=dict(blueScore=3+2*i)) for i in (4, 5, 6)})
+        ordered = [dict(selectedBlock=h(i)) for i in range(1, 7)]
+        keys = [ordered[i] for i in (1, 3, 2, 0)]
+        row = dict(records=keys+ordered[4:])
+        self.assertEqual(audit.ordered_generation(chain, row)['records'], ordered)
+        row['records'] = keys + ordered[4:][::-1]
+        self.assertNotEqual(audit.ordered_generation(chain, row)['records'], ordered)
+        row['records'].pop()
+        with self.assertRaises(audit.Missing):
+            audit.ordered_generation(chain, row)
+
+    def test_role_freeze_must_match_the_ready_cut_terms_and_original_deadline(self):
+        view = sample()
+        terms = bytes.fromhex(h(4)+h(5))+struct.pack('<4QI', 6, 10, 12, 50, 8)
+        view['blocks'][1]['transactions'][1]['payload'] = b'TB1CRF01'.hex()+h(1)+terms.hex()
+        chain = audit.Selected(view)
+        paid = set()
+        audit.role_freeze(chain, h(2), h(1), terms, 5, h(3), paid)
+        self.assertEqual(paid, {h(9)})
+        for cut, data, deadline in ((h(3), terms, 5), (h(1), terms[:-1], 5), (h(1), terms, 4)):
+            with self.assertRaisesRegex(ValueError, 'ROLE freeze'):
+                audit.role_freeze(chain, h(2), cut, data, deadline, h(3), set())
+        with self.assertRaises(audit.Missing):
+            audit.role_freeze(chain, h(1), h(1), terms, 5, h(3), set())
+
+    def test_split_ready_matches_every_reported_pair_in_all_three_rounds(self):
+        for purpose in audit.pub.PURPOSES:
+            view = sample()
+            # Three dealers with three holders meet the actual quorum. The
+            # evidence can span blocks at a repeated DAA and need not be 4x4.
+            dealers = [dict(dealer=d, readyHolders=list(range(3)) if d < 3 else [],
+                            vssEnd=dict(transcriptRoot=h(40+d), anchor=h(10))) for d in range(4)]
+            ready = dict(purpose=purpose, dealers=dealers, roundRef=h(12))
+            for block, group in zip(view['blocks'], view['acceptedTransactionIds']):
+                block['transactions'] = [{}]
+                block['verboseData']['transactionIds'] = [h(80)]
+                group['acceptedTransactionIds'] = []
+            for i in range(9):
+                d, seat = divmod(i, 3)
+                tid = h(50+i)
+                raw = (b'TB1RDY03'+struct.pack('>I', 64)+bytes.fromhex(h(12))+struct.pack('>II', d, seat)
+                       +bytes.fromhex(h(40+d)+h(10))+b'\x01'*4627)
+                block = view['blocks'][i%2]
+                block['transactions'].append(dict(verboseData=dict(transactionId=tid), subnetworkId=audit.LIFECYCLE,
+                                                  payload=raw.hex(), inputs=[]))
+                block['verboseData']['transactionIds'].append(tid)
+                view['acceptedTransactionIds'][i%2]['acceptedTransactionIds'].append(tid)
+            proposal = dict(seats=[dict(index=b) for b in (7, 3, 5, 1)],
+                            rounds={p: dict(vssAndFreezeBlue=[1, 2, 3, 4, 7, 9], releaseFromDaa=5)
+                                    for p in audit.pub.PURPOSES})
+            chain = audit.Selected(view)
+            paid = set()
+            payers = audit.ready_payments(chain, proposal, ready, h(3), paid)
+            self.assertEqual(payers, {h(50+i): (7, 3, 5)[i % 3] for i in range(9)})
+            self.assertEqual(paid, {h(50+i) for i in range(9)})
+            with patch.dict(proposal['rounds'][purpose], releaseFromDaa=4), self.assertRaisesRegex(ValueError, 'window'):
+                audit.ready_payments(chain, proposal, ready, h(3), set())
+            with patch.dict(dealers[0]['vssEnd'], transcriptRoot=h(90)), self.assertRaisesRegex(ValueError, 'transcript'):
+                audit.ready_payments(chain, proposal, ready, h(3), set())
+            chain.accepted.pop(h(53))
+            with self.assertRaisesRegex(audit.Missing, 'Ready payment'):
+                audit.ready_payments(chain, proposal, ready, h(3), set())
+
     def test_no_public_or_self_declared_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'index.json'
