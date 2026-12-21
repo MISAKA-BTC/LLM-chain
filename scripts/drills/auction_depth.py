@@ -98,13 +98,15 @@ def analyze(image, *, genesis, params, model, seller, lots, floor, cap, register
     row = retained_stage(image, hash64(genesis), consensus_params_id(params), hash64(model), ids)
     view = row["market"]["auction"]
     snap = row["order"]["auction"]
+    require(type(registered) is bool and type(snap.get("burnOnly", False)) is bool, "invalid market contract")
+    legacy_fee = registered and not snap.get("burnOnly", False)
     orders = [o for o in snap["orders"].values() if o["status"] != "closed"]
     rules = snap["rules"]
     require(len(ids) <= unsigned(rules["maxOrders"], 32), "too many named orders")
     require(0 < unsigned(lots) <= unsigned(rules["maxLots"]), "invalid requested lots")
     levels = Counter()
     for o in orders:
-        require(matches_fees(o, registered) and o["tick"] <= rules["maxTick"] and o["lots"] <= rules["maxLots"],
+        require(matches_fees(o, legacy_fee) and o["tick"] <= rules["maxTick"] and o["lots"] <= rules["maxLots"],
                 "creator or rule mismatch")
         if o["remainingLots"]:
             require(unsigned(o["expiresMs"]) >= view["elapsedMs"] and
@@ -124,7 +126,7 @@ def analyze(image, *, genesis, params, model, seller, lots, floor, cap, register
                 root=row["order"]["root"], committedBy=row["order"]["committedBy"],
                 seller=seller, lots=lots, limitTick=floor, maxMatches=cap, registered=registered,
                 lotAtoms=rules["lotAtoms"], pool=dict(zip(POOL, pool)), lpSompi=lp, internal=quote,
-                sale=estimate(orders, rules, registered, seller, lots, floor, cap, quote))
+                sale=estimate(orders, rules, legacy_fee, seller, lots, floor, cap, quote))
 
 
 def main():

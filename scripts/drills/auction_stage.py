@@ -142,7 +142,7 @@ def check_listing_rows(snap, view, settled, lot):
     rules = snap["rules"]
     live = {k:r for k, r in snap["orders"].items() if r["status"] == "open"}
     if live:
-        registered = check_reservations(live, rules, snap["openOrders"])
+        registered = check_reservations(live, rules, snap["openOrders"], snap.get("burnOnly", False))
         low, high = view["priceBand"]
         require(high <= rules["maxTick"] and all(low <= o["tick"] <= high for o in live.values()),
                 "outside listing price band")
@@ -176,7 +176,7 @@ def check_listing_rows(snap, view, settled, lot):
             creator = unsigned(c["creatorSompi"])
             burn = unsigned(c["burnSompi"])
             require(price or not (creator or burn), "fees without trades")
-            units = {u for u in (94, 95) if (u == 94 or not creator) and price % u == 0
+            units = {u for u in ((95,) if snap.get("burnOnly") else (94, 95)) if (u == 94 or not creator) and price % u == 0
                      and price // u <= unsigned(rules["maxTick"], 32)}
             groups[period] = (c, units, [0, 0])
         receipt, units, fills = groups[period]
@@ -213,7 +213,8 @@ def check_stage(model, ids, order_view, market_view, positions):
     lot = amount(view["lotAtoms"])
     require(lot == amount(snap["rules"]["lotAtoms"]) > 0
             and unsigned(snap["elapsedMs"]) == view["elapsedMs"] + view["openedMs"], "market epoch mismatch")
-    fee_classes = {False, True}
+    require(type(snap.get("burnOnly", False)) is bool, "invalid book fee schedule")
+    fee_classes = {False} if snap.get("burnOnly") else {False, True}
     priorities = set()
     unmatched = {}
     levels = {(v["buy"], v["tick"]): v["lots"] for v in view.get("levels", [])}

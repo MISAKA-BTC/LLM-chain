@@ -803,6 +803,9 @@ impl Params {
             self.palw_ticket_qualified_panel_v1 = None;
         }
         if self.palw_batch_auction.is_some_and(|p|p.activation_daa==u64::MAX) {self.palw_batch_auction=None;}
+        if self.palw_moe3_burn_only == Some(ForkActivation::never()) {
+            self.palw_moe3_burn_only = None;
+        }
         if self.palw_moe3_market_burn_v2 == Some(ForkActivation::never()) {
             self.palw_moe3_market_burn_v2 = None;
         }
@@ -1355,6 +1358,7 @@ impl Params {
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -1894,6 +1898,7 @@ impl Params {
             ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_batch_auction", palw_batch_auction.map(|p|ForkActivation::new(p.activation_daa))),
+            ("palw_moe3_burn_only", palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
             ("palw_panel_da_disclosure_v1", *palw_panel_da_disclosure_v1),
@@ -2596,6 +2601,10 @@ impl Params {
                 h.write(b"palw/mdc24/rolling/v1");
             }
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
+        }
+        if let Some(at) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_burn_only");
+            h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_moe3_market_burn_v2");
@@ -3567,6 +3576,7 @@ impl Params {
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -4754,6 +4764,11 @@ impl Params {
             fork(at, visit);
         }
         if let Some(profile) = palw_batch_auction.as_mut() {visit(&mut profile.activation_daa);}
+        if let Some(at) = palw_moe3_burn_only.as_mut()
+            && *at != ForkActivation::never()
+        {
+            fork(at, visit);
+        }
         if let Some(at) = palw_moe3_market_burn_v2.as_mut()
             && *at != ForkActivation::never()
         {
@@ -5371,6 +5386,7 @@ impl Params {
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy: _,
@@ -6299,6 +6315,10 @@ impl Params {
                 h.write(b"palw/mdc24/rolling/v1");
             }
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
+        }
+        if let Some(at) = palw_moe3_burn_only.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_burn_only");
+            h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_moe3_market_burn_v2");

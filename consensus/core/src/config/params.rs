@@ -2706,6 +2706,8 @@ pub struct Params {
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// Source-block DAA for new expiry-burn market funding contracts.
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
+    /// RFC-0016 §6. Acceptance DAA for ordinary trades. Independent of reward expiry burn.
+    pub palw_moe3_burn_only: Option<ForkActivation>,
     /// Explicit next market contract. No public preset selects this schedule.
     pub palw_batch_auction: Option<crate::palw_state_v2::moe3_order::batch::Profile>,
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
@@ -5513,6 +5515,10 @@ impl Params {
         self.palw_current_protocol_cut().is_some_and(|cut| daa_score >= cut)
     }
 
+    pub fn moe3_burn_only_at(&self, accepting_daa: u64) -> bool {
+        self.palw_moe3_burn_only.is_some_and(|f| f != ForkActivation::never() && f.is_active(accepting_daa))
+    }
+
     pub fn moe3_market_burn_active(&self, source_daa: u64) -> bool {
         self.palw_moe3_market_burn_v2.is_some_and(|f| f != ForkActivation::never() && f.is_active(source_daa))
     }
@@ -5526,6 +5532,15 @@ impl Params {
         if let Some(profile) = self.palw_t12_model_governance
             && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
+        }
+        // Existing books carry the original fee bit through fills, reservations and replay.
+        // Never reprice resting orders or mix two units of account in the same book.
+        if let Some(start) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())
+            && (!(self.palw_current_protocol_active_at(start.daa_score()) || self.private_common_admission())
+                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score())) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "MOE3 burn-only fees require the current protocol and must precede or coincide with book activation",
+            ));
         }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
             && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
@@ -7443,6 +7458,7 @@ impl Params {
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
             palw_batch_auction: self.palw_batch_auction,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
+            palw_moe3_burn_only: self.palw_moe3_burn_only,
             palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
             palw_post_final_policy: overrides.palw_common_duty.and_then(|p| p.post_final).or(self.palw_post_final_policy),
             palw_split_filing_policy: overrides.palw_common_duty.and_then(|p| p.split_filing).or(self.palw_split_filing_policy),
@@ -8740,6 +8756,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -9168,6 +9185,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -9578,6 +9596,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -12601,6 +12620,7 @@ fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_batch_auction = None;
     params.palw_moe3_market_burn_v2 = None;
+    params.palw_moe3_burn_only = None;
     params.palw_qf1_supplier_attribution = None;
     params.palw_post_final_policy = None;
     params.palw_split_filing_policy = None;
@@ -15425,6 +15445,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,

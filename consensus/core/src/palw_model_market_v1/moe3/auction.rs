@@ -234,7 +234,7 @@ impl Limit {
         // Round each leg up for the worst marginal share of an aggregated sell.
         let margin = if order.side == Side::Sell {
             u64::from(max_gross % 20 != 0)
-                + u64::from(creator == Creator::Registered && max_gross % 100 != 0)
+                + u64::from(creator == Creator::LegacyRegistered && max_gross % 100 != 0)
         } else {
             0
         };
@@ -473,7 +473,7 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Creator::Registered;
+    use Creator::LegacyRegistered;
     use Side::*;
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
@@ -511,19 +511,37 @@ mod tests {
         }
     }
     #[test]
-    fn price_and_fee_example_at_the_exact_boundary() {
+    fn both_origins_clear_at_95_and_only_burn_the_two_sides() {
+        for origin in [Creator::Genesis, Creator::Registered] {
+            let mut b = book();
+            let mut pool = market();
+            pool.virtual_cash = 940_000;
+            for (i, side) in [(1, Buy), (2, Sell)] {
+                let mut limit = order(i, side, 1, 100);
+                limit.max_fee = if side == Buy { 500 } else { 950 };
+                b.admit(359999, h(i), limit, origin).unwrap();
+            }
+            let out = b.clear(360000, pool, origin, |_| true).unwrap();
+            assert_eq!((out.price, out.matched, out.pool_lots), (9500, 1, 0));
+            assert_eq!((out.burn, out.creator, out.proceeds[&h(2)].sompi), (975, 0, 9025));
+            assert_eq!(out.after, pool);
+        }
+    }
+
+    #[test]
+    fn legacy_price_and_fee_example_at_the_exact_boundary() {
         let mut b = book();
         for (i, side) in [(1, Buy), (2, Sell)] {
-            b.admit(359999, h(i), order(i, side, 1, 100), Registered)
+            b.admit(359999, h(i), order(i, side, 1, 100), LegacyRegistered)
                 .unwrap();
         }
-        assert!(b.clear(359999, market(), Registered, |_| true).is_err());
+        assert!(b.clear(359999, market(), LegacyRegistered, |_| true).is_err());
         assert!(b.cancel(360000, h(1), h(1)).is_err());
         assert!(
-            b.admit(360000, h(5), order(5, Buy, 1, 100), Registered)
+            b.admit(360000, h(5), order(5, Buy, 1, 100), LegacyRegistered)
                 .is_err()
         );
-        let out = b.clear(360000, market(), Registered, |_| true).unwrap();
+        let out = b.clear(360000, market(), LegacyRegistered, |_| true).unwrap();
         assert_eq!(
             (out.tick, out.price, out.matched, out.pool_lots),
             (Some(100), 9400, 1, 0)
@@ -535,12 +553,12 @@ mod tests {
         let restored: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
         assert_eq!(
             restored
-                .clear(360001, market(), Registered, |_| true)
+                .clear(360001, market(), LegacyRegistered, |_| true)
                 .unwrap(),
             out
         );
         let expired = b
-            .clear(3 * PERIOD_MS, market(), Registered, |_| true)
+            .clear(3 * PERIOD_MS, market(), LegacyRegistered, |_| true)
             .unwrap();
         assert_eq!((expired.tick, expired.burn, expired.creator), (None, 0, 0));
         assert_eq!(expired.fills[&h(1)].release.sompi, 10000);
@@ -557,38 +575,38 @@ mod tests {
             (h(4), order(25, Sell, 3, 100)),
         ];
         for (id, o) in list {
-            b.admit(0, id, o, Registered).unwrap();
+            b.admit(0, id, o, LegacyRegistered).unwrap();
         }
         for (id, o) in list.into_iter().rev() {
-            reverse.admit(0, id, o, Registered).unwrap();
+            reverse.admit(0, id, o, LegacyRegistered).unwrap();
         }
-        let out = b.clear(PERIOD_MS, market(), Registered, |_| true).unwrap();
+        let out = b.clear(PERIOD_MS, market(), LegacyRegistered, |_| true).unwrap();
         assert_eq!(
             out,
             reverse
-                .clear(PERIOD_MS, market(), Registered, |_| true)
+                .clear(PERIOD_MS, market(), LegacyRegistered, |_| true)
                 .unwrap()
         );
         assert_eq!(out.fills[&h(1)].lots, 1);
         assert_eq!(out.fills[&h(2)].lots, 1);
         assert_eq!(out.fills[&h(3)].release.sompi, 20000);
         assert!(
-            b.admit(0, h(42), order(10, Sell, 1, 100), Registered)
+            b.admit(0, h(42), order(10, Sell, 1, 100), LegacyRegistered)
                 .is_err()
         );
         assert!(b.cancel(1, h(1), h(20)).is_err());
         assert_eq!(b.cancel(359999, h(1), h(10)).unwrap().sompi, 10000);
         assert!(b.cancel(359999, h(1), h(10)).is_err());
-        let none = b.clear(PERIOD_MS, market(), Registered, |_| false).unwrap();
+        let none = b.clear(PERIOD_MS, market(), LegacyRegistered, |_| false).unwrap();
         assert!(none.tick.is_none() && none.proceeds.is_empty());
     }
     #[test]
     fn pool_uses_actual_backing_and_never_reduces_product() {
         let mut b = book();
-        b.admit(0, h(1), order(1, Sell, 10, 50), Registered)
+        b.admit(0, h(1), order(1, Sell, 10, 50), LegacyRegistered)
             .unwrap();
         assert_eq!(
-            b.clear(PERIOD_MS, market(), Registered, |_| true)
+            b.clear(PERIOD_MS, market(), LegacyRegistered, |_| true)
                 .unwrap()
                 .tick,
             None
@@ -597,14 +615,14 @@ mod tests {
             seed_floor: 300,
             ..market()
         };
-        let out = b.clear(PERIOD_MS, market, Registered, |_| true).unwrap();
+        let out = b.clear(PERIOD_MS, market, LegacyRegistered, |_| true).unwrap();
         assert_eq!(out.pool_lots, 2);
         assert!(out.after.real_cash >= market.seed_floor);
         assert_eq!(out.fills[&h(1)].release.atoms, 8);
         let mut b = book();
-        b.admit(10, h(1), order(1, Buy, 100, 200), Registered)
+        b.admit(10, h(1), order(1, Buy, 100, 200), LegacyRegistered)
             .unwrap();
-        let out = b.clear(PERIOD_MS, market, Registered, |_| true).unwrap();
+        let out = b.clear(PERIOD_MS, market, LegacyRegistered, |_| true).unwrap();
         assert_eq!(
             (out.tick, out.pool_lots, out.after.inventory),
             (Some(200), 50, 50)

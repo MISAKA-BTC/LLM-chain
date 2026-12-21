@@ -65,7 +65,7 @@ TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、
 
 MOE3では全モデルが係数1.0、一意なPOSITION市場、同じBFT管理を持つ。genesisの差はcreator不在であり、停止免除や市場免除を設けない。稼働後にgenesis originを付ける追加経路、特別なfork経済分類を設けない。
 
-coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。通常売買はburn5%、正規creatorがあれば1%、いなければ0%。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
+coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。通常売買の市場手数料は全モデルで5%のburnのみ。BFTによる追加モデルも登録者手数料は0%。旧契約は受付時の規則で精算する。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
 
 ## 5. 停止・廃止・個人責任
 

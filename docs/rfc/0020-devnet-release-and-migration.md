@@ -947,7 +947,7 @@ Mainnet相当の規則で次の6項目を検証する。既受理の配賦、原
 | TX-03 | 固定した発行時点の前後と経済成熟の境界、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
 | TX-04 | TX-01と同一設定、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの後続Jobへの移行を確認し、実推論開始間隔を別途記録。認証weight/depth/frontierはTX数で増加しない |
 | TX-05 | 正常時、Final不足、SCHEDULE停止、全モデル停止、partition/再合流と復旧 | 正常時はPALW/EXEC主体。Heartbeat/BASEは最小限の復旧・時計用途で、無推論高BPS/weight/報酬/成熟を作らない。正規回復後は通常運転へ戻る |
-| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、burn・creator fee・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
+| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、5% burn・登録者手数料ゼロ・旧契約の支払保全・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
 | TX-07 | 暫定入金/売却益/報酬からの送金・bridge・API/モデル利用、出金競合・再送・crash | 暫定資産の外部流出0、保護済み同一要求の外部履行1回、未成熟採掘報酬支出なし。深いreorg/SafetyFaultで確定保留・既払いjournal維持 |
 | TX-08 | 長期未確定、最大suffix・候補枝・連鎖取引、RAM/disk/IO上限、restart/reorg/archival/pruned IBD | 有界保存・再生・RAM、超過前の受付制御、既存Court/TB1とPALW保護、全差分再生・root・会計・外部一回性一致 |
 

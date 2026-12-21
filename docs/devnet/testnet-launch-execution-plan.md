@@ -75,7 +75,7 @@
 
 ### Step 3：MOE3 経済・一回決済と BMR1 担保会計の完全接続
 - **実装内容**:
-  - `consensus/core/src/palw_model_market_v1/moe3.rs` / `reservation.rs` を通常ブロック受理・報酬決済へ接続し、Step 2 の同一有償受賞から `50/20/20/5/5` 配分・小数 8 桁 POSITION・全通貨残差の `D` 帰属・供給保存・creator 不在ケース（0% fee / net 95%）・権利一回消費を照合する。
+  - `consensus/core/src/palw_model_market_v1/moe3.rs` / `reservation.rs` を通常ブロック受理・報酬決済へ接続し、Step 2 の同一有償受賞から `50/20/20/5/5` 配分・小数 8 桁 POSITION・全通貨残差の `D` 帰属・供給保存・全モデルの売買手数料（5% burnのみ、登録者0%、名目net 95%）・権利一回消費を照合する。
   - BMR1（RFC-0012 / RFC-0017）の用途別 bond 保護・恒久廃止 100% burn および Court 個別回収会計（49% / 51%）の通常残高反映を確認する。
   - 旧 Gate C 担保・旧 MOE2 互換は既存の独立短時間回帰 fixture の通過をもって完了とする（新規有償台帳へ混載しない）。
 - **合格条件（3/5）**:

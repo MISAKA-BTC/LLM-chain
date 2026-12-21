@@ -181,7 +181,8 @@ def sample(rpc, claims, position, *, capture=False, destinations=()):
                     raise GenerationMoved('selected generation moved during market read')
                 require(view['model'] == model and view['kind'] == 'palwMoe3Market', 'wrong market terms')
                 market = dict(model=model, owner=owner, root=hash64(p['root']), creator=view['creator'],
-                              tradingAuthorized=view['tradingAuthorized'], payeesAdmitted=view['tradeFeePayeesAdmitted'])
+                              tradingAuthorized=view['tradingAuthorized'], payeesAdmitted=view['tradeFeePayeesAdmitted'],
+                              tradeBurnPermille=view.get('tradeBurnPermille'), tradeCreatorPermille=view.get('tradeCreatorPermille'))
                 for key in ('balanceAtoms', 'realSompi', 'virtualSompi', 'inventoryAtoms', 'holderAtoms', 'retiredAtoms',
                             'issuedAtoms', 'seedFloorSompi', 'nextNonce'):
                     value = p[key]

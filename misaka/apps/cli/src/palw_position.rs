@@ -54,9 +54,10 @@ fn read_creator(doc: &Value) -> Result<Creator, CliError> {
     if doc["tradingAuthorized"].as_bool() != Some(true) {
         return Err(CliError::generic("selected state has no authorized MOE3 market"));
     }
-    match doc["creator"].as_str() {
-        Some("genesis") => Ok(Creator::Genesis),
-        Some("registered") => Ok(Creator::Registered),
+    match (doc["creator"].as_str(), doc["tradeBurnPermille"].as_u64(), doc["tradeCreatorPermille"].as_u64()) {
+        (Some("genesis"), Some(50), Some(0)) => Ok(Creator::Genesis),
+        (Some("registered"), Some(50), Some(0)) => Ok(Creator::Registered),
+        (Some("registered"), Some(50), Some(10)) => Ok(Creator::LegacyRegistered),
         _ => Err(CliError::generic("selected market has no authenticated creator terms")),
     }
 }
@@ -68,7 +69,12 @@ async fn selected_market(node: &NodeView, model: Hash64) -> Result<(Hash64, Crea
     }
     let parent = doc["selectedBlock"].as_str().and_then(|s| s.parse().ok())
         .ok_or_else(|| CliError::generic("missing or invalid selected market parent"))?;
-    Ok((parent, read_creator(&doc)?))
+    let terms = read_creator(&doc)?;
+    let daa = doc["nowDaa"].as_u64().ok_or_else(|| CliError::generic("missing market DAA"))?;
+    if terms != Creator::Genesis && (terms == Creator::Registered) != node.params.moe3_burn_only_at(daa) {
+        return Err(CliError::generic("selected market fee schedule differs from network parameters"));
+    }
+    Ok((parent, terms))
 }
 
 async fn sink(node: &NodeView) -> Result<Hash64, CliError> {
@@ -280,7 +286,7 @@ pub(crate) async fn trade(
                 let (assets,creator)=state.preview_batch_limit(profile,preview,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
                     .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
                     .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
-                let price=u64::from(tick)*if creator==Creator::Genesis{95}else{94};
+                let price=u64::from(tick)*creator.fees(100).net;
                 format!("Market {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller gross {price} sompi per lot at limit",100*u64::from(tick))
             }
             Side::Cancel{target,..}=>{
@@ -405,6 +411,22 @@ async fn submit(
 mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    #[test]
+    fn selected_trade_fees_distinguish_legacy_from_burn_only() {
+        let mut view = serde_json::json!({"market":{}, "tradingAuthorized":true,
+            "tradeFeePayeesAdmitted":true, "creator":"registered", "tradeBurnPermille":50});
+        assert!(read_creator(&view).is_err());
+        view["tradeCreatorPermille"] = 0.into();
+        assert_eq!(read_creator(&view).unwrap().fees(100).net, 95);
+        view["tradeCreatorPermille"] = 10.into();
+        assert_eq!(read_creator(&view).unwrap().fees(100).net, 94);
+        view["creator"] = "genesis".into();
+        assert!(read_creator(&view).is_err());
+        view["tradeCreatorPermille"] = 0.into();
+        view["tradeBurnPermille"] = 60.into();
+        assert!(read_creator(&view).is_err());
+    }
 
     fn diagnostic(parent: Hash64, code: DiagnosticCode, retry: RetryClass) -> CliError {
         let mut detail = kaspa_rpc_core::error::RpcDiagnostic::new(code, retry, "selected state".into());
