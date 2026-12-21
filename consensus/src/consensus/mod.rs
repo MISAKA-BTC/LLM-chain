@@ -2686,47 +2686,58 @@ impl ConsensusApi for Consensus {
     fn palw_tb1_handover_ballot(
         &self, tip: BlockHash, assignment: BlockHash, seat: usize, initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement, kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening)>> {
-        use kaspa_consensus_core::palw_tb1::common_role::handover::{ScheduleOpening, authorization::Statement};
+        use kaspa_consensus_core::palw_tb1::{
+            common_role::handover::{ScheduleOpening, authorization::Statement},
+            rebootstrap::RecoveryPurpose::Role, split_windows::Service::Handover,
+        };
         use std::io::{Error, ErrorKind};
-        self.read_funded_tb1_state(tip, |state, unspent| {
-            let Some(point) = state.last_point() else { return Ok(None) };
-            let role = kaspa_consensus_core::palw_tb1::vss_public::successor_ready::common_round_ref(
-                assignment, kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Role);
-            let decision = match state.tb1_common_role_assignment(role)? {
-                Some(selected) => state.tb1_generation_decision(selected.freeze)?,
-                None => return Ok(None),
-            };
-            let opening = if let Some(decision) = decision {
-                if initial_opening.is_some() { return Err(Error::other("fixed schedule conflicts with generation rule")); }
-                decision.opening()?.clone()
-            } else if let Some(round) = state.tb1_current_common_handover()? {
-                let receipt = state.tb1_common_handover(round)?.ok_or_else(|| Error::other("missing selected handover"))?;
-                let Some(selected) = state.tb1_common_role_assignment(receipt.round())? else { return Ok(None) };
-                match state.tb1_successor_schedule(selected.freeze)? {
-                    Some(opening) => opening,
-                    None => receipt.opening.next().ok_or_else(|| Error::other("TB1 schedule exhausted"))?,
+        self.with_gc2_candidate_clock(tip, |blue, daa| {
+            self.read_funded_tb1_state(tip, |state, unspent| {
+                let Some(point) = state.last_point() else { return Ok(None) };
+                let role = kaspa_consensus_core::palw_tb1::vss_public::successor_ready::common_round_ref(
+                    assignment, Role);
+                let decision = match state.tb1_common_role_assignment(role)? {
+                    Some(selected) => state.tb1_generation_decision(selected.freeze)?,
+                    None => return Ok(None),
+                };
+                let opening = if let Some(decision) = decision {
+                    if initial_opening.is_some() { return Err(Error::other("fixed schedule conflicts with generation rule")); }
+                    decision.opening()?.clone()
+                } else if let Some(round) = state.tb1_current_common_handover()? {
+                    let receipt = state.tb1_common_handover(round)?.ok_or_else(|| Error::other("missing selected handover"))?;
+                    let Some(selected) = state.tb1_common_role_assignment(receipt.round())? else { return Ok(None) };
+                    match state.tb1_successor_schedule(selected.freeze)? {
+                        Some(opening) => opening,
+                        None => receipt.opening.next().ok_or_else(|| Error::other("TB1 schedule exhausted"))?,
+                    }
+                } else {
+                    let Some(encoded) = initial_opening else { return Ok(None) };
+                    borsh::from_slice::<ScheduleOpening>(encoded)?
+                };
+                let (statement, source) = match Statement::selected(&self.config.params, state, &opening) {
+                    Ok(selected) => selected,
+                    Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                // The parent authenticates the selected ROLE result and the opening.
+                // A merge can exhaust the successor's first Blue cut or its fee
+                // reservation even while the selected parent and its DAA stay put.
+                if blue <= point.blue_score || daa < point.daa_score || !self.config.params.palw_tb1_common_roles_active_at(daa)
+                    || source.assignment != assignment || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
+                    || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+                    || daa >= statement.deadline_exclusive_daa || state.tb1_cohort_authority(statement.freeze)?.is_some()
+                { return Ok(None); }
+                for at in std::iter::once(point.daa_score).chain((daa != point.daa_score).then_some(daa)) {
+                    if !state.tb1_split_permits(assignment, Role, Handover, at)?
+                        || !state.tb1_mining_duty_backed(assignment, seat, at, &mut *unspent).map_err(Error::other)?
+                    { return Ok(None); }
                 }
-            } else {
-                let Some(encoded) = initial_opening else { return Ok(None) };
-                borsh::from_slice::<ScheduleOpening>(encoded)?
-            };
-            let (statement, source) = match Statement::selected(&self.config.params, state, &opening) {
-                Ok(selected) => selected,
-                Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            if source.assignment != assignment || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
-                || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
-                || !state.tb1_split_permits(source.assignment, kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Role,
-                    kaspa_consensus_core::palw_tb1::split_windows::Service::Handover, point.daa_score)?
-                || !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(Error::other)?
-            { return Ok(None); }
-            if state.tb1_cohort_authority(statement.freeze)?.is_some() { return Ok(None); }
-            if let Some(reason) = statement.successor_hold(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)? {
-                kaspa_core::debug!("[palw-tb1] successor {} awaiting authorization at {}: {reason}", statement.freeze, point.block);
-                return Ok(None);
-            }
-            Ok(Some((statement, opening)))
+                if let Some(reason) = statement.successor_hold(&self.config.params, state, &opening, blue, daa, unspent)? {
+                    kaspa_core::debug!("[palw-tb1] successor {} awaiting authorization at {}: {reason}", statement.freeze, point.block);
+                    return Ok(None);
+                }
+                Ok(Some((statement, opening)))
+            })
         })
     }
 

@@ -7,7 +7,6 @@ pub(in crate::palw_tb1_holder) enum FeeUse { Seat, Shared, Successor }
 
 use super::*;
 use super::super::duty_keys;
-use kaspa_consensus_core::palw_tb1::split_windows::Service;
 
 /// Explicit initial/successor spending pools in the payer's signed common plan.
 /// Generation zero is the signed initial pair; ordinals distinguish each UTXO.
@@ -120,17 +119,8 @@ impl Exchange {
             let offset = match stage { Publication::Freeze => 1, Publication::Batch => 2, Publication::Reference => 3 };
             if !joint_payer::role_sponsor(epoch.epoch_number, offset, seat) { return Ok(None); }
         }
-        if worker.isolated_generation() {
-            let end = epoch.plan.rounds[purpose.ordinal() as usize].deadline_exclusive_daa;
-            let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
-            if candidate >= end || native.get_virtual_daa_score() >= end { return Ok(None); }
-        }
-        let service = match stage { Publication::Freeze => Service::ShortFreeze,
-            Publication::Batch => Service::Release, Publication::Reference => Service::Certificate };
-        let clock = if purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, epoch.assignment)? {
-            native.get_virtual_daa_score()
-        } else { native.get_header(tip).map_err(io::Error::other)?.daa_score };
-        if !native.palw_tb1_service_permits(tip, epoch.assignment, purpose, service, clock)? { return Ok(None); }
+        let head = native.get_header(tip).map_err(io::Error::other)?;
+        if !stage.permitted(native, tip, epoch, purpose, (head.blue_score, head.daa_score))? { return Ok(None); }
         if matches!(stage, Publication::Freeze) {
             if native.palw_tb1_short_freeze(tip, round)?.is_some() { return Ok(None); }
             return self.freeze_exchange.funded_packet((tip, import), epoch, purpose,
@@ -323,7 +313,7 @@ impl Exchange {
         if self.current_assignment.is_none_or(|s| !s.matches(epoch.assignment, epoch.activated_at, import)) { return Ok(None); }
         let Some(seat) = self.selected_seat else { return Ok(None); };
         let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
-        let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip, import)))
+        let ballot = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import))
             .map(|b| b.statement.parent_authority);
         let candidates = names(&epoch, seat, ballot);
         let cursor = worker.role_cursor;

@@ -4,6 +4,7 @@ pub(in crate::palw_tb1_holder) mod autonomy_policy;
 use autonomy_policy::PacketCost;
 mod minimal_payment;
 mod joint_fee;
+mod publication_clock;
 pub(super) mod role;
 use super::{Exchange, handover_votes, read_key};
 pub(in crate::palw_tb1_holder) use action_journal::SendPermit;
@@ -305,6 +306,23 @@ enum Publication {
 }
 
 impl Publication {
+    fn permitted(self, native: &dyn ConsensusApi, tip: Hash64, epoch: &CommonVssEpoch, purpose: RecoveryPurpose,
+        parent: (u64, u64)) -> io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::split_windows::Service;
+        let service = match self {
+            Self::Freeze => Service::ShortFreeze,
+            Self::Batch => Service::Release,
+            Self::Reference => Service::Certificate,
+        };
+        let round = &epoch.plan.rounds[purpose.ordinal() as usize];
+        let event = purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, epoch.assignment)?;
+        let candidate = native.palw_tb1_candidate_clock(tip)?;
+        if candidate.1 != native.get_virtual_daa_score() { return Ok(false); }
+        publication_clock::permits(parent, candidate, round.release_from_daa..round.deadline_exclusive_daa, event, |daa| {
+            native.palw_tb1_service_permits(tip, epoch.assignment, purpose, service, daa)
+        })
+    }
+
     fn from_name(name: &str) -> Option<(Self, Hash64)> {
         let stem = name.strip_suffix(".packet")?;
         let (stage, raw) = if let Some(round) = stem.strip_prefix("release-batch-") {
@@ -1217,7 +1235,7 @@ impl Exchange {
             }
         }
         if let Some(ballot) = &self.ballot
-            && self.last_ballot_tip == Some((tip, import))
+            && self.ballot_visible(native, tip, import)
             && name == format!("{}.packet", ballot.statement.parent_authority)
         {
             use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::CERTIFICATE_BYTES;
@@ -1575,18 +1593,7 @@ impl Exchange {
                 if source.assignment != assignment {
                     continue;
                 }
-                use kaspa_consensus_core::palw_tb1::split_windows::Service;
-                let service = match stage {
-                    Publication::Freeze => Service::ShortFreeze,
-                    Publication::Batch => Service::Release,
-                    Publication::Reference => Service::Certificate,
-                };
-                let clock = if purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, assignment)? {
-                    native.get_virtual_daa_score()
-                } else {
-                    head.daa_score
-                };
-                if !native.palw_tb1_service_permits(tip, assignment, purpose, service, clock)? {
+                if !stage.permitted(native, tip, source, purpose, (head.blue_score, head.daa_score))? {
                     continue;
                 }
                 if current_assignment {

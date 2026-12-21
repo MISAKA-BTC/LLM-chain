@@ -111,7 +111,6 @@ impl Exchange {
         peers: &[SocketAddr; 4],
         original_mining: bool,
         closes: &[Option<Close>; 3],
-        isolated: bool,
     ) -> io::Result<()> {
         if self.last_send.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return Ok(());
@@ -142,7 +141,7 @@ impl Exchange {
             let timeout = Duration::from_millis(500);
             let check = || {
                 let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
-                super::Exchange::handover_view(isolated, native, view.0, view.1, end)?;
+                super::Exchange::handover_view(native, view.0, view.1, end)?;
                 if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
