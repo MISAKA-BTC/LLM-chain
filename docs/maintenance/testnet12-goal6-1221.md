@@ -2,9 +2,20 @@
 
 専用枝 `codex/t12-1221-6`、次回共通基点 `6ba440861628b9420ab12abfb0170c57a97ae126`。
 既存の `eccf39b14a` と `9b8e58537b` を継承した。第1候補 `d153a6f22a` は変更対象外。
-市場差分 `0047ee711e`、Account差分 `254cccf1c4`。本書と同じコミットで残高観測と移行巻戻しの回帰を補強した。
+市場差分 `0047ee711e`、Account差分 `254cccf1c4`。`5db30e146d` で残高観測と移行巻戻しの回帰を補強した。
 担当1は統合後の固定commit、features、対象OS、成果物のSHA256、試験名・件数・終了コードを共有記録にひも付ける。
 以下のRust・実動・性能試験は未実行。公開発効・公開実証はともに未達。
+
+### 統合時に含める追加差分
+
+| commit | 対象と回帰 |
+|---|---|
+| `2272ac2f2e` | CLOB計画を適用する際の売買方向の変数を修正。先行の `0047ee711e` と一緒に取り込むこと。 |
+| `1e2c87b261` | 連続板のlisting_statusで当該モデルの価格別集計を再利用。受理・部分約定・取消・復元・期限切れ後の全価格段とbestBid/AskをFIFO原本に突合。存在しない価格段、数量矛盾、交差板を拒否。 |
+| `8554f61415` | virtual_processorのEVM候補作成で選択親のPqExecutionAuthorityを再使用。切替・登録取消・鍵世代更新・期限切れで候補を除外。読取不能はテンプレート作成を停止。受理時も再審査。 |
+| `a844562760` | 隔離4台のCLIで既存のSLH検証gas、登録・支出境界、復旧席数を照合。重複設定や真偽値と数値の混同を拒否。WASMに2^53超のnonce、JSON精度欠落、重複項目、128 bit超のgas総額を追加。 |
+| `cb2cceea23` | 隔離native移行台帳のwrite_checkpointとrestore_checkpoint。受理順に保存した収録点と本文digestを、独立した選択履歴、元署名、基準・選択UTXO、権利照会で再検証。二件の順序逆転、切詰め、余剰、改変、誤枝、署名不一致、読取不能を拒否。 |
+| `b6da188ade` | `wallet falcon call --owner OWNER --manifest INPUT --quote-only` は選択状態を照合し最大引落額と検証量をJSON表示。`--secret` と `--submit` の併用をそれぞれ拒否する。 |
 
 ## 市場の経路と期待結果
 
@@ -62,31 +73,36 @@ UTXOはML-DSA-87を維持。通常Account/EVMの切替後はFalcon-padded-512固
 ## 担当1への決定依頼と未接続部分
 
 - RFC-0016 §11.7の公開用乱数源・採用時点・欠落時の確定規則、価格帯・上限、既存市場の移行点、公開性能基準を固定する。v6の欠落fixtureを公開乱数源として扱わない。満板時の受理差があるため旧履歴への遡及適用を避ける。
-- `docs/rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md` の範囲・符号化、同意の搬送と容量、全権利の読取元・合成root、旧精算、永続journalと復元条件を採択する。今回のreconcile_native_precutはnative限定。全資産の認証済み選択親目録と通常workerへの接続が必要。欠落を空集合として通さない。
+- `docs/rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md` の範囲・符号化、同意の搬送と容量、全権利の読取元・合成root、旧精算、永続journalと復元条件を採択する。今回のreconcile_native_precutはnative限定。PREUTXO1はローカル照合用。合意wireへの採用、Nodeの永続ストアへの書込、取得不能な履歴の代替は行わない。全資産の認証済み選択親目録と通常workerへの接続が必要。欠落を空集合として通さない。
 - 承認descriptorとsuite ID・世代・境界・料金規則を確定する。APPROVED_T12_PQ_FENCEはNoneのまま。起動時の拒否と `read_t12_pq_crossing_inventory` の未取得時拒否を維持。公開実証は別途。
 
 ## 実行記録と未実行コマンド
 
-担当6の軽量検査は次のとおり。Pythonは順に52件、4件合格。JSは構文のみ。Rustは変更ファイルのrustfmt構文読取のみ。
+担当6の軽量検査は次のとおり。Python 3.14.6で順に52件、4件、5件、32件の計93件合格。移行準備の既存コードはzip(strict=True)を使用し、Mac標準Python 3.9.6では32件中1 failure・1 errorとなったため、既設の3.14で再検証した。JSは構文のみ。Rustは変更22ファイルのrustfmt構文読取のみ。
 
 ```sh
-python3 -B -m unittest discover -s scripts/drills/tests -p 'test_auction_*.py'
-python3 -B -m unittest discover -s scripts/drills/tests -p 'test_compare_market_load.py'
+p=/opt/homebrew/bin/python3
+"$p" -B -m unittest discover -s scripts/drills/tests -p 'test_auction_*.py'
+"$p" -B -m unittest discover -s scripts/drills/tests -p 'test_compare_market_load.py'
+"$p" -B -m unittest discover -s scripts/drills/tests -p 'test_paid_devnet_checkpoint_four.py'
+(cd scripts/ops && "$p" -B -m unittest test_testnet12_pq_prepare test_testnet12_pq_migration_inputs test_testnet12_pq_recovery_inputs)
 node --check wasm/tests/t12-falcon.cjs
 git diff --check 6ba4408616
 ```
 
 以下は担当1の未実行候補。固定版・features・容量・共有targetを確認して直列実施。署名を伴う試験は許可済みの隔離試験条件が揃った場合だけ実施する。
-CORE_TESTは対応するlib試験実行物、SDK_NODEは同じ版から作成したNode用SDK、CLIはpaid-devnetのmisaka。出力先はそれぞれ新規。
+CORE_TESTは対応するlib試験実行物、SDK_NODEは同じ版から作成したNode用SDK、CLIはpaid-devnetのmisaka。出力先はそれぞれ新規。負荷試験のpにはhashlib.file_digest対応のPython 3.11以上を指定する。
 
 ```sh
 cargo test --locked --offline -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_model_market_v1::moe3::auction:: palw_state_v2::moe3_order:: config::params::pq_fence:: pq_accounts:: mldsa87_primitives:: --test-threads=1
 cargo test --locked --offline -p misaka-pq-auth --lib -- market_cache:: evm:: --test-threads=1
+cargo test --locked --offline -p kaspa-evm --lib -- falcon_cutover_preserves_sender_and_nonce_and_replays_once pq_positive_tip_rejects_the_whole_merge_without_changing_the_parent pq_candidate_and_accepted_trace_match_the_authorized_block --test-threads=1
+cargo check --locked --offline -p kaspa-consensus --features evm
 cargo test --locked --offline -p kaspa-mining --lib --features evm -- evm_mempool:: --test-threads=1
 cargo test --locked --offline -p misaka-cli --features paid-devnet --test paid_falcon_account -- account_read_requires_a_consistent_tip_and_vacancy --test-threads=1
-cargo check --locked --offline -p misaka-cli --bin misaka --features paid-devnet
+cargo test --locked --offline -p misaka-cli --bin misaka --features paid-devnet -- falcon_quote_never_takes_a_secret_or_submits --test-threads=1
 cargo check --locked --offline -p kaspa-wasm --target wasm32-unknown-unknown --features wasm32-sdk
 node wasm/tests/t12-falcon.cjs "$SDK_NODE" "$CLI"
-python3 -B scripts/drills/compare_market_load.py "$CORE_TEST" "$LISTING_OUT" --contract listing
-python3 -B scripts/drills/compare_market_load.py "$CORE_TEST" "$CONTINUOUS_OUT" --contract continuous
+"$p" -B scripts/drills/compare_market_load.py "$CORE_TEST" "$LISTING_OUT" --contract listing
+"$p" -B scripts/drills/compare_market_load.py "$CORE_TEST" "$CONTINUOUS_OUT" --contract continuous
 ```
