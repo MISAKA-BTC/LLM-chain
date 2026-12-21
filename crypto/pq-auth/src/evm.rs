@@ -85,7 +85,7 @@ pub fn verify_at<'a>(
         return None;
     }
     if let Some(s) = schedule {
-        if s.genesis != genesis {
+        if !s.valid(0) || s.genesis != genesis {
             return None;
         }
         if daa >= s.spend_from {
@@ -111,7 +111,7 @@ pub fn authorize<'a>(
         return None;
     }
     if let Some(s) = ctx.falcon {
-        if ctx.genesis != s.genesis {
+        if !s.valid(0) || ctx.genesis != s.genesis {
             return None;
         }
         if ctx.daa >= s.spend_from && !ctx.policy.require_both_for_spend {
@@ -243,6 +243,22 @@ mod tests {
         let limit = raw.len();
         assert_eq!(claimed_binding(&raw), Some((owner, ctx.sender)));
         assert!(verify_payload(&raw, genesis, ctx.chain_id, ctx.daa, limit).is_some());
+        // Re-evaluate the same unexpired V1 bytes across the cut and
+        // rollback. No registered key means no ordinary fallback after it.
+        let schedule = falcon512::Schedule {
+            genesis, generation: 4, suite: 42, register_from: 118, spend_from: 120,
+        };
+        ctx.falcon = Some(schedule);
+        for daa in [119, 120, 119] {
+            ctx.daa = daa;
+            assert_eq!(verify_at(&raw, genesis, ctx.chain_id, daa, limit, ctx.falcon).is_some(), daa < 120);
+            assert_eq!(authorize(&raw, &ctx, limit).is_some(), daa < 120);
+        }
+        ctx.falcon = Some(falcon512::Schedule { suite: 0, ..schedule });
+        assert!(authorize(&raw, &ctx, limit).is_none());
+        assert!(verify_at(&raw, genesis, ctx.chain_id, ctx.daa, limit, ctx.falcon).is_none());
+        ctx.falcon = None;
+        ctx.daa = 120;
         ctx.policy.generation += 1;
         assert!(authorize(&raw, &ctx, limit).is_none());
         ctx.policy.generation -= 1;

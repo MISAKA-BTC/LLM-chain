@@ -5,7 +5,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { FalconEvmWallet } = require(path.resolve(process.argv[2]));
+const { FalconEvmWallet, quoteFalconCall } = require(path.resolve(process.argv[2]));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'misaka-falcon-'));
 const keyFile = path.join(home, 'test.sk');
 let wallet;
@@ -35,6 +35,39 @@ try {
     assert.equal(raw.subarray(0, 8).toString(), 'LMC-EVM2');
     assert.deepEqual(raw.subarray(-897 - 666, -666), publicKey);
     assert.equal(raw.readBigUInt64BE(192), 117n);
+    const quote = quoteFalconCall(117n, Buffer.alloc(20, 3), Buffer.alloc(32), 90000n, fee, fee, Buffer.from('bid'));
+    try {
+        assert.equal(quote.wireBytes, raw.length);
+        assert.equal(quote.intrinsicGas, 21048n);
+        assert.equal(quote.verifications, 1);
+        assert.equal(Buffer.from(quote.gasFeeCap).readBigUInt64BE(24), 180000n);
+        assert.deepEqual(quote.gasFeeCap, quote.maximumDebit);
+    } finally {
+        quote.free();
+    }
+    const hex = n => id(n).toString('hex');
+    const snapshot = {
+        selected: hex(5), daa: 10, network: hex(2), owner: hex(3),
+        address: raw.subarray(172, 192).toString('hex'), normalActive: true,
+        account: { generation: 0, keyCommitment: hex(4), dualRequired: false, falcon: [0, digest.toString('hex')] },
+        evmExists: true, balance: (180000).toString(16).padStart(64, '0'), nonce: 117,
+        depositLocked: false, positionOrSettlement: false
+    };
+    const selected = (patch = {}, gas = 90000n, value = Buffer.alloc(32)) => wallet.signSelectedCall(
+        id(5), JSON.stringify({ ...snapshot, ...patch }), id(1), id(2), id(3), 0n, id(4),
+        4n, 42, 4n, 10n, 0n, digest, 10n, 12n, 117n, Buffer.alloc(20, 3), value,
+        gas, fee, fee, Buffer.from('bid')
+    );
+    // The randomized signature can differ. Every signed field must match.
+    assert.deepEqual(Buffer.from(selected()).subarray(0, -666), raw.subarray(0, -666));
+    for (const patch of [{ nonce: 118 }, { selected: hex(7) }, { normalActive: false },
+        { account: null }, { account: { ...snapshot.account, dualRequired: true } },
+        { account: { ...snapshot.account, falcon: [1, digest.toString('hex')] } },
+        { balance: (179999).toString(16).padStart(64, '0') }, { evmExists: false }]) {
+        assert.throws(() => selected(patch));
+    }
+    assert.throws(() => selected({}, 21047n));
+    assert.throws(() => selected({}, 90000n, Buffer.alloc(32, 255)));
     assert.throws(() => sign(id(9)));
     assert.throws(() => sign(digest, 9n));
     assert.throws(() => sign(digest, 13n));

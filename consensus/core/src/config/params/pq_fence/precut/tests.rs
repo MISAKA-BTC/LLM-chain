@@ -164,6 +164,16 @@ fn precut_native_consent_and_frozen_balance() {
     assert_eq!(result.rows[0], PrecutRowV1 { outpoint, original: source.clone(), migration: Some(consent) });
     assert_eq!(result.rows[1], PrecutRowV1 { outpoint: unsigned_outpoint, original: unsigned_source.clone(), migration: None });
     assert_eq!(result.parent, parent);
+    let mut branch = state.clone();
+    assert!(branch.revert(point(17, 15), consent).is_err());
+    assert!(branch.revert(inclusion, PrecutConsentV1 { nonce: 1, ..consent }).is_err());
+    assert_eq!(branch.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap(), result);
+    branch.revert(inclusion, consent).unwrap();
+    assert!(branch.revert(inclusion, consent).is_err());
+    assert_eq!(branch.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap().frozen_total, 63);
+    assert!(branch.successors.is_empty());
+    accept(&mut branch, consent, valid_witness(), inclusion).unwrap();
+    assert_eq!(branch.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap(), result);
     assert_eq!(
         state.finalize(parent, 22, policy, Err::<[(TransactionOutpoint, UtxoEntry); 0], _>("unavailable"), selected, &final_rights),
         Err(UTXOS_UNAVAILABLE)
