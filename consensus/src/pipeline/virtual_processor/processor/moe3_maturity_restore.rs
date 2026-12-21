@@ -23,7 +23,7 @@ impl VirtualStateProcessor {
         if point != sink || state.last_point().map(|p| p.block) != Some(sink) {
             return Err(bad("native state and virtual sink differ"));
         }
-        self.check_t12_pq_retained_state(sink, Some(&state))
+        self.check_pq_restored_state(sink, &state)
             .map_err(|fault| bad(&fault.into_rule_error_v1().to_string()))?;
         state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| bad(&e.to_string()))?;
         self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| bad(&e.to_string()))?;

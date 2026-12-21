@@ -640,7 +640,7 @@ function modelDisplay(classId) {
   const d = c ? MODEL_DISPLAY[c.name] : null;
   if (d && c) return { ...d, code: c.name, spec: c.model, known: true };
   // **Degrade honestly.** The chain can report more classes than this table names:
-  // a class registered permissionlessly has no display entry until somebody adds one. An unknown
+  // a newly listed class has no display entry until somebody adds one. An unknown
   // model says so and shows its id — never a blank, and never a guess.
   return { name: null, sub: "This model has no name on the explorer yet.", size: null, icon: "？",
            code: c ? c.name : null, spec: c ? c.model : null, known: false };
@@ -671,7 +671,7 @@ function registryProtocolView(node, tipDaa) {
 }
 function claimRulesView() {
   return `<div class="note"><b>Current protocol specification</b><br>
-    MAD2 admits compatible models by a quorum of distinct signers on its frozen roster. All admitted models have allocation coefficient <b>1.0</b> and one POSITION market each.
+    New models require BaseCompatible and an effective MAD2 BFT YES decision (<code>BFT_DECISION</code>) from a quorum of distinct signers on the frozen roster. All admitted models have allocation coefficient <b>1.0</b> and one POSITION market each.
     <br>G14 selects one eligible verifier other than the producer for full re-execution. Public evidence can be submitted directly to Court. Follow the original claim through Final, the FOW1 Ticket, award acceptance and settlement.
     <br>Earlier claims retain the duties and deadlines of their acceptance profile. Independent Gate C certification applies to legacy contracts.</div>`;
 }
@@ -3726,7 +3726,7 @@ const LLM_CLASSES = [
     name:"QWEN25-A16-8K", model:"Qwen/Qwen2.5-1.5B/graph-v7@8192 · W8A16 static PTQ, 8k held context (genesis row; Prefetching → Probation once 7 seats prove readiness after the grace)", tag:"llm" },
   { id:"74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
     name:"QWEN25-A16-2M", model:"Qwen/Qwen2.5-1.5B/graph-v7@2097152 · W8A16 static PTQ, 2M held context (genesis row; closed at launch by rule — no claims until a flag day installs its measured row)", tag:"llm" },
-  // This catalog supplies names for the genesis classes. Permissionless classes are enumerated
+  // This catalog supplies names for the genesis classes. Additional classes are enumerated
   // from getPalwModelRegistry and use getPalwModel.modelName when the chain declares one.
 ];
 const LLM_CLASS_BY_ID = Object.fromEntries(LLM_CLASSES.map(c=>[c.id, c]));
@@ -5270,11 +5270,12 @@ function mtpRegisterSection(){
       <div class="row"><div class="key">LLM verification (C5)</div><div class="val">
         Hold a class artifact on a bonded panel seat (on testnet-12 builds the seat duties are always on for a bonded node; no flag).
         Every <b>Valid</b> receipt you sign on a claim that becomes final is <b>2 points</b>.</div></div>
-      <div class="row"><div class="key">register a model (C5)</div><div class="val">
-        Register a new model class through your running node (<span class="hash">misaka model add</span> — never a second
-        <span class="hash">kaspad</span> with the same bond: on testnet-12 two processes on one bond can get it slashed):
-        <b>1,000 points</b> to the registering bond's payout address, once per class.
-        <div class="dim" style="font-size:12px;margin-top:4px">Only a registration the chain accepted counts; genesis classes, and a dormant class registered again, do not.</div></div></div>
+      <div class="row"><div class="key">class registration (C5)</div><div class="val">
+        The legacy scoring rule credits <b>1,000 points</b> to the registering bond's payout address once per accepted class.
+        Genesis classes and repeat registrations of dormant classes are excluded.
+        <div class="dim" style="font-size:12px;margin-top:4px">New models require BaseCompatible and an effective MAD2 BFT YES decision
+        under RFC-0007. A class registration or points award alone does not authorize mining.
+        Never run two nodes with the same bond because it can be slashed.</div></div></div>
       <div class="row"><div class="key">transact (C3)</div><div class="val">
         1 point per <b>100</b> accepted transactions your address funds, up to <b>100 points per epoch</b>.</div></div>
       <div class="row"><div class="key">run a node (C1)</div><div class="val">

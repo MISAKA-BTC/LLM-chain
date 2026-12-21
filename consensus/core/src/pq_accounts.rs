@@ -383,10 +383,40 @@ impl PalwKernelRouteStateV1 {
         self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
     }
 
+    /// Additional profile checks for an authenticated first-launch Falcon
+    /// snapshot. Historical serializers do not know the accepted schedule.
+    pub(crate) fn check_first_falcon_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+        let schedule = profile.falcon.ok_or_else(|| invalid("missing first Falcon schedule"))?;
+        self.check_falcon_rows(Some((daa, schedule)))?;
+        if daa >= profile.activation_daa {
+            self.check_t12_occupancy(profile.legacy_reserved, profile.contracts)?;
+        }
+        if let Some(raw) = self.aux.get(&(TABLE, FREEZE.to_vec())) {
+            let record: FreezeRecord = borsh::from_slice(raw)?;
+            let authority = misaka_pq_auth::freeze::FreezeContext {
+                network: Hash64::from_bytes(self.header.policy.network_domain),
+                parent: record.signed_parent,
+                generation: profile.recovery_generation,
+                recovery_keys: profile.recovery_roster,
+            };
+            // A freeze can already be in effect at restore time. Its
+            // boundary had to be in the future at issuance, not at restore.
+            if daa < profile.activation_daa
+                || record.roster_generation != authority.generation
+                || record.signed_parent == Hash64::default()
+                || record.boundary <= profile.activation_daa
+                || authority.message(record.boundary) != Some(record.decision)
+            {
+                return Err(invalid("restored freeze differs from the recovery profile"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_pq_accounts(&self) -> Result<()> {
         self.pq_normal_active(0)?;
         self.pq_t12_receipt()?;
-        self.check_falcon_rows()?;
+        self.check_falcon_rows(None)?;
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !key.starts_with(PREFIX) {
@@ -583,6 +613,57 @@ mod tests {
         assert!(!route.pq_normal_active(42).unwrap());
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
         assert!(!restored.pq_normal_active(43).unwrap());
+    }
+
+    #[test]
+    fn t12_restored_registry_binds_the_original_schedule_and_recovery_roster() {
+        let h = Hash64::from_u64_word;
+        let owner = h(2);
+        let policy = palw_kernel_route_policy_v1(h(1), owner);
+        let network = Hash64::from_bytes(policy.network_domain);
+        let address = internal_address(network, owner);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, LedgerScalarsV1::default());
+        let account = AccountPolicy { owner, generation: 0, key_commitment: h(3), require_both_for_spend: false };
+        let schedule = FalconSchedule { genesis: h(1), generation: 7, suite: 42, register_from: 12, spend_from: 15 };
+        let profile = LaunchRules {
+            falcon: Some(schedule), activation_daa: 10, slh_verify_gas: 100.try_into().unwrap(),
+            contracts: &[], legacy_reserved: &[], recovery_generation: 5,
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        };
+        profile.validate_pins().unwrap();
+        route.aux.insert((TABLE, key(address)), encode(account).unwrap());
+        assert!(route.check_first_falcon_registry(&profile, 11).is_ok());
+        let k = [falcon::PREFIX, address.as_slice()].concat();
+        let binding: falcon::Row = ((owner, 0, schedule.generation, schedule.suite), (0, h(4)));
+        route.aux.insert((TABLE, k), borsh::to_vec(&binding).unwrap());
+        let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert!(restored.check_first_falcon_registry(&profile, 11).is_err());
+        assert!(restored.check_first_falcon_registry(&profile, 12).is_ok());
+        for foreign in [FalconSchedule { generation: 8, ..schedule }, FalconSchedule { suite: 43, ..schedule }] {
+            assert!(restored.check_first_falcon_registry(&LaunchRules { falcon: Some(foreign), ..profile }, 15).is_err());
+        }
+        // A stale key remains readable after rotation but cannot authorize the new generation.
+        let rotated = AccountPolicy { generation: 1, key_commitment: h(5), ..account };
+        restored.aux.insert((TABLE, key(address)), encode(rotated).unwrap());
+        assert!(restored.check_first_falcon_registry(&profile, 15).is_ok());
+        assert_eq!(restored.evm_binding(owner, address, Some(schedule)).unwrap(), Some((rotated, None)));
+        let authority = misaka_pq_auth::freeze::FreezeContext {
+            network, parent: h(9), generation: profile.recovery_generation, recovery_keys: profile.recovery_roster,
+        };
+        let mut record = FreezeRecord {
+            roster_generation: authority.generation, signed_parent: authority.parent, boundary: 20,
+            decision: authority.message(20).unwrap(),
+        };
+        restored.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());
+        for daa in [19, 20, 21] {
+            assert!(restored.check_first_falcon_registry(&profile, daa).is_ok());
+            assert_eq!(restored.pq_normal_active(daa).unwrap(), daa < 20);
+        }
+        let other = LaunchRules { recovery_roster: &[[1; 64], [2; 64], [3; 64], [5; 64]], ..profile };
+        assert!(restored.check_first_falcon_registry(&other, 21).is_err());
+        record.boundary += 1;
+        restored.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());
+        assert!(restored.check_first_falcon_registry(&profile, 21).is_err());
     }
 
     #[test]

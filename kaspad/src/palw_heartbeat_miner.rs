@@ -706,9 +706,13 @@ impl PalwHeartbeatMinerService {
             && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
         let ordinary_t12 = t12 && self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_none();
-        let mailbox = self.local_resident_path.as_deref().or(self.local_mad2_path.as_deref())
-            .filter(|_| t12 && allow_local_packet)
-            .map(template_refresh::Mailbox::before_read);
+        // The operator path also carries ordinary paid G14 and Final groups.
+        // An idle resident publisher must not hide installations on that path.
+        let mailbox = if t12 && allow_local_packet {
+            template_refresh::Mailboxes::before_read(self.local_resident_path.as_deref(), self.local_mad2_path.as_deref())
+        } else {
+            None
+        };
         let local_candidate = if allow_local_packet {
             self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
         } else {

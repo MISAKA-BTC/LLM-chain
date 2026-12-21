@@ -110,3 +110,27 @@ python3 -B scripts/sim/palw-mdc24-mixed-check.py
 - [最小検証の候補時計](audit-g14-1221.md) は `b09ff710fe`、`16e09d6bdc`。選択席の実開始時刻と応答期限を使い、候補のDAA、Blue、収録時計、取込世代と公開世代を確認する。標準G14の予備交代には発効変更なし。選択後の自動提出、係争、4台Finalは未確認。
 
 Python 3.14の停止DB模擬試験16件と初回枠・TB1運転設定・監査28件が合格。変更Rust 11ファイルはrustfmt構文読取、差分は空白検査に合格。上記3文書の追加Rust回帰は親担当の次の一括試験に含める。型検査とRust試験の合否は未確定。QF1はREVIEW_HOLDを維持する。
+
+## 第6回監査　復元時の照合、提出の検知と参加案内
+
+基点 `752c85aa8a` から3担当と主担当の変更を監査枝 `3030d7ec4b` に統合した。親枝 `16ca53a05c` との `git merge-tree` で競合なし。親枝への取り込みと追加Rust試験は親担当の一括検証に残る。
+
+- [有償提出](audit-authority-1221.md) の `530afb660e` で、常駐入力と運用者入力の両方の更新を監視する。片方が無更新でも別入力のG14・Finalを再読込する。次回は `ordinary_paid_install_is_visible_with_an_idle_resident_and_no_pool_change` と既存の同時更新試験を実行する。
+- [市場とMDC](audit-mdc-input-1221.md) の `dcb02efe3f` で、隔離環境の連続売買の約定履歴とBurn算入元の決済記録を復元時に照合する。次回は `native_last_round_partial_fifo_restart_and_boundary_reorg` を含める。保存されていない注文入力の完全な再現と公開移行は未確認。
+- [旧登録経路](audit-legacy-1221.md) の `9cd67285c8` で、CLI・SDK・閲覧画面から旧クラスの状態で現行の採掘認可を判断させる案内を除いた。既存の履歴は保持。次回は `registry_state_alone_never_promises_mining` 等を実行する。
+- [Falcon登録](audit-sig-profile-1221.md) の `0ba1ab863c` で、起動・取込時に鍵の初期登録条件と緊急凍結の根拠を照合する。次回は `t12_restored_registry_binds_the_original_schedule_and_recovery_roster` と隔離版の復元・巻戻しを実行する。公開用の権利資料の接続とFenceは未完了。QF1はREVIEW_HOLDを維持する。
+
+監査枝の閲覧画面40件、Python運用試験58件、Rust 28ファイルの構文読取、差分の空白検査、設計文書の静的検査が合格した。ログは `Downloads/t12-audit-1221-cc50b70c2f/3030d7ec4b-audit/`。この担当でのCargo起動・公開操作はない。
+
+### 親担当の先行Mac版での測定
+
+`382ddda616795dae1d48e13f21bfa137bdddf78b` の保存ログで対象Rust回帰499件合格、失敗0、通常実行で除外9件。別実行で固定資料5件と隔離世代1件が合格。市場負荷2種の比較判定も合格。4台の認証済み資料を要する `autonomous_t12_selected_preflight` の合格はこの記録から確認できない。
+
+連続売買の64注文単位の約定処理時間のp99は基準版46,332 ns、最適化版30,409 ns。両者で保存操作9,600件、約定4,230件、取消成功857件。RSSは76,709,888 Bから79,593,472 Bへ増加した。公開確定時間や今回の監査差分の実行結果はこの測定に含まれない。
+
+`Downloads/t12-audit-1221-cc50b70c2f/382ddda616/` 配下の比較資料を以下のSHA256で特定する。
+
+| 資料 | SHA256 |
+| --- | --- |
+| `continuous/report.json` | `8474158acd9d6f986b1544d2d04fc5cdf8c5fdb2491f5c887641945876a74829` |
+| `listing/report.json` | `94e0e23856be40418b3ac2c7958eb350cc7b6a1ec9c348a4789aa88554315166` |

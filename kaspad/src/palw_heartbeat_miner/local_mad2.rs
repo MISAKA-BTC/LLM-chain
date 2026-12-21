@@ -1,4 +1,4 @@
-//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions, funded EXEC closes and winning Originals.
+//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions, funded EXEC closes, winning Originals, G14 and Final.
 //! Opt in on a public heartbeat miner by setting MISAKA_HEARTBEAT_MAD2_PACKET
 //! to a path in an operator-owned directory. Atomically install the reviewed heartbeat packet at that .json path. This is permission to mine those exact signed carriers
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
@@ -1032,6 +1032,9 @@ mod tests {
         assert!(Enrollment::for_packet(&migrated, at, &approval).unwrap().is_none());
         assert!(approval.matches_admission(parent, at, Some(terms.marker.as_bytes()), &approval.transactions));
         assert!(!approval.matches_admission(parent, at + 1, Some(terms.marker.as_bytes()), &approval.transactions));
+        // The same Claim's Final still travels via the operator path with
+        // both mailboxes configured after the original service term ends.
+        check_final_after_service(&migrated, packet.deadline, terms.claim, &approval.transactions[1]);
         let intent = Enrollment::for_packet(&params, activation_daa, &packet).unwrap().unwrap();
         assert!(Enrollment::for_packet(&params, packet.deadline, &packet).is_err());
         assert!(Enrollment::for_packet(&params, activation_daa - 1, &packet).unwrap().is_none());
@@ -1103,6 +1106,30 @@ mod tests {
         reply.resize(TAG.len() + PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES, 0);
         // Envelope checks only. The selected duty verifies the signature before producing its native marker.
         (terms, [carrier(&reply), carrier(&job.encode())])
+    }
+
+    fn check_final_after_service(params: &Params, daa: u64, claim: Hash64, reference: &Transaction) {
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FinalPacketTerms, FINAL_TAG, TAG};
+        let parent = Hash64::from_u64_word(112);
+        let terms = FinalPacketTerms { claim, marker: Hash64::from_u64_word(113), deadline_exclusive: daa + 1 };
+        let group = [carrier(FINAL_TAG), carrier(&reference.payload), carrier(&[TAG.as_slice(), &[1]].concat())];
+        let transactions: Vec<_> = group.into_iter().enumerate().map(|(index, mut tx)| {
+            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index as u32);
+            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+            tx.finalize();
+            kaspa_rpc_core::RpcTransaction::from(&tx)
+        }).collect();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "genesis": params.genesis.hash, "pinned_block": parent, "source_parent": Hash64::from_u64_word(111),
+            "public_final": terms, "transactions": transactions,
+        })).unwrap();
+        assert!(LocalMad2::decode_for(&bytes, params, daa, Some(true)).is_err());
+        let packet = LocalMad2::decode_for(&bytes, params, daa, Some(false)).unwrap().unwrap();
+        assert!(Enrollment::for_packet(params, daa, &packet).unwrap().is_none());
+        let matches = |at, marker| packet.matches_admission(parent, at, marker, &packet.transactions);
+        assert!(matches(daa, Some(terms.marker.as_bytes())));
+        assert!(!matches(daa, None));
+        assert!(!matches(terms.deadline_exclusive, Some(terms.marker.as_bytes())));
     }
 
     #[test]
