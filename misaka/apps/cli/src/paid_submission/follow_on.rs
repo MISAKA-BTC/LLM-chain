@@ -246,11 +246,18 @@ impl SeriesFunding {
             let resolved = state.moe3_follow_on_resolved(job.claim).map_err(error)?;
             let selected = state.qf1_original_receipt(job.claim);
             let booked = state.winner_work_material_bytes(job.reservation);
-            if let Some(reason) = pipeline.hold(&job, target.goal.pipeline_version, resolved, selected.is_some(), booked)? {
+            let intake = if selected.is_some() {
+                PriorIntake::Selected
+            } else if target.goal.pipeline_version == Some(1) && closed_empty_intake(node, state, &job).await? {
+                PriorIntake::ClosedEmpty
+            } else {
+                PriorIntake::Missing
+            };
+            if let Some(reason) = pipeline.hold(&job, target.goal.pipeline_version, resolved, intake, booked)? {
                 pipeline.wait = Some((job.claim,reason));
                 break;
             }
-            if !resolved {
+            if !resolved && intake == PriorIntake::Selected {
                 let (block,_) = selected.ok_or_else(||error("missing selected pipeline Original"))?;
                 let body = super::qf1_source_body(node,state,block).await?;
                 if !super::contains_signed_group(&body.transactions,&group) {
@@ -260,6 +267,47 @@ impl SeriesFunding {
         }
         Ok(pipeline)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriorIntake {
+    Missing,
+    Selected,
+    ClosedEmpty,
+}
+
+/// An expired local packet cannot establish absence on a new branch.
+/// Check the committed parent itself. The uncommitted tip could still
+/// contain the last legal Original if only its own clock closed the window.
+async fn closed_empty_intake(
+    node: &wallet::NodeView, state: &PalwChainStateV2, job: &Moe2AwardReference,
+) -> Result<bool, CliError> {
+    use kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier;
+    let Some(parent) = state.last_point() else { return Ok(false) };
+    if state.qf1_original_receipt(job.claim).is_some()
+        || state.qf1_panel_intake(job.close, parent.block).is_none()
+        || state.qf1_original_for_slot(job.close, job.slot).map_err(error)?.is_some()
+    {
+        return Ok(false);
+    }
+    let (receipt, _) = state.read_certified_exec(parent.block, job.close).map_err(error)?;
+    let Some(rounds) = state.tb1_prepared_mining_pair(receipt.preparation, parent.block).map_err(error)? else {
+        return Ok(false);
+    };
+    let close = super::qf1_source_body(node, state, job.close).await?;
+    let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, job.slot)
+        .map_err(|why| error(format!("invalid prior EXEC registration: {why:?}")))?;
+    let slot = Moe2ExecSlot {
+        registration: registration.key, slot: job.slot, close: job.close, close_daa: close.header.daa_score,
+        quote: registration.quote.ok_or_else(|| error("prior EXEC has no signed quote"))?,
+    };
+    if slot.reservation_key() != job.reservation {
+        return Err(error("prior Original does not name its selected EXEC reservation"));
+    }
+    Ok(registration.ticket_qualified_panel && super::IntakeEnd::selected(
+        parent.blue_score, parent.daa_score, rounds.panel().close_blue_score,
+        registration.post_final.map(|terms| terms.last_final_daa),
+    ).is_some())
 }
 
 #[derive(Default)]
@@ -272,11 +320,12 @@ struct Pipeline {
 
 impl Pipeline {
     fn hold(&mut self, job: &Moe2AwardReference, version: Option<u8>, resolved: bool,
-        selected: bool, booked: Option<u64>) -> Result<Option<&'static str>,CliError> {
+        intake: PriorIntake, booked: Option<u64>) -> Result<Option<&'static str>,CliError> {
         if !self.claims.insert(job.claim) || !self.reservations.insert(job.reservation) {
             return Err(error("repeated Claim or EXEC reservation in follow-on series"));
         }
-        if !selected { return Ok(Some("selected-original-reconciliation")); }
+        if intake == PriorIntake::ClosedEmpty && version == Some(1) && !resolved { return Ok(None); }
+        if intake != PriorIntake::Selected { return Ok(Some("selected-original-reconciliation")); }
         if resolved { return Ok(None); }
         if version != Some(1) { return Ok(Some("selected certification or terminal failure")); }
         if booked.unwrap_or_default() == 0 { return Ok(Some("selected-work-material-reservation")); }
@@ -950,23 +999,27 @@ mod tests {
         let job = |id| Moe2AwardReference {
             claim:h(id), attempt:[0;32], close:h(77), slot:id, reservation:h(id+100),
         };
-        for (version, selected, booked) in [
-            (None,true,Some(1)),(Some(1),false,Some(1)),(Some(1),true,None),(Some(1),true,Some(0)),
+        use PriorIntake::*;
+        for (version, intake, booked) in [
+            (None,Selected,Some(1)),(Some(1),Missing,Some(1)),(Some(1),Selected,None),(Some(1),Selected,Some(0)),
+            (None,ClosedEmpty,None),
         ] {
             let mut p=Pipeline::default();
-            assert!(p.hold(&job(1),version,false,selected,booked).unwrap().is_some());
+            assert!(p.hold(&job(1),version,false,intake,booked).unwrap().is_some());
             assert!(p.pending.is_empty());
         }
         let mut p=Pipeline::default();
         for i in 1..=6 {
-            assert!(p.hold(&job(i),Some(1),false,true,Some(1)).unwrap().is_none());
+            assert!(p.hold(&job(i),Some(1),false,Selected,Some(1)).unwrap().is_none());
         }
         assert_eq!(p.pending.len(),6);
-        assert!(p.hold(&job(9),None,true,true,None).unwrap().is_none());
+        assert!(p.hold(&job(9),None,true,Selected,None).unwrap().is_none());
+        assert!(p.hold(&job(10),Some(1),false,ClosedEmpty,None).unwrap().is_none());
+        assert!(p.hold(&job(10),Some(1),false,Selected,Some(1)).is_err());
         assert_eq!(p.pending.len(),6);
-        assert!(p.hold(&job(1),Some(1),false,true,Some(1)).is_err());
+        assert!(p.hold(&job(1),Some(1),false,Selected,Some(1)).is_err());
         let alias = Moe2AwardReference { reservation:job(1).reservation, ..job(8) };
-        assert!(p.hold(&alias,Some(1),false,true,Some(1)).is_err());
+        assert!(p.hold(&alias,Some(1),false,Selected,Some(1)).is_err());
     }
 
     #[test]
