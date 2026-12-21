@@ -951,7 +951,7 @@ impl Exchange {
             if &header == handover_votes::TAG {
                 let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip,status.epoch)))
                     .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
-                return result.and(handover_votes::handle_body(stream, ballot, slot, &epoch.keys, ||
+                return result.and(self.vote_exchange.handle_body(stream, ballot, slot, &epoch.keys, ||
                     Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa)));
             }
         }
