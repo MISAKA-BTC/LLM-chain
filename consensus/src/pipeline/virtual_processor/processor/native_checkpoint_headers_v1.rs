@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
 impl VirtualStateProcessor {
     /// The witness child may be the first block above the fence. Its parent
     /// snapshot still belongs to the old rules, even on that import.
-    pub(super) fn validate_first_exec_checkpoint_v4(&self, state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    pub(in crate::pipeline::virtual_processor::processor) fn validate_first_exec_checkpoint_v4(&self, state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
         let Some(fence) = self.native_redemption_params_v33.palw_first_lead_t12.filter(|f| f.exec_history.is_some()) else {
             return Ok(());
         };
