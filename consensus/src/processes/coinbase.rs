@@ -225,6 +225,33 @@ impl CoinbaseManager {
         Self::uncarved_reward_after_withholding(subsidy,worker_fees,withheld)
     }
 
+    /// Gross source ceiling for the migrated journal. Use the same borrowed
+    /// blue/red/round partition as render_coinbase_v2. A withheld subsidy is
+    /// not issued here. Fees and transfers from the payout queue are never
+    /// additional subsidy. A carve with an unminted remainder still needs an
+    /// adopted per-leg allocation before it can match the migrated journal.
+    pub(crate) fn mdc24_subsidy_bound(
+        dag: &GhostdagData,
+        rewards: &BlockHashMap<BlockRewardData>,
+        non_daa: &BlockHashSet,
+        rounds: &BlockHashSet,
+        unentitled: &BlockHashSet,
+        parent_withheld: u64,
+        merged_withheld: &BlockHashMap<u64>,
+    ) -> Option<u64> {
+        let classified = stream::CoinbaseMergesetV2::new(dag, rounds);
+        let mut total = 0u64;
+        for id in classified.blues().chain(classified.genuine_reds()) {
+            if non_daa.contains(id) || unentitled.contains(id) {
+                continue;
+            }
+            let held = if *id == dag.selected_parent { parent_withheld } else { merged_withheld.get(id).copied().unwrap_or(0) };
+            let issued = rewards.get(id)?.subsidy.checked_sub(held)?;
+            total = total.checked_add(issued)?;
+        }
+        Some(total)
+    }
+
     pub fn new(
         coinbase_payload_script_public_key_max_len: u8,
         max_coinbase_payload_len: usize,
@@ -1336,6 +1363,46 @@ mod tests {
         let deserialized_data = cbm.deserialize_coinbase_payload(&payload).unwrap();
 
         assert_eq!(data2, deserialized_data);
+    }
+
+    #[test]
+    fn mdc24_subsidy_bound_matches_rendered_sources_without_fees_or_released_custody() {
+        use kaspa_consensus_core::{BlockHash, blockhash::BlockHashes};
+        let h = BlockHash::from_u64_word;
+        let script = |n: u8| ScriptPublicKey::new(0, scriptvec![0xAA, n]);
+        let dag = GhostdagData::new(
+            10, 0.into(), h(1), BlockHashes::new(vec![h(1), h(2)]),
+            BlockHashes::new(vec![h(3), h(4), h(5), h(6)]), Default::default(),
+        );
+        let mut rewards = BlockHashMap::default();
+        for n in 1..=6 {
+            rewards.insert(h(n), BlockRewardData::new(100, n, 0, script(n as u8)));
+        }
+        let non_daa: BlockHashSet = [h(4)].into_iter().collect();
+        let rounds: BlockHashSet = [h(5)].into_iter().collect();
+        let excluded: BlockHashSet = [h(6)].into_iter().collect();
+        let mut held = BlockHashMap::default();
+        held.insert(h(2), 20);
+        held.insert(h(3), 30);
+        let bound = |r, amount| CoinbaseManager::mdc24_subsidy_bound(&dag, r, &non_daa, &rounds, &excluded, amount, &held);
+        assert_eq!(bound(&rewards, 10), Some(240));
+        assert_eq!(bound(&rewards, 101), None);
+        let cbm = create_manager(&MAINNET_PARAMS);
+        let release = TransactionOutput::new(70, script(90));
+        for own_red in [false, true] {
+            let built = cbm.expected_coinbase_transaction(
+                10, 0, MinerData::new(script(99), vec![]), &dag, &rewards, &non_daa, &[release.clone()], None,
+                (0, 0), 10, &excluded, own_red, &held, &rounds, &Default::default(),
+            ).unwrap();
+            // In-window worker fees 1+2+3, out-of-window red 4 and round 5.
+            assert_eq!(built.tx.outputs.iter().map(|o| o.value).sum::<u64>(), 240 + 15 + 70);
+        }
+        let mut missing = rewards.clone();
+        missing.remove(&h(3));
+        assert_eq!(bound(&missing, 10), None);
+        let mut overflow = rewards.clone();
+        overflow.get_mut(&h(1)).unwrap().subsidy = u64::MAX;
+        assert_eq!(bound(&overflow, 0), None);
     }
 
     /// **ADR-0125: a round block's fees are its payout's, aggregated, after the red lump.** Two round

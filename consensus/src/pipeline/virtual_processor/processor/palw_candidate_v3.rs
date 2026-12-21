@@ -1779,16 +1779,17 @@ impl VirtualStateProcessor {
                         Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MDC-24", why: e.to_string() }),
                     };
                     if let Some(issued) = journal {
-                        let rounds = self.palw_round_blocks_of(&ctx.ghostdag_data);
-                        let mut gross = Some(0u64);
-                        for id in ctx.ghostdag_data.mergeset_blues.iter().chain(ctx.ghostdag_data.mergeset_reds.iter()) {
-                            if merged_non_daa.contains(id) || rounds.contains(id) || ctx.palw_v2_unentitled_blues.contains(id) {
-                                continue;
-                            }
-                            let held = if *id == selected_parent { ctx.palw_v2_escrow_withheld }
-                                else { ctx.palw_v2_merged_escrow_withheld.get(id).copied().unwrap_or(0) };
-                            gross = gross.and_then(|n| n.checked_add(ctx.mergeset_rewards.get(id)?.subsidy.checked_sub(held)?));
-                        }
+                        let annex = ctx.annex_fee_view();
+                        let dag = annex.as_ref().unwrap_or(&ctx.ghostdag_data);
+                        let gross = crate::processes::coinbase::CoinbaseManager::mdc24_subsidy_bound(
+                            dag,
+                            &ctx.mergeset_rewards,
+                            merged_non_daa,
+                            &self.palw_round_blocks_of(dag),
+                            &ctx.palw_v2_unentitled_blues,
+                            ctx.palw_v2_escrow_withheld,
+                            &ctx.palw_v2_merged_escrow_withheld,
+                        );
                         if gross != Some(issued) {
                             return Ok(PalwCandidateResultV3::Refused {
                                 stage: "MDC-24", why: "mergeset subsidy is missing or differs from journalled issuance".into(),
