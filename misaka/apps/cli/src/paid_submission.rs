@@ -4,6 +4,7 @@ mod model_review;
 mod reviewed_pin;
 #[cfg(unix)]
 pub(crate) mod model_stop;
+pub(crate) mod model_metadata;
 mod tb1_binding_journal;
 mod mad2_first_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
