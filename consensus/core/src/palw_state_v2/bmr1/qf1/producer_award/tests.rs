@@ -49,6 +49,7 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
             }),
         )
         .unwrap();
+        assert!(producer::collect_post_final(&mut b, claim, accused, h(88), challenger, 200, 22).is_err());
         let verdict = PalwConvictionBasisV1::CourtVerdict { challenger };
         assert_eq!(b.open_reporter_reward(22, id, 0, verdict).unwrap(), (expected > 0).then_some(expected));
         accounting::audit(&b.state, rule).unwrap();
@@ -73,6 +74,7 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
         }
         let pending = *b.state.reward_pending(&id).unwrap();
         assert_eq!(pending.best.is_some(), !alias);
+        check_two_lot_import(&b.state, id, rule);
         let mut point = PalwBlockContextV2 { block: h(7), daa_score: pending.reveal_until, blue_score: 24, subsidy: 0 };
         sweep_reward_reveals(&mut b, &point).unwrap();
         let root = b.state.state_root();
@@ -88,6 +90,13 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
                 (0, u128::from(paid), u128::from(collected - paid))
             );
             assert!(finish(&mut b, id, expected, pending.best.map(|w| w.payload)).is_err());
+            let mut duplicate = b.state.clone();
+            let queue = crate::palw_vesting_v1::palw_reporter_payout_key_v1(&id);
+            duplicate.pending_payouts.insert(queue, PalwPayoutV2 { payload: h(2), amount: expected });
+            assert!(accounting::audit(&duplicate, rule).is_err());
+            if let Some(winner) = pending.best {
+                check_native_award(&b.state, id, winner, expected, point.daa_score, rule);
+            }
         }
         let settled = b.state.state_root();
         let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries[from..]).unwrap()).unwrap();
@@ -102,4 +111,109 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
         assert_eq!(settled, b.state.state_root());
         accounting::audit(&b.state, rule).unwrap();
     }
+}
+
+// Extend the live conviction fixture with the two source rows a post-Final
+// collection retains. Totals and the authorized amount stay unchanged.
+fn check_two_lot_import(original: &PalwChainStateV2, id: Hash64, rule: Option<Finder40Fence>) {
+    use crate::palw_bmr1::{CourtCollection, Offence};
+    let mut state = original.clone();
+    let h = Hash64::from_u64_word;
+    let record = state.consumed_offence(&id).unwrap();
+    let funding = PalwBondKeyV2(record.accused);
+    let owner = state.bond(&funding).unwrap().operator_id;
+    let reserve = state.reward_pending(&id).unwrap().amount;
+    let c = CourtCollection {
+        claim: record.claim_id,
+        funding,
+        lot_index: 1,
+        lot_sequence: 0,
+        offence: Offence {
+            model: h(93),
+            defendant: owner,
+            purpose: Purpose::Mining,
+            ceiling: record.amount,
+            collected: record.collected,
+            plan: h(94),
+        },
+        finder_allocation: reserve,
+        initial_burn: record.collected - reserve,
+    };
+    let collection = (TABLE, producer::collection_key(id));
+    let pair = (TABLE, [producer::LOT_PAIR_PREFIX, id.as_byte_slice()].concat());
+    let rows = &mut state.kernel_route.as_mut().unwrap().aux;
+    rows.insert(collection.clone(), borsh::to_vec(&c).unwrap());
+    rows.insert(pair.clone(), borsh::to_vec(&((1u64, 0u64, 60u64), (2u64, 0u64, 41u64))).unwrap());
+    rows.insert((TABLE, source_key(funding)), borsh::to_vec(&Source { funding, owner, reserved: 0, sequence: 2 }).unwrap());
+    for index in [1, 2] {
+        let lot = Lot {
+            funding,
+            owner,
+            index,
+            model: c.offence.model,
+            purpose: Purpose::Mining,
+            remaining: 0,
+            liability_until: None,
+            held: false,
+            sequence: 1,
+        };
+        rows.insert((TABLE, lot_key(funding, index)), borsh::to_vec(&lot).unwrap());
+    }
+    accounting::audit(&state, rule).unwrap();
+    let mut bad = state.clone();
+    bad.consumed_offences.remove(&id);
+    assert!(accounting::audit(&bad, rule).is_err());
+    let mut bad = state.clone();
+    bad.kernel_route.as_mut().unwrap().aux.remove(&collection);
+    assert!(accounting::audit(&bad, rule).is_err());
+    let mut bad = state.clone();
+    bad.reward_pending.get_mut(&id).unwrap().amount += 1;
+    assert!(accounting::audit(&bad, rule).is_err());
+    for second in [(1u64, 0u64, 41u64), (2, 1, 41), (2, 0, 42)] {
+        let mut bad = state.clone();
+        bad.kernel_route.as_mut().unwrap().aux.insert(pair.clone(), borsh::to_vec(&((1u64, 0u64, 60u64), second)).unwrap());
+        assert!(accounting::audit(&bad, rule).is_err());
+    }
+}
+
+fn check_native_award(
+    original: &PalwChainStateV2,
+    id: Hash64,
+    winner: PalwRewardWinnerV1,
+    amount: u64,
+    now: u64,
+    rule: Option<Finder40Fence>,
+) {
+    use crate::palw_bond_budget_v1::{PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwReporterIncomeBindingV1};
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::native_reporter_binding_id_v1;
+    let award = native_reporter_binding_id_v1(id);
+    let mut state = original.clone();
+    let cash = state.reporter_rewards.remove(&id).unwrap();
+    let mut budget = PalwBondBudgetStateV1::new(0, &PalwBondBudgetPolicyV1::unapproved_probe_v1());
+    let mut journal = Vec::new();
+    budget
+        .bind_reporter_income_v1(
+            award,
+            PalwReporterIncomeBindingV1 {
+                recipient: Some(winner.reporter),
+                payload: winner.payload,
+                maximum: amount,
+                accepted_daa: state.consumed_offence(&id).unwrap().accepted_daa,
+                awarded_daa: None,
+                queue: None,
+                paid_daa: None,
+                historical_boundary: None,
+            },
+            &mut journal,
+        )
+        .unwrap();
+    budget.stage_reporter_income_v1(award, winner.reporter, now, amount, &mut journal).unwrap();
+    budget.mark_reporter_awarded_v1(award, now, &mut journal).unwrap();
+    state.bond_budget = Some(budget);
+    accounting::audit(&state, rule).unwrap();
+    state.reporter_rewards.insert(id, cash);
+    assert!(accounting::audit(&state, rule).is_err());
+    state.reporter_rewards.remove(&id);
+    state.bond_budget.as_mut().unwrap().reporter_income.get_mut(&award).unwrap().maximum += 1;
+    assert!(accounting::audit(&state, rule).is_err());
 }

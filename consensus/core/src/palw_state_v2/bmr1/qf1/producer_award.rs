@@ -141,10 +141,8 @@ pub(super) fn audit(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1) ->
             (None, true) => {}
             _ => return Err(INVALID),
         }
-        if state.reporter_reward(&id).is_some_and(|r| !p.closed || Some(r.payload) != p.payload || r.amount != p.reserve) {
-            return Err(INVALID);
-        }
         let paid = if p.closed && p.payload.is_some() { p.reserve } else { 0 };
+        accounting::check_disbursement(state, id, paid, p.payload, Some(p.challenger))?;
         let held = if p.closed { 0 } else { p.reserve };
         let burned = p.collected.checked_sub(held).and_then(|s| s.checked_sub(paid)).ok_or(INVALID)?;
         sums.recovered = sums.recovered.checked_add(p.collected.into()).ok_or(INVALID)?;
