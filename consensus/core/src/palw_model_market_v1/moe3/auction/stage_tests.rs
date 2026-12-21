@@ -130,10 +130,10 @@ impl Linear {
             let tick = other.order.tick;
             let value = lots * u64::from(tick);
             let paid = 100 * value;
-            let gross = 94 * value;
+            let gross = 95 * value;
             let (bid, ask) = if buy { (&mut order, &mut other) } else { (&mut other, &mut order) };
             let burn = 5 * value + (ask.gross + gross) / 20 - ask.gross / 20;
-            let creator = value + (ask.gross + gross) / 100 - ask.gross / 100;
+            let creator = 0;
             let proceeds = paid - burn - creator;
             result.fills.push(Match {
                 maker,

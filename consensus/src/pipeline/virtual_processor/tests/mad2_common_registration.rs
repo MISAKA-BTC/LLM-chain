@@ -38,7 +38,6 @@ fn launch_float(rig: &Rig, card: usize, minimum: u64) -> (TransactionOutpoint, U
 
 async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator) -> u128 {
     use kaspa_consensus_core::{
-        palw_model_market_v1::moe3::trade::Creator,
         palw_state_v2::moe3_order::{Order, Side},
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{TransactionInput, TransactionOutput},
@@ -50,11 +49,8 @@ async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consen
     let bond = rig.chain.bonds[card];
     let payer = state.bond(&bond).unwrap().payout_payload;
     let expected = state.moe3_market(model).unwrap().buy_atoms(gross, creator).unwrap();
-    let (creator_fee, net) = match creator {
-        Creator::Genesis => (0, gross * 95 / 100),
-        Creator::Registered => (gross / 100, gross * 94 / 100),
-    };
-    assert_eq!((expected.cash.burn, expected.cash.registrant, expected.cash.net), (gross / 20, creator_fee, net));
+    assert!(rig.config.params.moe3_burn_only_at(state.last_point().unwrap().daa_score));
+    assert_eq!((expected.cash.burn, expected.cash.registrant, expected.cash.net), (gross / 20, 0, gross - gross / 20));
     let old = state.moe3_position_atoms(model, bond);
     let order = Order {
         genesis: rig.config.params.genesis.hash, model, bond: Some(bond),
@@ -166,6 +162,7 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         if wire {
             use kaspa_consensus_core::config::params::{ForkActivation, PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY};
             (PALW_T12_G14_GATE_C_ATTESTOR_LIABILITY_ENTRY.set)(params, Some(ForkActivation::new(1)));
+            params.palw_moe3_burn_only = Some(ForkActivation::new(1));
         }
         params.genesis =
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_common_admission_genesis(&base, &plan, panel.id()).unwrap();

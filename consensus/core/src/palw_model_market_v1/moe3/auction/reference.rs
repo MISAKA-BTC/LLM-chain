@@ -4,7 +4,7 @@ use super::*;
 fn reference_quote(market: MarketAmounts, lot: u128, tick: u32, creator: Creator, d: u64, s: u64) -> Result<Candidate, Refusal> {
     let x = market.effective_reserve()?;
     let u = market.inventory;
-    let p = u64::from(tick) * if creator == Creator::Registered { 94 } else { 95 };
+    let p = u64::from(tick) * if creator == Creator::LegacyRegistered { 94 } else { 95 };
     let (pu, xl) = (wide(p.into(), u), wide(x, lot));
     let mut low = 0;
     let mut high = d.abs_diff(s);

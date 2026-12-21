@@ -83,7 +83,7 @@ def check_snapshot(row, stage, *, listing=False):
     return pool
 
 
-def check_reservations(orders, rules, open_count):
+def check_reservations(orders, rules, open_count, burn_only=False):
     """Cash is global per owner, POSITION is local to the model.
 
     An ID query may omit other live orders. Require identical totals on
@@ -95,7 +95,9 @@ def check_reservations(orders, rules, open_count):
     require(0 < len(orders) <= unsigned(open_count) <= unsigned(rules["maxOrders"], 32)
             and 0 < cap and 0 < lot and 0 < limit and limit * cap * 100 < 2**64
             and limit * lot < 2**128, "invalid listing capacity")
-    registered = next(iter(orders.values()))["registered"]
+    origin = next(iter(orders.values()))["registered"]
+    require(type(origin) is bool and type(burn_only) is bool, "invalid market terms")
+    registered = origin and not burn_only
     unit = 94 if registered else 95
     known = defaultdict(int)
     totals = {}
@@ -105,7 +107,7 @@ def check_reservations(orders, rules, open_count):
         owner, buy = hash64(o["owner"]), o["buy"]
         lots, tick = unsigned(o["lots"]), unsigned(o["tick"], 32)
         volume += lots
-        require(type(registered) is bool and o["registered"] is registered and type(buy) is bool
+        require(o["registered"] is origin and type(buy) is bool
                 and lots and volume <= limit and 0 < tick <= cap, "invalid listing order")
         require(sides.setdefault(owner, buy) is buy, "same owner on both sides")
         gross = lots * (tick * 100 if buy else cap * unit)
@@ -131,7 +133,7 @@ def book_commitment(snap, pool, *, next_clock=b"", listing_period=None):
     first = next(iter(orders.values()))
     model = raw(first["model"])
     period = le(snap["period"] if listing_period is None else listing_period)
-    registered = check_reservations(orders, rules, snap["openOrders"])
+    registered = check_reservations(orders, rules, snap["openOrders"], snap.get("burnOnly", False))
     lot = decimal(rules["lotAtoms"])
     book = bytearray(model + period + le(lot, 16) + le(rules["maxTick"], 4)
                      + le(rules["maxOrders"], 4) + le(rules["maxLots"]) + le(len(orders), 4))
@@ -234,7 +236,11 @@ def audit(before, after, *, switch=False):
         low, high = 1, rules["maxTick"]
         root = book_commitment(start, pool)
     first = next(iter(orders.values()))
-    model, registered = first["model"], first["registered"]
+    model = first["model"]
+    burn_only = start.get("burnOnly", False)
+    require(type(burn_only) is bool and finish.get("burnOnly", False) is burn_only,
+            "changed or incompatible book fee schedule")
+    registered = first["registered"] and not burn_only
     c = next(iter(results.values()))["clearing"]
     receipt = digest(b"receipt", raw(c["block"]) + raw(model) + period.to_bytes(8, "big") + raw(root))
     require(c["model"] == model and unsigned(c["period"]) == period

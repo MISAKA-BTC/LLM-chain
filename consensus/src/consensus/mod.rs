@@ -6845,8 +6845,9 @@ impl ConsensusApi for Consensus {
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                 ).map(|doc| doc.to_string()));
             }
-            let mut doc = views::palw_status_view_checked_with_cut_v1(
+            let mut doc = views::palw_status_view_checked_with_fees_v1(
                 state, params, view.clone(), clock, self.config.params.palw_current_protocol_cut(),
+                self.config.params.moe3_burn_only_at(clock.next_daa),
             ).map_err(|reason| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             // The model predicate can be false even on a legacy contract

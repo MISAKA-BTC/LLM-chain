@@ -71,9 +71,9 @@ pub(super) fn warm(b: &TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profi
         if matches!(order.side, Side::Limit { period: CONTINUOUS, .. })
             && !targets.contains_key(&order.model)
             && let Some((_, last)) = read::<State>(r, RUN, order.model)?
-            && let Some(who) = b.state.moe3_creator(order.model, ctx.daa_score, b.extras.current_protocol_cut)
+            && let Some(who) = b.state.moe3_trade_terms(order.model, ctx.daa_score, b.extras.current_protocol_cut, b.extras.moe3_burn_only)
         {
-            targets.insert(order.model, (last, who));
+            targets.insert(order.model, (last, who.book_rate()));
         }
     }
     if targets.len() < 2 {

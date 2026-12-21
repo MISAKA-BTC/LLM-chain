@@ -374,7 +374,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return moe3_award::public_position(&state, &params, committed, rest);
     }
     if matches!(command, "--read-moe3-market" | "--read-t12-market") {
-        return moe3_award::market(&state, committed, rest);
+        return moe3_award::market(&state, &params, committed, rest);
     }
     if command == "--read-moe3-award" {
         return moe3_award::observe(&state, &params, committed, rest);

@@ -80,7 +80,8 @@ def order_delta(before, after, order):
         gross = reserve * atoms // (inventory + atoms)
         require(gross <= real - int(before['seedFloor']), 'sale exceeds spendable reserve')
     require(gross > 0, 'empty cash leg')
-    burn, creator = gross * 5 // 100, gross // 100
+    require(type(after.get('burnOnly')) is bool, 'missing accepting market fee contract')
+    burn, creator = gross // 20, 0 if after['burnOnly'] else gross // 100
     net = gross - burn - creator
     if buying:
         atoms = inventory * net // (reserve + net)
@@ -153,9 +154,23 @@ def sale_payment(chain, accepting, payee, net, read_queue, read_output, check_ac
     raise ValueError('sale-net payment has not been scheduled within the selected interval')
 
 
+def burn_only_purchase(before, after):
+    # A simultaneous unrelated new market payout is inconclusive. Never guess
+    # an index from an absent creator payment or treat it as a zero-value row.
+    prior, current = before.get('marketPayouts'), after.get('marketPayouts')
+    require(after.get('burnOnly') is True and type(prior) is dict and type(current) is dict
+            and all(key in prior and prior[key] == row for key, row in current.items())
+            and int(before['poolPhiIn']) == int(after['poolPhiIn']),
+            'missing market queue or concurrent payout or pool credit on burn-only purchase')
+    return dict(quotedSompi=0, queuedSompi=0, poolSompi=0, untracedSompi=0, rows={})
+
+
 def order_creator_fees(before, after, quoted):
     terms = before['terms']
-    require(terms and terms == after['terms'] and terms['owner'], 'sale fee recipients or policy changed across acceptance')
+    if quoted == 0:
+        terms = dict(contributorPermille=0, poolPermille=0, contributor=None, owner=None)
+    else:
+        require(terms and terms == after['terms'] and terms['owner'], 'sale fee recipients or policy changed across acceptance')
     share = min(1000, terms['contributorPermille'])
     contributor = quoted * share // 1000 if terms['contributor'] else 0
     owner = quoted - contributor
@@ -443,27 +458,32 @@ def collect(args, peers):
         lambda block, role: queue_at(block, ['--leg', role]),
         lambda block, role: queue_at(block, ['--leg', role, sale_body(block, 'sale-fee-' + block + '.json')]), accepted_coinbase, used_outputs)
     buy = movements['buy']
-    buy_index = args.buy_move_index
-    require(buy_index is None or 0 <= buy_index < 2**32, 'buy move index outside native u32')
-    buy_fields = [SMOL, args.buy_tx, str(buy['after']['stateDaa'])]
-    def buy_queue(block, role=None, body=None):
-        fields = [*buy_fields, 'auto-creator' if buy_index is None else str(buy_index)]
-        if role is not None:
-            fields += ['--leg', role]
-        if body is not None:
-            fields.append(body)
-        return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout', fields)
-    next_cut, buy_after = buy_queue(buy['child'])
-    buy_index = buy_after['moveIndex']
-    prior_cut, buy_before = buy_queue(buy['acceptingBlock'])
-    require(next_cut == buy['afterCarriage'] and prior_cut == buy['beforeCarriage'],
-            'buy fee snapshots differ from order acceptance')
-    buy_fees = order_creator_fees(buy_before['creatorFees'], buy_after['creatorFees'], buy['quote']['creatorSompi'])
-    result['buyCreatorFees'] = dict(orderTx=args.buy_tx, moveIndex=buy_index, **buy_fees)
-    result['buyCreatorPayments'] = order_fee_payments(
-        chain, buy['acceptingBlock'], buy_fees, buy_queue,
-        lambda block, role: buy_queue(block, role, sale_body(block, 'buy-fee-' + block + '.json')),
-        accepted_coinbase, used_outputs)
+    if buy['after']['burnOnly']:
+        result['buyCreatorFees'] = dict(orderTx=args.buy_tx, moveIndex=None,
+                                        **burn_only_purchase(buy['before'], buy['after']))
+        result['buyCreatorPayments'] = {}
+    else:
+        buy_index = args.buy_move_index
+        require(buy_index is None or 0 <= buy_index < 2**32, 'buy move index outside native u32')
+        buy_fields = [SMOL, args.buy_tx, str(buy['after']['stateDaa'])]
+        def buy_queue(block, role=None, body=None):
+            fields = [*buy_fields, 'auto-creator' if buy_index is None else str(buy_index)]
+            if role is not None:
+                fields += ['--leg', role]
+            if body is not None:
+                fields.append(body)
+            return read_committed_state(args.fixture, '-', 'testnet-12', peers, block, '--read-t12-sell-payout', fields)
+        next_cut, buy_after = buy_queue(buy['child'])
+        buy_index = buy_after['moveIndex']
+        prior_cut, buy_before = buy_queue(buy['acceptingBlock'])
+        require(next_cut == buy['afterCarriage'] and prior_cut == buy['beforeCarriage'],
+                'buy fee snapshots differ from order acceptance')
+        buy_fees = order_creator_fees(buy_before['creatorFees'], buy_after['creatorFees'], buy['quote']['creatorSompi'])
+        result['buyCreatorFees'] = dict(orderTx=args.buy_tx, moveIndex=buy_index, **buy_fees)
+        result['buyCreatorPayments'] = order_fee_payments(
+            chain, buy['acceptingBlock'], buy_fees, buy_queue,
+            lambda block, role: buy_queue(block, role, sale_body(block, 'buy-fee-' + block + '.json')),
+            accepted_coinbase, used_outputs)
     result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
                                                 following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)

@@ -21,10 +21,18 @@ pub const TAG: &[u8; 8] = b"MOE3BA01";
 const OPEN: &[u8] = b"MOE3/batch/v1/open/";
 const CLOSE: &[u8] = b"MOE3/batch/v1/close/";
 const CLOCK: &[u8] = b"MOE3/batch/v1/clock";
+// A single journaled row pins the new contract even after the last order
+// closes. Old books have no row. The original clock and order bytes stay intact.
+const BURN_ONLY: &[u8] = b"MOE3/batch/v2/burn-only";
+fn burn_only_book(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> bool {
+    route.aux.contains_key(&(TABLE, BURN_ONLY.to_vec()))
+}
 const CANCEL: &[u8] = b"MOE3/batch/v1/cancel/";
 const FILL: &[u8] = b"MOE3/batch/v1/fill/";
 type Outcome = ((Hash64, Hash64, bool), (u64, u64, u64, u128));
 type Clock = (u64, u64, Profile);
+// Final bit pins the 1% legacy leg. False is the common burn-only book rate
+// for both origins. The model record remains authoritative for provenance.
 type Pending = (
     (Hash64, Hash64, u64, bool),
     (u32, u64, u64, u64),
@@ -89,6 +97,8 @@ pub(crate) fn scan<R: io::Read>(
     let suffix = |prefix: &[u8]| key.strip_prefix(prefix).is_some_and(|v| v.len() == 64);
     if reservations::recognizes(key) {
         Some(<(u64, u64, u128)>::scan_native_wire_v1(frame))
+    } else if key == BURN_ONLY {
+        Some(u64::scan_native_wire_v1(frame))
     } else if key == CLOCK {
         Some(Clock::scan_native_wire_v1(frame))
     } else if suffix(OPEN) {
@@ -122,6 +132,10 @@ pub(super) fn check_snapshot(
         .get(&(TABLE, CLOCK.to_vec()))
         .map(|v| borsh::from_slice::<Clock>(v))
         .transpose()?;
+    if let Some(raw) = route.aux.get(&(TABLE, BURN_ONLY.to_vec()))
+        && borsh::from_slice::<u64>(raw)? != clock.ok_or_else(bad)?.2.activation_daa {
+        return Err(bad());
+    }
     if clock.is_some_and(|(a, b, p)| b < a || !p.valid()) {
         return Err(bad());
     }
@@ -152,6 +166,7 @@ pub(super) fn check_snapshot(
         let row = decode(v).map_err(|_| bad())?;
         reservations::rebuild(&mut expected, profile, row).map_err(|_| bad())?;
         let ((model, _, period, _), _, (_, registered)) = row;
+        if registered && burn_only_book(route) { return Err(bad()); }
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now - start, profile.rules()).map_err(|_| bad())?,
             registered,
@@ -164,7 +179,7 @@ pub(super) fn check_snapshot(
             id,
             limit(row),
             if registered {
-                Creator::Registered
+                Creator::LegacyRegistered
             } else {
                 Creator::Genesis
             },
@@ -232,7 +247,11 @@ impl PalwChainStateV2 {
         else {
             return Ok(None);
         };
-        let Some(creator) = self.moe3_creator(model, daa, cut) else {
+        // Both preflight and acceptance read the pinned fee schedule. advance_at
+        // checks the network rule before admitting any order on this branch.
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let burn_only = burn_only_book(route);
+        let Some(creator) = self.moe3_trade_terms(model, daa, cut, burn_only).map(Creator::book_rate) else {
             return Ok(None);
         };
         let replacement = if let Side::Replace {target,..}=order.side {
@@ -241,7 +260,7 @@ impl PalwChainStateV2 {
             let Some(raw) = self.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,index(OPEN,target)))) else{return Ok(None)};
             let old=decode(raw)?;
             if old.0 != (model,payer,period,buy) || old.1.3 < now || old.2.0 < daa
-                || old.2.1 != (creator==Creator::Registered) {return Ok(None);}
+                || old.2.1 != (creator==Creator::LegacyRegistered) {return Ok(None);}
             let held=limit(old).reservation(profile.rules()).map_err(|_|DeltaMismatch("old reservation"))?;
             Some((target,old,held))
         }else{None};
@@ -264,7 +283,7 @@ impl PalwChainStateV2 {
         let row: Pending = (
             (model, payer, period, buy),
             (tick, lots, max_fee, expires_ms),
-            (order.deadline, creator == Creator::Registered),
+            (order.deadline, creator == Creator::LegacyRegistered),
         );
         let Ok(assets) = limit(row).checked(profile.rules(), creator) else {
             return Ok(None);
@@ -430,10 +449,13 @@ fn group(
         let row = decode(v)?;
         let ((model, _, period, _), _, (_, registered)) = row;
         let creator = if registered {
-            Creator::Registered
+            Creator::LegacyRegistered
         } else {
             Creator::Genesis
         };
+        if registered && state.kernel_route.as_ref().is_some_and(|r| burn_only_book(r)) {
+            return Err(DeltaMismatch("legacy fee on burn-only book"));
+        }
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now, profile.rules()).map_err(|_| DeltaMismatch("batch rules"))?,
             creator,
@@ -657,11 +679,14 @@ fn advance_at(
     profile: Profile,
     time: u64,
 ) -> Result<(), PalwStateV2Error> {
-    let old = builder
-        .state
-        .kernel_route
-        .as_ref()
-        .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())));
+    let route = builder.state.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction route"))?;
+    let old = route.aux.get(&(TABLE, CLOCK.to_vec()));
+    let pin = route.aux.get(&(TABLE, BURN_ONLY.to_vec()));
+    if pin.is_some_and(|raw| old.is_none() || raw.as_slice() != profile.activation_daa.to_le_bytes())
+        || (old.is_some() && pin.is_some() != builder.extras.moe3_burn_only) {
+        return Err(DeltaMismatch("cannot reprice an existing auction"));
+    }
+    let initialize_fees = old.is_none() && builder.extras.moe3_burn_only;
     let (origin, last, saved): Clock = match old {
         Some(raw) => borsh::from_slice(raw).map_err(|_| DeltaMismatch("corrupt auction clock"))?,
         None => (time, time, profile),
@@ -693,6 +718,9 @@ fn advance_at(
         for (model, (book, creator)) in books {
             close(builder, ctx, model, book, creator, now,None)?;
         }
+    }
+    if initialize_fees {
+        builder.write_kernel_row_encoded_v1(TABLE, BURN_ONLY, Some(&profile.activation_daa))?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(origin, time, profile)))?;
     Ok(())
@@ -737,7 +765,7 @@ fn close(
     let live = !retired && builder
         .state
         .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
-        && builder.state.moe3_creator(model, ctx.daa_score, cut) == Some(creator)
+        && builder.state.moe3_trade_terms(model, ctx.daa_score, cut, builder.extras.moe3_burn_only).map(Creator::book_rate) == Some(creator)
         && builder
             .state
             .moe3_trade_payees_admitted(model, creator, ctx.daa_score, cut)
@@ -940,6 +968,7 @@ mod tests {
         };
         let extras = PalwTransitionExtrasV1 {
             batch_auction: Some(profile),
+            moe3_burn_only: max_events == 0,
             current_protocol_cut: Some(1),
             ..Default::default()
         };
@@ -1020,6 +1049,15 @@ mod tests {
         .unwrap();
         assert!(check_snapshot(route, &BTreeSet::from([h(54)]), None).is_err());
         let mut bad = route.clone();
+        assert_eq!(burn_only_book(route), extras.moe3_burn_only);
+        let mut wrong = extras.clone();
+        wrong.moe3_burn_only = !extras.moe3_burn_only;
+        let mut fork = TransitionBuilder::new(&builder.state, &params, false, false, false, false, &wrong);
+        assert!(matches!(advance_at(&mut fork, &point, profile, PERIOD_MS),
+            Err(DeltaMismatch("cannot reprice an existing auction"))));
+        assert!(fork.entries.is_empty());
+        bad.aux.insert((TABLE, BURN_ONLY.to_vec()), (profile.activation_daa + 1).to_le_bytes().to_vec());
+        assert!(check_snapshot(&bad, &BTreeSet::new(), None).is_err());
         bad.aux.remove(&(TABLE, CLOCK.to_vec()));
         assert!(check_snapshot(&bad, &BTreeSet::new(), None).is_err());
         let ids = [h(53), h(54)];

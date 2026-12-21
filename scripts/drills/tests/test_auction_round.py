@@ -35,6 +35,18 @@ def observations():
 
 
 class RoundReplay(unittest.TestCase):
+    def test_burn_only_book_cannot_change_schedule_on_close(self):
+        a, b = observations()
+        for row in a["observations"]:
+            row["order"]["auction"]["burnOnly"] = True
+            for order in row["order"]["auction"]["orders"].values():
+                order["registered"] = True
+        with self.assertRaisesRegex(ValueError, "fee schedule"):
+            audit.verify_pair(a, b)
+        for row in b["observations"]:
+            row["order"]["auction"]["burnOnly"] = True
+        self.assertEqual(audit.verify_pair(a, b)["creatorSompi"], 0)
+
     def test_native_rust_receipt_including_refund_and_seller_payout(self):
         a, b = observations()
         result = audit.verify_pair(a, b)

@@ -11,6 +11,7 @@ impl PalwChainStateV2 {
         let (_, _, profile): Clock =
             borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or(DeltaMismatch("missing auction clock"))?)
                 .map_err(|_| DeltaMismatch("bad auction clock"))?;
+        value["burnOnly"] = json!(burn_only_book(route));
         if profile.listing.is_some() {
             value["period"]=Value::Null;
             value["contract"]=json!("listing-clob-v1");
@@ -61,6 +62,11 @@ impl PalwChainStateV2 {
             (None, None, None) => json!({"status":"not-found"}),
             (Some(raw), None, None) => {
                 let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = decode(raw)?;
+                // Report the actual origin even when the book no longer pays a creator.
+                let registered = if burn_only_book(route) {
+                    if registered { return Err(corrupt()); }
+                    self.class(&model).ok_or_else(corrupt)?.registrant_bond.is_some()
+                } else { registered };
                 let (cash, atoms) = reservations::balances(self, model, owner)?;
                 json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered})

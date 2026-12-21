@@ -439,15 +439,15 @@ mod tests {
         pool.inventory -= 1;
         pool.holders = 1;
         let out = b.clear(PERIOD_MS, pool, Creator::Registered, |_| true).unwrap();
-        assert_eq!(out.burn, 970);
+        assert_eq!(out.burn, 975);
         let mut l = new();
         l.advance(PERIOD_MS).unwrap();
-        for (amount, f, m) in [(970, true, false), (970, false, true), (971, true, true)] {
+        for (amount, f, m) in [(975, true, false), (975, false, true), (976, true, true)] {
             assert!(l.record_settled(id(7), &out, amount, f, m).is_err());
         }
-        l.record_settled(id(7), &out, 970, true, true).unwrap();
-        assert!(l.record_settled(id(7), &out, 970, true, true).is_err());
-        assert_eq!(l.credit(), (776, 0, 0, 0));
+        l.record_settled(id(7), &out, 975, true, true).unwrap();
+        assert!(l.record_settled(id(7), &out, 975, true, true).is_err());
+        assert_eq!(l.credit(), (780, 0, 0, 0));
         assert_eq!(l.extra(), 0);
         l.advance(PERIOD_MS + TICK).unwrap();
         assert_eq!(l.extra(), 1);
@@ -459,6 +459,6 @@ mod tests {
         assert!(l.forfeit_expired(source(9)).is_err());
         assert_eq!(l.available(), 0);
         assert_eq!(l.balances(), (0, 0));
-        assert_eq!(l.credit(), (776, 1, 0, 0));
+        assert_eq!(l.credit(), (780, 1, 0, 0));
     }
 }

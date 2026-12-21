@@ -8,9 +8,9 @@ import json
 
 from auction_round import allocate, price_grid
 
-# One-atom lots, registered creator, reserve price exactly tick 100.
-POOL = (9_400_000, 0, 0, 1000, 2000, 0, 3000)
-LOW, HIGH, UNIT = 95, 105, 94
+# One-atom lots, burn-only market, reserve price exactly tick 100.
+POOL = (9_500_000, 0, 0, 1000, 2000, 0, 3000)
+LOW, HIGH, UNIT = 95, 105, 95
 DECIDE = 741_000
 ARMS = ((1, 0), (30_000, 0), (30_000, 3), (10_000, 3))
 
