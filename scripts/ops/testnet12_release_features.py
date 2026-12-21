@@ -11,6 +11,10 @@ FORBIDDEN = {"private-integration-config", "private-integration-clock", "private
              "test-clock", "test-lattice-windows", "paid-devnet", "private-paid-fixture"}
 
 
+# Generic names in third-party crates need not expose our native wallet test API.
+PACKAGE_FORBIDDEN = {"kaspa-wallet-keys": {"test-utils"}, "kaspa-testing-integration": {"private-probe"}}
+
+
 def verify(graph):
     seen = set()
     for line in graph.splitlines():
@@ -21,7 +25,7 @@ def verify(graph):
             raise ValueError(f"invalid Cargo feature record {line!r}")
         name = package.split()[0]
         seen.add(name)
-        unexpected = FORBIDDEN.intersection(flags.split(","))
+        unexpected = (FORBIDDEN | PACKAGE_FORBIDDEN.get(name, set())).intersection(flags.split(","))
         if unexpected:
             raise ValueError(f"{name} enables {sorted(unexpected)}")
     if REQUIRED - seen:
