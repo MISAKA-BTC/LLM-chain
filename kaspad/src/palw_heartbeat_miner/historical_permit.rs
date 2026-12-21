@@ -279,6 +279,30 @@ mod tests {
     }
 
     #[test]
+    fn between_parent_permits_only_the_initial_poll_can_wait() {
+        use super::super::{poll_historical_heartbeat_permit as poll, read_historical_heartbeat_permit as read};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("permit.json");
+        assert!(poll(&path).unwrap().is_none());
+        assert!(read(&path).is_err());
+        assert!(poll(dir.path()).is_err());
+        for bad in [vec![], b"{".to_vec(), vec![b' '; 2049]] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(poll(&path).is_err());
+        }
+        let keys = [key_tx(1), key_tx(2)];
+        std::fs::write(&path, serde_json::to_vec(&choice_wire(&keys)).unwrap()).unwrap();
+        let original = poll(&path).unwrap().unwrap();
+        assert_eq!(read(&path).unwrap(), original);
+        std::fs::remove_file(&path).unwrap();
+        assert!(poll(&path).unwrap().is_none());
+        assert!(read(&path).is_err());
+        let next = [key_tx(3), key_tx(4)];
+        std::fs::write(&path, serde_json::to_vec(&choice_wire(&next)).unwrap()).unwrap();
+        assert_ne!(poll(&path).unwrap().unwrap(), original);
+    }
+
+    #[test]
     fn four_key_permit_fits_the_private_reader_and_rewrites_invalidate_the_solution() {
         use super::super::read_historical_heartbeat_permit as read;
         let dir = tempfile::tempdir().unwrap();

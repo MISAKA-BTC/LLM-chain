@@ -69,9 +69,22 @@ use historical_permit::HistoricalHeartbeatPermit;
 
 #[cfg(feature = "private-integration-clock")]
 fn read_historical_heartbeat_permit(path: &std::path::Path) -> Result<HistoricalHeartbeatPermit, String> {
-    use std::io::Read;
+    poll_historical_heartbeat_permit(path)?.ok_or_else(|| "historical heartbeat permit absent".into())
+}
+
+/// Between selected parents the isolated driver removes the old permit before
+/// publishing the next one. Only the initial poll may wait for that handoff.
+/// Revalidation of an in-flight submission still requires the exact permit.
+#[cfg(feature = "private-integration-clock")]
+fn poll_historical_heartbeat_permit(path: &std::path::Path) -> Result<Option<HistoricalHeartbeatPermit>, String> {
+    use std::io::{ErrorKind, Read};
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.to_string()),
+    };
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(2049).read_to_end(&mut bytes)).map_err(|err| err.to_string())?;
+    file.take(2049).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
     if bytes.len() > 2048 {
         return Err("oversized historical heartbeat permit".into());
     }
@@ -79,7 +92,7 @@ fn read_historical_heartbeat_permit(path: &std::path::Path) -> Result<Historical
     if bytes.len() > 1024 && !permit.role_key_choice() {
         return Err("oversized historical heartbeat permit".into());
     }
-    Ok(permit)
+    Ok(Some(permit))
 }
 
 /// Nonces per adapted template before rebuilding. The lane's floor is 2²⁴ expected hashes; two
@@ -624,8 +637,8 @@ impl PalwHeartbeatMinerService {
         }
         #[cfg(feature = "private-integration-clock")]
         let permit = if let Some(path) = &self.historical_permit_path {
-            match read_historical_heartbeat_permit(path) {
-                Ok(permit) if session.async_get_sink().await == permit.sink && session.get_virtual_daa_score() == permit.daa => {
+            match poll_historical_heartbeat_permit(path) {
+                Ok(Some(permit)) if session.async_get_sink().await == permit.sink && session.get_virtual_daa_score() == permit.daa => {
                     if permit.role_key_choice() && !self.flow_context.config.params.is_paid_devnet() {
                         return Err("ROLE key heartbeat permit requires isolated paid Devnet".into());
                     }
@@ -647,7 +660,12 @@ impl PalwHeartbeatMinerService {
                     }
                     Some(permit)
                 }
-                Ok(_) => {
+                Ok(None) => {
+                    self.say_hold(Some("waiting for the next private heartbeat permit".into()));
+                    self.wait_for_slot(MIN_WAIT_MS).await;
+                    return Ok(PassOutcomeV1::Waited);
+                }
+                Ok(Some(_)) => {
                     self.wait_for_slot(MIN_WAIT_MS).await;
                     return Ok(PassOutcomeV1::Waited);
                 }
