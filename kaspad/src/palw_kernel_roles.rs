@@ -140,6 +140,26 @@ pub(super) struct PalwKernelRolesBookV1 {
     last_daa: Option<u64>,
 }
 
+impl PalwKernelRolesBookV1 {
+    fn begin_tick(&mut self, current_daa: u64, legacy_jobs_closed: bool, court_outbox: &mut CourtOutboxV1) -> bool {
+        if self.last_daa == Some(current_daa) {
+            return false;
+        }
+        self.last_daa = Some(current_daa);
+        // The collector drains the queue even if the route read or ledger rebuild fails.
+        // Retire pre-cut posts first, preserving responses for already accepted jobs.
+        if legacy_jobs_closed {
+            court_outbox.retain_pending(|(_, round, response, object)| {
+                !(*round == PALW_KERNEL_PRODUCER_ROUND_V1
+                    && !*response
+                    && matches!(object, PalwConsensusObjectV2::KernelRouteV1 { bytes, .. }
+                        if bytes.get(1) == Some(&misaka_palw_kernel::route::TAG_POST_JOB_V1)))
+            });
+        }
+        true
+    }
+}
+
 fn object_key(object: &PalwConsensusObjectV2) -> Hash64 {
     let bytes = borsh::to_vec(object).expect("an object serializes");
     Hash64::from_bytes(*blake2b_simd::Params::new().hash_length(64).hash(&bytes).as_array())
@@ -436,10 +456,10 @@ impl PalwPanelService {
             }
             return;
         }
-        if book.last_daa == Some(current_daa) {
+        let legacy_jobs_closed = params.palw_current_protocol_active_at(current_daa);
+        if !book.begin_tick(current_daa, legacy_jobs_closed, court_outbox) {
             return;
         }
-        book.last_daa = Some(current_daa);
         let Some(route) = session.clone().spawn_blocking(|c| c.palw_kernel_route_v1()).await else { return };
         let ledger = match route.ledger() {
             Ok(l) => l,
@@ -457,15 +477,6 @@ impl PalwPanelService {
         let sign = |k: &K| self.kernel_roles_signed_v1(network_domain, bond_key, k);
 
         // -- poster --
-        let legacy_jobs_closed = params.palw_current_protocol_active_at(current_daa);
-        if legacy_jobs_closed {
-            court_outbox.retain_pending(|(_, round, response, object)| {
-                !(*round == PALW_KERNEL_PRODUCER_ROUND_V1
-                    && !*response
-                    && matches!(object, PalwConsensusObjectV2::KernelRouteV1 { bytes, .. }
-                        if bytes.get(1) == Some(&misaka_palw_kernel::route::TAG_POST_JOB_V1)))
-            });
-        }
         if !legacy_jobs_closed && let (Some((prompt, n)), false) = (&cfg.post_job, book.posted) {
             let class = ledger.classes.keys().find(|c| model_of(c).is_some()).copied();
             match class {
@@ -858,6 +869,34 @@ impl PalwPanelService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_cut_drops_queued_posts_before_route_lookup_and_keeps_existing_responses() {
+        let mut book = PalwKernelRolesBookV1::default();
+        let mut outbox = CourtOutboxV1::default();
+        let queued = |id, object: K| {
+            let signer = PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(Hash64::from_u64_word(7), 0));
+            let packet = PalwConsensusObjectV2::KernelRouteV1 { bytes: object.encode(), signer, signature: Vec::new() };
+            (Hash64::from_u64_word(id), PALW_KERNEL_PRODUCER_ROUND_V1, false, packet)
+        };
+        let job = KernelJobV1 {
+            class_binding_id: [1; 64],
+            prompt: vec![3],
+            max_new_tokens: 1,
+            decode: DecodeRuleV1::Greedy,
+            nonce: [2; 64],
+        };
+        outbox.push_pending(queued(1, K::PostJob { job }));
+        let response = queued(2, K::Respond { claim: [3; 64], stage: 0, position: 0, bytes: vec![4] });
+        outbox.push_pending(response.clone());
+        assert!(book.begin_tick(99, false, &mut outbox));
+        assert_eq!(outbox.pending().len(), 2);
+
+        // No route is available at the cut. The collector still gets its turn.
+        assert!(book.begin_tick(100, true, &mut outbox));
+        assert!(!book.begin_tick(100, true, &mut outbox));
+        assert_eq!(outbox.try_take_priority().unwrap(), vec![response]);
+    }
 
     #[test]
     fn injections_and_post_job_parse_and_refuse_garbage() {
