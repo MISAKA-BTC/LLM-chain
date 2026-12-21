@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
         Moe2WorkerPlan,
         settlement::{Moe2ExecSlot, Moe2PreDrawQuote},
     },
-    palw_qf1::{self as qf1, private_paid},
+    palw_qf1 as qf1,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
@@ -20,7 +20,7 @@ use kaspa_consensus_core::{
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::{
     exec_input::ExecInputTerms,
-    qf1::{Qf1Prompt, Qf1Use},
+    qf1::Qf1Use,
 };
 use serde::Deserialize;
 use misaka_palw_remote::registered_artifact::{self, FetchStage};
@@ -207,6 +207,16 @@ fn preparation_snapshot(
     Ok((state, header.daa_score))
 }
 
+// Keep historical requests decodable, but refuse fixture input before
+// requesting a template or opening any registration material.
+fn parse_close_request(params: &Params, bytes: &[u8]) -> Result<RegistrationRequest, Box<dyn std::error::Error>> {
+    let request: RegistrationRequest = serde_json::from_slice(bytes)?;
+    if request.hex64.is_none() && !(cfg!(feature = "private-paid-fixture") && params.private_paid_qf1()) {
+        return Err("public paid close requires the HEX64 opening".into());
+    }
+    Ok(request)
+}
+
 pub fn prepare(
     params: &Params,
     state: &PalwChainStateV2,
@@ -216,7 +226,7 @@ pub fn prepare(
     path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected parent")?;
-    let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
+    let request = parse_close_request(params, &read(path, 64 << 10)?)?;
     if !rounds.exec().registration_open_at(point.blue_score, point.daa_score) {
         return Err("EXEC registration closed at selected parent".into());
     }
@@ -227,7 +237,7 @@ pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     preparation: Hash64, rounds: &QualifiedExecPanel, tip: &kaspa_rpc_core::RpcHeader, path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
+    let request = parse_close_request(params, &read(path, 64 << 10)?)?;
     let (mut blue, mut daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
     if !rounds.exec().accepts_exec_close_at(blue, daa) {
         return Err(format!("candidate blue {blue}, DAA {daa} cannot carry EXEC close at blue {} before release DAA {}",
@@ -528,10 +538,16 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
             state.effective_admission_receipt_at_cut(class, close_daa, params.palw_current_protocol_cut())
                 .filter(|(block, _)| *block == request.accepted).map(|(_, vote)| vote))
     } else {
-        if !params.private_paid_qf1() { return Err("public paid close requires the HEX64 opening".into()); }
-        let class = private_paid::CLASS.parse()?;
-        (class, private_paid::INVENTORY.parse()?, private_paid::DESCRIPTOR.parse()?, private_paid::TOKENIZER.parse()?,
-            state.effective_common_admission(class))
+        #[cfg(not(feature = "private-paid-fixture"))]
+        return Err("expected a registered HEX64 opening".into());
+        #[cfg(feature = "private-paid-fixture")]
+        {
+            use qf1::private_paid;
+            if !params.private_paid_qf1() { return Err("public paid close requires the HEX64 opening".into()); }
+            let class = private_paid::CLASS.parse()?;
+            (class, private_paid::INVENTORY.parse()?, private_paid::DESCRIPTOR.parse()?, private_paid::TOKENIZER.parse()?,
+                state.effective_common_admission(class))
+        }
     };
     let quote = match request.quote {
         Quote::Encoded(path) => borsh::from_slice(&read(&path, 4096)?)?,
@@ -652,8 +668,13 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         cold = model;
         &cold
     } else {
-        cold = misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?;
-        &cold
+        #[cfg(not(feature = "private-paid-fixture"))]
+        return Err("expected a registered HEX64 opening".into());
+        #[cfg(feature = "private-paid-fixture")]
+        {
+            cold = misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?;
+            &cold
+        }
     };
     let funder = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => None,
@@ -779,6 +800,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         return Err("expected a registered HEX64 opening".into());
         #[cfg(feature = "private-paid-fixture")]
         {
+        use misaka_palw_remote::tb1_exposure::qf1::Qf1Prompt;
         let instance = misaka_palw_sdk::qf1_local::bind(&artifact)?;
         let id = instance.identity();
         if (id.class, id.inventory, id.descriptor, id.tokenizer) != (class, inventory, descriptor, tokenizer) {
@@ -1128,15 +1150,38 @@ mod assignment_intent_tests {
         assert_eq!(error.to_string(), reason);
     }
 
+    fn registration_input(id: Hash64) -> serde_json::Value {
+        let fee = serde_json::json!({"point":TransactionOutpoint::new(id, 3),
+            "output":{"value":123,"scriptPublicKey":"000051"},"accepting_daa":9,"payer_seed":"payer","fee_cap":4});
+        serde_json::json!({"hex64":{"base":"base","frame":"frame"},
+            "artifact":"model","tokenizer":"tok","job":"job","quote":"signed-quote","owner_seed":"owner",
+            "funder_seed":"funder","accepted":id,"beneficiary":id,"accounting":id,"nonce":vec![1u8; 32],
+            "slot":2,"decode_limit":1,"max_leaves":8,"deadline_exclusive":100,"close_funding":fee,"program_funding":fee})
+    }
+
+    #[test]
+    fn one_shot_close_requires_hex64_except_for_explicit_private_fixture() {
+        use kaspa_consensus_core::{config::params::palw_t12_shipped_params, palw_g14_gates_v1::palw_private_paid_qf1_genesis_for_ids};
+        let id = Hash64::from_u64_word(1);
+        let mut input = registration_input(id);
+        input["parent"] = serde_json::json!(id);
+        let mut params = palw_t12_shipped_params();
+        assert!(parse_close_request(&params, &serde_json::to_vec(&input).unwrap()).is_ok());
+        input.as_object_mut().unwrap().remove("hex64");
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert!(serde_json::from_slice::<RegistrationRequest>(&bytes).is_ok());
+        assert!(parse_close_request(&params, &bytes).is_err());
+        assert!(RegistrationIntent::from_bytes(&bytes).is_err());
+
+        params.genesis = palw_private_paid_qf1_genesis_for_ids(&params.genesis, id, Hash64::from_u64_word(2)).unwrap();
+        assert!(params.private_paid_qf1());
+        assert_eq!(parse_close_request(&params, &bytes).is_ok(), cfg!(feature = "private-paid-fixture"));
+    }
+
     #[test]
     fn only_assignment_intent_can_omit_the_close_parent() {
         let id = Hash64::from_u64_word(1);
-        let fee = serde_json::json!({"point":TransactionOutpoint::new(id, 3),
-            "output":{"value":123,"scriptPublicKey":"000051"},"accepting_daa":9,"payer_seed":"payer","fee_cap":4});
-        let mut input = serde_json::json!({"hex64":{"base":"base","frame":"frame"},
-            "artifact":"model","tokenizer":"tok","job":"job","quote":"signed-quote","owner_seed":"owner",
-            "funder_seed":"funder","accepted":id,"beneficiary":id,"accounting":id,"nonce":vec![1u8; 32],
-            "slot":2,"decode_limit":1,"max_leaves":8,"deadline_exclusive":100,"close_funding":fee,"program_funding":fee});
+        let mut input = registration_input(id);
         assert!(serde_json::from_value::<RegistrationRequest>(input.clone()).is_err());
         let discovered = serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input.clone()).unwrap();
         assert_eq!(discovered.parent, None);
