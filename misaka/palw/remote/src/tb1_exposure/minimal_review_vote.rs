@@ -81,23 +81,52 @@ pub(super) fn lock(directory:&Path,name:&str)->io::Result<File>{
     if unsafe{libc::flock(f.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err(io::Error::last_os_error());}
     Ok(f)
 }
-fn read_scope(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,claim:Hash64,role:ReviewRoleV1,cfg:&MinimalReviewSettingsV2)->io::Result<Option<Scope>>{
+// Missing or moving candidate data is never proof of expiry.
+fn candidate_daa(clock: io::Result<(u64, u64)>, assigned_blue: u64, parent_daa: u64) -> io::Result<Option<u64>> {
+    let (blue, daa) = clock?;
+    if daa < parent_daa { return Err(io::ErrorKind::WouldBlock.into()); }
+    Ok((blue > assigned_blue).then_some(daa))
+}
+
+/// Shared by the local replay worker and the collector before funding.
+/// Call only for a selected allocation checked by replay_locator. The
+/// published candidate may move without changing the selected parent.
+pub fn replay_candidate_daa(
+    native: &dyn ConsensusApi, params: &Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    allocation: &MinimalAllocationV1, allocated_ms: u64, timeout: u64,
+) -> io::Result<Option<u64>> {
+    let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+    let profile = params.palw_fast_final600.ok_or_else(|| invalid("minimal review profile unavailable"))?;
+    let now = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?.0;
+    let Some(daa) = candidate_daa(native.palw_tb1_candidate_clock(point.block), allocation.accepted.blue_score, point.daa_score)?
+        else { return Ok(None) };
+    if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
+    Ok(kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_window_open(
+        allocation, allocated_ms, timeout, daa, now,
+    )?.then_some(daa))
+}
+
+fn read_scope(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,claim:Hash64,role:ReviewRoleV1,cfg:&MinimalReviewSettingsV2)
+    ->io::Result<Option<(Scope, u64)>>{
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     let mut called=false;let mut result=None;
     native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
         if called{return Err(invalid("minimal duty callback repeated"));}called=true;
         let Some(set)=state.minimal_review_candidate_set(claim)? else{return Ok(())};
-        let Some(allocation)=state.minimal_review_allocation(claim,role)? else{return Ok(())};
+        let Some((allocation, allocated_ms))=state.minimal_review_allocation_with_clock(claim,role)? else{return Ok(())};
         if state.minimal_review_signed_approval(claim,role)?.is_some()||set.source.profile!=cfg.profile{return Ok(())}
         let Some((_, execution_anchor)) = kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,claim,role,allocation.id())?
             else{return Ok(())};
         let selected=allocation.selected().ok_or_else(||invalid("minimal allocation has no selected candidate"))?;
         let candidate=set.candidates.iter().find(|c|c.panel_id==selected).ok_or_else(||invalid("minimal allocation lost candidate"))?;
         if candidate.operator_id!=cfg.operator{return Ok(())}
-        result=Some(Scope{source:set.source,allocation,candidate:candidate.clone(),execution_anchor});Ok(())
+        let Some(daa) = replay_candidate_daa(native, params, state, &allocation, allocated_ms, set.policy.response_timeout_ms)?
+            else { return Ok(()) };
+        result=Some((Scope{source:set.source,allocation,candidate:candidate.clone(),execution_anchor}, daa));Ok(())
     })?;
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
-    if !called{return Err(io::ErrorKind::WouldBlock.into())}Ok(result)
+    if !called{return Err(io::ErrorKind::WouldBlock.into())}
+    Ok(result)
 }
 fn approval(s:&Scope)->MinimalReplayApprovalV1{
     let a=s.source;
@@ -226,14 +255,14 @@ pub fn poll_local_review(
         return Err(invalid("minimal worker settings differ from adopted profile or operator"));
     }
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
-    let Some(scope)=read_scope(native,tip,epoch,claim,role,&cfg)? else{return Ok(MinimalReviewPoll::Pending)};
+    let Some((scope, admitted_daa))=read_scope(native,params,tip,epoch,claim,role,&cfg)? else{return Ok(MinimalReviewPoll::Pending)};
     let row=approval(&scope);let message=review::approval_message(&row);
     let seed_path=root.join(&cfg.worker_seed);
     let directory=seed_path.parent().ok_or_else(||invalid("minimal seed lacks original journal directory"))?;
     let name=journal_name(cfg.genesis,&scope);
     let policy=MinimalWorkerScopeV1{worker_configuration:worker_configuration_id(&raw),
         duty:digest(name.as_bytes()),binding:digest(&message),worker_key:scope.candidate.signing_key,
-        admitted_daa:native.get_header(tip).map_err(io::Error::other)?.daa_score.max(native.get_virtual_daa_score()),
+        admitted_daa,
         tip,import_epoch:epoch,signed_bytes:(message.len()+review::APPROVAL_SIGNATURE_BYTES)as u64};
     authorize(&policy)?;
     let _lock=lock(directory,&name)?;
@@ -243,7 +272,10 @@ pub fn poll_local_review(
     }
     let max_facts=profile.meter.ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"canonical meter unavailable"))?.max_facts_bytes as usize;
     let recheck=||->io::Result<()>{
-        if read_scope(native,tip,epoch,claim,role,&cfg)?.as_ref()!=Some(&scope){return Err(io::ErrorKind::WouldBlock.into())}Ok(())
+        if read_scope(native,params,tip,epoch,claim,role,&cfg)?.is_none_or(|(current, daa)| current != scope || daa != admitted_daa) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
     };
     if let Some(payload)=optional_file(&directory.join(format!("{name}.approval")),review::MAX_APPROVAL_BYTES)?{
         if intent.is_none()||review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{
@@ -310,6 +342,16 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{palw_canonical_ccu_v1::WorkAccountingBindingV1, palw_state_v2::PalwBlockContextV2,
         tx::TransactionOutpoint};
+
+    #[test]
+    fn advancing_blue_can_keep_daa_and_an_unknown_candidate_does_not_authorize() {
+        assert_eq!(candidate_daa(Ok((10, 100)), 10, 100).unwrap(), None);
+        assert_eq!(candidate_daa(Ok((11, 100)), 10, 100).unwrap(), Some(100));
+        assert_eq!(candidate_daa(Ok((11, 99)), 10, 100).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Unsupported] {
+            assert_eq!(candidate_daa(Err(kind.into()), 10, 100).unwrap_err().kind(), kind);
+        }
+    }
 
     #[test]
     fn completed_mismatch_preserves_the_first_observation_and_original_duty() {

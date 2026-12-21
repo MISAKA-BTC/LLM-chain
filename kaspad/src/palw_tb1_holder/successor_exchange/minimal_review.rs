@@ -14,6 +14,7 @@ use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettin
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
 pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:Option<usize>,credit_cursor:Option<usize>,
+    params: Box<Params>,
     // Parallel to the bounded journal. Never persisted or used for admission.
     observations: std::collections::BTreeMap<Hash64, Observation>,
 }
@@ -127,6 +128,17 @@ fn replaced_duty(
     }
 }
 
+// Candidate-only failures must not retire an authenticated approval. The
+// same selected parent may later publish another template after a merge.
+fn candidate_disposition(candidate: io::Result<Option<u64>>) -> io::Result<Disposition> {
+    match candidate {
+        Ok(Some(_)) => Ok(Disposition::Ready),
+        Ok(None) => Ok(Disposition::Waiting),
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Unsupported) => Ok(Disposition::Waiting),
+        Err(error) => Err(error),
+    }
+}
+
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
@@ -139,7 +151,7 @@ impl Worker{
         cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
-        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
+        let mut me=Self{root:root.into(),id,settings:cfg,params:Box::new(params.clone()),max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
         for kind in ["approval","credit"]{
             let mut missing=false;
             for i in 0..me.settings.maximum_packets{
@@ -207,7 +219,7 @@ impl Worker{
                 result=Some(if old==payload{Disposition::Complete}else{Disposition::Obsolete});return Ok(());
             }
             let Some(set)=state.minimal_review_candidate_set(row.claim)? else{result=Some(Disposition::Waiting);return Ok(())};
-            let Some(allocation)=state.minimal_review_allocation(row.claim,row.role)? else{result=Some(Disposition::Waiting);return Ok(())};
+            let Some((allocation, allocated_ms))=state.minimal_review_allocation_with_clock(row.claim,row.role)? else{result=Some(Disposition::Waiting);return Ok(())};
             if set.source.profile!=self.settings.profile||!row.matches_source(&set.source)||row.verdict!=ReplayVerdictV1::Matches
             {
                 return Err(invalid("minimal approval changes its actual source or verdict"));
@@ -228,7 +240,9 @@ impl Worker{
                 return Err(invalid("minimal approval changes its assigned seat"));
             }
             result=Some(if kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,row.claim,row.role,row.allocation)?.is_some(){
-                Disposition::Ready
+                candidate_disposition(misaka_palw_remote::tb1_exposure::minimal_review_vote::replay_candidate_daa(
+                    native, &self.params, state, &allocation, allocated_ms, set.policy.response_timeout_ms,
+                ))?
             }else{Disposition::Obsolete});Ok(())
         })?;
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
@@ -333,6 +347,16 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn collector_defers_unavailable_or_closed_candidates_without_retiring_the_seat() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Unsupported] {
+            assert_eq!(candidate_disposition(Err(kind.into())).unwrap(), Disposition::Waiting);
+        }
+        assert_eq!(candidate_disposition(Ok(None)).unwrap(), Disposition::Waiting);
+        assert_eq!(candidate_disposition(Ok(Some(100))).unwrap(), Disposition::Ready);
+        assert!(candidate_disposition(Err(invalid("wrong clock profile"))).is_err());
+    }
 
     #[test]
     fn retired_seat_never_transfers_an_approval_to_a_replacement() {
