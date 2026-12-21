@@ -6,6 +6,12 @@ use kaspa_consensus_core::{BlockHash, TransactionId, evm::EvmExecutionPayload, t
 #[derive(Debug, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
 enum PermitWire {
+    // Distinct key so even an old untagged reader cannot treat a cancellable
+    // empty pass as an unconditional or legacy coinbase-only authorization.
+    RevocableCoinbaseOnly {
+        revocable_coinbase_only_sink: BlockHash,
+        daa: u64,
+    },
     CoinbaseOnly {
         coinbase_only_sink: BlockHash,
         daa: u64,
@@ -27,22 +33,59 @@ pub(super) struct HistoricalHeartbeatPermit {
     pub(super) transaction_id: Option<TransactionId>,
     pub(super) require_local_paid_packet: bool,
     pub(super) coinbase_only: bool,
+    revocable: bool,
 }
 
 impl From<PermitWire> for HistoricalHeartbeatPermit {
     fn from(value: PermitWire) -> Self {
         match value {
+            PermitWire::RevocableCoinbaseOnly { revocable_coinbase_only_sink, daa } => Self {
+                sink: revocable_coinbase_only_sink,
+                daa,
+                transaction_id: None,
+                require_local_paid_packet: false,
+                coinbase_only: true,
+                revocable: true,
+            },
             PermitWire::CoinbaseOnly { coinbase_only_sink, daa } => {
-                Self { sink: coinbase_only_sink, daa, transaction_id: None, require_local_paid_packet: false, coinbase_only: true }
+                Self { sink: coinbase_only_sink, daa, transaction_id: None, require_local_paid_packet: false, coinbase_only: true, revocable: false }
             }
             PermitWire::Ordinary { sink, daa, transaction_id, require_local_paid_packet } => {
-                Self { sink, daa, transaction_id, require_local_paid_packet, coinbase_only: false }
+                Self { sink, daa, transaction_id, require_local_paid_packet, coinbase_only: false, revocable: false }
             }
         }
     }
 }
 
 impl HistoricalHeartbeatPermit {
+    /// The sole writer that creates this parent-specific record wins. An empty
+    /// pass already past the final permit read cannot race a later cancellation
+    /// through to the submission journal. Retain partial records on failure.
+    pub(super) fn claim_empty_child(&self, path: &std::path::Path, child: [u8; 64]) -> std::io::Result<bool> {
+        use std::{fs, io::{ErrorKind, Write}};
+        if !self.revocable {
+            return Ok(true);
+        }
+        let record = path.with_extension(format!("empty-{}", self.sink));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&record) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        file.write_all(&child)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        fs::File::open(record.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")))?.sync_all()?;
+        Ok(true)
+    }
+
     pub(super) fn allows_body(&self, parents: &[BlockHash], transactions: &[Transaction], evm: &EvmExecutionPayload) -> bool {
         !self.coinbase_only
             || (parents == [self.sink]
@@ -69,6 +112,35 @@ mod tests {
 
     fn strict_permit() -> HistoricalHeartbeatPermit {
         serde_json::from_value(strict_wire()).unwrap()
+    }
+
+    #[test]
+    fn revocable_empty_pass_is_exclusive_with_controller_cancellation() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("tb1-cancel-empty-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("heartbeat-permit.json");
+        let parent = BlockHash::from_bytes([9; 64]);
+        let wire = json!({"revocableCoinbaseOnlySink":parent,"daa":1});
+        let permit: HistoricalHeartbeatPermit = serde_json::from_value(wire.clone()).unwrap();
+        assert!(permit.coinbase_only && permit.revocable && permit.transaction_id.is_none());
+        for name in ["sink", "transactionId", "coinbaseOnlySink", "requireLocalPaidPacket"] {
+            let mut mixed = wire.clone();
+            mixed[name] = if name == "requireLocalPaidPacket" { json!(false) } else { json!(parent) };
+            assert!(serde_json::from_value::<HistoricalHeartbeatPermit>(mixed).is_err());
+        }
+        let record = path.with_extension(format!("empty-{parent}"));
+        fs::write(&record, b"cancel").unwrap();
+        assert!(!permit.claim_empty_child(&path, [1; 64]).unwrap());
+        assert_eq!(fs::read(&record).unwrap(), b"cancel");
+        fs::write(&record, []).unwrap();
+        assert!(!permit.claim_empty_child(&path, [1; 64]).unwrap());
+        fs::remove_file(&record).unwrap();
+        assert!(strict_permit().claim_empty_child(&path, [1; 64]).unwrap());
+        assert!(permit.claim_empty_child(&path, [2; 64]).unwrap());
+        assert!(!permit.claim_empty_child(&path, [3; 64]).unwrap());
+        assert_eq!(fs::read(&record).unwrap(), [2; 64]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

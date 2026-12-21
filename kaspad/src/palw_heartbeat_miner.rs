@@ -1168,6 +1168,9 @@ impl PalwHeartbeatMinerService {
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
+            if !permit.claim_empty_child(path, hash.as_bytes()).map_err(|err| err.to_string())? {
+                return Ok(PassOutcomeV1::Superseded);
+            }
             submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes()).map_err(|err| err.to_string())?;
         }
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever — so it yields to
