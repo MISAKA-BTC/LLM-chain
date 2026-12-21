@@ -40,3 +40,11 @@ palw-market-migration-audit --mdc-compare "$REPLAY_A" "$REPLAY_B" --testnet12 "$
 - [保護境界](../../consensus/src/pipeline/virtual_processor/utxo_validation/market_exit.rs) は選択親側の祖先から取得する。確定時と履歴復元時に `市場発効DAA ≤ 元DAA < 保護境界DAA ≤ 確定DAA` と元の成熟期間を検査する。従来は保護境界が確定DAAを超える場合や発効前の元DAAでも相対成熟の計算が通った。確定履歴のDAA順を検査した後、選択先頭が判明した時点で最終確定DAAと未確定の各元DAAが発効から先頭までに収まることも確認する。保護済み祖先そのものの認証は元の選択履歴を要する。
 - `mdc24_import_cannot_retire_debt_ahead_of_selected_carrier` は期限ちょうどの未払9、時計だけが1 ms先行した場合の誤った未払0、cursor欠落・異なるブロック、正規の遅れ、対象行のundo/redoとrootを確認する。`mdc24_confirmed_credit_replays_each_slice_after_full_expiry` に発効・保護・成熟・先頭の各境界と巻戻し後の検査を追加した。
 - Rust変更4ファイルの `rustfmt --edition 2024 --check` と `git diff --check` は終了0。既存のPython算術試験は混合窓45,375時点、旧債務索引558時点、Court分割32,768組で終了0。上記の新規Rust検査は未実行。これらは記録行の部分試験であり、実選択履歴、実ノードでの再編・IBD、合流時の実支払照合は未確認。
+
+### 移行前の予約・発行時刻
+
+旧履歴は選択親までを表す。親のRateClockが得られる場合は、予約時刻・発行時刻それぞれについて「旧履歴の時刻 ≤ 選択親の時計 ≤ 新契約の開始時刻」を照合する。未払債務の原期限はこの上限に含めない。従来の総額・窓だけの照合では、親と移行点の間に実在しない予約や発行があっても、同じ集計額を満たし得た。
+
+- v2資料の作成時に、窓外の発行時刻が省略される前に確認する。窓内の行と旧債務は資料の読込時に最終イベント時刻を一度だけ求め、オフライン照合と発効時に同じ条件で確認する。新しい保存行や毎ブロックの履歴走査は追加しない。
+- 旧形式などで親の時計が得られない場合は、従来の移行時刻による照合に限られる。`parentRateClockMs=null` の記録は、親時刻を確認済みと扱わない。実データでの独立履歴照合と発効用の承認は未了。
+- 統合用に `mdc24_cut_excludes_activity_after_selected_parent_even_if_totals_agree` を追加。親と同時刻、親より1 ms後、窓外、移行点より先の親、未決債務の将来の期限を含む。整形と差分を確認した。Rust実行は親の統合候補で行う。

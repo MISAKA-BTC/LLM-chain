@@ -125,3 +125,44 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
     assert!(state.minimal_review_allocation(claim, role).is_err());
     assert_eq!(state.minimal_review_allocation(expected[2].0, expected[2].1).unwrap().unwrap().id(), other_id);
 }
+
+#[test]
+fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
+    let (mut set, template, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    for candidate in &mut set.candidates { candidate.role_mask = 3; }
+    set.source.review_candidates = set.commitment();
+    let mut first = template[0].clone();
+    first.candidate_set = set.id();
+    first.randomness.candidate_set = set.id();
+    first.ordered_candidates = candidate_order(&set, &first.randomness, None).unwrap();
+    first.responsibility_source = set.candidates.iter().find(|c| Some(c.panel_id) == first.selected()).unwrap().responsibility_source;
+    let replacement_ms = 200 + set.policy.response_timeout_ms + 30;
+    let mut next = first.clone();
+    next.position += 1;
+    next.accepted.block = h(710);
+    next.accepted.blue_score += 1;
+    next.responsibility_source = set.candidates.iter().find(|c| Some(c.panel_id) == next.selected()).unwrap().responsibility_source;
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = empty_route();
+    let current = (TABLE, role_key(CURRENT, first.claim, first.role));
+    let read = |state: &PalwChainStateV2| state.minimal_review_allocation_with_clock(first.claim, first.role);
+    assert!(read(&state).unwrap().is_none());
+    for (allocation, allocated_ms, previous) in [(first.clone(), 200, None), (next.clone(), replacement_ms, Some(first.id()))] {
+        let id = allocation.id();
+        let row = AllocationRecord { lease: h(700), allocated_ms, previous, allocation };
+        route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&row).unwrap());
+    }
+    state.kernel_route = Some(route);
+    for (allocation, start) in [(&first, 200), (&next, replacement_ms), (&first, 200)] {
+        state.kernel_route.as_mut().unwrap().aux.insert(current.clone(), borsh::to_vec(&allocation.id()).unwrap());
+        assert_eq!(read(&state).unwrap(), Some((allocation.clone(), start)));
+        assert!(crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms - 1,
+        ).unwrap());
+        assert!(!crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms,
+        ).unwrap());
+    }
+    state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(ALLOCATION, first.id())));
+    assert!(read(&state).is_err());
+}

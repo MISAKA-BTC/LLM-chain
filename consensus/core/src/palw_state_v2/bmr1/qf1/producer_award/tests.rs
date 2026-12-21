@@ -75,6 +75,16 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
         let pending = *b.state.reward_pending(&id).unwrap();
         assert_eq!(pending.best.is_some(), !alias);
         check_two_lot_import(&b.state, id, rule);
+        if new {
+            // Rewriting both rows together must still agree with the
+            // registered payee and the verdict's independence rule.
+            let mut bad = b.state.clone();
+            let mut payment = read::<Payment>(&bad, key(id)).unwrap().unwrap();
+            payment.payload = Some(if alias { h(1) } else { h(99) });
+            bad.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(id)), borsh::to_vec(&payment).unwrap());
+            bad.reward_pending.get_mut(&id).unwrap().best = payment.winner();
+            assert!(accounting::audit(&bad, rule).is_err());
+        }
         let mut point = PalwBlockContextV2 { block: h(7), daa_score: pending.reveal_until, blue_score: 24, subsidy: 0 };
         sweep_reward_reveals(&mut b, &point).unwrap();
         let root = b.state.state_root();
@@ -96,6 +106,10 @@ fn producer_finder40_live_verdict_named_award_or_expiry_replays_once() {
             assert!(accounting::audit(&duplicate, rule).is_err());
             if let Some(winner) = pending.best {
                 check_native_award(&b.state, id, winner, expected, point.daa_score, rule);
+                let mut historical = b.state.clone();
+                historical.bonds.remove(&accused);
+                historical.bonds.remove(&challenger);
+                accounting::audit(&historical, rule).unwrap();
             }
         }
         let settled = b.state.state_root();
@@ -169,6 +183,14 @@ fn check_two_lot_import(original: &PalwChainStateV2, id: Hash64, rule: Option<Fi
     let mut bad = state.clone();
     bad.reward_pending.get_mut(&id).unwrap().amount += 1;
     assert!(accounting::audit(&bad, rule).is_err());
+    let mut bad = state.clone();
+    bad.reward_pending.get_mut(&id).unwrap().reveal_until = 21;
+    assert!(accounting::audit(&bad, rule).is_err());
+    if state.reward_pending(&id).unwrap().best.is_some() {
+        let mut bad = state.clone();
+        bad.reward_pending.get_mut(&id).unwrap().best.as_mut().unwrap().payload = h(99);
+        assert!(accounting::audit(&bad, rule).is_err());
+    }
     for second in [(1u64, 0u64, 41u64), (2, 1, 41), (2, 0, 42)] {
         let mut bad = state.clone();
         bad.kernel_route.as_mut().unwrap().aux.insert(pair.clone(), borsh::to_vec(&((1u64, 0u64, 60u64), second)).unwrap());

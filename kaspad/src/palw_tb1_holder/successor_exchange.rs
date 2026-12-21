@@ -683,8 +683,8 @@ impl Exchange {
         }
         if ingress_turn == IngressTurn::Early {
             PollTiming::mark(timing, "early-ingress");
-            match self.listener.accept() {
-                Ok((socket, _)) => {
+            match self.ingress_turns.accept_early(self.listener.accept())? {
+                Some((socket, _)) => {
                     let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
                     let mut header = [0; 4];
                     stream.read_exact(&mut header)?;
@@ -710,16 +710,11 @@ impl Exchange {
                         None
                     };
                     if let Some(result) = handled {
-                        if result.is_ok() {
-                            // Leave the next connection in the listener backlog for one poll.
-                            self.ingress_turns.handled_early();
-                        }
                         return result;
                     }
                     incoming = Some((stream, header));
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-                Err(e) => return Err(e),
+                None => (),
             }
         }
         PollTiming::mark(timing, "retained-mining-duty");

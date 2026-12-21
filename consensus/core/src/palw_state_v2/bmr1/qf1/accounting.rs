@@ -37,6 +37,28 @@ pub(in crate::palw_state_v2) fn validate_recoveries(state: &PalwChainStateV2) ->
     audit(state, APPROVED_FINDER40)
 }
 
+// Reveals use the submitter's own slot. The commitment sweep protects
+// that slot until the pending reward closes, even after the usual TTL.
+// Immediate priority awards and closed rewards have no such guarantee.
+fn check_reveal(state: &PalwChainStateV2, receipt: RecoveryReceipt, owner: Hash64, winner: PalwRewardWinnerV1) -> Checked<()> {
+    let prior = state.reporter_commitment_of(&winner.commitment, &winner.reporter).ok_or(INVALID)?;
+    let reporter = state.bond(&winner.reporter).ok_or(INVALID)?;
+    if receipt.evidence == Hash64::default()
+        || winner.reporter == receipt.funding
+        || reporter.operator_id == owner
+        || winner.commitment == Hash64::default()
+        || winner.committed_daa >= receipt.filing_daa
+        || prior.reporter != winner.reporter
+        || prior.committed_daa != winner.committed_daa
+        || reporter.registered_daa > winner.committed_daa
+        || reporter.payout_payload != winner.payload
+        || !submitted(state, receipt, winner.reporter)?
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
 // A legacy cash award moves from the vesting row to the payout queue.
 // Neither survives the final payment. A native income binding may survive
 // both, including for a pre-migration winner who still uses legacy cash.
@@ -48,6 +70,25 @@ pub(super) fn check_disbursement(
     named: Option<PalwBondKeyV2>,
 ) -> Checked<()> {
     let pending = state.reward_pending(&id);
+    if let Some(p) = pending {
+        let record = state.consumed_offence(&id).ok_or(INVALID)?;
+        if p.reveal_until <= record.accepted_daa {
+            return Err(INVALID);
+        }
+        if !p.accepts_reveals()
+            && let Some(winner) = p.best
+        {
+            if winner.committed_daa != 0
+                || winner.commitment != Hash64::default()
+                || winner.reporter.0 == record.accused
+                || state
+                    .bond(&winner.reporter)
+                    .is_some_and(|b| b.registered_daa > record.accepted_daa || b.payout_payload != winner.payload)
+            {
+                return Err(INVALID);
+            }
+        }
+    }
     let vesting = state.reporter_reward(&id);
     let queue = palw_reporter_payout_key_v1(&id);
     let queued = state.pending_payout(&queue);
@@ -297,12 +338,14 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
             || r.filing_daa > consumed.accepted_daa
             || r.initial_burn.checked_add(r.finder_reserve) != Some(r.principal_debit)
             || pending.is_some_and(|p| p.evidence_id != r.evidence || p.amount == 0)
-            || pending.and_then(|p| p.best).is_some_and(|winner| winner.reporter == r.funding || winner.committed_daa >= r.filing_daa)
             || (r.awarded != 0) != r.finder_output.is_some()
             || [due, r.awarded, r.terminal_burn].into_iter().filter(|x| *x != 0).count() > 1
             || due.checked_add(r.awarded).and_then(|s| s.checked_add(r.terminal_burn)) != Some(r.finder_reserve)
         {
             return Err(INVALID);
+        }
+        if let Some(winner) = pending.and_then(|p| p.best) {
+            check_reveal(state, r, lot.owner, winner)?;
         }
         // GC2 P2 has an independent ordered archive reader. A QF1 Panel's
         // legacy predecessor is exactly the Miner of this same filing.
@@ -320,6 +363,14 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         };
         if let Some(tag) = contract_tag {
             let c = role(tag).ok_or(INVALID)?;
+            // Only the Miner and ordinary Panel share the first QF1 filing.
+            // A supplier default comes from its own paid material request.
+            if matches!(tag, MINER | PANEL)
+                && (r.filing_daa >= c.deadline
+                    || filing_from_route(route, r.claim).map_err(|_| INVALID)? != (r.evidence, r.evidence_case, r.filing_daa))
+            {
+                return Err(INVALID);
+            }
             if offence_id(r.claim, tag, c) != id
                 || c.bond != r.funding
                 || c.index != r.lot
@@ -365,6 +416,124 @@ mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
     use crate::palw_state_v2::bmr1::common_tb1::{ASSIGNMENT, CommonServiceDuty};
+
+    #[test]
+    fn court_reveals_restore_the_first_commit_and_its_filing_across_reorg() {
+        for activation in [None, Some(2)] {
+            check_reveals(activation);
+        }
+    }
+
+    fn check_reveals(activation: Option<u64>) {
+        let h = Hash64::from_u64_word;
+        let bond = |n| PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(n), 0));
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap().with_rcore_plus_mirrors(
+            Some(0),
+            100,
+            Vec::new(),
+        );
+        let extras = PalwTransitionExtrasV1::default();
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(4), h(5)), None, Default::default()));
+        let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let claim = h(6);
+        let evidence = h(7);
+        let fence =
+            activation.map(|activation_daa| Finder40Fence { network_domain: h(4), responsibility_profile: h(8), activation_daa });
+        bind_court_split(&mut b, claim, 2, h(8), fence).unwrap();
+        for n in 1..=3 {
+            b.write_bond(
+                bond(n),
+                Some(PalwBondStateV2 {
+                    pubkey: vec![n as u8],
+                    operator_id: h(n),
+                    collateral: 100_000,
+                    slashed: 0,
+                    status: PalwBondStatusV2::Active,
+                    registered_daa: 0,
+                    payout_payload: h(n),
+                    capable_classes: Default::default(),
+                }),
+            )
+            .unwrap();
+        }
+        let contract = Contract {
+            block: h(9),
+            execution: h(10),
+            model: h(11),
+            profile: h(8),
+            actor: h(1),
+            operator: h(1),
+            payout_at_acceptance: h(1),
+            bond: bond(1),
+            index: 1,
+            cap: 101,
+            deadline: 20,
+        };
+        reserve(&mut b, 2, claim, MINER, contract).unwrap();
+        let id = offence_id(claim, MINER, contract);
+        let point = |daa: u64| PalwBlockContextV2 { block: h(daa + 20), daa_score: daa, blue_score: daa, subsidy: 0 };
+        let salt = [5; 32];
+        for n in [2, 3] {
+            let commitment = palw_reporter_commitment_v1(&id, &evidence, &bond(n), &salt);
+            apply_reporter_committed(&mut b, &point(n + 3), commitment, bond(n)).unwrap();
+        }
+        let filing = row(FILING, claim.as_byte_slice());
+        b.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(evidence, h(12), 7u64))).unwrap();
+        let payer = |n: u8| filing_key(claim, evidence, kaspa_hashes::blake2b_512_address_payload(&[n]));
+        for n in [2, 3] {
+            b.write_kernel_row_encoded_v1(TABLE, &payer(n), Some(&true)).unwrap();
+        }
+        settle(&mut b, &point(8), claim, h(12)).unwrap();
+        apply_reporter_revealed(&mut b, &point(9), id, bond(3), &salt).unwrap();
+        audit(&b.state, fence).unwrap();
+        let from = b.entries.len();
+        let root = b.state.state_root();
+        apply_reporter_revealed(&mut b, &point(9), id, bond(2), &salt).unwrap();
+        assert!(apply_reporter_revealed(&mut b, &point(9), id, bond(3), &salt).is_err());
+        let winner = |s: &PalwChainStateV2| s.reward_pending(&id).unwrap().best.unwrap();
+        assert_eq!(winner(&b.state).reporter, bond(2));
+        let selected = b.state.state_root();
+        for entry in b.entries[from..].iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), root);
+        assert_eq!(winner(&b.state).reporter, bond(3));
+        audit(&b.state, fence).unwrap();
+        for entry in &b.entries[from..] {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), selected);
+        audit(&b.state, fence).unwrap();
+
+        let best = winner(&b.state);
+        for altered in [
+            PalwRewardWinnerV1 { payload: h(3), ..best },
+            PalwRewardWinnerV1 { reporter: bond(3), payload: h(3), ..best },
+            PalwRewardWinnerV1 { committed_daa: 4, ..best },
+        ] {
+            let mut bad = b.state.clone();
+            bad.reward_pending.get_mut(&id).unwrap().best = Some(altered);
+            assert!(audit(&bad, fence).is_err());
+        }
+        let mut bad = b.state.clone();
+        bad.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, payer(2)));
+        assert!(audit(&bad, fence).is_err());
+        let mut bad = b.state.clone();
+        bad.kernel_route.as_mut().unwrap().aux.insert((TABLE, filing), borsh::to_vec(&(evidence, h(12), 6u64)).unwrap());
+        assert!(audit(&bad, fence).is_err());
+        let mut bad = b.state.clone();
+        bad.reporter_commitments.clear();
+        assert!(audit(&bad, fence).is_err());
+
+        let deadline = b.state.reward_pending(&id).unwrap().reveal_until;
+        sweep_reward_reveals(&mut b, &point(deadline + 1)).unwrap();
+        let receipt = b.state.qf1_bmr1_recovery(id).unwrap();
+        assert_eq!((receipt.awarded, receipt.finder_output), (if activation.is_some() { 40 } else { 49 }, Some(h(2))));
+        sweep_reporter_commitments(&mut b, &point(deadline + params.window_court() + 10)).unwrap();
+        assert!(b.state.reporter_commitments.is_empty());
+        audit(&b.state, fence).unwrap();
+    }
 
     #[test]
     fn finder40_service_marker_requires_original_unexpired_assignment() {

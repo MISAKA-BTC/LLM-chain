@@ -217,11 +217,11 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
     let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
     let Some(offer) = select(keys[0].verification_key.as_slice(), &cfg.jobs)? else { return Ok(None) };
-    let dynamic;
-    let job=if let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer){job}else{
-        dynamic=template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?;
-        let Some(job)=dynamic.as_ref() else{return Ok(None)};job
-    };
+    let fixed = cfg.jobs.iter().find(|j| j.offer == offer);
+    let dynamic = if fixed.is_none() {
+        template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?
+    } else { None };
+    let Some(job) = fixed.or_else(|| dynamic.as_ref().map(|selected| &selected.job)) else { return Ok(None) };
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
     if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
         return Err(invalid("production keys differ from original Job and producer Bond"))
@@ -287,6 +287,8 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     let signing = signing_status(root, scope, binding, false)?;
     check_open()?;
     let Some(admit) = admit else { return Ok(None) };
+    template::check_new_sources(root, authority, &cfg.jobs, job, dynamic.as_ref(),
+        work.offer.offer.original_fee.input, work.offer.offer.review.as_ref().map(|r| r.fee_input))?;
     let numeric_name = format!("minimal-original-{scope}.numerical");
     let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
         if !resuming {
@@ -395,7 +397,7 @@ mod tests{
         assert_eq!(signing_status(root.path(), h(1), h(2), true).unwrap(), path);
         assert_eq!(std::fs::read(root.path().join(path)).unwrap(), h(2).as_byte_slice());
     }
-    fn terms()->Terms{
+    pub(super) fn terms()->Terms{
         let h=Hash64::from_u64_word;
         Terms{version:2,genesis:h(1),profile:h(2),params:Default::default(),schedule:Default::default(),configuration:h(3),
             owner:h(4),producer:h(5),supplier:h(6),not_before_daa:1,expires_exclusive_daa:100,maximum_jobs:2,

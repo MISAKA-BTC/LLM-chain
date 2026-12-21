@@ -1,6 +1,9 @@
 //! Offline only. Use a fresh Linux overlay above a read-only stopped archive.
 //! The independent checkpoint and state root must describe this exact tip. No rollback,
 //! service startup, network access, profile fallback or adoption of the result.
+#[path = "t12-market-close/lead_history.rs"]
+mod lead_history;
+
 use kaspa_consensus::{
     consensus::{Consensus, factory::MultiConsensusManagementStore},
     model::stores::{
@@ -163,12 +166,18 @@ fn check_history_rows(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (native_only, paths) = match args.as_slice() {
-        [flag, paths @ ..] if flag == "--native-scope" => (true, paths),
-        paths => (false, paths),
+    let (native_only, history_from, paths) = match args.as_slice() {
+        [flag, paths @ ..] if flag == "--native-scope" => (true, None, paths),
+        [flag, from, paths @ ..] if flag == "--lead-history" => {
+            let daa = from.to_str().ok_or("invalid first DAA")?.parse::<u64>()?;
+            (false, Some(daa), paths)
+        }
+        paths => (false, None, paths),
     };
     let [root, overrides, checkpoint] = paths else {
-        return Err("expected [--native-scope] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
+        return Err(
+            "expected [--native-scope | --lead-history FIRST_DAA] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into(),
+        );
     };
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
     let overrides: OverrideParams = serde_json::from_slice(&fs::read(overrides)?)?;
@@ -202,7 +211,8 @@ fn main() -> Result<()> {
     if (block, state.state_root()) != (pin.block, pin.vesting_state_root) {
         return Err("independent post-state pin differs from the archive tip".into());
     }
-    drop(state);
+    // Keep the authenticated tip for the offline walk only.
+    let history = history_from.map(|first| (first, state, params.clone()));
     let config = ConfigBuilder::new(params).skip_adding_genesis().set_archival().build();
     let (tx, _rx) = async_channel::unbounded();
     audit_log(format_args!("T12 market archive retained tip matched; checking cold startup"));
@@ -228,6 +238,15 @@ fn main() -> Result<()> {
         return Err("archive selected path or commitment differs from pin".into());
     }
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
+    if let Some((first, state, profile)) = history {
+        let statuses = DbStatusesStore::new(db, Empty);
+        let report = lead_history::scan(&consensus, &store, &statuses, &profile, &pin, state, first)?;
+        if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
+            return Err("archive changed during Lead history scan".into());
+        }
+        println!("{report}");
+        return Ok(());
+    }
     if native_only {
         let totals = consensus.t12_pq_native_scope_at_tip_v1(anchor, None)?.totals();
         if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
