@@ -203,6 +203,18 @@ fn first_lead_t12_selected_parent_budget_fold() {
 #[test]
 #[ignore = "requires pinned DAA 33240 parent and old public profile"]
 fn first_lead_t12_selected_parent_ordinary_only() {
+    // The saved observations at 33,229 and 33,278 differ by 98 carves
+    // over 49 DAA. Keep the one-carve baseline and compare that cadence.
+    let slow = ordinary_capacity(1);
+    let recent = ordinary_capacity(2);
+    assert_eq!(slow.0, recent.0, "subsidies must not change block opportunities");
+    assert_eq!(slow.0, 34_948);
+    if let Some(daa) = slow.1 {
+        assert!(recent.1.is_some_and(|faster| faster <= daa));
+    }
+}
+
+fn ordinary_capacity(carves_per_daa: u64) -> (u64, Option<u64>) {
     let (bytes, root, model) = selected_parent_fixture();
     let prior = profile("T12_PRIOR_PROFILE");
     assert!(prior.palw_first_lead_t12.is_none());
@@ -218,7 +230,7 @@ fn first_lead_t12_selected_parent_ordinary_only() {
     assert_eq!(row.pending.as_deref(), Some(&[(model, 20_165_333_013)][..]));
 
     // Freeze the parent bond and verifier capital inputs used by the role budget roll.
-    // Advance the average on each epoch boundary with one reference subsidy per DAA.
+    // Advance the average on each epoch boundary with the given reference carves per DAA.
     // This projects admission capacity only. Real inference, selected blocks, and
     // live role service and capital changes require separate observation.
     let verifier = parent.bond_budget_verifier_capital_v1();
@@ -235,7 +247,7 @@ fn first_lead_t12_selected_parent_ordinary_only() {
     let liability_floor = u128::from(post_final.miner_liability_sompi);
     // Invert the EXEC quote rule ceil(reward * 1,000 / rate) >= liability_floor.
     let minimum_reward = u64::try_from((liability_floor - 1) * rate / 1_000 + 1).unwrap();
-    let quote_liability = |reward| (u128::from(reward) * 1_000).div_ceil(rate);
+    let quote_liability = |reward: u64| (u128::from(reward) * 1_000).div_ceil(rate);
     assert_eq!(minimum_reward, 444_562_014_000);
     assert_eq!(minimum_reward, post_final.max_reward_sompi);
     assert!(quote_liability(minimum_reward - 1) < liability_floor);
@@ -272,7 +284,9 @@ fn first_lead_t12_selected_parent_ordinary_only() {
                 &mut vec![],
             );
         }
-        budget.accrue(price, &mut vec![]);
+        for _ in 0..carves_per_daa {
+            budget.accrue(price, &mut vec![]);
+        }
         let room = budget.model_blocks_available_v1(&model, daa);
         let available = budget.model_available(&model);
         assert!(first_lead::selected_plan(params, &parent, budget, daa, model).unwrap().is_none());
@@ -323,7 +337,7 @@ fn first_lead_t12_selected_parent_ordinary_only() {
         }
     }
     eprintln!(
-        "DAA {boundary} crossed under old profile, fixed parent capital: ordinary block {block_daa:?},          model full reward {model_full_reward_daa:?}, first paid ordinary (DAA, sompi) {first_paid:?},          first full reward ordinary {first_full:?}"
+        "{carves_per_daa} carves per DAA, DAA {boundary} crossed under old profile, fixed parent capital: ordinary block {block_daa:?},          model full reward {model_full_reward_daa:?}, first paid ordinary (DAA, sompi) {first_paid:?},          first full reward ordinary {first_full:?}"
     );
     eprintln!(
         "ordinary EXEC model reward threshold {minimum_reward} sompi, first projected (DAA, room) {exec_reward_room:?}, peak sampled room {peak_reward_room} sompi"
@@ -335,4 +349,5 @@ fn first_lead_t12_selected_parent_ordinary_only() {
     assert!(block_daa.unwrap() <= paid_daa);
     let full_daa = first_full.expect("ordinary full reward capacity within the replay horizon");
     assert!(full_daa >= paid_daa && full_daa >= model_full_reward_daa.unwrap());
+    (block_daa.unwrap(), exec_reward_room.map(|(daa, _)| daa))
 }
