@@ -146,6 +146,23 @@ class InventoryTests(TestCase):
             with self.assertRaisesRegex(ValueError, "reused"):
                 authority.fleet(None, self.inventory, self.expected, copies, self.profile, dict(roleTermsSha256="55"*32), 1)
 
+    def test_selected_fee_check_cannot_clear_custody_holds(self):
+        import testnet12_tb1_selected_funding as selected
+        payers = {b:f"{b+1:02x}"*64 for b in holder.TUNNEL_BONDS}
+        copies = {b:{"operation-policy":holder.canonical({"terms":{"payer":payer}})} for b,payer in payers.items()}
+        def inspected(cli, snapshot, documents, identity, bond, trial, daa):
+            return dict(bond=bond, authorizedSources=[payers[bond]+":0"], selectedSourcesVerified=False)
+        with patch.object(authority, "reconcile", side_effect=inspected), patch.object(
+                selected, "observe", return_value=dict(selectedSourcesVerified=True)) as observe:
+            report = authority.fleet(None, self.inventory, self.expected, copies, self.profile,
+                                     dict(roleTermsSha256="55"*32), 1, clients=[object() for _ in range(4)])
+        self.assertEqual(len(observe.call_args.args[3]), 4)
+        for payer, points in observe.call_args.args[3]:
+            self.assertEqual(points, [payer+":0"])
+        self.assertTrue(report["selectedSourcesVerified"])
+        self.assertEqual(set(report["inventoryHeldBonds"]), set(holder.TUNNEL_BONDS))
+        self.assertFalse(report["paymentAuthorized"] or report["signingAuthorized"])
+
     def test_unsigned_and_bounded_archive(self):
         pairs = [dict(directory="claims", backup="backup")]
         settings = authority.unsigned_settings("01"*64, 1000, pairs, 4, 2, 4096)

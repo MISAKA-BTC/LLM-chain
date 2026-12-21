@@ -20,3 +20,9 @@
 1. **現行資格の照合**　全候補について適用版のgenesis・params・schedule、担当鍵、署名済みの期間・上限、保管・通信と実UTXOを同じ選択点で確認する。初回復旧・4鍵登録・担保・他席と入力を重複させない。旧params等に拘束された委任を新Fenceへ読み替えない。[公開審査](../../scripts/ops/testnet12_tb1_holder_authority.py) 75–116 の対象版は第7期限を368 DAA間隔で検査する。実費・残高や316案の採択を示す検査ではない。
 2. **公開向け継続契約**　R `legacy/continuation.rs` 33–65 は公開genesisを拒否し、H `funding.rs` 1030–1034 はv3で分割指定を拒否する。全候補の事前授権、共同支払の一本化、後継枠保護、累計枠継承は[ADR-0006](../adr/0006-threshold-randomness-and-custody.md) 115–119 で設計採択・未発効。公開用の署名対象、担当順、入力分離、上限・取消を明示して実装・検証し、本人の授権を得る。隔離の配分値を公開既定にしない。[RFC-0006 §9.4](../rfc/0006-tb1-randomness-and-release.md#continuous-handover) 428–444 に従い、新契約の発効前に未採用支払が再受理不能となる合意条件と安全な解放手順を版に固定する。失期やプール消失だけでは解放しない。
 3. **初回復旧の別条件**　RFC-0006 391–402、[RFC-0020](../rfc/0020-devnet-release-and-migration.md#tb1-recovery-tests) 1004–1018、[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md) 123–125 に従い、公開G1識別子・日程・署名条件と発効点を確定する。実履歴の全シフト・予約競合、隔離6世代と第7準備、再起動・再編・復元・IBD、二重払い防止、4席の自動設定・費用委任・保管を照合する。ローカルの資金管理だけを理由に合意変更を要するとは判定しない。
+
+## 公開v3の運転開始前の入力照合
+
+[4席審査](../../scripts/ops/testnet12_tb1_holder_authority.py) に `--funding-ports P0 P1 P2 P3` を渡すと、4本のローカルRPCトンネルを既存の固定peer順で読む。初回復旧とKEY02の5入力は [initial_review](../../scripts/ops/testnet12_tb1_initial_review.py) を使う。ここで追加した検査の対象は各席の継続役務用の明示入力。事前に署名済み文書をCLIで照合し、初回5入力・同意手数料・担保・他席との重複を排除する。各ノードで支払者のアドレス索引、台帳の金額・宛先・成熟、ステーク、PALW拘束、送信待ちを照合し、全取得後に同じpeer、import世代、選択点と仮想親集合を再確認する。
+
+`selectedFunding.selectedSourcesVerified` は観測時の原資だけを示す。手数料の見積充足、既存の署名・予約、分離保管先の後継署名、資料保存、署名許可は独立して確認する。再起動時は消費済み入力を新たな入力に差し替えず、元取引、釣銭、予約journalを正規Holderで照合する。設定・鍵の配置に不足がある場合と分離保管先の運転が未解決の場合、完全審査は終了コード2。読取専用の `--inventory-only` では全席の不足を一覧にする。

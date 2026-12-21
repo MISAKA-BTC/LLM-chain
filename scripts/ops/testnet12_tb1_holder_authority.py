@@ -172,13 +172,13 @@ def inventory_preflight(inventory, expected, identity, trial):
     return dict(report, authorityDocumentsChecked=False, profile=identity)
 
 
-def fleet(cli, inventory, expected, copies, identity, trial, daa):
+def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=None):
     """Never reuse the payer of a different seat or treat a static review as admission."""
     report = inventory_preflight(inventory, expected, identity, trial)
     rows = {s["bond"]: s["snapshot"] for s in inventory["seats"]}
     require(set(copies) == set(rows), "need one authority bundle per seat")
     inputs = set()
-    receipts = []
+    receipts, groups = [], []
     for seat in report["seats"]:
         bond = seat["bond"]
         receipt = reconcile(cli, rows[bond], copies[bond], identity, bond, trial, daa)
@@ -186,6 +186,15 @@ def fleet(cli, inventory, expected, copies, identity, trial, daa):
         require(inputs.isdisjoint(sources), "payer inputs reused across seats")
         inputs.update(sources)
         receipts.append(receipt)
+        if clients is not None:
+            payer = document(copies[bond]["operation-policy"])["terms"]["payer"]
+            groups.append((payer, sources))
+    if clients is not None:
+        from testnet12_tb1_selected_funding import observe
+        observed = observe(clients, expected, identity, groups)
+        report.update(selectedSourcesVerified=observed["selectedSourcesVerified"], selectedFunding=observed)
+        for receipt in receipts:
+            receipt["selectedSourcesVerified"] = True
     return dict(report, authorities=receipts, distinctSources=len(inputs), authorityDocumentsChecked=True)
 
 
@@ -200,7 +209,11 @@ def main(argv=None):
     parser.add_argument("--copies", type=Path)
     parser.add_argument("--cli", type=Path)
     parser.add_argument("--daa", type=int, required=True, help="selected admission DAA for this static review")
+    parser.add_argument("--funding-ports", nargs=4, type=int, help="four local RPC tunnels in inventory order, check starting fee sources")
     args = parser.parse_args(argv)
+    if args.funding_ports and (args.inventory_only or len(set(args.funding_ports)) != 4
+                               or not all(0 < p < 65536 for p in args.funding_ports)):
+        parser.error("funding review requires four distinct ports and full document review")
     raw = args.profile.read_bytes()
     identity, stage = rc.pins(args.original.read_bytes(), raw, args.release.read_bytes())
     trial = document(args.trial.read_bytes())
@@ -220,13 +233,17 @@ def main(argv=None):
             for kind, name in DOCS.items():
                 with (args.copies/f"bond-{bond}"/name).open("rb") as file:
                     copies[bond][kind] = file.read(local.CONFIGS[name]+1)
-        result = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
+        from contextlib import ExitStack, closing
+        from misaka_wrpc_json import WsRpc
+        with ExitStack() as stack:
+            clients = [stack.enter_context(closing(WsRpc(port=p, timeout=60))) for p in args.funding_ports] if args.funding_ports else None
+            result = fleet(args.cli, inventory, peers, copies, identity, report, args.daa, clients=clients)
     result["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
     result["unsignedGeneration"] = {k: report[k] for k in (
         "status", "adopted", "initialScheduleId", "ruleId", "blueAfterResult", "daaAfterStart", "maxShift",
         "blueStride", "daaStride", "serviceSpanDaa", "roleTermsSha256", "initialFeeEstimate", "initialFunding")}
     print(canonical(result).decode())
-    if not args.inventory_only and result["missingConfigCount"]:
+    if not args.inventory_only and result["inventoryHeldBonds"]:
         raise SystemExit(2)
 
 
