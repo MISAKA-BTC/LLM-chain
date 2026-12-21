@@ -71,6 +71,7 @@ impl Testnet12Fence {
         let Some(epoch) = book.header.allocation else { return false };
         epoch.index == (daa - ORIGIN) / SPAN
             && first_exec::pool_at_epoch(book, epoch.index)
+            && first_exec::plans_match(book, epoch.index, daa)
             && first_exec::deduction(book, epoch.index) <= epoch.accrued_sompi
     }
 
@@ -79,7 +80,7 @@ impl Testnet12Fence {
             // The predecessor parameters already commit to the effective
             // post-Final policy. Do not commit the legacy escrow as its price.
             return keyed64(
-                b"MISAKA/Testnet12/first-lead/v4",
+                b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1",
                 &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
             );
         }

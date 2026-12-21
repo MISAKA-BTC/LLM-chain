@@ -12,6 +12,8 @@ T13の暗号方式更新は[RFC-0001 §11](0001-principles-and-governance.md)の
 
 ## 1. 採用経路
 
+**BFT追加予定と初回採掘（採択・未発効）。** 選択台帳が正式な新規モデル提案を受理すると、[RFC-0012 §3.5](0012-bonds-budgets-and-slashing.md#first-paid-exec) に従い初回有償EXEC予算を準備する。運営者の予定表、未確認取引、投票予想を合意入力にしない。予算不足でも投票と市場開設を妨げない。提案中の採掘・支出は禁止する。YES後に登録が必要な案件は元の登録期限まで保全する。NOや失効時の解放は台帳で処理する。個別のJobや報酬に追加決議を求めない。
+
 **新しいモデルを追加・採用する経路は `BFT_DECISION` のみとする。** `KERNEL_AUTO` / `AUTO_APPROVED`による新規成功、全自動検査PASSによる採用、BFTを待たないfallback、timeoutによる採用を廃止する。
 
 kernelへの自動分解・変換・shape推論・資源推定は技術準備として残す。これらを「モデル自動追加」と表示しない。BFT提案の前に自動審査のtimeoutやG-COLL/G-COST/G-USE全PASSを待つ必要はない。

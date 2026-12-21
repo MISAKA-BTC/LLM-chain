@@ -1,6 +1,8 @@
 //! RFC-0012 §3.5. A first EXEC reservation is never a payment.
 //! Auxiliary model rows share the existing journal, undo and carriage.
 use super::*;
+mod plans;
+pub(crate) use plans::{plan_opening, reject_plan};
 use crate::palw_state_v2::PalwChainStateV2;
 type Row = PalwModelBudgetRowV1;
 type Book = PalwBondBudgetStateV1;
@@ -28,6 +30,9 @@ fn row(epoch: u64, id: Hash64, capital: u128) -> Row {
     Row { epoch, weight: PalwAllocationWeightV1::from_le_bytes(id.as_bytes()), capital, reserved_sompi: MARKER }
 }
 pub(super) fn is_record(r: &Row) -> bool {
+    listing_record(r) || plans::auxiliary(r)
+}
+fn listing_record(r: &Row) -> bool {
     matches!(r.reserved_sompi, MARKER | NEW_LISTING)
 }
 fn put_row(b: &mut Book, k: Hash64, r: Row, j: &mut Writes) {
@@ -36,7 +41,7 @@ fn put_row(b: &mut Book, k: Hash64, r: Row, j: &mut Writes) {
     }
 }
 fn entry(b: &Book, id: Hash64) -> Option<Row> {
-    b.models.get(&key(id)).copied().filter(|r| is_record(r) && model(r) == id)
+    b.models.get(&key(id)).copied().filter(|r| listing_record(r) && model(r) == id)
 }
 pub(crate) fn needs_census(b: &Book) -> bool {
     !b.models.contains_key(&pool())
@@ -44,8 +49,11 @@ pub(crate) fn needs_census(b: &Book) -> bool {
 pub(crate) fn pool_at_epoch(b: &Book, epoch: u64) -> bool {
     b.models.get(&pool()).is_some_and(|r| r.reserved_sompi == MARKER && r.epoch == epoch)
 }
+pub(super) fn plans_match(b: &Book, epoch: u64, now: u64) -> bool {
+    plans::valid(b, epoch, now)
+}
 pub(super) fn deduction(b: &Book, epoch: u64) -> u64 {
-    b.models.get(&pool()).filter(|r| is_record(r) && r.epoch == epoch).map_or(0, |r| r.capital as u64)
+    b.models.get(&pool()).filter(|r| r.reserved_sompi == MARKER && r.epoch == epoch).map_or(0, |r| r.capital as u64)
 }
 fn eligible(b: &Book, id: Hash64, epoch: u64) -> bool {
     // A first paid slot has its own previously funded allocation. No
@@ -69,7 +77,8 @@ fn enroll(b: &mut Book, id: Hash64, rank: u64, used: bool, j: &mut Writes) {
 pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes) -> Result<(), &'static str> {
     let rank = position.checked_add(7).ok_or("first EXEC market position overflow")?;
     if !b.models.contains_key(&key(id)) {
-        let mut r = row(rank, id, QUEUED);
+        let held = plans::take(b, id, j)?;
+        let mut r = row(if held == 0 { rank } else { WAIT_READY }, id, held);
         r.reserved_sompi = NEW_LISTING;
         put_row(b, key(id), r, j);
     }
@@ -186,6 +195,7 @@ pub(crate) fn tick(
     if needs_census(b) {
         migrate(b, state, mirror, f, now, cut, j);
     }
+    plans::prune(b, now, |id, anchor| state.first_exec_plan_live(id, anchor, now), j)?;
     let ready = current_ready(state, now).map_err(|_| "invalid selected TB1 service")?;
     advance(b, epoch.index, price, carve, ready, |id| state.model_mining_authorized_at_cut(id, now, cut), j)
 }
@@ -202,7 +212,7 @@ fn advance(
 ) -> Result<(), &'static str> {
     let pk = pool();
     let prior = b.models.get(&pk).copied();
-    if prior.is_some_and(|p| !is_record(&p) || p.epoch > epoch) {
+    if prior.is_some_and(|p| p.reserved_sompi != MARKER || p.epoch > epoch) {
         return Err("first EXEC pool conflict");
     }
     let roll = prior.is_none_or(|p| p.epoch < epoch);
@@ -214,7 +224,8 @@ fn advance(
     // The standby may refill after assignment, including in the same epoch.
     // Bound diversion even if several markets open in a burst.
     let limit = price.checked_mul(first_lead::t12::EXEC_V4_MAX_PRICES).ok_or("first EXEC cap overflow")?;
-    let carve = carve.min(limit.saturating_sub(control.capital as u64));
+    let gross = (control.capital as u64).checked_add(plans::refunded(b, epoch)).ok_or("first EXEC gross overflow")?;
+    let carve = carve.min(limit.checked_sub(gross).ok_or("first EXEC gross exceeds limit")?);
     // Derive the surviving partial reservation before routing this carve.
     // A stale pointer must not skip queued listings when the old owner loses
     // authorization in this very block. Its past debits stay deducted.
@@ -223,7 +234,7 @@ fn advance(
     let mut choice = None;
     let mut awaiting_service = false;
     let mut updates = Vec::new();
-    for (k, r) in b.models.iter().filter(|(_, r)| is_record(r) && r.capital < LAPSED) {
+    for (k, r) in b.models.iter().filter(|(_, r)| listing_record(r) && r.capital < LAPSED) {
         if *k == pk || (r.capital == QUEUED && (!can_start || partial.is_some() || awaiting_service)) {
             continue;
         }
@@ -240,9 +251,8 @@ fn advance(
         } else if !valid || (r.epoch != WAIT_READY && !live(r, epoch)) {
             updates.push((*k, row(epoch, id, LAPSED)));
         } else if !funded(r) {
-            if partial.replace(id).is_some() {
-                return Err("multiple partial first EXEC reservations");
-            }
+            // Independently prepared proposals can transfer partial amounts.
+            partial = Some(partial.map_or(id, |old| std::cmp::min(old, id)));
         } else if !ready && r.epoch == WAIT_READY {
             awaiting_service = true;
         } else if ready && r.epoch == WAIT_READY {
@@ -273,19 +283,16 @@ fn advance(
         }
     }
     let id = model(&control);
-    let take = if awaiting_service {
+    let take = if awaiting_service || id == Hash64::default() {
         0
-    } else if id == Hash64::default() {
-        let n = carve.min(price.checked_sub(bank).ok_or("first EXEC excess bank")?);
-        bank += n;
-        n
     } else if let Some(mut r) = entry(b, id).filter(|r| r.capital > 0 && r.capital < LAPSED && !funded(r)) {
         let target = (r.capital >> 64) as u64;
-        if target != price || bank != 0 {
-            return Err("changed first EXEC price");
-        }
-        let n = carve.min(target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?);
-        r.capital += u128::from(n);
+        if target != price { return Err("changed first EXEC price"); }
+        let need = target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?;
+        let reused = need.min(bank);
+        bank -= reused;
+        let n = carve.min(need - reused);
+        r.capital += u128::from(n + reused);
         if ready && funded(&r) {
             r.epoch = epoch;
         }
@@ -294,7 +301,14 @@ fn advance(
     } else {
         0
     };
-    debit = debit.checked_add(take).ok_or("first EXEC overflow")?;
+    let mut fresh = carve - take;
+    let planned = plans::fill(b, epoch, price, &mut bank, &mut fresh, j)?;
+    if !planned && !awaiting_service && id == Hash64::default() {
+        let n = fresh.min(price.checked_sub(bank).ok_or("first EXEC excess bank")?);
+        bank += n;
+        fresh -= n;
+    }
+    debit = debit.checked_add(carve - fresh).ok_or("first EXEC overflow")?;
     if debit > b.header.allocation.ok_or("missing first EXEC allocation")?.accrued_sompi {
         return Err("first EXEC exceeds worker carve");
     }
@@ -372,10 +386,10 @@ impl PalwBondBudgetStateV1 {
 pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool, limit: usize) -> Option<serde_json::Value> {
     let e = b.header.allocation?;
     let pk = pool();
-    let r = b.models.get(&pk).filter(|r| is_record(r) && r.epoch == e.index)?;
+    let r = b.models.get(&pk).filter(|r| r.reserved_sompi == MARKER && r.epoch == e.index)?;
     let mut items = Vec::new();
     let mut count = 0usize;
-    for (k, record) in b.models.iter().filter(|(_, x)| is_record(x)) {
+    for (k, record) in b.models.iter().filter(|(_, x)| listing_record(x)) {
         if *k == pk {
             continue;
         }
@@ -395,6 +409,7 @@ pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool,
     }
     Some(serde_json::json!({
        "epoch":e.index,"standbySompi":(r.capital>>64) as u64,
+       "planned":plans::view(b)?,"refundedSompi":plans::refunded(b,e.index),
        "deductedSompi":r.capital as u64,"ordinaryAccruedSompi":e.accrued_sompi.saturating_sub(r.capital as u64),
        "truncated":count>items.len(),"count":count,"models":items
     }))
@@ -448,6 +463,7 @@ pub(crate) fn prefunded_listing_for_test(b: &mut Book, id: Hash64, price: u64) {
 mod tests {
     use super::*;
     use crate::tx::TransactionOutpoint;
+    include!("first_exec/planned_tests.rs");
     fn h(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
     }
