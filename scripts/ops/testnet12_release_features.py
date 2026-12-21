@@ -8,7 +8,7 @@ REQUIRED = {"kaspad", "misaka-cli", "misaka-dnsseeder", "kaspa-consensus-core",
             "kaspa-consensus", "misaka-palw-remote"}
 FORBIDDEN = {"private-integration-config", "private-integration-clock", "private-tb1-tir",
              "private-tb1-generation", "rfc12-import-failpoints", "devnet-prealloc",
-             "test-clock", "paid-devnet", "private-paid-fixture"}
+             "test-clock", "test-lattice-windows", "paid-devnet", "private-paid-fixture"}
 
 
 def verify(graph):

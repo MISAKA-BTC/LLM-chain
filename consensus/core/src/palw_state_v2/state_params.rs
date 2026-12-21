@@ -2197,6 +2197,7 @@ impl PalwStateParamsV2 {
 
     /// Isolated clock/court harnesses choose explicit bounded lattice budgets.
     /// Presets and activation records do not use this test-only builder.
+    #[cfg(any(test, feature = "test-lattice-windows"))]
     pub fn with_test_only_lattice_windows_v1(mut self, window_challenge: u64, window_court: u64) -> Result<Self, PalwStateV2Error> {
         if window_challenge == 0 || window_court == 0 {
             return Err(PalwStateV2Error::InvalidParams("every lattice window must be at least one DAA unit"));
