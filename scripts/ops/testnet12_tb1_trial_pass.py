@@ -1,7 +1,9 @@
 """One isolated eight-node pass under the caller's exclusive progress lock.
 
 Keep the existing source, fee, signed original and template checks in
-proposal(row). Keep the session deadline, clock, worker and stop checks in
+proposal(row). It may be called again when additional signed originals
+arrive under the same permit. Its template choice cannot change a live
+permit's anchor. Keep the session deadline, clock, worker and stop checks in
 guard(). tick(stop) waits for the original wall ceiling, calls stop() before
 moving the clock, then advances one bounded interval, synchronizes all clocks
 and waits for the miner. The caller retains the same clock across cancellation.
@@ -20,10 +22,13 @@ import time
 
 import testnet12_tb1_trial_progress as prog
 from testnet12_tb1_trial_empty import EmptyPass
+from testnet12_tb1_trial_fleet import PendingPropagation
 from testnet12_public_fence_preflight import digest64, require
 
 
 WRITE_WAIT_SECONDS = 2.0
+SETTLE_SECONDS = .25
+PROPAGATION_SECONDS = 10.0
 
 
 def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
@@ -67,8 +72,88 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         require(all(proposed.get(k) == v for k, v in late.items()), 'changed late transaction original')
         return batch
 
+    def review_batch(batch, active=None):
+        """Wait on the same parent, with no clock ticks. None means native submission."""
+        deadline = time.monotonic() + PROPAGATION_SECONDS
+        error = 'changed permitted batch' if active else 'different proposed batch'
+        expected = {}
+
+        def remember(rows):
+            seen = {row['transactionId']: row for row in rows}
+            require(len(rows) == len(seen) and all(seen.get(k) == v for k, v in expected.items()), error)
+            expected.update(seen)
+
+        def native_won(exc):
+            # Only pool drain/selection races can yield to a native child.
+            # A witness, conflict, fee or other validation failure must stop.
+            if not active or str(exc) not in (
+                    'different parent before batch', 'changed parent during batch review',
+                    'empty batch or changed parent', 'missing requested heartbeat transaction'):
+                return False
+            return active() or active(required=fleet.fleet(synced=True) != before)
+
+        remember(batch['transactions'])
+        anchor = batch['transactionId']
+        require(digest64(anchor) and anchor in expected, error)
+        while True:
+            if active:
+                if active():
+                    return None
+            else:
+                same_parent()
+                if SETTLE_SECONDS:
+                    time.sleep(SETTLE_SECONDS)
+                same_parent()
+            require(time.monotonic() < deadline, 'TB1 batch did not stabilize')
+            try:
+                current = fleet.pending(before, anchor=anchor)
+            except PendingPropagation:
+                # Pin even leaf-only originals while the hub catches up.
+                seen, _, _ = fleet._observed()
+                if active and active():
+                    return None
+                remember(list(seen.values()))
+                time.sleep(.05)
+                continue
+            except ValueError as exc:
+                if native_won(exc):
+                    return None
+                raise
+            if active and active():
+                return None
+            remember(current['transactions'])
+            if current == batch:
+                return batch
+            require(current == dict(batch, transactions=current['transactions'])
+                    and len(current['transactions']) > len(batch['transactions']), error)
+            # A larger batch needs the caller's complete original and budget
+            # checks. Template ordering may vary between reads. Only the
+            # originally permitted transaction can authorize the native child.
+            if not active:
+                same_parent()
+            try:
+                fresh = proposal(before)
+            except PendingPropagation:
+                time.sleep(.05)
+                continue
+            except ValueError as exc:
+                if native_won(exc):
+                    return None
+                raise
+            if active and active():
+                return None
+            require(fresh is not None and dict(fresh, transactionId=anchor) ==
+                    dict(batch, transactions=fresh['transactions']), error)
+            remember(fresh['transactions'])
+            require(fresh['transactionId'] in expected, error)
+            if not active:
+                anchor = fresh['transactionId']
+            batch = dict(fresh, transactionId=anchor)
+
     same_parent()
     req = proposal(before)
+    if req is not None:
+        req = review_batch(req)
     same_parent()
     persist(intent, dict(before=before, request=req))
     late = {}
@@ -135,6 +220,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 time.sleep(.02)
 
         def stop():
+            nonlocal req
             if active_submission():
                 return True
             observed = fleet.fleet(synced=True)
@@ -154,7 +240,13 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                     late.update(seen)
                     return True
             else:
-                require(fleet.pending(before, anchor=req['transactionId']) == req, 'changed permitted batch')
+                checked = review_batch(req, active_submission)
+                if checked is None:
+                    return True
+                if checked != req:
+                    persist(directory / f"expanded-{parent}-{len(checked['transactions'])}.json",
+                            dict(before=before, request=checked))
+                    req = checked
             return active_submission()
 
         while not stop():
@@ -178,7 +270,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         if empty.cancelled:
             empty.check_cancelled()
             same_parent()
-            req = fresh_proposal(before)
+            req = review_batch(fresh_proposal(before))
             same_parent()
             persist(replacement, dict(before=before, request=req))
             empty.check_cancelled()
@@ -188,7 +280,6 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     if req is not None:
         require(remaining > 0, 'no clock budget left for transaction')
         anchor = req['transactionId']
-        require(digest64(anchor) and fleet.pending(before, anchor=anchor) == req, 'different proposed batch')
         same_parent()
         if empty.cancelled:
             empty.check_cancelled()
@@ -220,6 +311,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             empty.check_submitted(child['sink'])
     else:
         require(child['transactions'] > 1, 'empty child for transaction permit')
+        fleet.inclusion(before, child, req)
         if empty.cancelled:
             require(prog.document(empty.record) == dict(cancelEmpty=parent, daa=empty.daa), 'changed cancellation')
         else:

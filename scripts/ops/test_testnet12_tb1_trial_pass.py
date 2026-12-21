@@ -20,6 +20,7 @@ class PassTest(TestCase):
         self.checked = 0
         self.fleet.check = self.guard
         self.calls = []
+        self.enterContext(patch.object(passes, 'SETTLE_SECONDS', 0))
 
     def guard(self):
         self.checked += 1
@@ -28,7 +29,8 @@ class PassTest(TestCase):
 
     def advance(self, tick, proposal=None):
         def checked(point):
-            self.assertFalse(self.path.exists())
+            if self.path.exists():
+                self.assertIn('transactionId', prog.document(self.path))
             self.calls.append(point['sink'])
             return (proposal or self.fleet.pending)(point)
         return passes.advance_pass(self.fleet, self.directory, self.path, self.row,
@@ -317,3 +319,148 @@ class PassTest(TestCase):
             self.advance(tick)
         self.assertTrue(self.gate.temp.exists())
         self.assertFalse(self.path.exists())
+
+    def test_settle_rechecks_all_originals_before_granting_larger_batch(self):
+        hub = self.fx.nodes[0]
+        hub.pool = [fixtures.entry(i) for i in range(8)]
+        anchor = fixtures.transaction(8)['verboseData']['transactionId']
+        def settle(seconds):
+            self.assertEqual(seconds, .25)
+            self.assertFalse(self.path.exists())
+            hub.pool = [fixtures.entry(i) for i in range(16)]
+        def proposal(point):
+            return self.fleet.pending(point, anchor=anchor if len(hub.pool) == 16 else None)
+        def tick(stop):
+            self.assertEqual(prog.document(self.path)['transactionId'], anchor)
+            self.submit([fixtures.transaction(8)])
+        with patch.object(passes, 'SETTLE_SECONDS', .25), patch.object(passes.time, 'sleep', settle):
+            _, req = self.advance(tick, proposal)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(req['transactions']), 16)
+        self.assertEqual(req['transactionId'], anchor)
+
+    def test_leaf_growth_after_cancel_keeps_same_paid_permit_despite_new_template_first(self):
+        hub = self.fx.nodes[0]
+        original = fixtures.transaction(3)['verboseData']['transactionId']
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            if len(self.calls) == 2:
+                hub.pool = [fixtures.entry(3)]
+            return self.fleet.pending(point, anchor=fixtures.transaction(len(self.calls)+1)['verboseData']['transactionId'])
+        def tick(stop):
+            if len(self.calls) == 1:
+                return self.late(stop)
+            identity = self.path.lstat()
+            self.fx.nodes[-1].pool.append(fixtures.entry(4))
+            def propagate(_):
+                self.assertEqual(self.path.lstat().st_ino, identity.st_ino)
+                hub.pool.append(fixtures.entry(4))
+            with patch.object(passes.time, 'sleep', propagate):
+                self.assertFalse(stop())
+            self.assertEqual(self.path.lstat().st_ino, identity.st_ino)
+            self.assertEqual(prog.document(self.path)['transactionId'], original)
+            self.submit([fixtures.transaction(4), fixtures.transaction(3)])
+        child, req = self.advance(tick, proposal)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(req['transactionId'], original)
+        self.assertEqual(len(self.fleet.inclusion(self.row, child, req)['included']), 2)
+        prior = prog.document(self.directory / f"replacement-{self.row['sink']}.json")
+        self.assertEqual(len(prior['request']['transactions']), 1)
+        self.assertEqual(prog.document(self.directory / f"expanded-{self.row['sink']}-2.json")['request'], req)
+        self.gate_check()
+
+    def test_child_during_hub_propagation_requires_actual_permitted_original(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.fx.nodes[-1].pool = [fixtures.entry(4)]
+            def accept(_):
+                self.submit([fixtures.transaction(3)])
+                self.fx.nodes[0].pool.clear()
+            with patch.object(passes.time, 'sleep', accept):
+                self.assertTrue(stop())
+        child, req = self.advance(tick)
+        self.assertEqual(self.fleet.inclusion(self.row, child, req)['included'], [req['transactionId']])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_child_draining_hub_in_pending_must_contain_original_anchor(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3), fixtures.entry(4)]
+        def tick(stop):
+            pending = self.fleet.pending
+            def drain(point, *, anchor):
+                self.fx.nodes[0].pool.clear()
+                self.submit([fixtures.transaction(4)])
+                return pending(point, anchor=anchor)
+            with patch.object(self.fleet, 'pending', drain):
+                self.assertTrue(stop())
+        def proposal(point):
+            return self.fleet.pending(point, anchor=fixtures.transaction(3)['verboseData']['transactionId'])
+        with self.assertRaisesRegex(ValueError, 'permit transaction absent'):
+            self.advance(tick, proposal)
+        self.assertFalse(self.path.exists())
+
+    def test_leaf_witness_cannot_change_while_waiting_for_hub(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.fx.nodes[-1].pool = [fixtures.entry(4)]
+            def change(_):
+                self.fx.nodes[-1].pool.clear()
+                self.fx.nodes[0].pool.append(fixtures.entry(4, witness='abcd'))
+            with patch.object(passes.time, 'sleep', change):
+                stop()
+        with self.assertRaisesRegex(ValueError, 'changed permitted batch'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+
+    def test_unpropagated_leaf_has_bounded_wait_and_never_reissues(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.fx.nodes[-1].pool = [fixtures.entry(4)]
+            with patch.object(passes.time, 'monotonic', side_effect=range(100)), patch.object(passes.time, 'sleep'):
+                stop()
+        with self.assertRaisesRegex(ValueError, 'did not stabilize'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick)
+
+    def test_recheck_scope_change_during_live_growth_is_fatal(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def proposal(point):
+            req = self.fleet.pending(point)
+            if self.path.exists():
+                req['virtualDaa'] += 1
+            return req
+        def tick(stop):
+            self.fx.nodes[0].pool.append(fixtures.entry(4))
+            stop()
+        with self.assertRaisesRegex(ValueError, 'changed permitted batch'):
+            self.advance(tick, proposal)
+        self.assertFalse(self.path.exists())
+
+    def test_missing_live_anchor_cannot_switch_to_new_template(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.fx.nodes[0].pool = [fixtures.entry(4)]
+            stop()
+        with self.assertRaisesRegex(ValueError, 'missing requested heartbeat'):
+            self.advance(tick)
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(self.path.exists())
+
+    def test_selected_during_reproposal_waits_for_matching_journal(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def proposal(point):
+            if self.path.exists():
+                self.fx.child([fixtures.transaction(3)])
+            return self.fleet.pending(point)
+        def tick(stop):
+            self.fx.nodes[0].pool.append(fixtures.entry(4))
+            def finish(_):
+                self.assertIn('transactionId', prog.document(self.path))
+                self.fx.recorded(dict(parent=self.row['sink'], sink=self.fx.sink))
+            with patch.object(passes.time, 'sleep', finish):
+                self.assertTrue(stop())
+        child, req = self.advance(tick, proposal)
+        self.assertEqual(len(req['transactions']), 1)
+        self.assertEqual(child['sink'], self.fx.sink)
