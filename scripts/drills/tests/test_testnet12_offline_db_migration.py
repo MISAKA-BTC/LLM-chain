@@ -188,7 +188,9 @@ class OfflineMigration(unittest.TestCase):
         first.update(epoch=None, dedicatedDebit=True)
         migration.check_lead_history(report, pin, 110)
         for change in (dict(epoch=2**64-1), dict(epoch=0), dict(dedicatedDebit=False), dict(dedicatedDebit=1),
-                       dict(carryingBlock=first["acceptedBlock"])):
+                       dict(carryingBlock=first["acceptedBlock"]), dict(acceptedBlock=report["priorBlock"]),
+                       dict(acceptedBlock=pin["block"]), dict(blue=pin["blue"]),
+                       dict(acceptedBlock=pin["block"], blue=pin["blue"])):
             counts["earliestAttempt"] = first | change
             with self.subTest(change=change), self.assertRaises(ValueError):
                 migration.check_lead_history(report, pin, 110)

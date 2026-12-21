@@ -154,14 +154,18 @@ pub(super) fn scan(
     // The first DAA may have many selected children. Require an actual
     // predecessor below it, including when an increase skipped that DAA.
     while header.daa_score >= first {
-        if id == pin.genesis || hash(&header) != id || statuses.get(id)? != BlockStatus::StatusUTXOValid {
+        if id == pin.genesis || statuses.get(id)? != BlockStatus::StatusUTXOValid {
             return Err(format!("unverified selected header at {id}").into());
         }
+        let parent_root = kaspa_consensus_core::palw_state_proof_v1::state_root_of_pinned_header_v1(&header, id)
+            .map_err(|e| format!("unverified selected header commitment at {id}: {e:?}"))?;
         let parent = api.get_selected_parent_hash(id)?;
+        if !header.direct_parents().contains(&parent) {
+            return Err(format!("selected parent absent from header at {id}").into());
+        }
         let previous = api.get_header(parent)?;
         let (root, delta) = store.delta_of_retained_v1(id).map_err(|e| format!("missing or unreadable delta at {id}: {e}"))?;
-        if hash(&previous) != parent
-            || previous.blue_score >= header.blue_score
+        if previous.blue_score >= header.blue_score
             || previous.daa_score > header.daa_score
             || root != state.state_root()
             || state.last_point() != Some(&delta.point)
@@ -170,13 +174,14 @@ pub(super) fn scan(
             return Err(format!("inconsistent selected delta at {id}").into());
         }
         history.observe(&delta).map_err(|e| format!("Lead history at {id}: {e}"))?;
-        borsh::to_writer(&mut stream, &(id, parent, root))?;
+        borsh::to_writer(&mut stream, &(delta.point, parent, root))?;
         borsh::to_writer(&mut stream, &delta.entries)?;
         state = state.into_delta_v1(&delta, &bundle.state, true).map_err(|e| format!("undo at {id}: {e:?}"))?;
-        if kaspa_consensus_core::palw_state_proof_v1::state_root_of_pinned_header_v1(&header, id).ok()
-            != Some(palw_committed_state_root_v2(&state, params))
-            || state.last_point().map(|p| p.block).unwrap_or(pin.genesis) != parent
-        {
+        let matches_parent = match state.last_point() {
+            Some(p) => (p.block, p.daa_score, p.blue_score) == (parent, previous.daa_score, previous.blue_score),
+            None => parent == pin.genesis,
+        };
+        if !matches_parent || parent_root != palw_committed_state_root_v2(&state, params) {
             return Err(format!("unverified selected predecessor of {id}").into());
         }
         id = parent;
@@ -185,6 +190,11 @@ pub(super) fn scan(
         if n % 256 == 0 {
             audit_log(format_args!("Lead history checked {n} deltas, next {id} DAA {}", header.daa_score));
         }
+    }
+    // The loop validates each included header once. The boundary parent
+    // has no in-range delta, so verify its identity separately.
+    if hash(&header) != id {
+        return Err("unverified Lead history predecessor".into());
     }
     let models: Vec<_> = history.models.iter().map(|(id, counts)| json!({"model":id, "counts":counts})).collect();
     Ok(json!({

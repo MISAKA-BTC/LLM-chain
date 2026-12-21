@@ -713,6 +713,10 @@ def check_lead_history(report, pin, first_daa):
              and 0 < count(earliest, "blue") <= pin["blue"], "invalid earliest Attempt")
         for key in ("claim", "class", "acceptedBlock", "carryingBlock"):
             exact_hex(earliest.get(key), 128, key)
+        at_tip = earliest["acceptedBlock"] == pin["block"]
+        need((earliest["blue"] == pin["blue"]) == at_tip and (not at_tip or earliest["daa"] == pin["daa"])
+             and earliest["acceptedBlock"] != prior and (at_tip or blocks > 1),
+             "earliest Attempt conflicts with the selected interval")
         need(type(earliest.get("dedicatedDebit")) is bool and "epoch" in earliest,
              "missing Lead history debit type")
         if earliest["dedicatedDebit"]:
