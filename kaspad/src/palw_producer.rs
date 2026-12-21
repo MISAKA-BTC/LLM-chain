@@ -2133,12 +2133,17 @@ impl PalwProducerService {
             let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor,
                 &mut projection_retry, required_source, None, None).await;
             let network_lost = self.network_draw_lost.load(std::sync::atomic::Ordering::Relaxed);
-            self.flow_context.update_palw_runtime(|r| record_attempt_v1(r, draws, network_lost, produced, &outcome));
+            self.flow_context.update_palw_runtime(|r| {
+                record_attempt_v1(r, draws, network_lost, produced, &outcome);
+                if facts.is_base_class && model_one && matches!(&outcome, Ok(Some(_))) {
+                    let submitted = std::time::Instant::now();
+                    last_floor_submission = Some(submitted);
+                    let interval = std::time::Duration::from_millis(self.consensus_config.params.target_time_per_block());
+                    r.begin_base_cadence(submitted, interval);
+                }
+            });
             match outcome {
                 Ok(Some((hash, claim))) => {
-                    if facts.is_base_class && model_one {
-                        last_floor_submission = Some(std::time::Instant::now());
-                    }
                     draws += 1;
                     produced += 1;
                     if facts.bond_class_share.is_some() {
