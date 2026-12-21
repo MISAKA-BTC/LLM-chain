@@ -520,7 +520,17 @@ impl VirtualStateProcessor {
             if !params.palw_tb1_common_roles_active_at(daa) || warm_virtual.ghostdag_data.selected_parent != *tip {
                 return None;
             }
-            self.with_carrier_history(state, |history| role_release::Window::selected(params, state, history, *tip, daa, &warm_virtual.accepted_tx_ids))
+            self.with_carrier_history(state, |history| {
+                role_release::Window::selected(
+                    params,
+                    state,
+                    history,
+                    *tip,
+                    warm_virtual.ghostdag_data.blue_score,
+                    daa,
+                    &warm_virtual.accepted_tx_ids,
+                )
+            })
         });
         let freeze_window = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             let daa = warm_virtual.daa_score;
