@@ -176,3 +176,35 @@ class Census(TestCase):
         a["sequence"] = 2
         with self.assertRaisesRegex(ValueError, "assignment"):
             audit()
+
+    def test_rc3_overlay_rechecks_all_peers_after_slowest_response(self):
+        import json
+        from unittest.mock import patch
+        from testnet12_first_lead import prepare_rc3_overlay
+        from testnet12_mad2_models import REFERENCE
+        ids = sorted(row["classId"] for row in json.loads(REFERENCE.read_bytes())["classes"])
+        obs = self.observations()
+        for _, snap in obs:
+            snap["parents"] = ["cc"*64]
+        peers = [p for p, _ in obs]
+        rule = candidate(obs, self.roster, self.prior)
+        def pin(i, _):
+            peer, snap = obs[i]
+            return peer, snap["point"], snap["parents"]
+        profile = b'{"palw_mad2_first":{"activation_daa":32101}}'
+        with patch("testnet12_tb1_rc3.pins", return_value=(self.prior, {})), \
+             patch("testnet12_first_lead.observe_fleet", return_value=(rule, obs)) as reader, \
+             patch("testnet12_paid_producer._pin", side_effect=pin) as verify:
+            def run():
+                return prepare_rc3_overlay(range(4), peers, b"", profile, b"")
+            raw, record = run()
+            reader.assert_called_once_with(range(4), peers, ids, self.prior)
+            self.assertEqual(verify.call_count, 4)
+            self.assertEqual(json.loads(raw), dict(json.loads(profile), palw_first_lead_t12=rule))
+            self.assertFalse(record["deploymentAuthorized"] or record["signingAuthorized"])
+            verify.side_effect = lambda i, p: (*pin(i, p)[:2], [] if i == 0 else obs[i][1]["parents"])
+            with self.assertRaisesRegex(ValueError, "changed after census"):
+                run()
+            obs[0][1]["point"]["nowDaa"] = rule["activation_daa"]
+            with self.assertRaisesRegex(ValueError, "already at Fence"):
+                run()

@@ -171,3 +171,37 @@ def audit_legacy_roll(before, after, roster, predecessor):
                 observedDaa=daa, nextEpochDaa=FIRST_FROM+SPAN, evidence=evidence,
                 selectedAncestryConfirmed=False, lifetimeNonUseConfirmed=False,
                 migrationAuthorized=False)
+
+
+def prepare_rc3_overlay(clients, expected, original, profile, release):
+    """Build only from a fresh RC3 census. Output is unsigned and not a cutover authorization."""
+    from concurrent.futures import ThreadPoolExecutor
+    from hashlib import sha256
+    from testnet12_mad2_first_preflight import document
+    from testnet12_mad2_models import REFERENCE
+    from testnet12_mad2_payments import canonical
+    from testnet12_paid_producer import _pin
+    from testnet12_tb1_rc3 import pins
+
+    predecessor, _ = pins(original, profile, release)
+    roster = sorted(row["classId"] for row in document(REFERENCE.read_bytes())["classes"])
+    rule, reads = observe_fleet(clients, expected, roster, predecessor)
+    prev = document(profile)
+    require("palw_first_lead_t12" not in prev, "first Lead already configured")
+    raw = canonical(dict(prev, palw_first_lead_t12=rule))
+    point = reads[0][1]["point"]
+    require(point["nowDaa"] < rule["activation_daa"], "candidate already at Fence")
+
+    # Each reader checked its own tip. Repeat after the slowest reader completed
+    # to catch a reorg, restart or parent-set change on an earlier responder.
+    def recheck(peer, read):
+        who, cp, parents = _pin(peer, predecessor)
+        expected_peer, snapshot = read
+        require(same(who, expected_peer) and same(cp, snapshot["point"])
+                and same(sorted(parents), snapshot["parents"]), "fleet changed after census")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(recheck, clients, reads))
+    return raw, dict(observations=reads, rule=rule, profileSha256=sha256(raw).hexdigest(),
+                     priorProfileSha256=sha256(profile).hexdigest(), selectedBlock=point["block"],
+                     deploymentAuthorized=False, signingAuthorized=False)
