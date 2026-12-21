@@ -754,7 +754,12 @@ impl Exchange {
     )->io::Result<Option<Transaction>> {
         let protected = self.fast_cycle.as_ref().map(|w|w.protected_job_sources()).unwrap_or_default();
         let Some(worker)=&mut self.minimal_review else{return Ok(None)};
+        // The allocation's inclusion window was checked against a particular
+        // candidate. A merge can change that candidate without changing tip.
+        let generation = native.palw_producer_read_generation_v1();
         let Some(packet)=worker.fundable_packet(native,tip,epoch)? else{return Ok(None)};
+        let clock = CandidateGuard::for_packet(&packet.payload, generation)?;
+        clock.check(native)?;
         let Some(fees)=&mut self.fees else{return Ok(None)};
         let worker_policy=worker.id();
         // A P2/fast-cycle fee token does not authorize this new carrier purpose.
@@ -767,8 +772,10 @@ impl Exchange {
         let binding=borsh::to_vec(&(b"MISAKA/minimal-review-funded/v2".as_slice(),
             config.params.genesis.hash,config.params.consensus_params_id(),config.params.consensus_schedule_id(),
             worker_policy,&packet,point,&entry,fees.cap,prepared.unsigned_transaction()))?;
-        policy.reserve(&self.root,config,autonomy_policy::reservation(action,&binding,&[(point,entry.clone())],source_class,
-            &prepared,tip,epoch,native.get_virtual_daa_score())?)?;
+        let reservation = autonomy_policy::reservation(action,&binding,&[(point,entry.clone())],source_class,
+            &prepared,tip,epoch,native.get_virtual_daa_score())?;
+        clock.check(native)?;
+        policy.reserve(&self.root,config,reservation)?;
         let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-funded-{action}.borsh"),
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
@@ -777,7 +784,8 @@ impl Exchange {
                     ||worker.disposition(native,tip,epoch,&packet.payload,true)?!=super::minimal_review::Disposition::Ready {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native,tip,epoch)
+                handover_votes::current(native,tip,epoch)?;
+                clock.check(native)
             })?;
         policy.note_signed_change(&self.root,action,&tx)?;
         Ok(Some(tx))
@@ -1755,7 +1763,8 @@ impl CandidateGuard {
         let clock_bound = [b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
             b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
             common_keys::TAG, common_keys::SPLIT_TAG, common_keys::EVENT_TAG, common_keys::SCHEDULE_TAG,
-            ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG]
+            ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG,
+            kaspa_consensus_core::palw_minimal_review_v1::APPROVAL_TAG]
             .iter().any(|tag| packet.starts_with(*tag));
         if !clock_bound { return Ok(Self(None)); }
         generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::Unsupported.into())
@@ -1867,6 +1876,28 @@ mod tests {
             assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
+    }
+
+    #[test]
+    fn minimal_approval_cannot_cross_a_candidate_change_before_dispatch() {
+        use kaspa_consensus_core::palw_minimal_review_v1::{APPROVAL_TAG, miner::MINER_ADMISSION_TAG};
+        struct View(Option<u64>);
+        impl ConsensusApi for View {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.0 }
+        }
+        let mut payload = APPROVAL_TAG.to_vec();
+        payload.extend_from_slice(b"retained approval");
+        assert!(CandidateGuard::for_packet(&payload, None).is_err());
+        // A collector can retain its exact bytes. Its earlier eligibility
+        // cannot survive a generation change during fee or journal I/O.
+        let before = CandidateGuard::for_packet(&payload, Some(7)).unwrap();
+        before.check(&View(Some(7))).unwrap();
+        for next in [Some(8), None] {
+            assert_eq!(before.check(&View(next)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        let rechecked = CandidateGuard::for_packet(&payload, Some(8)).unwrap();
+        rechecked.check(&View(Some(8))).unwrap();
+        assert!(CandidateGuard::for_packet(MINER_ADMISSION_TAG, None).unwrap().check(&View(None)).is_ok());
     }
 
     #[test]
