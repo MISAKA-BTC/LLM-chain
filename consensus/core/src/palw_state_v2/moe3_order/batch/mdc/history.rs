@@ -244,6 +244,14 @@ fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
     Ok(approved)
 }
 
+pub(super) fn migrated(r: &PalwKernelRouteStateV1, trial: Trial) -> Checked<bool> {
+    let Some(book) = for_route(r)? else { return Ok(false) };
+    if trial != book.trial || r.aux_row::<Anchor>(TABLE, CUT) != Some(book.anchor()) {
+        return Err(BAD);
+    }
+    Ok(true)
+}
+
 pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
     if key == CUT {
         Some(Anchor::scan_native_wire_v1(f))
@@ -358,7 +366,9 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Check
     }
     let marked = r.aux.contains_key(&(TABLE, CUT.to_vec()));
     let Some(book) = for_route(r)? else { return Ok(()) };
-    let Some((start, current, p)) = clock else { return if marked || debt::present(r) { Err(BAD) } else { Ok(()) } };
+    let Some((start, current, p)) = clock else {
+        return if marked || debt::present(r) || rolling::credits::present(r) { Err(BAD) } else { Ok(()) };
+    };
     restore_book(r, book, start, current, p)
 }
 fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u64, p: Profile) -> Checked<()> {

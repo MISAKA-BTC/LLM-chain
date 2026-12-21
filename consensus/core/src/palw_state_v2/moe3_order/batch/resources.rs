@@ -35,6 +35,11 @@ impl Profile {
             return None;
         }
         let extra = u64::from(migration) * (1 + 2 + u32::BITS as u64);
+        // One immutable confirmation row for up to 256 (DAA, receipt)
+        // pairs. Allow two copies including framing, in addition to the
+        // existing rolling journal and the 35 fixed-size migration rows.
+        let batch = u64::from(migration);
+        let history_bytes = extra * 1024 + batch * 40 * 1024;
         // v6: at most n incoming actions plus n previously live orders.
         // Every fill retires a maker or the incoming order. Thus <=2n
         // fills including partial fills. Also bound clock/phase writes for
@@ -43,10 +48,10 @@ impl Profile {
         let q = Budget {
             orders: n,
             signature_checks: n * 2,
-            max_price_probes: probes + fixed * 5000 + extra * 8 + staged * (256 * 40 + n * 8),
-            workspace_bytes: 65536 + n * 16384 + fixed * 524288 + extra * 1024 + staged * (262144 + n * 8192),
-            delta_bytes: n * 16384 + fixed * 393216 + extra * 1024 + staged * (262144 + n * 16384),
-            changed_keys: n * 32 + fixed * 280 + extra + staged * (512 + n * 32),
+            max_price_probes: probes + fixed * 5000 + extra * 8 + batch * 256 + staged * (256 * 40 + n * 8),
+            workspace_bytes: 65536 + n * 16384 + fixed * 524288 + history_bytes + staged * (262144 + n * 8192),
+            delta_bytes: n * 16384 + fixed * 393216 + history_bytes + staged * (262144 + n * 16384),
+            changed_keys: n * 32 + fixed * 280 + extra + batch + staged * (512 + n * 32),
         };
         (q.signature_checks <= 512
             && q.max_price_probes <= 90_000
@@ -136,8 +141,8 @@ fn mdc24_migration_reserves_debt_even_with_full_burn_retirement() {
     };
     let fresh = p.budget(8).unwrap();
     let reserved = p.budget_with_history(8, true).unwrap();
-    assert_eq!(reserved.changed_keys, fresh.changed_keys + 35);
-    assert_eq!(reserved.delta_bytes, fresh.delta_bytes + 35 * 1024);
+    assert_eq!(reserved.changed_keys, fresh.changed_keys + 36);
+    assert_eq!(reserved.delta_bytes, fresh.delta_bytes + 75 * 1024);
     let mut limits = MarketLimitsV1 {
         max_blocks: 100,
         max_orders: 8,

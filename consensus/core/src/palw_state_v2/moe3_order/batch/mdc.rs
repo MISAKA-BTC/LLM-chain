@@ -239,7 +239,7 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
         return Ok(());
     }
     if trial.rolling() {
-        return rolling::mature(builder, trial, now, ready);
+        return rolling::mature(builder, trial, now, daa, bound, ready);
     }
     let (mut ledger, mut n) = replay(r, trial, now)?;
     for item in ready {
