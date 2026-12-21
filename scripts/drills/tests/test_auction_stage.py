@@ -36,6 +36,32 @@ class Stage(unittest.TestCase):
         self.report = dict(base, auction=dict(contract="listing-clob-v1", period=None, orders=self.orders,
                            elapsedMs=111+40*SPAN, rules=dict(lotAtoms="1")))
 
+    def test_committed_book_and_listing_share_one_fee_contract(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        snap = self.report["auction"]
+        audit()  # historical capture without either field
+        snap["burnOnly"] = False
+        with self.assertRaisesRegex(ValueError, "fee schedule"):
+            audit()
+        self.market["burnOnly"] = False
+        audit()
+        del snap["burnOnly"]
+        with self.assertRaisesRegex(ValueError, "fee schedule"):
+            audit()
+        for book, listing in [(False, True), (True, False), (0, False), (False, 0), (None, None)]:
+            snap["burnOnly"], self.market["burnOnly"] = book, listing
+            with self.assertRaisesRegex(ValueError, "fee schedule"):
+                audit()
+        snap["burnOnly"] = self.market["burnOnly"] = True
+        with self.assertRaisesRegex(ValueError, "trading fees"):
+            audit()  # matching flags cannot authorize a legacy creator payout
+        self.orders[h(10)].update(grossSompi=9500, burnSompi=475, creatorSompi=0)
+        self.orders[h(11)]["creatorSompi"] = 0
+        for row in self.orders.values():
+            row["fills"][0].update(sellerNetSompi=9025, burnSompi=975, creatorSompi=0)
+        audit()
+
     def test_selected_market_must_match_the_committing_child(self):
         view = {key: self.quote[key] for key in ("selected", "root", "paramsId", "daa")}
         view["market"] = self.market
