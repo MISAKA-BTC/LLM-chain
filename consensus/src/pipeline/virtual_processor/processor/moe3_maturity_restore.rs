@@ -25,6 +25,7 @@ impl VirtualStateProcessor {
         }
         self.check_pq_restored_state(sink, &state)
             .map_err(|fault| bad(&fault.into_rule_error_v1().to_string()))?;
+        self.validate_first_exec_checkpoint_v4(&state).map_err(|e| bad(&e.to_string()))?;
         state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| bad(&e.to_string()))?;
         self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| bad(&e.to_string()))?;
         if self.gc2_template_security_parent(&virtual_state)? != sink { return Err(bad("GC2 cold restore execution base changed")); }
@@ -53,6 +54,7 @@ impl VirtualStateProcessor {
             ));
         }
         drop(store);
+        self.validate_first_exec_checkpoint_v4(&state).map_err(|e| unavailable(e.to_string()))?;
         state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| unavailable(e.to_string()))?;
         self.restore_minimal_gc2_activation_history_v1(&state).map_err(|e| unavailable(e.to_string()))?;
         if let Some(profile) = state.last_point().and_then(|p| self.native_redemption_params_v33.isolated_gc2_profile_at(p.daa_score)) {

@@ -58,6 +58,22 @@ impl Testnet12Fence {
         self.activation_daa >= FROM
     }
 
+    /// The first active block journals the pool even when no market qualifies.
+    /// Accepting a later snapshot without it would run the census again.
+    pub fn exec_checkpoint_matches(&self, daa: u64, book: Option<&PalwBondBudgetStateV1>) -> bool {
+        if !self.exec_v4() {
+            return true;
+        }
+        if daa < self.activation_daa {
+            return book.is_none_or(first_exec::needs_census);
+        }
+        let Some(book) = book else { return false };
+        let Some(epoch) = book.header.allocation else { return false };
+        epoch.index == (daa - ORIGIN) / SPAN
+            && first_exec::pool_at_epoch(book, epoch.index)
+            && first_exec::deduction(book, epoch.index) <= epoch.accrued_sompi
+    }
+
     pub fn id(&self) -> Hash64 {
         if self.exec_v4() {
             // The predecessor parameters already commit to the effective
@@ -123,6 +139,9 @@ impl Testnet12Fence {
             && !prior.palw_annual_catalog_activations_v1().contains(&self.activation_daa)
             && self.prior_params == prior.consensus_params_id()
             && self.prior_schedule == prior.consensus_schedule_id()
+            // A later ROLE release cannot identify the writer immediately
+            // before V4. A simultaneous generation was already stripped.
+            && (!self.exec_v4() || self.prior_params == prior.consensus_params_id_at_role_cut(self.activation_daa - 1))
             && self.canonical()
             && bundle.state.first_lead_testnet12.as_ref() == Some(self)
             && bundle.state.first_lead_policy == Some(card)
@@ -348,7 +367,37 @@ mod tests {
     }
 
     #[test]
+    fn first_lead_t12_v4_checkpoint_uses_snapshot_epoch_and_never_restarts_migration() {
+        let p = palw_t12_shipped_params();
+        let f = exec_fence(&p, FROM + 100);
+        let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+        let mirror = bundle.state.bond_budget().unwrap();
+        let mut book = PalwBondBudgetStateV1::new(ORIGIN, &mirror.policy);
+        let allocation = mirror.allocation_at(FROM).unwrap();
+        book.roll_epoch_v3(allocation, FIRST, FROM, |_| (0, false), &BTreeMap::new(), |_, amount| amount, &mut vec![]);
+        let at = f.activation_daa;
+        assert!(f.exec_checkpoint_matches(at - 1, Some(&book)));
+        assert!(f.exec_checkpoint_matches(0, None));
+        assert!(!f.exec_checkpoint_matches(at, None));
+        assert!(!f.exec_checkpoint_matches(at, Some(&book)));
+        assert!(fence(&p).exec_checkpoint_matches(at, Some(&book)));
+        let state = PalwChainStateV2::genesis();
+        book.accrue(1, &mut vec![]);
+        first_exec::tick(&mut book, &state, mirror, f, 1, at, None, 1, &mut vec![]).unwrap();
+        assert!(!f.exec_checkpoint_matches(at - 1, Some(&book)));
+        assert!(f.exec_checkpoint_matches(at, Some(&book)));
+        assert!(f.exec_checkpoint_matches(FROM + SPAN - 1, Some(&book)));
+        assert!(!f.exec_checkpoint_matches(FROM + SPAN, Some(&book)));
+        let mut wrong = book.clone();
+        wrong.header.allocation.as_mut().unwrap().accrued_sompi = 0;
+        assert!(!f.exec_checkpoint_matches(at, Some(&wrong)));
+        book.header.allocation.as_mut().unwrap().index += 1;
+        assert!(!f.exec_checkpoint_matches(FROM + SPAN, Some(&book)));
+    }
+
+    #[test]
     fn first_lead_t12_v4_and_tb1_share_only_same_height_predecessors() {
+        use crate::config::params::{CommonRoleReleaseV2, OverrideParams};
         use crate::palw_tb1::{common_role::handover::generation::Rules, mad2_first::FirstEnrollmentV1};
         let (mut prior, enrollment) = crate::palw_tb1::mad2_first::fixture();
         // The test Court pays one sompi. A four-sompi liability is covered
@@ -364,6 +413,18 @@ mod tests {
         next.validate_palw_v2().unwrap();
         assert_eq!(next.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
         assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
+        let mut future = prior.clone();
+        future.palw_common_role_release_v2 = Some(CommonRoleReleaseV2 {
+            genesis: prior.genesis.hash,
+            prior_params_id: prior.consensus_params_id(),
+            prior_schedule_id: prior.consensus_schedule_id(),
+            activation_daa: at + 1,
+        });
+        let early = exec_fence(&future, at);
+        let mut reversed = future.clone();
+        reversed.palw_first_lead_t12 = Some(early);
+        reversed.sync_palw_bond_budget_v1();
+        assert!(!early.valid(&reversed, &future));
         for (delay, base, wrong) in [(0, &prior, &next), (100, &next, &prior)] {
             let rules = Rules {
                 prior_params: base.consensus_params_id(),
@@ -379,6 +440,10 @@ mod tests {
             combined.validate_palw_v2().unwrap();
             assert_eq!(combined.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
             assert_eq!(combined.consensus_params_id_at_role_cut(at + delay - 1), rules.prior_params);
+            let json = serde_json::to_vec(&OverrideParams::from(combined.clone())).unwrap();
+            let loaded = palw_t12_shipped_params().override_params(serde_json::from_slice(&json).unwrap()).unwrap();
+            assert_eq!(loaded.consensus_params_id(), combined.consensus_params_id());
+            assert_eq!(loaded.consensus_schedule_id(), combined.consensus_schedule_id());
             combined.palw_tb1_generation = Some(Rules { prior_schedule: wrong.consensus_schedule_id(), ..rules });
             assert!(combined.validate_palw_v2().is_err());
         }

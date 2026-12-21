@@ -73,6 +73,14 @@ pub(super) struct NativeRulesets {
 impl NativeRulesets {
     pub(super) fn new(params: &Params) -> Self {
         let mut cuts = Vec::new();
+        // These are independent writer boundaries even when they ship
+        // together. A grouped TB1/EXEC fence shares a single predecessor.
+        if let Some(stage) = params.palw_t12_model_authority {
+            cuts.push(stage.activation_daa);
+        }
+        if let Some(stage) = params.palw_first_lead_t12 {
+            cuts.push(stage.activation_daa);
+        }
         if let Some(rules) = params.palw_tb1_generation {
             cuts.push(rules.activation_daa);
         }
@@ -94,6 +102,7 @@ impl NativeRulesets {
             cuts.push(release.activation_daa);
         }
         cuts.sort_unstable();
+        cuts.dedup();
         let before = cuts.into_iter().filter_map(|cut| {
             cut.checked_sub(1).map(|daa| (cut, params.consensus_params_id_at_role_cut(daa)))
         }).collect();
@@ -1161,6 +1170,80 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_rulesets_match_first_exec_and_tb1_writers_before_and_after_reorg() {
+        use kaspa_consensus_core::{
+            config::params::palw_t12_shipped_params,
+            palw_bond_budget_v1::first_lead::{ExecHistory, Testnet12Fence},
+            palw_tb1::{common_role::handover::generation::Rules, exec_registration::PostFinalPolicy, mad2_profile::t12::Fence},
+        };
+        // Identity lookup fixture only. Configuration admission is checked in
+        // first_lead_t12_v4_and_tb1_share_only_same_height_predecessors.
+        let h = Hash64::from_u64_word;
+        let mut prior = palw_t12_shipped_params();
+        prior.palw_post_final_policy = Some(PostFinalPolicy {
+            from_daa: 24_618,
+            notice_width_daa: 3_783,
+            miner_liability_sompi: 1_778_248_056_000,
+            panel_liability_sompi: 1,
+            max_reward_sompi: 444_562_014_000,
+            deferred_award: None,
+        });
+        let at = 33_620;
+        let first = Testnet12Fence {
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+            genesis: prior.genesis.hash,
+            activation_daa: at,
+            openings: [Some((9, h(1))), None, None, None, None, None, None],
+            exec_history: Some(ExecHistory { through_daa: at - 100, selected_block: h(2), census: h(3), unused_mask: 1 }),
+        };
+        for tb1 in [None, Some(at - 1), Some(at), Some(at + 1)] {
+            let mut next = prior.clone();
+            if tb1.is_none_or(|cut| cut >= at) {
+                next.palw_first_lead_t12 = Some(first);
+                next.sync_palw_bond_budget_v1();
+            }
+            if let Some(cut) = tb1 {
+                let base = if cut > at { &next } else { &prior };
+                next.palw_tb1_generation = Some(Rules {
+                    prior_params: base.consensus_params_id(),
+                    prior_schedule: base.consensus_schedule_id(),
+                    genesis: base.genesis.hash,
+                    activation_daa: cut,
+                    max_shift: 3,
+                    blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
+                    daa_after_start: [[100, 110], [112, 120], [160, 185]],
+                });
+                if cut < at {
+                    next.palw_first_lead_t12 = Some(Testnet12Fence {
+                        prior_params: next.consensus_params_id(),
+                        prior_schedule: next.consensus_schedule_id(),
+                        ..first
+                    });
+                    next.sync_palw_bond_budget_v1();
+                }
+            }
+            next.palw_t12_model_authority = Some(Fence {
+                genesis: next.genesis.hash,
+                activation_daa: at + 2,
+                prior_params: next.consensus_params_id(),
+                prior_schedule: next.consensus_schedule_id(),
+            });
+            let cached = NativeRulesets::new(&next);
+            assert_eq!(cached.before.iter().filter(|(cut, _)| *cut == at).count(), 1);
+            assert_eq!(cached.at(at - 2), prior.consensus_params_id());
+            for daa in [at - 2, at - 1, at, at + 1, at + 2, at - 1, at] {
+                let writer = next.consensus_params_id_at_role_cut(daa);
+                assert!(cached.matches(writer, || Some(daa)));
+                assert!(!cached.matches(writer, || None));
+                if daa < at + 2 {
+                    assert!(!cached.matches(next.consensus_params_id(), || Some(daa)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn native_rulesets_follow_the_writer_across_staged_cuts_and_rollback() {
