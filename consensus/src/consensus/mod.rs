@@ -2515,9 +2515,9 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_tb1_epoch_start_payload(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<Option<Vec<u8>>> {
-        use kaspa_consensus_core::palw_tb1::{common_role::handover::{Handover, TAG, authorization::Statement}, stage_capacity::Allocation};
+        use kaspa_consensus_core::palw_tb1::{common_role::handover::{Handover, TAG, authorization::Statement, restart}, stage_capacity::Allocation};
         self.with_gc2_candidate_clock(tip, |blue, daa| {
-            self.read_holder_state(tip, |state,_| {
+            self.read_funded_tb1_state(tip, |state, unspent| {
                 if state.last_point().is_none_or(|point| point.block != tip) { return Ok(None); }
                 let Some(parent_authority) = state.tb1_cohort_authority(assignment)? else {return Ok(None)};
                 let Some([successor,authority,_]) = state.tb1_cohort_successor(parent_authority)? else {return Ok(None)};
@@ -2528,7 +2528,13 @@ impl ConsensusApi for Consensus {
                 borsh::to_writer(&mut bytes,&opening)?;
                 let Some(receipt) = Handover::open(state,BlockHash::default(),tip,blue,daa,&bytes)? else {return Ok(None)};
                 let Some(duty) = state.tb1_common_service_duty(successor).map_err(std::io::Error::other)? else {return Ok(None)};
+                // A retained certificate authenticates the original plan. After an
+                // outage any of the four service lots may no longer be backed.
+                // Check them against the same selected parent as the receipt.
                 if receipt.assignment != successor || receipt.epoch_number != statement.generation
+                    || !restart::all_seats_backed(|seat| {
+                        state.tb1_mining_duty_backed(successor, seat, daa, &mut *unspent).map_err(std::io::Error::other)
+                    })?
                     || Allocation::check(&self.config.params,state,successor,&receipt.plan,blue,daa,duty.evidence_until_exclusive)?.is_none() {
                     return Ok(None);
                 }

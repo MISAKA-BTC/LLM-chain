@@ -32,8 +32,45 @@ class Startup(TestCase):
         self.assertEqual(route(self.view, 101, 199)["reason"], "HistoryUnavailable")
         for phase, expected in (("ScheduleRefused", "Hold"), ("CertificateExpired", "Hold"),
                                 ("WaitingForService", "RestoreOriginal"), ("RecheckSuccessorStart", "ReviewSuccessor")):
-            self.view["currentGeneration"] = dict(assignment="b", stage=phase, signingAuthorized=False)
+            self.generation(phase, start=200 if phase == "WaitingForService" else 199)
             self.assertEqual(route(self.view, 101, 199)["stage"], expected)
+
+    def generation(self, phase, start=199):
+        current = dict(assignment="b"*128, generation=2, stage=phase, signingAuthorized=False, roleDeadlineExclusiveDaa=199,
+                       successor=dict(assignment="c"*128, authority="d"*128, resultBlock="e"*128,
+                                      certificateBlock="f"*128, commitment="a"*128, keysRegistered=4,
+                                      serviceFromDaa=start, serviceUntilExclusive=210))
+        self.view.update(initialRecovery=dict(state="authorized", profile="commonBondDuties", authorizationBlock="a",
+                                              assignment="1"*128, generation=1),
+                         currentGeneration=current)
+        return current
+
+    def test_reconnected_candidate_must_fit_original_window(self):
+        for stage, reason in (("AwaitingRolePublication", "RoleExpired"), ("AwaitingCertificate", "CertificateExpired")):
+            self.generation(stage)["roleDeadlineExclusiveDaa"] = 200
+            self.assertEqual(route(self.view, 101, 199)["stage"], "RestoreOriginal")
+            self.assertEqual(route(self.view, 101, 200)["reason"], reason)
+        self.generation("RecheckSuccessorStart", start=200)
+        self.assertEqual(route(self.view, 101, 200)["reason"], "PrematureSuccessorStart")
+        self.generation("RecheckSuccessorStart")
+        self.assertEqual(route(self.view, 101, 209)["stage"], "ReviewSuccessor")
+        self.assertEqual(route(self.view, 101, 210)["reason"], "SuccessorExpired")
+
+    def test_unrecognized_profile_or_lineage_cannot_fall_back_to_legacy(self):
+        self.generation("RecheckSuccessorStart")
+        self.view["initialRecovery"]["profile"] = "unknown"
+        self.assertEqual(route(self.view, 101, 199)["stage"], "Hold")
+        for generation in (0, 1, True):
+            self.generation("RecheckSuccessorStart")["generation"] = generation
+            self.assertEqual(route(self.view, 101, 199)["stage"], "Hold")
+
+    def test_no_substitute_when_reorg_loses_successor_evidence(self):
+        for change in (dict(keysRegistered=3), dict(certificateBlock=None), dict(assignment="b"*128),
+                       dict(refusal="capacity"), dict(serviceFromDaa=True), dict(serviceUntilExclusive=199)):
+            self.generation("RecheckSuccessorStart")["successor"].update(change)
+            result = route(self.view, 101, 199)
+            self.assertEqual(result["stage"], "Hold")
+            self.assertFalse(result["signingAuthorized"] or result["submitted"])
 
     def test_reconnect_discards_every_observation_and_does_not_repin(self):
         from contextlib import ExitStack

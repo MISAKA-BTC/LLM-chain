@@ -12,6 +12,7 @@ use std::io;
 
 pub mod authorization;
 pub mod generation;
+pub mod restart;
 
 pub const TAG: &[u8; 8] = b"TB1CHO01";
 pub const RECORD: &[u8] = b"TB1/common-handover/v1/";
