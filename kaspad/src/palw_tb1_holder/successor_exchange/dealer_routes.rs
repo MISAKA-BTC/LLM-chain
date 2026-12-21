@@ -1,6 +1,6 @@
 //! Local scheduling of the existing successor VSS routes. A turn is one
 //! outbound connection attempt. It never grants a transfer or marks it done.
-use std::cmp::Reverse;
+use std::{cmp::Reverse, io};
 
 type Cut = (u64, u64);
 type Windows = [Option<Cut>; 3];
@@ -35,8 +35,17 @@ impl IngressTurns {
         }
     }
 
-    pub(super) fn handled_early(&mut self) {
-        self.local_next = true;
+    // Reserve before reading the header. A disconnected peer or a stale
+    // request can end this poll, and a regular inbound VSS transfer can
+    // occupy the outbound slot even when no early handler recognizes it.
+    pub(super) fn accept_early<T>(&mut self, accepted: io::Result<T>) -> io::Result<Option<T>> {
+        match accepted {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            result => {
+                self.local_next = true;
+                result.map(Some)
+            }
+        }
     }
 }
 
@@ -101,7 +110,7 @@ mod tests {
         let mut done = [false; 120];
         for _ in 0..3 {
             assert_eq!(ingress.next(true), IngressTurn::Early);
-            ingress.handled_early();
+            assert_eq!(ingress.accept_early(Ok(())).unwrap(), Some(()));
             assert_eq!(ingress.next(true), IngressTurn::LocalOnly);
             let route = outbound.next(0, &done, [Some((10, 5)), None, None]).unwrap();
             assert!(!std::mem::replace(&mut done[route], true));
@@ -110,11 +119,44 @@ mod tests {
     }
 
     #[test]
+    fn repeated_failed_or_pending_ingress_leaves_a_local_turn_before_retry() {
+        let mut ingress = IngressTurns::default();
+        let mut outbound = Outbound::default();
+        let mut done = [false; 120];
+        let open = [None, None, Some((10, 5))];
+        for failure in [Some(io::ErrorKind::ConnectionAborted), Some(io::ErrorKind::Interrupted), None, None] {
+            assert_eq!(ingress.next(true), IngressTurn::Early);
+            let accepted = failure.map_or(Ok(()), |kind| Err(io::Error::from(kind)));
+            let result = ingress.accept_early(accepted);
+            if let Some(kind) = failure {
+                assert_eq!(result.unwrap_err().kind(), kind);
+            } else {
+                // Reading a truncated header or servicing a pending peer can
+                // end the poll without a successful dispatch callback.
+                assert_eq!(result.unwrap(), Some(()));
+            }
+            assert_eq!(ingress.next(true), IngressTurn::LocalOnly);
+            let route = outbound.next(0, &done, open).unwrap();
+            assert_eq!(route % 24 / 8, 2);
+            assert!(!std::mem::replace(&mut done[route], true));
+        }
+    }
+
+    #[test]
+    fn empty_listener_does_not_skip_the_next_early_accept() {
+        let mut ingress = IngressTurns::default();
+        for _ in 0..3 {
+            assert_eq!(ingress.next(true), IngressTurn::Early);
+            assert_eq!(ingress.accept_early::<()>(Err(io::ErrorKind::WouldBlock.into())).unwrap(), None);
+        }
+    }
+
+    #[test]
     fn reserved_turn_expires_even_when_no_local_route_can_run() {
         let mut ingress = IngressTurns::default();
         assert_eq!(ingress.next(false), IngressTurn::Late);
         assert_eq!(ingress.next(false), IngressTurn::Early);
-        ingress.handled_early();
+        assert_eq!(ingress.accept_early(Ok(())).unwrap(), Some(()));
         assert_eq!(ingress.next(false), IngressTurn::LocalOnly);
         assert_eq!(ingress.next(false), IngressTurn::Early);
         assert_eq!(ingress.next(false), IngressTurn::Late);

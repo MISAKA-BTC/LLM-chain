@@ -206,6 +206,20 @@ pub(in crate::palw_tb1_holder) fn group_ready(root: &Path, transactions: &[Trans
     Ok(ready)
 }
 
+/// ROLE selection uses the same Holder root as reserve_funded_send, even
+/// for an additional successor with a separate signing directory. Skip a
+/// throttled candidate without reserving a send or releasing its input.
+pub(super) fn role_candidate(root: &Path, tx: Transaction, now_ms: u64, exhausted: impl FnOnce()) -> io::Result<Option<Transaction>> {
+    match inspect_send(root, &tx, now_ms)?.0 {
+        SendPermit::Ready => Ok(Some(tx)),
+        SendPermit::Backoff => Ok(None),
+        SendPermit::Exhausted => {
+            exhausted();
+            Ok(None)
+        }
+    }
+}
+
 fn inspect_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<(SendPermit, Option<String>)> {
     let bytes = borsh::to_vec(tx)?;
     if bytes.len() > MAX_SIGNED_BYTES - 64 {
@@ -267,6 +281,10 @@ mod tests {
     use kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier;
 
     fn fixture() -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
+        fixture_for_output(0)
+    }
+
+    fn fixture_for_output(index: u32) -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
         let key = ml_dsa_87::generate_key_pair([43; 32]);
         let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
             &kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice()).as_bytes(),
@@ -276,7 +294,7 @@ mod tests {
         let prepared = prepare_holder_carrier(
             &config,
             &key.verification_key,
-            TransactionOutpoint::new(Hash64::from_u64_word(91), 0),
+            TransactionOutpoint::new(Hash64::from_u64_word(91), index),
             &entry,
             b"journal-test".to_vec(),
             1_000_000,
@@ -414,6 +432,40 @@ mod tests {
     }
 
     #[test]
+    fn successor_retry_yields_to_independent_role_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let successor = prepared.sign(&key).unwrap();
+        let (key, prepared) = fixture_for_output(1);
+        let other = prepared.sign(&key).unwrap();
+        let reported = std::cell::Cell::new(false);
+        let first_ready = |now| {
+            for tx in [&successor, &other] {
+                if let Some(candidate) = role_candidate(root, tx.clone(), now, || reported.set(true)).unwrap() {
+                    return borsh::to_vec(&candidate).unwrap();
+                }
+            }
+            panic!("independent ROLE carrier never selected")
+        };
+        let original = borsh::to_vec(&successor).unwrap();
+        let independent = borsh::to_vec(&other).unwrap();
+        for now in [10_000, 11_000, 13_000, 17_000, 25_000] {
+            assert_eq!(first_ready(now), original);
+            assert!(!reported.get());
+            assert_eq!(reserve_send(root, &successor, now).unwrap(), SendPermit::Ready);
+            // Only the persisted send rows survive a restart.
+            assert_eq!(first_ready(now - 1), independent);
+            assert_eq!(first_ready(now + 1), independent);
+        }
+        assert_eq!(first_ready(u64::MAX), independent);
+        assert!(reported.get());
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS);
+        assert_eq!(reserve_send(root, &successor, u64::MAX).unwrap(), SendPermit::Exhausted);
+        assert_eq!(reserve_send(root, &other, 25_001).unwrap(), SendPermit::Ready);
+    }
+
+    #[test]
     fn retry_count_and_backoff_survive_restart_and_backward_clock() {
         let dir = tempfile::tempdir().unwrap();
         let (key, prepared) = fixture();
@@ -458,6 +510,7 @@ mod tests {
         let tx = prepared.sign(&key).unwrap();
         let id = Hash64::from_bytes(digest(&borsh::to_vec(&tx).unwrap()));
         std::fs::write(dir.path().join(format!("funded-send-{id}-1")), 1u64.to_le_bytes()).unwrap();
+        assert!(role_candidate(dir.path(), tx.clone(), 10_000, || panic!("journal gap treated as exhaustion")).is_err());
         assert!(reserve_send(dir.path(), &tx, 10_000).is_err());
     }
 }
