@@ -11,6 +11,36 @@ def moved(method="getPalwProducerFacts"):
 
 
 class ProducerObservation(unittest.TestCase):
+    def test_same_sink_still_requires_the_complete_virtual_parent_set(self):
+        tip, side, other = ("01"*64, "02"*64, "03"*64)
+        dag = dict(network="testnet-12", sink=tip, virtualDaaScore=33519)
+        peer = Mock()
+        peer.call.return_value = dag
+        who = dict(producer.IDENTITY, peer="p", importEpoch=1)
+        with patch.object(producer, "identity", return_value=who), \
+                patch.object(producer, "selected", return_value=dict(block=tip, daa=33519)):
+            for parents in (None, [], [side], [tip, side, side], [tip, "00"*64], [tip, {}], tip):
+                with self.subTest(parents=parents), self.assertRaisesRegex(ValueError, "virtual parent"):
+                    dag["virtualParentHashes"] = parents
+                    producer._pin(peer)
+            dag["virtualParentHashes"] = [side, tip]
+            before = producer._pin(peer)
+            self.assertEqual((before[1]["virtualDaa"], before[1]["nowDaa"]), (33519, 33520))
+            dag["virtualParentHashes"] = [tip, side]
+            self.assertEqual(producer._pin(peer), before)
+            dag["virtualParentHashes"] = [tip, other]
+            self.assertNotEqual(producer._pin(peer), before)
+            who["importEpoch"] = True
+            with self.assertRaisesRegex(ValueError, "import epoch"):
+                producer._pin(peer)
+
+    def test_allocation_clock_requires_an_integer_in_both_views(self):
+        peer = Mock()
+        for outer, inner in ((33520, 33520.0), (33520.0, 33520), (1, True), (33520, 33519)):
+            peer.call.return_value = dict(available=True, found=True, nowDaa=outer, viewJson=json.dumps(dict(nowDaa=inner)))
+            with self.subTest(outer=outer, inner=inner), self.assertRaisesRegex(ValueError, "capital clock"):
+                producer._view(peer, "model-allocation", "")
+
     def test_error_reply_preserves_method_and_legacy_text(self):
         client = WsRpc.__new__(WsRpc)
         client.next_id = 4

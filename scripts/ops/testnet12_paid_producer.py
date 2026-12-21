@@ -35,21 +35,30 @@ def producer_reference(label):
     return dict(item, containerBinding=dict(containerRoot=CONTAINER, boundDaa=receipt["acceptingDaa"]))
 
 
+def _virtual_parents(sink, parents):
+    # A merge can change the candidate while the selected sink stays put.
+    require(isinstance(parents, list) and sink in parents and all(map(digest64, parents))
+            and len(set(parents)) == len(parents), "invalid virtual parent set")
+    return sorted(parents)
+
+
 def _pin(peer, profile=IDENTITY):
     who = identity(peer)
     require(all(who[k] == v for k, v in profile.items()), "different network profile")
+    require(uint(who["importEpoch"]), "invalid import epoch")
     dag = peer.call("getBlockDagInfo")
+    parents = _virtual_parents(dag["sink"], dag.get("virtualParentHashes"))
     cp = selected(peer, dag["sink"])
     score = dag["virtualDaaScore"]
     require(dag["network"] == "testnet-12" and uint(score) and score >= cp["daa"], "wrong virtual point")
-    return who, dict(cp, virtualDaa=score, nowDaa=max(score, cp["daa"]+1)), dag["virtualParentHashes"]
+    return who, dict(cp, virtualDaa=score, nowDaa=max(score, cp["daa"]+1)), parents
 
 
 def _view(peer, name, key):
     reply = peer.call("getPalwFenceSchedule", dict(view=name, key=key))
     require(reply["available"] is reply["found"] is True, "missing capital view")
     row = json.loads(reply["viewJson"], object_pairs_hook=unique_object)
-    require(uint(reply["nowDaa"]) and reply["nowDaa"] == row["nowDaa"], "changed capital clock")
+    require(uint(reply["nowDaa"]) and uint(row["nowDaa"]) and reply["nowDaa"] == row["nowDaa"], "changed capital clock")
     return row
 
 
@@ -129,8 +138,9 @@ def summarize(rows, *, label=SMALL):
     ref = producer_reference(label)
     data = rows[0]["data"]
     cp, adm, m = data["cp"], data["admission"], ref["classId"]
+    _virtual_parents(cp["block"], data.get("parents"))
     require(digest64(cp["block"]) and uint(cp["daa"]) and uint(cp["virtualDaa"]) and cp["virtualDaa"] >= cp["daa"]
-            and cp["nowDaa"] == max(cp["virtualDaa"], cp["daa"]+1)
+            and uint(cp["nowDaa"]) and cp["nowDaa"] == max(cp["virtualDaa"], cp["daa"]+1)
             and adm["kind"] == "palwMad2Admission" and adm["selectedBlock"] == cp["block"]
             and adm["selectedDaa"] == cp["daa"] and adm["nowDaa"] == cp["nowDaa"]
             and adm["authorityEnrolled"] is False and adm["authority"] is None, "changed point or authority")
