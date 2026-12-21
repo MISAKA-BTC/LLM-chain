@@ -160,6 +160,28 @@ impl Exchange {
     }
 }
 
+// A fourth unreadable share must not prevent three independent seats from
+// reaching native verification. After the first assembly only its original
+// seats are eligible, even if all three alternatives are now available.
+fn batch_records(dir: &Path, round: Hash64, close: Hash64, saved: Option<[u8; 3]>) -> io::Result<Vec<(usize, Vec<u8>)>> {
+    let mut records = Vec::new();
+    let mut unavailable = None;
+    for seat in 0..4 {
+        if saved.is_some_and(|seats| !seats.contains(&(seat as u8))) {
+            continue;
+        }
+        match read(&dir.join(name(round, close, seat))) {
+            Ok(Some(raw)) => records.push((seat, raw)),
+            Ok(None) => (),
+            Err(error) => unavailable = Some(error),
+        }
+    }
+    if records.len() < 3 && let Some(error) = unavailable {
+        return Err(error);
+    }
+    Ok(records)
+}
+
 pub(super) fn batch(
     root: &Path,
     native: &dyn ConsensusApi,
@@ -171,12 +193,9 @@ pub(super) fn batch(
     let close = gate.block;
     let round = epoch.round_ref(purpose);
     let dir = directory(root, epoch.assignment);
-    let mut records = Vec::new();
-    for seat in 0..4 {
-        if let Some(raw) = read(&dir.join(name(round, close, seat)))? {
-            records.push((seat, raw));
-        }
-    }
+    let ballot = format!("release-batch-{round}.seats");
+    let saved = super::handover_votes::read_record::<3>(&dir.join(&ballot))?;
+    let records = batch_records(&dir, round, close, saved)?;
     if records.len() < 3 || (gate.certificate.is_none() && !native.palw_tb1_batch_parent_stable(view.0, view.0, close, purpose)?) {
         return Ok(None);
     }
@@ -184,8 +203,6 @@ pub(super) fn batch(
     // A faulty point cannot suppress reconstruction from the other three seats.
     let order = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
     let mut rejected = None;
-    let ballot = format!("release-batch-{round}.seats");
-    let saved = super::handover_votes::read_record::<3>(&dir.join(&ballot))?;
     for indices in order {
         if indices[2] >= records.len() {
             continue;
@@ -292,4 +309,31 @@ pub(super) fn reference(
     }
     *cursor = Some(at);
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_fourth_share_does_not_block_three_candidates_or_replace_a_pinned_seat() {
+        let root = tempfile::tempdir().unwrap();
+        let round = Hash64::from_u64_word(1);
+        let close = Hash64::from_u64_word(2);
+        let path = |seat| root.path().join(name(round, close, seat));
+        let candidates = |saved| batch_records(root.path(), round, close, saved);
+        std::fs::write(path(1), vec![0; MAX_SUCCESSOR_PACKET_BYTES + 1]).unwrap();
+        for seat in [0, 2, 3] {
+            std::fs::write(path(seat), [seat as u8]).unwrap();
+        }
+        let expected = vec![(0, vec![0]), (2, vec![2]), (3, vec![3])];
+        assert_eq!(candidates(None).unwrap(), expected);
+        assert_eq!(candidates(Some([0, 2, 3])).unwrap(), expected);
+        assert!(candidates(Some([0, 1, 2])).is_err());
+        std::fs::remove_file(path(3)).unwrap();
+        assert!(candidates(None).is_err());
+        std::fs::write(path(1), [1]).unwrap();
+        assert_eq!(candidates(Some([0, 2, 3])).unwrap().len(), 2);
+        assert_eq!(candidates(None).unwrap().len(), 3);
+    }
 }
