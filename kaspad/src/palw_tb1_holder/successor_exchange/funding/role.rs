@@ -115,7 +115,17 @@ impl Exchange {
             worker.role_references.entry(reference_key).or_default())
     }
 
-    fn funded_duty_key(worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+    fn dispatchable_role(&mut self, tx: Transaction) -> io::Result<Option<Transaction>> {
+        let warning = &mut self.last_warning;
+        action_journal::role_candidate(&self.root, tx, kaspa_core::time::unix_now(), || {
+            if warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-tb1-holder] RetryBudgetExhausted: funded ROLE duty retained for receipt reconciliation");
+                *warning = Some(std::time::Instant::now());
+            }
+        })
+    }
+
+    fn funded_duty_key(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint]) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
@@ -180,7 +190,7 @@ impl Exchange {
             })?;
         policy.note_signed_change(&fees.journal, action, &tx)?;
         handover_votes::current(native, tip, import)?;
-        Ok(Some(tx))
+        self.dispatchable_role(tx)
     }
 
     pub(super) fn funded_role(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
@@ -239,7 +249,7 @@ impl Exchange {
         }
         // A selected newcomer may bind its new duty before it owns a seat in
         // the predecessor epoch. Its own intent checks the native lineage.
-        match Self::funded_duty_key(worker, fees, self.new_payload_admission && self.standby_ready, native, config, tip, import, spent, &protected) {
+        match self.funded_duty_key(worker, fees, self.new_payload_admission && self.standby_ready, native, config, tip, import, spent, &protected) {
             Ok(Some(tx)) => return Ok(Some(tx)),
             Ok(None) => (),
             Err(error) => {
@@ -261,7 +271,7 @@ impl Exchange {
             }
             let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
             if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
-            return Self::fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+            return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                 epoch.assignment, name, packet, publication_generation, None);
         }
         let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
@@ -285,7 +295,7 @@ impl Exchange {
             if worker.staged_duty() && name == "epoch-start.packet" { continue; }
             let publication_generation = native.palw_producer_read_generation_v1();
             let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name, continued)? else { continue; };
-            if let Some(tx) = Self::fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+            if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                 epoch.assignment, name, packet, publication_generation, v7.then_some(generation))? {
                 return Ok(Some(tx));
             }
@@ -293,7 +303,7 @@ impl Exchange {
         Ok(None)
     }
 
-    fn fund_role_packet(fees: &mut Fees, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+    fn fund_role_packet(&mut self, fees: &mut Fees, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint], worker_policy: Hash64,
         assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>,
     ) -> io::Result<Option<Transaction>> {
@@ -352,7 +362,7 @@ impl Exchange {
         policy.note_signed_change(&fees.journal, action, &tx)?;
         if !common_publication_ready(native, tip, name, &tx)? { return Ok(None); }
         handover_votes::current(native, tip, import)?;
-        Ok(Some(tx))
+        self.dispatchable_role(tx)
     }
 }
 

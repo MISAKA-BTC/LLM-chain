@@ -18,3 +18,15 @@
 - `scripts/ops` で Homebrew Python による `-B -m unittest test_testnet12_tb1_continuous_setup test_testnet12_tb1_continuous_audit` が21件合格、終了0。316 DAAの隔離試算では未決上限を超える原資を手数料の供給余力から除外した。[運転記録の検査](tb1-continuous-audit.md) は `sourcePinHex` の欠落を未完、異なるaction・入力・金額を不一致とする。過去の証跡は変更していない。
 - 変更したRust 4ファイルを1.93.0のrustfmtで構文確認。差分の空白検査を実施。主担当の一括検証で `kaspad` の `private-integration-config` 付き `continuation_is_scoped_latches_revocation_and_never_refills_a_parent`、`reservation_limits`、`isolated_duty_intent_requires_the_original_packet_even_before_expiry` を確認する。今回の型検査・Rust試験の実行は未了。
 - 8候補による無人6世代と第7準備、再編・再起動・IBD後の原本一致、実際のEXEC・PANEL受理と費用、資源実測は未確認。公開署名、送信、配備の根拠には使えない。
+
+## 後継準備と現役の役務が競合する巡回
+
+基点 `9a6665e34e`。RFC-0006 §9.4 と RFC-0019 §5.1 の範囲で、通常の `kaspad` Holder の巡回順を点検した。
+
+- `Exchange::tick` は SCHEDULE または GC2 が動くと早期受信を優先する。従来は早期処理の成功時だけ次の巡回を自席に確保し、受信後の切断、既に条件の変わった要求、後段で扱う VSS 接続が続くと、保持中の役務確認や自席の VSS 送信が止まり得た。`IngressTurns::accept_early` がヘッダー読取前に次の1巡を自席に確保する。待受に接続がない場合はそのまま自席の処理を続け、次の受信を遅らせない。受信エラーは呼出元へ返す。この巡回順には署名・送信権限がなく、再起動時に復元する取引状態もない。
+- `funded_role_with` は後継鍵を先に処理し、ROLE freeze も他の役務に先行する。同じ未採用原本が毎回候補になると、外側の `reserve_funded_send` で待機・上限到達が判明した時にはその巡回が終了し、別入力の役務に進めなかった。後継鍵と ROLE 搬送の両方で、署名済み取引の完全なバイト列に対応する送信履歴を選択時にも読み、待機中・上限到達中なら別候補へ進む。追加の後継委任でも共通の Holder 直下の履歴を使う。履歴の欠番はエラー、上限到達は警告として扱う。
+- この照合では送信回数を消費しない。送信直前の選択枝・期限・権限確認と送信予約、元の署名原本と入力の拘束、既存の5回上限を維持する。停止済みの案件を別入力で再作成しない。公開設定、原日程、定足数、Job と G14 の実装は変更していない。
+
+`repeated_failed_or_pending_ingress_leaves_a_local_turn_before_retry` と `empty_listener_does_not_skip_the_next_early_accept` で接続エラー、受信済みの巡回、空の待受を区別する。`successor_retry_yields_to_independent_role_after_restart` は永続化した送信履歴だけから、時計逆行・待機中・再送可能時刻・上限到達後の2入力の選択を確認する。`corrupt_signature_and_send_journal_gap_fail_closed` に候補選択時の欠番拒否を追加した。
+
+4ファイルの rustfmt 構文読取、`dealer_routes.rs` の整形検査、`git diff --check` を実施。Rust 回帰の実行、実接続での遅延、プロセス再起動、連続世代交代は統合時の確認に残る。担当作業でビルド、署名、公開操作は実施していない。
