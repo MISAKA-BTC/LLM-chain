@@ -9,10 +9,23 @@ const ORIGIN: u64 = 18_400;
 const SPAN: u64 = 720;
 const FIRST: u64 = (FROM - ORIGIN) / SPAN;
 const PRICE: u64 = PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI;
+pub(crate) const EXEC_V4_LEADS: u64 = 1;
+pub(crate) const EXEC_V4_EPOCHS: u64 = 2;
+
+/// The audited prefix ends at this selected block. The gap to activation
+/// must still be covered by the retained budget history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, BorshSerialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecHistory {
+    pub through_daa: u64,
+    pub selected_block: Hash64,
+    pub census: Hash64,
+    pub unused_mask: u8,
+}
 
 /// No operator-supplied model list, price or deadline. Only the publication
-/// fence varies. The effective allocation boundary is fixed by the old epoch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, BorshSerialize)]
+/// fence varies. The existing allocation epoch origin never moves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Testnet12Fence {
     pub prior_params: crate::Hash,
@@ -22,11 +35,61 @@ pub struct Testnet12Fence {
     /// Selected market-opening blocks in ascending Blue order, not model IDs.
     /// None terminates the list. Validate the census on all four peers before rollout.
     pub openings: [Option<(u64, Hash64)>; 7],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_history: Option<ExecHistory>,
+}
+
+impl BorshSerialize for Testnet12Fence {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        // V3 has no trailing Option discriminant. The activation selects
+        // the version and V4 appends the complete fixed-size history pin.
+        BorshSerialize::serialize(&(self.prior_params, self.prior_schedule, self.genesis, self.activation_daa, self.openings), writer)?;
+        if let Some(history) = self.exec_history {
+            BorshSerialize::serialize(&history, writer)?;
+        }
+        Ok(())
+    }
 }
 
 impl Testnet12Fence {
+    /// V3 always required activation strictly before the first allocation.
+    pub(crate) fn exec_v4(&self) -> bool {
+        self.activation_daa >= FROM
+    }
+
     pub fn id(&self) -> Hash64 {
+        if self.exec_v4() {
+            // The predecessor parameters already commit to the effective
+            // post-Final policy. Do not commit the legacy escrow as its price.
+            return keyed64(
+                b"MISAKA/Testnet12/first-lead/v4",
+                &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS)), b"post-final/max_reward_sompi"],
+            );
+        }
         keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
+    }
+
+    fn valid_activation(&self) -> bool {
+        if !self.exec_v4() {
+            return (FROM - SPAN..FROM).contains(&self.activation_daa);
+        }
+        // The acquisition epoch and its successor must both have an end.
+        let start = self.activation_daa - (self.activation_daa - ORIGIN) % SPAN;
+        start.checked_add(SPAN * EXEC_V4_EPOCHS).is_some()
+    }
+
+    fn valid_history(&self, window_daa: u64) -> bool {
+        match (self.exec_v4(), self.exec_history) {
+            (false, None) => true,
+            (true, Some(history)) => {
+                history.through_daa < self.activation_daa
+                    && self.activation_daa - history.through_daa < window_daa
+                    && history.selected_block != Hash64::default()
+                    && history.census != Hash64::default()
+                    && history.unused_mask & 0x80 == 0
+            }
+            _ => false,
+        }
     }
 
     fn canonical(&self) -> bool {
@@ -53,7 +116,8 @@ impl Testnet12Fence {
             && prior.palw_first_lead_t12.is_none()
             && prior.palw_mad2_first.is_some_and(|f| f.activation_daa < self.activation_daa)
             && prior.palw_tb1_generation.is_none_or(|r| r.activation_daa < self.activation_daa)
-            && (FROM - SPAN..FROM).contains(&self.activation_daa)
+            && self.valid_activation()
+            && self.valid_history(mirror.policy.window_daa)
             && !prior.fence_schedule_v1().contains(&self.activation_daa)
             && !prior.palw_annual_catalog_activations_v1().contains(&self.activation_daa)
             && self.prior_params == prior.consensus_params_id()
@@ -65,24 +129,36 @@ impl Testnet12Fence {
     }
 }
 
-/// One ordinary Lead's escrow, inside the existing epoch allowance. This
-/// cannot change the subsidy, emission clock, per-bond limits or payout.
+/// Preserve the original allowance. V4 uses the existing card for opening
+/// order and the EXEC quote, with expiry handled by its own allocation rule.
 pub(crate) fn policy(params: &Params, mirror: &PalwBondBudgetMirrorV1) -> Option<Policy> {
-    if params.palw_first_lead_t12.is_none()
-        || !params.is_palw_testnet12_genesis()
+    let fence = params.palw_first_lead_t12?;
+    if !params.is_palw_testnet12_genesis()
         || mirror.from_daa != ORIGIN
         || mirror.allocation.as_ref() != Some(&(ORIGIN, palw_model_bond_allocation_estimate_v1()))
         || mirror.policy.digest() != crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1().digest()
     {
         return None;
     }
+    let (leads, reward) = if fence.exec_v4() {
+        let post = params.palw_post_final_policy_at(fence.activation_daa)?;
+        let rate = u128::from(palw_bond_budget_export_cap_v1(&mirror.policy, 1_000));
+        // Invert ceil(reward * 1000 / rate) >= miner_liability_sompi.
+        let minimum = u128::from(post.miner_liability_sompi.checked_sub(1)?) * rate / 1_000 + 1;
+        if rate == 0 || minimum != u128::from(post.max_reward_sompi) {
+            return None;
+        }
+        (EXEC_V4_LEADS, post.max_reward_sompi)
+    } else {
+        (1, PRICE)
+    };
     Some(Policy {
         activation: ORIGIN,
         epoch_daa: SPAN,
         epoch_reward_limit: SPAN * PRICE,
-        dedicated_leads: 1,
-        dedicated_reward: PRICE,
-        lead_reward: PRICE,
+        dedicated_leads: leads,
+        dedicated_reward: reward,
+        lead_reward: reward,
         lifetime_daa: SPAN,
         budget_digest: mirror.policy.digest(),
     })
@@ -132,7 +208,7 @@ pub(crate) fn migration(
     epoch: u64,
     fence: Testnet12Fence,
 ) -> Result<BTreeMap<Hash64, u64>, &'static str> {
-    if epoch != FIRST {
+    if fence.exec_v4() || epoch != FIRST {
         return Ok(BTreeMap::new());
     }
     let allocation = mirror.allocation_at(FROM).ok_or("missing Testnet12 allocation")?;
@@ -187,6 +263,123 @@ mod tests {
             prior_schedule: prior.consensus_schedule_id(),
             activation_daa: 33_200,
             openings,
+            exec_history: None,
+        }
+    }
+
+    fn exec_fence(prior: &Params, activation_daa: u64) -> Testnet12Fence {
+        let history = ExecHistory { through_daa: activation_daa - 1, selected_block: h(11), census: h(12), unused_mask: 0x7f };
+        Testnet12Fence { activation_daa, exec_history: Some(history), ..fence(prior) }
+    }
+
+    #[test]
+    fn first_lead_t12_v4_preserves_v3_wire_and_binds_the_entire_history() {
+        let p = palw_t12_shipped_params();
+        let old = Testnet12Fence { activation_daa: FROM - 1, ..fence(&p) };
+        let legacy = |f: Testnet12Fence| enc(&(f.prior_params, f.prior_schedule, f.genesis, f.activation_daa, f.openings));
+        assert!(!old.exec_v4() && old.valid_activation() && old.valid_history(100));
+        assert_eq!(enc(&old), legacy(old));
+        assert_eq!(old.id(), keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&legacy(old), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))]));
+        let json = serde_json::to_value(old).unwrap();
+        assert!(json.get("exec_history").is_none());
+        assert_eq!(serde_json::from_value::<Testnet12Fence>(json).unwrap(), old);
+        let f = exec_fence(&p, FROM);
+        let pin = f.exec_history.unwrap();
+        assert!(f.exec_v4() && f.valid_activation() && f.valid_history(100));
+        assert_eq!(enc(&f), [legacy(f), enc(&pin)].concat());
+        assert_eq!(enc(&f).len(), enc(&old).len() + 137);
+        assert_ne!(f.id(), keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(&f), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))]));
+        assert!(!Testnet12Fence { exec_history: None, ..f }.valid_history(100));
+        assert!(!Testnet12Fence { exec_history: Some(pin), ..old }.valid_history(100));
+        assert!(!Testnet12Fence { activation_daa: FROM - SPAN - 1, ..old }.valid_activation());
+        assert!(!exec_fence(&p, u64::MAX).valid_activation());
+        for bad in [
+            ExecHistory { through_daa: FROM, ..pin },
+            ExecHistory { through_daa: FROM + 1, ..pin },
+            ExecHistory { through_daa: FROM - 100, ..pin },
+            ExecHistory { selected_block: Hash64::default(), ..pin },
+            ExecHistory { census: Hash64::default(), ..pin },
+            ExecHistory { unused_mask: 0x80, ..pin },
+        ] {
+            let other = Testnet12Fence { exec_history: Some(bad), ..f };
+            assert!(!other.valid_history(100));
+            assert_ne!(other.id(), f.id());
+        }
+    }
+
+    #[test]
+    fn first_lead_t12_v4_uses_effective_exec_price_and_never_migrates_pending_v3() {
+        use crate::palw_tb1::exec_registration::PostFinalPolicy;
+        let mut p = palw_t12_shipped_params();
+        let f = exec_fence(&p, FROM + 100);
+        p.palw_first_lead_t12 = Some(f);
+        let price = 444_562_014_000;
+        let post = PostFinalPolicy {
+            from_daa: f.activation_daa,
+            notice_width_daa: 1,
+            miner_liability_sompi: price * 4,
+            panel_liability_sompi: 1,
+            max_reward_sompi: price,
+            deferred_award: None,
+        };
+        p.palw_post_final_policy = Some(post);
+        p.sync_palw_bond_budget_v1();
+        let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+        let mirror = bundle.state.bond_budget().unwrap();
+        let card = bundle.state.first_lead_policy.unwrap();
+        card.validate(mirror).unwrap();
+        assert_eq!((card.dedicated_leads, card.lead_reward, card.dedicated_reward), (1, price, price));
+        let book = PalwBondBudgetStateV1::new(ORIGIN, &mirror.policy);
+        let state = PalwChainStateV2::genesis();
+        assert!(migration(&state, &book, mirror, FIRST, f).unwrap().is_empty());
+        assert!(migration(&state, &book, mirror, FIRST, fence(&p)).is_err());
+        for bad in [
+            None,
+            Some(PostFinalPolicy { from_daa: f.activation_daa + 1, ..post }),
+            Some(PostFinalPolicy { miner_liability_sompi: 0, ..post }),
+            Some(PostFinalPolicy { max_reward_sompi: price - 1, ..post }),
+            Some(PostFinalPolicy { max_reward_sompi: price + 1, ..post }),
+        ] {
+            let mut wrong = p.clone();
+            wrong.palw_post_final_policy = bad;
+            assert!(policy(&wrong, mirror).is_none());
+        }
+    }
+
+    #[test]
+    fn first_lead_t12_v4_and_tb1_share_only_same_height_predecessors() {
+        use crate::palw_tb1::{common_role::handover::generation::Rules, mad2_first::FirstEnrollmentV1};
+        let (mut prior, enrollment) = crate::palw_tb1::mad2_first::fixture();
+        // The test Court pays one sompi. A four-sompi liability is covered
+        // by that quote at the fixture's 250-permille export rate.
+        prior.palw_post_final_policy.as_mut().unwrap().miner_liability_sompi = 4;
+        let stage = FirstEnrollmentV1::new(&prior, enrollment.activation_daa, enrollment.adoption_anchor).unwrap();
+        prior.install_mad2_first_activation(stage).unwrap();
+        let at = stage.activation_daa + 100;
+        let f = exec_fence(&prior, at);
+        let mut next = prior.clone();
+        next.palw_first_lead_t12 = Some(f);
+        next.sync_palw_bond_budget_v1();
+        next.validate_palw_v2().unwrap();
+        assert_eq!(next.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
+        assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
+        for (delay, base, wrong) in [(0, &prior, &next), (100, &next, &prior)] {
+            let rules = Rules {
+                prior_params: base.consensus_params_id(),
+                prior_schedule: base.consensus_schedule_id(),
+                genesis: base.genesis.hash,
+                activation_daa: at + delay,
+                blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
+                daa_after_start: [[100, 110], [112, 120], [160, 185]],
+                max_shift: 3,
+            };
+            let mut combined = next.clone();
+            combined.palw_tb1_generation = Some(rules);
+            combined.validate_palw_v2().unwrap();
+            assert_eq!(combined.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
+            assert_eq!(combined.consensus_params_id_at_role_cut(at + delay - 1), rules.prior_params);
+            combined.palw_tb1_generation = Some(Rules { prior_schedule: wrong.consensus_schedule_id(), ..rules });
+            assert!(combined.validate_palw_v2().is_err());
         }
     }
 
@@ -340,7 +533,7 @@ mod tests {
             assert!(with_generation(Rules { prior_schedule: other.consensus_schedule_id(), ..rules }).is_err());
         }
         let mut bad = f;
-        bad.activation_daa = FROM;
+        bad.activation_daa = if f.exec_v4() { FROM - 1 } else { FROM };
         assert!(!bad.valid(&next, &prior));
     }
 }
