@@ -2347,8 +2347,19 @@ async fn mine_authorized_assignment(
             signer.read_funding()?;
         }
         let mut reserved = None;
-        let mut packet = match request.sign_reserved(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
-            snapshot, opening.as_ref(), model.as_ref(), |report| {
+        let mut packet = match request.sign_reserved_with_directions(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+            snapshot, opening.as_ref(), model.as_ref(), |report, retained| {
+                // A shared EXEC gets its directions from the assembling producer.
+                // Existing reservations retain their original recovery checks.
+                if !shared_exec && reserved_parent.is_none() && node.params.isolated_gc2_profile_at(daa).is_none()
+                    && report["requiresPanelPayees"].as_bool() == Some(true)
+                {
+                    let actors = miner.mining_actors(&view.state)?;
+                    panel_directions::check_before_registration(
+                        &node.params, &view.state, daa, report, &rounds.exec().chain_id, retained,
+                        signers.as_deref().unwrap_or_default(), actors,
+                    ).map_err(|e| e.msg)?;
+                }
                 let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
                 reserved = Some(stage);
                 Ok(saved)

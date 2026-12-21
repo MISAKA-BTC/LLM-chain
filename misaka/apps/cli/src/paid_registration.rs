@@ -385,7 +385,7 @@ impl RegistrationIntent {
                 Phase::InspectOrdinary(&public_key)
             }
         };
-        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_| Ok(None))
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_, _| Ok(None))
     }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
@@ -400,6 +400,18 @@ impl RegistrationIntent {
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
         preloaded: Option<&CloseModel>,
         reserve: impl FnOnce(&serde_json::Value) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.sign_reserved_with_directions(params, state, preparation, rounds, parent, blue, daa, snapshot, opening,
+            preloaded, |report, _| reserve(report))
+    }
+
+    /// The single-miner worker can check already supplied PANEL directions
+    /// together with its local signers before reserving the first signature.
+    /// The payloads are the exact in-memory inputs used to fund the packet.
+    pub fn sign_reserved_with_directions(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
+        preloaded: Option<&CloseModel>,
+        reserve: impl FnOnce(&serde_json::Value, &[&[u8]]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("candidate outside signed EXEC close".into()); }
         prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening), preloaded, reserve)
@@ -479,14 +491,14 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_| Ok(None))
+    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_, _| Ok(None))
 }
 
 fn prepare_reserved<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
     preloaded: Option<&CloseModel>,
-    reserve: impl FnOnce(&serde_json::Value) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
+    reserve: impl FnOnce(&serde_json::Value, &[&[u8]]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let declared_owner = request.declared_owner()?;
     let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
@@ -1064,7 +1076,8 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         return Ok(report);
     }
     if let Some(model) = preloaded { model.check_file()?; }
-    if let Some(saved) = reserve(&report)? { return Ok(saved); }
+    let retained: Vec<_> = panel_directions.iter().map(|(payload, _)| payload.as_slice()).collect();
+    if let Some(saved) = reserve(&report, &retained)? { return Ok(saved); }
     let signature = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
