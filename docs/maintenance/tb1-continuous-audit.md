@@ -93,3 +93,13 @@ pendingByBond は bond 順の8件で各 actions、sompi。先頭6代の同一性
 ## 稼働中の選択履歴取得
 
 [read_prefix](../../scripts/ops/testnet12_tb1_ledger_capture.py) は隔離ノード1台の指定した始点から終点までを読み、peer IDとledgerを返す。始点を含む本文、次ブロックからの受理列、各取引のIDと完全なハッシュ、本文root、累積受理root、親、import世代を確認する。RPC付加情報の浮動小数difficultyは取り除き、ヘッダのbitsを保存する。終点以後の進行は許容する。各台の履歴を独立に取得し、8個の異なるpeer IDと一致する履歴を確認する。過去の履歴は最終観測点のstatus、info、dagや署名原本に代用しない。
+
+## 316 DAA役務専用会期の引継ぎ確認
+
+8台の通常停止後に、同じ会期の初期観測点から後継開始取引の受理子までをたどる。引数は `runtime` の親ディレクトリ。省略時は6回の引継ぎと最終の第7世代観測を要求する。中途終了時は完了した引継ぎ数を `--through 1` などで指定できる。
+
+```sh
+PYTHONPATH=scripts/ops:scripts/drills python3 -B scripts/ops/testnet12_tb1_trial_handover.py "$SESSION"
+```
+
+`ISOLATED_ROLE_PREFIX_ONLY` は指定した区間の照合結果。PANEL、EXEC、ROLEのReady、共同Ready、ROLEのfreezeと公開、後継4席、前任認証・後継開始、初期128入力と確定した釣銭、支払席、手数料を調べる。外部からの署名検証、各台での独立した全履歴取得、障害・再編、EXEC・PANELの公開、有償JobからFinalまでの検証は別途必要。会期間の合算や、この結果による公開発効は行わない。

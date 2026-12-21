@@ -110,6 +110,9 @@ class Selected:
     def blue(self, key):
         return self.header(key)['blueScore']
 
+    def transaction_count(self, block):
+        return len(self.blocks[block]['transactions'])
+
     def daa(self, key):
         return self.header(key)['daaScore']
 
@@ -284,7 +287,7 @@ def successor(chain, manifest, installed, current, previous, records, paid, prev
             child = chain.accepted[tid]
             require(accepted_at['sink'] == child and accepted_at['parent'] == block
                     and u(accepted_at['blue']) == chain.blue(child) and u(accepted_at['daa']) == chain.daa(child)
-                    and u(accepted_at['transactions']) == len(chain.blocks[child]['transactions']),
+                    and u(accepted_at['transactions']) == chain.transaction_count(child),
                     'different certificate acceptance point')
         require(tid not in paid and payload.hex() == record['payload'] and record['blue'] == chain.blue(block)
                 and record['daa'] == chain.daa(block), 'changed handover or duplicate payment')
