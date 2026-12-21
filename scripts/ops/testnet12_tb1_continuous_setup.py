@@ -128,19 +128,17 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
         return None
     require(first['serviceFromDaa'] == origin + 16 == first['deadlineExclusiveDaa']
             and first['evidenceUntilExclusive'] == origin + 460
-            and first['rounds']['ROLE']['deadlineExclusiveDaa'] == origin + 316
-            and all(d['maximum_service_until_daa'] == origin+7*316
-                    and d['maximum_evidence_until_daa'] == origin+7*316+144 for d in duties.values()),
+            and first['rounds']['ROLE']['deadlineExclusiveDaa'] == origin + 316,
             'different 316 trial authority horizon')
+    successors = plan.get('successors', 6)
+    actions = holders.trial_316_actions(successors)
+    for duty in duties.values():
+        holders.check_316_horizon(origin, successors, duty)
     from testnet12_tb1_generation_candidate import storage
     indexed = storage(first['maxCandidates'])
     require(first['maxCandidates'] == 3300 and indexed['indexedFree'] == 6084,
             'different 316 ROLE index allocation')
     payer, limits = plan['payer'], plan['limits']
-    # Budget the full 48/16/16/16 split per purpose, four seats. In the
-    # largest singleton lane a seat can cover three releases plus HCR.
-    # Also allow KEY and start on every rotation, including preparation of G7.
-    actions = dict(seat=6*3*((48+16+16+16)//4), shared=6*4, successor=6*2)
     maximum = sum(actions.values())
     # Transaction Borsh, including one signed input, one 69-byte change
     # script, the KEY02 payload, storage mass and the cached transaction ID.
