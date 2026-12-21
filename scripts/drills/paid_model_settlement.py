@@ -143,6 +143,24 @@ def individual_assignments(series, jobs):
     return result
 
 
+def check_claim_status(job, claim, parent_daa):
+    """Shared by the live series observation and the stopped pair replay."""
+    status = job['status']
+    require(status in ('awaitingOriginal', 'awaitingAward', 'awarded', 'unawardedReservationReleased'),
+            'unknown native Claim status')
+    if status != 'awarded':
+        require(not any(k in claim for k in ('awardBlock', 'awardSompi', 'gc2Reward', 'gc2Settlement')),
+                'unawarded Claim carries award data')
+    if status == 'unawardedReservationReleased':
+        require(hash64(claim.get('reservation')) == hash64(job.get('reservation'))
+                and amount(claim.get('expiresAt'), 64) <= parent_daa,
+                'unawarded release differs from reservation or selected parent DAA')
+        amount(claim.get('releasedSompi'), 64)
+    else:
+        require('releasedSompi' not in claim and 'expiresAt' not in claim,
+                'unexpected release for pending or awarded Claim')
+
+
 def compare_award(job, claim, award, parent_daa, *, seen, individual=True):
     """Check continuity through economic maturity, preserving pending statuses."""
     record_award(seen, award)
@@ -159,6 +177,7 @@ def compare_award(job, claim, award, parent_daa, *, seen, individual=True):
     if individual:
         require(hash64(job.get('registrationTxHash')) == hash64(award.get('registrationTx')),
                 'different Individual EXEC registration transaction')
+    check_claim_status(job, claim, parent_daa)
     if claim['status'] != 'awarded':
         return dict(claim=key, status=claim['status'], settled=False)
     execution = claim['gc2Execution']
@@ -267,6 +286,7 @@ def checked_series(snapshot, runs):
             require(key in by_id and key not in retained, 'repeated or missing authorized Claim')
             claim = by_id.pop(key)
             require(job['status'] == claim['status'], 'selected Claim status differs from series job')
+            check_claim_status(job, claim, parent_daa)
             execution = claim.get('gc2Execution')
             if execution is not None:
                 require(hash64(execution['modelClass']) == models[index], 'claim belongs to another model')
@@ -281,8 +301,36 @@ def observe_series(snapshot, runs):
     cp, peers, retained = checked_series(snapshot, runs)
     models = {hash64(model) for _, series, _ in runs for model in series}
     require(len(models) == 1 and BASE not in models, 'expected one paid model')
+    # A mixed run never reaches the two-award reviewer. Keep its selected
+    # results in job order. The native miss/expiry labels describe local
+    # files only, and missingOriginal is not evidence of a draw.
+    counts = dict.fromkeys(('missingOriginal', 'missRecorded', 'expiryRecorded', 'awaitingOriginal',
+                            'awaitingAward', 'unawardedReservationReleased', 'awarded'), 0)
+    outcomes = []
+    reservations = set()
+    for series, _, quotes in runs:
+        for job in quotes[0]['seriesJobs']:
+            status = job['status']
+            counts[status] += 1
+            row = dict(series=series, index=job['index'], status=status)
+            if 'claim' in job:
+                claim = retained[job['claim']][2]
+                reservation = hash64(job['reservation'])
+                require(reservation not in reservations, 'repeated reservation in series observations')
+                reservations.add(reservation)
+                row.update(claim=job['claim'], reservation=reservation, slot=unsigned(job['slot']))
+                if status != 'awaitingOriginal':
+                    row['originalBlock'] = hash64(claim['originalBlock'])
+                if status == 'awarded':
+                    row.update(awardBlock=hash64(claim['awardBlock']), awardSompi=claim['awardSompi'],
+                               rewardStatus=(claim.get('gc2Reward') or {}).get('status'))
+                    amount(row['awardSompi'], 64)
+                elif status == 'unawardedReservationReleased':
+                    row.update(expiresAt=claim['expiresAt'], releasedSompi=claim['releasedSompi'])
+            outcomes.append(row)
     return dict(scope='SINGLE_MODEL_SERIES_OBSERVATION_ONLY', qualification=False, checkpoint=cp,
                 peerIds=sorted(peers), authorizedModel=models.pop(), observedClaims=sorted(retained),
+                jobOutcomes=outcomes, jobStatusCounts=counts,
                 awardReview='NOT_CHECKED', settlement='NOT_CHECKED', unattended='NOT_CHECKED')
 
 
@@ -427,7 +475,7 @@ if __name__ == '__main__':
     result = inspect(read(args.manifest), report, hash64(args.block))
     publish_review(args.output, result)
     if args.series_only:
-        print(json.dumps({k: result[k] for k in ('scope', 'observedClaims', 'qualification')}))
+        print(json.dumps({k: result[k] for k in ('scope', 'observedClaims', 'jobStatusCounts', 'qualification')}))
         raise SystemExit(2)  # a diagnostic never returns the success status for a verified pair
     print(json.dumps({k: result[k] for k in ('scope', 'settledClaims', 'qualification')}))
     raise SystemExit(0 if result['settledClaims'] == 2 * len(result['models']) else 2)

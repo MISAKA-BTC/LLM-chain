@@ -128,7 +128,7 @@ class RewardWatch:
         self.commands, self.review = commands, review
         self.external_review = external_review
         self.supplied = None
-        self.settled = self.ended_unawarded = False
+        self.settled = self.ended_without_settlement = False
         self.record = None
         self.base = directory / 'reward-observations'
         self.base.mkdir(mode=0o700)
@@ -268,26 +268,30 @@ class RewardWatch:
         # wait. A released reservation is terminal for that job, never a
         # settlement. Keep observing another job with outstanding custody.
         pair = row.get('models', {}).get(self.model, [])
-        released = 'unawardedReservationReleased'
-        has_release = any(c['status'] == released for c in pair)
+        # These are the native terminal custody phases. A Court ruling
+        # alone may precede the actual forfeiture. Continue through it.
+        failed = ('unawardedReservationReleased', 'workerForfeited', 'marketExpired', 'marketRetained')
+        has_failure = any(c['status'] in failed for c in pair)
         reviewed = (not self.truncated and not row.get('additionalClaims') and len(pair) == 2
                     and isinstance(row.get('awardReview'), dict))
-        self.ended_unawarded = (reviewed and has_release
-                                and all(c['status'] == released or c['settled'] is True for c in pair))
-        self.settled = (reviewed and not has_release and row.get('settledClaims') == 2
-                        and all(c['settled'] is True for c in pair))
+        terminal = all(c['status'] in failed or (c['status'] == 'marketFilled' and c['settled'] is True)
+                       for c in pair)
+        self.ended_without_settlement = reviewed and terminal and has_failure
+        self.settled = reviewed and terminal and not has_failure and row.get('settledClaims') == 2
 
     def tick(self, *, reviewed_poll=False):
         self._collect()
         now = time.monotonic()
         if self.closed or self.truncated or self.pending is not None:
             return
+        if self.window is not None and time.monotonic_ns() >= self.window['deadlineNs']:
+            return
         retry = now < self.next_read
         if retry and (not reviewed_poll or self.retry_at is None or now < self.retry_at):
             return
         if not (self.outbox / 'miner-series-authority.json').is_file():
             return
-        if self.supplied is not None and (self.settled or self.ended_unawarded or self.frontier_reached
+        if self.supplied is not None and (self.settled or self.ended_without_settlement or self.frontier_reached
                                           or time.monotonic_ns() >= self.deadline_ns):
             return
         # Only poll_pair checks the holder frontier. Keep the original regular
@@ -316,7 +320,7 @@ class RewardWatch:
 
     def poll_pair(self, at_frontier):
         self._collect()
-        if self.settled or self.ended_unawarded or self.truncated or time.monotonic_ns() >= self.deadline_ns:
+        if self.settled or self.ended_without_settlement or self.truncated or time.monotonic_ns() >= self.deadline_ns:
             return False
         if self.pending is not None and self.pending is not self.before_review:
             return True

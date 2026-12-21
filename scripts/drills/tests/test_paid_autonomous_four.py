@@ -1121,6 +1121,44 @@ class PaidFourFixture(unittest.TestCase):
             self.assertEqual(watch.count, 2)
             self.assertFalse(launch.read(watch.base / '001.json')['qualification'])
 
+    def test_attached_watch_records_one_award_and_one_release_without_a_pair_review(self):
+        watch, start = self.start_watch()
+        watch.external_review = True
+        cp = dict(genesis=watch.profile['genesis'], block='2'*128, daa=211, parentDaa=210, parent='3'*128,
+                  palwCommitment='4'*128, parentStateRoot='5'*128)
+        released = 'unawardedReservationReleased'
+        jobs = [dict(index=0, slot=0, claim='6'*128, reservation='8'*128, status='awarded'),
+                dict(index=1, slot=1, claim='7'*128, reservation='9'*128, status=released)]
+        claims = [dict(claim='7'*128, originalBlock='b'*128, reservation='9'*128, status=released,
+                       expiresAt='210', releasedSompi='0'),
+                  dict(claim='6'*128, originalBlock='a'*128, status='awarded', awardBlock='c'*128,
+                       awardSompi='99', gc2Reward=dict(status='marketFilled'))]
+        quote = dict(genesis=cp['genesis'], sink=cp['block'], stateParent=cp['parent'], stateParentDaa='210',
+                     stateRoot=cp['palwCommitment'], innerStateRoot=cp['parentStateRoot'], profileChecked=True,
+                     seriesAuthorityPresent=True, seriesManifest=watch.series_digest, seriesJobs=jobs, claims=claims)
+        with (patch('paid_session_rewards.rpc', return_value=dict(sink=cp['block'])),
+              patch('paid_session_rewards.selected', return_value=dict(blue=45)),
+              patch('paid_model_settlement.PaidPeerRpc'),
+              patch('paid_model_settlement.pin', return_value=dict(checkpoint=cp, nodes=start['nodes'])),
+              patch.object(watch, 'read_only', return_value=json.dumps(quote)) as native):
+            watch.tick()
+            watch.pending.result(timeout=3)
+            watch._collect()
+            self.assertEqual(native.call_count, 4)
+            self.assertTrue(all('--inspect-rewards' in c.args[0] for c in native.call_args_list))
+            watch.window = dict(deadlineNs=1)
+            watch.next_read = 0
+            watch.tick()
+            self.assertIsNone(watch.pending)
+        row = launch.read(watch.base/'000.json')
+        self.assertEqual([j['status'] for j in row['jobOutcomes']], ['awarded', released])
+        self.assertEqual(row['jobOutcomes'][0]['awardBlock'], 'c'*128)
+        self.assertEqual(row['jobOutcomes'][1]['releasedSompi'], '0')
+        self.assertEqual((row['jobStatusCounts']['awarded'], row['jobStatusCounts'][released]), (1, 1))
+        self.assertEqual(row['settlement'], 'NOT_CHECKED')
+        self.assertFalse(row['qualification'] or watch.settled)
+        self.assertNotIn('settledClaims', row)
+
     def test_external_reward_window_pins_native_boot_blue_and_controller_deadline(self):
         import time
         from paid_session_rewards import RewardWatch
@@ -1311,6 +1349,21 @@ class PaidFourFixture(unittest.TestCase):
         record(released, False, 0, watch.supplied)
         self.assertFalse(watch.poll_pair(lambda: False))
         self.assertFalse(watch.settled)
+
+    def test_terminal_custody_failure_ends_wait_only_after_other_job_finishes(self):
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        watch.supply_pair(dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                               evidence={}, peers=[]), 10**10)
+        for first in ('workerForfeited', 'marketExpired', 'marketRetained'):
+            for second in ('courtRefuted', 'matured', 'marketFilled'):
+                pair = [dict(status=first, settled=False), dict(status=second, settled=second == 'marketFilled')]
+                quote = dict(seriesJobs=[], claims=pair)
+                watch._record(dict(scope='pair', qualification=False, awardReview=watch.supplied, settledClaims=1,
+                                   models={watch.model: pair}, additionalClaims=[], nativeReadings=[dict(quote=quote)]))
+                with self.subTest(first=first, second=second), patch.object(watch, 'tick'):
+                    self.assertEqual(watch.poll_pair(lambda: False), second != 'marketFilled')
+                    self.assertFalse(watch.settled)
 
     def test_attach_retries_only_a_changed_common_cut_before_start(self):
         from paid_session_rewards import attach_observer, TipMoved
