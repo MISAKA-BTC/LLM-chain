@@ -72,6 +72,7 @@ class RoundCapture:
     def __init__(self, fleet, directory, manifest, initial, point, committee):
         self.fleet, self.directory, self.manifest = fleet, directory, manifest
         self.proposal = initial
+        self.committee = committee
         self.generation = committee['currentGeneration']
         require(self.generation['generation'] == 1 and self.generation['keysRegistered'] == 4
                 and committee['selectedTip'] == point['sink'] and len(set(fleet.ids)) == 8
@@ -97,6 +98,24 @@ class RoundCapture:
             publication.check_retained_round(joint[purpose.lower()], self.ready[purpose])
         self.save(current['generation'], 'joint', dict(selected=point, jointTxid=txid, joint=joint))
 
+    def accept_certificate(self, point, view, record):
+        # The committee reflects inclusion at the parent. Its direct child
+        # confirms the payment and may already be serving the next generation.
+        current = view['currentGeneration']
+        selected, committee = point, view
+        if current['generation'] != self.generation['generation'] or current['stage'] != 'WaitingForService':
+            selected, committee = self.point, self.committee
+        certified = committee['currentGeneration']
+        require(self.certified is None and certified['stage'] == 'WaitingForService'
+                and certified['assignment'] == self.generation['assignment']
+                and certified['successor']['certificateBlock'] == record['selectedBlock'] == self.point['sink']
+                and certified['successor']['keysRegistered'] == 4 and len(self.records) == 5
+                and all(r['payload'].startswith(b'TB1KEY02'.hex()) for r in self.records[:4])
+                and record['payload'].startswith(b'TB1HCR01'.hex()),
+                'missing accepted successor keys or certificate')
+        self.certified = certified
+        self.save(certified['generation'], 'certified', dict(selected=selected, committee=committee, acceptedAt=point))
+
     def observe(self, point, view, receipts):
         current = view['currentGeneration']
         previous = self.generation
@@ -113,6 +132,8 @@ class RoundCapture:
                     self.joint(current, point, record['txid'], body['block'])
                 if tag in ('TB1KEY02', 'TB1HCR01', 'TB1CHO01'):
                     self.records.append(record)
+                    if tag == 'TB1HCR01':
+                        self.accept_certificate(point, view, record)
                     if tag == 'TB1CHO01':
                         self.proposal = publication.successor_proposal(
                             self.manifest, self.fleet.after, current,
@@ -139,11 +160,4 @@ class RoundCapture:
                     captured = capture_ready(self.fleet, point, current, self.proposal, purpose)
                     self.save(number, purpose, dict(committee=view, **captured))
                     self.ready[purpose] = next(iter(captured['snapshot']['views'].values()))
-        if current['stage'] == 'WaitingForService' and self.certified is None:
-            cert = current['successor']['certificateBlock']
-            if self.records and self.records[-1]['selectedBlock'] == cert:
-                require(len(self.records) == 5 and self.records[-1]['payload'].startswith(b'TB1HCR01'.hex()),
-                        'missing accepted successor keys or certificate')
-                self.certified = current
-                self.save(number, 'certified', dict(selected=point, committee=view))
-        self.point, self.generation = point, current
+        self.point, self.generation, self.committee = point, current, view

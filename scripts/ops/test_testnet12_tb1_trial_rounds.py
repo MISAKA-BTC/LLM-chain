@@ -132,3 +132,54 @@ class Observations(TestCase):
             capture.joint(self.gen, point, txid, block)
         capture.joint(self.gen, point, txid, block)
         self.assertEqual(rounds.document(self.tmp/'generation-1-joint.json')['joint'], joint)
+
+    def test_certificate_receipt_at_the_service_boundary_keeps_the_parent_committee(self):
+        for immediate in (True, False):
+            with self.subTest(immediate=immediate):
+                directory = self.tmp / str(immediate)
+                directory.mkdir()
+                sample = duties.SuccessorTest()
+                sample.setUp()
+                self.fleet.after.update(sample.installed)
+                self.fleet.after['build']['privateIntegrationClock'] = True
+                records = sample.history['records']
+                cert, start = records[-2:]
+                cert.update(blue=1017, daa=508)
+                start.update(blue=1018 if immediate else 1019, daa=509)
+                prior = sample.history['predecessor']
+                prior.update(keysRegistered=4, roleDeadlineExclusiveDaa=509)
+                prior['successor']['certificateBlock'] = cert['selectedBlock']
+                base = dict(sink=cert['selectedBlock'], blue=1017, daa=508, transactions=2)
+
+                def view(point, current):
+                    return dict(currentGeneration=current, selectedTip=point['sink'],
+                                selectedTipBlueScore=point['blue'], nowDaa=point['daa'])
+
+                before = view(base, prior)
+                capture = rounds.RoundCapture(self.fleet, directory, sample.manifest, self.plan, base, before)
+                # Each previously accepted key came in its own block, in arbitrary seat order.
+                records[0]['payload'], records[3]['payload'] = records[3]['payload'], records[0]['payload']
+                capture.records = records[:4]
+                path = directory/'generation-1-certified.json'
+                self.assertFalse(path.exists())
+                first = dict(parent=base['sink'], blue=1018, daa=509, transactions=2 if immediate else 1,
+                             sink=start['selectedBlock'] if immediate else 'ab'*64)
+                current = sample.generation if immediate else dict(prior, stage='RecheckSuccessorStart')
+                with self.assertRaisesRegex(ValueError, 'non-contiguous'):
+                    capture.observe(first, view(first, current), None)
+                self.assertFalse(path.exists())
+                with patch.object(rounds, 'document', return_value=dict(selected=base)), patch.object(
+                        rounds, 'accepted_records', return_value=[('TB1HCR01', cert)]):
+                    capture.observe(first, view(first, current), {})
+                saved = rounds.document(path)
+                self.assertEqual((saved['selected'], saved['committee'], saved['acceptedAt']), (base, before, first))
+                opening = first
+                if not immediate:
+                    opening = dict(parent=first['sink'], blue=1019, daa=509, transactions=2, sink=start['selectedBlock'])
+                    capture.observe(opening, view(opening, sample.generation), None)
+                self.assertFalse((directory/'generation-2-start.json').exists())
+                child = dict(parent=opening['sink'], blue=opening['blue']+1, daa=510, transactions=1, sink='ac'*64)
+                with patch.object(rounds, 'document', return_value=dict(selected=opening)), patch.object(
+                        rounds, 'accepted_records', return_value=[('TB1CHO01', start)]):
+                    capture.observe(child, view(child, sample.generation), {})
+                self.assertEqual(rounds.document(directory/'generation-2-start.json')['proposal'], sample.proposal())
