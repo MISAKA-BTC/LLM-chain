@@ -117,9 +117,13 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
             and view["blockUnitsPerBlock"] == UNIT and view["truncated"] is False
             and same(view["fence"], dict(status="active", fromDaa=START, allocationFromDaa=START,
                                          allocationEpoch=next_index))
-            and same(e["index"], index) and same(model["selectedAllocationEpoch"], index) and same(e["startDaa"], base)
+            and same(e["index"], index) and same(model["selectedAllocationEpoch"], index)
+            and gate.uint(e["startDaa"]) and base <= e["startDaa"] <= cp["daa"]
             and same(view["nextAllocationEpochDaa"], base+SPAN) and same(model["nextAllocationBoundaryDaa"], base+SPAN)
             and gate.uint(e["accruedSompi"]), "inconsistent allocation clock or incomplete list")
+    # A selected block may skip the nominal roll. Accrual starts at the
+    # actual opening block, but this never extends the Fence-based epoch.
+    opened = e["startDaa"]
     rows = view["models"]
     require(isinstance(rows, list) and same(view["modelCount"], len(rows))
             and all(gate.digest64(r["model"]) and gate.uint(r["epoch"]) and r["epoch"] <= index for r in rows)
@@ -179,7 +183,7 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     if row is not None:
         numerator = weight(row["weight"])
         available = row["availableSompi"]
-        require(same(selected["epoch"], index) and same(selected["epochStartDaa"], base)
+        require(same(selected["epoch"], index) and same(selected["epochStartDaa"], opened)
                 and selected["weight"] == row["weight"]
                 and same(selected["availableSompi"], available), "inconsistent model reward room")
         held = selected["availableBlockUnits"]
@@ -187,17 +191,19 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
         if not total:
             require(held is units is None, "unexpected model cap during bootstrap")
         else:
-            prior = share(ordinary((cp["daa"]-base+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)
+            prior = share(ordinary((cp["daa"]-opened+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)
             require(gate.uint(held) and held <= prior, "wrong selected block room")
             if rolling:
                 require(units is None, "quoted across allocation boundary")
             else:
-                increase = share(ordinary((cp["nowDaa"]-base+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)-prior
+                increase = share(ordinary((cp["nowDaa"]-opened+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)-prior
                 # When the selected room is zero, the exact outstanding reserve is not exposed.
                 require(gate.uint(units) and held <= units <= held+increase
                         and (not held or units == held+increase), "wrong candidate block room")
     mode = "rollPending" if rolling else "bootstrap" if not total else "funded"
-    earliest = None if units is None else lead_room_lower_bound(base, cp["nowDaa"], numerator, total, units, dedicated=dedicated)
+    earliest = None if units is None else lead_room_lower_bound(opened, cp["nowDaa"], numerator, total, units, dedicated=dedicated)
+    if earliest is not None and earliest >= base + SPAN:
+        earliest = None
     result = dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
                 selectedEpoch=index, accruedSompi=e["accruedSompi"], reservedSompi=row["reservedSompi"] if row else None,
                 candidateBlockUnits=units, oneLeadBlockFits=None if units is None else (usable or units >= UNIT))

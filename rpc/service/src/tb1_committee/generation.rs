@@ -36,10 +36,22 @@ pub(crate) fn status(state: &PalwChainStateV2, tip: Hash64, daa: u64) -> io::Res
     let successor = state.tb1_cohort_successor(authority)?;
     let freeze = state.tb1_common_role_freeze(round)?;
     let selected = state.tb1_common_role_assignment(round)?;
+    // The initial plan can remain in history for many generations. Expose
+    // only the EXEC cut and joint receipt for the selected assignment.
+    let exec = &plan.rounds[0];
+    let joint = state.tb1_common_joint_ready(assignment)?;
+    if joint.as_ref().is_some_and(|r| r.plan != assignment) {
+        return Err(missing());
+    }
     let deadline = plan.rounds[2].deadline_exclusive_daa;
     let mut status = json!({
         "assignment":assignment, "generation":generation, "startBlock":block, "authority":authority,
         "roleRound":round, "roleDeadlineExclusiveDaa":deadline, "keysRegistered":current_keys,
+        "execWindow": {
+            "freezeBlue": exec.vss_and_freeze_blue[5],
+            "releaseFromDaa": exec.release_from_daa,
+            "jointReadyBlock": joint.map(|r| r.block),
+        },
         "signingAuthorized":false, "successor":null,
     });
     let stage = if let Some(result) = selected {

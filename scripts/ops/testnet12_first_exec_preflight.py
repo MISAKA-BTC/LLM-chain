@@ -1,0 +1,160 @@
+"""Read-only Testnet12 listing diagnostics, before any BFT vote or paid Job.
+
+Report only existing worker capital. A virtual MOE3 reserve never backs an
+EXEC quote. No prediction of future income, signatures or service capacity.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+import json
+from pathlib import Path
+
+from testnet12_first_lead import check_allocation, same
+from testnet12_first_lead_history import RC3
+from testnet12_mad2_first_preflight import document
+from testnet12_mad2_follow import model_status
+from testnet12_mad2_producer import EXEC_MAX_PRICES, EXEC_PRICE, exec_reward_room
+from testnet12_paid_producer import _pin, _view
+from testnet12_public_fence_preflight import digest64, require, uint, validate_model_ids
+
+
+def service_observation(cp, committee):
+    """Blue and DAA bounds on the selected generation are independent."""
+    require(committee["kind"] == "palwTb1Committee" and same(committee["version"], 1)
+            and committee["network"] == "testnet-12" and committee["selectedTip"] == cp["block"]
+            and same(committee["nowDaa"], cp["daa"]) and same(committee["selectedTipBlueScore"], cp["blue"]),
+            "different TB1 selected point")
+    recovery, current = committee["initialRecovery"], committee.get("currentGeneration")
+    if current is None:
+        return dict(status="initialRecoveryMissing" if recovery["state"] == "absent" else "generationUnavailable")
+    require(current["signingAuthorized"] is False, "unexpected signing indication")
+    if current["stage"] == "HistoryUnavailable" or "execWindow" not in current:
+        return dict(status="windowUnavailable")
+    window = current["execWindow"]
+    freeze, release, block = window["freezeBlue"], window["releaseFromDaa"], window["jointReadyBlock"]
+    require(recovery["state"] == "authorized" and recovery["profile"] == "commonBondDuties"
+            and digest64(current["assignment"]) and uint(current["generation"])
+            and uint(current["keysRegistered"]) and current["keysRegistered"] <= 4
+            and uint(freeze) and uint(release) and min(freeze, release) > 0
+            and (block is None or digest64(block)), "inconsistent TB1 service window")
+    if cp["blue"] >= freeze or cp["nowDaa"] >= release:
+        status = "execWindowClosed"
+    elif current["keysRegistered"] < 4:
+        status = "dutyKeysMissing"
+    elif block is None:
+        status = "waitingForJointReady"
+    else:
+        status = "jointReadyObserved"
+    return dict(status=status, assignment=current["assignment"], generation=current["generation"],
+                keysRegistered=current["keysRegistered"], freezeBlue=freeze, releaseFromDaa=release, jointReadyBlock=block)
+
+
+def diagnose(who, profile, cp, models, view, committee):
+    service = service_observation(cp, committee)
+    pool = view.get("firstExecPool")
+    details = {}
+    candidates = []
+    for model, status in sorted(models.items()):
+        room = check_allocation(cp, status, view, class_id=model)
+        funds = exec_reward_room(who, room, view, class_id=model, expected_profile=profile)
+        grant = room.get("firstExec")
+        if pool is not None:
+            require("firstExecBudgetReady" in funds, "unknown first EXEC profile")
+        # A previous listing, expired grant, reapproval or legacy migration
+        # cannot be treated as a fresh listing by this diagnostic.
+        if grant is not None:
+            state = grant["status"]
+        elif status["marketExists"] or status["effectiveAdmissionYes"] is not None:
+            state = "existingDecisionOrMarket"
+        elif (status["commonAdmissionActive"] is not True or status["marketMigrationPending"]
+              or status["stopped"] or status["burnPaused"] or status["authorized"]):
+            state = "notNewOpening"
+        else:
+            state = "prospectiveOpening"
+            candidates.append(model)
+        details[model] = dict(state=state, miningAuthorized=status["miningAuthorized"],
+                              firstExecBudgetReady=funds.get("firstExecBudgetReady"),
+                              modelViewSha256=status["modelViewSha256"])
+    blockers = []
+    if service["status"] != "jointReadyObserved":
+        blockers.append(service["status"])
+    standby = shortage = remaining_cap = None
+    waiting = []
+    if pool is None:
+        blockers.append("firstExecNotActive")
+    else:
+        standby = pool["standbySompi"]
+        remaining_cap = EXEC_MAX_PRICES * EXEC_PRICE - pool["deductedSompi"]
+        waiting = sorted(r["model"] for r in pool["models"]
+                         if r["status"] in ("queued", "funding", "waitingForJointReady"))
+        if view["allocationRollPending"]:
+            blockers.append("epochRollPending")
+        if waiting:
+            blockers.append("earlierReservationsNeedReview")
+        if candidates:
+            # This is a lower bound for this batch alone. Do not equate
+            # headroom under the cap with realized worker funds.
+            shortage = max(0, len(candidates) * EXEC_PRICE - standby)
+            if shortage:
+                blockers.append("insufficientStandby")
+            if shortage > remaining_cap:
+                blockers.append("batchExceedsRemainingEpochCap")
+    if not candidates:
+        blockers.append("noNewOpening")
+    return dict(point=cp, models=details, service=service, standbySompi=standby, quoteSompi=EXEC_PRICE,
+                prospectiveModels=candidates, standbyShortfallSompi=shortage, earlierModels=waiting,
+                remainingEpochCarveLimitSompi=remaining_cap, lifetimeNonUseConfirmed=False,
+                blockers=blockers, diagnosticOnly=True, fundsCommitted=False, jobVerified=False,
+                signingAuthorized=False, activationAllowed=False, admissionAuthorized=False,
+                requiresRecheck=["selectedOpening", "signedQuote", "fundingBond", "feeInputs",
+                                 "prepared", "materialCapacity", "verificationCapacity"])
+
+
+def observe(clients, expected, models):
+    validate_model_ids(models)
+    require(len(clients) == len(expected) == 4 and len({p["peer"] for p in expected}) == 4,
+            "expected four independent pins")
+    profile = {k: expected[0][k] for k in RC3}
+    require(profile["genesis"] == RC3["genesis"] and all(all(p[k] == profile[k] for k in profile) for p in expected),
+            "different Testnet12 profiles")
+
+    def read(peer, pin):
+        start = _pin(peer, profile)
+        who, cp, parents = start
+        require(same(who, pin), "peer or import changed")
+        statuses = {}
+        authority = None
+        for model in sorted(models):
+            current, statuses[model] = model_status(peer, model, cp, cp["virtualDaa"])
+            require(current is not None and (authority is None or same(authority, current)), "inconsistent MAD2 authority")
+            authority = current
+        budget = _view(peer, "model-allocation", "")
+        committee = _view(peer, "tb1-committee", "")
+        return start, dict(authority=authority, parents=sorted(parents), models=statuses,
+                           budget=budget, committee=committee, point=cp)
+
+    with ThreadPoolExecutor(4) as workers:
+        rows = list(workers.map(read, clients, expected))
+        ends = list(workers.map(lambda p: _pin(p, profile), clients))
+    require(all(same(a, b[0]) for a, b in zip(ends, rows)), "tip, parents or import changed")
+    first = rows[0][1]
+    require(all(same(s, first) for _, s in rows), "different listing observations")
+    return dict(diagnose(expected[0], profile, first["point"], first["models"], first["budget"], first["committee"]),
+                profile=profile, matchingPeers=4)
+
+
+def main():
+    from testnet12_public_fence_observe import WsRpc
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ports", type=int, nargs=4, required=True)
+    parser.add_argument("--pins", type=Path, required=True)
+    parser.add_argument("--model-id", action="append", required=True)
+    args = parser.parse_args()
+    expected = document(args.pins.read_bytes())["peers"]
+    with ExitStack() as stack:
+        clients = [stack.enter_context(closing(WsRpc(port=p, timeout=120))) for p in args.ports]
+        print(json.dumps(observe(clients, expected, args.model_id), indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
