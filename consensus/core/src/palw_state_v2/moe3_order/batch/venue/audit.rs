@@ -9,8 +9,8 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
         let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, rank, end)): History =
             borsh::from_slice(raw).map_err(|_| bad())?;
         let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
-        let registered = !r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice())));
-        let fees = if registered { Creator::Registered } else { Creator::Genesis };
+        let registered = !burn_only_book(r) && !r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice())));
+        let fees = if registered { Creator::LegacyRegistered } else { Creator::Genesis };
         let remaining = lots.checked_sub(filled).ok_or_else(bad)?;
         let expected = fees.fees(gross);
         if lots == 0

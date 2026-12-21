@@ -161,7 +161,7 @@ mod tests {
         for round in 0..120 {
             let count = if round % 2 == 0 { 1 } else { 4 };
             let rules = Rules { lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096 };
-            let creator = if round % 3 == 1 { Creator::Genesis } else { Creator::Registered };
+            let creator = match round % 3 { 0 => Creator::Registered, 1 => Creator::Genesis, _ => Creator::LegacyRegistered };
             let mut books = BTreeMap::new();
             let mut inverted = BTreeMap::new();
             let input = reference::history(round, count);

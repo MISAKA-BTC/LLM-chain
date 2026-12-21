@@ -57,6 +57,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let p = profile();
     let extras = PalwTransitionExtrasV1 {
         batch_auction: Some(p),
+        moe3_burn_only: true,
         current_protocol_cut: Some(1),
         batch_protected_before: Some(40),
         ..Default::default()
@@ -318,7 +319,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
     {
         let route = db(&b.state).unwrap();
-        let targets = BTreeMap::from([(model, (2, Creator::Genesis)), (h(80), (9, Creator::Registered))]);
+        let targets = BTreeMap::from([(model, (2, Creator::Genesis)), (h(80), (9, Creator::LegacyRegistered))]);
         let staged = independent::load_markets(route, p, &targets).unwrap();
         let before = b.state.state_root();
         let apply = |mut books: Books| {

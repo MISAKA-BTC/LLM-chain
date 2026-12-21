@@ -145,7 +145,7 @@ fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, r
     Ok(())
 }
 fn creator(row: Pending) -> Creator {
-    if row.2.1 { Creator::Registered } else { Creator::Genesis }
+    if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
 }
 fn drop_reservation(b: &mut TransitionBuilder<'_>, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
     let delta = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
@@ -279,6 +279,7 @@ pub(super) fn snapshot(
         let model = row.0.0;
         let (c, last) = state(r, model, now)?.ok_or_else(bad)?;
         if i >= p.max_orders as usize
+            || (row.2.1 && burn_only_book(r))
             || row.0.2 != slot(c)
             || [FILL, CANCEL].iter().any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, key))))
             || refunded.contains(&key)

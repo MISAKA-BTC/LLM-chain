@@ -105,6 +105,10 @@ class SelectedOrdersTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 order_creator_fees(prior, dict(after, **changed), 101)
         self.assertEqual(order_creator_fees(prior, prior, 0)['queuedSompi'], 0)
+        absent = dict(prior, terms=None)
+        self.assertEqual(order_creator_fees(absent, absent, 0)['queuedSompi'], 0)
+        with self.assertRaises(ValueError):
+            order_creator_fees(absent, absent, 1)
 
     def test_order_cash_flow_includes_both_network_fees_and_requires_funding_evidence(self):
         orders = {side: dict(networkFeeSompi=fee, unresolvedFeeInputs=[]) for side, fee in [('buy','3'), ('sell','0')]}
@@ -115,8 +119,29 @@ class SelectedOrdersTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'sell network fee unresolved'):
                 order_cash_flow(dict(orders, sell=dict(orders['sell'], **change)), moves)
 
+    def test_burn_only_registered_purchase_and_sale_at_the_acceptance_boundary(self):
+        from t12_smol_order_series import burn_only_purchase
+        start = dict(burnOnly=False, stateDaa=99, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+                     holders=20, minerPosition=5, retired=0, issued=1020, marketPayouts={'old': ['owner', 1]}, poolPhiIn='5')
+        after = dict(start, burnOnly=True, stateDaa=100, realCash=1950, inventory=513,
+                     holders=507, minerPosition=492, marketPayouts={})
+        buy = dict(side='buy', deadline=101, maxWindowDaa=4000, terms=dict(grossSompi=1000, minAtoms='487'))
+        self.assertEqual(order_delta(start, after, buy),
+                         dict(atoms='487', grossSompi=1000, netSompi=950, burnSompi=50, creatorSompi=0))
+        self.assertEqual(burn_only_purchase(start, after)['queuedSompi'], 0)
+        for bad in (dict(marketPayouts={'new': ['owner', 1]}), dict(poolPhiIn='6'), dict(marketPayouts=None)):
+            with self.assertRaises(ValueError):
+                burn_only_purchase(start, dict(after, **bad))
+        for flag in (False, 1, None):
+            with self.assertRaises(ValueError):
+                order_delta(start, dict(after, burnOnly=flag), buy)
+        sold = dict(start, burnOnly=True, stateDaa=101, realCash=1001)
+        sell = dict(side='sell', deadline=101, maxWindowDaa=4000, terms=dict(atoms='487', minNetSompi=902))
+        self.assertEqual(order_delta(after, sold, sell),
+                         dict(atoms='487', grossSompi=949, netSompi=902, burnSompi=47, creatorSompi=0))
+
     def test_registered_order_deltas_and_refusal(self):
-        before = dict(stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+        before = dict(burnOnly=False, stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
                       holders=20, minerPosition=5, retired=0, issued=1020)
         buy = dict(side='buy', deadline=101, maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))
         after = dict(before, stateDaa=101, realCash=1095, inventory=914, holders=106, minerPosition=91)
@@ -131,7 +156,7 @@ class SelectedOrdersTests(unittest.TestCase):
                 order_delta(prior, following, order)
 
     def test_signed_window_at_acceptance_including_both_boundaries(self):
-        before = dict(stateDaa=98, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+        before = dict(burnOnly=False, stateDaa=98, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
                       holders=20, minerPosition=5, retired=0, issued=1020)
         after = dict(before, stateDaa=100, realCash=1095, inventory=914, holders=106, minerPosition=91)
         buy = dict(side='buy', maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))

@@ -1,7 +1,7 @@
 //! Matched counterfactuals in sompi. One registrant coalition owns both
 //! internal accounts, with equal end inventories. No mark-to-market gain.
 use super::*;
-use crate::palw_model_market_v1::moe3::{MarketAmounts, auction::*, trade::Creator::Registered};
+use crate::palw_model_market_v1::moe3::{MarketAmounts, auction::*, trade::Creator::LegacyRegistered};
 
 fn cross(lots: u64, tick: u32) -> Clearing {
     let market = MarketAmounts {
@@ -36,11 +36,11 @@ fn cross(lots: u64, tick: u32) -> Clearing {
                 expires_ms: 360000,
                 max_fee: 1_000_000,
             },
-            Registered,
+            LegacyRegistered,
         )
         .unwrap();
     }
-    let out = book.clear(360000, market, Registered, |_| true).unwrap();
+    let out = book.clear(360000, market, LegacyRegistered, |_| true).unwrap();
     assert_eq!((out.matched, out.pool_lots, out.after), (lots, 0, market));
     assert_eq!(out.proceeds[&h(1)].atoms, u128::from(lots));
     // The seller's net plus registrant fees is the buyer's gross less burn.

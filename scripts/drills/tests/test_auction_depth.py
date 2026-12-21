@@ -55,6 +55,14 @@ def study():
 
 
 class Depth(unittest.TestCase):
+    def test_registered_market_uses_the_selected_burn_only_book(self):
+        image = capture([(100, 1)])
+        for obs in image["observations"]:
+            obs["order"]["auction"]["burnOnly"] = True
+        sale = analyze(image, **PARAMS)["sale"]
+        self.assertEqual((sale["buyerSompi"], sale["sellerSompi"], sale["burnSompi"], sale["creatorSompi"]),
+                         (10000, 9025, 975, 0))
+
     def test_scenario_totals_and_prices(self):
         result = study()["results"]
         for name, row in result.items():

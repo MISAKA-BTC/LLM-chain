@@ -22,13 +22,13 @@ fn market() -> MarketAmounts {
 
 fn assert_fees(cash: PalwModelFeeSplitV1, creator: Creator) {
     assert_eq!(cash.burn, cash.gross / 20);
-    assert_eq!(cash.registrant, if creator == Creator::Registered { cash.gross / 100 } else { 0 });
+    assert_eq!(cash.registrant, if creator == Creator::LegacyRegistered { cash.gross / 100 } else { 0 });
     assert_eq!(cash.gross, cash.burn + cash.registrant + cash.net);
 }
 
 #[test]
 fn ordinary_trade_rounding_and_reserve_match_the_position_and_cash_ledger() {
-    for creator in [Creator::Genesis, Creator::Registered] {
+    for creator in [Creator::Genesis, Creator::Registered, Creator::LegacyRegistered] {
         for gross in [19, 20, 21, 99, 100, 101, 10_001] {
             let before = market();
             let buy = before.buy_atoms(gross, creator).unwrap();

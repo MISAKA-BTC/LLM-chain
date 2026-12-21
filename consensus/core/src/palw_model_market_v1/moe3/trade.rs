@@ -10,17 +10,32 @@ pub struct Trade {
     pub after: MarketAmounts,
 }
 
-/// The admission ledger authenticates the original creator entitlement.
+/// Origin comes from the admission ledger. Only the pre-cut registered contract
+/// carries a creator fee. Never take that choice from an order or a caller flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Creator {
     Genesis,
     Registered,
+    LegacyRegistered,
 }
 
 impl Creator {
-    pub(crate) fn fees(self, gross: u64) -> PalwModelFeeSplitV1 {
+    pub(crate) fn for_contract(self, burn_only: bool) -> Self {
+        match self {
+            Self::Genesis => Self::Genesis,
+            _ if burn_only => Self::Registered,
+            _ => Self::LegacyRegistered,
+        }
+    }
+
+    /// The existing book encodes the fee leg, not the model's identity.
+    pub(crate) fn book_rate(self) -> Self {
+        if self == Self::LegacyRegistered { self } else { Self::Genesis }
+    }
+
+    pub fn fees(self, gross: u64) -> PalwModelFeeSplitV1 {
         let fees = PalwModelFeesV1 {
-            leg_permille: match self { Self::Genesis => 0, Self::Registered => PalwModelFeesV1::V1.leg_permille },
+            leg_permille: match self { Self::LegacyRegistered => PalwModelFeesV1::V1.leg_permille, _ => 0 },
             ..PalwModelFeesV1::V1
         };
         palw_model_fee_split_with(gross, fees)
@@ -63,8 +78,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn atom_trades_preserve_supply_and_charge_the_original_creator_schedule() {
-        for (creator, creator_fee, net) in [(Creator::Genesis, 0, 95_001), (Creator::Registered, 1_000, 94_001)] {
+    fn registered_fee_follows_acceptance_and_reorg_without_changing_origin() {
+        use crate::config::params::{ForkActivation, palw_t12_shipped_params};
+        let mut p = palw_t12_shipped_params();
+        let ids = (p.consensus_params_id(), p.consensus_schedule_id());
+        assert!(!p.moe3_burn_only_at(u64::MAX));
+        p.palw_moe3_burn_only = Some(ForkActivation::never());
+        assert_eq!(ids, (p.consensus_params_id(), p.consensus_schedule_id()));
+        p.palw_moe3_burn_only = Some(ForkActivation::new(200));
+        assert_ne!(ids.0, p.consensus_params_id());
+        assert_ne!(ids.1, p.consensus_schedule_id());
+        for (daa, leg) in [(199, 1), (200, 0), (201, 0), (199, 1)] {
+            let rate = Creator::Registered.for_contract(p.moe3_burn_only_at(daa));
+            let fee = rate.fees(101);
+            assert_eq!((fee.burn, fee.registrant, fee.net), (5, leg, 96 - leg));
+            assert_eq!(rate.book_rate().fees(101), fee);
+            assert_eq!(Creator::Genesis.for_contract(p.moe3_burn_only_at(daa)).fees(101).net, 96);
+        }
+    }
+
+    #[test]
+    fn atom_trades_burn_only_for_both_origins_and_replay_the_old_leg() {
+        for (creator, creator_fee, net) in [(Creator::Genesis, 0, 95_001), (Creator::Registered, 0, 95_001), (Creator::LegacyRegistered, 1_000, 94_001)] {
             let market = MarketAmounts::at_registration();
             let buy = market.buy_atoms(100_001, creator).unwrap();
             assert_eq!((buy.cash.burn, buy.cash.registrant, buy.cash.net), (5_000, creator_fee, net));

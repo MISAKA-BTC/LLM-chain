@@ -22167,6 +22167,8 @@ pub struct PalwTransitionExtrasV1 {
     pub common_role_release_v2: bool,
     /// First DAA requiring an explicit genesis or MAD2 decision for new work.
     pub current_protocol_cut: Option<u64>,
+    /// Ordinary order admission only. Old payouts and award purchases retain their contracts.
+    pub moe3_burn_only: bool,
     /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
     /// reserved lots from genesis. `None` with `private_common_admission` means this
     /// transition itself is under that profile and every reservation it releases was

@@ -364,7 +364,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &wallet_position(model, payer))).unwrap_or(0)
     }
 
-    /// Fee entitlement is bound to the admitted class and its immutable origin.
+    /// Authenticate model origin independently of the applicable fee schedule.
     pub fn moe3_creator(&self, model: Hash64, daa: u64, cut: Option<u64>) -> Option<Creator> {
         let class = self.class(&model)?;
         let genesis: Option<Hash64> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b'z', &model.as_bytes()));
@@ -375,7 +375,11 @@ impl PalwChainStateV2 {
         }
     }
 
-    /// RFC-0016 §2.3 requires registered fee recipients to be resolvable before a trade.
+    pub(crate) fn moe3_trade_terms(&self, model: Hash64, daa: u64, cut: Option<u64>, burn_only: bool) -> Option<Creator> {
+        self.moe3_creator(model, daa, cut).map(|origin| origin.for_contract(burn_only))
+    }
+
+    /// Only historical contracts require registered fee recipients before a trade.
     /// This also applies to small orders whose creator fee would round to zero.
     pub(super) fn moe3_registered_payees_known(&self, model: Hash64) -> bool {
         let Some(line) = self.model_line_or_founding(&model) else { return false };
@@ -390,17 +394,17 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
-        creator == Creator::Genesis || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
+        creator != Creator::LegacyRegistered || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
     }
 
-    fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>)
+    fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>, burn_only: bool)
         -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error>
     {
         use crate::palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1};
         if palw_model_sell_window_v1(daa, order.deadline) != PalwModelSellWindowV1::Live
             || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return Ok(None); }
         let Some(market) = self.read_moe3_market(order.model)? else { return Ok(None) };
-        let Some(creator) = self.moe3_creator(order.model, daa, cut) else { return Ok(None) };
+        let Some(creator) = self.moe3_trade_terms(order.model, daa, cut, burn_only) else { return Ok(None) };
         if !self.moe3_trade_payees_admitted(order.model, creator, daa, cut) { return Ok(None); }
         let Some(account) = self.position_source(order.model, payer, order.bond) else { return Ok(None) };
         let held: u128 = self.position_value(&account)?;
@@ -446,9 +450,11 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         Ok(())
     };
     if builder.extras.batch_auction.is_some(){return refund(builder)}
-    let Some((trade, held, out_key)) = builder.state.order_quote(order, payer, point.daa_score, builder.extras.current_protocol_cut)? else { return refund(builder) };
+    let Some((trade, held, out_key)) = builder.state.order_quote(order, payer, point.daa_score, builder.extras.current_protocol_cut, builder.extras.moe3_burn_only)? else { return refund(builder) };
     let selling = matches!(order.side, Side::Sell { .. });
-    if builder.check_model_payout_room(TransitionBuilder::model_payout_rows_would_add(selling, false)).is_err() {
+    let rows = if builder.extras.moe3_burn_only { usize::from(selling) }
+        else { TransitionBuilder::model_payout_rows_would_add(selling, false) };
+    if builder.check_model_payout_room(rows).is_err() {
         return refund(builder);
     }
     if trade.cash.registrant > 0 {

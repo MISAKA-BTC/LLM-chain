@@ -791,12 +791,19 @@ pub fn palw_status_view_checked_with_cut_v1(
     state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1, cut: Option<u64>,
 ) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
+    palw_status_view_checked_with_fees_v1(state, params, view, clock, cut, false)
+}
+
+pub fn palw_status_view_checked_with_fees_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>, burn_only: bool,
+) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
     let custody = match view {
         PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
         _ => None,
     };
     let total = custody.as_ref().map(|_| state.moe3_total_worker_forfeit()).transpose()?;
-    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view.clone(), clock, cut);
+    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view.clone(), clock, cut, burn_only);
     if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
         deferred_custody::apply(doc, custody, total);
     }
@@ -814,6 +821,7 @@ fn palw_status_view_unchecked_with_cut_v1(
     view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1,
     cut: Option<u64>,
+    burn_only: bool,
 ) -> Option<Value> {
     let now = clock.next_daa;
     match view {
@@ -872,7 +880,7 @@ fn palw_status_view_unchecked_with_cut_v1(
         }
         PalwStatusViewV1::Moe3Market(model) => {
             let market = state.moe3_market(model);
-            let creator = state.moe3_creator(model, now, cut);
+            let creator = state.moe3_trade_terms(model, now, cut, burn_only);
             let payees_admitted = creator.map(|kind| state.moe3_trade_payees_admitted(model, kind, now, cut));
             Some(json!({
                 "version": PALW_USER_STATUS_VERSION_V1,
@@ -883,9 +891,12 @@ fn palw_status_view_unchecked_with_cut_v1(
                 "authorized": state.model_authorized_at_cut(model, now, cut),
                 "tradingAuthorized": market.is_some() && payees_admitted == Some(true) && state.model_mining_authorized_at_cut(model, now, cut),
                 "tradeFeePayeesAdmitted": payees_admitted,
+                "tradeBurnPermille": 50,
+                "tradeCreatorPermille": creator.map(|terms| terms.fees(1_000).registrant),
                 "creator": creator.map(|creator| match creator {
                     crate::palw_model_market_v1::moe3::trade::Creator::Genesis => "genesis",
-                    crate::palw_model_market_v1::moe3::trade::Creator::Registered => "registered",
+                    crate::palw_model_market_v1::moe3::trade::Creator::Registered
+                    | crate::palw_model_market_v1::moe3::trade::Creator::LegacyRegistered => "registered",
                 }),
                 "stopped": state.common_model_stopped(model),
                 "wholeMarketMigrationPending": state.moe3_legacy_market_pending(model),
