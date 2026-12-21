@@ -251,11 +251,27 @@ if __name__ == "__main__":
     parser.add_argument("--budget-ms", type=int, nargs=5,
                         metavar=("PRODUCER", "INVENTORY_REPLAY", "ORIGINAL_EXTRA", "APPROVAL_EXTRA", "FINAL_EXTRA"),
                         help="offline sensitivity only; include authentication, transport and signer overheads")
+    parser.add_argument("--timing-target", nargs=2, metavar=("PATH", "SHA256"),
+                        help="intended Job workload and independently reviewed SHA256")
+    parser.add_argument("--timing-capture", nargs=2, metavar=("PATH", "SHA256"),
+                        help="ordinary worker event capture and independently reviewed SHA256")
     parser.add_argument("--require-budget", action="store_true",
                         help="exit 2 for no witness, incomplete costs or a historical deadline miss")
     args = parser.parse_args()
-    from testnet12_tb1_service_time import Costs, retained
-    timing = (Costs(*args.budget_ms), dict(run="operator sensitivity, not measured")) if args.budget_ms else retained()
+    from testnet12_tb1_service_time import Costs, pinned_timing, retained
+    if bool(args.timing_target) != bool(args.timing_capture) or (args.timing_target and args.budget_ms):
+        parser.error("supply target and capture together, or supply numeric sensitivity")
+    if args.timing_target:
+        target, target_sha = args.timing_target
+        capture, capture_sha = args.timing_capture
+        try:
+            timing = pinned_timing(Path(target), target_sha, Path(capture), capture_sha)
+        except (OSError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+    elif args.budget_ms:
+        timing = Costs(*args.budget_ms), dict(run="operator sensitivity, not measured")
+    else:
+        timing = retained()
     result = search(document(args.evidence.read_bytes()), args.services, split=args.split, timing=timing)
     print(canonical(result).decode())
     if args.require_budget and (result["candidate"] is None

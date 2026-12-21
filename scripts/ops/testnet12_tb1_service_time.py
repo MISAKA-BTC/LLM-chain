@@ -7,7 +7,10 @@ contract's eligibility, challenge expiry, quorum, or execution.
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from re import fullmatch
+
+from testnet12_mad2_first_preflight import document
 
 from testnet12_public_fence_preflight import require, uint
 from tb1_common_recovery_request import earliest_publication
@@ -72,6 +75,58 @@ class Measurement:
     def __post_init__(self):
         require(isinstance(self.workload, Workload) and isinstance(self.costs, Costs)
                 and is_sha256(self.evidence_sha256), "invalid timing measurement")
+
+
+def pinned_document(path, expected):
+    raw = path.read_bytes()
+    require(is_sha256(expected) and sha256(raw).hexdigest() == expected, "timing input digest mismatch")
+    return document(raw)
+
+
+def pinned_timing(target_path, target_sha256, evidence_path, evidence_sha256):
+    """Read independently pinned target and reviewed ordinary-worker event capture.
+
+    Obtain the evidence digest from the reviewed capture out of band. A pin
+    establishes file identity, so the reviewer must establish capture origin.
+    Each stage uses its own local monotonic clock. No clocks are subtracted
+    across workers. Selected readbacks bind the captured work to one Claim.
+    """
+    target = pinned_document(target_path, target_sha256)
+    workload = Workload(**target)
+    record = pinned_document(evidence_path, evidence_sha256)
+    require(set(record) == {"schema", "workload", "claim", "stages"}
+            and record["schema"] == "paid-job-worker-events-v1", "invalid worker timing capture")
+    observed_workload = Workload(**record["workload"])
+    require(observed_workload == workload, "worker timing workload mismatch")
+    claim = record["claim"]
+    require(isinstance(claim, str) and fullmatch("[0-9a-f]{128}", claim), "invalid observed claim")
+
+    event_sets = {
+        "original": ("exec_observed", "producer_finished", "original_submitted"),
+        "approval": ("panel_observed", "inventory_replay_finished", "approval_submitted"),
+        "final": ("approval_observed", "final_submitted"),
+    }
+    stages = record["stages"]
+    require(isinstance(stages, dict) and set(stages) == set(event_sets), "incomplete worker timing stages")
+    elapsed = {}
+    for stage, events in event_sets.items():
+        row = stages[stage]
+        require(isinstance(row, dict) and set(row) == {"claim", "monotonicNs", "selectedBlock"}
+                and row["claim"] == claim and isinstance(row["selectedBlock"], str)
+                and fullmatch("[0-9a-f]{128}", row["selectedBlock"]), "invalid stage readback")
+        clock = row["monotonicNs"]
+        require(isinstance(clock, dict) and set(clock) == set(events), "incomplete stage event clock")
+        ticks = [clock[event] for event in events]
+        require(all(uint(tick) for tick in ticks)
+                and all(start < end for start, end in zip(ticks, ticks[1:])), "invalid stage event order")
+        elapsed[stage] = [(end - start + 999_999) // 1_000_000 for start, end in zip(ticks, ticks[1:])]
+    require(len({row["selectedBlock"] for row in stages.values()}) == len(stages), "reused stage readback")
+    producer, original_extra = elapsed["original"]
+    replay, approval_extra = elapsed["approval"]
+    final_extra, = elapsed["final"]
+    costs = Costs(producer, replay, original_extra, approval_extra, final_extra)
+    source = dict(run=record["schema"], targetSha256=target_sha256, captureSha256=evidence_sha256, claim=claim)
+    return costs, source, workload, Measurement(observed_workload, costs, evidence_sha256)
 
 
 def retained():
