@@ -185,7 +185,7 @@ pub(super) struct Exchange {
     selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
     close_cursors: std::collections::BTreeMap<(Hash64, u64), Hash64>,
-    last_ballot_tip: Option<(Hash64, u64)>,
+    last_ballot_tip: Option<(Hash64, u64, u64)>,
     ballot: Option<handover_votes::Ballot>,
     vote_exchange: handover_votes::Exchange,
     freeze_exchange: freeze_votes::Exchange,
@@ -544,10 +544,9 @@ impl Exchange {
         let assignment = Hash64::from_bytes(assignment);
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(view.0, assignment)? else { return Ok(()) };
         let Some(seat) = self.common_journals.mining_seat(&epoch) else { return Ok(()) };
-        let isolated = self.common_journals.isolated();
         if freeze {
             self.freeze_exchange.receive(stream, &self.root, view, assignment, seat, &epoch.keys,
-                |p| Self::handover_view(isolated, native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa))
+                |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa))
         } else {
             let closes = self.relay_closes(native, view.0, &epoch, true)?;
             release_packets::receive(stream, &self.root, native, view, &epoch, seat, true, &closes)
@@ -578,32 +577,43 @@ impl Exchange {
             }
             _ => return Ok(()),
         };
-        let isolated = self.common_journals.isolated();
         let freeze = self.freeze_exchange.poll(&self.root, view, id, seat, &peers, &epoch.keys, true,
-            |p| Self::handover_view(isolated, native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
+            |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
         let closes = self.relay_closes(native, view.0, &epoch, true)?;
-        let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes, isolated);
+        let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes);
         freeze.and(shares)
     }
 
     // The native ballot is evaluated at the selected parent. Recheck the
     // candidate before using it, including when a cached vote is relayed.
-    fn handover_view(isolated: bool, native: &dyn ConsensusApi, tip: Hash64, import: u64, end: u64) -> io::Result<()> {
+    fn handover_view(native: &dyn ConsensusApi, tip: Hash64, import: u64, end: u64) -> io::Result<()> {
         handover_votes::current(native, tip, import)?;
-        if isolated {
-            let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-            let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
-            duty_keys::Worker::binding_open(Some(end), native.get_virtual_daa_score(), candidate)?;
-            handover_votes::current(native, tip, import)?;
-            if native.palw_producer_read_generation_v1() != Some(before) {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
+        let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+        duty_keys::Worker::binding_open(Some(end), native.get_virtual_daa_score(), candidate)?;
+        handover_votes::current(native, tip, import)?;
+        if native.palw_producer_read_generation_v1() != Some(before) {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
     }
 
+    fn ballot_current(native: &dyn ConsensusApi, tip: Hash64, import: u64, generation: u64, end: u64) -> io::Result<()> {
+        Self::handover_view(native, tip, import, end)?;
+        if native.palw_producer_read_generation_v1() != Some(generation) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    fn ballot_visible(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64) -> bool {
+        self.last_ballot_tip.is_some_and(|(parent, epoch, generation)| {
+            parent == tip && epoch == import && native.palw_producer_read_generation_v1() == Some(generation)
+        })
+    }
+
     fn prepare_handover_vote(
-        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64, generation: u64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
     ) -> io::Result<Option<handover_votes::Ballot>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
@@ -611,8 +621,7 @@ impl Exchange {
         let Some((statement, opening)) = native.palw_tb1_handover_ballot(
             tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
         )? else { return Ok(None) };
-        let isolated = self.common_journals.isolated();
-        let current = || Self::handover_view(isolated, native, tip, import_epoch, statement.deadline_exclusive_daa);
+        let current = || Self::ballot_current(native, tip, import_epoch, generation, statement.deadline_exclusive_daa);
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
         let directory = handover_votes::directory(&self.root, &statement)?;
@@ -829,11 +838,14 @@ impl Exchange {
                 );
             }
         }
-        if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
+        if epoch.uses_authenticated_policy(self.authenticated_policy)?
+            && let Some(generation) = native.palw_producer_read_generation_v1()
+            && self.last_ballot_tip != Some((tip, status.epoch, generation))
+        {
             self.ballot = None;
-            match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
+            match self.prepare_handover_vote(native, tip, status.epoch, generation, epoch, slot, &key) {
                 Ok(ballot) => {
-                    self.last_ballot_tip = Some((tip, status.epoch));
+                    self.last_ballot_tip = Some((tip, status.epoch, generation));
                     self.ballot = ballot;
                 }
                 Err(e) => {
@@ -865,18 +877,20 @@ impl Exchange {
         PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         let current = || handover_votes::current(native, tip, status.epoch);
         PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let isolated = self.common_journals.isolated();
-        let check_round = |p: RecoveryPurpose| Self::handover_view(isolated, native, tip, status.epoch,
+        let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
             epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
         let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
         let mut result = result.and(freeze);
-        if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
-            let check_vote = || Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa);
+        if let Some(ballot) = &self.ballot
+            && let Some((parent, import, generation)) = self.last_ballot_tip
+            && (parent, import) == (tip, status.epoch)
+        {
+            let check_vote = || Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa);
             result = result.and(timing::timed("handover_vote_exchange_us", ||
                 self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
         }
         let closes = self.relay_closes(native, tip, epoch, false)?;
-        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes, isolated));
+        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
         let mut socket = None;
@@ -949,10 +963,13 @@ impl Exchange {
                     &epoch.keys, check_round));
             }
             if &header == handover_votes::TAG {
-                let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip,status.epoch)))
+                let Some((parent, import, generation)) = self.last_ballot_tip else {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                };
+                let ballot = self.ballot.as_ref().filter(|_| (tip, status.epoch) == (parent, import))
                     .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
                 return result.and(self.vote_exchange.handle_body(stream, ballot, slot, &epoch.keys, ||
-                    Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa)));
+                    Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa)));
             }
         }
         let [p, sender, r, phase] = header.map(usize::from);
@@ -1169,11 +1186,19 @@ mod common_peer_tests {
         for (candidate, moved, open) in [(315, false, true), (316, false, false), (315, true, false)] {
             let ledger = Ledger { candidate, moved, generation: AtomicU64::new(9) };
             let import = ledger.pruning_import_status().unwrap().0.epoch;
-            let check = || Exchange::handover_view(true, &ledger, ledger.get_sink(), import, 316);
+            let check = || Exchange::handover_view(&ledger, ledger.get_sink(), import, 316);
             let mut wire = Vec::new();
             assert_eq!(write_checked_frame(&mut wire, [b"SRP1".as_slice(), b"body"], check).is_ok(), open);
             if open { assert_eq!(wire.as_slice(), b"SRP1body"); } else { assert!(wire.is_empty()); }
         }
+        // A different candidate above the same parent invalidates the cached
+        // review, even when its DAA and import epoch are unchanged.
+        let ledger = Ledger { candidate: 315, moved: false, generation: AtomicU64::new(9) };
+        let import = ledger.pruning_import_status().unwrap().0.epoch;
+        let check = || Exchange::ballot_current(&ledger, ledger.get_sink(), import, 9, 316);
+        assert!(check().is_ok());
+        ledger.generation.store(10, Ordering::SeqCst);
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
