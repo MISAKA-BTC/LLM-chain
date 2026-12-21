@@ -420,6 +420,21 @@ pub(crate) fn view(b: &Book, id: Hash64, roll_pending: bool) -> Option<serde_jso
     }))
 }
 
+/// Isolate the reserve and Final folds from BFT and the network in unit tests.
+/// Preconditions here are only the selected market opening and joint Ready.
+/// The caller must still reserve the slot through the regular EXEC entry point.
+#[cfg(test)]
+pub(crate) fn prefunded_listing_for_test(b: &mut Book, id: Hash64, price: u64) {
+    let mut journal = Vec::new();
+    let epoch = b.header.allocation.unwrap().index;
+    b.accrue(price, &mut journal);
+    advance(b, epoch, price, price, true, |_| false, &mut journal).unwrap();
+    on_opening(b, id, 0, &mut journal).unwrap();
+    advance(b, epoch, price, 0, true, |m| m == id, &mut journal).unwrap();
+    assert_eq!(b.model_available(&id), 0);
+    assert!(matches(b, id, price));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

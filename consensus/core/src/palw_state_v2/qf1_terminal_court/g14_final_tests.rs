@@ -17,6 +17,44 @@ fn at(daa: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 }
 }
 
+const FIRST_REWARD: u64 = 444_562_014_000;
+
+fn first_slot(
+    model: Hash64,
+    miner: PalwBondKeyV2,
+    policy: &PalwBondBudgetPolicyV1,
+) -> crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
+    use crate::palw_model_market_v1::moe2::{
+        Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan,
+        settlement::{Moe2ExecSlot, Moe2PreDrawQuote},
+    };
+    Moe2ExecSlot {
+        registration: [5; 64],
+        close: h(90),
+        slot: 3,
+        close_daa: 3,
+        quote: Moe2PreDrawQuote {
+            funding_bond: miner,
+            model,
+            artifact_root: h(97),
+            policy: policy.digest(),
+            quote_anchor: h(2),
+            valid_from: 2,
+            deadline: 29,
+            plan: Moe2WorkerPlan::Moe3Atoms,
+            limits: Moe2QuantityLimits {
+                max_reward: FIRST_REWARD,
+                max_purchase_sompi: FIRST_REWARD,
+                min_out: 1,
+                max_purchase_units: 1000,
+                max_lp_sompi: FIRST_REWARD,
+                max_lp_units: 1000,
+            },
+            price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 10_000 },
+        },
+    }
+}
+
 fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
         .unwrap()
@@ -35,14 +73,23 @@ fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, Palw
     let miner = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(7), 0));
     let model = h(8);
     let claim = h(80);
-    let source = Moe2AwardReference { claim, attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
+    let dedicated = model_epoch == u64::MAX;
+    let capital = if dedicated { crate::constants::MAX_SOMPI } else { 10_000 };
+    let policy = if dedicated {
+        crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1()
+    } else {
+        PalwBondBudgetPolicyV1::unapproved_probe_v1()
+    };
+    let slot = first_slot(model, miner, &policy);
+    let reservation = if dedicated { slot.reservation_key() } else { h(91) };
+    let source = Moe2AwardReference { claim, attempt: [9; 32], close: slot.close, slot: slot.slot, reservation };
     let mut state = PalwChainStateV2::genesis();
     state.bonds.insert(
         miner,
         PalwBondStateV2 {
             pubkey: vec![1],
             operator_id: h(11),
-            collateral: 10000,
+            collateral: capital,
             slashed: 0,
             status: PalwBondStatusV2::Active,
             registered_daa: 0,
@@ -50,23 +97,37 @@ fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, Palw
             capable_classes: Default::default(),
         },
     );
-    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
     let mut budget = PalwBondBudgetStateV1::new(0, &policy);
-    budget
-        .reserve_liable(
-            &policy,
-            10_000,
-            source.reservation,
-            miner,
-            Some((model, model_epoch)),
-            3,
-            PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() },
-            1200,
-            PalwBudgetOriginV1::Moe2ExecBound { expires_at: 30, close: source.close, slot: source.slot },
-            true,
-            &mut Vec::new(),
-        )
-        .unwrap();
+    if dedicated {
+        use crate::palw_bond_budget_v1::{PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBudgetAskV1, first_exec};
+        budget.header.allocation =
+            Some(PalwAllocationEpochV1 { index: 0, start_daa: 0, sum_a: PalwAllocationWeightV1::from_u64(1), accrued_sompi: 0 });
+        first_exec::prefunded_listing_for_test(&mut budget, model, FIRST_REWARD);
+        let ask = PalwBudgetAskV1 { reward_sompi: FIRST_REWARD, liability_sompi: 1_778_248_056_000, ..Default::default() };
+        let mut journal = vec![];
+        assert_eq!(slot.reserve_budget(&mut budget, &policy, capital, ask, &mut journal), Ok(u64::MAX));
+        assert_eq!(first_exec::view(&budget, model, false).unwrap()["status"], "used");
+        assert!(budget.model_row(&model).is_none());
+        let mut retry = vec![];
+        assert!(slot.reserve_budget(&mut budget, &policy, capital, ask, &mut retry).is_err());
+        assert!(retry.is_empty());
+    } else {
+        budget
+            .reserve_liable(
+                &policy,
+                10_000,
+                source.reservation,
+                miner,
+                Some((model, model_epoch)),
+                3,
+                PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() },
+                1200,
+                PalwBudgetOriginV1::Moe2ExecBound { expires_at: 30, close: source.close, slot: source.slot },
+                true,
+                &mut Vec::new(),
+            )
+            .unwrap();
+    }
     state.bond_budget = Some(budget);
     let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
     super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut b, &at(1)).unwrap();
@@ -206,10 +267,10 @@ fn public_g14_final_without_a_committee_obeys_the_original_court_and_funding_bou
 
 #[test]
 fn first_exec_debit_survives_g14_replay_and_cannot_refund_ordinary_allocation() {
-    use crate::palw_bond_budget_v1::{PalwAllocationWeightV1, PalwModelBudgetRowV1};
     use super::super::private_moe2_settlement::same_exec_reservation;
+    use crate::palw_bond_budget_v1::{PalwAllocationWeightV1, PalwModelBudgetRowV1};
 
-    // Start at the selected EXEC reservation. No ordinary allocation is needed
+    // Start at a prefunded listing. No ordinary allocation is needed
     // for either the one-seat Final or the subsequent funding request.
     let (params, extras, ready, subject) = fixture(u64::MAX);
     let job = subject.source;
@@ -243,7 +304,7 @@ fn first_exec_debit_survives_g14_replay_and_cannot_refund_ordinary_allocation() 
     let ordinary = PalwModelBudgetRowV1 { epoch: 1, capital: 10_000, weight: PalwAllocationWeightV1::from_u64(1), reserved_sompi: 7 };
     unpaid.models.insert(subject.class, ordinary);
     journal.clear();
-    assert_eq!(unpaid.expire_unawarded_exec_reward(&key, &mut journal), Ok(1000));
+    assert_eq!(unpaid.expire_unawarded_exec_reward(&key, &mut journal), Ok(FIRST_REWARD));
     assert_eq!(unpaid.expire_unawarded_exec_reward(&key, &mut journal), Ok(0));
     assert_eq!(unpaid.models[&subject.class], ordinary);
     assert_eq!(unpaid.bonds[&held.bond].window.reward_sompi, 0);
