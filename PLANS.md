@@ -12,6 +12,15 @@
 | 正規の初回登録と再開 | 有効な採択を確認できるPREPARED、役務・担保・手数料・資料容量を確認。MOE3 EXECかFastJobで予約。台帳の消費とCLIの firstExecDebit を照合 | 統合候補のCargo、選択台帳の復元、期越え、失効、二重予約、再編、再起動、IBD、4台での照合が必要 |
 | 初回採掘からFinal | 採択・市場開設、予算利用可能、準備、Job受理、推論開始、Claim、G14、反証期間、公開4台のFinalを同じClaimで記録 | 未実証。TB1復旧と役務、独立原資、選出、原期限を維持。前版のビルドや予算の単体試験を公開合格に数えない |
 
+### 2026-12-21 19:04 JST 役務の引継ぎ・有償EXEC・Final観測の統合
+
+- 統合 `34aaa18715`。3担当を独立worktreeで統合した。変更Rust 8ファイルの構文と差分を確認した。Pythonの役務、Final、4台の観測、配布・注文の関連86件成功。前の553件と範囲が重なる。管理領域 `comparison-05/merged-profile-role.log` と `merged-rust.txt`。進行中の固定ビルドにこの差分は含まれない。Cargoの型検査、回帰、配布・実証は未実施。
+- `0c05734edc`、`34aaa18715`。[引継ぎ照合](docs/maintenance/tb1-continuous-audit.md)。停止済みの同一隔離会期04、実行物 `63a63e777c` で開始点Blue 308からG2開始受理子916まで59支払い、18,663,860 sompi、確定した釣銭の利用16件。先の108件の内数。記録の改変8種をメモリ上で拒否し、6引継ぎの指定は証拠不足で終了コード2。証跡 `handover04-verified.json`、`check-handover-changes.log`、`handover04-incomplete.log`。05の通常停止後の照合を予約。G7の選択子を含む6引継ぎと支払額の一致を要求し、役務の結果と有償Job・障害回復・公開実証を分離する。
+- `8888e9c259`、`b29d1cdafd`。共有EXECの予約時と組立時にproducerとPANELの原資を同じ認可内容に固定し、保存packet再開時の入力集合を照合。失効確定済み固定割当の署名済みOriginal再確認を既存の配送枠に移した。同時2件、提供者ごとに1件。未確定割当と後継の順序は維持。次の一括検査は `-p misaka-cli --bin misaka` の `exec_preserves_v1_grant`、`exec_resume_requires_every_reserved`、`expired_archive_` を含める。再起動時の追加読取負荷、実際の独立原資による複数Job・Claimは未確認。
+- `766d14d39e`、`b281100007`。公開Finalと市場の読取専用6コマンドに公開設定を接続。Finalの両読取りで生バイトのSHA256と4台の合意設定を照合する。設定変更時に旧readerとの不一致を拒否する。読取用 `-p kaspad --example tb1-ready-fixture --features private-integration-clock` の `public_profile::tests` 3件と、実際の公開設定で復元した同一Claimを照合する。配布ノードには隔離時計を含めない。
+- `80d363fc0f`。独立Gate Cの新規生成・現任委員の承認は調べた通常のkaspad経路では観測せず。自律型Mainnet発効後と有償Devnetの通常運転で空の採掘候補に対する既存の有償配置を有限探索中に再確認する。T12の既存処理を維持。次の `-p kaspad --lib` で `late_paid_install_after_committee_expiry_needs_no_governance_mailbox` を検査し、実際の委員停止・採掘負荷を別途測定する。
+- 19:03:56に公開3台がselected DAA 33,554、Blue 133,921、選択ブロック `a61d5bb07ebb…` とPALWで一致。seat5の旧ビルドは合意クレートのエラー後もcoreのrustcが稼働。元の4台の復帰・選択枝照合前に次のビルドを重複起動しない。Macでは `c0a7d8dab1` の検査が進行中。`b274c9d6d6` の順序付き配賦の台帳再生、隔離05、公開更新、TB1初回復旧と公開Finalは未完了。
+
 ### 2026-12-21 18:55 JST 隔離TB1第2世代の受理と次のビルド
 
 - `db1ccd54c8`。TB1の受理照合でcoinbaseを含む受理ID列のroot・件数・選択子を照合し、未確定分を除外した。連続運転の検査では各Ready時点の委員・支払席・後継権限と手数料・支払原資を照合する。初回有償EXECの見積ではCLIのfreezeParent（選択先端）と原資参照点（その親）を区別し、4台のヘッダと同一期を要求する。Finalの観測ではG14の選出・承認・原期限、Finalと事後通知、親子の順序を再照合する。署名処理と合意条件は変更していない。Python統合回帰553件成功（86.837秒、変更箇所63件を含む）。管理領域の `comparison-04/integrated05.log` に記録。
