@@ -1071,9 +1071,8 @@ impl Exchange {
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, slot: usize,
         key: &ml_dsa_87::MLDSA87KeyPair, storage: &[u8;32],
     ) -> io::Result<()> {
-        use kaspa_consensus_core::palw_tb1::ready_carrier::COMMON_READY_CONTEXT;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
-        let dir = common::directory(&self.root,epoch);
+        let current = || handover_votes::current(native, tip, import_epoch);
         let mut error = None;
         for (i,purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
             let scores = epoch.plan.rounds[i].vss_and_freeze_blue;
@@ -1081,7 +1080,7 @@ impl Exchange {
                 for dealer in 0..4 {
                     let prior = &mut self.common_public_cuts[i][phase][dealer];
                     if prior.is_some_and(|point| native.is_chain_ancestor_of(point, tip).unwrap_or(false)) { continue; }
-                    match common::correction::prepare_packets(native,tip,head.blue_score,&self.root,epoch,purpose,dealer,slot,key,storage) {
+                    match common::correction::prepare_packets_checked(native,tip,head.blue_score,&self.root,epoch,purpose,dealer,slot,key,storage,current) {
                         Ok(()) => *prior = Some(tip),
                         Err(e) => { error.get_or_insert(e); }
                     }
@@ -1089,9 +1088,7 @@ impl Exchange {
                 continue;
             }
             if !(scores[3]..scores[4]).contains(&head.blue_score) { continue; }
-            let round = epoch.round_ref(purpose);
             let root = &self.root;
-            let current = || handover_votes::current(native, tip, import_epoch);
             let cuts = &mut self.ready_cuts[i];
             for first in [0, 2] {
                 let mut pending = [false; 2];
@@ -1108,23 +1105,14 @@ impl Exchange {
                 });
                 ready_pairs::publish(pair, current, |offset, result| {
                     let dealer = first + offset;
-                    let message = match result.and_then(|ready| match ready {
-                        Some(ready) => ready.retain(),
-                        None => Ok(None),
-                    }) {
-                        Ok(Some(ready)) => ready,
-                        Ok(None) => return Ok(()),
-                        Err(e) => { error.get_or_insert(e); return Ok(()); }
-                    };
-                    current()?;
-                    let id = format!("{round}-{dealer}-{slot}");
-                    let signature = ml_dsa_87::sign(&key.signing_key,&message,COMMON_READY_CONTEXT,[0;32])
-                        .map_err(|_| io::Error::other("common duty Ready signing failed"))?;
-                    ml_dsa_87::verify(&key.verification_key,&message,COMMON_READY_CONTEXT,&signature)
-                        .map_err(|_| io::Error::other("common duty Ready signature mismatch"))?;
-                    current()?;
-                    retain_once(&dir,&format!("ready-packet-{id}"),&[message.as_slice(),signature.as_slice()].concat())?;
-                    cuts[dealer] = Some(tip);
+                    match result {
+                        Ok(Some(ready)) => match ready.publish(key, current) {
+                            Ok(()) => cuts[dealer] = Some(tip),
+                            Err(e) => { error.get_or_insert(e); }
+                        },
+                        Ok(None) => (),
+                        Err(e) => { error.get_or_insert(e); }
+                    }
                     Ok(())
                 })?;
             }
