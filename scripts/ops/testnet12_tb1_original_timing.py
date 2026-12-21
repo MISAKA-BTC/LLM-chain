@@ -18,6 +18,7 @@ def measure(events, claim, build):
     templates = {}
     offer = None
     signature_set = None
+    deliveries = set()
     for seq, row in enumerate(events, 1):
         kind = row['kind']
         identity = tuple(row[k] for k in ('observer_session_id', 'run_id', 'node_id', 'monotonic_domain', 'config_sha256'))
@@ -31,7 +32,7 @@ def measure(events, claim, build):
                 and kind != 'telemetry_stopped', 'mixed or incomplete telemetry')
         require(re.fullmatch('[0-9]{1,20}', row['monotonic_ns']), 'invalid elapsed time')
         ns = int(row['monotonic_ns'])
-        if kind in ('job_started', 'original_sign_started'):
+        if kind in ('original_worker_admitted', 'job_started', 'original_sign_started'):
             key = (kind, row['attempt_id'])
             require(key not in attempts, 'repeated start')
             require(len(attempts) < 4096, 'too many open attempts')
@@ -39,6 +40,8 @@ def measure(events, claim, build):
             continue
         if kind in ('job_finished', 'original_sign_finished') and row.get('claim_id') != claim:
             attempts.pop((kind.replace('finished', 'started'), row['attempt_id']), None)
+            if kind == 'job_finished':
+                attempts.pop(('original_worker_admitted', row['attempt_id']), None)
             continue
         if kind == 'four_carrier_template':
             detail = row['details']
@@ -62,6 +65,15 @@ def measure(events, claim, build):
             require(prior['offer_id'] == offer and detail['outcome'] == 'ok' and kind not in phases,
                     'changed job, failed signing or repeated signature')
             phases[start] = int(prior['monotonic_ns'])
+            if kind == 'job_finished':
+                admitted = attempts.pop(('original_worker_admitted', row['attempt_id']), None)
+                need(admitted, 'missing local admission time')
+                require(admitted['offer_id'] == offer and admitted['details']['resuming'] is False,
+                        'resumed or unrelated admission')
+                duration = admitted['details']['local_admission_ns']
+                require(re.fullmatch('[1-9][0-9]{0,19}', duration), 'invalid local admission interval')
+                phases['original_worker_admitted'] = int(admitted['monotonic_ns'])
+                admission_ns = u(int(duration))
         elif kind == 'original_funded':
             parent = digest(detail['parent'])
             for key in ('txids', 'signed_hashes'):
@@ -69,7 +81,10 @@ def measure(events, claim, build):
             current = (detail['txids'], detail['signed_hashes'], u(detail['deadline_exclusive']))
             require(signature_set in (None, current), 'retry changed deadline, payment or signed hash')
             signature_set = current
-            require(parent in funded or len(funded) < 5, 'retry journal exceeds five sends')
+            attempt = row['attempt_id']
+            require(attempt and attempt not in deliveries and len(deliveries) < 5 and 'original_selected' not in phases,
+                    'duplicate, excessive or post-receipt delivery')
+            deliveries.add(attempt)
             funded.setdefault(parent, row)
             continue
         elif kind == 'original_selected':
@@ -88,7 +103,7 @@ def measure(events, claim, build):
                     and daa <= u(detail['candidate_daa']) < signature_set[2] and kind not in phases,
                     'no later eligible clock observation')
         phases[kind] = ns
-    order = ('job_started', 'job_finished', 'original_sign_started', 'original_sign_finished',
+    order = ('original_worker_admitted', 'job_started', 'job_finished', 'original_sign_started', 'original_sign_finished',
              'original_funded', 'template', 'original_selected', 'original_window_open')
     need(all(k in phases for k in order), 'incomplete Original measurement')
     times = [phases[k] for k in order]
@@ -96,8 +111,13 @@ def measure(events, claim, build):
     elapsed = dict(zip(order[1:], [b-a for a, b in zip(times, times[1:])], strict=True))
     extra = phases['original_selected'] - phases['job_finished']
     total = phases['original_selected'] - phases['job_started']
-    # Registration history only. Neither value is a live deadline.
+    local = admission_ns + phases['original_selected'] - phases['original_worker_admitted']
+    # Positive headroom is a diagnostic for the observed portion only. The
+    # delay before this successful poll, e.g. waiting for a worker, is unknown.
     return dict(session=session[0], claim=claim, offer=offer, block=block, stageNs=elapsed,
+                admissionNs=admission_ns, localPollThroughReceiptNs=local, deliveries=len(deliveries),
+                historicalLocalMarginNs=21_944_000_000-local, prePollDelayKnown=False,
+                positiveHistoricalMargin=local < 21_944_000_000 and extra < 10_787_000_000,
                 producerThroughReceiptNs=total, afterNumericalNs=extra, observedOpenAfterReceiptNs=elapsed[order[-1]],
                 historicalExtraMarginNs=10_787_000_000-extra, historicalIntakeMarginNs=21_944_000_000-total,
                 remainingNativeReviewMs=remaining_ms, selectedDaa=daa, deadlineExclusive=signature_set[2], signingAuthorized=False,
@@ -121,6 +141,8 @@ if __name__ == '__main__':
     parser.add_argument('events', type=Path)
     for key in ('sha256', 'claim', 'build'):
         parser.add_argument('--'+key, required=True)
+    parser.add_argument('--require-margin', action='store_true',
+                        help='exit 3 when the recorded stages leave no positive historical margin')
     args = parser.parse_args()
     try:
         report = review(args.events, args.sha256, args.claim, args.build)
@@ -131,3 +153,5 @@ if __name__ == '__main__':
         print(json.dumps(dict(status='REJECTED', reason=str(exc))))
         raise SystemExit(1)
     print(json.dumps(report, sort_keys=True))
+    if args.require_margin and not report['positiveHistoricalMargin']:
+        raise SystemExit(3)

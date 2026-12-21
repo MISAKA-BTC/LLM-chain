@@ -194,10 +194,42 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
     File::open(dir)?.sync_all()
 }
 
+// Same durable name used by the native relay, including before this worker
+// learned to restore the signed share after an interrupted publication.
+pub fn packet_name(round: Hash64, close: Hash64, seat: usize) -> String {
+    let locator = format!("common-role-release-{round}-{close}-{seat}");
+    format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex())
+}
+
+fn retained_signature(
+    dir: &Path, name: &str, reserved: bool, message: &[u8], key: &MLDSA87VerificationKey,
+) -> io::Result<Option<Vec<u8>>> {
+    use libcrux_ml_dsa::ml_dsa_87;
+    let saved = crate::tb1_exposure::minimal_review_vote::optional_file(&dir.join(name), message.len() + 4627)?;
+    let Some(packet) = saved else {
+        return if reserved { Err(invalid("SigningStateUncertain: reserved release lacks original packet")) } else { Ok(None) };
+    };
+    if !reserved { return Err(invalid("SigningStateUncertain: release without exposure reservation")); }
+    let raw = packet.strip_prefix(message).ok_or_else(|| invalid("different retained release message"))?;
+    let signature = ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("incorrect release signature width"))?);
+    ml_dsa_87::verify(key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
+        .map_err(|_| invalid("invalid retained release signature"))?;
+    Ok(Some(raw.to_vec()))
+}
+
 #[derive(Default)]
-pub struct CommonRoleJournals(BTreeMap<Hash64, Vec<(Hash64, CommonJournal)>>);
+pub struct CommonRoleJournals {
+    journals: BTreeMap<Hash64, Vec<(Hash64, CommonJournal)>>,
+    isolated: bool,
+}
 
 impl CommonRoleJournals {
+    pub fn new(isolated: bool) -> Self {
+        Self { isolated, ..Self::default() }
+    }
+
+    pub fn isolated(&self) -> bool { self.isolated }
+
     /// Discover durable assignment markers even when the assignment has left native state.
     pub fn observe(&mut self, native: &dyn ConsensusApi, root: &Path) -> io::Result<()> {
         let mut result = Ok(());
@@ -208,7 +240,7 @@ impl CommonRoleJournals {
             }
             let Some(name) = path.file_stem().and_then(|v| v.to_str()).and_then(|n| n.strip_prefix("common-tb1-")) else { continue };
             let assignment = name.parse::<Hash64>().map_err(|_| invalid("invalid common custody marker"))?;
-            if let std::collections::btree_map::Entry::Vacant(row) = self.0.entry(assignment) {
+            if let std::collections::btree_map::Entry::Vacant(row) = self.journals.entry(assignment) {
                 let dir = path.with_extension("");
                 let load = || -> io::Result<Vec<(Hash64, CommonJournal)>> {
                     let mut bytes = Vec::new();
@@ -257,7 +289,7 @@ impl CommonRoleJournals {
                 }
             }
         }
-        for (_, journal) in self.0.values_mut().flatten() {
+        for (_, journal) in self.journals.values_mut().flatten() {
             let observation = journal.observe_branch(native);
             if journal.short_round.is_some() && matches!(journal.halt, Some(Ok(()))) {
                 continue;
@@ -270,7 +302,7 @@ impl CommonRoleJournals {
     /// A relay may forward an already disclosed mining share only in the original
     /// assignment's seat. Resolve the persisted seat without opening a signing key.
     pub fn mining_seat(&self, epoch: &CommonVssEpoch) -> Option<usize> {
-        let journals = self.0.get(&epoch.assignment)?;
+        let journals = self.journals.get(&epoch.assignment)?;
         let [(exec, journal), (panel, _), _] = journals.as_slice() else { return None };
         let seat = journal.slot as usize;
         (*exec == epoch.round_ref(RecoveryPurpose::Exec) && *panel == epoch.round_ref(RecoveryPurpose::Panel)
@@ -282,7 +314,7 @@ impl CommonRoleJournals {
     pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {
         use std::ops::Bound::{Excluded, Unbounded};
         let bounds = (after.map_or(Unbounded, Excluded), Unbounded);
-        let (id, journals) = self.0.range(bounds).chain(self.0.iter()).find(|(_, journals)| journals.len() == 3 && journals[0].1.key.len() == 2592)?;
+        let (id, journals) = self.journals.range(bounds).chain(self.journals.iter()).find(|(_, journals)| journals.len() == 3 && journals[0].1.key.len() == 2592)?;
         Some((*id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
     }
 
@@ -316,7 +348,7 @@ impl CommonRoleJournals {
         }
         let round = epoch.round_ref(purpose);
         let journal = self
-            .0
+            .journals
             .get_mut(&expected)
             .and_then(|js| js.iter_mut().find(|(r, _)| *r == round))
             .map(|(_, j)| j)
@@ -403,7 +435,17 @@ impl CommonRoleJournals {
             (Tb1HolderFreeze::from_selected(native, close, &selected)?, cut.qualified_ends().collect(), selected.message_limit)
         };
         let service_daa = if event { native.get_virtual_daa_score() } else { head.daa_score };
+        let isolated = self.isolated;
         let service_allowed = |service| -> io::Result<bool> {
+            if isolated {
+                let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+                let (_, next) = native.palw_tb1_candidate_clock(tip)?;
+                if next.max(native.get_virtual_daa_score()) >= schedule.deadline_exclusive_daa
+                    || native.get_sink() != tip || stable_import_epoch(native)? != import_epoch
+                    || native.palw_producer_read_generation_v1() != Some(before) {
+                    return Ok(false);
+                }
+            }
             if event && (native.get_sink() != tip || native.get_virtual_daa_score() != service_daa) { return Ok(false); }
             native.palw_tb1_service_permits(tip, expected, purpose, service, service_daa)
         };
@@ -459,16 +501,28 @@ impl CommonRoleJournals {
         let context = Tb1ReleaseContext { round_ref: round.as_byte_slice(), qual_root: freeze.qual_root, freeze_id: freeze.freeze_id };
         let body = signatures::release_message(&Tb1HolderRelease { context, holder_slot: seat, shares: &shares }, limit)
             .ok_or_else(|| invalid("oversized common ROLE release"))?;
+        let name = packet_name(round, close, seat);
+        let retained = if isolated {
+            retained_signature(&dir, &name, journal.read_record()?.is_some(), &body, &key.verification_key)?
+        } else { None };
         let packet = super::super::reserve_and_sign_with(native, tip, import_epoch, freeze, body, journal, |message, saved_key| {
             use libcrux_ml_dsa::ml_dsa_87;
-            if event && !service_allowed(Service::Release)? { return Err(io::ErrorKind::WouldBlock.into()); }
+            if (event || isolated) && !service_allowed(Service::Release)? { return Err(io::ErrorKind::WouldBlock.into()); }
             if key.verification_key.as_slice() != saved_key.as_slice() {
                 return Err(invalid("common release signer differs from exposure journal"));
             }
+            // reserve_and_sign_with has rechecked the original exposure,
+            // branch and message before invoking this closure on a retry.
+            if let Some(signature) = retained { return Ok(signature); }
             let signature = ml_dsa_87::sign(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
                 .map_err(|_| invalid("common release signing failed"))?;
             ml_dsa_87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
                 .map_err(|_| invalid("common release signature verification failed"))?;
+            if isolated {
+                // Persist before the post-sign tip check. A view change must
+                // never turn a signed share into a new signing opportunity.
+                retain_once(&dir, &name, &[message, signature.as_slice()].concat())?;
+            }
             Ok(signature.as_slice().to_vec())
         })?;
         Ok(Some((round, close, packet)))
@@ -478,6 +532,28 @@ impl CommonRoleJournals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_release_recovery_requires_the_reserved_signed_message() {
+        use libcrux_ml_dsa::ml_dsa_87;
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let name = packet_name(h(1), h(2), 0);
+        let key = ml_dsa_87::generate_key_pair([37; 32]);
+        let message = b"isolated-release-fixture".as_slice();
+        let recover = |reserved, bytes: &[u8]| retained_signature(dir.path(), &name, reserved, bytes, &key.verification_key);
+        assert!(recover(false, message).unwrap().is_none());
+        assert!(recover(true, message).is_err());
+        let signature = ml_dsa_87::sign(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32]).unwrap();
+        let mut original = [message, signature.as_slice()].concat();
+        retain_once(dir.path(), &name, &original).unwrap();
+        assert!(recover(false, message).is_err());
+        assert!(recover(true, b"changed-role-obligation").is_err());
+        assert_eq!(recover(true, message).unwrap().unwrap(), signature.as_slice());
+        *original.last_mut().unwrap() ^= 1;
+        std::fs::write(dir.path().join(&name), original).unwrap();
+        assert!(recover(true, message).is_err());
+    }
 
     #[test]
     fn role_journal_is_scoped_to_original_assignment_round_seat_and_operational_key() {

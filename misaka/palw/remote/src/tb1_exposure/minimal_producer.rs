@@ -151,8 +151,11 @@ impl Running {
     }
 
     fn start(&mut self, scope: Hash64, work: ProducerWorkV1, model: PathBuf, root: PathBuf, cap: u64,
-             writer: std::fs::File) -> io::Result<()> {
+             writer: std::fs::File, poll_started: std::time::Instant, resuming: bool) -> io::Result<()> {
         let observation = super::runtime_events::producer(&work);
+        observation.event("original_worker_admitted", None,
+            serde_json::json!({"resuming":resuming,"local_admission_ns":poll_started.elapsed().as_nanos().to_string()}),
+            concat!(file!(), "::Running::start"));
         self.job = Some(std::thread::Builder::new().name("palw-natural-original".into()).spawn(move || {
             // Keep exclusive ownership of this root through durable numerical publication.
             let _writer = writer;
@@ -207,6 +210,7 @@ fn original_open(daa: u64, policy: &Terms, deadline: u64) -> io::Result<()> {
 fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     select:impl FnOnce(&[u8], &[Job])->io::Result<Option<Hash64>>,
     admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
+    let poll_started = std::time::Instant::now();
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
@@ -317,7 +321,7 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
             reserve(root, authority, &auth.terms, &duty)?;
             retain_once(root, &started, binding.as_byte_slice())?;
         }
-        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer)?;
+        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer, poll_started, resuming)?;
         return Ok(None);
     };
     // Reopen current native bindings after every potentially long replay.

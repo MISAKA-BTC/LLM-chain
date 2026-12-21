@@ -1,12 +1,12 @@
 //! A freeze can participate in peer exchange only after the original custody
 //! worker has durably reserved and signed the selected close on this view.
-use super::{TimedStream, handover_votes::read_record, retain_once};
+use super::{RecoveryPurpose, TimedStream, handover_votes::read_record, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     palw_tb1::short_freeze::{CERTIFICATE_BYTES, ShortFreeze, VOTE_BYTES},
 };
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -60,7 +60,7 @@ impl Exchange {
         assignment: Hash64,
         local: usize,
         keys: &[[u8; 2592]; 4],
-        current: impl Fn() -> io::Result<()>,
+        check: impl Fn(RecoveryPurpose) -> io::Result<()>,
     ) -> io::Result<()> {
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "wrong TB1 freeze ballot route or local reservation");
         let mut route = [0; 2];
@@ -79,6 +79,7 @@ impl Exchange {
         stream.read_exact(&mut vote)?;
         ballot.statement.verify_vote(keys, signer, &vote)?;
         let directory = ballot.directory(root);
+        let current = || check(ballot.statement.purpose);
         current()?;
         retain_once(&directory, &ballot.filename(signer), &vote)?;
         ballot.collect(&directory, keys, current)
@@ -93,13 +94,12 @@ impl Exchange {
         peers: &[SocketAddr; 4],
         keys: &[[u8; 2592]; 4],
         original: bool,
-        current: impl Fn() -> io::Result<()>,
+        check: impl Fn(RecoveryPurpose) -> io::Result<()>,
     ) -> io::Result<()> {
         let prior = self.routes.get(&assignment).copied();
         if prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
             return Ok(());
         }
-        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
         let routes = if original { 8 } else { 12 };
         let next = (0..routes).find_map(|offset| {
             let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
@@ -112,21 +112,16 @@ impl Exchange {
         self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
         let peer = route % 4;
         let directory = ballot.directory(root);
+        let current = || check(ballot.statement.purpose);
         let quorum = ballot.collect(&directory, keys, &current);
         current()?;
         let timeout = Duration::from_millis(500);
-        let sent =
+        let sent = super::timing::timed("freeze_vote_connect_write_us", ||
             TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
-                if original {
-                    stream.write_all(ORIGINAL_TAG)?;
-                    stream.write_all(assignment.as_byte_slice())?;
-                } else {
-                    stream.write_all(TAG)?;
-                }
-                stream.write_all(&[seat as u8, peer as u8])?;
-                stream.write_all(ballot.statement.round.as_byte_slice())?;
-                stream.write_all(&ballot.own_vote)
-            });
+                let (tag, id): (&[u8], &[u8]) = if original { (ORIGINAL_TAG, assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+                super::write_checked_frame(&mut stream, [tag, id, &[seat as u8, peer as u8],
+                    ballot.statement.round.as_byte_slice(), &ballot.own_vote], current)
+            }));
         quorum.and(sent)
     }
 }
@@ -194,7 +189,8 @@ mod tests {
             exchange.reserved(view.0, view.1, statement, own);
             let send = |seat: usize, label: usize, wanted_view, succeed| {
                 let wire = [[label as u8, local as u8].as_slice(), round.as_byte_slice(), &rows[seat]].concat();
-                exchange.receive(&mut wire.as_slice(), root.path(), wanted_view, assignment, local, &public, || {
+                exchange.receive(&mut wire.as_slice(), root.path(), wanted_view, assignment, local, &public, |checked| {
+                    assert_eq!(checked, purpose);
                     if succeed { Ok(()) } else { Err(io::Error::other("tip changed")) }
                 })
             };

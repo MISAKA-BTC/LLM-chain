@@ -88,6 +88,9 @@ pub(super) fn record_bound(
     if !check_reservation(dir, round, message, true)? {
         return Err(invalid("SigningStateUncertain: reserved TB1 vote missing its signed bytes"));
     }
+    // The durable reservation can span the final DAA edge. Keep the lock
+    // even when the original view has closed before signing.
+    check()?;
     let signature =
         ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
     ml_dsa_87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
@@ -121,6 +124,25 @@ mod tests {
     }
 
     #[test]
+    fn expiry_after_freeze_reservation_prevents_signing_and_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(17);
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([9; 32]);
+        provision(dir.path(), id).unwrap();
+        let lock = dir.path().join(format!("vote-lock-{id}"));
+        let initial = std::fs::metadata(&lock).unwrap().len();
+        let blocked = record_bound(dir.path(), id, 0, &key, b"role", DOMAIN, || {
+            if std::fs::metadata(&lock)?.len() > initial { return Err(io::ErrorKind::WouldBlock.into()); }
+            Ok(())
+        });
+        assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(std::fs::metadata(&lock).unwrap().len() > initial);
+        let retry = record_bound(dir.path(), id, 0, &key, b"role", DOMAIN, || Ok(()));
+        assert!(retry.unwrap_err().to_string().contains("SigningStateUncertain"));
+        assert!(!dir.path().join(format!("freeze-vote-{id}-0")).exists());
+    }
+
+    #[test]
     fn lost_response_restores_vote_but_orphaned_intent_never_resigns() {
         let dir = tempfile::tempdir().unwrap();
         let id = Hash64::from_u64_word(7);
@@ -129,7 +151,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         assert!(record_bound(dir.path(),id,0,&key,b"one",DOMAIN,|| {
             calls.set(calls.get()+1);
-            if calls.get()==3 {Err(io::ErrorKind::WouldBlock.into())} else {Ok(())}
+            if calls.get()==4 {Err(io::ErrorKind::WouldBlock.into())} else {Ok(())}
         }).is_err());
         let saved = dir.path().join(format!("freeze-vote-{id}-0"));
         let bytes = std::fs::read(&saved).unwrap();

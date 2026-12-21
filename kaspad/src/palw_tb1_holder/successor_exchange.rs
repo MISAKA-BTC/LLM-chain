@@ -17,7 +17,7 @@ mod release_packets;
 mod handover_votes;
 mod timing;
 
-use super::{read_configuration, read_key, vss_exchange::{TimedStream, write_frame}};
+use super::{read_configuration, read_key, vss_exchange::{TimedStream, write_frame, write_checked_frame}};
 use dealer_routes::{IngressTurn, IngressTurns};
 use kaspa_consensus_core::{
     Hash64,
@@ -334,7 +334,8 @@ impl Exchange {
             common_public_cuts: Default::default(),
             ready_cuts: [[None; 4]; 3],
             release_journals: SuccessorReleaseJournals::default(),
-            common_journals: Default::default(),
+            common_journals: misaka_palw_remote::tb1_exposure::successor_dealer::common::release::CommonRoleJournals::new(
+                params.is_paid_devnet() && params.palw_tb1_generation.is_some()),
             released: [None; 3],
         }))
     }
@@ -540,9 +541,10 @@ impl Exchange {
         let assignment = Hash64::from_bytes(assignment);
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(view.0, assignment)? else { return Ok(()) };
         let Some(seat) = self.common_journals.mining_seat(&epoch) else { return Ok(()) };
+        let isolated = self.common_journals.isolated();
         if freeze {
             self.freeze_exchange.receive(stream, &self.root, view, assignment, seat, &epoch.keys,
-                || handover_votes::current(native, view.0, view.1))
+                |p| Self::handover_view(isolated, native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa))
         } else {
             let closes = self.relay_closes(native, view.0, &epoch, true)?;
             release_packets::receive(stream, &self.root, native, view, &epoch, seat, true, &closes)
@@ -573,10 +575,11 @@ impl Exchange {
             }
             _ => return Ok(()),
         };
+        let isolated = self.common_journals.isolated();
         let freeze = self.freeze_exchange.poll(&self.root, view, id, seat, &peers, &epoch.keys, true,
-            || handover_votes::current(native, view.0, view.1));
+            |p| Self::handover_view(isolated, native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
         let closes = self.relay_closes(native, view.0, &epoch, true)?;
-        let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes);
+        let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes, isolated);
         freeze.and(shares)
     }
 
@@ -585,9 +588,13 @@ impl Exchange {
     fn handover_view(isolated: bool, native: &dyn ConsensusApi, tip: Hash64, import: u64, end: u64) -> io::Result<()> {
         handover_votes::current(native, tip, import)?;
         if isolated {
+            let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
             let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
             duty_keys::Worker::binding_open(Some(end), native.get_virtual_daa_score(), candidate)?;
             handover_votes::current(native, tip, import)?;
+            if native.palw_producer_read_generation_v1() != Some(before) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
         }
         Ok(())
     }
@@ -601,7 +608,7 @@ impl Exchange {
         let Some((statement, opening)) = native.palw_tb1_handover_ballot(
             tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
         )? else { return Ok(None) };
-        let isolated = self.duty_keys.as_ref().is_some_and(|worker| worker.isolated_generation());
+        let isolated = self.common_journals.isolated();
         let current = || Self::handover_view(isolated, native, tip, import_epoch, statement.deadline_exclusive_daa);
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
@@ -830,16 +837,18 @@ impl Exchange {
         PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         let current = || handover_votes::current(native, tip, status.epoch);
         PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, &current);
+        let isolated = self.common_journals.isolated();
+        let check_round = |p: RecoveryPurpose| Self::handover_view(isolated, native, tip, status.epoch,
+            epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
+        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
-            let isolated = self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation());
             let check_vote = || Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa);
             result = result.and(timing::timed("handover_vote_exchange_us", ||
                 self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
         }
         let closes = self.relay_closes(native, tip, epoch, false)?;
-        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
+        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes, isolated));
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
         let next = if incoming.is_none() { self.routes.next(slot, &self.done, open) } else { None };
@@ -897,12 +906,13 @@ impl Exchange {
             }
             if &header == freeze_votes::TAG {
                 return result.and(self.freeze_exchange.receive(&mut stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
-                    &epoch.keys, current));
+                    &epoch.keys, check_round));
             }
             if &header == handover_votes::TAG {
                 let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip,status.epoch)))
                     .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
-                return result.and(handover_votes::handle_body(&mut stream, ballot, slot, &epoch.keys, current));
+                return result.and(handover_votes::handle_body(&mut stream, ballot, slot, &epoch.keys, ||
+                    Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa)));
             }
         }
         let [p, sender, r, phase] = header.map(usize::from);
@@ -1086,6 +1096,33 @@ pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::retai
 mod common_peer_tests {
     use super::*;
     use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
+
+    #[test]
+    fn isolated_relay_rechecks_the_candidate_even_on_the_same_selected_parent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Ledger { candidate: u64, moved: bool, generation: AtomicU64 }
+        impl ConsensusApi for Ledger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(11) }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                    kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_daa_score(&self) -> u64 { 315 }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.generation.load(Ordering::SeqCst)) }
+            fn palw_tb1_candidate_clock(&self, _tip: Hash64) -> io::Result<(u64, u64)> {
+                if self.moved { self.generation.fetch_add(1, Ordering::SeqCst); }
+                Ok((600, self.candidate))
+            }
+        }
+        for (candidate, moved, open) in [(315, false, true), (316, false, false), (315, true, false)] {
+            let ledger = Ledger { candidate, moved, generation: AtomicU64::new(9) };
+            let import = ledger.pruning_import_status().unwrap().0.epoch;
+            let check = || Exchange::handover_view(true, &ledger, ledger.get_sink(), import, 316);
+            let mut wire = Vec::new();
+            assert_eq!(write_checked_frame(&mut wire, [b"SRP1".as_slice(), b"body"], check).is_ok(), open);
+            if open { assert_eq!(wire.as_slice(), b"SRP1body"); } else { assert!(wire.is_empty()); }
+        }
+    }
 
     #[test]
     fn standby_routes_six_rotations_and_rejects_conflicting_endpoints() {
