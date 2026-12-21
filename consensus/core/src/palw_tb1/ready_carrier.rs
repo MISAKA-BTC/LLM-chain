@@ -100,6 +100,21 @@ pub fn verify_successor_ready<'a>(
         |slot| receipt.holders.get(slot).map(|h| &h.key))
 }
 
+/// Identify the release record of an already checked local common Ready.
+/// Decoding alone authenticates neither a signature nor a selected VSS end.
+pub fn common_ready_custody_target(
+    payload: &[u8], assignment: crate::Hash64, holder: usize,
+) -> Option<(crate::Hash64, usize, Tb1VssEnd)> {
+    let row = decode(payload, 0, COMMON_READY_TAG, SIGNATURE_BYTES)?;
+    if holder >= 4 || row.holder_slot != holder || row.dealer_slot >= 4 {
+        return None;
+    }
+    let round = super::rebootstrap::RecoveryPurpose::ORDERED.into_iter()
+        .map(|purpose| super::vss_public::successor_ready::common_round_ref(assignment, purpose))
+        .find(|id| id.as_byte_slice() == row.round_ref)?;
+    Some((round, row.dealer_slot, row.end))
+}
+
 /// Preflight for funding a locally produced packet. Native admission separately
 /// resolves the selected dealer transcript and checks its end at inclusion.
 pub fn check_common_ready_packet_at(

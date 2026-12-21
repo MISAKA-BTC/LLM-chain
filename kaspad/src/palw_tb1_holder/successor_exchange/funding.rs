@@ -492,6 +492,16 @@ fn gc2_budget_transaction(
     Ok(None)
 }
 
+// Only the local successor's own funded Ready and its reconnect notice
+// reach this gate. Public relays and joint Ready do not require custody.
+fn check_funded_ready(root: &Path, duty: Option<(Hash64, usize)>, packet: &[u8]) -> io::Result<()> {
+    if packet.starts_with(ready_carrier::COMMON_READY_TAG) {
+        let (assignment, seat) = duty.ok_or_else(|| invalid("local common Ready lost its selected duty"))?;
+        misaka_palw_remote::tb1_exposure::successor_dealer::common::check_local_ready_custody(root, assignment, seat, packet)?;
+    }
+    Ok(())
+}
+
 fn common_control_required(name: &str, payload: &[u8]) -> bool {
     name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !payload.starts_with(b"TB1CRA01"))
 }
@@ -1055,6 +1065,8 @@ impl Exchange {
     // Dispatch is throttled by complete transaction bytes across all ROLE
     // scopes. Restarting or selecting another scope cannot reset this budget.
     pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
+        let duty = self.current_assignment.map(|s| s.assignment).zip(self.selected_seat);
+        check_funded_ready(&self.root, duty, &tx.payload)?;
         let additional = self.additional_successor.as_ref().and_then(|s| s.active.as_ref()).map(|(_, fees)| fees);
         for fees in self.fees.iter().chain(additional) {
             if let Some(policy) = &fees.policy {
@@ -1138,6 +1150,7 @@ impl Exchange {
                     if ready_carrier::check_common_ready_packet_at(&raw, epoch, purpose, next) != Some((dealer, seat)) {
                         return Err(invalid("selected common Ready packet differs"));
                     }
+                    check_funded_ready(&self.root, Some((epoch.assignment, seat)), &raw)?;
                     return Ok(Some(raw.to_vec()));
                 }
                 let Some(phase) = times[..4].windows(2).position(|w| (w[0]..w[1]).contains(&blue)) else { continue };
@@ -1804,6 +1817,29 @@ mod tests {
             assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
+    }
+
+    #[test]
+    fn only_the_local_common_ready_requires_its_release_share() {
+        use kaspa_consensus_core::palw_tb1::{
+            qualification::{Tb1Ready, Tb1VssEnd},
+            vss_public::successor_ready::{COMMON_JOINT_TAG, common_round_ref},
+        };
+        let root = tempfile::tempdir().unwrap();
+        for packet in [COMMON_JOINT_TAG.as_slice(), b"TB1RDY01", b"TB1RDY02", b"TB1VSP03", b"TB1REL03"] {
+            check_funded_ready(root.path(), None, packet).unwrap();
+        }
+        let assignment = Hash64::from_bytes([9; 64]);
+        let round = common_round_ref(assignment, RecoveryPurpose::Role);
+        let mut packet = ready_carrier::common_ready_message(&Tb1Ready {
+            round_ref: round.as_byte_slice(), dealer_slot: 2, holder_slot: 3,
+            end: Tb1VssEnd { end_anchor: [7; 64], transcript_root: [8; 64] }, signature: &[], position: 0,
+        }).unwrap();
+        packet.resize(ready_carrier::COMMON_READY_PACKET_BYTES, 0);
+        assert!(check_funded_ready(root.path(), None, &packet).is_err());
+        let error = check_funded_ready(root.path(), Some((assignment, 3)), &packet).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]
