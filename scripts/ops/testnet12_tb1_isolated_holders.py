@@ -926,3 +926,30 @@ def continuation_requests(installed, candidates, *, pending_actions, pending_inp
     require(len(lineage) == 1 and len(payers) == len(duties) == len(workers) == len(owners) == 8
             and workers.isdisjoint(owners), 'different lineage or overlapping candidate identities')
     return drafts
+
+
+def unsigned_seven(manifest, before, after, predecessor, materials, template, trial, *, blue):
+    """Rebuild a fresh private opening. Never import the search identity or edit a signed packet."""
+    rules = after['tb1Generation']['rules']
+    require(isolated.descriptor(before, sha256(manifest).hexdigest(), trial, rules['activation_daa']) == rules,
+            'different isolated successor schedule')
+    daa, service = tb.uint(template['validFromDaa']), tb.uint(trial['service'])
+    require(template['deadlineExclusiveDaa'] == daa+16 and template['serviceFromDaa'] == daa+16
+            and tb.uint(blue) and tb.uint(daa+service*7+144) < 2**64-1, 'invalid isolated opening')
+    role = tb.digest(template['suite'], 64) + tb.digest(isolated.gen.rule_id(rules), 64) + struct.pack(
+        '<4QI', daa+service, daa+2*service, daa+2*service+144, template['exposureSompi'], template['maxCandidates'])
+    baseline = isolated.gen.preview.window_rounds()
+    for windows in (trial['windows'], trial['successor_windows']):
+        for name, (lo, hi) in zip(isolated.gen.PURPOSES, windows, strict=True):
+            ref = baseline[name]
+            require(tb.uint(hi) <= ref['deadlineExclusiveDaa']
+                    and hi-tb.uint(lo) == ref['deadlineExclusiveDaa']-ref['releaseFromDaa'], 'changed trial windows')
+    rounds = {}
+    for name, cuts, (lo, hi) in zip(isolated.gen.PURPOSES, trial['initial'], trial['windows'], strict=True):
+        policy = (tb.hash_bytes('MISAKA/TB1/common-role/terms/v1', role).hex()
+                  if name == 'ROLE' else template['rounds'][name]['freezePolicy'])
+        rounds[name] = dict(vssAndFreezeBlue=[tb.uint(blue+tb.uint(c)) for c in cuts],
+                            releaseFromDaa=daa+tb.uint(lo), deadlineExclusiveDaa=daa+tb.uint(hi), freezePolicy=policy)
+    proposal = dict(template, rounds=rounds, serviceUntilExclusive=daa+service, evidenceUntilExclusive=daa+service+144)
+    requests = candidate_requests(manifest, before, after, predecessor, materials, proposal, role, successors=6)
+    return proposal, role, requests

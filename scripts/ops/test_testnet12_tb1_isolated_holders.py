@@ -53,6 +53,35 @@ class HolderTest(TestCase):
                              seats=seats, rounds=rounds, serviceFromDaa=157, serviceUntilExclusive=509,
                              evidenceUntilExclusive=653, exposureSompi=100, maxCandidates=3300)
 
+    def test_unsigned_316_split_seven(self):
+        import testnet12_tb1_common_search as search
+        data = json.loads((h.isolated.gen.preview.E/'tb1-calendar-1220.json').read_bytes())
+        result = search.search(data, (316,), split=True)
+        floor = result['verification']['requirements']
+        self.assertEqual(floor['openingCapSompi'], 3162273)
+        self.assertEqual(len(floor['bindings']), 4)
+        self.assertFalse(floor['paymentAuthorized'])
+        trial = result['candidate']
+        rules = h.isolated.descriptor(self.before, self.before['manifestSha256'], trial, 141)
+        self.assertEqual(rules['daa_after_start'], trial['successor_windows'])
+        generation = dict(rules=rules, id=tb.generation_rule_id(rules),
+                          inputSha256=sha256(h.isolated.canonical(rules)).hexdigest())
+        after = dict(self.after, tb1Generation=generation)
+        def exercise(spec):
+            return h.unsigned_seven(self.wire, self.before, after, self.previous,
+                                    {i: material(i) for i in range(8)}, self.proposal, spec, blue=120)
+        proposal, role, requests = exercise(trial)
+        self.assertEqual(proposal['rounds']['EXEC']['releaseFromDaa'], 141+135)
+        self.assertEqual(self.proposal['serviceUntilExclusive'], 509)
+        self.assertEqual(len(requests), 8)
+        for row in requests.values():
+            self.assertEqual(row['maximum_evidence_until_daa'], 141+316*7+144)
+            self.assertEqual(row['maximum_retained_bytes'], floor['dutyFloor']['maximum_retained_bytes'])
+        with self.assertRaises(ValueError):
+            exercise(dict(trial, service=315))
+        with self.assertRaises(ValueError):
+            exercise(dict(trial, successor_windows=trial['windows']))
+
     def prepare(self):
         return h.prepare(self.wire, self.before, self.after, self.previous, self.materials, self.proposal, self.role)
 
