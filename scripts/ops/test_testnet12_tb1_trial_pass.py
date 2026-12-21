@@ -1,0 +1,206 @@
+"""Exercise the private permit files against eight in-memory observers."""
+from unittest import TestCase
+from unittest.mock import patch
+
+import test_testnet12_tb1_trial_fleet as fixtures
+import testnet12_tb1_trial_pass as passes
+
+prog = passes.prog
+
+
+class PassTest(TestCase):
+    def setUp(self):
+        self.fx = fixtures.TrialFleet()
+        self.addCleanup(self.fx.doCleanups)
+        self.fx.setUp()
+        self.directory, self.path, self.row = self.fx.empty_session()
+        self.fx.recorded(self.row)
+        self.fleet = self.fx.fleet
+        self.gate = passes.EmptyPass(self.path, self.row)
+        self.checked = 0
+        self.fleet.check = self.guard
+        self.calls = []
+
+    def guard(self):
+        self.checked += 1
+        if self.checked > 3000:
+            raise TimeoutError('mock session deadline')
+
+    def advance(self, tick, proposal=None):
+        def checked(point):
+            self.assertFalse(self.path.exists())
+            self.calls.append(point['sink'])
+            return (proposal or self.fleet.pending)(point)
+        return passes.advance_pass(self.fleet, self.directory, self.path, self.row,
+                                   proposal=checked, tick=tick, guard=self.guard)
+
+    def submit(self, txs):
+        child = self.fx.child(txs)
+        if not txs:
+            self.gate.record.write_bytes(bytes.fromhex(child['sink']))
+            self.gate.record.chmod(0o600)
+        self.fx.recorded(child)
+
+    def late(self, stop):
+        self.assertEqual(prog.document(self.path), dict(revocableCoinbaseOnlySink=self.row['sink'], daa=self.row['virtual']))
+        self.fx.nodes[-1].pool = [fixtures.entry(3)]
+        self.assertTrue(stop())
+
+    def test_cancel_recheck_leaf_and_hub_then_carry_once(self):
+        ticks = []
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            self.gate_check()
+            self.fx.nodes[0].pool = [fixtures.entry(3), fixtures.entry(4)]
+            return self.fleet.pending(point, anchor=fixtures.transaction(4)['verboseData']['transactionId'])
+
+        def tick(stop):
+            ticks.append(prog.document(self.path))
+            if len(ticks) == 1:
+                return self.late(stop)
+            self.assertFalse(stop())
+            self.submit([fixtures.transaction(4), fixtures.transaction(3)])
+
+        child, request = self.advance(tick, proposal)
+        self.assertEqual(self.calls, [self.row['sink']]*2)
+        self.assertEqual(ticks[1]['transactionId'], request['transactionId'])
+        self.assertEqual(len(self.fleet.inclusion(self.row, child, request)['included']), 2)
+        self.assertFalse(self.path.exists())
+        for prefix, expected in [('request', None), ('replacement', request)]:
+            path = self.directory / f"{prefix}-{self.row['sink']}.json"
+            self.assertEqual(prog.document(path), dict(before=self.row, request=expected))
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick)
+        self.assertEqual(len(ticks), 2)
+
+    def gate_check(self):
+        self.assertEqual(prog.document(self.gate.record), dict(cancelEmpty=self.row['sink'], daa=self.row['virtual']))
+
+    def test_native_wins_and_late_transaction_is_rechecked_on_new_parent(self):
+        original = passes.EmptyPass.cancel
+        def win(gate):
+            self.submit([])
+            self.fx.nodes[0].pool = [fixtures.entry(3)]
+            return original(gate)
+        with patch.object(passes.EmptyPass, 'cancel', win):
+            child, req = self.advance(self.late)
+        self.assertIsNone(req)
+        self.assertEqual(self.calls, [self.row['sink'], child['sink']])
+        self.gate.check_submitted(child['sink'])
+        self.assertFalse((self.directory / f"replacement-{self.row['sink']}.json").exists())
+
+    def test_normal_empty_and_paid_passes_keep_the_same_clock_contract(self):
+        def empty(stop):
+            self.assertFalse(stop())
+            self.submit([])
+        child, req = self.advance(empty)
+        self.assertIsNone(req)
+        self.row = child
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def paid(stop):
+            self.assertFalse(stop())
+            self.submit([fixtures.transaction(3)])
+        selected, batch = self.advance(paid)
+        self.assertEqual(selected['parent'], child['sink'])
+        self.assertEqual(batch['parent'], child['sink'])
+        self.assertEqual(self.calls, [child['parent'], child['sink']])
+
+    def test_changed_original_with_same_id_is_not_reauthorized(self):
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            for i in (0, -1):
+                self.fx.nodes[i].pool = [fixtures.entry(3, witness='abcd')]
+            return self.fleet.pending(point)
+        with self.assertRaisesRegex(ValueError, 'changed late transaction'):
+            self.advance(self.late, proposal)
+        self.gate_check()
+        self.assertFalse(self.path.exists())
+
+    def test_changed_pool_or_parent_blocks_replacement(self):
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            self.fx.nodes[0].pool = [fixtures.entry(3)]
+            req = self.fleet.pending(point)
+            self.fx.nodes[0].pool.append(fixtures.entry(4))
+            return req
+        with self.assertRaisesRegex(ValueError, 'different proposed batch'):
+            self.advance(self.late, proposal)
+        self.gate_check()
+        self.assertFalse(self.path.exists())
+
+    def test_partial_native_claim_or_journal_cannot_trigger_an_upgrade(self):
+        def partial(stop):
+            self.late(stop)
+            self.gate.record.write_bytes(b'partial')
+            self.gate.record.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'incomplete native empty decision'):
+            self.advance(partial)
+        self.assertEqual(self.calls, [self.row['sink']])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.gate.record.read_bytes(), b'partial')
+
+    def test_old_request_and_partial_native_submission_stop_before_proposal(self):
+        old = self.directory / f"request-{self.row['blue']}.json"
+        old.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(self.late)
+        old.unlink()
+        self.gate.temp.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, 'partial native'):
+            self.advance(self.late)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.gate.temp.exists())
+
+    def test_paid_timeout_never_reopens_even_if_journal_was_unchanged(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.assertFalse(stop())
+            raise TimeoutError('session stopped')
+        with self.assertRaisesRegex(TimeoutError, 'session stopped'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_selected_child_requires_matching_native_submission(self):
+        def mismatch(stop):
+            self.submit([])
+            self.fx.recorded(dict(parent=self.row['sink'], sink='99'*64))
+        with self.assertRaisesRegex(ValueError, 'different submitted child'):
+            self.advance(mismatch)
+        self.assertFalse(self.path.exists())
+
+    def test_parent_advance_after_cancellation_is_not_a_new_permission(self):
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            self.fx.nodes[0].pool = [fixtures.entry(3)]
+            batch = self.fleet.pending(point)
+            self.fx.child([])
+            return batch
+        with self.assertRaisesRegex(ValueError, 'changed pass parent'):
+            self.advance(self.late, proposal)
+        self.gate_check()
+        self.assertFalse(self.path.exists())
+
+    def test_unconfirmed_replacement_does_not_reuse_either_attempt(self):
+        def proposal(point):
+            if len(self.calls) > 1:
+                self.fx.nodes[0].pool = [fixtures.entry(3)]
+            return self.fleet.pending(point)
+        def tick(stop):
+            if len(self.calls) == 1:
+                return self.late(stop)
+            self.assertFalse(stop())
+            raise TimeoutError('unresolved transaction')
+        with self.assertRaisesRegex(TimeoutError, 'unresolved transaction'):
+            self.advance(tick, proposal)
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick, proposal)
+        self.gate_check()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(len(self.calls), 2)
