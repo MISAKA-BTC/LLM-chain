@@ -93,3 +93,10 @@ python3 -B scripts/sim/palw-mdc24-mixed-check.py
 監査枝 `c974a49a13` の Python 3.14 で外部接続・外部プロセス起動を禁止し、MAD2原本・連続性・配賦・採掘診断の5組、配布検査と初回枠を合わせて85件合格。先行の74件と配布4件を含む。ログは `Downloads/t12-audit-1221-cc50b70c2f/c974a49a13-integration/` に保管。既存算術検査の混合窓45,375時点、分割32,768組、旧債務558時点は一致。保存済み `linux-tree.txt` の2,496行を拡張後の配布検査で再確認した。実バイナリの検査は別途必要。
 
 新規G14単独契約について、CLIのMiner・Panel起動から `paid_submission.rs` と `paid_hex64.rs` まで、旧Gate Cの承認を要求する分岐は確認されなかった。GC2/P2の責任と旧契約の照合は残す。CLIの静的調査から稼働中のworkerの挙動は判定していない。今回の監査で署名、送信、配備、サービス変更、Cargo起動は行っていない。
+
+### 第4回監査の追加統合
+
+`e6867d5687` までの変更を監査枝に統合した。前回の引継ぎ `422185c4d3` から変更されたRust 12ファイルは構文読取、全差分は空白検査に合格。追加分の型検査と実行試験は未了。
+
+- [Job原資](audit-reservations-1221.md) の `4cf92ac0f7` で、固定Jobと追加JobのSupplier応答用UTXOの競合を選択したJobごとに検査する。再起動後の同一権限の保存済み予約も手数料候補から除外する。次回のremote回帰に `tb1_exposure::minimal_producer::template::tests` を含め、別端末の同時使用は実台帳で確認する。
+- [Court回収](audit-reward-1221.md) の `510283c926` で、支払待ちの開示者と元の提出・登録・支払先を照合する。次回のcore回帰に `court_reveals_restore_the_first_commit_and_its_filing_across_reorg` と `producer_finder40_live_verdict_named_award_or_expiry_replays_once` を含める。複数人への配分や新契約の公開発効は未設定。
