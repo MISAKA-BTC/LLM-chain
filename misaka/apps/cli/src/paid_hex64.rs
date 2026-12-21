@@ -2020,7 +2020,10 @@ async fn prepare_with_tip(
                 Ok((path, journal_bytes))
             }).transpose()?;
             let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
-            let fast_journal = if registration.fast_final.is_some() {
+            // A certified attempt pins the draw. Persist the randomized
+            // Original signatures before returning to the original.json
+            // writer, including on the ordinary G14 path.
+            let original_journal = if registration.fast_final.is_some() || registration.ticket_qualified_panel {
                 let supplier_pin = supplier.as_ref().map(|(fee, terms, funding, policy, signer)|
                     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                     let message = funding.message(*terms,&chain,&award,&registration.key,encoded.as_slice().try_into()?,*policy);
@@ -2033,7 +2036,7 @@ async fn prepare_with_tip(
                     "cycle":registration.fast_final,"claim":claim,"body":hex(&encoded),"close":close.hash(),"certificate":cert.certificate(),
                     "owner":kaspa_hashes::blake2b_512_address_payload(owner.verification_key.as_slice()),
                     "producer":kaspa_hashes::blake2b_512_address_payload(producer.verification_key.as_slice()),
-                    "producerBond":key,"producerSequence":state.bmr1_source(key).map(|s|s.sequence),
+                    "producerBond":key,"producerSequence":registration.fast_final.and_then(|_|state.bmr1_source(key).map(|s|s.sequence)),
                     "producerLiability":state.bond_budget().and_then(|b|b.claim_row(&slot.reservation_key())).map(|r|r.liability_sompi.to_string()),
                     "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?],
                     "supplier":supplier_pin,"input":input.gc2_journal()});
@@ -2097,7 +2100,7 @@ async fn prepare_with_tip(
             }
             Ok(packet)
             };
-            if let Some((scope,authority))=fast_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
+            if let Some((scope,authority))=original_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
             else { create_packet()? }
         }
         Operation::Replay { original_block, panel_seed, replay_directory, history_filing_directory, responsibility, fees: [reply_fee, reference_fee] } => {
