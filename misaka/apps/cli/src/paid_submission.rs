@@ -3602,9 +3602,11 @@ async fn submit_connected(
             if let Some(terms) = stage.g14_approval {
                 terms.check_group(&native[..2]).map_err(error)?;
             }
+            let end = misaka_cli::paid_hex64::check_approval_clock(
+                Some(header.daa_score), daa,
+                live.state.qf1_hard_end(reference.claim).ok_or_else(|| error("missing G14 approval horizon"))?, draw.deadline,
+            ).map_err(selected_replay::claim_review_error)?;
             let marker = draw.check_reply_group(&native, daa).map_err(error)?;
-            let end = live.state.qf1_hard_end(reference.claim).ok_or_else(|| error("missing G14 approval horizon"))?.min(draw.deadline);
-            if daa >= end { return Err(error("G14 approval outside the selected Court adjudication window")); }
             // Older packets recorded the original duty deadline. The ledger's earlier hard end applies to both formats.
             if stage.g14_approval.is_some_and(|terms| (terms.deadline_exclusive != end && terms.deadline_exclusive != draw.deadline)
                 || terms.marker.as_bytes() != marker) {
@@ -3740,7 +3742,7 @@ async fn submit_connected(
         );
         let (close, original) = (close?, original?);
         let reviewed_marker = misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
-            .map_err(selected_replay::final_review_error)?;
+            .map_err(selected_replay::claim_review_error)?;
         if let Some(terms) = stage.public_final {
             let current = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(
                 &live.state, source.reference, daa, reviewed_marker,

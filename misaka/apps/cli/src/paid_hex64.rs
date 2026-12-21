@@ -611,8 +611,29 @@ pub fn review_final(
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
-    Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
-        .ok_or_else(|| FinalNotReady.into())
+    if let Some(marker) = Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut()) {
+        return Ok(marker);
+    }
+    // The reservation can outlive the signed Final window. A Court hold
+    // cannot move that window. Only the committed parent can end the wait.
+    let claim = source.reference.claim;
+    if state.qf1_has_post_final_contract(claim) && state.minimal_selected_work(claim)?.is_none() {
+        let receipt = state.tb1_exec_close_receipt(source.reference.close).ok_or("missing Final EXEC receipt")?;
+        let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(close, &receipt, source.reference.slot)
+            .map_err(|_| "invalid Final EXEC registration")?;
+        let terms = registration.post_final.ok_or("missing signed Final window")?;
+        let point = state.last_point().filter(|p| p.block == parent).ok_or("Final review parent changed")?;
+        return Err(pending_final_error(point.daa_score, terms.last_final_daa));
+    }
+    Err(FinalNotReady.into())
+}
+
+fn pending_final_error(parent_daa: u64, last_final_daa: u64) -> Box<dyn std::error::Error> {
+    if parent_daa > last_final_daa {
+        "selected parent passed the signed Final deadline".into()
+    } else {
+        FinalNotReady.into()
+    }
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -659,6 +680,34 @@ impl std::fmt::Display for CandidateTipChanged {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("selected tip changed during template review") }
 }
 impl std::error::Error for CandidateTipChanged {}
+
+/// A merge can put the candidate beyond the G14 window while the
+/// selected tip still permits a child at its own DAA.
+#[derive(Debug)]
+pub struct ApprovalClockWait;
+
+impl std::fmt::Display for ApprovalClockWait {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("only the candidate has reached the G14 approval deadline")
+    }
+}
+impl std::error::Error for ApprovalClockWait {}
+
+pub fn check_approval_clock(
+    tip_daa: Option<u64>, candidate_daa: u64, hard_end: u64, duty_deadline: u64,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let end = hard_end.min(duty_deadline);
+    if tip_daa.is_some_and(|daa| daa > candidate_daa) {
+        return Err("G14 candidate predates its selected tip".into());
+    }
+    if candidate_daa < end {
+        return Ok(end);
+    }
+    if tip_daa.is_some_and(|daa| daa < end) {
+        return Err(ApprovalClockWait.into());
+    }
+    Err("G14 approval outside the selected Court adjudication window".into())
+}
 
 /// A new winner can be reconsidered on the same certified EXEC. Never used
 /// for a replay, an existing duty, an expired registration or a different vote.
@@ -2037,10 +2086,10 @@ async fn prepare_with_tip(
                 return Err("G14 approval requires a pending Original in its Court window".into());
             }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing G14 duty")?;
-            let approval_end = state.qf1_hard_end(reference.claim).ok_or("missing G14 approval horizon")?.min(draw.deadline);
-            if intake_daa >= approval_end {
-                return Err("G14 approval outside the selected Court adjudication window".into());
-            }
+            let approval_end = check_approval_clock(
+                online.map(|(_, header)| header.daa_score), intake_daa,
+                state.qf1_hard_end(reference.claim).ok_or("missing G14 approval horizon")?, draw.deadline,
+            )?;
             let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
             let producer_key = state.qf1_original_producer(reference.claim, original.hash()).ok_or("missing Original producer")?;
@@ -2823,6 +2872,14 @@ mod miner_funding_tests {
 #[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn pending_court_cannot_extend_the_inclusive_final_deadline() {
+        for parent in [19, 20] {
+            assert!(pending_final_error(parent, 20).is::<FinalNotReady>());
+        }
+        assert!(!pending_final_error(21, 20).is::<FinalNotReady>());
+    }
 
     #[test]
     fn court_handoff_is_bound_to_the_accepted_original_block() {
