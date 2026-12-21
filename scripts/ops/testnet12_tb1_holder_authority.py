@@ -7,7 +7,7 @@ import tempfile
 from smol_admission_carriers import point
 from testnet12_mad2_first_preflight import network_domain
 from testnet12_mad2_payments import canonical, document
-from testnet12_tb1_holder_review import candidate, local, PUBLIC, require
+from testnet12_tb1_holder_review import candidate, local, owner_for, PUBLIC, require, review, uint
 
 tb = candidate.tb
 DOCS = {"operation-policy": "autonomous-operation-policy-v1.json",
@@ -21,19 +21,24 @@ def role_scope(duty_id):
     return dict(outpoint="ordinary-policy", packet=TOKEN, assignment=duty_id)
 
 
-def unsigned_settings(duty_id, fee_cap, pairs, total, live, payload):
-    """Prepare a dedicated ordinary ROLE fee scope and finite archive limits, never sign them."""
-    require(tb.uint(fee_cap) and 0 < tb.uint(live) <= min(128, tb.uint(total)) and total <= 4096
-            and tb.uint(payload) and 1 <= len(pairs) <= 8, "invalid archive or fee bounds")
+def check_archives(pairs, total, live, payload, *, relative=False):
+    require(0 < tb.uint(live) <= min(128, tb.uint(total)) and total <= 4096
+            and tb.uint(payload) and isinstance(pairs, list) and 1 <= len(pairs) <= 8, "invalid archive bounds")
     paths = []
     for pair in pairs:
         tb.fields(pair, "directory backup")
         for text in pair.values():
             path = PurePosixPath(text)
-            require(path.parts and text == str(path) and ".." not in path.parts and not path.is_absolute()
+            require(path.parts and text == str(path) and ".." not in path.parts and not (relative and path.is_absolute())
                     and all(not (p.is_relative_to(path) or path.is_relative_to(p)) for p in paths),
-                    "need distinct non-nested relative archive roots")
+                    "need distinct non-nested archive roots")
             paths.append(path)
+
+
+def unsigned_settings(duty_id, fee_cap, pairs, total, live, payload):
+    """Prepare a dedicated ordinary ROLE fee scope and finite archive limits, never sign them."""
+    require(tb.uint(fee_cap), "empty fee bound")
+    check_archives(pairs, total, live, payload, relative=True)
     return {"common-fees": dict(genesis=tb.GENESIS, maximum_fee_sompi=fee_cap, entries=[role_scope(duty_id)]),
             "managed-archives": dict(version=1, genesis=tb.GENESIS, maximum_total_claims=total,
                                      maximum_live_claims=live, maximum_payload_bytes_per_claim=payload, pairs=pairs)}
@@ -50,11 +55,35 @@ def inspect(cli, kind, raw):
                                           "--input", path, "--json"], timeout=30)
         info = document(result)
     signed = kind in ("operation-policy", "duty-keys")
-    require(info["version"] == 1 and info["kind"] == kind and info["signaturesVerified"] is signed
+    require(tb.uint(info["version"]) == 1 and info["kind"] == kind and info["signaturesVerified"] is signed
             and info["nativeAdmissionConfirmed"] is info["runtimeConfigurationInstalled"] is False
             and any(tb.digest(info["authorityId"], 64))
             and canonical(info["terms"]) == canonical(source["terms"] if signed else source), "wrong inspected authority")
+    if kind == "operation-policy":
+        # The CLI inspects the terms and embedded proof. Runtime deserialization
+        # additionally rejects unknown fields on the signed outer object.
+        tb.fields(source, "terms verification_key_hex signature_hex")
     return info
+
+
+def fee_sources(payer, fees, excluded):
+    """Include explicitly named common-fee inputs in the same no-reuse check."""
+    sources = [point(s) for s in payer["authorized_sources"]]
+    require(sources and payer.get("service_income") is None, "ordinary public funding requires explicit payer inputs")
+    named = []
+    for entry in fees["entries"]:
+        outpoint = entry["outpoint"]
+        if outpoint in ("ordinary-policy", "service-income", "gc2-reservation"):
+            continue
+        tx, index = outpoint.split(":")
+        tb.digest(tx, 64)
+        # Native fee-plan validation parses a u32. Normalize for collisions
+        # with a policy input even if a named index has leading zeros.
+        named.append(f"{tx}:{tb.uint(int(index), 32)}")
+    combined = sources + named
+    require(len(combined) == len(set(combined)) and not excluded.intersection(combined),
+            "invalid payer inputs or initial funding overlap")
+    return sources, named
 
 
 def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
@@ -68,12 +97,23 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     duty, payer, fees, archive = (views[k]["terms"] for k in ("duty-keys", "operation-policy", "common-fees", "managed-archives"))
     _, roster, funding, owners = candidate.review.sources()
     require(tb.uint(bond, 32) in {s["index"] for s in roster["seats"]}, "not a reviewed bond")
-    owner = next(s for s in owners["candidates"] if s["bondIndex"] == bond)
+    owner = owner_for(roster, owners, bond)
     material = document((PUBLIC/f"bond-{bond}.json").read_bytes())
     keys = document(documents["duty-keys"])
-    payload = blake2b(tb.digest(keys["owner_key_hex"], 2592), key=b"kaspa-pq-v2/address/mldsa87").hexdigest()
-    require(owner["ownerAddressPayload"] == payload and material["signingKeyHex"] == keys["worker_key_hex"]
+    owner_key = tb.digest(keys["owner_key_hex"], 2592)
+    worker_key = tb.digest(keys["worker_key_hex"], 2592)
+    payer_key = tb.digest(document(documents["operation-policy"])["verification_key_hex"], 2592)
+    address_domain = b"kaspa-pq-v2/address/mldsa87"
+    require(owner["ownerKeySha256"] == sha256(owner_key).hexdigest()
+            and owner["ownerAddressPayload"] == blake2b(owner_key, key=address_domain).hexdigest()
+            and material["signingKeyHex"] == keys["worker_key_hex"]
+            and duty["owner"] == blake2b(owner_key).hexdigest() and duty["worker"] == blake2b(worker_key).hexdigest()
             and duty["channels"] == [row["commitment"] for row in material["channels"]], "different owner or worker")
+    # The ordinary fee signer may be independent of both duty principals.
+    require(payer["payer"] == payer["change_recipient"] == blake2b(payer_key, key=address_domain).hexdigest(),
+            "different operation payer or change recipient")
+    check_archives(archive["pairs"], archive["maximum_total_claims"], archive["maximum_live_claims"],
+                   archive["maximum_payload_bytes_per_claim"])
     require(all(t["genesis"] == tb.GENESIS for t in (duty, payer, fees, archive))
             and all((t["consensus_params"], t["consensus_schedule"]) == (identity["params"], identity["schedule"])
                     for t in (duty, payer)) and duty["version"] == 3 and duty["profile"] == tb.ADOPTED_STAGE_POLICY_ID
@@ -88,6 +128,7 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     if "serviceSpanDaa" in trial:
         terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
         require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
+                and trial["rolePolicy"] == tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
                 and terms["exposure_sompi"] == trial["exposureSompi"]
                 and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
                 "service span or exposure differs from the installed ROLE terms")
@@ -101,30 +142,39 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     start = max(duty["not_before_daa"], payer["not_before_daa"])
     end = min(duty["expires_daa"], payer["expires_daa"])
     require(start <= tb.uint(daa) < end and payer["fee_plan"] == views["common-fees"]["authorityId"]
-            and role_scope(views["duty-keys"]["authorityId"]) in fees["entries"]
-            and all(not e["packet"].startswith("v7-role-fee-") for e in fees["entries"]), "wrong payer mandate or admission window")
+            and [e for e in fees["entries"] if e["packet"] == TOKEN] == [role_scope(views["duty-keys"]["authorityId"])]
+            and all(not e["packet"].startswith("v7-role-fee-") and e["packet"] != "isolated-role-split-v4.packet"
+                    for e in fees["entries"]), "wrong payer mandate or admission window")
     excluded = {s["outpoint"] for s in funding["transactions"]} | {point(s) for s in roster["seats"]}
     from smol_admission_carriers import CONSENT_FEE_INPUT
     excluded.add(CONSENT_FEE_INPUT)
-    sources = [point(s) for s in payer["authorized_sources"]]
-    require(sources and len(sources) == len(set(sources)) and not excluded.intersection(sources),
-            "invalid payer inputs or initial funding overlap")
+    sources, named = fee_sources(payer, fees, excluded)
     require(start <= trial["validFromDaa"] and end >= service_end,
             "payer and duty do not cover the proposed run")
     fee_cap = min(tb.uint(payer["maximum_fee_per_action_sompi"]), tb.uint(fees["maximum_fee_sompi"]))
     require(fee_cap > 0, "empty operation fee cap")
     return dict(reviewedSuccessors=6, serviceSpanDaa=span, serviceUntilExclusive=service_end, evidenceUntilExclusive=evidence_end,
-                admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources,
-                maximumFeePerAction=fee_cap, recurringFeeQuoteSompi=None,
+                admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources+named,
+                dutyAuthorityId=views["duty-keys"]["authorityId"], feePlanId=views["common-fees"]["authorityId"],
+                payerAuthorityId=views["operation-policy"]["authorityId"], payerPublicKeySha256=sha256(payer_key).hexdigest(),
+                policySourceCount=len(sources), namedFeeInputCount=len(named), selectedSourcesVerified=False,
+                maximumFeePerAction=fee_cap, recurringFeeQuoteSompi=None, archivePathsVerified=False,
                 archiveLivePayloadBytes=archive["maximum_live_claims"]*archive["maximum_payload_bytes_per_claim"],
                 signingAuthorized=False, paymentAuthorized=False, nativeAdmissionConfirmed=False, submitted=False)
 
 
+def inventory_preflight(inventory, expected, identity, trial):
+    """List all four custodians' missing files before reading any authority copies."""
+    require(identity["genesis"] == tb.GENESIS and all(
+        all(pin.get(k) == identity[k] for k in ("genesis", "params", "schedule"))
+        and uint(pin.get("importEpoch")) for pin in expected), "different Holder profile")
+    report = review(inventory, expected, terms_sha256=trial["roleTermsSha256"])
+    return dict(report, authorityDocumentsChecked=False, profile=identity)
+
+
 def fleet(cli, inventory, expected, copies, identity, trial, daa):
     """Never reuse the payer of a different seat or treat a static review as admission."""
-    from testnet12_tb1_holder_review import review
-
-    report = review(inventory, expected, terms_sha256=trial["roleTermsSha256"])
+    report = inventory_preflight(inventory, expected, identity, trial)
     rows = {s["bond"]: s["snapshot"] for s in inventory["seats"]}
     require(set(copies) == set(rows), "need one authority bundle per seat")
     inputs = set()
@@ -136,18 +186,21 @@ def fleet(cli, inventory, expected, copies, identity, trial, daa):
         require(inputs.isdisjoint(sources), "payer inputs reused across seats")
         inputs.update(sources)
         receipts.append(receipt)
-    return dict(report, authorities=receipts, distinctSources=len(inputs), runtimeConfigurationInstalled=False)
+    return dict(report, authorities=receipts, distinctSources=len(inputs), authorityDocumentsChecked=True)
 
 
-def main():
+def main(argv=None):
     import argparse
     import testnet12_tb1_rc3 as rc
 
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("original", "profile", "release", "trial", "peers", "holders", "copies", "cli"):
+    for name in ("original", "profile", "release", "trial", "peers", "holders"):
         parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--inventory-only", action="store_true", help="list custody gaps without opening copies or running the CLI")
+    parser.add_argument("--copies", type=Path)
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--daa", type=int, required=True, help="selected admission DAA for this static review")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     raw = args.profile.read_bytes()
     identity, stage = rc.pins(args.original.read_bytes(), raw, args.release.read_bytes())
     trial = document(args.trial.read_bytes())
@@ -156,19 +209,25 @@ def main():
     report = candidate.preflight(identity, trial, indexed=indexed)
     inventory = document(args.holders.read_bytes())
     peers = document(args.peers.read_bytes())["peers"]
-    copies = {}
-    from testnet12_tb1_holder_review import TUNNEL_BONDS
-    for bond in TUNNEL_BONDS:
-        copies[bond] = {}
-        for kind, name in DOCS.items():
-            with (args.copies/f"bond-{bond}"/name).open("rb") as file:
-                copies[bond][kind] = file.read(local.CONFIGS[name]+1)
-    review = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
-    review["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
-    review["unsignedGeneration"] = {k: report[k] for k in (
+    result = inventory_preflight(inventory, peers, identity, report)
+    if not args.inventory_only and not result["missingConfigCount"]:
+        if not args.copies or not args.cli:
+            parser.error("full document review requires --copies and --cli")
+        copies = {}
+        for seat in result["seats"]:
+            bond = seat["bond"]
+            copies[bond] = {}
+            for kind, name in DOCS.items():
+                with (args.copies/f"bond-{bond}"/name).open("rb") as file:
+                    copies[bond][kind] = file.read(local.CONFIGS[name]+1)
+        result = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
+    result["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
+    result["unsignedGeneration"] = {k: report[k] for k in (
         "status", "adopted", "initialScheduleId", "ruleId", "blueAfterResult", "daaAfterStart", "maxShift",
         "blueStride", "daaStride", "serviceSpanDaa", "roleTermsSha256", "initialFeeEstimate", "initialFunding")}
-    print(canonical(review).decode())
+    print(canonical(result).decode())
+    if not args.inventory_only and result["missingConfigCount"]:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
