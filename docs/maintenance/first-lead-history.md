@@ -43,3 +43,16 @@ python3 -B scripts/ops/testnet12_first_lead_history.py before.census.json after.
 ```
 
 第21期入力がなければ `legacyRoll` は null。入力があれば `grossEpochBlockUnits` と `belowOneFullLead` を読み、報酬予約、選択時・候補時のブロック枠減少、残量ゼロを `flags` で区別する。残量ゼロでは不足分の全額を復元できない。期をまたぐ候補時の差額は null。終了0は入力検査成功のみを表し、`missingEvidence` と移行保留を残す。通信、署名、配備、権限変更は行わない。
+
+## 初回有償EXEC v4の未使用判定
+
+[RFC-0012 §3.5](../rfc/0012-bonds-budgets-and-slashing.md#first-paid-exec) の新規市場と、既に開設されている旧市場を分ける。後者は最初の開設以前から固定点までの選択履歴を使う。旧契約の現在残額や第21期の配賦だけでは初回権を確定できない。
+
+```sh
+python3 -B scripts/ops/testnet12_first_lead_bootstrap.py before.census.json \
+  --after after.census.json --native pin.json lead-history.json --exec-census
+```
+
+- 4台の観測と停止DBの固定点を照合する。各予算所有モデルの `classMismatches` は全Attempt・Riderの受理時クラスと予算所有モデルが異なる件数。1件でも異なる場合は移行判定を保留する。旧出力でこの欄がない場合、その行全体が1件のAttemptで、保持された受理記録と所有モデルが一致するときに限り比較できる。
+- EXECの失効や残額解放、FastJobからの引継ぎでも一度使った権利を再付与しない。固定点から発効までは同じDAAの別ブロックも含め、保持窓の履歴を照合する。祖先関係の不一致、窓外や帰属不明を未使用扱いしない。
+- `unusedMask` と `census` は比較値。履歴の完全性、全4台の同一選択枝、正規の発効設定を別途確認する。この処理は署名・公開発効を許可しない。
