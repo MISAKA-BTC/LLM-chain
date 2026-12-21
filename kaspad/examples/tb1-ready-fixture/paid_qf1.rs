@@ -620,7 +620,9 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
 }
 
 /// Read the receipt at its carrying block for comparison across the public fleet.
-pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn inspect_public_final(
+    params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String], profile_sha256: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
         palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
@@ -680,6 +682,9 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
         "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),
         "court":court,"committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,
         "close":source.reference.close,"slot":source.reference.slot,"reservation":source.reference.reservation});
+    if let Some(digest) = profile_sha256 {
+        report["profileSha256"] = serde_json::json!(digest);
+    }
     match witness {
         [] => (),
         [original_file, close_file, approval_files @ ..] if approval_files.len() <= 1 => {
