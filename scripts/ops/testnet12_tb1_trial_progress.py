@@ -17,11 +17,13 @@ from pathlib import Path
 import re
 import signal
 import stat
+import sys
 import tempfile
 import time
 
 import testnet12_selected_carrier as carrier
 from smol_admission_carriers import block, point as outpoint
+from testnet12_role_recovery import DARWIN_NODE_STACK_PREFIX
 from protected_historical_clock import HEARTBEAT_INTERVAL_MS
 from testnet12_mad2_payments import canonical, private_directory, sync_directory
 from testnet12_public_fence_preflight import digest64, require, uint
@@ -110,9 +112,16 @@ def binding(local, root, cfg, after):
             and uint(origin) and 0 < origin <= time.time_ns()//1_000_000
             and len(ids) == len(set(ids)) == len(connected['pids']) == 4
             and all(isinstance(key, str) and key for key in ids), 'expected a live, isolated heartbeat session')
+    # Older launchers recorded argv alone. The stack adjustment affects
+    # exec only and depends on the launcher process, not this observer.
+    formats = [{}, dict(stackPrefix=[])]
+    if sys.platform == 'darwin':
+        formats.append(dict(stackPrefix=list(DARWIN_NODE_STACK_PREFIX)))
     for i, pid in enumerate(connected['pids']):
         argv, _ = local.launch_settings(root, cfg, i, origin)
-        require(document(root/'run'/f'node-{i+1}.json') == dict(pid=pid, argv=argv), 'launcher record changed')
+        actual = document(root/'run'/f'node-{i+1}.json')
+        formats = [fmt for fmt in formats if actual == dict(pid=pid, argv=argv, **fmt)]
+        require(len(formats) == 1, 'launcher record changed')
     return connected
 
 

@@ -182,6 +182,21 @@ class ProgressTests(unittest.TestCase):
             runner = trial.Progress(self, self.root, stack, 20)
             return runner.transaction(self.origin_parent, self.candidate, self.txid, steps=steps, **options)
 
+    def test_consistent_launcher_metadata_including_darwin_stack_wrapper(self):
+        cfg, _, doc = self.load_session(self.root)
+        for prefix in ([], list(trial.DARWIN_NODE_STACK_PREFIX)):
+            for i in range(1, 5):
+                save(self.directory/f'node-{i}.json', dict(pid=i, argv=[str(i)], stackPrefix=prefix))
+            with patch.object(trial.sys, 'platform', 'darwin'):
+                self.assertEqual(trial.binding(self, self.root, cfg, doc), self.connected)
+        with patch.object(trial.sys, 'platform', 'linux'), self.assertRaises(ValueError):
+            trial.binding(self, self.root, cfg, doc)
+        for change in (dict(stackPrefix=[]), dict(stackPrefix=['sh']), dict(argv=['other']), dict(pid=33), dict(extra=[])):
+            altered = dict(dict(pid=4, argv=['4'], stackPrefix=prefix), **change)
+            save(self.directory/'node-4.json', altered)
+            with patch.object(trial.sys, 'platform', 'darwin'), self.assertRaises(ValueError):
+                trial.binding(self, self.root, cfg, doc)
+
     def test_inclusion_and_later_selected_receipt(self):
         self.submitted()
         result = self.carry()
