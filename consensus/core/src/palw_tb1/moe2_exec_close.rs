@@ -298,7 +298,7 @@ pub fn verify_exec_close_with_rules(
             || epoch.plan.rounds[0].freeze_policy.as_bytes() != closure.policy_root {
             return Err(invalid("common EXEC close differs from its reserved PREPARED pair or freeze policy"));
         }
-        epoch.check_paid_window(config, point.blue_score, point.daa_score)?;
+        super::common_role::handover::generation::receipt::check_paid(config, parent, epoch, point.blue_score, point.daa_score)?;
         true
     } else if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;

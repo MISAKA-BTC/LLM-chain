@@ -1975,7 +1975,9 @@ impl ConsensusApi for Consensus {
             {
                 return Err(Error::other("EXEC draft differs from the selected qualification"));
             }
-            epoch.check_paid_window(params, rounds.exec().close_blue_score, candidate_daa)?;
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                params, state, &epoch, rounds.exec().close_blue_score, candidate_daa,
+            )?;
             let prep_parent = self.get_ghostdag_data(close.preparation).map_err(Error::other)?.selected_parent;
             let prep_header = self.get_header(close.preparation).map_err(Error::other)?;
             let (_, prepared) = self.virtual_processor.palw_v2_state_at(prep_parent)
@@ -2554,13 +2556,24 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
         self.read_holder_state(tip, |state, _| {
             let parent = state.last_point().filter(|p| p.block == tip).ok_or(std::io::ErrorKind::WouldBlock)?;
-            if purpose == RecoveryPurpose::Role || !state.tb1_event_service(assignment)? {
+            use kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt;
+            let permits = |blue, daa| -> std::io::Result<bool> {
+                Ok(receipt::permits(&self.config.params, state, assignment, purpose, service, blue, daa)?
+                    && state.tb1_service_permits_at(assignment, purpose, service, blue, daa)?)
+            };
+            let event = purpose != RecoveryPurpose::Role && state.tb1_event_service(assignment)?;
+            if !event && !receipt::active(&self.config.params, state, assignment)? {
                 let blue = parent.blue_score.checked_add(1).ok_or(std::io::ErrorKind::InvalidData)?;
-                return state.tb1_service_permits_at(assignment, purpose, service, blue, daa);
+                return permits(blue, daa);
             }
             let before = self.lkg_virtual_state.load();
-            if before.ghostdag_data.selected_parent != tip || before.daa_score != daa { return Ok(false); }
-            let allowed = state.tb1_service_permits_at(assignment, purpose, service, before.ghostdag_data.blue_score, daa)?;
+            // Fixed-contract funding queries both signing and carriage.
+            // Preserve both subwindows when the candidate skips DAA values.
+            if before.ghostdag_data.selected_parent != tip || (daa != before.daa_score && (event || daa != parent.daa_score)) {
+                return Ok(false);
+            }
+            let allowed = (event || state.tb1_service_permits_at(assignment, purpose, service, before.ghostdag_data.blue_score, parent.daa_score)?)
+                && permits(before.ghostdag_data.blue_score, before.daa_score)?;
             let after = self.lkg_virtual_state.load();
             Ok(allowed && before.parents == after.parents && before.daa_score == after.daa_score
                 && before.ghostdag_data.blue_score == after.ghostdag_data.blue_score)
@@ -2572,7 +2585,9 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::palw_tb1::{release_batch_carrier::{assemble_successor_batch_at_point, worker_service_point}, split_windows::Service};
         self.read_holder_state(tip, |state, _| {
             let before = self.lkg_virtual_state.load();
-            let (blue, daa) = worker_service_point(state, purpose, close, before.ghostdag_data.blue_score, before.daa_score)?;
+            let (blue, daa) = worker_service_point(
+                &self.config.params, state, purpose, close, before.ghostdag_data.selected_parent, before.ghostdag_data.blue_score, before.daa_score,
+            )?;
             let packet = assemble_successor_batch_at_point(&self.config.params, state, purpose, close, packets, Service::Release, blue, daa)?;
             let after = self.lkg_virtual_state.load();
             if before.parents != after.parents || before.daa_score != after.daa_score
@@ -2601,7 +2616,9 @@ impl ConsensusApi for Consensus {
         use kaspa_consensus_core::palw_tb1::{release_batch_carrier::{assemble_successor_batch_at_point, worker_service_point}, split_windows::Service};
         self.read_holder_state(tip, |state, _| {
             let before = self.lkg_virtual_state.load();
-            let (blue, daa) = worker_service_point(state, purpose, close, before.ghostdag_data.blue_score, before.daa_score)?;
+            let (blue, daa) = worker_service_point(
+                &self.config.params, state, purpose, close, before.ghostdag_data.selected_parent, before.ghostdag_data.blue_score, before.daa_score,
+            )?;
             let header = self.get_header(source_block).map_err(|e| std::io::Error::new(std::io::ErrorKind::WouldBlock, e.to_string()))?;
             if header.hash != source_block || kaspa_consensus_core::hashing::header::hash(&header) != source_block
                 || !self.is_chain_ancestor_of(source_block, tip).map_err(std::io::Error::other)?
