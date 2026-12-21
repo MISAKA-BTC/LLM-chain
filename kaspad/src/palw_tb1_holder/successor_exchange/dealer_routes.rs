@@ -153,6 +153,9 @@ pub(crate) struct Outbound {
     deferred: [u64; 3],
     waited: [u8; 3],
     turn: u8,
+    // One additional opportunity to drain earlier inbound work per
+    // outbound attempt. It cannot reserve the next fairness turn.
+    yielded: bool,
 }
 
 impl Outbound {
@@ -276,6 +279,22 @@ impl Outbound {
                 }
                 return Ok(None);
             };
+            // Only lower-numbered seats can initiate a pending transfer to
+            // us. Do not dial a later purpose while one might be queued.
+            // We do not know the incoming purpose until reading the header.
+            // The accept is nonblocking, at most once per poll, and is
+            // subject to the same authentication, clock and import checks.
+            if seat > 0
+                && !self.yielded
+                && self.turn != 4
+                && (0..3).any(|q| {
+                    open[q].is_some() && open[q] < open[p] && (0..40).any(|s| s % 4 < seat && !done[s / 8 * 24 + q * 8 + s % 8])
+                })
+                && accept_pending()?
+            {
+                self.yielded = true;
+                return Ok(None);
+            }
             let slot = choices[p].expect("selected pending route");
             let phase = slot / 8;
             let i = phase * 24 + p * 8 + slot % 8;
@@ -308,6 +327,7 @@ impl Outbound {
             }
             // Advance on a real error too. One corrupt record cannot keep
             // unrelated routes from getting a turn on the next poll.
+            self.yielded = false;
             self.turn = (self.turn + 1) % 5;
             for (q, wait) in self.waited.iter_mut().enumerate() {
                 *wait = if q == p || choices[q].is_none() { 0 } else { wait.saturating_add(1) };
@@ -746,6 +766,30 @@ mod tests {
         assert_eq!(routes.socket(Some(14), &mut socket).write_all(&[0]).unwrap_err().kind(), timeout);
         assert_eq!(routes.socket_result::<()>(Some(11), Err(timeout.into())).unwrap_err().kind(), timeout);
         assert_eq!(routes.retries.map(|r| r.is_some()), [false, true, true, true]);
+    }
+
+    #[test]
+    fn pending_earlier_inbound_gets_one_extra_turn_without_starving_later_work() {
+        let mut routes = Outbound::default();
+        let mut done = [true; 120];
+        let open = [Some((417, 277)), Some((318, 285)), None];
+        let inbound = local_route_index(2, 1, 1, 2, 4);
+        let outbound = local_route_index(2, 0, 2, 3, 0);
+        done[inbound] = false;
+        done[outbound] = false;
+        for turn in 0..10 {
+            if turn % 5 != 4 {
+                assert_eq!(routes.select(Instant::now(), 2, &done, open, |_, _| panic!(), || Ok(true)).unwrap(), None);
+            }
+            assert_eq!(routes.select(Instant::now(), 2, &done, open, |_, _| panic!(), || panic!()).unwrap(), Some(outbound));
+        }
+        // No connection queued, or already completed, or closed.
+        assert_eq!(routes.next(2, &done, open), Some(outbound));
+        done[inbound] = true;
+        assert_eq!(routes.select(Instant::now(), 2, &done, open, |_, _| panic!(), || panic!()).unwrap(), Some(outbound));
+        done[inbound] = false;
+        let closed = [open[0], None, None];
+        assert_eq!(routes.select(Instant::now(), 2, &done, closed, |_, _| panic!(), || panic!()).unwrap(), Some(outbound));
     }
 
     #[test]
