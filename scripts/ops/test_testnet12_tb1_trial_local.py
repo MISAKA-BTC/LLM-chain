@@ -185,3 +185,46 @@ class TrialLocal(TestCase):
                 verify()
             with patch.dict(cut, preparation='present'), self.assertRaisesRegex(ValueError, 'already present'):
                 verify()
+
+    def test_private_clock_is_mandatory_before_enabling_permit_mining(self):
+        self.prepare()
+        with patch.object(local.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(ValueError, 'private clock build'):
+                local.run(self.root, 10, heartbeat=True)
+            launch.assert_not_called()
+        self.assertFalse((self.root/'run').exists())
+
+    def test_permit_miner_only_on_hub_and_no_permit_created_by_launcher(self):
+        from unittest.mock import Mock
+        self.before['build']['privateIntegrationClock'] = True
+        self.prepare()
+        cfg, _, _ = local.load_session(self.root)
+        processes = [Mock(pid=i+1) for i in range(4)]
+        for proc in processes:
+            proc.poll.return_value = None
+            proc.wait.return_value = 0
+        def stop(_):
+            (self.root/'STOP').touch()
+        with patch.object(local.subprocess, 'Popen', side_effect=processes) as launch, \
+             patch.object(local, 'connect', return_value=list('abcd')), patch.object(local.time, 'sleep', side_effect=stop), \
+             patch('builtins.print'):
+            self.assertTrue(local.run(self.root, 60, heartbeat=True)['connected'])
+        metadata = local.decode((self.root/'connected.json').read_bytes())
+        self.assertEqual(metadata['heartbeatNode'], 0)
+        directory = self.root/'run'
+        self.assertFalse((directory/'heartbeat-permit.json').exists())
+        self.assertTrue((directory/'nonce').is_dir())
+        self.assertEqual(local.decode((directory/'clock').read_bytes()),
+                         dict(version=1, genesis=self.before['genesis'], timestampMs=metadata['originMs']))
+        self.assertEqual(launch.call_count, 4)
+        for i, invocation in enumerate(launch.call_args_list):
+            argv, env = invocation.args[0], invocation.kwargs['env']
+            self.assertEqual(env['KASPA_TEST_CLOCK_ISOLATED'], '1')
+            self.assertEqual(env['MISAKA_PAID_DEVNET_CLOCK'], str(directory/'clock'))
+            self.assertEqual(env['MISAKA_PAID_DEVNET_CLOCK_FROM_MS'], str(metadata['originMs']))
+            self.assertEqual('--palw-heartbeat-miner-address='+cfg['heartbeatAddress'] in argv, i == 0)
+            self.assertEqual(env.get('MISAKA_PRIVATE_HEARTBEAT_PERMIT'), str(directory/'heartbeat-permit.json') if i == 0 else None)
+            self.assertEqual(env.get('MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR'), str(directory/'nonce') if i == 0 else None)
+            plain, clean = local.launch_settings(self.root, cfg, i, None)
+            self.assertFalse(any('heartbeat' in arg for arg in plain))
+            self.assertFalse(any(key.startswith(('KASPA_', 'MISAKA_')) for key in clean))

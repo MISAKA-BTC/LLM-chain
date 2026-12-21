@@ -2,8 +2,9 @@
 
 prepare creates new private genesis custody and checks two native inspections.
 run owns four foreground nodes until STOP, timeout or interruption. observe
-checks an already synced fleet without moving its clock. No automatic mining,
-signing, activation, broadcast or public RPC. Each root is single-session.
+checks an already synced fleet without moving its clock. Only run --heartbeat
+enables a local miner with an isolated clock and per-parent permit. The launcher
+never issues permits, moves the clock, signs or contacts public peers.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -189,6 +190,21 @@ def command(root, cfg, i):
     return args
 
 
+def launch_settings(root, cfg, i, origin):
+    argv = command(root, cfg, i)
+    env = environment(root/f'node-{i+1}')
+    if origin is not None:
+        # The Rust miner reads its permit only when the private clock is active.
+        directory = root/'run'
+        env.update(KASPA_TEST_CLOCK_ISOLATED='1', MISAKA_PAID_DEVNET_CLOCK=str(directory/'clock'),
+                   MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(origin))
+        if i == 0:
+            env.update(MISAKA_PRIVATE_HEARTBEAT_PERMIT=str(directory/'heartbeat-permit.json'),
+                       MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR=str(directory/'nonce'))
+            argv.append('--palw-heartbeat-miner-address='+cfg['heartbeatAddress'])
+    return argv, env
+
+
 def peer(cfg, i):
     return WsRpc(HOST, cfg['ports'][i][2], timeout=5)
 
@@ -260,15 +276,22 @@ def observe(root):
     return dict(output=str(output), **result['cut'])
 
 
-def run(root, timeout):
+def run(root, timeout, *, heartbeat=False):
     require(timeout > 0, 'a positive shutdown deadline is required')
     cfg, _, after = load_session(root, launch=True)
+    if heartbeat:
+        require(after['build'].get('privateIntegrationClock') is True, 'heartbeat requires the private clock build')
     free_ports(cfg)
     require(not (root/'STOP').exists() and all(not os.path.lexists(root/f'node-{i+1}'/'db') for i in range(4)),
             'stopped session or prior database')
     # Exclusive run directory, including across two competing launchers.
     logs = root/'run'
     logs.mkdir(mode=0o700)
+    origin = None
+    if heartbeat:
+        origin = time.time_ns()//1_000_000
+        (logs/'nonce').mkdir(mode=0o700)
+        retained(logs/'clock', canonical(dict(version=1, genesis=after['genesis'], timestampMs=origin)))
     active = []
     started = time.monotonic()
     shutdown = False
@@ -291,15 +314,17 @@ def run(root, timeout):
         for i in range(4):
             check()
             home = root/f'node-{i+1}'
-            argv = command(root, cfg, i)
+            argv, env = launch_settings(root, cfg, i, origin)
+            require(not os.path.lexists(logs/'heartbeat-permit.json'), 'unexpected permit before connection')
             with (logs/f'node-{i+1}.log').open('xb') as out:
-                proc = subprocess.Popen(argv, cwd=home, env=environment(home), start_new_session=True,
+                proc = subprocess.Popen(argv, cwd=home, env=env, start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
                 active.append(proc)
             retained(logs/f'node-{i+1}.json', canonical(dict(pid=proc.pid, argv=argv)))
         ids = connect(cfg, after, check)
         check()
         snapshot = dict(genesis=after['genesis'], peers=ids, ports=cfg['ports'], pids=[p.pid for p in active],
+                        heartbeatNode=0 if heartbeat else None, originMs=origin,
                         signingAuthorized=False, submitted=False)
         retained(root/'connected.json', canonical(snapshot))
         ready = True
@@ -337,6 +362,7 @@ def main():
         create.add_argument('--'+name, type=int, required=True)
     launch = commands.add_parser('run')
     launch.add_argument('--root', type=Path, required=True)
+    launch.add_argument('--heartbeat', action='store_true', help='enable permit-controlled private heartbeat on node 1')
     launch.add_argument('--timeout', type=int, required=True, help='maximum session duration in seconds')
     commands.add_parser('observe').add_argument('--root', type=Path, required=True)
     args = parser.parse_args()
@@ -344,7 +370,7 @@ def main():
     if args.command == 'prepare':
         report = prepare(args.root, args.build, args.trial, args.activation_daa, args.port_base)
     elif args.command == 'run':
-        report = run(args.root, args.timeout)
+        report = run(args.root, args.timeout, heartbeat=args.heartbeat)
     else:
         report = observe(args.root)
     print(canonical(report).decode(), flush=True)
