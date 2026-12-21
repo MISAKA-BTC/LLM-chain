@@ -71,10 +71,15 @@ async fn selected_market(node: &NodeView, model: Hash64) -> Result<(Hash64, Crea
         .ok_or_else(|| CliError::generic("missing or invalid selected market parent"))?;
     let terms = read_creator(&doc)?;
     let daa = doc["nowDaa"].as_u64().ok_or_else(|| CliError::generic("missing market DAA"))?;
-    if terms != Creator::Genesis && (terms == Creator::Registered) != node.params.moe3_burn_only_at(daa) {
+    check_trade_fee_schedule(&node.params, terms, daa)?;
+    Ok((parent, terms))
+}
+
+fn check_trade_fee_schedule(params: &kaspa_consensus_core::config::params::Params, terms: Creator, daa: u64) -> Result<(), CliError> {
+    if terms != Creator::Genesis && (terms == Creator::Registered) != params.moe3_burn_only_at(daa) {
         return Err(CliError::generic("selected market fee schedule differs from network parameters"));
     }
-    Ok((parent, terms))
+    Ok(())
 }
 
 async fn sink(node: &NodeView) -> Result<Hash64, CliError> {
@@ -87,7 +92,7 @@ async fn read_selected<T, R, S>(
     mut parent: Hash64,
     mut read: impl FnMut(Hash64) -> R,
     refresh: impl FnOnce() -> S,
-) -> Result<(T, Option<Hash64>), CliError>
+) -> Result<(T, Hash64), CliError>
 where
     R: Future<Output = Result<T, CliError>>,
     S: Future<Output = Result<Hash64, CliError>>,
@@ -95,7 +100,7 @@ where
     let mut refresh = Some(refresh);
     loop {
         let mut error = match read(parent).await {
-            Ok(value) => return Ok((value, refresh.is_none().then_some(parent))),
+            Ok(value) => return Ok((value, parent)),
             Err(error) => error,
         };
         let Some(detail) = error.diagnostic.as_ref().filter(|d| d.parent == Some(parent)) else { return Err(error) };
@@ -303,7 +308,7 @@ pub(crate) async fn trade(
                     .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
                     .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
                 let price=u64::from(tick)*creator.fees(100).net;
-                format!("Market {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller gross {price} sompi per lot at limit",100*u64::from(tick))
+                format!("Market {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller net {price} sompi per lot at limit",100*u64::from(tick))
             }
             Side::Cancel{target,..}=>{
                 if !state.batch_order_owned_by(model,target,payer,period){return Err(CliError::generic("missing owned limit order"))}
@@ -311,7 +316,7 @@ pub(crate) async fn trade(
             }
             _=>unreachable!(),
         };
-        return submit(ctx,&mut node,&key,order,what,yes,Some(parent)).await;
+        return submit(ctx,&mut node,&key,order,what,yes,parent,None).await;
     }
     if profile.is_some() && matches!(side,Side::Buy{..}|Side::Sell{..}){
         return Err(CliError::generic("this market now accepts position-limit orders only"))
@@ -319,6 +324,13 @@ pub(crate) async fn trade(
     if side == Side::ClaimLegacy {
         let owner = kaspa_consensus_core::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key.public_key());
         let balance = view(&node, "moe3-legacy-position", format!("{model}/{owner}")).await?;
+        if balance["model"].as_str().and_then(|s| s.parse::<Hash64>().ok()) != Some(model)
+            || balance["legacyOwner"].as_str().and_then(|s| s.parse::<Hash64>().ok()) != Some(owner)
+        {
+            return Err(CliError::generic("selected legacy balance differs from the requested model or owner"));
+        }
+        let parent = balance["selectedBlock"].as_str().and_then(|s| s.parse().ok())
+            .ok_or_else(|| CliError::generic("missing or invalid selected legacy POSITION parent"))?;
         let whole = number(&balance, "whole")?;
         if balance["claimable"].as_bool() != Some(true) || whole == 0 {
             return Err(CliError::generic("no migrated whole POSITION available for this signer"));
@@ -326,7 +338,7 @@ pub(crate) async fn trade(
         let payer = Hash64::from_bytes(key.reward_spk_payload());
         let what = format!("Claim {whole} legacy POSITION for model {model} from {owner} into native wallet {payer}");
         let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
-        return submit(ctx, &mut node, &key, order, what, yes, None).await;
+        return submit(ctx, &mut node, &key, order, what, yes, parent, None).await;
     }
     if matches!(side, Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. }) {
         let payer = Hash64::from_bytes(key.reward_spk_payload());
@@ -338,7 +350,7 @@ pub(crate) async fn trade(
             _ => unreachable!(),
         };
         let client = &node.client;
-        let ((account, signer_nonce), refreshed) = read_selected(sink(&node).await?, |parent| async move {
+        let ((account, signer_nonce), parent) = read_selected(sink(&node).await?, |parent| async move {
             let request = kaspa_rpc_core::GetMoe3PositionRequest {
                 parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
                 bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
@@ -363,12 +375,12 @@ pub(crate) async fn trade(
             }
         }
         let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
-        return submit(ctx, &mut node, &key, order, what, yes, refreshed).await;
+        return submit(ctx, &mut node, &key, order, what, yes, parent, None).await;
     }
     let selected = &node;
     let (initial_parent, initial_creator) = selected_market(selected, model).await?;
     let payer = Hash64::from_bytes(key.reward_spk_payload());
-    let ((creator, account), refreshed) = read_selected(initial_parent, |parent| async move {
+    let ((creator, account), parent) = read_selected(initial_parent, |parent| async move {
         let creator = if parent == initial_parent { initial_creator } else {
             let (point, creator) = selected_market(selected, model).await?;
             if point != parent { return Err(CliError::generic("selected MOE3 market changed again during refresh")); }
@@ -402,20 +414,23 @@ pub(crate) async fn trade(
         "MOE3 {:?}, model {model}, owner {payer}, bond {bond:?}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
         side, trade.atoms, trade.cash.gross, trade.cash.net, trade.cash.burn, trade.cash.registrant
     );
-    submit(ctx, &mut node, &key, order, what + &settlement_note(&account), yes, refreshed).await
+    submit(ctx, &mut node, &key, order, what + &settlement_note(&account), yes, parent, Some(creator)).await
 }
 
 async fn submit(
-    ctx: &Ctx, node: &mut NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool, refreshed: Option<Hash64>,
+    ctx: &Ctx, node: &mut NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool,
+    parent: Hash64, direct_trade_terms: Option<Creator>,
 ) -> CliResult {
-    if let Some(parent) = refreshed {
-        node.virtual_daa = refreshed_daa(node, parent, order.deadline, None).await?;
+    node.virtual_daa = refreshed_daa(node, parent, order.deadline, None).await?;
+    if let Some(terms) = direct_trade_terms {
+        check_trade_fee_schedule(&node.params, terms, node.virtual_daa)?;
+        if node.params.palw_batch_auction.is_some_and(|p| node.virtual_daa >= p.activation_daa) {
+            return Err(CliError::generic("this market now accepts position-limit orders only"));
+        }
     }
     let addr = key.funding_address(node.params.prefix());
     let inputs = crate::palw_fp::spendable_candidates_v1(node, &addr).await?;
-    if let Some(parent) = refreshed {
-        refreshed_daa(node, parent, order.deadline, Some(node.virtual_daa)).await?;
-    }
+    refreshed_daa(node, parent, order.deadline, Some(node.virtual_daa)).await?;
     let (tx, fee) = fund_order(&node.params, key, order, inputs)?;
     let result = crate::palw_model::submit_move(ctx, node, tx, fee, &what, yes).await;
     let _ = node.client.disconnect().await;
@@ -443,6 +458,21 @@ mod tests {
         assert!(read_creator(&view).is_err());
     }
 
+    #[test]
+    fn direct_position_quote_must_still_match_the_fee_fence_at_signing() {
+        use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+
+        let mut params = DEVNET_PARAMS;
+        params.palw_moe3_burn_only = Some(ForkActivation::new(200));
+        assert!(check_trade_fee_schedule(&params, Creator::LegacyRegistered, 199).is_ok());
+        assert!(check_trade_fee_schedule(&params, Creator::LegacyRegistered, 200).is_err());
+        assert!(check_trade_fee_schedule(&params, Creator::Registered, 200).is_ok());
+        assert!(check_trade_fee_schedule(&params, Creator::Registered, 199).is_err());
+        for daa in [199, 200] {
+            assert!(check_trade_fee_schedule(&params, Creator::Genesis, daa).is_ok());
+        }
+    }
+
     fn diagnostic(parent: Hash64, code: DiagnosticCode, retry: RetryClass) -> CliError {
         let mut detail = kaspa_rpc_core::error::RpcDiagnostic::new(code, retry, "selected state".into());
         detail.parent = Some(parent);
@@ -467,9 +497,18 @@ mod tests {
             if fail_again {
                 assert_eq!(result.unwrap_err().diagnostic.unwrap().parent, Some(new));
             } else {
-                assert_eq!(result.unwrap(), (new, Some(new)));
+                assert_eq!(result.unwrap(), (new, new));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn initial_position_read_returns_its_parent_for_signing() {
+        let parent = Hash64::from_u64_word(1);
+        let result = read_selected(parent, |_| std::future::ready(Ok(42)), || async {
+            panic!("a successful initial read has no retry");
+        }).await.unwrap();
+        assert_eq!(result, (42, parent));
     }
 
     #[test]
