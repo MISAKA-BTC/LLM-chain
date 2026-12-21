@@ -25,3 +25,18 @@
 | `gc2_p2_two_signed_positions_collect_once_and_leave_an_unsigned_lot_intact_across_replay` | 合計不変で既消費の連番や未消費 lot に差し替えた履歴を拒否 |
 | `producer_finder40_live_verdict_named_award_or_expiry_replays_once` | 別 ID、2 lot の不整合、保留額の改変、旧現金と native 債務の重複、native 上限の改変 |
 | `court_legacy_queue_quarantine_outlives_payment_and_expires` | 受給者不明の旧現金の支払・W 経過・行削除、支払済みキューの復活拒否 |
+
+## 追加監査　分割回収と受取人の復元
+
+基点は `f4fe45b0c0`。RFC-0017 §7.1〜7.3・§8 と照合した。
+
+- Producer の同一違反では `collect_post_final` が固定枠と従量枠の実引落額を一つの `RecoveryPlan` に通す。`Offence::collect` が累計額の差から報酬の増分を求める。支払は一つの違反 ID に対し一度。通常 QF1 の Miner と Panel は別違反で、49% の旧契約だけが同じ提出内の先行役務の端数を引き継ぐ。採択済みの配分率や元の上限は維持した。
+- 復元時に通常の Miner・Panel の回収行を、最初の提出の証拠・case・提出 DAA と元役務の期限に突合する。提出後の裁定が期限を越える既存経路を維持する。Supplier は固有の有償請求を使う。
+- 開示で決まった支払待ち受取人について、元の提出者の記録、本人の事前登録と登録時刻、責任者との区別、登録済み受取先を照合する。`sweep_reporter_commitments` は開示可能な保留がある間、その有罪記録より前の登録を保護する。即時払いと終端後にはこの登録を要求しない。指名払いでは開示用の値が空であることと、残存する受取先の登録を照合する。両経路とも有罪記録以前に終わる開示期限を拒否する。
+- 新しい指名払いでは両方の登録が残るときに、発効後契約の受付と同じ operator・公開鍵・受取先の重複判定を使う。現行の Active 状態や残高は参照しない。清算後の履歴に両 bond の現存を求めず、後の登録による支払先の補完も行わない。旧契約に新しい独立条件を適用しない。
+
+`court_reveals_restore_the_first_commit_and_its_filing_across_reorg` は提出・提出者行を fixture で与え、2人の事前登録、逆順の開示、選択交代の undo/redo と root、元提出・登録・受取先の改変拒否、実回収101に対する旧49／新40の精算と登録の期限削除を扱う。`producer_finder40_live_verdict_named_award_or_expiry_replays_once` は資格と保留の同時改変、両 bond が残らない支払済み履歴、旧・新の開示期限と受取先を追加した。
+
+複数の提出者が競う既存の単独受給経路と、複数への分配は別の契約である。開示済み salt や全候補の開示履歴は受取行に残らず、選択の完全な再計算には元の認証済み履歴が必要。受給者ごとの配分・重み・期限を決める版付き plan と公開発効点は未設定。`APPROVED_FINDER40` は空のまま。
+
+Rust 4 ファイルの構文読取、既存の整形済み3ファイルの整形検査、`git diff --check` と `python3 -B scripts/sim/palw-mdc24-mixed-check.py` を実施。算術上の Court 2分割32,768組が一致した。Rust 回帰、実ノードの合流・再編、過去台帳の実復元は親担当の統合確認に残る。

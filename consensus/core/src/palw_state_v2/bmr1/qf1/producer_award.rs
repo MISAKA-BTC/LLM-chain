@@ -17,6 +17,12 @@ pub(super) struct Payment {
 }
 wire_struct!(Payment; Hash64, PalwBondKeyV2, PalwBondKeyV2, u64, u64, Option<Hash64>, bool);
 
+fn independent_registration(accused: &PalwBondStateV2, challenger: &PalwBondStateV2) -> bool {
+    accused.operator_id != challenger.operator_id
+        && accused.pubkey != challenger.pubkey
+        && accused.payout_payload != challenger.payout_payload
+}
+
 impl Payment {
     fn winner(self) -> Option<PalwRewardWinnerV1> {
         self.payload.map(|payload| PalwRewardWinnerV1 {
@@ -70,14 +76,11 @@ pub(in crate::palw_state_v2) fn open_producer(
     let accused = PalwBondKeyV2(conviction.accused);
     let collected = conviction.collected;
     let reserve = CourtSplit::Finder40.reserve(u128::from(collected)) as u64;
-    let payload = b.state.bond(&accused).zip(b.state.bond(&challenger)).and_then(|(a, c)| {
-        (reserve != 0
-            && accused != challenger
-            && a.operator_id != c.operator_id
-            && a.pubkey != c.pubkey
-            && a.payout_payload != c.payout_payload)
-            .then_some(c.payout_payload)
-    });
+    let payload = b
+        .state
+        .bond(&accused)
+        .zip(b.state.bond(&challenger))
+        .and_then(|(a, c)| (reserve != 0 && accused != challenger && independent_registration(a, c)).then_some(c.payout_payload));
     let payment = Payment { claim, accused, challenger, collected, reserve, payload, closed: reserve == 0 };
     payment.check(&b.state, id)?;
     if let Some(debit) = b.state.bmr1_court_collection(id) {
@@ -132,6 +135,15 @@ pub(super) fn audit(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1) ->
         let (id, raw) = entry?;
         let p: Payment = borsh::from_slice(raw).map_err(|_| INVALID)?;
         p.check(state, id)?;
+        // The verdict froze eligibility. Check surviving registrations
+        // without requiring a historical bond to remain present or active.
+        if let Some(payload) = p.payload
+            && let Some(challenger) = state.bond(&p.challenger)
+            && (challenger.payout_payload != payload
+                || state.bond(&p.accused).is_some_and(|accused| !independent_registration(accused, challenger)))
+        {
+            return Err(INVALID);
+        }
         match (state.reward_pending(&id), p.closed) {
             (Some(pending), false)
                 if p.reserve != 0

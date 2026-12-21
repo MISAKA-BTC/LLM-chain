@@ -1438,8 +1438,10 @@ mod suspension_tests {
         let roles = [MINER, PANEL];
         collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 20), &roles).unwrap();
         assert_eq!(b.state.bmr1_supply_totals().unwrap().recovered, 0);
+        let filing = (id(11), id(12), 7u64);
+        b.write_kernel_row_encoded_v1(TABLE, &row(FILING, claim.as_byte_slice()), Some(&filing)).unwrap();
         for _ in 0..2 {
-            collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 7), &roles).unwrap();
+            collect_roles(&mut b, &point, claim, id(10), filing, &roles).unwrap();
         }
         let totals = b.state.bmr1_supply_totals().unwrap();
         assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, expected, 200 - expected));
