@@ -325,6 +325,14 @@ pub(super) async fn inspect(
                 "decoder":descriptor,"canonicalAttempt":annex.binding.attempt,"executionContext":annex.binding.execution_context,
                 "workKey":annex.binding.work_key,"inputSeedBits":512})
         } else { Value::Null };
+        if let Some((expires_at, released)) = super::super::selected_award::selected_release(&view, &job)? {
+            observation["status"] = json!("unawardedReservationReleased");
+            jobs.push(observation);
+            results.push(json!({"claim":job.claim, "originalBlock":original, "status":"unawardedReservationReleased",
+                "reservation":job.reservation, "expiresAt":expires_at.to_string(), "releasedSompi":released.to_string(),
+                "gc2Execution":gc2_execution}));
+            continue;
+        }
         let Some(receipt) = view.state.moe3_award_receipt(job.claim) else {
             observation["status"] = json!("awaitingAward");
             jobs.push(observation);

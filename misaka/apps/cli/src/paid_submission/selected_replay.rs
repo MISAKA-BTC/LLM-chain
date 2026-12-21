@@ -127,17 +127,17 @@ fn revisit_after_pin(waiting: bool, pending: impl FnOnce() -> Result<bool, CliEr
     Ok(waiting && !pending()?)
 }
 
-// G14 and Final both reconcile a signed group through the selected
+// G14, Final and Award reconcile a signed group through the selected
 // receipt. Reopen the complete review, never the send alone.
 #[derive(Default)]
-struct SignedRetry {
+pub(super) struct SignedRetry {
     tip: Option<Hash64>,
     attempts: usize,
     due: Option<std::time::Instant>,
 }
 
 impl SignedRetry {
-    fn await_selected(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
+    pub(super) fn await_selected(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
         // A consensus duplicate can precede a committed receipt. Pending
         // Court review has the same disposition. Only a new tip can resolve
         // either case, even if a previous transport retry was scheduled.
@@ -159,7 +159,7 @@ impl SignedRetry {
         true
     }
 
-    fn take_due(&mut self, tip: Hash64, now: std::time::Instant) -> bool {
+    pub(super) fn take_due(&mut self, tip: Hash64, now: std::time::Instant) -> bool {
         self.due.take_if(|due| self.tip == Some(tip) && now >= *due).is_some()
     }
 }
@@ -291,17 +291,17 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         };
         selector.verify_claim(&node, &view, assignment, close, claim, intake.original_block).await?;
-        if auth.award && let Some((reservation, expires_at, released)) = view.state.qf1_expired_award(claim) {
+        if auth.award && view.state.qf1_expired_award(claim).is_some() {
             let body = qf1_source_body(&node, &view.state, intake.original_block).await?;
             let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|why| error(why.reason()))?;
-            if (job.claim, job.close, job.slot, job.reservation) != (claim, close, slot, reservation)
-                || view.parent_daa < expires_at || view.state.moe3_award_receipt(claim).is_some()
-                || view.state.moe3_consumed_slot(reservation).map_err(error)?.is_some() {
-                return Err(error("unawarded expiry receipt differs from the registered job or its Ticket"));
+            if (job.claim, job.close, job.slot) != (claim, close, slot) {
+                return Err(error("expired award differs from selected assignment"));
             }
+            let (expires_at, released) = super::selected_award::selected_release(&view, &job)?
+                .ok_or_else(|| error("missing unawarded release receipt"))?;
             if worker_sink(&node).await? != tip { continue; }
             println!("{}", serde_json::json!({"outcome":"unawarded_reservation_released","claim":claim,
-                "execClose":close,"slot":slot,"reservation":reservation,"expiresAt":expires_at,"released":released,
+                "execClose":close,"slot":slot,"reservation":job.reservation,"expiresAt":expires_at,"released":released,
                 "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root}));
             return Ok(());
         }
@@ -352,6 +352,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 intake.original_block,
                 output,
                 &mut saved,
+                &mut retry,
             )
             .await?
             {
