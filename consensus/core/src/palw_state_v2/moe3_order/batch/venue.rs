@@ -16,6 +16,7 @@ mod independent;
 pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
+pub use view::{LISTING_VIEW, SelectedListing};
 type ResultV<T> = Result<T, PalwStateV2Error>;
 const ROOT: &[u8] = b"MOE3/listing/v1/";
 const NEW: &[u8] = b"MOE3/listing/v1/new/";

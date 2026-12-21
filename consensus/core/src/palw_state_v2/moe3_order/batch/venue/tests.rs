@@ -103,6 +103,39 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(reservations::balances(&fork.state, model, a).unwrap(), (20_200, 0));
         check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
     }
+    {
+        // The signed order must still fit the selected tip, even if neither
+        // the signer nonce nor the market balances changed in the last block.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let cancel = order(Side::Cancel { target: h(51), period: last, nonce: 1 });
+        let sell = limit(last, false, 100, 1, 1);
+        let replace = change(h(51), false, 1, 1);
+        let start = 500 + 39 * ROUND_MS;
+        for (block, offset, cancels, limits) in [(14, 599_999, true, true), (15, 600_000, false, true), (16, 750_000, false, false)] {
+            advance_at(&mut fork, &ctx(block), p, start + offset).unwrap();
+            let mut latest = fork.state.listing_status(model).unwrap();
+            for (action, ok) in [(cancel, cancels), (replace, cancels), (sell, limits)] {
+                assert_eq!(b.state.listing_clock_allows(p, action, block, &latest).unwrap(), ok);
+            }
+            latest["clockAllowsCancel"] = serde_json::json!(true);
+            if !cancels {
+                assert!(!b.state.listing_clock_allows(p, cancel, block, &latest).unwrap());
+            }
+            latest["listingBlock"] = serde_json::json!(h(99));
+            assert!(!b.state.listing_clock_allows(p, sell, block, &latest).unwrap());
+        }
+        advance_at(&mut fork, &ctx(17), p, 500 + SWITCH_MS).unwrap();
+        let latest = fork.state.listing_status(model).unwrap();
+        let next = limit(CONTINUOUS, false, 100, 1, 1);
+        for action in [cancel, sell, next] {
+            assert!(!b.state.listing_clock_allows(p, action, 17, &latest).unwrap());
+        }
+        assert!(fork.state.listing_clock_allows(p, next, 17, &latest).unwrap());
+        advance_at(&mut fork, &ctx(18), p, 500 + SWITCH_MS + 30_001).unwrap();
+        let late = fork.state.listing_status(model).unwrap();
+        assert!(!fork.state.listing_clock_allows(p, next, 18, &late).unwrap());
+        assert!(!fork.state.listing_clock_allows(p, next, 17, &latest).unwrap());
+    }
     advance_at(&mut b, &ctx(14), p, 500 + 39 * ROUND_MS + 600_000).unwrap();
     let locked = b.state.state_root();
     accept_order(&mut b, &ctx(14), change(h(51), false, 3, 1), s, h(63)).unwrap();
@@ -243,6 +276,15 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let mut cache = Books::new();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();
+    {
+        let cancel = order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 });
+        let live = b.state.listing_status(model).unwrap();
+        assert!(b.state.listing_clock_allows(p, cancel, 16, &live).unwrap());
+        assert!(!b.state.listing_clock_allows(p, cancel, 71, &live).unwrap());
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        advance_at(&mut fork, &ctx(17), p, 500 + SWITCH_MS + 30_001).unwrap();
+        assert!(!b.state.listing_clock_allows(p, cancel, 17, &fork.state.listing_status(model).unwrap()).unwrap());
+    }
     let check_depth = |state: &PalwChainStateV2| {
         let r = db(state).unwrap();
         let (_, last) = read::<State>(r, RUN, model).unwrap().unwrap();

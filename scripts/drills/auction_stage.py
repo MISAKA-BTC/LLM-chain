@@ -309,6 +309,25 @@ def check_stage(model, ids, order_view, market_view, positions):
         check_priority(orders)
 
 
+def check_selected_market(reply, market):
+    """Bind the provisional RPC answer to the same state once its child commits it."""
+    from auction_round import canonical
+
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "duplicate listing field")
+        return result
+
+    require(reply["available"] is True and reply["found"] is True
+            and unsigned(reply["nowDaa"]) == unsigned(market["daa"]), "listing tip unavailable or changed")
+    raw = reply["viewJson"]
+    require(type(raw) is str and len(raw.encode()) <= 512 * 1024, "invalid listing view size")
+    expected = {key: market[key] for key in ("selected", "root", "paramsId", "daa")}
+    expected["market"] = market["auction"]
+    require(canonical(json.loads(raw, object_pairs_hook=unique)) == canonical(expected),
+            "selected listing differs from committed market")
+
+
 def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     model = hash64(args.stage_model)
     orders_cmd = [*cmd, "--round"]
@@ -319,11 +338,13 @@ def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     owners = {hash64(v["owner"]) for v in old["auction"]["orders"].values()}
     positions = {owner: conn.call("getMoe3Position", dict(parent=start[1], model=model, owner=owner,
                   spender=owner, bondTxid="", bondIndex=0)) for owner in owners}
-    require(read_generation(conn) == start, "mixed balance generations")
+    live_market = conn.call("getPalwFenceSchedule", dict(view="moe3-listing-v1", key=start[1]+"/"+model))
+    require(read_generation(conn) == start, "mixed balance or listing generations")
     order = committed_snapshot(conn, start, identity, orders_cmd)
     pin = hash64(order["committedBy"])
     market = json.loads(subprocess.check_output([*cmd, "--model", model, "--commitment-block", pin], timeout=60))
     check_stage(model, args.order, order, market, positions)
+    check_selected_market(live_market, market)
     if args.verify_switch or args.verify_listing:
         old = args.opening["observations"][0]["order"]
         path = chain_read(conn, old["selected"], 65536, tip=read_generation(conn)[1], include_transactions=False)

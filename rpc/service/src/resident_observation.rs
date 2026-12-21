@@ -5,6 +5,7 @@ use kaspa_consensus_core::{
     api::ConsensusApi, blockstatus::BlockStatus, config::params::Params,
     hashing::header::hash, palw_minimal_review_v1::{MinimalRandomnessV1, ReviewRoleV1},
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2,
+        moe3_order::batch::venue::LISTING_VIEW,
         fast_cycle::FastCycleLeaseReceipt,
         fast_jobs::{AcceptedJobOfferV1, JobPhaseV1},
         fast_vss::{PhaseCutV1, cycle_id}},
@@ -23,6 +24,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     Payout(kaspa_rpc_core::market_payout::Query),
+    Listing { tip: Hash64, model: Hash64 },
     State { tip: Hash64 },
     Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
     Cycle { tip: Hash64, lease: Hash64, sequence: u64 },
@@ -30,16 +32,26 @@ pub(crate) enum Query {
 }
 impl Query {
     pub(crate) fn tip(self) -> Hash64 {
-        match self { Self::Payout(q) => q.tip, Self::Stop { tip, .. } | Self::State { tip } | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip }
+        match self {
+            Self::Payout(q) => q.tip,
+            Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip }
+            | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip,
+        }
     }
     fn kind(self) -> &'static str {
-        match self { Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW, Self::Stop { .. } => "mad2-model-stop-v1", Self::State { .. } => "minimal-resident-state-v1",
-            Self::Cycle { .. } => "minimal-resident-cycle-v1", Self::Claim { .. } => "minimal-resident-claim-v1" }
+        match self {
+            Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
+            Self::Listing { .. } => LISTING_VIEW,
+            Self::Stop { .. } => "mad2-model-stop-v1",
+            Self::State { .. } => "minimal-resident-state-v1",
+            Self::Cycle { .. } => "minimal-resident-cycle-v1",
+            Self::Claim { .. } => "minimal-resident-claim-v1",
+        }
     }
 }
 fn bad(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
 fn input() -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,
-    "expected exact TIP, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
+    "expected exact TIP, TIP/MODEL, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
 fn pending(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why) }
 fn other(error: impl std::fmt::Display) -> io::Error { io::Error::other(error.to_string()) }
 fn id(text: &str) -> io::Result<Hash64> {
@@ -73,6 +85,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     let mut p = key.split('/');
     let tip = id(p.next().ok_or_else(input)?)?;
     let query = match view {
+        LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
         "minimal-resident-state-v1" => Query::State { tip },
         "minimal-resident-cycle-v1" => {
             let lease = id(p.next().ok_or_else(input)?)?;
@@ -364,6 +377,11 @@ fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, after_epoch:
     Ok(())
 }
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
+    if matches!(query, Query::Listing { .. })
+        && (!params.is_paid_devnet() || params.palw_batch_auction.and_then(|p| p.listing).is_none())
+    {
+        return Err(bad("listing view requires a paid devnet listing profile"));
+    }
     let tip = query.tip();
     let epoch = import_epoch(native)?;
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, epoch)?;
@@ -380,6 +398,16 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
         if (p.block,p.daa_score,p.blue_score) != (tip,header.daa_score,header.blue_score) { return Err(bad("resident observation state/header owner differs")); }
+        if let Query::Listing { model, .. } = query {
+            let quote = state.selected_listing(params, model).map_err(|_| bad("selected listing is unavailable"))?;
+            let found = quote.market["phase"] != "not-listed";
+            let value = serde_json::to_value(quote)?;
+            if serde_json::to_vec(&value)?.len() > MAX_JSON_BYTES {
+                return Err(bad("market aggregate exceeds bounded JSON extent"));
+            }
+            result = Some((p.daa_score, found, value));
+            return Ok(());
+        }
         if let Query::Stop { model, cause, deadline, fee, .. } = query {
             use kaspa_consensus_core::palw_tb1::mad2_admission::control::stop_review::Review;
             let review = Review::read(state, params, model, cause, deadline, fee);
@@ -405,7 +433,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Payout(_) | Query::Stop { .. } => return Err(bad("unexpected stop request in resident view")),
+            Query::Payout(_) | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::State { .. } => Some(resident_state(state)?),
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
             Query::Claim { claim:id,.. } => claim(state,id)?,
@@ -444,6 +472,20 @@ mod tests {
     }
 
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+    #[test]
+    fn listing_read_requires_only_tip_and_market() {
+        let tip = h(1);
+        let model = h(2);
+        let key = format!("{tip}/{model}");
+        let query = parse(LISTING_VIEW, &key).unwrap();
+        assert_eq!(query, Query::Listing { tip, model });
+        assert_eq!(query.tip(), tip);
+        assert_eq!(query.kind(), LISTING_VIEW);
+        for bad in [tip.to_string(), format!("{tip}/{}", Hash64::default()), format!("{key}/{}", h(3)), format!("{key}/")] {
+            assert!(parse(LISTING_VIEW, &bad).is_err());
+        }
+    }
+
     #[test]
     fn stop_review_is_bounded_and_binds_optional_fee_outpoint() {
         let key = format!("{}/{}/{}/42",h(1),h(2),h(3));

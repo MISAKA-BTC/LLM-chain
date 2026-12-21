@@ -1,7 +1,105 @@
 use super::*;
 use serde_json::{Value, json};
 
+/// Read-only aggregate for one checked paid-devnet tip. A wallet can use
+/// this to refuse stale orders, never as a substitute for the committed
+/// parent, its balances, or the normal authorization checks.
+pub const LISTING_VIEW: &str = "moe3-listing-v1";
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectedListing {
+    pub selected: Hash64,
+    pub daa: u64,
+    pub root: Hash64,
+    pub params_id: kaspa_hashes::Hash,
+    pub market: Value,
+}
+
+fn phase_name(c: Listing) -> &'static str {
+    match c.phase() {
+        Phase::Open(_) => "open",
+        Phase::Locked(_) => "cancel-locked",
+        Phase::Closed(_) => "intake-closed",
+        Phase::Continuous => "continuous",
+    }
+}
+
 impl PalwChainStateV2 {
+    pub fn selected_listing(&self, params: &crate::config::params::Params, model: Hash64) -> ResultV<SelectedListing> {
+        let point = self.last_point().ok_or_else(bad)?;
+        let (_, _, p): Clock = db(self)?.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if !params.is_paid_devnet()
+            || params.palw_batch_auction != Some(p)
+            || !p.valid()
+            || p.listing.is_none()
+            || point.daa_score < p.activation_daa
+        {
+            return Err(bad());
+        }
+        Ok(SelectedListing {
+            selected: point.block,
+            daa: point.daa_score,
+            root: self.state_root(),
+            params_id: params.consensus_params_id(),
+            market: self.listing_status(model)?,
+        })
+    }
+
+    /// Reproduce the next clock from the authenticated parent before the
+    /// signer opens a fee input. The selected tip may already have closed
+    /// cancellations, crossed the intake cutoff or settled the last round.
+    pub fn listing_clock_allows(&self, profile: Profile, order: Order, daa: u64, latest: &Value) -> ResultV<bool> {
+        let r = db(self)?;
+        let (start, now, saved): Clock = r.aux_row(TABLE, CLOCK).ok_or_else(bad)?;
+        if saved != profile || profile.listing.is_none() || !profile.valid() {
+            return Err(bad());
+        }
+        let Some((old, _)) = state(r, order.model, now.checked_sub(start).ok_or_else(bad)?)? else { return Ok(false) };
+        let (period, cancel, expiry) = match order.side {
+            Side::Limit { period, expires_ms, .. } => (period, false, Some(expires_ms)),
+            Side::Replace { period, expires_ms, .. } if period != CONTINUOUS => (period, true, Some(expires_ms)),
+            Side::Cancel { period, .. } => (period, true, None),
+            _ => return Ok(false),
+        };
+        let elapsed = latest["elapsedMs"].as_u64().ok_or_else(bad)?;
+        let observed = old.opened.checked_add(elapsed).ok_or_else(bad)?;
+        if observed < old.observed || observed - old.observed > profile.max_step_ms {
+            return Ok(false);
+        }
+        // A listing reservation remains cancellable until the lock, even
+        // if it can no longer execute. Continuous expiry releases it first.
+        let target = match order.side {
+            Side::Replace { target, .. } | Side::Cancel { target, period: CONTINUOUS, .. } => Some(target),
+            _ => None,
+        };
+        if let Some(id) = target {
+            let Some(raw) = r.aux.get(&(TABLE, index(OPEN, id))) else { return Ok(false) };
+            let row = decode(raw)?;
+            if row.0.0 != order.model || row.0.2 != period || row.1.3 < elapsed || row.2.0 < daa {
+                return Ok(false);
+            }
+        }
+        let next = old.advance(observed, |_| None).map_err(|_| bad())?;
+        let can_cancel = matches!(next.phase(), Phase::Open(_) | Phase::Continuous);
+        Ok(slot(old) == period
+            && slot(next) == period
+            && latest["model"] == json!(old.model)
+            && latest["listingBlock"] == json!(old.listing)
+            && latest["openedMs"].as_u64() == Some(old.opened)
+            && latest["switchMs"].as_u64() == Some(old.opened + ROUND_MS * u64::from(ROUNDS))
+            && latest["lotAtoms"] == json!(profile.lot_atoms.to_string())
+            && latest["settlement"] == "provisional"
+            && latest["settledRounds"].as_u64() == Some(u64::from(next.settled))
+            && latest["signedPeriod"] == json!(period.to_string())
+            && latest["phase"] == phase_name(next)
+            && latest["clockAllowsCancel"].as_bool() == Some(can_cancel)
+            && latest["clockAllowsOrders"].as_bool() == Some(true)
+            && !matches!(next.phase(), Phase::Closed(_))
+            && (!cancel || can_cancel)
+            && expiry.is_none_or(|e| e >= elapsed))
+    }
+
     /// Selected, provisional market data. The listing quote is an aggregate
     /// only; publishing a view does not add it to the consensus input.
     pub fn listing_status(&self, model: Hash64) -> ResultV<Value> {
@@ -11,12 +109,7 @@ impl PalwChainStateV2 {
         let Some((c, _)) = state(r, model, current.checked_sub(start).ok_or_else(bad)?)? else {
             return Ok(json!({"model":model,"phase":"not-listed","accepting":false}));
         };
-        let phase = match c.phase() {
-            Phase::Open(_) => "open",
-            Phase::Locked(_) => "cancel-locked",
-            Phase::Closed(_) => "intake-closed",
-            Phase::Continuous => "continuous",
-        };
+        let phase = phase_name(c);
         let mut info = json!({"model":model,"listingBlock":c.listing,"openedMs":c.opened,
             "elapsedMs":c.elapsed(),"phase":phase,"signedPeriod":slot(c).to_string(),
             "lotAtoms":p.lot_atoms.to_string(),"switchMs":c.opened+ROUND_MS*u64::from(ROUNDS),
