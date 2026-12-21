@@ -787,13 +787,45 @@ impl Exchange {
         handover_votes::current(native, tip, status.epoch)?;
         let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
+        let beginning = self.selected_seat != Some(slot)
+            || !self.current_assignment.is_some_and(|s| s.matches(epoch.assignment, epoch.activated_at, status.epoch));
+        // A new process can reuse custody, but cannot measure the original
+        // start of an already provisioned assignment with its own clock.
+        let resumed = beginning && !matches!(std::fs::symlink_metadata(common::directory(&self.root, epoch)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound);
         common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
         handover_votes::current(native, tip, status.epoch)?;
-        if self.selected_seat != Some(slot) && self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation()) {
+        if beginning && self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation()) {
             kaspa_core::info!("[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
                 epoch.epoch_number, epoch.assignment, epoch.activated_at, status.epoch);
         }
         self.begin_assignment(epoch.assignment, epoch.activated_at, tip, status.epoch, slot);
+        if resumed {
+            for history in &mut self.transfer_history { history.interrupted = true; }
+        }
+        let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
+        let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
+        if self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation())
+            && let Some(start) = self.current_assignment
+        {
+            // First selected observation at or after each cut. Its elapsed
+            // duration is an upper bound, even if no exchange ever finished.
+            for (p, window) in open.iter().enumerate() {
+                if window.is_some() { continue; }
+                let Some(stats) = self.routes.observe_cut(p) else { continue };
+                let history = self.transfer_history[p];
+                let previous = history.last_tip.unwrap_or(start.tip);
+                let interrupted = history.interrupted
+                    || (previous != tip && !matches!(native.is_chain_ancestor_of(previous, tip), Ok(true)))
+                    || handover_votes::current(native, tip, status.epoch).is_err();
+                let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
+                kaspa_core::info!(
+                    "[palw-tb1-holder] VSS window observed assignment={} seat={slot} purpose={} tip={tip} blue={} daa={} import={} elapsed_ms={} exchange_cut_blue={} release_from_daa={} completed={completed} attempted={} timeouts={} missing_rows={} interrupted={interrupted}",
+                    start.assignment, RecoveryPurpose::ORDERED[p].name(), head.blue_score, head.daa_score, status.epoch,
+                    start.observed.elapsed().as_millis(), cuts[p].0, cuts[p].1, stats.attempted, stats.timeouts, stats.missing_rows,
+                );
+            }
+        }
         if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
             self.ballot = None;
             match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
@@ -827,8 +859,6 @@ impl Exchange {
             retain_once(&directory, &name, &packet)?;
             self.released[index] = Some(close);
         }
-        let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
-        let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
         PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         let current = || handover_votes::current(native, tip, status.epoch);
         PollTiming::mark(timing, "common-freeze-vote-release-relay");
@@ -944,6 +974,7 @@ impl Exchange {
         let Some(mut stream) = dealer_routes::current_stream(inbound, current, || {
             PollTiming::mark(timing, "vss-outbound-connect");
             let peer = sender.max(r);
+            self.routes.connecting(p);
             let socket = self.routes.socket_result(index, TcpStream::connect_timeout(&peers[peer], timeout))?;
             let mut stream = TimedStream::new(socket, timeout)?;
             self.routes.socket_result(index, stream.write_all(&header))?;

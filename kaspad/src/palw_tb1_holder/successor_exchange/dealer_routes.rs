@@ -132,8 +132,18 @@ impl<S: Write> Write for SocketIo<'_, S> {
     }
 }
 
+/// Local counts only. None of these observations authorize a route or a vote.
+#[derive(Default, Clone, Copy)]
+pub(super) struct WindowCounts {
+    pub(super) attempted: u64,
+    pub(super) timeouts: u64,
+    pub(super) missing_rows: u64,
+    reported: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Outbound {
+    counts: [WindowCounts; 3],
     // A seat names the same endpoint across all three purposes only
     // within this assignment. begin_assignment resets the entire scheduler.
     retries: [Option<Retry>; 4],
@@ -145,6 +155,16 @@ pub(crate) struct Outbound {
 }
 
 impl Outbound {
+    pub(super) fn observe_cut(&mut self, p: usize) -> Option<WindowCounts> {
+        let stats = &mut self.counts[p];
+        if std::mem::replace(&mut stats.reported, true) { None } else { Some(*stats) }
+    }
+
+    pub(super) fn connecting(&mut self, p: usize) {
+        let counter = &mut self.counts[p].attempted;
+        *counter = counter.saturating_add(1);
+    }
+
     pub(super) fn socket_result<T>(&mut self, index: Option<usize>, result: io::Result<T>) -> io::Result<T> {
         if let Some(i) = index
             && let Err(error) = &result
@@ -156,6 +176,8 @@ impl Outbound {
     }
 
     fn timed_out(&mut self, i: usize, now: Instant) {
+        let count = &mut self.counts[(i % 24) / 8].timeouts;
+        *count = count.saturating_add(1);
         self.retries[i % 4] = Some(Retry { since: now, bypasses: 0 });
     }
 
@@ -263,6 +285,8 @@ impl Outbound {
                     Ok(false) if !done[super::local_route_index(seat, p, dealer, seat, 0)] => {
                         // All four send slots share this row. Probe it once
                         // per poll and spend no peer or purpose turn on it.
+                        let counter = &mut self.counts[p].missing_rows;
+                        *counter = counter.saturating_add(1);
                         let sends = 0xfu64 << (phase * 8);
                         blocked[p] |= sends;
                         self.deferred[p] |= sends;
@@ -304,6 +328,21 @@ pub(crate) fn after_transfer(work: Option<std::time::Duration>) -> std::time::Du
 mod tests {
     use super::super::local_route_index;
     use super::*;
+
+    #[test]
+    fn cut_counts_separate_purposes_and_reset_on_new_assignments() {
+        let mut routes = Outbound::default();
+        routes.connecting(1);
+        let index = local_route_index(1, 1, 1, 3, 4);
+        let _: io::Result<()> = routes.socket_result(Some(index), Err(io::ErrorKind::TimedOut.into()));
+        let _: io::Result<()> = routes.socket_result(None, Err(io::ErrorKind::TimedOut.into()));
+        let _: io::Result<()> = routes.socket_result(Some(index), Err(io::ErrorKind::BrokenPipe.into()));
+        assert_eq!(routes.observe_cut(0).unwrap().timeouts, 0);
+        let counts = routes.observe_cut(1).unwrap();
+        assert_eq!((counts.attempted, counts.timeouts, counts.missing_rows), (1, 1, 0));
+        assert!(routes.observe_cut(1).is_none());
+        assert_eq!(Outbound::default().observe_cut(1).unwrap().attempted, 0);
+    }
 
     #[test]
     fn always_early_ingress_leaves_every_second_turn_for_ready_vss() {
