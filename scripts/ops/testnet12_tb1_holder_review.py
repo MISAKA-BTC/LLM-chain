@@ -22,6 +22,18 @@ def configuration(endpoints):
     return {s["index"]: peer_settings(PUBLIC, s["index"], endpoints) for s in roster["seats"]}
 
 
+def owner_for(roster, owners, bond):
+    """Match the native outpoint and operator-sorted seat, independently of tunnel order."""
+    binding, = (s for s in roster["seats"] if s["index"] == bond)
+    owner, = (s for s in owners["candidates"] if s["bondIndex"] == bond)
+    require(owners["network"] == roster["network"] == "testnet-12"
+            and owners["genesis"] == roster["genesis"] == candidate.tb.GENESIS
+            and owners["rosterCommitment"] == roster["rosterCommitment"]
+            and owner["seat"] == binding["seat"] and owner["bondTransactionId"] == binding["transactionId"]
+            and owner["ownerCustodian"] and owner["roleCustodian"], "wrong owner or service seat")
+    return owner
+
+
 def review(inventory, expected, *, terms_sha256=None):
     _, roster, funding, owners = candidate.review.sources()
     rows = inventory["seats"]
@@ -32,14 +44,14 @@ def review(inventory, expected, *, terms_sha256=None):
                 "holder differs from pinned custodian")
     routes = configuration({r["bond"]: r["endpoint"] for r in rows})
     by_bond = {r["bond"]: r["snapshot"] for r in rows}
-    fees = {r["stage"]: r["feeCapSompi"] for r in funding["transactions"]}
+    fees = {r["stage"]: r for r in funding["transactions"]}
     checked = []
     for binding in roster["seats"]:
         i = binding["index"]
-        owner = next(r for r in owners["candidates"] if r["bondIndex"] == i)
+        owner = owner_for(roster, owners, i)
         s = by_bond[i]
         keys, files = s["keys"], s["configs"]
-        require(s["schema"] == 1 and uint(s["freeBytes"]) and s["conflicts"] == []
+        require(uint(s["schema"]) and s["schema"] == 1 and uint(s["freeBytes"]) and s["conflicts"] == []
                 and set(keys) == set(local.KEYS+local.COMMON) and set(files) == set(local.CONFIGS) | {"public.json"},
                 "conflicting or incomplete custody inventory")
         require(files["public.json"] == fingerprint((PUBLIC/f"bond-{i}.json").read_bytes())
@@ -54,10 +66,29 @@ def review(inventory, expected, *, terms_sha256=None):
             require(files["initial-role-terms.borsh"] in ("missing", terms_sha256), "different ROLE terms")
         split = owner["roleCustodian"] != owner["ownerCustodian"]
         missing = sorted(k for k, value in {**keys, **files}.items() if value == "missing")
+        # TB1KPF01 can relay the initial worker proof. It does not provide
+        # the local owner key required by the v3 successor signing worker.
+        holds = []
+        if split:
+            holds.append("splitOwnerLocalDutyUnresolved")
+        if missing:
+            holds.append("missingCustodyFiles")
+        if terms_sha256 is None:
+            holds.append("roleTermsNotCompared")
+        fee = fees[f"bond-{i}"]
         checked.append(dict(seat=binding["seat"], bond=i, splitOwner=split, missing=missing,
+                            ownerCustodian=owner["ownerCustodian"], roleCustodian=owner["roleCustodian"],
+                            ownerPublicKeySha256=owner["ownerKeySha256"], initialPossessionTransfer="TB1KPF01" if split else None,
+                            missingConfigs=sorted(set(missing) & files.keys()), missingKeyMetadata=sorted(set(missing) & keys.keys()),
                             keyCommitment=binding["keyCommitment"], freeBytes=s["freeBytes"],
-                            initialFeeCapSompi=fees[f"bond-{i}"], peerConfigSha256=files["successor-peers.json"],
+                            initialFeeCapSompi=fee["feeCapSompi"], initialFeeOutpoint=fee["outpoint"],
+                            peerConfigSha256=files["successor-peers.json"], inventoryHolds=holds,
                             localCustodySupported=not split))
-    return dict(seats=checked, routingMatches=4, recoveryFeeCapSompi=fees["recovery"],
+    return dict(seats=checked, routingMatches=4, recoveryFeeCapSompi=fees["recovery"]["feeCapSompi"],
+                recoveryFeeOutpoint=fees["recovery"]["outpoint"], selectedSourcesVerified=False,
+                inventoryHeldBonds=[s["bond"] for s in checked if s["inventoryHolds"]],
+                missingConfigCount=sum(len(s["missingConfigs"]) for s in checked),
+                missingKeyMetadataCount=sum(len(s["missingKeyMetadata"]) for s in checked),
+                localKeysVerified=False, archivePathsVerified=False, runtimeConfigurationInstalled=False,
                 inventorySha256=fingerprint(canonical(inventory)), metadataOnly=True,
                 signingAuthorized=False, paymentAuthorized=False, nativeAdmissionConfirmed=False, submitted=False)

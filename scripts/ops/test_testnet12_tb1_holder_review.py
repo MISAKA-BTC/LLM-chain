@@ -12,7 +12,8 @@ tb = holder.candidate.tb
 
 class InventoryTests(TestCase):
     def setUp(self):
-        self.expected = [dict(peer=f"peer{i}", genesis=tb.GENESIS) for i in holder.TUNNEL_BONDS]
+        self.profile = dict(genesis=tb.GENESIS, params="01"*32, schedule="03"*32)
+        self.expected = [dict(peer=f"peer{i}", importEpoch=1, **self.profile) for i in holder.TUNNEL_BONDS]
         endpoints = {i:f"192.0.2.{i+1}:28446" for i in holder.TUNNEL_BONDS}
         routes = holder.configuration(endpoints)
         rows = []
@@ -50,6 +51,68 @@ class InventoryTests(TestCase):
         self.assertTrue(all(len(r["missing"]) == 7 for r in result["seats"]))
         self.assertFalse(result["signingAuthorized"] or result["paymentAuthorized"] or result["nativeAdmissionConfirmed"])
 
+    def test_all_missing_files_and_split_owner_are_reported_before_inspection(self):
+        terms = "55"*32
+        def run():
+            return authority.inventory_preflight(self.inventory, self.expected, self.profile, dict(roleTermsSha256=terms))
+
+        with patch.object(authority, "inspect", side_effect=AssertionError("inspection must wait for documents")):
+            report = run()
+        self.assertEqual((report["missingConfigCount"], report["missingKeyMetadataCount"]), (20, 8))
+        self.assertEqual(set(report["inventoryHeldBonds"]), set(holder.TUNNEL_BONDS))
+        self.assertFalse(report["authorityDocumentsChecked"] or report["runtimeConfigurationInstalled"])
+        for seat in report["seats"]:
+            self.assertEqual(set(seat["missingConfigs"]), set(authority.DOCS.values()) | {"initial-role-terms.borsh"})
+            self.assertEqual(set(seat["missingKeyMetadata"]), set(local.KEYS))
+            snap = next(row["snapshot"] for row in self.rows if row["bond"] == seat["bond"])
+            snap["configs"].update({key: terms for key in seat["missingConfigs"]})
+            snap["keys"].update({key: "metadataOnly" for key in local.KEYS})
+        report = run()
+        self.assertEqual(report["inventoryHeldBonds"], [6])
+        split, = (s for s in report["seats"] if s["splitOwner"])
+        self.assertEqual((split["seat"], split["ownerCustodian"], split["roleCustodian"]), (3, "seat7", "Host95"))
+        self.assertEqual(split["initialPossessionTransfer"], "TB1KPF01")
+        self.assertIn("splitOwnerLocalDutyUnresolved", split["inventoryHolds"])
+        self.assertFalse(report["localKeysVerified"] or report["archivePathsVerified"] or report["selectedSourcesVerified"])
+        with patch.dict(self.expected[1], schedule="31"*32), self.assertRaises(ValueError):
+            run()
+
+    def test_missing_inventory_reports_all_seats_without_cli_or_copies(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import testnet12_tb1_rc3 as rc
+        trial = dict.fromkeys(("initialScheduleId", "ruleId", "blueAfterResult", "daaAfterStart", "maxShift",
+                               "blueStride", "daaStride", "serviceSpanDaa", "initialFeeEstimate", "initialFunding"), None)
+        trial.update(roleTermsSha256="55"*32, isolatedAlternatingClock={}, adopted=False, status="UNADOPTED_CANDIDATE")
+        with TemporaryDirectory() as tmp, patch.object(rc, "pins", return_value=(self.profile, dict(activation_daa=1))), \
+                patch.object(holder.candidate, "preflight", return_value=trial), \
+                patch.object(authority.subprocess, "check_output", side_effect=AssertionError("unexpected CLI")):
+            args = ["--daa", "2"]
+            for name, value in dict(original={}, profile=dict(palw_common_duty={}), release={}, trial=dict(activation=2),
+                                    peers=dict(peers=self.expected), holders=self.inventory).items():
+                path = Path(tmp)/name
+                path.write_bytes(holder.canonical(value))
+                args.extend(["--"+name, str(path)])
+            output = StringIO()
+            with redirect_stdout(output):
+                authority.main([*args, "--inventory-only"])
+            result = authority.document(output.getvalue().encode())
+            self.assertEqual(result["missingConfigCount"], 20)
+            with redirect_stdout(StringIO()), self.assertRaises(SystemExit) as stopped:
+                authority.main(args)
+            self.assertEqual(stopped.exception.code, 2)
+
+    def test_initial_and_named_fee_sources_cannot_be_reused(self):
+        payer = dict(authorized_sources=[dict(transactionId="33"*64, index=5)], service_income=None)
+        fees = dict(entries=[authority.role_scope("ab"*64), dict(outpoint="14"*64+":1")])
+        initial = {"24"*64+":1"}
+        self.assertEqual(authority.fee_sources(payer, fees, initial), (["33"*64+":5"], ["14"*64+":1"]))
+        for source in ("24"*64+":1", "33"*64+":05"):
+            with patch.dict(fees["entries"][1], outpoint=source), self.assertRaises(ValueError):
+                authority.fee_sources(payer, fees, initial)
+        with patch.dict(payer, service_income={}), self.assertRaises(ValueError):
+            authority.fee_sources(payer, fees, initial)
+
     def test_changed_peer_or_endpoint(self):
         self.rows[0]["endpoint"] = self.rows[1]["endpoint"]
         with self.assertRaises(ValueError):
@@ -81,7 +144,7 @@ class InventoryTests(TestCase):
         copies = {b:{} for b in holder.TUNNEL_BONDS}
         with patch.object(authority, "reconcile", side_effect=lambda *args: dict(authorizedSources=["same:1"])):
             with self.assertRaisesRegex(ValueError, "reused"):
-                authority.fleet(None, self.inventory, self.expected, copies, {}, dict(roleTermsSha256="55"*32), 1)
+                authority.fleet(None, self.inventory, self.expected, copies, self.profile, dict(roleTermsSha256="55"*32), 1)
 
     def test_unsigned_and_bounded_archive(self):
         pairs = [dict(directory="claims", backup="backup")]
@@ -121,11 +184,18 @@ class InventoryTests(TestCase):
         entries = authority.unsigned_settings("12"*64, 1000, [dict(directory="a",backup="b")], 4, 2, 4096)
         entries.update({"duty-keys": duty, "operation-policy": payer})
         source = dict(owner_key_hex="ab"*2592, worker_key_hex=material["signingKeyHex"])
-        copies = {kind:holder.canonical(source if kind=="duty-keys" else {}) for kind in entries}
+        payer_source = dict(verification_key_hex="cd"*2592)
+        payer_address = authority.blake2b(bytes.fromhex(payer_source["verification_key_hex"]),
+                                          key=b"kaspa-pq-v2/address/mldsa87").hexdigest()
+        payer.update(payer=payer_address, change_recipient=payer_address, service_income=None)
+        duty.update(owner=authority.blake2b(bytes.fromhex(source["owner_key_hex"])).hexdigest(),
+                    worker=authority.blake2b(bytes.fromhex(source["worker_key_hex"])).hexdigest())
+        copies = {kind:holder.canonical({"duty-keys":source, "operation-policy":payer_source}.get(kind, {})) for kind in entries}
         files = {authority.DOCS[k]:holder.fingerprint(raw) for k,raw in copies.items()}
         files["initial-role-terms.borsh"] = trial["roleTermsSha256"]
         manifest, roster, fees, owners = holder.candidate.review.sources()
         owner = next(s for s in owners["candidates"] if s["bondIndex"] == 0)
+        owner["ownerKeySha256"] = holder.fingerprint(bytes.fromhex(source["owner_key_hex"]))
         owner["ownerAddressPayload"] = authority.blake2b(bytes.fromhex(source["owner_key_hex"]),
                                                         key=b"kaspa-pq-v2/address/mldsa87").hexdigest()
 
@@ -138,7 +208,15 @@ class InventoryTests(TestCase):
         with patch.object(holder.candidate.review, "sources", return_value=(manifest,roster,fees,owners)), \
                 patch.object(authority, "inspect", side_effect=inspect):
             self.assertEqual(review()["maximumFeePerAction"], 1000)
-            for obj, field, value in [(payer, "expires_daa", 110), (payer,"fee_plan","00"*64),
+            role = authority.role_scope("12"*64)
+            for obj, field, value in [(owner, "ownerKeySha256", "99"*32), (owner, "bondTransactionId", "66"*64),
+                                      (payer, "payer", "33"*64), (payer, "change_recipient", "31"*64),
+                                      (duty, "owner", duty["worker"]), (duty, "worker", duty["owner"]),
+                                      (entries["managed-archives"], "pairs", [dict(directory="a", backup="a/b")]),
+                                      (entries["common-fees"], "entries", [role, authority.role_scope("21"*64)]),
+                                      (entries["common-fees"], "entries", [role, dict(role, packet="isolated-role-split-v4.packet")]),
+                                      (entries["common-fees"], "entries", [role, dict(role, packet="x", outpoint=fees["transactions"][0]["outpoint"])]),
+                                      (payer, "expires_daa", 110), (payer,"fee_plan","00"*64),
                                       (duty,"version",2), (duty,"maximum_bindings",5),
                                       (duty,"maximum_successor_generations",5),
                                       (duty,"maximum_service_until_daa",2675),
@@ -154,6 +232,7 @@ class InventoryTests(TestCase):
             rule = "1a"*64
             terms, raw = holder.candidate.role_terms(100, 316, rule)
             trial.update(ruleId=rule, roleTermsSha256=holder.fingerprint(raw), serviceSpanDaa=316,
+                         rolePolicy=tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex(),
                          blueStride=0, daaStride=316, exposureSompi=terms["exposure_sompi"],
                          generationSevenServiceEnd=2312, generationSevenEvidenceEnd=2456)
             files["initial-role-terms.borsh"] = trial["roleTermsSha256"]
@@ -161,7 +240,7 @@ class InventoryTests(TestCase):
                         maximum_role_exposure_sompi=terms["exposure_sompi"], expires_daa=2312)
             payer.update(expires_daa=2312)
             self.assertEqual(review()["serviceUntilExclusive"], 2312)
-            for obj, field, value in [(trial, "ruleId", "2a"*64), (trial, "blueStride", 1),
+            for obj, field, value in [(trial, "rolePolicy", "5b"*64), (trial, "ruleId", "2a"*64), (trial, "blueStride", 1),
                                       (trial, "daaStride", 368), (trial, "serviceSpanDaa", 315),
                                       (duty, "maximum_evidence_until_daa", 2455),
                                       (payer, "maximum_fee_per_action_sompi", 0), (payer, "expires_daa", 2311)]:
