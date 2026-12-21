@@ -5429,3 +5429,7 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 ### Linux第1候補と次回候補の適用範囲
 d153a6f22a の gate407-d153a6f22。回帰103、初回枠関連120、wallet72、combined node31 / CLI65 / core7 / consensus19 合格（フィルタ間の重複あり）。first407 の除外3件中、replay33240.log で同一Linuxテスト実行物に公開親と設定を渡し2件合格。Mac first-core-07/isolated.log で残る隔離generation試験1件合格。配布版・公開適用の証拠には使用しない。ビルド中3台 DAA33321 一致、4台再測定が必要。
 727f85a602 では b00798a087 の時間予算検査を含め親がPython TB1 247件合格。保存実測によるOriginal残余10.787秒。署名・通信実測なしの運転判定不可。eccf39b14a の市場板再構成・滞留計測と 63169a7e8c のP2P読込共有・再開保護を統合。full_book_bulk_restore_matches_incremental_fifo_and_releases、burst_tracks_uncommitted_actions_across_rounds、palw_gossip、palw_snapshot_chunks は一括回帰待ち。
+
+### 統合 89a72a850f
+Linux gate407-d153a6f22 の combined-remote322 は28＋4件合格、release.probe.log の full commit は d153a6f22adee7d0bedff89ceef5f5754e583bef。release322 の終了・埋込・SHA256・復帰は別判定。
+次回作業枝は 902271a47f の旧配賦診断（6件合格）、1e11f4355e の資料要求再走査、c35bbf7d70 の受付可能Job巡回、604836ee9c の未署名316 DAA入力を統合。TB1 Python248件合格。selected_job_window、blocked_cycle_yields、completing_a_pending_job、unmatched_change_advances_only_the_original_cursor_and_revisits のRust回帰未実行。異なる原資Bondでの並行運転には認可済みの別holder設定が必要。後継費用・権限・保管・実動の合格は未確認。
