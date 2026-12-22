@@ -6339,3 +6339,8 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 43646f7173。新日程対象の後継世代で、候補親から引継ぎの実受理子まで上限付きで逆行し、予約、台帳root、5つの実ヘッダーとReadyを再検証。ROLE確定の費用候補、テンプレート、TB1CRF01受理、台帳書込みを接続。旧契約のBlue完全一致は保持。edge95/extract は84件、edge95/resultsは39クレートのrustcメタデータ型検査に成功。
 - 7eb7ac7f55db2d90c77c2221ff1b23582fe90c35。ROLEの署名・解放の二重使用防止記録を割当て単位で共用し、秘密資料を実受理子に拘束したラウンド単位で再読込。資格ダイジェストは実VSSラウンドを含む。TB1CRA01側では確定した親、Ready、資格、解放の署名、原期限と受理権限を照合。HolderのROLE投票・中継・費用支払・後継開始経路を接続。edge96/exchange.log は記録欠落と再起動を含む11件、edge96/extract は84件、edge96/results は39クレート成功。いずれも抽出試験とメタデータ検査。Cargo全体・資産移動・無人世代交代の成功を示すものではない。
 - 残件。新契約のEXEC・PANEL共同Readyはobserved_jointで資格を観測する段階。旧経路のcommon_joint_ready_for_header、receipt::check_paid、QualifiedExecPanel::from_common_ready、台帳のCommonJointReady、費用と解放処理にはBlue完全一致または旧ラウンド前提がある。新しい受理子と予約を再現した同一の資格をテンプレートと実検証で使い、旧契約の受付と復元を分離する。今回のROLE支払は常駐の独立原資が対象。実会期の設定・費用資料と残存する名前指定原資の整合、再起動・再編後の照合、8台無人6交代と有償G14 Finalは未確認。新しい隔離会期は未開始。公開操作なし。
+
+### 隔離統合候補の共同Readyと役務中継
+- 24592c7297。TB1JRD03の署名対象に実受理子、両用途の観測結果、予約を拘束。候補親からの再検査、テンプレート、台帳受理、PREPARED照合、復元時の資格ドメイン分離を接続。edge97/results は39クレートのメタデータ型検査、edge97/extract は抽出回帰88件成功。
+- 51216989df。新日程で保存済みの共同Readyを再検証できた場合、ROLEに続いてEXECとPANELの解放中継・費用候補を処理。edge98/results は39クレート、edge98/extract は抽出回帰88件成功。各版で同一の回帰範囲。Holder全体の実行検査は含まない。
+- 次の作業は successor_exchange.rs の元割当ての解放署名に残る edge_review::legacy 限定と scheduled_mining_close のBlue完全一致を調査し、実受理子・選択枝・原期限・予約との照合を接続すること。ローカルのrelease-requestのみから新契約の解放を認めない。実台帳の予約・再編・再起動、Cargo対象回帰、8台無人6交代、BFT停止時の有償推論・G14・同一Claimの4台Finalは未実証。公開用条件は未採択。公開操作なし。
