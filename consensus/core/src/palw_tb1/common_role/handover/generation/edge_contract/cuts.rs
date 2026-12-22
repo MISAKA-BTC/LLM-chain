@@ -33,6 +33,11 @@ impl Cuts {
         Ok(cuts)
     }
 
+    /// Observed distance from the accepting child. Never a Blue estimate.
+    pub fn edges(&self) -> u64 {
+        self.clock.edges()
+    }
+
     pub fn status(&self) -> Status {
         self.clock.status()
     }

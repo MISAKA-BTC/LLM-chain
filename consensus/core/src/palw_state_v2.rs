@@ -24904,6 +24904,7 @@ fn check_delta_after_replay_v2(
 ) -> Result<(), PalwStateV2Error> {
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
+    qf1_terminal_court::edge_booking::finish_delta(state, delta)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;
     fast_jobs::finish_delta(state, delta)?;

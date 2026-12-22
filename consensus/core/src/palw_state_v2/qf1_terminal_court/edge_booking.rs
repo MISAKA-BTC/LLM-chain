@@ -1,0 +1,272 @@
+//! Native journal rehearsal for the selected-edge contract. Only an already
+//! verified projection can be staged. Neither a cached book nor a digest can
+//! create a live reservation. No old contract dispatches this writer.
+use super::*;
+use crate::{
+    api::ConsensusApi,
+    palw_kernel_route_v1::PalwKernelRouteStateV1,
+    palw_tb1::common_role::handover::generation::edge_contract::{
+        anchor::Projection,
+        book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES},
+    },
+};
+use std::io;
+
+pub(super) const KEY: &[u8] = b"TB1/selected-book/v1";
+const TAG: &[u8; 8] = b"TB1EBL01";
+// Only the current booking is kept. Prior versions are old values in native
+// deltas. The application must independently reconstruct the obligations.
+const HEADER: usize = 8 + 8 * 64 + 8;
+pub(super) const MAX_ROW: usize = HEADER + MAX_ENCODED_BYTES;
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid selected TB1 booking")
+}
+
+fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
+    if !(HEADER..=MAX_ROW).contains(&raw.len()) || !raw.starts_with(TAG) {
+        return Err(invalid());
+    }
+    let mut fields = [Hash64::default(); 8];
+    for (id, bytes) in fields.iter_mut().zip(raw[8..HEADER - 8].chunks_exact(64)) {
+        *id = Hash64::from_bytes(bytes.try_into().map_err(|_| invalid())?);
+    }
+    let base = u64::from_le_bytes(raw[HEADER - 8..HEADER].try_into().map_err(|_| invalid())?);
+    let book = Book::decode(&raw[HEADER..])?;
+    if fields.contains(&Hash64::default())
+        || fields[2] == fields[3]
+        || !book.contains(fields[1].as_bytes())
+        || !book.exclusive_marker_limit()
+    {
+        return Err(invalid());
+    }
+    Ok((fields, base, book))
+}
+
+fn row(projection: &Projection) -> io::Result<Vec<u8>> {
+    let a = projection.receipt();
+    let s = a.selected;
+    let prefix = projection.prior().prefix();
+    let fields = [
+        s.genesis,
+        s.assignment,
+        s.handover_block,
+        a.accepting_child,
+        a.handover_committed_root,
+        s.rules_id,
+        s.reservation,
+        projection.round(crate::palw_tb1::rebootstrap::RecoveryPurpose::Role)?,
+    ];
+    Ok(encode(fields, prefix.base_edge, projection.book()))
+}
+
+fn encode(fields: [Hash64; 8], base: u64, book: &Book) -> Vec<u8> {
+    let encoded = book.encode();
+    let mut raw = Vec::with_capacity(HEADER + encoded.len());
+    raw.extend_from_slice(TAG);
+    for id in fields {
+        raw.extend_from_slice(id.as_byte_slice());
+    }
+    raw.extend_from_slice(&base.to_le_bytes());
+    raw.extend_from_slice(&encoded);
+    raw
+}
+
+fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
+    let Some(data) = route.aux.get(&(TABLE, KEY.to_vec())) else { return Ok(None) };
+    let (size, row) = data.split_first_chunk::<4>().ok_or_else(invalid)?;
+    if row.len() != u32::from_le_bytes(*size) as usize || row.len() > MAX_ROW {
+        return Err(invalid());
+    }
+    Ok(Some(row))
+}
+
+fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
+    use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
+    let ([genesis, assignment, source, _, _, rules, reservation, _], _, book) = decode(raw)?;
+    let round = common_round_ref(assignment, RecoveryPurpose::Role);
+    let hand: handover::Handover = route.aux_row(TABLE, &public_key(handover::RECORD, round)).ok_or_else(invalid)?;
+    let stage: stage_capacity::Reservation =
+        route.aux_row(TABLE, &public_key(stage_capacity::RECORD, assignment)).ok_or_else(invalid)?;
+    let decision: handover::generation::Decision =
+        route.aux_row(TABLE, &public_key(handover::generation::ROW, assignment)).ok_or_else(invalid)?;
+    let initial: crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt =
+        route.aux_row(TABLE, COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
+    if initial.terms.genesis != genesis
+        || hand.block != source
+        || hand.assignment != assignment
+        || hand.round() != round
+        || stage.assignment != assignment
+        || stage.id() != reservation
+        || decision.rules != rules
+        || decision.opening()?.commitment() != hand.opening.commitment()
+    {
+        return Err(invalid());
+    }
+    Ok(book)
+}
+
+pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    if let Some(bytes) = current(route)? {
+        binding(route, bytes)?;
+    }
+    Ok(())
+}
+
+impl PalwChainStateV2 {
+    /// A fresh, independently replayed projection is mandatory on every
+    /// reload. Never hydrate new signing authority from an imported row.
+    pub fn tb1_reopen_edge_booking(&self, projection: &Projection) -> io::Result<Branch> {
+        let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
+        let raw = current(route)?.ok_or_else(invalid)?;
+        if raw != row(projection)?
+            || self.tb1_current_common_handover()?
+                != Some(crate::palw_tb1::vss_public::successor_ready::common_round_ref(
+                    projection.receipt().selected.assignment,
+                    crate::palw_tb1::rebootstrap::RecoveryPurpose::Role,
+                ))
+        {
+            return Err(invalid());
+        }
+        Branch::from_prefix(projection.prior().prefix(), binding(route, raw)?)
+    }
+}
+
+fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result<(), PalwStateV2Error> {
+    let bad = || PalwStateV2Error::DeltaMismatch("stale selected TB1 booking");
+    let selected = projection.receipt().selected;
+    if builder.state.last_point().map(|point| point.block) != Some(selected.state_block)
+        || builder.state.state_root() != selected.state_root
+    {
+        return Err(bad());
+    }
+    let route = builder.state.kernel_route_state_v1().ok_or_else(bad)?;
+    let raw = row(projection).map_err(|_| bad())?;
+    if let Some(old) = current(route).map_err(|_| bad())? {
+        let (ids, base, old_book) = decode(old).map_err(|_| bad())?;
+        if ids[0] != selected.genesis
+            || ids[1] != selected.predecessor
+            || base >= projection.prior().prefix().base_edge
+            || &old_book != projection.prior().book()
+        {
+            return Err(bad());
+        }
+    }
+    if &binding(route, &raw).map_err(|_| bad())? != projection.book() {
+        return Err(bad());
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&raw))
+}
+
+pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    let mut changed = false;
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+        if key != KEY {
+            continue;
+        }
+        if changed || new.is_none() || old == new {
+            return Err(PalwStateV2Error::DeltaMismatch("duplicate or removed TB1 booking"));
+        }
+        changed = true;
+    }
+    if changed {
+        let route = state.kernel_route_state_v1().ok_or(PalwStateV2Error::DeltaMismatch("missing TB1 route"))?;
+        validate_snapshot(route).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid replayed TB1 booking"))?;
+    }
+    Ok(())
+}
+
+impl Projection {
+    /// Offline integration check against a pinned parent. Exercise the real
+    /// writer, journal, carriage decoder and both replay directions. Do not
+    /// expose a writable state, candidate delta, or a new acceptance rule.
+    pub fn rehearse_native_booking(
+        &self,
+        native: &dyn ConsensusApi,
+        parent: &PalwChainStateV2,
+        params: &PalwStateParamsV2,
+        extras: &PalwTransitionExtrasV1,
+    ) -> io::Result<Hash64> {
+        self.check_view(native)?;
+        let point = *parent.last_point().ok_or_else(invalid)?;
+        let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
+        let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;
+        stage(&mut builder, self).map_err(err)?;
+        let after = builder.state.state_root();
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        if delta.entries.len() != 1 || after == parent.state_root() {
+            return Err(invalid());
+        }
+        drop(builder.state);
+        let child = apply_delta_v2(parent, &delta, params).map_err(err)?;
+        if child.state_root() != after {
+            return Err(invalid());
+        }
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&child))?;
+        drop(child);
+        let carried: PalwStateCarriageV2 = borsh::from_slice(&bytes)?;
+        drop(bytes);
+        let restored = carried.into_state(params, Some(after)).map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let fresh = restored.tb1_reopen_edge_booking(self)?;
+        if fresh.snapshot().book() != self.book() || &revert_delta_v2(&restored, &delta, params).map_err(err)? != parent {
+            return Err(invalid());
+        }
+        self.check_view(native)?;
+        Ok(after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_tb1::common_role::handover::generation::edge_contract::book::Slot;
+
+    fn fixture(markers: u64) -> ([Hash64; 8], Book) {
+        let fields = [1, 2, 3, 4, 5, 6, 7, 8].map(Hash64::from_u64_word);
+        let mut cap = [9; 9];
+        cap[0] = markers;
+        let mut book = Book::new(cap).unwrap();
+        let a = fields[1].as_bytes();
+        book.reserve(a, &[Slot { start: 501, end: 522, load: [1; 9] }], &[(a, 0)]).unwrap();
+        (fields, book)
+    }
+
+    #[test]
+    fn selected_booking_frame_rejects_splices_and_inconsistent_assignments() {
+        let (ids, book) = fixture(1);
+        let bytes = encode(ids, 500, &book);
+        assert_eq!(decode(&bytes).unwrap(), (ids, 500, book.clone()));
+        for n in [0, 8, HEADER - 1, HEADER, bytes.len() - 1] {
+            assert!(decode(&bytes[..n]).is_err());
+        }
+        let mut extra = bytes;
+        extra.push(0);
+        assert!(decode(&extra).is_err());
+        for i in 0..8 {
+            let mut changed = ids;
+            changed[i] = Hash64::default();
+            assert!(decode(&encode(changed, 500, &book)).is_err());
+        }
+        let mut changed = ids;
+        changed[3] = changed[2];
+        assert!(decode(&encode(changed, 500, &book)).is_err());
+        changed = ids;
+        changed[1] = ids[6];
+        assert!(decode(&encode(changed, 500, &book)).is_err());
+        assert!(decode(&encode(ids, 500, &fixture(2).1)).is_err());
+    }
+
+    #[test]
+    fn native_row_frame_checks_actual_length_before_loading() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        let (ids, book) = fixture(1);
+        let encoded = borsh::to_vec(&encode(ids, 500, &book)).unwrap();
+        for n in [0, 3, 4, encoded.len() - 1, encoded.len()] {
+            let mut wire = NativeWireReaderV1::new(&encoded[..n], n as u64);
+            assert_eq!(super::super::scan_row(KEY, &mut wire).is_ok(), n == encoded.len());
+        }
+        let mut wire = NativeWireReaderV1::new(&encoded[..], (MAX_ROW + 5) as u64);
+        assert!(super::super::scan_row(KEY, &mut wire).is_err());
+    }
+}

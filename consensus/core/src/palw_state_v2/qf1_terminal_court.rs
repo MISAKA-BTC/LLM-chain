@@ -5,6 +5,7 @@ mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
 mod restart_receipts;
+pub(super) mod edge_booking;
 #[cfg(test)]
 mod g14_final_tests;
 
@@ -816,6 +817,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
     restart_receipts::validate_snapshot(route)?;
+    edge_booking::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
     shared_openings::validate_snapshot(route)?;
@@ -1625,6 +1627,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
+    }
+    if key == edge_booking::KEY {
+        if frame.remaining() > 4 + edge_booking::MAX_ROW as u64 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "oversize TB1 booking row"));
+        }
+        return Vec::<u8>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(handover::restart::ledger::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
         return <[u8; handover::restart::ledger::BYTES]>::scan_native_wire_v1(frame);

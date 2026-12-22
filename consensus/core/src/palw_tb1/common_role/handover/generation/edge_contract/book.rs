@@ -6,6 +6,7 @@
 //! Bounds below limit this in-memory trial, not network policy.
 
 pub mod branch;
+pub mod persist;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,7 +71,7 @@ impl Book {
 
     /// The generic book may model several markers, but a contract with
     /// exclusive freeze edges must share a single marker ceiling.
-    pub(super) fn exclusive_marker_limit(&self) -> bool {
+    pub(crate) fn exclusive_marker_limit(&self) -> bool {
         self.cap[0] == 1
     }
 

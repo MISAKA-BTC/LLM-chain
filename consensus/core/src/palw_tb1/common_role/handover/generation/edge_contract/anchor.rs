@@ -268,9 +268,11 @@ pub fn accepted(
         return Err(invalid());
     }
     let acceptance = native.get_block_acceptance_data(child).map_err(io::Error::other)?;
-    if !accepted_once(&acceptance, source, index.try_into().map_err(io::Error::other)?, tx.id()) {
-        return Err(invalid());
-    }
+    let coinbase = block.transactions.first().filter(|t| t.is_coinbase() && t.id_is_current()).ok_or_else(invalid)?;
+    initial::check_acceptance(
+        &acceptance, source, index.try_into().map_err(io::Error::other)?, tx.id(), coinbase.id(),
+        block.header.accepted_id_merkle_root, header.accepted_id_merkle_root,
+    )?;
     check_tip()?;
     Ok(AcceptedHandover {
         selected: anchor,
@@ -524,3 +526,19 @@ impl Projection {
         Ok(proof.qualified_dealers().collect())
     }
 }
+
+pub mod observed_joint;
+
+impl Projection {
+    pub(crate) fn prior(&self) -> &super::book::branch::Snapshot {
+        &self.before
+    }
+
+    pub(crate) fn check_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        if stable(native, self.receipt.selected.state_block)? != self.import_epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+pub mod initial;

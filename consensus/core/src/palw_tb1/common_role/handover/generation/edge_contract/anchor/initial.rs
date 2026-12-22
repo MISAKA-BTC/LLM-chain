@@ -1,0 +1,477 @@
+//! Read only the selected, key-bound first common recovery (TB1RCV03).
+//! The bootstrap manifest, original recovery ruleset and first schedule are
+//! distinct from a CHO predecessor, generation rules and a new edge contract.
+//! RFC 0006 §9.2 public G1 parameters are unadopted. Nothing here selects
+//! them, authorizes signing, starts a service, or changes the original cuts.
+
+use super::{accepted_once, stable};
+use crate::{
+    Hash, Hash64,
+    acceptance_data::AcceptanceData,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{
+        common_rebootstrap::{self, CommonRecovery, KEY_BOUND_BODY_LEN, MAX_FUNDING_CARRIER_BYTES},
+        rebootstrap::RecoveryPurpose,
+        stage_capacity::Allocation,
+        vss_public::successor_ready::{CommonVssEpoch, common_round_ref},
+    },
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+};
+use std::io;
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 initial recovery")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SelectedInitial {
+    pub genesis: Hash64,
+    pub assignment: Hash64,
+    pub generation: u64,
+    pub bootstrap_plan: Hash64,
+    pub stable_anchor: Hash64,
+    pub recovery_ruleset: Hash,
+    pub first_schedule: Hash64,
+    pub policy: Hash64,
+    pub reservation: Hash64,
+    pub authority: Hash64,
+    pub key_commitments: [Hash64; 4],
+    pub recovery_block: Hash64,
+    pub recovery_parent: Hash64,
+    pub recovery_blue: u64,
+    pub recovery_daa: u64,
+    pub state_block: Hash64,
+    pub state_blue: u64,
+    pub state_daa: u64,
+    pub state_root: Hash64,
+}
+
+/// Read a selected post-state. This alone identifies neither acceptance
+/// by a child nor completion of the four subsequent owner key bindings.
+pub fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Result<SelectedInitial> {
+    read(params, state, assignment).map(|(anchor, _, _)| anchor)
+}
+
+fn check_initial_only(state: &PalwChainStateV2, assignment: Hash64) -> io::Result<()> {
+    let round = common_round_ref(assignment, RecoveryPurpose::Role);
+    if assignment == Hash64::default()
+        || state.tb1_initial_recovery()?.is_some()
+        || state.tb1_current_common_handover()?.is_some()
+        || state.tb1_common_handover(round)?.is_some()
+        || state.tb1_generation_decision(assignment)?.is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn read(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Result<(SelectedInitial, CommonRecovery, Vec<u8>)> {
+    let point = state.last_point().ok_or_else(invalid)?;
+    check_initial_only(state, assignment)?;
+    let receipt = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+    let terms = receipt.terms;
+    let row = state.tb1_stage_reservation(assignment)?.ok_or_else(invalid)?;
+    let policy = params
+        .palw_tb1_stage_capacity_policy()
+        .filter(|p| p.authenticated_handover && p.short_freeze)
+        .ok_or_else(invalid)?;
+    let duty = state
+        .tb1_common_service_duty(assignment)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid)?;
+    let keys = state.tb1_initial_successor_keys(assignment)?.ok_or_else(invalid)?;
+    let certificate = state.tb1_cohort_certificate(assignment)?.ok_or_else(invalid)?;
+    if terms.generation != 1
+        || terms.assignment() != assignment
+        || terms.genesis != params.genesis.hash
+        || terms.predecessor == Hash64::default()
+        || terms.predecessor == assignment
+        || receipt.block == Hash64::default()
+        || receipt.parent == Hash64::default()
+        || receipt.block == receipt.parent
+        || row.assignment != assignment
+        || row.policy != policy.id()
+        || row.accepted_blue > point.blue_score
+        || row.accepted_daa > point.daa_score
+        || (receipt.block == point.block) != (row.accepted_blue == point.blue_score)
+        || (receipt.block == point.block && row.accepted_daa != point.daa_score)
+        || duty.seats != terms.seats.map(|seat| (seat.operator, seat.bond))
+        || duty.service_until_exclusive != terms.terms.service_until_exclusive
+        || duty.evidence_until_exclusive != terms.terms.evidence_until_exclusive
+        || duty.exposure_sompi != terms.terms.exposure_sompi
+        || certificate.len() > MAX_FUNDING_CARRIER_BYTES
+    {
+        return Err(invalid());
+    }
+    // Verify the original bootstrap manifest and quorum at INCLUSION, not
+    // the accepting child's DAA, the latest key opening, or today's tip.
+    let (authority, packet) = common_rebootstrap::key_bound_signed_preview(&certificate, params, row.accepted_daa, row.accepted_blue)
+        .map_err(|_| invalid())?;
+    let body = borsh::to_vec(&(&terms, &keys))?;
+    if packet.get(..KEY_BOUND_BODY_LEN) != Some(body.as_slice())
+        || authority == Hash64::default()
+        || state.tb1_cohort_authority(assignment)? != Some(authority)
+    {
+        return Err(invalid());
+    }
+    let anchor = SelectedInitial {
+        genesis: terms.genesis,
+        assignment,
+        generation: terms.generation,
+        bootstrap_plan: terms.predecessor,
+        stable_anchor: terms.stable_anchor,
+        recovery_ruleset: terms.ruleset,
+        first_schedule: terms.terms.next_schedule,
+        policy: row.policy,
+        reservation: row.id(),
+        authority,
+        key_commitments: keys,
+        recovery_block: receipt.block,
+        recovery_parent: receipt.parent,
+        recovery_blue: row.accepted_blue,
+        recovery_daa: row.accepted_daa,
+        state_block: point.block,
+        state_blue: point.blue_score,
+        state_daa: point.daa_score,
+        state_root: state.state_root(),
+    };
+    Ok((anchor, terms, certificate))
+}
+
+fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+    let mut result = None;
+    native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
+        if result.is_some() || state.last_point().is_none_or(|p| p.block != block) {
+            return Err(invalid());
+        }
+        result = Some(read(state)?);
+        Ok(())
+    })?;
+    result.ok_or_else(invalid)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct AcceptedInitial {
+    pub selected: SelectedInitial,
+    pub transaction_id: Hash64,
+    pub signed_hash: Hash64,
+    pub accepting_child: Hash64,
+    pub accepting_blue: u64,
+    pub accepting_daa: u64,
+    pub parent_committed_root: Hash64,
+    pub recovery_committed_root: Hash64,
+    import_epoch: u64,
+}
+
+fn child_clock(source: (u64, u64), child: (u64, u64), tip: (u64, u64), child_is_tip: bool) -> bool {
+    source.0 < child.0
+        && source.1 <= child.1
+        && if child_is_tip {
+            child == tip
+        } else {
+            child.0 < tip.0 && child.1 <= tip.1
+        }
+}
+
+// Native acceptance data supplies position and attribution. The header
+// commits the sorted IDs (including the selected parent's coinbase).
+pub(super) fn check_acceptance(
+    data: &AcceptanceData,
+    source: Hash64,
+    index: u32,
+    tx: Hash64,
+    coinbase: Hash64,
+    parent_root: Hash64,
+    child_root: Hash64,
+) -> io::Result<()> {
+    let group = data.first().filter(|g| g.block_hash == source).ok_or_else(invalid)?;
+    if index == 0
+        || group
+            .accepted_transactions
+            .first()
+            .is_none_or(|t| t.index_within_block != 0 || t.transaction_id != coinbase)
+        || data.iter().skip(1).any(|g| g.block_hash == source)
+        || !accepted_once(data, source, index, tx)
+    {
+        return Err(invalid());
+    }
+    let count = data
+        .iter()
+        .try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len()))
+        .ok_or_else(invalid)?;
+    let bytes = count
+        .checked_next_power_of_two()
+        .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>()))
+        .and_then(|n| n.checked_add(count.checked_mul(size_of::<Hash64>())?))
+        .ok_or_else(invalid)?;
+    let _lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64)
+        .map_err(|reason| io::Error::other(reason.to_string()))?;
+    let ids = data
+        .iter()
+        .flat_map(|g| g.accepted_transactions.iter().map(|t| t.transaction_id))
+        .collect();
+    if crate::merkle::chained_accepted_id_root(parent_root, ids) != child_root {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// The historical funded selection comes from the native accepted transition
+/// and its committed BMR1 duties. Never substitute a synthetic unspent view
+/// or re-price that transition against today's UTXOs.
+pub fn accepted(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
+) -> io::Result<AcceptedInitial> {
+    let import_epoch = stable(native, tip)?;
+    let (anchor, terms, certificate) = at(native, tip, tip, |state| read(params, state, assignment))?;
+    let source = anchor.recovery_block;
+    let parent = anchor.recovery_parent;
+    let header = native.get_header(child).map_err(io::Error::other)?;
+    if [Hash64::default(), source, parent].contains(&child)
+        || header.hash != child
+        || crate::hashing::header::hash(&header) != child
+        || !header.direct_parents().contains(&source)
+        || native.get_selected_parent_hash(child).map_err(io::Error::other)? != source
+        || native.get_selected_parent_hash(source).map_err(io::Error::other)? != parent
+        || (child != tip && !native.is_chain_ancestor_of(child, tip).map_err(io::Error::other)?)
+        || !child_clock(
+            (anchor.recovery_blue, anchor.recovery_daa),
+            (header.blue_score, header.daa_score),
+            (anchor.state_blue, anchor.state_daa),
+            child == tip,
+        )
+        || !native.palw_tb1_batch_parent_stable(tip, parent, anchor.stable_anchor, RecoveryPurpose::Role)?
+    {
+        return Err(invalid());
+    }
+    let block = native.get_block(source).map_err(io::Error::other)?;
+    crate::palw_tb1::verify_accepted_body(&block, source).map_err(|error| match error {
+        crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
+        crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(reason) => io::Error::other(reason.to_string()),
+    })?;
+    let coinbase = block
+        .transactions
+        .first()
+        .filter(|t| t.is_coinbase() && t.id_is_current())
+        .ok_or_else(invalid)?;
+    let mut carriers = block
+        .transactions
+        .iter()
+        .enumerate()
+        .filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+    let (index, tx) = carriers.next().ok_or_else(invalid)?;
+    if carriers.next().is_some()
+        || index == 0
+        || tx.inputs.is_empty()
+        || !tx.id_is_current()
+        || tx.payload != certificate
+        || block.header.blue_score != anchor.recovery_blue
+        || block.header.daa_score != anchor.recovery_daa
+        || !block.header.direct_parents().contains(&parent)
+    {
+        return Err(invalid());
+    }
+    at(native, tip, parent, |state| {
+        check_initial_only(state, assignment)?;
+        let point = state.last_point().ok_or_else(invalid)?;
+        if point.blue_score >= anchor.recovery_blue
+            || point.daa_score > anchor.recovery_daa
+            || palw_committed_state_root_v2(state, params) != block.header.palw_state_root
+            || state.tb1_common_initial_recovery()?.is_some()
+            || state.tb1_bootstrap_prepared_block(parent, terms.predecessor)?.is_some()
+            || state.tb1_cohort_authority(assignment)?.is_some()
+            || state.tb1_cohort_certificate(assignment)?.is_some()
+            || state.tb1_initial_successor_keys(assignment)?.is_some()
+            || state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.is_some()
+            || state.tb1_stage_reservation(assignment)?.is_some()
+        {
+            return Err(invalid());
+        }
+        let original = Allocation::check(
+            params,
+            state,
+            assignment,
+            &terms.plan,
+            anchor.recovery_blue,
+            anchor.recovery_daa,
+            terms.terms.evidence_until_exclusive,
+        )?
+        .ok_or_else(invalid)?;
+        if original.reservation.id() != anchor.reservation {
+            return Err(invalid());
+        }
+        Ok(())
+    })?;
+    at(native, tip, source, |state| {
+        let (original, _, raw) = read(params, state, assignment)?;
+        let expected = SelectedInitial {
+            state_block: source,
+            state_blue: anchor.recovery_blue,
+            state_daa: anchor.recovery_daa,
+            state_root: state.state_root(),
+            ..anchor
+        };
+        if original != expected || raw != certificate || palw_committed_state_root_v2(state, params) != header.palw_state_root {
+            return Err(invalid());
+        }
+        for seat in 0..4 {
+            if state.tb1_common_duty_keys(assignment, seat)?.is_some() || state.tb1_common_key_point(assignment, seat)?.is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    })?;
+    let data = native.get_block_acceptance_data(child).map_err(io::Error::other)?;
+    check_acceptance(
+        &data,
+        source,
+        index.try_into().map_err(io::Error::other)?,
+        tx.id(),
+        coinbase.id(),
+        block.header.accepted_id_merkle_root,
+        header.accepted_id_merkle_root,
+    )?;
+    if stable(native, tip)? != import_epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(AcceptedInitial {
+        selected: anchor,
+        transaction_id: tx.id(),
+        signed_hash: crate::hashing::tx::hash(tx),
+        accepting_child: child,
+        accepting_blue: header.blue_score,
+        accepting_daa: header.daa_score,
+        parent_committed_root: block.header.palw_state_root,
+        recovery_committed_root: header.palw_state_root,
+        import_epoch,
+    })
+}
+
+/// Separate observation for consumers that also need all four owner
+/// bindings and live collateral. The last key opening is NOT the recovery
+/// block. This does not decide any exchange, Ready, or publication window.
+pub fn funded_bindings(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
+) -> io::Result<(AcceptedInitial, [Hash64; 4])> {
+    let receipt = accepted(params, native, tip, assignment, child)?;
+    let anchor = receipt.selected;
+    let (epoch, blues) = at(native, tip, tip, |state| {
+        if state.state_root() != anchor.state_root {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let epoch = CommonVssEpoch::from_state(state)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if epoch.assignment != assignment
+            || epoch.epoch_number != 1
+            || epoch.capacity_policy != Some(anchor.policy)
+            || epoch.authority_id != Some(anchor.authority)
+            || epoch.activated_at == anchor.recovery_block
+        {
+            return Err(invalid());
+        }
+        let mut blues = [0; 4];
+        for (i, block) in epoch.key_blocks.iter().enumerate() {
+            let (origin, blue) = state.tb1_common_key_point(assignment, i as u8)?.ok_or_else(invalid)?;
+            if *block != origin
+                || epoch.key_blocks[..i].contains(block)
+                || blues[..i].contains(&blue)
+                || blue <= anchor.recovery_blue
+                || blue > anchor.state_blue
+            {
+                return Err(invalid());
+            }
+            blues[i] = blue;
+        }
+        Ok((epoch, blues))
+    })?;
+    if !epoch.authenticated_at(native, tip)? || !native.palw_schedule_service_backed(tip, assignment)? {
+        return Err(invalid());
+    }
+    for (block, blue) in epoch.key_blocks.into_iter().zip(blues) {
+        let header = native.get_header(block).map_err(io::Error::other)?;
+        if header.hash != block
+            || crate::hashing::header::hash(&header) != block
+            || header.blue_score != blue
+            || header.daa_score < receipt.accepting_daa
+            || header.daa_score > anchor.state_daa
+            || (block != child && !native.is_chain_ancestor_of(child, block).map_err(io::Error::other)?)
+        {
+            return Err(invalid());
+        }
+    }
+    if stable(native, tip)? != receipt.import_epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok((receipt, epoch.key_blocks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData};
+
+    #[test]
+    fn no_bootstrap_or_unsigned_packet_can_replace_selected_recovery() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let state = PalwChainStateV2::genesis();
+        assert!(selected(params, &state, Hash64::from_u64_word(1)).is_err());
+        for tag in [common_rebootstrap::TAG, common_rebootstrap::KEY_BOUND_TAG] {
+            let packet = [tag.as_slice(), &vec![0; KEY_BOUND_BODY_LEN + 10520]].concat();
+            assert!(common_rebootstrap::key_bound_signed_preview(&packet, params, 5, 10).is_err());
+        }
+    }
+
+    #[test]
+    fn blue_jumps_and_flat_daa_are_valid_but_do_not_identify_the_child() {
+        let source = (17, 42);
+        let child = (39, 42);
+        assert!(child_clock(source, child, child, true));
+        assert!(child_clock(source, child, (50, 42), false));
+        assert!(!child_clock(source, child, child, false));
+        assert!(!child_clock(source, child, (50, 42), true));
+        assert!(!child_clock(source, source, child, false));
+        assert!(!child_clock(source, (39, 41), child, true));
+        assert!(!child_clock(source, child, (50, 41), false));
+    }
+
+    #[test]
+    fn acceptance_requires_native_position_and_complete_chained_root() {
+        let [source, coinbase, tx, sibling, other, parent] = [1, 2, 3, 4, 5, 6].map(Hash64::from_u64_word);
+        let root = crate::merkle::chained_accepted_id_root(parent, vec![coinbase, tx, other]);
+        let row = |block_hash, entries: &[(u32, Hash64)]| MergesetBlockAcceptanceData {
+            block_hash,
+            accepted_transactions: entries
+                .iter()
+                .map(|&(index_within_block, transaction_id)| AcceptedTxEntry {
+                    transaction_id,
+                    index_within_block,
+                })
+                .collect(),
+        };
+        let valid = vec![row(source, &[(0, coinbase), (2, tx)]), row(sibling, &[(1, other)])];
+        let check = |data: &AcceptanceData| check_acceptance(data, source, 2, tx, coinbase, parent, root);
+        assert!(check(&valid).is_ok());
+        assert!(check(&vec![]).is_err());
+        assert!(check(&vec![valid[0].clone()]).is_err());
+        // The ID tree is sorted, so exchanging the bodies leaves the root unchanged.
+        assert!(check(&vec![row(source, &[(0, coinbase), (2, other)]), row(sibling, &[(1, tx)])]).is_err());
+        assert!(check(&vec![row(source, &[(0, coinbase), (1, tx)]), valid[1].clone()]).is_err());
+        assert!(check(&vec![valid[0].clone(), row(source, &[(3, other)])]).is_err());
+        assert!(check_acceptance(&valid, source, 2, tx, coinbase, other, root).is_err());
+        let duplicates = vec![valid[0].clone(), row(sibling, &[(1, tx)])];
+        let duplicate_root = crate::merkle::chained_accepted_id_root(parent, vec![coinbase, tx, tx]);
+        assert!(check_acceptance(&duplicates, source, 2, tx, coinbase, parent, duplicate_root).is_err());
+    }
+}
