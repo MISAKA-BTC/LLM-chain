@@ -255,8 +255,8 @@ pub fn verify_exec_close_with_rules(
         return Err(invalid("MOE2 preparation state differs from its committed parent"));
     }
     if let Some(epoch) = prepared_epoch.as_ref().filter(|_|selected) {
-        super::common_role::handover::generation::edge_contract::anchor::paid_close::exec(
-            config, parent, native, epoch, carrier.preparation, selected_parent, point.blue_score, point.daa_score,
+        super::common_role::handover::generation::edge_contract::anchor::paid_close::check(
+            config, parent, native, epoch, carrier.preparation, selected_parent, point.blue_score, point.daa_score, None,
         )?;
     } else if !closure.round.accepts_exec_close_at(point.blue_score, point.daa_score) {
         return Err(invalid("EXEC close outside its original schedule"));

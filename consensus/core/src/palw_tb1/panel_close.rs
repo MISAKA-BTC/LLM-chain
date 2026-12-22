@@ -128,10 +128,11 @@ pub fn verify_indexed_panel_close(
     exec_closure: &Tb1MiningClosure,
     inputs: PanelCloseInputs<'_>,
 ) -> io::Result<PanelCloseReceipt> {
-    indexed_panel_close(parent, state, candidate, exec_close, exec_closure, inputs)?.verify_marker(candidate)
+    indexed_panel_close(None, parent, state, candidate, exec_close, exec_closure, inputs)?.verify_marker(candidate)
 }
 
 pub(super) fn indexed_panel_close(
+    clock: Option<(&dyn crate::api::ConsensusApi, &crate::config::params::Params)>,
     parent: Hash64,
     state: &PalwChainStateV2,
     candidate: &Block,
@@ -151,10 +152,19 @@ pub(super) fn indexed_panel_close(
     }
     let round = *pair.panel();
     if !candidate.header.direct_parents().contains(&parent)
-        || candidate.header.blue_score != round.close_blue_score
+        || candidate.header.blue_score < round.close_blue_score
         || candidate.header.daa_score >= round.release_from_daa
     {
         return Err(invalid("PANEL close outside its prepared schedule"));
+    }
+    if let Some(epoch) = state.tb1_common_prepared_epoch(accepted.preparation)?.filter(|e| e.has_selected_joint()) {
+        let (native, params) = clock.ok_or_else(|| invalid("selected PANEL requires pinned history"))?;
+        super::common_role::handover::generation::edge_contract::anchor::paid_close::check(
+            params, state, native, &epoch, accepted.preparation, parent, candidate.header.blue_score,
+            candidate.header.daa_score, Some(exec_close),
+        )?;
+    } else if candidate.header.blue_score != round.close_blue_score {
+        return Err(invalid("PANEL close missed its fixed score"));
     }
     let mut intake = state.qf1_panel_intake(exec_close, parent).ok_or_else(|| invalid("missing indexed PANEL intake"))?;
     let mut commitment = PanelConsumerCommitment::new(

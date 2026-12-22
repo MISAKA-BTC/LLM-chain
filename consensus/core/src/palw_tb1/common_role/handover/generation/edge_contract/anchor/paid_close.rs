@@ -4,7 +4,7 @@ use super::{role_lock, *};
 use crate::palw_tb1::{common_role::handover::generation::receipt, vss_public::successor_ready::CommonVssEpoch};
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::palw_tb1) fn exec(
+pub(in crate::palw_tb1) fn check(
     params: &Params,
     state: &PalwChainStateV2,
     native: &dyn ConsensusApi,
@@ -13,9 +13,10 @@ pub(in crate::palw_tb1) fn exec(
     parent: Hash64,
     blue: u64,
     daa: u64,
+    accepted_exec: Option<Hash64>,
 ) -> io::Result<()> {
     let joint = state.tb1_common_joint_ready(epoch.assignment)?.ok_or_else(invalid)?;
-    let schedule = &epoch.plan.rounds[0];
+    let schedule = &epoch.plan.rounds[usize::from(accepted_exec.is_some())];
     if !epoch.has_selected_joint()
         || !joint.matches_common(epoch)
         || joint.block != preparation
@@ -29,10 +30,21 @@ pub(in crate::palw_tb1) fn exec(
         return Err(invalid());
     }
     receipt::check_edge_origin(params, state, epoch, blue, daa)?;
-    epoch.check_paid_window(params, blue, daa)?;
-    let row = state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(invalid)?;
-    receipt::check_service_room(params, &row, epoch, blue, daa)?;
-    let p = role_lock::replay_parent(params, state, native, epoch.assignment, role_lock::Target::Exec)?;
+    let target = if let Some(close) = accepted_exec {
+        if state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close)) != Some(preparation)
+            || state.tb1_exec_certificate(close).is_none()
+            || !native.is_chain_ancestor_of(close, parent).map_err(io::Error::other)?
+        {
+            return Err(invalid());
+        }
+        role_lock::Target::Panel(close)
+    } else {
+        epoch.check_paid_window(params, blue, daa)?;
+        let row = state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(invalid)?;
+        receipt::check_service_room(params, &row, epoch, blue, daa)?;
+        role_lock::Target::Exec
+    };
+    let p = role_lock::replay_parent(params, state, native, epoch.assignment, target)?;
     let s = p.receipt.selected;
     if s.assignment != epoch.assignment
         || s.generation != epoch.epoch_number
@@ -50,5 +62,10 @@ pub(in crate::palw_tb1) fn exec(
         }
     }
     let edges = p.service_cursor.1.checked_sub(p.before.prefix().base_edge).ok_or_else(invalid)?;
-    p.progress.exec_slot(edges, parent.as_bytes(), blue, daa, joint.rounds.each_ref().map(|c| c.cut.as_bytes())).map_err(|_| invalid())
+    let ready = joint.rounds.each_ref().map(|c| c.cut.as_bytes());
+    match accepted_exec {
+        None => p.progress.exec_slot(edges, parent.as_bytes(), blue, daa, ready),
+        Some(close) => p.progress.panel_slot(edges, parent.as_bytes(), blue, daa, ready, close.as_bytes()),
+    }
+    .map_err(|_| invalid())
 }

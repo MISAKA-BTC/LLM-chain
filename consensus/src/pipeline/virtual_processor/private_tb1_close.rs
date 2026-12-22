@@ -1136,6 +1136,7 @@ impl VirtualStateProcessor {
             let Some(policy) = self.palw_tb1_panel_policy_at(candidate.header.daa_score) else { return Ok(()) };
             let history = CloseHistory(self, Some(&state));
             match kaspa_consensus_core::palw_tb1::panel_policy::pinned_panel_template_marker(
+                (&history, &self.native_redemption_params_v33),
                 self.panel_exec_source(candidate.header.daa_score, &history, self.palw_retained_exec_roots_active_at(candidate.header.daa_score)),
                 policy,
                 rules.chain,
@@ -1695,6 +1696,7 @@ impl VirtualStateProcessor {
         let Some(rules) = self.private_moe2_exec_rules else { return Ok(None) };
         let history = CloseHistory(self, Some(state));
         match kaspa_consensus_core::palw_tb1::panel_policy::verify_pinned_panel_close(
+            (&history, &self.native_redemption_params_v33),
             self.panel_exec_source(candidate.header.daa_score, &history, self.native_redemption_params_v33.private_retained_exec_roots()),
             policy,
             rules.chain,

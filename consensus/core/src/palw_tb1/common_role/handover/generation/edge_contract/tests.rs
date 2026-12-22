@@ -431,3 +431,28 @@ fn selected_exec_needs_both_cuts_and_first_eligible_edge() {
     g.observe_lanes(child, [true; 3]).unwrap();
     assert!(g.exec_slot(101, child.block, header(102).blue, header(102).daa, cuts).is_err());
 }
+
+#[test]
+fn selected_panel_replays_the_same_exec_and_never_substitutes_occupancy() {
+    for lost in [false, true] {
+        let mut g = generation(&mut empty(), Some(paid())).unwrap();
+        for n in 1..=111 {
+            // Only an EXEC already verified from its receipt may leave
+            // lane zero free when replaying its own publication.
+            g.observe_lanes(header(n), [n == 101 && lost, n == 101, n == 101]).unwrap();
+        }
+        let cuts = g.paid.as_ref().unwrap().as_ref().unwrap().each_ref().map(|lane| lane.phase_positions()[4].unwrap().block);
+        let child = header(112);
+        let exec = header(101).block;
+        assert_eq!(g.panel_slot(111, child.parent, child.blue + 500, child.daa, cuts, exec).is_ok(), !lost);
+        assert!(g.panel_slot(111, child.parent, child.blue, child.daa, cuts, header(102).block).is_err());
+        assert!(g.panel_slot(111, child.parent, child.blue, 70, cuts, exec).is_err());
+        for i in 0..2 {
+            let mut other = cuts;
+            other[i] = id(999);
+            assert!(g.panel_slot(111, child.parent, child.blue, child.daa, other, exec).is_err());
+        }
+        g.observe_lanes(child, [true;3]).unwrap();
+        assert!(g.panel_slot(112, child.block, header(113).blue, header(113).daa, cuts, exec).is_err());
+    }
+}

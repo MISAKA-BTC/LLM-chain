@@ -111,7 +111,7 @@ impl SelectedHolderFreeze {
             }
             Tb1MiningPurpose::ModelAudit => return Err(invalid("expected TB1 EXEC or PANEL holder round")),
         };
-        let mut selected_exec = false;
+        let mut selected_edge = false;
         let prepared = if let Some(assignment) = state.tb1_common_preparation_assignment(preparation) {
             let pair = state.tb1_prepared_mining_pair(preparation, parent)?.ok_or_else(pending)?;
             let joint = state.tb1_common_joint_ready(assignment)?.ok_or_else(pending)?;
@@ -120,9 +120,7 @@ impl SelectedHolderFreeze {
             } else {
                 (*pair.panel(), pair.panel_qual(), 1)
             };
-            if purpose == Tb1MiningPurpose::Exec {
-                selected_exec = state.tb1_common_prepared_epoch(preparation)?.is_some_and(|e| e.has_selected_joint() && joint.matches_common(&e));
-            }
+            selected_edge = state.tb1_common_prepared_epoch(preparation)?.is_some_and(|e| e.has_selected_joint() && joint.matches_common(&e));
             if round.schedule_id != assignment.as_bytes() || joint.plan != assignment || joint.block != preparation {
                 return Err(invalid("common freeze and preparation name different assignments"));
             }
@@ -133,10 +131,10 @@ impl SelectedHolderFreeze {
         };
         let round = prepared.round();
         let header = native.get_header(close).map_err(Error::other)?;
-        // Only a retained EXEC receipt verified under the selected-edge contract
+        // Only a retained EXEC or PANEL receipt verified under the selected-edge contract
         // can attest an overshot floor; a header on its own never can.
         if round.purpose != purpose || header.blue_score < round.close_blue_score
-            || (!selected_exec && header.blue_score != round.close_blue_score) || header.daa_score >= round.release_from_daa
+            || (!selected_edge && header.blue_score != round.close_blue_score) || header.daa_score >= round.release_from_daa
             || round.release_from_daa >= round.deadline_exclusive_daa
             || native.get_ghostdag_data(close).map_err(Error::other)?.selected_parent != marked_parent
             || !native.is_chain_ancestor_of(close, parent).map_err(Error::other)?

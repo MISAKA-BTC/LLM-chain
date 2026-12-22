@@ -20,6 +20,7 @@ pub(super) enum Target {
     Role,
     Joint,
     Exec,
+    Panel(Hash64),
 }
 
 pub(super) fn replay_parent(
@@ -36,6 +37,7 @@ pub(super) fn replay_parent(
         Target::Role => terms.role.lane.max_edges,
         Target::Joint => terms.paid.ok_or_else(invalid)?.1.first_freeze.checked_sub(2).ok_or_else(invalid)?,
         Target::Exec => terms.paid.ok_or_else(invalid)?.1.lane.max_edges,
+        Target::Panel(_) => terms.paid.ok_or_else(invalid)?.2.lane.max_edges,
     };
     if bound == 0 || bound > 1_000_000 {
         return Err(invalid());
@@ -58,7 +60,17 @@ pub(super) fn replay_parent(
         Some(before.snapshot()),
         Some(&path),
         |_, _, _| Ok((terms.role, funding, paid, false)),
-        |block| role_occupancy(native, block, None),
+        |block| {
+            let mut occupied = role_occupancy(native, block, None)?;
+            // Only the already accepted EXEC of this exact preparation can
+            // occupy its own lane. Other service collisions remain visible.
+            if let Target::Panel(exec) = target
+                && block.hash() == exec
+            {
+                occupied[0] = false;
+            }
+            Ok(occupied)
+        },
     )?;
     if projection.import_epoch.is_some()
         || projection.service_cursor.0 != tip

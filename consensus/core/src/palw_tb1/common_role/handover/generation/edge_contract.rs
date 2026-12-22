@@ -284,6 +284,19 @@ impl Progress {
         Ok(())
     }
 
+    fn panel_slot(&self, edges: u64, parent: Id, blue: u64, daa: u64, ready: [Id; 2], exec: Id) -> Result<(), Error> {
+        let [None, Some(Status::TimingOnly), role] = self.preview(edges, parent, blue, daa)?
+            else { return Err(Error::Invalid) };
+        if role == Some(Status::TimingOnly) { return Err(Error::Invalid); }
+        let [prior, panel] = self.paid.as_ref().map_err(|_| Error::Invalid)?.as_ref().ok_or(Error::Invalid)?;
+        let frozen = prior.positions().ok_or(Error::Invalid)?;
+        if frozen[5].block != exec || frozen[4].block != ready[0]
+            || panel.phase_positions()[4].is_none_or(|h| h.block != ready[1]) {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     fn pending(&self) -> bool {
         self.role.status() == Status::Pending
             || matches!(&self.paid,Ok(Some(rows)) if rows.iter().any(|c| c.status()==Status::Pending))

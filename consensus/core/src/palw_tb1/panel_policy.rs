@@ -319,6 +319,7 @@ pub enum PanelExecSource<'a> {
 }
 
 pub fn verify_pinned_panel_close(
+    clock: (&dyn ConsensusApi, &crate::config::params::Params),
     exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
@@ -327,12 +328,13 @@ pub fn verify_pinned_panel_close(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
-    pinned_panel_close(exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
+    pinned_panel_close(clock, exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, draw)| Ok((close.verify_marker(candidate)?, draw)))
         .transpose()
 }
 
 pub fn pinned_panel_template_marker(
+    clock: (&dyn ConsensusApi, &crate::config::params::Params),
     exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
@@ -341,11 +343,12 @@ pub fn pinned_panel_template_marker(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<[u8; 64]>> {
-    Ok(pinned_panel_close(exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
+    Ok(pinned_panel_close(clock, exec_source, policy_id, chain, parent, state, candidate, max_bytes)?
         .map(|(close, _)| close.closure().commitment(parent)))
 }
 
 fn pinned_panel_close(
+    clock: (&dyn ConsensusApi, &crate::config::params::Params),
     exec_source: PanelExecSource<'_>,
     policy_id: Hash64,
     chain: [u8; 64],
@@ -360,7 +363,7 @@ fn pinned_panel_close(
     let pair =
         state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
     if pair.panel().chain_id != chain
-        || pair.panel().close_blue_score != candidate.header.blue_score
+        || pair.panel().close_blue_score > candidate.header.blue_score
         || candidate.header.daa_score >= pair.panel().release_from_daa
         || state.tb1_exec_certificate(close).is_none()
     {
@@ -420,6 +423,7 @@ fn pinned_panel_close(
         }
     };
     let receipt = indexed_panel_close(
+        Some(clock),
         parent,
         state,
         candidate,
