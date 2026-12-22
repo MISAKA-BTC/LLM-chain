@@ -4,6 +4,7 @@ No credentials, signatures or networking. Only relative timing arrays are
 imported from the trial. The isolated predecessor supplies all identities.
 """
 from hashlib import sha256
+import struct
 
 import testnet12_tb1_generation as gen
 from testnet12_mad2_payments import canonical, document, private_directory, retained
@@ -23,7 +24,45 @@ def candidate_trial(record):
     return record["candidate"]
 
 
-def descriptor(summary, manifest_sha256, trial, activation, *, restart=None):
+def follow_bytes(text):
+    """Match Plan::decode including checked u64 endpoint arithmetic."""
+    require(isinstance(text, str) and len(text) == 608, "invalid follow plan length")
+    raw = tb.digest(text, 304)
+    tag, phase, *words = struct.unpack("<8s37Q", raw)
+    require(tag == b"TB1FPL01", "invalid follow plan tag")
+    for offset in (0, phase):
+        previous = None
+        for i in range(0, 36, 12):
+            lo, hi, width, marker = words[i:i+4]
+            require(0 < lo <= hi and width and marker == 1, "invalid follow window")
+            start = max(lo, hi - offset)
+            require(previous is None or previous < start, "missing accepting child")
+            previous = tb.uint(start + width)
+    return raw
+
+
+def isolated_id(rules):
+    """Inspection only. Do not change the legacy signing or public review path."""
+    if "edge_commitments" not in rules and "follow_plan" not in rules:
+        return gen.rule_id(rules)
+    base = dict(rules)
+    ids = base.pop("edge_commitments", None)
+    require(base.get("receipt_calendar") is True and "restart" in base and base["genesis"] != tb.GENESIS
+            and isinstance(ids, list) and len(ids) == 3 and all(isinstance(v, str) for v in ids)
+            and len(set(ids)) == 3, "expected three distinct isolated service commitments")
+    plan = follow_bytes(base.pop("follow_plan")) if "follow_plan" in base else None
+    gen.rule_id(base)  # validate the complete original envelope, including restart
+    restart = base.pop("restart")
+    domain = "MISAKA/TB1/selected-generation/"
+    original = bytes.fromhex(gen.rule_id(base))
+    calendar = tb.hash_bytes(domain + "edges/v1", original + b"".join(tb.digest(v, 64) for v in ids))
+    if plan is not None:
+        calendar = tb.hash_bytes(domain + "follow/v1", calendar + plan)
+    offsets = struct.pack("<3Q", restart["normal_until_offset"], restart["from_offset"], restart["until_offset"])
+    return tb.hash_bytes(domain + "restart/v1", calendar + offsets).hex()
+
+
+def descriptor(summary, manifest_sha256, trial, activation, *, restart=None, edge=None):
     trial = candidate_trial(trial)
     tb.digest(manifest_sha256, 32)
     require(summary["network"] == "devnet-1" and summary["genesis"] != tb.GENESIS
@@ -41,7 +80,10 @@ def descriptor(summary, manifest_sha256, trial, activation, *, restart=None):
                  blue_after_result=trial["successor"], daa_after_start=windows, max_shift=15)
     if restart is not None:
         rules.update(receipt_calendar=True, restart=restart)
-    gen.rule_id(rules)
+    if edge is not None:
+        tb.fields(edge, "edge_commitments follow_plan")
+        rules.update(edge)
+    isolated_id(rules)
     _, _, profile, _ = gen.preview.inputs()
     rounds = {name: dict(vssAndFreezeBlue=cuts, releaseFromDaa=lo, deadlineExclusiveDaa=hi)
               for name, cuts, (lo, hi) in zip(gen.PURPOSES, trial["successor"], windows, strict=True)}
@@ -52,7 +94,12 @@ def descriptor(summary, manifest_sha256, trial, activation, *, restart=None):
 
 
 def compare(summary, rules, installed):
-    binding = dict(rules=rules, id=gen.rule_id(rules), inputSha256=sha256(canonical(rules)).hexdigest())
+    if "edge_commitments" in rules:
+        require(summary["network"] == "devnet-1" and summary["build"]["privateIntegrationConfig"] is True
+                and summary["genesis"] == rules["genesis"] and summary["shortCourtProfile"] is False
+                and rules["prior_params"] == summary["consensusParamsId"]
+                and rules["prior_schedule"] == summary["consensusScheduleId"], "wrong edge predecessor")
+    binding = dict(rules=rules, id=isolated_id(rules), inputSha256=sha256(canonical(rules)).hexdigest())
     expected = dict(summary, tb1Generation=binding)
     for field in ("consensusParamsId", "consensusScheduleId"):
         tb.digest(installed[field], 32)
@@ -72,10 +119,12 @@ def main():
     parser.add_argument("--activation-daa", type=int, required=True)
     parser.add_argument("--installed", type=Path)
     parser.add_argument("--restart", type=Path, help="private receipt calendar and explicit three-offset restart JSON")
+    parser.add_argument("--edge", type=Path, help="unsigned private service commitments and TB1FPL01 plan")
     args = parser.parse_args()
     summary = document(args.summary.read_bytes())
     rules = descriptor(summary, args.manifest_sha256, document(args.trial.read_bytes()), args.activation_daa,
-                       restart=document(args.restart.read_bytes()) if args.restart else None)
+                       restart=document(args.restart.read_bytes()) if args.restart else None,
+                       edge=document(args.edge.read_bytes()) if args.edge else None)
     raw = canonical(rules)
     path = args.out.absolute()
     private_directory(path.parent)
@@ -84,7 +133,7 @@ def main():
         compare(summary, rules, document(args.installed.read_bytes()))
     else:
         retained(path, raw)
-    print(canonical(dict(ruleId=gen.rule_id(rules), inputSha256=sha256(raw).hexdigest(),
+    print(canonical(dict(ruleId=isolated_id(rules), inputSha256=sha256(raw).hexdigest(),
                          inspected=args.installed is not None, signingAuthorized=False, submitted=False)).decode())
 
 

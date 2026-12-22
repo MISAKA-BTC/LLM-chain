@@ -6168,3 +6168,7 @@ edge47/meta/mixed.logでキャッシュの異なるchallenge型が混在。edge4
 custody06/allocation-1797948548089924000とedge49/state。公開4台各19呼出を保存・再生、選択DAA 34155、Blue 135140、候補34156、3/7認可。SmolLM2通常報酬枠437247494454、必要444562014000、不足7314519546 sompi。利用可能683555ブロック単位は別会計。12時点での感度再計算も現期34166到達見込みだが＋100なら34255で現期外。公開操作なし。
 
 観測前に未使用の古いedge09・edge11のcore型検査中間物とedge10/mass試験実行物のみ削除。edge49/spaceにSHA256とdf記録。空き13362924→13682672 KiB。現行バイナリ、DB、再生成元・試験記録を維持。
+
+### 隔離用日程の未署名ID照合
+
+testnet12_tb1_isolated_rules.pyの任意 --edge 入力でEXEC/PANEL/ROLEの3つのcommitmentとTB1FPL01（304 B）を取り込み、両端の位相で受理子・上限・幅を検査。旧calendar→edges→follow→restartの順で照合。未指定時の旧IDと共通署名側の入力制限を維持。edge50/full.logで隔離設定、日程、事前検査、HolderのPython試験51件成功。新規入力の読み戻しは模擬。実際のRust出力との比較、役務条件からの再導出、合意受付・署名・運転には未接続。公開採択資料に使わない。

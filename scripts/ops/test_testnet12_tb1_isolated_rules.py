@@ -66,3 +66,57 @@ class IsolatedRuleTest(TestCase):
                         dict(publicTimingConfirmed=True)):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "unsigned"):
                 isolated.descriptor(self.summary, "03"*32, dict(witness, **changed), 141)
+
+class IsolatedEdgeTest(TestCase):
+    def test_edge_domains_and_isolation(self):
+        from test_testnet12_tb1_generation import rules
+        import struct
+        from hashlib import sha3_512
+        base = dict(rules(), receipt_calendar=True)
+        start = dict(normal_until_offset=4, from_offset=8, until_offset=10)
+        ids = ["01"*64, "02"*64, "03"*64]
+        words = [7]
+        for n in (269, 285, 288):
+            words.extend([n, n+3, 2, 1]+[0]*8)
+        raw = struct.pack("<8s37Q", b"TB1FPL01", *words)
+        full = dict(base, restart=start, edge_commitments=ids, follow_plan=raw.hex())
+        domain = b"MISAKA/TB1/selected-generation/"
+        cal = bytes.fromhex(isolated.gen.rule_id(base))
+        edges = sha3_512(domain+b"edges/v1"+cal+bytes.fromhex("".join(ids))).digest()
+        follow = sha3_512(domain+b"follow/v1"+edges+raw).digest()
+        expected = sha3_512(domain+b"restart/v1"+follow+struct.pack("<3Q",4,8,10)).hexdigest()
+        self.assertEqual(isolated.isolated_id(full), expected)
+        self.assertNotEqual(isolated.isolated_id(dict(full, edge_commitments=ids[::-1])), expected)
+        with self.assertRaises(ValueError):
+            isolated.gen.rule_id(full)
+        for patch in [dict(genesis=isolated.tb.GENESIS), dict(edge_commitments=ids[:2]),
+                      dict(edge_commitments=ids[:2]+ids[:1]), dict(receipt_calendar=False),
+                      dict(follow_plan=raw.hex().upper()), dict(follow_plan=raw.hex()[:-2]),
+                      dict(follow_plan=None)]:
+            with self.assertRaises(ValueError):
+                isolated.isolated_id(dict(full, **patch))
+        for index, value in [(1,0), (2,268), (3,0), (4,2), (25,287), (26,2**64-1)]:
+            changed = words.copy()
+            changed[index] = value
+            with self.assertRaises(ValueError):
+                isolated.follow_bytes(struct.pack("<8s37Q", b"TB1FPL01", *changed).hex())
+
+    def test_unsigned_edge_descriptor_reopen(self):
+        import struct
+        fixture = IsolatedRuleTest()
+        fixture.setUp()
+        before = fixture.summary
+        windows = [v for n in (269, 285, 288) for v in (n, n+3, 2, 1, *([0]*8))]
+        edge = dict(edge_commitments=["01"*64, "02"*64, "03"*64],
+                    follow_plan=struct.pack("<8s37Q", b"TB1FPL01", 7, *windows).hex())
+        restart = dict(normal_until_offset=4, from_offset=8, until_offset=10)
+        rules = isolated.descriptor(before, "03"*32, fixture.trial, 141, restart=restart, edge=edge)
+        binding = dict(rules=rules, id=isolated.isolated_id(rules), inputSha256=sha256(isolated.canonical(rules)).hexdigest())
+        after = dict(before, tb1Generation=binding, consensusParamsId="06"*32, consensusScheduleId="07"*32)
+        isolated.compare(before, rules, after)
+        with self.assertRaises(ValueError):
+            isolated.compare(before, dict(rules, edge_commitments=edge["edge_commitments"][::-1]), after)
+        with self.assertRaises(ValueError):
+            isolated.compare(dict(before, consensusParamsId="08"*32), rules, after)
+        with self.assertRaises(ValueError):
+            isolated.descriptor(before, "03"*32, fixture.trial, 141, edge=edge)
