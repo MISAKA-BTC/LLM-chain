@@ -6108,3 +6108,7 @@ G5/G6専用の新規日程案で別途、各32組の公開遅延と後続予約�
 ### 有償提出の候補DAAの再照合
 
 新規予約のcheck_follow_on_clockで計算の前後に親・virtual DAA・import epochと読取世代を照合。同じ親でDAAだけ進むケースを含め不一致はWouldBlock。edge36/meta/check.logでcoreテスト構成の型検査成功。edge36/check.rsは実装から照合部分を抽出し、固定、古い／未来の候補、途中の親・DAA・epoch・世代変更、読取不能を模擬した9件成功。通常workerへの接続・送信・公開実証を含まない。
+
+### G14・FinalのCLI送信直前の同一親での進行
+
+paid_submission.rsの各メンバー送信前にworker_sinkが破棄していた同じRPC応答のvirtual_daa_scoreを使用。審査済みDAAとテンプレートDAA、最終DAG応答の親・DAAを照合し、不一致なら署名原本の再照合に戻す。RPC回数は不変。edge37/test.logで抽出1試験（正常とテンプレート前後、DAG前後、親交代）成功、meta.logで既存依存に対するCLIバイナリ構成の型検査成功。照合後の競合は台帳で判定。新規予約の受理証跡を渡すworker統合・実送信は未確認。

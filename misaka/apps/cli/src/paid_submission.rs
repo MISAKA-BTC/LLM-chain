@@ -3375,8 +3375,8 @@ fn await_panel_clock(
 
 // G14 and Final review is bound to the Court state and candidate DAA.
 // Blue may advance independently. Never substitute the quote expiry here.
-fn check_claim_send_clock(reviewed: (Hash64, u64), current: (Hash64, u64)) -> CliResult {
-    if reviewed != current {
+fn check_claim_send_clock(reviewed: (Hash64, u64), template_daa: u64, current: (Hash64, u64)) -> CliResult {
+    if reviewed.1 != template_daa || reviewed != current {
         return Err(carrier_unconfirmed("G14 or Final parent or DAA changed before submission; reconcile the saved signed group"));
     }
     Ok(())
@@ -4089,7 +4089,9 @@ async fn submit_connected(
         // group must return through selected-carrier reconciliation on retry.
         if let Some((header, marker, reviewed_daa)) = &claim_review {
             let (_, current_daa) = lifecycle_inclusion_clock(node, header, marker).await?;
-            check_claim_send_clock((header.hash, *reviewed_daa), (worker_sink(node).await?, current_daa))?;
+            // The virtual clock can advance without a sink change after template retrieval.
+            let dag = worker_dag(node).await?;
+            check_claim_send_clock((header.hash, *reviewed_daa), current_daa, (dag.sink, dag.virtual_daa_score))?;
         }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
@@ -4183,9 +4185,12 @@ mod tests {
         let parent = Hash64::from_bytes([1; 64]);
         let other = Hash64::from_bytes([2; 64]);
         let reviewed = (parent, 1553);
-        assert!(check_claim_send_clock(reviewed, reviewed).is_ok());
+        assert!(check_claim_send_clock(reviewed, 1553, reviewed).is_ok());
+        for template in [1552, 1554] {
+            assert_eq!(check_claim_send_clock(reviewed, template, reviewed).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        }
         for changed in [(parent, 1554), (parent, 1552), (other, 1553)] {
-            assert_eq!(check_claim_send_clock(reviewed, changed).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+            assert_eq!(check_claim_send_clock(reviewed, 1553, changed).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
         }
     }
 
