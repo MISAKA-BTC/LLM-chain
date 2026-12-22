@@ -17,7 +17,7 @@ from testnet12_tb1_isolated_holders import tb
 carrier = progress.carrier
 NODES = 8
 COINBASE = '01' + '00'*19
-LIFECYCLE = '4b' + '00'*19
+LIFECYCLE = progress.LIFECYCLE
 # Initial paid recovery and the ordinary isolated v4 Holder packets.
 TAGS = frozenset('TB1RCV03 TB1KEY02 TB1CHO01 TB1RDY03 TB1VSP03 TB1CRF01 TB1HCR01 '
                  'TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01 TB1CRT01 TB1PCF01'.split())
@@ -76,6 +76,8 @@ def _transaction(tx):
     meta = tx['verboseData']
     require(txid == meta['transactionId'] and signed == meta['hash'], 'different transaction ID or signed hash')
     tag = carrier.raw(tx['payload'])[:8].decode('ascii')
+    if tag == 'TB1RDY03':
+        require(progress.is_ready(tx), 'expected common Ready carrier')
     keys = progress.inputs(tx)
     require(tx['subnetworkId'] == LIFECYCLE and tag in TAGS and keys and len(set(keys)) == len(keys)
             and all(entry['signatureScript'] for entry in tx['inputs']), 'expected signed isolated TB1 carrier')
@@ -239,11 +241,18 @@ class Fleet:
         require(all(key.split(':')[0] not in seen for key in spent), 'dependent batch inputs')
         return seen, spent, set(pools[0])
 
-    def pending(self, before, expected=None, *, anchor=None):
+    def pending(self, before, expected=None, *, anchor=None, frozen_ready=None):
         """Return the hub batch in ID order, or None when all eight pools are empty."""
         require(self.fleet(synced=True) == before, 'different parent before batch')
         seen, spent, hub = self._observed()
-        if set(seen) != hub:
+        if frozen_ready is not None:
+            # Keep cross-peer conflict and witness checks above. A late leaf
+            # must not hold up a permit that cannot include it.
+            require(all(txid not in seen or seen[txid] == row for txid, row in frozen_ready.items()),
+                    'changed permitted Ready batch')
+            require(frozen_ready.keys() <= hub, 'missing requested heartbeat transaction')
+            seen = {txid: seen[txid] for txid in frozen_ready}
+        elif set(seen) != hub:
             raise PendingPropagation('TB1 transaction not yet at hub')
         if expected is not None:
             require({k: row['signedHash'] for k, row in seen.items()} == expected, 'unexpected TB1 batch')
@@ -273,6 +282,8 @@ class Fleet:
             wire = role_key_choice(before, request['transactions'])
             require(wire is not None and progress.canonical(request['roleKeyChoice']) == progress.canonical(wire),
                     'different ROLE key choice')
+        if 'readyBatchPermit' in request or all(row['tag'] == 'TB1RDY03' for row in planned.values()):
+            progress.check_ready_permit(before, request, request['transactions'])
 
         def inspect(peer):
             body = _selected_body(peer, child)

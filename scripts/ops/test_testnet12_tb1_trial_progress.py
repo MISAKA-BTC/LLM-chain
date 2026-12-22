@@ -12,6 +12,7 @@ import testnet12_tb1_trial_progress as trial
 GENESIS = '1'*128
 ORIGIN = 1_000_000
 IDS = ['hub', 'leaf1', 'leaf2', 'leaf3']
+READY_PAYLOAD = (b'TB1RDY03' + (64).to_bytes(4, 'big') + bytes(200 + 4627)).hex()
 
 
 def save(path, value):
@@ -127,7 +128,11 @@ class ProgressTests(unittest.TestCase):
         if nxt == self.stamp:
             return
         self.assertEqual(nxt, self.stamp + 120_000)
-        if self.pending_tx:
+        if self.pending_tx and trial.is_ready(self.pending_tx):
+            row = dict(transactionId=self.txid, signedHash=self.pending_tx['verboseData']['hash'])
+            self.assertEqual(trial.document(self.permit), dict(readyBatchSink=self.sink, daa=self.virtual,
+                                                              transactionId=self.txid, readyBatch=[row]))
+        elif self.pending_tx:
             self.assertEqual(trial.document(self.permit), dict(sink=self.sink, daa=self.virtual, transactionId=self.txid))
         else:
             self.assertEqual(trial.document(self.permit), dict(coinbaseOnlySink=self.sink, daa=self.virtual))
@@ -215,6 +220,26 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(self.stamp, stamp)
         self.groups[self.sink].remove(self.txid)
         with self.assertRaisesRegex(ValueError, 'commitment'):
+            self.carry(receipt=True)
+
+    def test_single_ready_permit_is_exact_and_revalidated_at_receipt(self):
+        self.submitted()
+        tx = self.pending_tx
+        tx.update(subnetworkId=trial.LIFECYCLE, payload=READY_PAYLOAD)
+        self.txid = trial.carrier.transaction_hash(tx, identifier=True)
+        tx['verboseData'] = dict(transactionId=self.txid, hash=trial.carrier.transaction_hash(tx))
+        for peer in self.peers:
+            peer.pool[0]['transaction'] = deepcopy(tx)
+        result = self.carry()
+        self.assertEqual(result['state'], 'IncludedAcceptanceUnconfirmed')
+        self.assertFalse(self.permit.exists())
+        self.advance(target=3)
+        self.assertEqual(self.carry(receipt=True)['state'], 'Accepted')
+        attempt = self.directory / f'carry-{self.origin_parent}.json'
+        req = trial.document(attempt)
+        req['readyBatchPermit']['readyBatch'][0]['signedHash'] = 'a'*128
+        save(attempt, req)
+        with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
             self.carry(receipt=True)
 
     def test_wrong_signed_body_even_with_expected_txid(self):

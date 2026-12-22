@@ -149,6 +149,109 @@ class PassTest(TestCase):
         self.fx.nodes[0].pool = [fixtures.entry(i, tag='TB1KEY02') for i in indices]
         return [entry['transaction'] for entry in self.fx.nodes[0].pool]
 
+    def ready(self, *indices):
+        self.fx.nodes[0].pool = [fixtures.entry(i, tag='TB1RDY03') for i in indices]
+        return [entry['transaction'] for entry in self.fx.nodes[0].pool]
+
+    def test_ready_anchor_subset_and_late_arrivals_are_reviewed_again_next_pass(self):
+        first, second = self.ready(4, 3)
+        anchor = first['verboseData']['transactionId']
+        def tick(stop):
+            wire = prog.document(self.path)
+            rows = sorted([dict(transactionId=tx['verboseData']['transactionId'], signedHash=tx['verboseData']['hash'])
+                           for tx in (first, second)], key=lambda r: r['transactionId'])
+            self.assertEqual(wire, dict(readyBatchSink=self.row['sink'], daa=self.row['virtual'],
+                                        transactionId=anchor, readyBatch=rows))
+            self.assertEqual(prog.document(self.directory / f"request-{self.row['sink']}.json")['request']['readyBatchPermit'], wire)
+            self.fx.nodes[-1].pool = [fixtures.entry(5, tag='TB1RDY03')]
+            with patch.object(passes.time, 'sleep', side_effect=AssertionError('waited for late arrival')):
+                self.assertFalse(stop())
+                self.ready(4, 3, 5)
+                self.assertFalse(stop())
+            self.assertEqual(prog.document(self.path), wire)
+            self.assertEqual(len(self.calls), 1)
+            self.submit([first])
+        before = self.row
+        self.row, req = self.advance(tick, lambda point: self.fleet.pending(point, anchor=anchor))
+        deferred = self.ready(3, 5)
+        self.assertFalse(list(self.directory.glob('expanded-*')))
+        child, next_req = self.advance(lambda stop: self.submit(deferred))
+        self.assertEqual(self.calls, [before['sink'], self.row['sink']])
+        self.assertEqual(set(self.fleet.inclusion(self.row, child, next_req)['included']),
+                         {tx['verboseData']['transactionId'] for tx in deferred})
+        report = self.fleet.receipts(before, self.row, req, child)
+        self.assertEqual(report['included'], [anchor])
+        self.assertEqual(report['notIncluded'], [second['verboseData']['transactionId']])
+        self.assertEqual({item['state'] for item in report['transactions']}, {'Accepted', 'NotIncluded'})
+        self.assertEqual(len(report['transactions']), 2)
+        self.assertFalse(report['resendAuthorized'])
+
+    def test_ready_native_wins_before_poll_cannot_carry_unlisted_original(self):
+        first, = self.ready(3)
+        def tick(stop):
+            late = self.ready(3, 4)[1]
+            self.submit([first, late])
+        with self.assertRaisesRegex(ValueError, 'unexpected or changed'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.directory.glob('expanded-*')))
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(tick)
+
+    def test_ready_replacement_keeps_wire_live_through_native_recheck(self):
+        expected = f'{self.fx.blue + 1:0128x}'
+        issued = []
+        def tick(stop):
+            if len(self.calls) == 1:
+                self.ready(3)
+                self.assertTrue(stop())
+                return
+            self.gate_check()
+            req = prog.document(self.directory / f"replacement-{self.row['sink']}.json")['request']
+            self.assertEqual(len(req['readyBatchPermit']['readyBatch']), 1)
+            issued.append((self.path.stat().st_ino, req['readyBatchPermit']))
+            self.fx.recorded(dict(parent=self.row['sink'], sink=expected))
+        def finish(_):
+            self.assertEqual([(self.path.stat().st_ino, prog.document(self.path))], issued)
+            self.fx.child(self.ready(3))
+        with patch.object(passes.time, 'sleep', finish):
+            child, req = self.advance(tick)
+        self.assertEqual(child['sink'], expected)
+        self.assertEqual(req['readyBatchPermit'], issued[0][1])
+        self.assertFalse(self.path.exists())
+
+    def test_oversize_ready_batch_never_falls_back_to_anchor(self):
+        self.ready(*range(17))
+        with self.assertRaisesRegex(ValueError, 'invalid Ready batch'):
+            self.advance(lambda stop: self.fail('unexpected grant'))
+        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.directory.glob('request-*')))
+
+    def test_ready_witness_change_before_native_submission_is_fatal(self):
+        self.ready(3, 4)
+        def tick(stop):
+            self.fx.nodes[0].pool[0] = fixtures.entry(3, tag='TB1RDY03', witness='abcd')
+            stop()
+        with self.assertRaisesRegex(ValueError, 'changed permitted Ready batch'):
+            self.advance(tick)
+
+    def test_ready_partial_selection_keeps_original_witness_across_restart(self):
+        first, _ = self.ready(3, 4)
+        anchor = first['verboseData']['transactionId']
+        self.row, _ = self.advance(lambda stop: self.submit([first]),
+                                   lambda point: self.fleet.pending(point, anchor=anchor))
+        self.fx.nodes[0].pool = [fixtures.entry(4, tag='TB1RDY03', witness='abcd')]
+        with self.assertRaisesRegex(ValueError, 'changed deferred Ready original'):
+            self.advance(lambda stop: self.fail('replaced a deferred Ready original'))
+        self.assertFalse(self.path.exists())
+        self.assertFalse((self.directory / f"request-{self.row['sink']}.json").exists())
+
+    def test_ready_child_must_contain_anchor_even_if_other_original_is_authorized(self):
+        first, other = self.ready(3, 4)
+        anchor = first['verboseData']['transactionId']
+        with self.assertRaisesRegex(ValueError, 'permit transaction absent'):
+            self.advance(lambda stop: self.submit([other]), lambda point: self.fleet.pending(point, anchor=anchor))
+
     def test_role_key_choice_follows_one_signed_original_and_rechecks_each_remainder(self):
         keys = self.keys(4, 3, 5, 6)
         history = []

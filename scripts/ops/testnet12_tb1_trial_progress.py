@@ -32,10 +32,33 @@ from testnet12_tb1_continuous_setup import decode, read
 
 START = re.compile(rb'\[test-clock\] isolated simulated wall clock starts at (\d+); monotonic timers remain real')
 ACK = re.compile(rb'\[private-historical-clock\] requested_ms=(\d+) observed_ms=(\d+)')
+LIFECYCLE = '4b' + '00'*19
 
 
 def document(path):
     return decode(read(path, private=True))
+
+
+def ready_batch_permit(before, rows, anchor):
+    """Bind every reviewed Ready original, even when the template includes only the anchor."""
+    require(rows, 'empty Ready batch')
+    if not all(row['tag'] == 'TB1RDY03' for row in rows):
+        return None
+    items = [{k: row[k] for k in ('transactionId', 'signedHash')} for row in rows]
+    ids = [item['transactionId'] for item in items]
+    require(len(items) <= 16 and digest64(before['sink']) and uint(before['virtual'])
+            and all(digest64(value) for item in items for value in item.values())
+            and ids == sorted(set(ids)) and anchor in ids
+            and len({item['signedHash'] for item in items}) == len(items), 'invalid Ready batch')
+    return dict(readyBatchSink=before['sink'], daa=before['virtual'], transactionId=anchor, readyBatch=items)
+
+
+def check_ready_permit(before, request, rows):
+    expected = ready_batch_permit(before, rows, request['transactionId'])
+    wire = canonical(expected)
+    require(expected is not None and canonical(request.get('readyBatchPermit')) == wire,
+            'different Ready batch permit')
+    return wire
 
 
 @contextmanager
@@ -201,6 +224,17 @@ def non_orphan(entry):
     return entry.get('is_orphan') is False and 'isOrphan' not in entry
 
 
+def is_ready(tx):
+    if tx['subnetworkId'] != LIFECYCLE:
+        return False
+    payload = carrier.raw(tx['payload'])
+    if not payload.startswith(b'TB1RDY03'):
+        return False
+    require(len(payload) == 8 + 204 + 4627 and payload[8:12] == (64).to_bytes(4, 'big'),
+            'invalid common Ready packet')
+    return True
+
+
 def pending(peers, parent, txid):
     # The Rust transactionId filter requires presence, but allows other pool
     # entries in the same template. Check the isolated fleet including orphans.
@@ -232,7 +266,11 @@ def pending(peers, parent, txid):
                 and carrier.verify_body(body, parent, meta['transactionIds'][0], body['transactions'][0]['verboseData']['hash'])
                 and all(set(keys).isdisjoint(inputs(t)) for t in body['transactions']),
                 'selected parent already contains transaction or conflicting inputs')
-    return dict(transactionId=txid, signedHash=signed, inputs=keys)
+    row = dict(transactionId=txid, signedHash=signed, inputs=keys)
+    if is_ready(tx):
+        require(all(entry['signatureScript'] for entry in tx['inputs']), 'unsigned Ready transaction')
+        row['tag'] = 'TB1RDY03'
+    return row
 
 
 def inclusion(peer, before, child, request):
@@ -247,6 +285,9 @@ def inclusion(peer, before, child, request):
             and meta['transactionIds'] == [t['verboseData']['transactionId'] for t in txs]
             and meta['transactionIds'][1] == txid and inputs(txs[1]) == request['inputs']
             and carrier.verify_body(body, source, txid, request['signedHash']), 'wrong selected transaction body')
+    if 'readyBatchPermit' in request or request.get('tag') == 'TB1RDY03':
+        require('readyBatchPermit' in request and is_ready(txs[1]), 'missing Ready permit or carrier')
+        check_ready_permit(before, request, [request])
 
 
 class Progress:
@@ -320,6 +361,8 @@ class Progress:
 
     def beat(self, before, steps, request=None):
         txid = request['transactionId'] if request else None
+        ready = request and request.get('tag') == 'TB1RDY03'
+        wire = check_ready_permit(before, request, [request]) if ready else None
         attempt = self.directory/f"carry-{before['sink']}.json"
         journal = self.path.with_suffix('.submitted-child')
 
@@ -337,7 +380,8 @@ class Progress:
             self.check()
         else:
             require(not os.path.lexists(attempt), 'transaction attempt on this parent requires reconciliation')
-        with permit(self.path, before, txid):
+        grant = linked_permit(self.path, wire) if ready else permit(self.path, before, txid)
+        with grant:
             for step in range(steps):
                 target = self.stamp + HEARTBEAT_INTERVAL_MS
                 # The private Rust clock also enforces the original 100x wall ceiling.
@@ -372,8 +416,13 @@ class Progress:
                     break
             else:
                 raise TimeoutError('clock step limit reached without a selected child')
-        # Once the native miner records a solution, revoke the transaction
-        # permit before waiting for selection. Do not request another slot.
+            # Native rechecks the frozen Ready permit after journaling.
+            while ready and current == before:
+                require(read(self.path, private=True) == wire and submitted(), 'changed Ready permit or journal')
+                current = self.fleet()
+                if current == before:
+                    time.sleep(.1)
+        # Ordinary permits are withdrawn before waiting for selection.
         while current == before:
             current = self.fleet()
             if current == before:
@@ -411,6 +460,8 @@ class Progress:
             require(point['sink'] == parent and point['virtual'] == virtual, 'different selected parent or virtual DAA')
             require(not os.path.lexists(attempt), 'transaction permit already attempted for this parent')
             request = dict(scope, **pending(self.peers, parent, txid))
+            if request.get('tag') == 'TB1RDY03':
+                request['readyBatchPermit'] = ready_batch_permit(before, [request], txid)
             require(signed_hash is None or request['signedHash'] == signed_hash, 'different expected signed hash')
             require(self.fleet(synced=True) == point, 'parent changed during pool inspection')
             child = self.beat(point, steps, request)

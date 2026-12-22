@@ -15,7 +15,8 @@ trial = batch.progress
 
 def transaction(index, witness='1234', tag='TB1VSP03'):
     tx = fixtures.transaction(sequence=index, witness=witness)
-    tx.update(subnetworkId=batch.LIFECYCLE, payload=tag.encode().hex()+'01', mass=25)
+    payload = fixtures.READY_PAYLOAD if tag == 'TB1RDY03' else tag.encode().hex()+'01'
+    tx.update(subnetworkId=batch.LIFECYCLE, payload=payload, mass=25)
     tx['inputs'][0]['previousOutpoint']['index'] = index
     tx['verboseData'] = dict(transactionId=batch.carrier.transaction_hash(tx, identifier=True),
                              hash=batch.carrier.transaction_hash(tx))
@@ -170,6 +171,52 @@ class TrialFleet(TestCase):
                         dict(wire, roleKeys=wire['roleKeys'][::-1]), dict(wire, transactionId=second['transactionId'])):
             with self.assertRaisesRegex(ValueError, 'different ROLE key'):
                 self.fleet.inclusion(self.before, child, dict(req, roleKeyChoice=changed))
+
+    def test_ready_wire_requires_ordered_unique_originals_and_anchor(self):
+        malformed_tx = transaction(3, tag='TB1RDY03')
+        malformed_tx['payload'] = malformed_tx['payload'][:-2]
+        malformed_tx['verboseData'] = dict(transactionId=batch.carrier.transaction_hash(malformed_tx, identifier=True),
+                                           hash=batch.carrier.transaction_hash(malformed_tx))
+        with self.assertRaisesRegex(ValueError, 'invalid common Ready packet'):
+            batch._transaction(malformed_tx)
+        rows = sorted([batch._transaction(transaction(i, tag='TB1RDY03')) for i in range(16)],
+                      key=lambda row: row['transactionId'])
+        anchor = rows[-1]['transactionId']
+        wire = trial.ready_batch_permit(self.before, rows, anchor)
+        self.assertEqual(len(wire['readyBatch']), 16)
+        self.assertLessEqual(len(trial.canonical(wire)), 6144)
+        for malformed in ([], rows[::-1], rows[:-1], [rows[-1]]*2,
+                          [dict(rows[0], signedHash=rows[-1]['signedHash']), *rows[1:]],
+                          [dict(rows[0], signedHash='0'*128), *rows[1:]]):
+            with self.assertRaisesRegex(ValueError, 'Ready batch'):
+                trial.ready_batch_permit(self.before, malformed, anchor)
+        self.assertIsNone(trial.ready_batch_permit(self.before, [dict(rows[0], tag='TB1KEY02'), *rows[1:]], anchor))
+
+    def test_ready_receipts_recheck_frozen_permit_and_anchor(self):
+        for node in self.nodes:
+            node.pool = [entry(i, tag='TB1RDY03') for i in (3, 4)]
+        req = self.fleet.pending(self.before)
+        rows = req['transactions']
+        wire = trial.ready_batch_permit(self.before, rows, req['transactionId'])
+        req['readyBatchPermit'] = wire
+        child = self.child([e['transaction'] for e in self.nodes[0].pool])
+        with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+            self.fleet.inclusion(self.before, child, {k: v for k, v in req.items() if k != 'readyBatchPermit'})
+        other = rows[-1]['transactionId']
+        for invalid in (None, dict(wire, daa=True), dict(wire, readyBatchSink=child['sink']),
+                        dict(wire, transactionId=other), dict(wire, extra=1),
+                        dict(wire, readyBatch=wire['readyBatch'][::-1]),
+                        dict(wire, readyBatch=wire['readyBatch'][:1])):
+            with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+                self.fleet.inclusion(self.before, child, dict(req, readyBatchPermit=invalid))
+        accepted = self.child([])
+        with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+            self.fleet.receipts(self.before, child, dict(req, transactionId=other), accepted)
+        with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+            self.fleet.receipts(self.before, child, dict(req, transactions=[rows[0], dict(rows[1], tag='TB1KEY02')]), accepted)
+        changed = [dict(rows[0], signedHash='a'*128), rows[1]]
+        with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+            self.fleet.receipts(self.before, child, dict(req, transactions=changed), accepted)
 
     def retained_payments(self):
         points = {self.before['blue']: self.before}

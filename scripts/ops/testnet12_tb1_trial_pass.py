@@ -2,10 +2,10 @@
 
 Keep the existing source, fee, signed original and template checks in
 proposal(row). It may be called again when additional signed originals
-arrive under the same permit. A ROLE key choice freezes all candidates before
-publication. Its transactionId is the initial template hint; only the signed
-original in inclusion()['included'] was carried. Other permits keep their
-original anchor. Keep the session deadline, clock, worker and stop checks in
+arrive under the same permit. Ready batches and ROLE key choices freeze their
+signed originals before publication. A ROLE key choice permits one original.
+A Ready child must contain the initial anchor and may carry other listed
+originals. Keep the session deadline, clock, worker and stop checks in
 guard(). tick(stop) waits for the original wall ceiling, calls stop() before
 moving the clock, then advances one bounded interval, synchronizes all clocks
 and waits for the miner. The caller retains the same clock across cancellation.
@@ -68,6 +68,9 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         require(prog.read(file, private=True) == retained[file], 'incomplete pass intent')
 
     def seal(batch):
+        ready = prog.ready_batch_permit(before, batch['transactions'], batch['transactionId'])
+        if ready:
+            return dict(deepcopy(batch), readyBatchPermit=ready)
         choice = role_key_choice(before, batch['transactions'])
         return dict(deepcopy(batch), roleKeyChoice=choice) if choice else batch
 
@@ -113,7 +116,10 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 same_parent()
             require(time.monotonic() < deadline, 'TB1 batch did not stabilize')
             try:
-                current = fleet.pending(before, anchor=anchor)
+                if active and 'readyBatchPermit' in batch:
+                    current = fleet.pending(before, anchor=anchor, frozen_ready=expected)
+                else:
+                    current = fleet.pending(before, anchor=anchor)
             except PendingPropagation:
                 # Pin even leaf-only originals while the hub catches up.
                 seen, _, _ = fleet._observed()
@@ -129,6 +135,9 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             if active and active():
                 return None
             remember(current['transactions'])
+            if active and 'readyBatchPermit' in batch:
+                require(dict(current, readyBatchPermit=batch['readyBatchPermit']) == batch, error)
+                return batch
             if active and 'roleKeyChoice' in batch:
                 # remember() rechecked every original. Keep the exact permit,
                 # even if another signed key reached the hub after publication.
@@ -162,8 +171,8 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 anchor = fresh['transactionId']
             batch = dict(fresh, transactionId=anchor)
 
-    def previous_role(point):
-        """Recover a choice or a single handover carrier without changing its original permit."""
+    def previous_carrier(point, *, include_partial_ready=False):
+        """Recheck uncarried originals and ROLE handovers without changing a permit."""
         require(digest64(point['parent']), 'invalid retained handover parent')
         previous = preceding = None
         for prefix in ('request', 'replacement'):
@@ -181,9 +190,11 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             if not prior_req:
                 continue
             rows = prior_req['transactions']
-            if 'roleKeyChoice' in prior_req or (point['transactions'] == 2 and len(rows) == 1
+            partial_ready = (include_partial_ready and 'readyBatchPermit' in prior_req
+                             and point['transactions'] < len(rows) + 1)
+            if partial_ready or 'roleKeyChoice' in prior_req or (point['transactions'] == 2 and len(rows) == 1
                     and rows[0]['tag'] in ('TB1KEY02', 'TB1HCR01', 'TB1CHO01')):
-                require(previous is None, 'ambiguous previous ROLE carrier')
+                require(previous is None, 'ambiguous previous carrier')
                 previous = (preceding, point, prior_req)
                 retained[file] = prog.canonical(data)
         return previous, preceding
@@ -196,18 +207,18 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 'missing direct ROLE handover acceptance')
 
     same_parent()
-    previous, preceding = previous_role(before)
+    previous, preceding = previous_carrier(before, include_partial_ready=True)
     if preceding and preceding.get('parent'):
         # A restart may have happened after the accepting child was selected
         # but before the previous pass checked its receipt. Do not skip it.
-        earlier, _ = previous_role(preceding)
+        earlier, _ = previous_carrier(preceding)
         if earlier:
             confirm_role(earlier, before)
             same_parent()
-    deferred_keys = {}
+    deferred_rows = {}
     if previous:
         included = fleet.inclusion(*previous)['included']
-        deferred_keys = {r['transactionId']: r for r in previous[2]['transactions']
+        deferred_rows = {r['transactionId']: r for r in previous[2]['transactions']
                          if r['transactionId'] not in included}
     cut = getattr(fleet, "role_freeze_cut", None)
     freeze = cut is not None and before["blue"] + 1 == cut[0]
@@ -229,9 +240,10 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         if freeze:
             require(any(r["tag"] == "TB1CRF01" and r["transactionId"] == req["transactionId"]
                         for r in req["transactions"]), "template does not carry required ROLE freeze")
-    if deferred_keys:
+    if deferred_rows:
         current = {r['transactionId']: r for r in req['transactions']} if req else {}
-        require(all(current.get(k) == v for k, v in deferred_keys.items()), 'missing or changed deferred ROLE key')
+        kind = 'Ready original' if 'readyBatchPermit' in previous[2] else 'ROLE key'
+        require(all(current.get(k) == v for k, v in deferred_rows.items()), f'missing or changed deferred {kind}')
     same_parent()
     persist(intent, dict(before=before, request=req))
     late = {}
@@ -362,7 +374,8 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             if active is not None:
                 inode, wire = active
                 require(os.path.samestat(inode, path.lstat()) and prog.read(path, private=True) == wire
-                        and submitted() == sealed, 'changed ROLE permit or submitted child')
+                        and submitted() == sealed, 'changed ROLE permit or submitted child'
+                        if 'roleKeyChoice' in req else 'changed Ready permit or submitted child')
             selected = fleet.fleet(synced=True)
             if selected != before:
                 return selected
@@ -380,12 +393,16 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
         guard()
-        if 'roleKeyChoice' in req:
-            wire = prog.canonical(req['roleKeyChoice'])
-            choice = role_key_choice(before, req['transactions'])
-            require(choice is not None and wire == prog.canonical(choice)
-                    and all(prog.read(file, private=True) == data for file, data in retained.items()),
-                    'changed ROLE key intent')
+        frozen = 'roleKeyChoice' in req or 'readyBatchPermit' in req
+        if frozen:
+            if 'readyBatchPermit' in req:
+                wire = prog.check_ready_permit(before, req, req['transactions'])
+            else:
+                wire = prog.canonical(req['roleKeyChoice'])
+                choice = role_key_choice(before, req['transactions'])
+                require(choice is not None and wire == prog.canonical(choice), 'changed ROLE key intent')
+            require(all(prog.read(file, private=True) == data for file, data in retained.items()),
+                    'changed frozen permit intent')
             grant = prog.linked_permit(path, wire)
         else:
             wire = prog.canonical(dict(sink=parent, daa=empty.daa, transactionId=anchor))
@@ -393,7 +410,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         with grant:
             inode = path.lstat()
             run(wire)
-            if 'roleKeyChoice' in req:
+            if frozen:
                 # Native submission checks this same permit after journaling.
                 # Keep it live without ticking, replacing the choice or retrying.
                 child = wait_for_selection((inode, wire))
@@ -417,7 +434,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             require(prog.document(empty.record) == dict(cancelEmpty=parent, daa=empty.daa), 'changed cancellation')
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
-    if previous:
+    if previous and 'readyBatchPermit' not in previous[2]:
         confirm_role(previous, child)
     guard()
     require(submitted() == sealed and not os.path.lexists(path)
