@@ -62,6 +62,26 @@ pub(super) fn advance(
     }
 }
 
+/// Pin admission to the candidate parent, even when another branch is
+/// locally preferred. Return the first accepting child and the subsequent
+/// blocks in forward replay order. Never read behind the handover.
+pub(super) fn admission_path(
+    carrier: Id, tip: Id, start: u64, mut read: impl FnMut(Id) -> io::Result<Step>,
+) -> io::Result<(Id, Vec<Id>)> {
+    let mut remaining = start.checked_add(1).ok_or_else(invalid)?;
+    let mut reverse = Vec::new();
+    let (_, child) = advance(Prior { carrier, child: None, base: 0 }, tip, |id| {
+        remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+        let step = read(id)?;
+        if id != carrier && step.parent != carrier {
+            reverse.push(id);
+        }
+        Ok(step)
+    })?;
+    reverse.reverse();
+    Ok((child, reverse))
+}
+
 /// Service clocks can finish before the paid transaction. Count only the
 /// remaining selected edges, with one read for the already pinned anchor.
 /// The next candidate must precede the exclusive Final end.
@@ -98,6 +118,25 @@ mod tests {
             _ => return Err(io::ErrorKind::NotFound.into()),
         };
         Ok(Step { parent: [id[0] - 1; 64], blue, daa })
+    }
+
+    #[test]
+    fn pinned_admission_replays_only_the_candidate_parent_branch() {
+        let path = |tip, start| admission_path([1; 64], [tip; 64], start, step);
+        assert_eq!(path(2, 1).unwrap(), ([2; 64], vec![]));
+        assert_eq!(path(4, 3).unwrap(), ([2; 64], vec![[3; 64], [4; 64]]));
+        assert!(path(1, 3).is_err());
+        assert!(path(2, 0).is_err());
+        assert!(path(5, 4).is_err());
+        let mut reads = 0;
+        assert!(admission_path([1; 64], [4; 64], 2, |id| { reads += 1; step(id) }).is_err());
+        assert_eq!(reads, 3);
+        let alternate = admission_path([1; 64], [4; 64], 3, |id| match id[0] {
+            3 => Ok(Step { parent: [8; 64], ..step(id)? }),
+            8 => step([2; 64]),
+            _ => step(id),
+        }).unwrap();
+        assert_eq!(alternate, ([8; 64], vec![[3; 64], [4; 64]]));
     }
 
     #[test]

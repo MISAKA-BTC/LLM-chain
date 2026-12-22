@@ -434,7 +434,7 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
-    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint),
+    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), None,
         |_, _, _| Ok((role, funding, paid, false)), |block| {
         Ok([occupied(block)?; 3])
     })
@@ -489,8 +489,6 @@ pub fn prepare_booking(
         state.tb1_edge_admission_open(s.predecessor)?;
         Ok(s.handover_block)
     })?;
-    let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
-    let child = initial::accepting_child(source, &path.removed, &path.added)?;
     // Use the selected path even when Blue jumps or DAA is stationary.
     // The earliest public VSS carrier is start_edges + 1. Bound the walk
     // before reading any unverified template's full history.
@@ -498,9 +496,10 @@ pub fn prepare_booking(
     if start == 0 || start >= request.role.max_edges || request.role.max_edges > 1_000_000 {
         return Err(invalid());
     }
-    let elapsed = cursor::submission_parent((child.as_bytes(), 0), tip.as_bytes(), start + 1,
-        |bytes| selected_step(native, child, bytes))?;
-    let mut projection = replay_lanes(params, native, tip, assignment, child, None,
+    let (child, path) = cursor::admission_path(source.as_bytes(), tip.as_bytes(), start,
+        |bytes| selected_step(native, source, bytes))?;
+    let elapsed = u64::try_from(path.len()).map_err(|_| invalid())?;
+    let mut projection = replay_lanes(params, native, tip, assignment, Hash64::from_bytes(child), None, Some(&path),
         |receipt, opening, base| request.resolve(params, receipt, opening, base, elapsed), |block| {
         role_occupancy(native, block, None)
     })?;
@@ -525,6 +524,7 @@ fn replay_lanes<'a>(
     assignment: Hash64,
     child: Hash64,
     prior: Option<super::book::branch::Snapshot>,
+    mut admission_path: Option<&[[u8; 64]]>,
     inputs: impl FnOnce(&AcceptedHandover, &handover::ScheduleOpening, u64)
         -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
@@ -580,11 +580,19 @@ fn replay_lanes<'a>(
     // Read bounded pages, stopping as soon as no cut can still be filled.
     // In particular there is no history scan from genesis on restart.
     while parent != tip && progress.pending() {
-        let path = native.get_virtual_chain_from_block(parent, Some(64)).map_err(io::Error::other)?;
-        if !path.removed.is_empty() || path.added.is_empty() || path.added.len() > 64 {
-            return Err(invalid());
-        }
-        for id in path.added {
+        let page = if let Some(rest) = admission_path {
+            if rest.is_empty() { return Err(invalid()); }
+            let (page, tail) = rest.split_at(rest.len().min(64));
+            admission_path = Some(tail);
+            page.iter().copied().map(Hash64::from_bytes).collect::<Vec<_>>()
+        } else {
+            let path = native.get_virtual_chain_from_block(parent, Some(64)).map_err(io::Error::other)?;
+            if !path.removed.is_empty() || path.added.is_empty() || path.added.len() > 64 {
+                return Err(invalid());
+            }
+            path.added.into_iter().collect()
+        };
+        for id in page {
             let block = native.get_block(id).map_err(io::Error::other)?;
             crate::palw_tb1::verify_accepted_body(&block, id).map_err(|_| invalid())?;
             if native.get_selected_parent_hash(id).map_err(io::Error::other)? != parent
@@ -606,6 +614,9 @@ fn replay_lanes<'a>(
                 break;
             }
         }
+    }
+    if admission_path.is_some_and(|rest| !rest.is_empty() || parent != tip) {
+        return Err(invalid());
     }
     if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -944,7 +955,7 @@ pub fn from_selected(
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()),
+    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()), None,
         |_, _, _| Ok((terms.role, funding, paid, false)), |block| {
         role_occupancy(native, block, freeze.as_ref())
     })?;
