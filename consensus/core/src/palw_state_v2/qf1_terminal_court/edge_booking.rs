@@ -541,6 +541,40 @@ impl Projection {
         self.check_view(native)
     }
 
+    /// Isolated preflight only. This digest cannot be passed to the exact
+    /// transaction approval path, nor does deriving it install any locks.
+    pub fn consistency_reservation_challenge(
+        &self, params: &crate::config::params::Params, native: &dyn ConsensusApi,
+        fees: &[anchor::fees::preflight::ConsistencyFee], total_cap: u64,
+    ) -> io::Result<anchor::consent::consistency::Challenge> {
+        self.check_admission_view(native)?;
+        let selected = self.receipt().selected;
+        if params.genesis.hash != selected.genesis || !carrier::enabled(params, selected.state_daa)
+            || params.palw_tb1_generation.is_none_or(|rules| rules.id() != selected.rules_id)
+        {
+            return Err(invalid());
+        }
+        let scopes = self.with_available_fees(native, |daa, available| {
+            self.consistency_fee_preflight(params, fees, total_cap, daa, available)
+        })?;
+        let mut result = None;
+        native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
+            if result.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
+            parent.tb1_edge_admission_open(selected.predecessor)?;
+            check_selected_inputs(parent, self.book(), selected.assignment, self.prior().prefix().base_edge, self.stored_terms()?)?;
+            let record = row(self)?;
+            let size = self.book().locked_inputs().len().checked_mul(64).and_then(|n| n.checked_add(10))
+                .and_then(|n| n.checked_add(record.len())).ok_or_else(invalid)?;
+            if !self.booking_fits(stored_charge(size).ok_or_else(invalid)?) { return Err(invalid()); }
+            result = Some(anchor::consent::consistency::Challenge::derive(
+                selected.state_block, selected.state_root, &record, fees, &scopes, total_cap,
+            )?);
+            Ok(())
+        })?;
+        self.check_admission_view(native)?;
+        result.ok_or_else(invalid)
+    }
+
     /// Compute this from the actual new admission, never a restored row.
     /// Each signer must independently approve its own limits and packets.
     pub fn reservation_challenge(&self, native: &dyn ConsensusApi, budget: &HolderBudget<'_>) -> io::Result<Challenge> {

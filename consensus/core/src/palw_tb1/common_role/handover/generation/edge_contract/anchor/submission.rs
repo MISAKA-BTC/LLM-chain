@@ -51,6 +51,15 @@ impl Projection {
 
     /// New reservations only. Retained duties can have already spent inputs.
     pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi, budget: super::fees::HolderBudget<'_>) -> io::Result<()> {
+        self.with_available_fees(native, |daa, available| self.check_funding_at(daa, budget, available))
+    }
+
+    // Both quotation modes must observe the same locks, import epoch and
+    // UTXO generation before and after reading the complete batch.
+    pub(crate) fn with_available_fees<T>(
+        &self, native: &dyn ConsensusApi,
+        inspect: impl FnOnce(u64, &mut dyn FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         self.check_view(native)?;
         let (tip, daa, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(|_| invalid())?;
@@ -65,7 +74,7 @@ impl Projection {
         };
         check()?;
         let locked: std::collections::HashSet<_> = locks.into_iter().collect();
-        let result = self.check_funding_at(daa, budget, |out| {
+        let result = inspect(daa, &mut |out| {
             if locked.contains(&out)
                 || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
             {

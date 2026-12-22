@@ -2,6 +2,8 @@
 //! unsigned output of prepare_holder_carrier_with_quote and the authorized
 //! payer and limits. This comparison neither authenticates the fee mandate
 //! nor prices a future payload, Job escrow, or a locked Original.
+pub mod consistency;
+pub mod preflight;
 use crate::{
     Hash64,
     constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION},
@@ -33,10 +35,41 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "TB1 ordinary fee reservation differs from selected input or quote")
 }
 
+fn check_coin(
+    point: TransactionOutpoint,
+    entry: &UtxoEntry,
+    daa: u64,
+    maturity: u64,
+    payer_address: Hash64,
+    fee: u64,
+    change: u64,
+    cap: u64,
+) -> io::Result<()> {
+    if crate::config::drill::palw_t12_public_genesis_txid_v1(&point.transaction_id)
+        || entry.block_daa_score > daa
+        || (entry.is_coinbase && !coinbase_spend_settled(entry.block_daa_score, daa, maturity, None))
+        || p2pkh_mldsa87_payload(&entry.script_public_key) != Some(payer_address)
+        || change == 0
+        || fee == 0
+        || fee > cap
+        || change.checked_add(fee) != Some(entry.amount)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl HolderQuote<'_> {
     /// One ordinary holder action. Aggregate and continuation limits remain
     /// the responsibility of the resident policy or the full booking.
-    pub fn check_action(self, owner: Hash64, point: TransactionOutpoint, entry: &UtxoEntry, daa: u64, maturity: u64) -> io::Result<()> {
+    pub fn check_action(
+        self,
+        owner: Hash64,
+        point: TransactionOutpoint,
+        entry: &UtxoEntry,
+        daa: u64,
+        maturity: u64,
+    ) -> io::Result<()> {
         let mut budget = HolderBudget { total_cap: self.cap, quotes: std::slice::from_ref(&self) };
         budget.consume(owner, point, entry, daa, maturity)?;
         budget.finish()
@@ -66,19 +99,12 @@ impl HolderBudget<'_> {
             || tx.payload.is_empty()
             || tx.gas != 0
             || tx.lock_time != 0
-            || crate::config::drill::palw_t12_public_genesis_txid_v1(&point.transaction_id)
-            || entry.block_daa_score > daa
-            || (entry.is_coinbase && !coinbase_spend_settled(entry.block_daa_score, daa, maturity, None))
-            || p2pkh_mldsa87_payload(&entry.script_public_key) != Some(quote.payer_address)
             || output.script_public_key != entry.script_public_key
             || output.value != quote.change
-            || quote.change == 0
-            || quote.fee == 0
-            || quote.fee > quote.cap
-            || quote.change.checked_add(quote.fee) != Some(entry.amount)
         {
             return Err(invalid());
         }
+        check_coin(point, entry, daa, maturity, quote.payer_address, quote.fee, quote.change, quote.cap)?;
         self.total_cap = self.total_cap.checked_sub(quote.fee).ok_or_else(invalid)?;
         self.quotes = rest;
         Ok(())

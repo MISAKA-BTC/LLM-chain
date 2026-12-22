@@ -1,5 +1,6 @@
 //! Payer consent to reserve a specific set of outputs. This never replaces
 //! a transaction witness or authorizes a different duty, refund or debit.
+pub mod consistency;
 use super::fees::HolderBudget;
 use crate::{
     Hash64,
@@ -78,18 +79,22 @@ impl Challenge {
     }
 
     pub fn verify(&self, consents: &[Consent<'_>]) -> io::Result<()> {
-        if self.payers.is_empty() || consents.len() != self.payers.len() { return Err(invalid()); }
-        for (address, consent) in self.payers.iter().zip(consents) {
-            if blake2b_512_address_payload(consent.key) != *address
-                || !crate::palw_tb1::signatures::verify(
-                    &MLDSA87VerificationKey::new(*consent.key), consent.signature, self.digest.as_byte_slice(), DOMAIN,
-                )
-            {
-                return Err(invalid());
-            }
-        }
-        Ok(())
+        verify_payers(&self.payers, self.digest, DOMAIN, consents)
     }
+}
+
+fn verify_payers(payers: &[Hash64], digest: Hash64, domain: &[u8], consents: &[Consent<'_>]) -> io::Result<()> {
+    if payers.is_empty() || consents.len() != payers.len() { return Err(invalid()); }
+    for (address, consent) in payers.iter().zip(consents) {
+        if blake2b_512_address_payload(consent.key) != *address
+            || !crate::palw_tb1::signatures::verify(
+                &MLDSA87VerificationKey::new(*consent.key), consent.signature, digest.as_byte_slice(), domain,
+            )
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
