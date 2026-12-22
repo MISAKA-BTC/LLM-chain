@@ -22,6 +22,7 @@ mod cursor;
 mod submission;
 pub mod request;
 pub mod fees;
+pub mod consent;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 handover provenance")

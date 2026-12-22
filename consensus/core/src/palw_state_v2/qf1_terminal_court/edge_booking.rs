@@ -6,7 +6,7 @@ use crate::{
     api::ConsensusApi,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     palw_tb1::common_role::handover::generation::edge_contract::{
-        anchor::{Projection, fees::HolderBudget},
+        anchor::{Projection, consent::{Challenge, Consent}, fees::HolderBudget},
         book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES, reopen::{Terms, MAX_BYTES}},
     },
 };
@@ -398,6 +398,17 @@ impl Projection {
         stored_charge(body.checked_add(HEADER)?)
     }
 
+    /// Compute this from the actual new admission, never a restored row.
+    /// Each signer must independently approve its own limits and packets.
+    pub fn reservation_challenge(&self, native: &dyn ConsensusApi, budget: &HolderBudget<'_>) -> io::Result<Challenge> {
+        self.check_admission_view(native)?;
+        self.check_new_funding(native, HolderBudget { quotes: budget.quotes, total_cap: budget.total_cap })?;
+        let selected = self.receipt().selected;
+        let challenge = Challenge::derive(selected.state_block, selected.state_root, &row(self)?, budget)?;
+        self.check_admission_view(native)?;
+        Ok(challenge)
+    }
+
     /// Offline integration check against a pinned parent. Exercise the real
     /// writer, journal, carriage decoder and both replay directions. Do not
     /// expose a writable state, candidate delta, or a new acceptance rule.
@@ -405,12 +416,13 @@ impl Projection {
         &self,
         native: &dyn ConsensusApi,
         budget: HolderBudget<'_>,
+        consents: &[Consent<'_>],
         parent: &PalwChainStateV2,
         params: &PalwStateParamsV2,
         extras: &PalwTransitionExtrasV1,
     ) -> io::Result<Hash64> {
         self.check_admission_view(native)?;
-        self.check_new_funding(native, budget)?;
+        self.reservation_challenge(native, &budget)?.verify(consents)?;
         let point = *parent.last_point().ok_or_else(invalid)?;
         let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
         let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;
