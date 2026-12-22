@@ -573,6 +573,25 @@ impl Projection {
         Ok(Hash64::from_bytes(hash.finalize().into()))
     }
 
+    /// Review the native template clock without inventing a block ID.
+    /// This is timing only, before template occupancy and signing checks.
+    pub fn next_role_clock(&self, native: &dyn ConsensusApi) -> io::Result<Option<(u64, u64, super::Status)>> {
+        self.check_view(native)?;
+        let role = &self.progress.role;
+        if role.status() != super::Status::Pending {
+            return Ok(None);
+        }
+        let tip = self.receipt.selected.state_block;
+        let expected = self.before.prefix().base_edge.checked_add(role.edges()).ok_or_else(invalid)?;
+        if self.service_cursor != (tip, expected) || !self.book.contains(self.receipt.selected.assignment.as_bytes()) {
+            return Err(invalid());
+        }
+        let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
+        let status = role.next_status(tip.as_bytes(), blue, daa, false).map_err(|_| invalid())?;
+        self.check_view(native)?;
+        Ok(Some((blue, daa, status)))
+    }
+
     /// Reconstruct the dealer set from the actual five phase headers.
     /// No historical Joint receipt or credit can be produced by this read.
     pub fn ready_dealers(&self, native: &dyn ConsensusApi, purpose: RecoveryPurpose) -> io::Result<Vec<usize>> {

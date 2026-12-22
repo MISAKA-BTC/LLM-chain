@@ -43,6 +43,12 @@ impl Cuts {
     }
 
     /// Store the actual header only after the clock accepts this edge.
+    /// The caller pins the real candidate clock and verifies marker ownership.
+    /// This read neither consumes a slot nor authenticates the Ready transcript.
+    pub fn next_status(&self, parent: [u8; 64], blue: u64, daa: u64, occupied: bool) -> Result<Status, Error> {
+        self.clock.next_status(parent, blue, daa, occupied)
+    }
+
     /// A failed floor or a lost freeze has no replacement on this branch.
     pub fn advance(&mut self, child: Header, occupied: bool) -> Result<Status, Error> {
         let status = self.clock.advance(child, occupied)?;
@@ -122,6 +128,36 @@ mod tests {
         for i in from..=to {
             assert_eq!(cuts.advance(row(i), false), Ok(Status::Pending));
             assert_eq!(cuts.positions(), None);
+        }
+    }
+
+    #[test]
+    fn template_review_matches_selected_freeze_without_advancing() {
+        let mut plan = lane();
+        plan.min_blue[5] = 168;
+        for (blue, daa, occupied, expected) in [
+            (167, 45, false, Status::Pending),
+            (168, 45, false, Status::TimingOnly),
+            (180, 45, false, Status::TimingOnly),
+            (180, 45, true, Status::OccupiedFreeze),
+            (180, 46, false, Status::Expired),
+        ] {
+            let mut cuts = new(plan);
+            prefix(&mut cuts, 1, 9);
+            let parent = row(9);
+            let phases = cuts.phase_positions();
+            assert_eq!(cuts.next_status(row(8).block, blue, daa, occupied), Err(Error::InvalidChild));
+            assert_eq!(cuts.next_status(parent.block, parent.blue, daa, occupied), Err(Error::InvalidChild));
+            assert_eq!(cuts.next_status(parent.block, blue, parent.daa - 1, occupied), Err(Error::InvalidChild));
+            assert_eq!(cuts.next_status(parent.block, blue, daa, occupied), Ok(expected));
+            assert_eq!(cuts.edges(), 9);
+            assert_eq!(cuts.phase_positions(), phases);
+            assert!(cuts.positions().is_none());
+            let child = Header { blue, daa, ..row(10) };
+            assert_eq!(cuts.advance(child, occupied), Ok(expected));
+            if expected != Status::Pending {
+                assert_eq!(cuts.next_status(child.block, blue + 1, daa, false), Err(Error::Terminal));
+            }
         }
     }
 

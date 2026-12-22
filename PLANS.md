@@ -6066,3 +6066,8 @@ next06/edge25 の results.log 3件、meta/check.log coreテスト構成型検査
 
 選択状態からの復元で全lifecycleを全用途の占有とした場合、正規のTB1CRF01自体がROLEをOccupiedFreezeにしていた。新規予約のfrom_selectedで、同じroundの保存済み凍結、元の選択親、単独の搬送取引、Ready cutとtermsの本文、直後の選択子での受理とrootを確認し、ROLE自身に限り競合から除く。EXEC・PANELの占有と外部の一般replayは維持。
 next06/edge26/meta/check.log はcoreテスト構成型検査成功、all.logは抽出66件成功（用途別の時計、合成160入力を含む）。実際の選択状態を使った新規予約の復元と送信は未検証。公開規則は未変更。現行の台帳書込側には引き続きBlue完全一致があり、新規契約の受付との整合と実証が必要。
+
+### 12月22日 22:00 JST　選択親の次候補と実観測の比較
+
+新契約のClockで候補の親・Blue・DAA・占有を読み取り専用で判定し、実観測でも同じ判定を使用する。Projectionでは親と予約者、確認済み選択辺、台帳世代、ネイティブ候補時計を確認。Holderの署名前観測に追加。候補の空きを仮定した時計判定のみで、署名や発効を許可しない。
+next06/edge27 のmeta/check.logはcoreテスト構成の型検査、all.logは抽出試験67件。compare.logは同じ合成G5/G6の160入力で全辺について有償2用途とROLEの予測・観測を比較。Holderの結合ビルドと実走は未実施。旧契約の完全一致を変更していない。新規受付にはprivate_tb1_close、CommonRoleFreeze::from_parent、qf1_terminal_courtの遷移、role_projection、template、CLI、資金予約と署名の同一契約への接続が必要。

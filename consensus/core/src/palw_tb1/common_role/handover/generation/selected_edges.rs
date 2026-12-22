@@ -150,19 +150,33 @@ impl Clock {
         if self.observed.get(&child.block).is_some_and(|old| *old != (child, occupied)) {
             return Err(Error::ConflictingObservation);
         }
+        let status = self.next_status(child.parent, child.blue, child.daa, occupied)?;
         self.observed.insert(child.block, (child, occupied));
         self.path.push(child.block);
-        self.status = self.evaluate(child, occupied);
+        self.status = status;
         Ok(self.status)
     }
 
-    fn evaluate(&self, child: Header, occupied: bool) -> Status {
-        let edge = self.edges();
-        if child.daa >= self.lane.release_daa {
+    /// Check a template before its block ID exists. Never retain a forecast.
+    /// The eventual observation also verifies header identity and replay.
+    pub(super) fn next_status(&self, parent: Hash64, blue: u64, daa: u64, occupied: bool) -> Result<Status, Error> {
+        if self.status != Status::Pending {
+            return Err(Error::Terminal);
+        }
+        let tip = self.observed[self.path.last().unwrap()].0;
+        if parent != tip.block || blue <= tip.blue || daa < tip.daa {
+            return Err(Error::InvalidChild);
+        }
+        let edge = self.edges().checked_add(1).ok_or(Error::InvalidChild)?;
+        Ok(self.evaluate(edge, blue, daa, occupied))
+    }
+
+    fn evaluate(&self, edge: u64, blue: u64, daa: u64, occupied: bool) -> Status {
+        if daa >= self.lane.release_daa {
             return Status::Expired;
         }
         if let Some(i) = self.cuts.iter().position(|&cut| cut == edge) {
-            if child.blue < self.lane.min_blue[i] {
+            if blue < self.lane.min_blue[i] {
                 return Status::BlueFloor;
             }
         }
@@ -170,8 +184,8 @@ impl Clock {
         // first eligible child, including the last allowed edge, exactly once.
         if edge >= self.earliest
             && edge > self.cuts[4]
-            && child.daa >= self.lane.freeze_from_daa
-            && child.blue >= self.lane.min_blue[5]
+            && daa >= self.lane.freeze_from_daa
+            && blue >= self.lane.min_blue[5]
         {
             return if occupied { Status::OccupiedFreeze } else { Status::TimingOnly };
         }

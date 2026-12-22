@@ -78,6 +78,7 @@ pub(super) fn observe(native: &dyn ConsensusApi, projection: &Projection, import
     let s = projection.receipt().selected;
     let progress = projection.progress();
     let round = projection.round(RecoveryPurpose::Role)?;
+    let next_role_clock = projection.next_role_clock(native)?;
     let (role, joint) = review(
         progress,
         || projection.ready_dealers(native, RecoveryPurpose::Role),
@@ -88,7 +89,7 @@ pub(super) fn observe(native: &dyn ConsensusApi, projection: &Projection, import
     let freeze = progress.role.positions().map(|positions| Hash64::from_bytes(positions[5].block));
     let paid = progress.paid.as_ref().map(|p| p.as_ref().map(|pair| pair.each_ref().map(Cuts::status)));
     kaspa_core::debug!(
-        "[palw-tb1-holder] unsigned edge review assignment={} tip={} role_round={round} role={:?} dealers={role:?} freeze_header={freeze:?} paid={paid:?} joint={joint:?}",
+        "[palw-tb1-holder] unsigned edge review assignment={} tip={} role_round={round} role={:?} dealers={role:?} freeze_header={freeze:?} next_role_clock={next_role_clock:?} paid={paid:?} joint={joint:?}",
         s.assignment,
         s.state_block,
         progress.role.status(),
