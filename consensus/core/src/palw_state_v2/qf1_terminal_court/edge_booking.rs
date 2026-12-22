@@ -223,6 +223,48 @@ impl PalwChainStateV2 {
     }
 }
 
+// The virtual bond/fee view is necessary for pricing, but does not enumerate
+// supplier change, unsettled escrows or MOE3 funding. Recheck the exact new
+// batches against the ledger at admission and on the successor side of replay.
+// Do not reprice retained inputs: a previous generation may have spent them.
+fn check_selected_inputs(
+    state: &PalwChainStateV2, book: &Book, assignment: Hash64, base: u64, terms: Terms,
+) -> io::Result<()> {
+    let mut points = std::collections::HashSet::new();
+    book.check_new_inputs(assignment.as_bytes(), base, terms, |_, id, index| {
+        let point = crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index);
+        if !points.insert(point) { return Err(invalid()); }
+        Ok(())
+    })?;
+    check_obligations(state, &points)
+}
+
+fn check_obligations(
+    state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+) -> io::Result<()> {
+    let route = state.kernel_route_state_v1().ok_or_else(invalid)?;
+    if points.is_empty() { return Err(invalid()); }
+    for &point in points {
+        let key = crate::palw_state_v2::moe3_award::funding_owner_key(point);
+        if state.qf1_supplier_input_reserved(point)
+            || state.bond(&PalwBondKeyV2(point)).is_some()
+            || state.external_payout_reserved(&point)?
+            || route.aux.contains_key(&(TABLE, key))
+        {
+            return Err(invalid());
+        }
+    }
+    // Scan each existing obligation index once, independent of batch size.
+    if state.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && points.contains(&e.funding_outpoint))
+        || state.gc2_native_locked_fee_outpoints()?.iter().any(|p| points.contains(p))
+        || state.fast_job_locked_fee_outpoints()?.iter().any(|p| points.contains(p))
+        || state.minimal_review_fee_locked_outpoints()?.iter().any(|p| points.contains(p))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result<(), PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("stale selected TB1 booking");
     let selected = projection.receipt().selected;
@@ -232,6 +274,10 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result
         return Err(bad());
     }
     let route = builder.state.kernel_route_state_v1().ok_or_else(bad)?;
+    check_selected_inputs(
+        &builder.state, projection.book(), selected.assignment, projection.prior().prefix().base_edge,
+        projection.stored_terms().map_err(|_| bad())?,
+    ).map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
     let raw = row(projection).map_err(|_| bad())?;
     if let Some(old) = current(route).map_err(|_| bad())? {
         let (ids, base, old_book) = decode(old).map_err(|_| bad())?;
@@ -260,7 +306,9 @@ pub(in crate::palw_state_v2) fn check_successor(
         if key != KEY { continue; }
         let raw = unframe(new).map_err(|_| bad())?;
         if !raw.starts_with(REPLAY_TAG) { continue; }
-        let (ids, _, _) = decode(raw).map_err(|_| bad())?;
+        let (ids, base, book, terms) = frame(raw).map_err(|_| bad())?;
+        check_selected_inputs(state, &book, ids[1], base, terms.ok_or_else(bad)?)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
         let initial = state.tb1_common_initial_recovery().map_err(|_| bad())?.ok_or_else(bad)?;
         let decision = state.tb1_generation_decision(ids[1]).map_err(|_| bad())?.ok_or_else(bad)?;
         let previous = old.as_ref().map(|bytes| unframe(bytes).and_then(decode).map(|(ids, _, _)| ids[1]))
@@ -352,6 +400,29 @@ mod tests {
         let a = fields[1].as_bytes();
         book.reserve(a, &[Slot { start: 501, end: 522, load: [1; 9] }], &[(a, 0)]).unwrap();
         (fields, book)
+    }
+
+    #[test]
+    fn selected_inputs_reject_supplier_and_award_locks_even_without_a_bond() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::tx::TransactionOutpoint;
+        let id = Hash64::from_u64_word;
+        let mut state = PalwChainStateV2::genesis();
+        let a = TransactionOutpoint::new(id(8), 0);
+        let b = TransactionOutpoint::new(id(8), 1);
+        let batch = std::collections::HashSet::from([a, b]);
+        assert!(check_obligations(&state, &batch).is_err());
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default()));
+        assert!(check_obligations(&state, &Default::default()).is_err());
+        assert!(check_obligations(&state, &batch).is_ok());
+        for key in [supplier_input_key(b), crate::palw_state_v2::moe3_award::funding_owner_key(b)] {
+            let row = (TABLE, key);
+            state.kernel_route.as_mut().unwrap().aux.insert(row.clone(), borsh::to_vec(&id(9)).unwrap());
+            assert!(check_obligations(&state, &batch).is_err());
+            assert!(check_obligations(&state, &std::collections::HashSet::from([a])).is_ok());
+            state.kernel_route.as_mut().unwrap().aux.remove(&row);
+            assert!(check_obligations(&state, &batch).is_ok());
+        }
     }
 
     #[test]

@@ -6230,3 +6230,9 @@ edge60/log4、after4、custody06/allocation-1797962718686537000。公開4台の�
 dafcc759dc上の隔離候補。replay_lanesの引継ぎ搬送ブロックの事後状態から、前任予約と同じ読取りでSelectedRangeReaderにより現存する全stage予約を取得する。SCHEDULE控除後、専用枠を上回ってCourtへ貸し出したcompute/transient Massを既存service_occupancyから算出して控除。登録済みの全予約が収まることも先に確認する。前任までのBlue・DAA別ピーク、係争中の保管、当代のReady・公開・保管を保護し、当代の交換4段階と凍結は新しい5区間の検査で数える。当代の欠落・重複、設定IDや受理点の不一致、上限超過では予約を進めない。既存の引継ぎ契約と公開設定に変更なし。
 
 edge62/probe.py、compile4、result。抽出試験7件合格（簡易入力の既存役務・保管・重複・受理点・Court貸出の2件、split_windowsの5件）。edge62/meta/check.logはrustc 1.93.0のcore試験構成の型検査成功。実台帳のCourt占有読取を含むリンク・実走は未実施。この変更は6軸のstage余力を求める処理。初回予約簿の全9軸・既存原資とmarkerの照合、新版での無人実走、公開G1の採択、公開Fenceと4台同一有償ClaimのFinalは引き続き未確認。公開操作なし。
+
+### 12月23日 03:15 JST　新規ROLE・有償予約の原資競合
+
+355f9c4333上の隔離候補。virtual側のpalw_v2_locked_bond_outpointsはBondと一部の手数料予約を返す。これだけではQF1供給者入力、未決済escrow、外部支払拘束、MOE3原資所有の確認にならない。edge_bookingの書込み直前と、REPLAY_TAG差分を順適用した後・逆適用する前の後継側で、新規ROLEと有償分の入力集合だけを選択台帳で照合する。供給者・Bond・外部支払・MOE3は出力番号込みのキーで照合し、未決済escrow、GC2、fast job、minimal reviewの手数料索引は各一回走査する。以前の世代の既使用入力を新規支払として再検査しない。旧形式と通常の手数料・成熟確認を保持。
+
+edge63/meta/check.logでcore試験構成の型検査成功。edge63/resultの最初の抽出試験はMOE3の所有者索引だけの試験入力が復元時に拒否された。edge63/check.rsとresult2では既存40577fb144依存を使って検査関数を抽出し、復元済みのQF1索引で同じ取引の別出力を区別して一括拒否・解放を確認し、孤立したMOE3索引は復元時に拒否することを別途確認（2件成功）。新規の内部状態直接試験は型検査のみ。正規のMOE3受賞を含む新版の実台帳、競合時の実運転、全9軸と初回予約、公開G1採択・Fence・同一Claimの4台Finalは未実証。公開操作なし。
