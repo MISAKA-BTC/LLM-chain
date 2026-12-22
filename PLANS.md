@@ -6244,3 +6244,9 @@ edge63/meta/check.logでcore試験構成の型検査成功。edge63/resultの最
 呼出元のなかったcheck_follow_on_clockをcheck_follow_on_candidateに変更。現在の選択親とroot、保存した予約の一致、同じ候補のBlue・DAA、既存のtb1_conditional_packet_roomでCourt・dealerと背景IO・搬送負荷を再確認する。事前の物理上限は将来のmarkerの空きを保証しない。通常worker・テンプレートからの呼出し、実際の受理証跡、見積と実負荷の対応、予約の通常差分書込みは未接続。G1自体の署名条件の採択や公開発効を意味しない。
 
 edge64/test3.logの抽出回帰72件成功（9軸別の不足、過去区間と継続区間の境界、通常枠超過、保管量境界・算術超過を含む）。edge64/meta/check.logでcoreの試験構成の型検査成功。提出直前の追加部分は型検査のみ。新版の実走、公開Fence、同一有償Claimの4台Finalは未実証。公開操作なし。
+
+### 12月23日 03:24 JST　稼働中の初回役務の確認を通常workerへ接続
+
+9cbe72c0ab上の隔離候補。holderのsuccessor_exchange、funding、duty_keysがedge_reviewから呼ぶpalw_tb1_edge_projectionの実装を確認。from_selectedでは従来、後継のDecisionがなく初回割当IDが一致すると直ちに従来日程を返していた。選択辺規則を有効にした候補で、発効以後のG1が現役の間だけ、読取りコールバックを抜けてから最初の選択子を取得し、funded_bindingsでTB1RCV03の原本・受理位置・親子関係・状態root・4席の鍵の受理と担保を照合する。選択枝の逆転、子の欠落、取込世代・virtual世代の変更時は処理を保留。照合後もG1には元の署名済み日程を使う。旧契約、後継成立後の保留義務、役務期限後の復旧に現役時の担保要件を追加しない。
+
+edge65/resultで抽出試験8件成功。対象期間・子の選択・受理証跡・選択辺の試験であり、実際の4席の担保照合と署名は未実走。edge65/meta/check.logはrustc 1.93.0のcore試験構成で型検査成功。公開用G1は未採択。新規予約の通常差分書込み、後継役務の実行、Original・G14・Finalの候補検査とテンプレート・送信経路の接続、実台帳での負荷と通し運転は未完了。公開操作なし。

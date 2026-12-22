@@ -802,6 +802,7 @@ pub fn from_selected(
     let Some(rules) = params.palw_tb1_generation else { return Ok(None) };
     if rules.edge_commitments.is_none() { return Ok(None); }
     let epoch = stable(native, tip)?;
+    let mut live_initial = None;
     let mut snapshot = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if snapshot.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
@@ -811,7 +812,13 @@ pub fn from_selected(
         let decision = state.tb1_generation_decision(assignment)?;
         // G1 predates successor decisions. Retained legacy successors may
         // also lack a decision, but need a receipt and pre-Fence reservation.
-        if decision.is_none() && state.tb1_common_initial_recovery()?.is_some_and(|r| r.terms.assignment() == assignment) {
+        if decision.is_none()
+            && let Some(first) = state.tb1_common_initial_recovery()?.filter(|r| r.terms.assignment() == assignment)
+        {
+            live_initial = initial::live_source(
+                rules.activation_daa, first.terms.valid_from_daa, first.terms.terms.service_until_exclusive,
+                state.last_point().ok_or_else(invalid)?.daa_score, state.tb1_current_common_handover()?.is_some(), first.block,
+            )?;
             snapshot = Some(None);
             return Ok(());
         }
@@ -833,6 +840,9 @@ pub fn from_selected(
         Ok(())
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+    if let Some(source) = live_initial {
+        initial::verify_live(params, native, tip, assignment, source, epoch)?;
+    }
     let Some((fields, base_edge, saved, terms, freeze)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),

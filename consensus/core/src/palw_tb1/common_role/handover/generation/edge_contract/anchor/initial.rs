@@ -445,10 +445,69 @@ pub fn funded_bindings(
     Ok((receipt, epoch.key_blocks))
 }
 
+/// G1 keeps its signed cuts even when successors use selected edges. Confirm
+/// live service only; retained historical publications and expired recovery
+/// must not acquire a new requirement for four still-funded seats.
+pub(super) fn live_source(
+    activation: u64, valid_from: u64, until: u64, now: u64, replaced: bool, carrier: Hash64,
+) -> io::Result<Option<Hash64>> {
+    if replaced || valid_from < activation || now >= until { return Ok(None); }
+    if carrier == Hash64::default() || now < valid_from { return Err(invalid()); }
+    Ok(Some(carrier))
+}
+
+fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
+    if !removed.is_empty() || added.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
+    let [child] = added else { return Err(invalid()) };
+    if [Hash64::default(), source].contains(child) { return Err(invalid()); }
+    Ok(*child)
+}
+
+/// Called outside the selected-state callback, before returning the live G1
+/// contract to the holder, fee and delegated-key workers.
+pub(super) fn verify_live(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, source: Hash64, import: u64,
+) -> io::Result<()> {
+    let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+    let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
+    let child = accepting_child(source, &path.removed, &path.added)?;
+    let (receipt, _) = funded_bindings(params, native, tip, assignment, child)?;
+    if receipt.selected.recovery_block != source || receipt.import_epoch != import
+        || native.palw_producer_read_generation_v1() != Some(generation)
+        || stable(native, tip)? != import
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData};
+
+    #[test]
+    fn only_live_post_activation_g1_needs_current_collateral() {
+        let h = Hash64::from_u64_word(1);
+        assert_eq!(live_source(10, 10, 30, 10, false, h).unwrap(), Some(h));
+        assert_eq!(live_source(10, 10, 30, 29, false, h).unwrap(), Some(h));
+        assert_eq!(live_source(10, 10, 30, 30, false, h).unwrap(), None);
+        assert_eq!(live_source(10, 9, 30, 15, false, h).unwrap(), None);
+        assert_eq!(live_source(10, 10, 30, 15, true, h).unwrap(), None);
+        assert!(live_source(10, 11, 30, 10, false, h).is_err());
+        assert!(live_source(10, 10, 30, 15, false, Hash64::default()).is_err());
+    }
+
+    #[test]
+    fn g1_requires_exactly_one_selected_child_without_reversal() {
+        let [source, child, sibling] = [1, 2, 3].map(Hash64::from_u64_word);
+        assert_eq!(accepting_child(source, &[], &[child]).unwrap(), child);
+        assert_eq!(accepting_child(source, &[], &[]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(accepting_child(source, &[sibling], &[child]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(accepting_child(source, &[], &[source]).is_err());
+        assert!(accepting_child(source, &[], &[Hash64::default()]).is_err());
+        assert!(accepting_child(source, &[], &[child, sibling]).is_err());
+    }
 
     #[test]
     fn no_bootstrap_or_unsigned_packet_can_replace_selected_recovery() {
