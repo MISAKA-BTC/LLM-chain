@@ -50,8 +50,20 @@ impl Input<'_> {
 }
 
 impl Book {
+    fn encoded_len(&self) -> usize {
+        HEADER + OWNER * self.owners.len() + SLOT * self.slots + COIN * self.coins.len()
+    }
+
+    /// All retained and retired owners are already in encoded_len.
+    pub(crate) fn projected_len(&self, owners: usize, slots: usize, coins: usize) -> Option<usize> {
+        if owners > MAX_OWNERS - self.owners.len() || slots > MAX_SLOTS - self.slots || coins > MAX_COINS - self.coins.len() {
+            return None;
+        }
+        Some(self.encoded_len() + OWNER * owners + SLOT * slots + COIN * coins)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER + OWNER * self.owners.len() + SLOT * self.slots + COIN * self.coins.len());
+        let mut out = Vec::with_capacity(self.encoded_len());
         out.extend_from_slice(TAG);
         for amount in self.cap {
             out.extend_from_slice(&amount.to_le_bytes());

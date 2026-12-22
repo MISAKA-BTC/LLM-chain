@@ -260,6 +260,10 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
 }
 
 impl Projection {
+    pub(crate) fn projected_charge(body: usize) -> Option<u64> {
+        body.checked_add(HEADER + 1 + 4 + KEY.len() + 4)?.try_into().ok()
+    }
+
     /// Offline integration check against a pinned parent. Exercise the real
     /// writer, journal, carriage decoder and both replay directions. Do not
     /// expose a writable state, candidate delta, or a new acceptance rule.

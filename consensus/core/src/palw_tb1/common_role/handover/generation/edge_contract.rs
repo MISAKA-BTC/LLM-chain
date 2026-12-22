@@ -137,6 +137,31 @@ fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> R
     Ok([exec, panel])
 }
 
+/// Preflight the exact replay body before installing any batch. Retained
+/// obligations are never removed to make space for a new paid request.
+fn storage_room(
+    book: &Book,
+    role: &Funding<'_>,
+    paid: Option<&Paid<'_>>,
+    fits: impl Fn(usize) -> bool,
+) -> Result<bool, Error> {
+    let slots = role.duties.len().checked_add(5).ok_or(Error::Invalid)?;
+    let coins = role.coins.len();
+    let sized = |owners, slots, coins| {
+        book.projected_len(owners, slots, coins)
+            .and_then(|n| n.checked_add(book::reopen::Terms::encoded_len(owners == 2)))
+            .is_some_and(&fits)
+    };
+    if !sized(1, slots, coins) {
+        return Err(Error::Invalid);
+    }
+    let Some(p) = paid else { return Ok(true) };
+    // Two sets of service slots and three follow-on slots.
+    let all_slots = slots.checked_add(13).and_then(|n| n.checked_add(p.funding.duties.len()));
+    let all_coins = coins.checked_add(p.funding.coins.len());
+    Ok(all_slots.zip(all_coins).is_some_and(|(s, c)| sized(2, s, c)))
+}
+
 fn begin(
     book: &mut Book,
     origin: Header,

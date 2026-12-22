@@ -52,6 +52,10 @@ pub(crate) struct Terms {
 }
 
 impl Terms {
+    pub(crate) fn encoded_len(has_paid: bool) -> usize {
+        if has_paid { MAX_BYTES } else { 1 + ONE }
+    }
+
     pub(crate) fn append(self, data: &mut Vec<u8>) {
         data.push(u8::from(self.paid.is_some()));
         data.extend_from_slice(&self.role.service_bytes());

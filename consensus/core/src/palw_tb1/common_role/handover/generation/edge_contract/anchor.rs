@@ -455,6 +455,14 @@ fn replay_lanes(
         (Some(plan), Some(p)) if !submission::matches_plan(plan, &receipt, base, &p) => (None, true),
         (_, paid) => (paid, rejected),
     };
+    let capacity = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
+    let release_index = params.palw_common_role_release_v2.is_some();
+    let restart = rules.restart.is_some();
+    let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), |body| {
+        Projection::projected_charge(body).is_some_and(|bytes|
+            capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
+    }).map_err(|_| invalid())?;
+    let (paid, rejected) = if fits { (paid, rejected) } else { (None, true) };
     let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
     if prefix.genesis != receipt.selected.genesis.as_bytes() || prefix.handover_root != receipt.handover_committed_root.as_bytes() {
@@ -503,9 +511,7 @@ fn replay_lanes(
     Ok(Projection {
         before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
         follow_plan: rules.follow_plan, service_cursor: (parent, edge),
-        capacity: Box::new(params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.clone()),
-        release_index: params.palw_common_role_release_v2.is_some(),
-        restart: rules.restart.is_some(),
+        capacity: Box::new(capacity.clone()), release_index, restart,
     })
 }
 

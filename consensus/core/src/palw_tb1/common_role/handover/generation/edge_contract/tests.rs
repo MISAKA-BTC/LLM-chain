@@ -291,3 +291,31 @@ fn retained_role_marker_never_frees_a_paid_freeze() {
         for lane in g.paid.unwrap().unwrap() { assert_eq!(lane.status(), Status::OccupiedFreeze); }
     }
 }
+
+#[test]
+fn storage_admission_matches_encoded_batches_and_does_not_spend_role_room() {
+    let mut prior = empty();
+    prior.reserve(id(600), &[slot(200)], &[(id(600), 1)]).unwrap();
+    prior.reserve(id(601), &[slot(201)], &[(id(601), 1)]).unwrap();
+    prior.release(id(601)).unwrap();
+    let bytes = |p: Option<Paid<'_>>| {
+        let mut copy = prior.clone();
+        let terms = book::reopen::Terms {
+            role: service(40, 140, 142, 90),
+            paid: p.as_ref().map(|p| (p.funding.owner, p.exec, p.panel)),
+        };
+        generation(&mut copy, p).unwrap().paid.unwrap();
+        let mut raw = copy.encode();
+        terms.append(&mut raw);
+        raw.len()
+    };
+    let before = prior.encode();
+    let role_only = bytes(None);
+    let both = bytes(Some(paid()));
+    let check = |limit| storage_room(&prior, &role(), Some(&paid()), |size| size <= limit);
+    assert_eq!(check(role_only - 1), Err(Error::Invalid));
+    assert_eq!(check(role_only), Ok(false));
+    assert_eq!(check(both - 1), Ok(false));
+    assert_eq!(check(both), Ok(true));
+    assert_eq!(prior.encode(), before);
+}
