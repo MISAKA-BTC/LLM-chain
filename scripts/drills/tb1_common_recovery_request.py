@@ -530,10 +530,20 @@ G1_EXEC = hash_bytes('MISAKA/TB1/testnet12/generation/EXEC/v1',
                      G1_CONTEXT + bytes.fromhex(G1_SUITE) + b'MOE3/FOW1/unique-ticket/short-freeze').hex()
 
 
+# RC3 interop vectors, not an adoption record. The review at 95fd3b44bd
+# binds the definitions to review SHA256 25ada7878f1e383d67974844c86aa519af2dce916d0039f6321217256ba0203d.
+# Do not use either digest on a public first or successor request.
+RC3_VECTOR_SUITE = ('a0aee0b39d88ec2a2841ae1c06612e4e2ffd98a07b8f2b06e05e617406351ff0'
+                   '5c7388ca55f9a054b8e61eb8cea4cf84d6bfe1b4859a91a17f3b0f88dc127fe3')
+RC3_VECTOR_EXEC = ('f16ba1a13c3d90169fa650d999e49bd74cdca9350874b10062af0d932844d2c9'
+                   '1dcd71880eb4bad18c4245b53a524609463fdacc94cc194cac2d30b7739f6df1')
+
+
 def check_public_export_policies(proposal, terms, opening):
     """Check the reviewed first plan and its committed successor before public export."""
     policies = {proposal['suite'], proposal['rounds']['EXEC']['freezePolicy'], terms['next_suite'], opening[64:128].hex()}
-    if policies.intersection((PREVIEW_SUITE, PREVIEW_EXEC, G1_SUITE, G1_EXEC)):
+    if {p.lower() for p in policies}.intersection((
+            PREVIEW_SUITE, PREVIEW_EXEC, G1_SUITE, G1_EXEC, RC3_VECTOR_SUITE, RC3_VECTOR_EXEC)):
         raise ValueError('public recovery export cannot use unsigned preview or G1 policies')
 
 

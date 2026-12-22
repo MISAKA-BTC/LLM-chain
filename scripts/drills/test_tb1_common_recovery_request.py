@@ -484,7 +484,8 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
-            for suite, execution in ((r.PREVIEW_SUITE, r.PREVIEW_EXEC), (r.G1_SUITE, r.G1_EXEC)):
+            for suite, execution in ((r.PREVIEW_SUITE, r.PREVIEW_EXEC), (r.G1_SUITE, r.G1_EXEC),
+                                     (r.RC3_VECTOR_SUITE, r.RC3_VECTOR_EXEC)):
                 for field in ('suite', 'exec', 'next_suite', 'next_exec'):
                     candidate = json.loads(json.dumps(plan))
                     if field == 'suite':
