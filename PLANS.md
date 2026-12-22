@@ -6138,3 +6138,9 @@ edge42/replay.py・result.jsonで33862〜34118の保存済み11時点、4台計8
 ### DAA 33830から34147の受理ID連続照合
 
 edge43/verify.py・route.jsonで4台のRC3同一経路634辺、810受理IDと33830の根から34147までの受理根を照合。1台の本文では同じIDが複数ブロックに存在し、厳格な一意収録元検査は不合格（body.log）。別途content.pyで署名ハッシュ・verboseDataを除く全取引フィールド一致を要求し、重複4件は全候補を保持、収録元を未特定として内容のみ検査。20の追加マージヘッダーを含み、662呼出を保存・再生。対象Attempt候補0。read.py・read.rsで受理済み非Coinbase176件を既存Rust型で復号・再符号化。SeatReadinessProvedV2 170件（対象74）、KernelRouteV1 6件（本文内に対象IDの直接記載0）。Kernel内部の間接参照、予算差分とRider、全期間未使用の確定には使わない。初回予約・署名根拠には不十分。
+
+### RC3 33830〜34147 の内部取引・重複候補
+
+edge44/read.py・read.rsで受理非Coinbase176件の外側を再符号化し、KernelRouteV1全6件をKernelRouteObjectV1::decodeとencodeで完全一致確認。内部は2つの試験に各3件のAttestEligibilityExamV1、verdictは全てReproduced。新規有償EXECの直接提出ではない。試験の対象モデルや予算差分はこの結果だけで認定しない。
+
+edge44/copies.py・copies.jsonで曖昧4件は受理子DAA 33835/34053/34057/34144、すべてSeatReadinessProvedV2。各子の選択親ともう一つのBlueの両方に同一署名ハッシュ・同一本文を各1件確認。Redなし。受理集合には各1回のみ。順序だけから受理元を推定せず、厳格な一意性検査の結果を維持。
