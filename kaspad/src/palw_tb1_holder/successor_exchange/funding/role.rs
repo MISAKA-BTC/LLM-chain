@@ -339,13 +339,22 @@ impl Exchange {
                 return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                     epoch.assignment, name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary);
             }
-            if projection.progress().role.positions().is_some() {
+            let role_due = projection.progress().role.positions().is_some();
+            if role_due || epoch.has_selected_joint() {
                 let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
-                let round = epoch.round_ref(RecoveryPurpose::Role);
-                let mut controls = vec![format!("freeze-certificate-{round}.packet"), format!("release-batch-{round}.packet"),
-                    format!("certificate-reference-{round}.packet")];
-                if let Some(ballot) = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import)) {
+                let mut controls = Vec::new();
+                let add = |controls: &mut Vec<String>, purpose| {
+                    let round = epoch.round_ref(purpose);
+                    controls.extend([format!("freeze-certificate-{round}.packet"), format!("release-batch-{round}.packet"),
+                        format!("certificate-reference-{round}.packet")]);
+                };
+                if role_due { add(&mut controls, RecoveryPurpose::Role); }
+                if role_due && let Some(ballot) = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import)) {
                     controls.push(format!("{}.packet", ballot.statement.parent_authority));
+                }
+                if epoch.has_selected_joint() {
+                    add(&mut controls, RecoveryPurpose::Exec);
+                    add(&mut controls, RecoveryPurpose::Panel);
                 }
                 for name in controls {
                     if ordinary {

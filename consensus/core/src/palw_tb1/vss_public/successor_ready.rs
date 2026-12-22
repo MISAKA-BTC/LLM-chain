@@ -190,6 +190,12 @@ impl CommonVssEpoch {
         Ok(())
     }
 
+    /// Only a verified pair is restored from the selected PREPARED row.
+    /// A planned VSS exchange alone cannot enable paid publication.
+    pub fn has_selected_joint(&self) -> bool {
+        self.paid_cuts.is_some()
+    }
+
     pub fn paid_round(&self,purpose:RecoveryPurpose)->Hash64 {
         self.paid_cuts.and_then(|ids| ids.get(purpose.ordinal() as usize).copied()).unwrap_or_else(||self.round_ref(purpose))
     }

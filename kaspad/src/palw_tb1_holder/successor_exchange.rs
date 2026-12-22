@@ -957,7 +957,7 @@ impl Exchange {
             result = result.and(timing::timed("handover_vote_exchange_us", ||
                 self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
         }
-        let closes = if exchange.is_some() {
+        let closes = if exchange.is_some() && !epoch.has_selected_joint() {
             [None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?]
         } else {
             self.relay_closes(native, tip, epoch, false)?
