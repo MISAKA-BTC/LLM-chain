@@ -17,6 +17,7 @@ pub fn applies(params: &Params, state: &PalwChainStateV2, source: &RoleSource) -
 }
 
 pub(super) enum Target {
+    Fees,
     Role,
     Joint,
     Exec,
@@ -34,6 +35,8 @@ pub(super) fn replay_parent(
     let (fields, base_edge, saved, terms, charge) =
         state.tb1_edge_replay_input(assignment).map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { invalid() } else { e })?;
     let bound = match target {
+        Target::Fees => terms.paid.map(|(_, exec, panel)| exec.lane.max_edges.max(panel.lane.max_edges))
+            .unwrap_or(0).max(terms.role.lane.max_edges),
         Target::Role => terms.role.lane.max_edges,
         Target::Joint => terms.paid.ok_or_else(invalid)?.1.first_freeze.checked_sub(2).ok_or_else(invalid)?,
         Target::Exec => terms.paid.ok_or_else(invalid)?.1.lane.max_edges,
@@ -84,6 +87,19 @@ pub(super) fn replay_parent(
     }
     state.tb1_reopen_edge_booking(&projection)?;
     Ok(projection)
+}
+
+/// Reuse the authenticated parent replay, without requiring a freeze.
+/// Past the bounded window the reservation stays locked but no longer
+/// authorizes a VSS fee. A missing history read still propagates.
+pub(crate) fn fee_parent(
+    params: &Params, state: &PalwChainStateV2, native: &dyn ConsensusApi, assignment: Hash64,
+) -> io::Result<Option<Projection>> {
+    match replay_parent(params, state, native, assignment, Target::Fees) {
+        Ok(projection) => Ok(Some(projection)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn ready_at(

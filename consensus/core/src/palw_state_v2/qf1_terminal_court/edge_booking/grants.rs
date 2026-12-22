@@ -2,6 +2,7 @@
 //! Each approval is associated with one canonical, ordered book input.
 //! The normal script, maturity, fee, DNS and double-spend rules still run.
 use super::{Book, HolderBudget, REPLAY_TAG, invalid};
+use crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::fees::consistency::{Duty, PACKET_BYTES};
 use crate::{
     Hash64,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -10,11 +11,20 @@ use crate::{
 use std::{collections::BTreeMap, io};
 
 pub(super) const TAG: &[u8; 8] = b"TB1EBL03";
+// A whole lineage is either exact IDs or selected-phase commitments.
+// In particular, an EBL04 digest must never pass the EBL03 ID check.
+pub(super) const SCOPED: &[u8; 8] = b"TB1EBL04";
+
+fn version(raw: &[u8]) -> Option<&'static [u8; 8]> {
+    [TAG, SCOPED].into_iter().find(|tag| raw.starts_with(*tag))
+}
+
 type Key = ([u8; 64], u32);
 type Grants = BTreeMap<Key, Hash64>;
 
 pub(super) fn split(raw: &[u8]) -> io::Result<(&[u8], Option<&[u8]>)> {
-    let Some(rest) = raw.strip_prefix(TAG) else { return Ok((raw, None)) };
+    let Some(tag) = version(raw) else { return Ok((raw, None)) };
+    let rest = &raw[tag.len()..];
     let (n, rest) = rest.split_first_chunk::<2>().ok_or_else(invalid)?;
     let count = u16::from_le_bytes(*n) as usize;
     if count == 0 || count > crate::palw_tb1::common_role::handover::generation::edge_contract::book::MAX_COINS {
@@ -40,7 +50,7 @@ fn grants(raw: &[u8], book: &Book) -> io::Result<Grants> {
 }
 
 pub(super) fn preserves(old: &[u8], prior: &Book, new: &[u8], book: &Book) -> io::Result<()> {
-    if old.starts_with(TAG) != new.starts_with(TAG) {
+    if version(old) != version(new) {
         return Err(invalid());
     }
     let retained = grants(old, prior)?;
@@ -68,10 +78,36 @@ pub(super) fn encode(raw: &[u8], book: &Book, prior: Option<(&[u8], &Book)>, bud
             return Err(invalid());
         }
     }
+    wrap(TAG, raw, book, by_coin)
+}
+
+pub(super) fn encode_scoped(
+    raw: &[u8],
+    book: &Book,
+    prior: Option<(&[u8], &Book)>,
+    scopes: &[(TransactionOutpoint, Hash64)],
+) -> io::Result<Vec<u8>> {
+    let mut by_coin = match prior {
+        Some((old, b)) if old.starts_with(SCOPED) => grants(old, b)?,
+        Some(_) => return Err(invalid()),
+        None => Grants::new(),
+    };
+    if scopes.is_empty() {
+        return Err(invalid());
+    }
+    for &(point, digest) in scopes {
+        if digest == Hash64::default() || by_coin.insert((point.transaction_id.as_bytes(), point.index), digest).is_some() {
+            return Err(invalid());
+        }
+    }
+    wrap(SCOPED, raw, book, by_coin)
+}
+
+fn wrap(tag: &[u8; 8], raw: &[u8], book: &Book, by_coin: Grants) -> io::Result<Vec<u8>> {
     if by_coin.is_empty() || by_coin.len() != book.locked_inputs().len() || !raw.starts_with(REPLAY_TAG) {
         return Err(invalid());
     }
-    let mut out = TAG.to_vec();
+    let mut out = tag.to_vec();
     out.extend(u16::try_from(by_coin.len()).map_err(|_| invalid())?.to_le_bytes());
     for coin in book.locked_inputs() {
         out.extend(by_coin.get(&coin).ok_or_else(invalid)?.as_byte_slice());
@@ -80,13 +116,58 @@ pub(super) fn encode(raw: &[u8], book: &Book, prior: Option<(&[u8], &Book)>, bud
     Ok(out)
 }
 
-/// Only an exact, one-input ordinary holder transaction. A signature is
-/// required here for shape and checked independently by the script engine.
+/// Immutable selected-parent information, never decoded from the candidate.
+#[derive(Clone, Debug)]
+struct Live {
+    keys: Box<[[u8; 2592]; 4]>,
+    windows: Vec<(Hash64, Hash64)>,
+}
+
+impl Live {
+    fn permits(&self, digest: Hash64, tx: &Transaction, signed: bool) -> bool {
+        if tx.payload.len() != PACKET_BYTES {
+            return false;
+        }
+        let Some(&(round, cut)) = self.windows.iter().find(|(round, _)| round.as_byte_slice() == &tx.payload[8..72]) else {
+            return false;
+        };
+        let Some(dealer) = tx.payload[136..140].try_into().ok().map(u32::from_be_bytes) else { return false };
+        let Some(sender) = tx.payload[140..144].try_into().ok().map(u32::from_be_bytes) else { return false };
+        Duty::new(round, dealer as usize, sender as usize).is_some_and(|d| d.matches(digest, cut, &self.keys, tx, signed))
+    }
+}
+
+/// The script engine still verifies the actual input witness. A scoped
+/// cohort never falls through to the exact-ID comparison.
 #[derive(Default, Debug, Clone)]
-pub struct Tb1FeeGrants(Grants);
+pub struct Tb1FeeGrants(Grants, Option<std::sync::Arc<Live>>);
 impl Tb1FeeGrants {
     pub(super) fn read(raw: &[u8], book: &Book) -> io::Result<Self> {
-        Ok(Self(grants(raw, book)?))
+        if raw.starts_with(SCOPED) {
+            return Err(invalid());
+        }
+        Ok(Self(grants(raw, book)?, None))
+    }
+    pub(super) fn live(
+        raw: &[u8],
+        book: &Book,
+        keys: [[u8; 2592]; 4],
+        windows: Vec<(Hash64, Hash64)>,
+        current: &std::collections::HashSet<TransactionOutpoint>,
+    ) -> io::Result<Self> {
+        if !raw.starts_with(SCOPED)
+            || windows.is_empty()
+            || windows.len() > 3
+            || windows.iter().any(|(r, c)| *r == Hash64::default() || *c == Hash64::default())
+        {
+            return Err(invalid());
+        }
+        let mut selected = grants(raw, book)?;
+        selected.retain(|(id, index), _| current.contains(&TransactionOutpoint::new(Hash64::from_bytes(*id), *index)));
+        if selected.len() != current.len() {
+            return Err(invalid());
+        }
+        Ok(Self(selected, Some(std::sync::Arc::new(Live { keys: Box::new(keys), windows }))))
     }
     pub fn exclude(&mut self, points: &std::collections::HashSet<TransactionOutpoint>) {
         for p in points {
@@ -103,7 +184,11 @@ impl Tb1FeeGrants {
     fn matches(&self, tx: &Transaction, signed: bool) -> bool {
         let [input] = tx.inputs.as_slice() else { return false };
         let p = input.previous_outpoint;
-        self.0.get(&(p.transaction_id.as_bytes(), p.index)) == Some(&tx.id())
+        let Some(&digest) = self.0.get(&(p.transaction_id.as_bytes(), p.index)) else { return false };
+        if let Some(live) = &self.1 {
+            return live.permits(digest, tx, signed);
+        }
+        digest == tx.id()
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && input.sig_op_count == 1
             && input.signature_script.is_empty() != signed
@@ -131,6 +216,80 @@ mod tests {
             change: 9,
             cap: 3,
         }
+    }
+
+    #[test]
+    fn only_current_consistent_cut_can_unlock_the_reserved_input() {
+        use crate::palw_tb1::vss_public::{COMMON_PUBLIC_CONTEXT, VssBroadcast, common_broadcast_message};
+        use libcrux_ml_dsa::ml_dsa_87;
+        let id = |n| Hash64::from_bytes([n; 64]);
+        let point = TransactionOutpoint::new(id(1), 9);
+        let key = ml_dsa_87::generate_key_pair([28; 32]);
+        let mut keys = [[0; 2592]; 4];
+        keys[1].copy_from_slice(key.verification_key.as_slice());
+        let mut packet = common_broadcast_message(&id(5).as_bytes(), 2, 1, id(6), VssBroadcast::Consistent);
+        let sig = ml_dsa_87::sign(&key.signing_key, &packet, COMMON_PUBLIC_CONTEXT, [0; 32]).unwrap();
+        packet.extend_from_slice(sig.as_slice());
+        let mut tx = Transaction::new(
+            crate::constants::TX_VERSION,
+            vec![TransactionInput::new(point, vec![], crate::constants::MAX_TX_IN_SEQUENCE_NUM, 1)],
+            vec![TransactionOutput::new(9, p2pkh_mldsa87_spk(&[8; 64]))],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            packet,
+        );
+        let digest = Duty::new(id(5), 2, 1).unwrap().commitment(point, id(8), 9, 0).unwrap();
+        let mut book = Book::new([1; 9]).unwrap();
+        book.reserve([9; 64], &[Slot { start: 4, end: 5, load: [1; 9] }], &[([1; 64], 9)]).unwrap();
+        let raw = encode_scoped(REPLAY_TAG, &book, None, &[(point, digest)]).unwrap();
+        let active = [point].into_iter().collect();
+        let live = |cut, points| Tb1FeeGrants::live(&raw, &book, keys, vec![(id(5), cut)], points).unwrap();
+        let mut grants = live(id(6), &active);
+        assert!(grants.permits_unsigned(&tx));
+        assert!(!grants.permits(&tx));
+        tx.inputs[0].signature_script.push(1);
+        assert!(grants.permits(&tx));
+        assert!(!live(id(7), &active).permits(&tx));
+        let empty = Default::default(); assert!(!live(id(6), &empty).permits(&tx));
+        assert!(live(id(6), &active).permits(&tx));
+        grants.exclude(&active);
+        assert!(!grants.permits(&tx));
+    }
+
+    #[test]
+    fn scoped_history_preserves_each_input_without_granting_transaction_ids() {
+        let point = |index| TransactionOutpoint::new(Hash64::from_bytes([1; 64]), index);
+        let reserve = |b: &mut Book, n: u8| {
+            b.reserve([n; 64], &[Slot { start: n.into(), end: u64::from(n) + 1, load: [1; 9] }], &[([1; 64], n.into())]).unwrap()
+        };
+        let mut book = Book::new([1; 9]).unwrap();
+        reserve(&mut book, 9);
+        let first = (point(9), Hash64::from_bytes([6; 64]));
+        let second = (point(2), Hash64::from_bytes([7; 64]));
+        let old = encode_scoped(REPLAY_TAG, &book, None, &[first]).unwrap();
+        assert!(Tb1FeeGrants::read(&old, &book).is_err());
+        let mut next = book.clone();
+        reserve(&mut next, 2);
+        let prior = Some((old.as_slice(), &book));
+        let new = encode_scoped(REPLAY_TAG, &next, prior, &[second]).unwrap();
+        preserves(&old, &book, &new, &next).unwrap();
+        assert_eq!(split(&new).unwrap().0, REPLAY_TAG);
+        assert_eq!(grants(&new, &next).unwrap()[&([1; 64], 9)], first.1);
+        assert_eq!(grants(&old, &book).unwrap().len(), 1);
+        assert!(encode_scoped(REPLAY_TAG, &next, prior, &[first, second]).is_err());
+        assert!(encode_scoped(REPLAY_TAG, &next, prior, &[(point(2), Hash64::default())]).is_err());
+        assert!(encode_scoped(REPLAY_TAG, &next, prior, &[(point(3), second.1)]).is_err());
+        let mut changed = new.clone();
+        changed[74] ^= 1;
+        assert!(preserves(&old, &book, &changed, &next).is_err());
+        changed = new.clone();
+        changed[..8].copy_from_slice(TAG);
+        assert!(preserves(&old, &book, &changed, &next).is_err());
+        let mut exact = old.clone();
+        exact[..8].copy_from_slice(TAG);
+        assert!(encode_scoped(REPLAY_TAG, &next, Some((&exact, &book)), &[second]).is_err());
+        assert!(grants(&new[..new.len() - 1], &next).is_err());
     }
 
     #[test]

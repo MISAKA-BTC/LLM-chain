@@ -233,6 +233,49 @@ impl PalwChainStateV2 {
         Ok(approved)
     }
 
+    /// Rebuild only the current generation's VSS grants from the selected
+    /// parent. Legacy and exact-ID rows require no extra history.
+    pub fn tb1_fee_grants_at_parent(
+        &self, params: &crate::config::params::Params, history: &dyn ConsensusApi, daa: u64,
+    ) -> io::Result<Tb1FeeGrants> {
+        use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch};
+        let Some(route) = self.kernel_route_state_v1() else { return Ok(Default::default()) };
+        let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::SCOPED)) else { return self.tb1_fee_grants() };
+        if !carrier::enabled(params, daa) { return Ok(Default::default()); }
+        let (ids, base, book, terms) = frame(raw)?;
+        let terms = terms.ok_or_else(invalid)?;
+        let Some(epoch) = CommonVssEpoch::from_state(self)? else { return Ok(Default::default()) };
+        if epoch.assignment != ids[1] || epoch.activated_at != ids[2] { return Ok(Default::default()); }
+        let services = [terms.paid.map(|(_, e, _)| e), terms.paid.map(|(_, _, p)| p), Some(terms.role)];
+        if services.iter().flatten().all(|s| daa >= s.lane.release_daa) { return Ok(Default::default()); }
+        let Some(projection) = anchor::role_lock::fee_parent(params, self, history, ids[1])? else {
+            return Ok(Default::default());
+        };
+        let selected = projection.receipt().selected;
+        if selected.generation != epoch.epoch_number || epoch.authority_id != Some(selected.authority)
+            || selected.state_daa > daa { return Ok(Default::default()); }
+        let mut windows = Vec::new();
+        for purpose in RecoveryPurpose::ORDERED {
+            let i = purpose.ordinal() as usize;
+            let Some(service) = services[i] else { continue };
+            if daa >= service.lane.release_daa { continue; }
+            let cuts = if purpose == RecoveryPurpose::Role { &projection.progress().role }
+                else if let Ok(Some(pair)) = &projection.progress().paid { &pair[i] } else { continue };
+            if let Some((2, header, _)) = cuts.publication() {
+                windows.push((projection.round(purpose)?, Hash64::from_bytes(header.block)));
+            }
+        }
+        if windows.is_empty() { return Ok(Default::default()); }
+        let mut points = std::collections::HashSet::new();
+        book.check_new_inputs(ids[1].as_bytes(), base, terms, |_, id, index| {
+            if !points.insert(crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)) { return Err(invalid()); }
+            Ok(())
+        })?;
+        let mut grants = Tb1FeeGrants::live(raw, &book, epoch.keys, windows, &points)?;
+        grants.exclude(&conflicting_inputs(self, &points)?);
+        Ok(grants)
+    }
+
     /// Inspect the book committed at the CHO carrier, before the next
     /// booking. The replay input cannot silently discard a retained duty,
     /// replace the capacity or treat a missing prior row as a fresh start.
@@ -392,6 +435,35 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
         Ok(entry)
     })?;
     challenge.verify(consents)?;
+    checked_row(parent, &projection, context, raw)
+}
+
+fn verify_scoped_at_parent(
+    parent: &PalwChainStateV2, params: &crate::config::params::Params, history: &dyn ConsensusApi,
+    context: &PalwBlockContextV2, request: anchor::request::BookingRequest<'_>,
+    fees: &[anchor::fees::preflight::ConsistencyFee], total_cap: u64, consents: &[Consent<'_>],
+    available: impl FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>,
+) -> io::Result<CheckedBooking> {
+    let assignment = Hash64::from_bytes(request.funding.owner);
+    let paid = request.paid.is_some();
+    let projection = anchor::booking_at_parent(params, history, parent, assignment, request)?;
+    let terms = projection.stored_terms()?;
+    let selected = projection.receipt().selected;
+    if terms.paid.is_some() != paid || !carrier::enabled(params, selected.state_daa) { return Err(invalid()); }
+    parent.tb1_edge_admission_open(selected.predecessor)?;
+    check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
+    let scopes = projection.consistency_fee_preflight(params, fees, total_cap, context.daa_score, available)?;
+    let raw = scoped_row(parent, &projection, fees, &scopes)?;
+    anchor::consent::consistency::Challenge::derive(
+        selected.state_block, selected.state_root, &raw, fees, &scopes, total_cap,
+    )?.verify(consents)?;
+    checked_row(parent, &projection, context, raw)
+}
+
+fn checked_row(
+    parent: &PalwChainStateV2, projection: &Projection, context: &PalwBlockContextV2, raw: Vec<u8>,
+) -> io::Result<CheckedBooking> {
+    let selected = projection.receipt().selected;
     let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
     if binding(route, &raw)? != *projection.book() { return Err(invalid()); }
     if let Some(old) = current(route)? {
@@ -415,6 +487,18 @@ impl CheckedBooking {
         }
         builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&self.raw))
     }
+}
+
+fn scoped_row(
+    parent: &PalwChainStateV2, projection: &Projection, fees: &[anchor::fees::preflight::ConsistencyFee], scopes: &[Hash64],
+) -> io::Result<Vec<u8>> {
+    if scopes.len() != fees.len() { return Err(invalid()); }
+    let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
+    let prior = current(route)?.map(|old| (old, projection.prior().book()));
+    let pairs = fees.iter().zip(scopes).map(|(f, &scope)| (f.point, scope)).collect::<Vec<_>>();
+    let bytes = grants::encode_scoped(&row(projection)?, projection.book(), prior, &pairs)?;
+    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) { return Err(invalid()); }
+    Ok(bytes)
 }
 
 fn granted_row(parent: &PalwChainStateV2, projection: &Projection, budget: &HolderBudget<'_>) -> io::Result<Vec<u8>> {
@@ -466,7 +550,7 @@ pub(in crate::palw_state_v2) fn check_successor(
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) } = entry else { continue };
         if key != KEY { continue; }
         let raw = unframe(new).map_err(|_| bad())?;
-        if !raw.starts_with(REPLAY_TAG) && !raw.starts_with(grants::TAG) { continue; }
+        if !grants::split(raw).map_err(|_| bad())?.0.starts_with(REPLAY_TAG) { continue; }
         let (ids, base, book, terms) = frame(raw).map_err(|_| bad())?;
         check_selected_inputs(state, &book, ids[1], base, terms.ok_or_else(bad)?)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
@@ -562,10 +646,7 @@ impl Projection {
             if result.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
             parent.tb1_edge_admission_open(selected.predecessor)?;
             check_selected_inputs(parent, self.book(), selected.assignment, self.prior().prefix().base_edge, self.stored_terms()?)?;
-            let record = row(self)?;
-            let size = self.book().locked_inputs().len().checked_mul(64).and_then(|n| n.checked_add(10))
-                .and_then(|n| n.checked_add(record.len())).ok_or_else(invalid)?;
-            if !self.booking_fits(stored_charge(size).ok_or_else(invalid)?) { return Err(invalid()); }
+            let record = scoped_row(parent, self, fees, &scopes)?;
             result = Some(anchor::consent::consistency::Challenge::derive(
                 selected.state_block, selected.state_root, &record, fees, &scopes, total_cap,
             )?);

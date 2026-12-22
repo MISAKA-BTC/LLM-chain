@@ -5165,7 +5165,7 @@ impl VirtualStateProcessor {
         if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
             return Ok(Default::default());
         }
-        state.tb1_fee_grants().map_err(|_| PalwLocalTransitionFaultV1::Context(
+        self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(&self.native_redemption_params_v33, history, daa)).map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))
     }

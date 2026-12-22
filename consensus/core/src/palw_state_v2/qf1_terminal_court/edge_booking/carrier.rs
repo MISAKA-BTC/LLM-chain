@@ -1,6 +1,7 @@
 //! Isolated selected-edge admission. The carrier publishes the signed
 //! preimages, never a caller-chosen state delta or authenticated book.
 use super::{CheckedBooking, invalid, verify_at_parent};
+use crate::palw_tb1::rebootstrap::RecoveryPurpose;
 use crate::{
     Hash64,
     api::ConsensusApi,
@@ -14,7 +15,7 @@ use crate::{
             Funding,
             anchor::{
                 consent::Consent,
-                fees::{HolderBudget, HolderQuote},
+                fees::{HolderBudget, HolderQuote, preflight::ConsistencyFee},
                 request::{BookingRequest, PaidRequest, ServiceTemplate},
             },
             book::{MAX_COINS, MAX_SLOTS, Slot},
@@ -95,6 +96,67 @@ fn put_batch(out: &mut Vec<u8>, batch: &Funding<'_>) -> io::Result<()> {
     Ok(())
 }
 
+// Bit 2: the entire cohort uses fixed-width Consistent terms. Bit 1
+// belongs only to exact quotes. No mode changes within a lineage.
+const CONSISTENCY: u8 = 4;
+
+enum Budget<'a> {
+    Exact(HolderBudget<'a>),
+    Scoped(&'a [ConsistencyFee], u64),
+}
+
+pub fn encode_consistency(
+    parent: Hash64,
+    request: &BookingRequest<'_>,
+    fees: &[ConsistencyFee],
+    total_cap: u64,
+    consent: &[Consent<'_>],
+) -> io::Result<Vec<u8>> {
+    let mut out = TAG.to_vec();
+    out.extend(parent.as_bytes());
+    borsh::to_writer(&mut out, &request.role)?;
+    put_batch(&mut out, &request.funding)?;
+    out.push(CONSISTENCY | u8::from(request.paid.is_some()));
+    if let Some(paid) = &request.paid {
+        borsh::to_writer(&mut out, &(paid.exec, paid.panel))?;
+        put_batch(&mut out, &paid.funding)?;
+    }
+    if total_cap == 0 || fees.is_empty() || fees.len() > MAX_COINS || consent.is_empty() {
+        return Err(invalid());
+    }
+    out.extend(total_cap.to_le_bytes());
+    let mut rows = fees.iter();
+    for (index, batch) in std::iter::once(&request.funding).chain(request.paid.iter().map(|p| &p.funding)).enumerate() {
+        if batch.coins.is_empty() {
+            return Err(invalid());
+        }
+        for &(id, n) in batch.coins {
+            let q = rows.next().ok_or_else(invalid)?;
+            if q.point != TransactionOutpoint::new(Hash64::from_bytes(id), n)
+                || q.dealer >= 4
+                || q.sender >= 4
+                || (q.purpose == RecoveryPurpose::Role) != (index == 0)
+            {
+                return Err(invalid());
+            }
+            out.extend([q.purpose.ordinal() as u8, q.dealer, q.sender]);
+            out.extend(q.payer.as_bytes());
+            for v in [q.fee, q.change, q.mass, q.cap] {
+                out.extend(v.to_le_bytes());
+            }
+        }
+    }
+    if rows.next().is_some() {
+        return Err(invalid());
+    }
+    put_count(&mut out, consent.len(), fees.len())?;
+    for c in consent {
+        out.extend_from_slice(c.key);
+        out.extend_from_slice(c.signature);
+    }
+    Ok(out)
+}
+
 pub fn encode(
     parent: Hash64,
     request: &BookingRequest<'_>,
@@ -160,6 +222,10 @@ fn unsigned(point: TransactionOutpoint, payer: Hash64, change: u64, packet: &[u8
 /// independently reconstruct the same input list from the signed payload.
 pub fn fee_inputs(payload: &[u8], parent: Hash64) -> io::Result<Vec<TransactionOutpoint>> {
     decode(payload, parent, |_, budget, _| {
+        let budget = match budget {
+            Budget::Scoped(fees, _) => return Ok(fees.iter().map(|fee| fee.point).collect()),
+            Budget::Exact(exact) => exact,
+        };
         budget
             .quotes
             .iter()
@@ -188,6 +254,12 @@ pub fn verify(
     }
     let parent = state.last_point().ok_or_else(invalid)?.block;
     decode(&tx.payload, parent, |request, budget, consents| {
+        let budget = match budget {
+            Budget::Scoped(fees, cap) => {
+                return super::verify_scoped_at_parent(state, params, history, context, request, fees, cap, consents, available);
+            }
+            Budget::Exact(exact) => exact,
+        };
         verify_at_parent(
             state,
             params,
@@ -205,7 +277,7 @@ pub fn verify(
 fn decode<T>(
     payload: &[u8],
     parent: Hash64,
-    accept: impl FnOnce(BookingRequest<'_>, HolderBudget<'_>, &[Consent<'_>]) -> io::Result<T>,
+    accept: impl FnOnce(BookingRequest<'_>, Budget<'_>, &[Consent<'_>]) -> io::Result<T>,
 ) -> io::Result<T> {
     let mut bytes = payload.strip_prefix(TAG).ok_or_else(invalid)?;
     if Hash64::from_bytes(*take(&mut bytes)?) != parent {
@@ -215,7 +287,11 @@ fn decode<T>(
     let batch = Batch::read(&mut bytes)?;
     let [flags] = *take::<1>(&mut bytes)?;
     let with_mass = flags & 2 != 0;
-    let paid = match flags & !2 {
+    let scoped = flags & CONSISTENCY != 0;
+    if scoped && with_mass {
+        return Err(invalid());
+    }
+    let paid = match flags & !(2 | CONSISTENCY) {
         0 => None,
         1 => Some((
             ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?,
@@ -226,8 +302,24 @@ fn decode<T>(
     };
     let total_cap = u64::from_le_bytes(*take(&mut bytes)?);
     let mut packets = Vec::new();
-    for batch in std::iter::once(&batch).chain(paid.iter().map(|p| &p.2)) {
+    let mut fees = Vec::new();
+    for (lane, batch) in std::iter::once(&batch).chain(paid.iter().map(|p| &p.2)).enumerate() {
+        if scoped && (total_cap == 0 || batch.coins.is_empty()) {
+            return Err(invalid());
+        }
         for &(id, index) in &batch.coins {
+            if scoped {
+                let [purpose, dealer, sender] = *take::<3>(&mut bytes)?;
+                let purpose = *RecoveryPurpose::ORDERED.get(purpose as usize).ok_or_else(invalid)?;
+                if fees.len() >= MAX_COINS || dealer >= 4 || sender >= 4 || (purpose == RecoveryPurpose::Role) != (lane == 0) {
+                    return Err(invalid());
+                }
+                let payer = Hash64::from_bytes(*take(&mut bytes)?);
+                let (fee, change, mass, cap) = BorshDeserialize::deserialize(&mut bytes).map_err(|_| invalid())?;
+                let point = TransactionOutpoint::new(Hash64::from_bytes(id), index);
+                fees.push(ConsistencyFee { purpose, dealer, sender, point, payer, fee, change, mass, cap });
+                continue;
+            }
             if packets.len() >= MAX_COINS {
                 return Err(invalid());
             }
@@ -255,7 +347,7 @@ fn decode<T>(
     }
     let n = count(
         &mut bytes,
-        packets.len(),
+        packets.len() + fees.len(),
         crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
     )?;
     if n == 0 {
@@ -285,12 +377,76 @@ fn decode<T>(
         funding: batch.funding(),
         paid: paid.as_ref().map(|(exec, panel, b)| PaidRequest { exec: *exec, panel: *panel, funding: b.funding() }),
     };
-    accept(request, HolderBudget { quotes: &quotes, total_cap }, &consents)
+    let budget = if scoped { Budget::Scoped(&fees, total_cap) } else { Budget::Exact(HolderBudget { quotes: &quotes, total_cap }) };
+    accept(request, budget, &consents)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consistency_wire_has_no_future_packet_and_cannot_mix_lanes() {
+        let parent = Hash64::from_bytes([1; 64]);
+        let service = ServiceTemplate {
+            start_edges: 5,
+            phase_edges: [3; 4],
+            first_freeze: 18,
+            max_edges: 30,
+            freeze_lead_daa: 2,
+            rates: [1; 4],
+        };
+        let coins = [([2; 64], 3), ([4; 64], 5)];
+        let fees = [0usize, 1].map(|i| ConsistencyFee {
+            purpose: [RecoveryPurpose::Role, RecoveryPurpose::Panel][i],
+            dealer: 2,
+            sender: 1,
+            point: TransactionOutpoint::new(Hash64::from_bytes(coins[i].0), coins[i].1),
+            payer: Hash64::from_bytes([9; 64]),
+            fee: 7,
+            change: 15,
+            mass: 18,
+            cap: 8,
+        });
+        let consent = [Consent {
+            key: &[1; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
+            signature: &[2; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
+        }];
+        for paid in [false, true] {
+            let req = BookingRequest {
+                role: service,
+                funding: Funding { owner: [8; 64], coins: &coins[..1], duties: &[] },
+                paid: paid.then_some(PaidRequest {
+                    exec: service,
+                    panel: service,
+                    funding: Funding { owner: [7; 64], coins: &coins[1..], duties: &[] },
+                }),
+            };
+            let rows = &fees[..1 + usize::from(paid)];
+            let wire = encode_consistency(parent, &req, rows, 20, &consent).unwrap();
+            assert_eq!(fee_inputs(&wire, parent).unwrap(), rows.iter().map(|r| r.point).collect::<Vec<_>>());
+            let encoded = decode(&wire, parent, |req, budget, sigs| {
+                let Budget::Scoped(rows, cap) = budget else { panic!() };
+                encode_consistency(parent, &req, rows, cap, sigs)
+            })
+            .unwrap();
+            assert_eq!(encoded, wire);
+            let flag = 8 + 64 + borsh::to_vec(&service).unwrap().len() + 64 + 2 + 68 + 2;
+            let start = wire.len() - consent[0].key.len() - consent[0].signature.len() - 2 - rows.len() * 99;
+            for (index, byte) in
+                [(flag, wire[flag] | 2), (flag, wire[flag] | 8), (start, 0), (start, 3), (start + 1, 4), (start + 2, 4)]
+            {
+                let mut bad = wire.clone();
+                bad[index] = byte;
+                assert!(fee_inputs(&bad, parent).is_err());
+            }
+            assert!(fee_inputs(&wire[..wire.len() - 1], parent).is_err());
+            assert!(fee_inputs(&wire, Hash64::default()).is_err());
+            let mut bad = wire;
+            bad.push(0);
+            assert!(fee_inputs(&bad, parent).is_err());
+        }
+    }
 
     #[test]
     fn role_and_paid_round_trip_exactly_and_malformed_frames_never_reach_admission() {
@@ -341,6 +497,7 @@ mod tests {
                 );
                 assert!(fee_inputs(&wire, payer).is_err());
                 let restored = decode(&wire, parent, |req, fees, sigs| {
+                    let Budget::Exact(fees) = fees else { panic!() };
                     assert_eq!(req.paid.is_some(), paid);
                     assert_eq!(req.funding.duties, slots);
                     assert_eq!(fees.quotes.len(), budget.quotes.len());
