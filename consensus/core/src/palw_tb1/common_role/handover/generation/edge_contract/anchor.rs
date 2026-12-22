@@ -47,6 +47,7 @@ pub struct SelectedHandover {
     pub handover_blue: u64,
     pub handover_daa: u64,
     pub service_from: u64,
+    pub max_candidates: u32,
     pub state_block: Hash64,
     pub state_blue: u64,
     pub state_daa: u64,
@@ -151,6 +152,7 @@ pub fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -
         handover_blue: row.accepted_blue,
         handover_daa: row.accepted_daa,
         service_from: freeze.terms.service_from_daa,
+        max_candidates: freeze.terms.max_candidates,
         state_block: point.block,
         state_blue: point.blue_score,
         state_daa: point.daa_score,
@@ -365,6 +367,9 @@ pub struct Projection {
     follow_plan: Option<super::super::FollowPlan>,
     // Last authenticated service edge, possibly before the paid submission.
     service_cursor: (Hash64, u64),
+    capacity: Box<crate::palw_tb1::stage_capacity::Policy>,
+    release_index: bool,
+    restart: bool,
 }
 
 /// Called outside the state reader. Use the same selected-parent
@@ -498,6 +503,9 @@ fn replay_lanes(
     Ok(Projection {
         before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
         follow_plan: rules.follow_plan, service_cursor: (parent, edge),
+        capacity: Box::new(params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.clone()),
+        release_index: params.palw_common_role_release_v2.is_some(),
+        restart: rules.restart.is_some(),
     })
 }
 
@@ -640,6 +648,10 @@ pub mod observed_joint;
 impl Projection {
     pub(crate) fn prior(&self) -> &super::book::branch::Snapshot {
         &self.before
+    }
+
+    pub(crate) fn booking_fits(&self, bytes: u64) -> bool {
+        self.capacity.reserves_generation_booking(self.receipt.selected.max_candidates, self.release_index, self.restart, bytes)
     }
 
     pub(crate) fn stored_terms(&self) -> io::Result<super::book::reopen::Terms> {

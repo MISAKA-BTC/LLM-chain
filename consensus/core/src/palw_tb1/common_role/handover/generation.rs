@@ -525,6 +525,9 @@ mod tests {
         assert!(policy.reserves_generation(3347, false));
         assert!(!policy.reserves_generation(3348, false));
         assert!(!policy.reserves_generation(3347, true));
+        assert!(policy.reserves_generation_booking(3300, true, true, 5634));
+        assert!(!policy.reserves_generation_booking(3300, true, true, 5635));
+        assert!(!policy.reserves_generation_booking(3300, true, true, u64::MAX));
     }
 
     #[test]

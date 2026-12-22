@@ -68,7 +68,13 @@ fn row(projection: &Projection) -> io::Result<Vec<u8>> {
         s.reservation,
         projection.round(crate::palw_tb1::rebootstrap::RecoveryPurpose::Role)?,
     ];
-    Ok(encode_with(fields, prefix.base_edge, projection.book(), Some(projection.stored_terms()?)))
+    let raw = encode_with(fields, prefix.base_edge, projection.book(), Some(projection.stored_terms()?));
+    // Same table id and length prefixes as generation and restart records.
+    let charge = raw.len().checked_add(1 + 4 + KEY.len() + 4).ok_or_else(invalid)?;
+    if !projection.booking_fits(charge.try_into().map_err(|_| invalid())?) {
+        return Err(io::Error::other("TB1 booking exceeds reserved ROLE evidence storage"));
+    }
+    Ok(raw)
 }
 
 #[cfg(test)]

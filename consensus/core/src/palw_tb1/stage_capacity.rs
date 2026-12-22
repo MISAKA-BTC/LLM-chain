@@ -198,10 +198,16 @@ impl Policy {
     }
 
     pub(crate) fn reserves_generation_with_restart(&self, max_candidates: u32, indexed: bool, restart: bool) -> bool {
+        self.reserves_generation_booking(max_candidates, indexed, restart, 0)
+    }
+
+    /// Include the complete framed booking, including carried duties, once.
+    pub(crate) fn reserves_generation_booking(&self, max_candidates: u32, indexed: bool, restart: bool, booking: u64) -> bool {
         let receipt = if restart { 1 + 4 + 8 + 64 + 4 + super::common_role::handover::restart::ledger::BYTES as u64 } else { 0 };
         let row = 1 + 4 + 8 + 64 + 4 + super::common_role::handover::generation::BYTES as u64;
         let index = if indexed { COMMON_ROLE_RELEASE_V2_BYTES } else { 0 };
-        self.reserves_public_evidence_with_role_rows(max_candidates, row + index + receipt)
+        let Some(extra) = booking.checked_add(row + index + receipt) else { return false };
+        self.reserves_public_evidence_with_role_rows(max_candidates, extra)
     }
 
     fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
@@ -218,13 +224,14 @@ impl Policy {
         // The four operators share one roster across the three purposes.
         // Each seat has its own binding row and (accepting block, blue score) row.
         let key_rows = 4 * (super::common_keys::BODY_LEN as u64 + 64 + 8);
-        let role = key_rows + freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64 + extra_role;
+        let base = key_rows + freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
+        let Some(role) = base.checked_add(extra_role) else { return false };
         // All three evidence windows begin at assignment acceptance. Even one
         // assignment must fit its declared reservations in the shared partition.
         let mut remaining = self.partition.0[5];
         for (stages, extra) in self.phases.iter().zip([JOINT_READY_BYTES + JOINT_READY_STATE_BYTES, 0, role]) {
             let retained = stages[8].0[5];
-            if retained < common + extra || retained > remaining {
+            if common.checked_add(extra).is_none_or(|required| retained < required) || retained > remaining {
                 return false;
             }
             remaining -= retained;
