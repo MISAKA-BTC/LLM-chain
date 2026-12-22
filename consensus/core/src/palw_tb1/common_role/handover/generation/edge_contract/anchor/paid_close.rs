@@ -137,7 +137,8 @@ pub(in crate::palw_tb1) fn original(
         return Err(invalid());
     }
     receipt::check_edge_origin(params, state, epoch, blue, daa)?;
-    let (ids, base, book, terms, _) = state.tb1_edge_replay_input(epoch.assignment)?;
+    let (ids, base, book, terms, _) = state.tb1_edge_replay_input(epoch.assignment)
+        .map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { invalid() } else { e })?;
     let (owner, exec, panel) = terms.paid.ok_or_else(invalid)?;
     let (slots, _) = book.funded_follow_on(epoch.assignment.as_bytes(), base, terms, owner)?;
     let post = registration.post_final.ok_or_else(invalid)?;
@@ -172,5 +173,8 @@ pub(in crate::palw_tb1) fn original(
         exec: window(0, exec), panel: window(1, panel),
         original_end: end, draw_end: end, hard_end: None, last_final: post.last_final_daa, final_end: end,
     }.registered(post.last_final_daa, end, quote.deadline).map_err(|_| invalid())?;
-    follow::check(&slots, Stage::Original, point(tip), daa, false, &seen, &limits).map_err(|_| invalid())
+    follow::check(&slots, Stage::Original, point(tip), daa, false, &seen, &limits).map_err(|e| match e {
+        follow::Error::BeforeSlot => io::ErrorKind::WouldBlock.into(),
+        _ => invalid(),
+    })
 }

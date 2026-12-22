@@ -1416,18 +1416,23 @@ async fn prepare_online_request(
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
+        let selected = original_window::selected_epoch(state, receipt.preparation)?;
         // No inference, signatures or proposal for a late candidate. The
         // follower rechecks the selected slot and clock without a fresh draw.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
             && original_window::FinalClockWait::needed(header.daa_score, clock.daa, registration.post_final.map(|terms| terms.last_final_daa))
         {
-            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            if !selected {
+                Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            } else if state.qf1_original_for_slot(close.hash(), request.slot)?.is_some() {
+                return Err("Original slot already consumed".into());
+            }
             return Err(original_window::FinalClockWait.into());
         }
         // Check before requesting a GC2 proposal, which may already be
         // unavailable for this template. Never defer a consumed slot.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
-            && let Some(blue) = clock.earliest_blue
+            && !selected && let Some(blue) = clock.earliest_blue
             && blue > header.blue_score.saturating_add(1)
             && let Some(point) = state.last_point()
             && let Some(pair) = state.tb1_prepared_mining_pair(receipt.preparation, point.block)?
@@ -1513,7 +1518,14 @@ async fn prepare_with_tip(
     let preparing_original = matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. });
     if preparing_original && panel_wait.is_none() {
         let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
-        Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        let preparation = state.tb1_exec_close_receipt(close.hash()).ok_or("missing Original preparation")?.preparation;
+        if original_window::selected_epoch(state, preparation)? {
+            let (client, tip) = online.ok_or("selected Original needs the live reservation clock")?;
+            let review = original_window::review(client, state, tip, close.hash(), request.slot, Some((earliest_blue, intake_daa))).await?;
+            if !review.due { return Err(MiningTemporarilyPaused.into()); }
+        } else {
+            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        }
     }
     let (receipt, cert) = state.read_certified_exec(point.block, close.hash())?;
     let (context, registration, _) =

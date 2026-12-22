@@ -2635,7 +2635,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             last_tip = Some(tip);
             continue;
         };
-        let window_closed = header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score;
+        let selected = misaka_cli::paid_hex64::original_window::selected_epoch(&view.state, close.preparation).map_err(error)?;
+        let window_closed = !selected && header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score;
         let local_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, signed_hash, slot)?;
         let slot_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, slot_id, slot)?;
         if let Some(attempt) = waiting_attempt.as_ref()
@@ -2730,7 +2731,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint, None).await;
             }
             if registered.ticket_qualified_panel {
-                let end = IntakeEnd::selected(header.blue_score, header.daa_score, rounds.panel().close_blue_score,
+                let end = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
                     registered.post_final.map(|terms| terms.last_final_daa));
                 if let Some(end) = end {
                     // The committed receipt can lag the tip by one block.
@@ -2907,6 +2908,7 @@ fn paused_original(
     job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     close_daa: u64, chain: &[u8; 64], native: &[Transaction], original: &Transaction, clock: (u64, u64),
     panel_wait: Option<PanelClockWait>,
+    hint: Option<(kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock::Review, Hash64)>,
 ) -> Result<bool, &'static str> {
     use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot;
     use kaspa_consensus_core::palw_tb1::{
@@ -2931,7 +2933,11 @@ fn paused_original(
         wait.review_winner(params, state, registration, job, close_daa, producer)?;
         return Ok(true);
     }
-    Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
+    if let Some((review, tip)) = hint {
+        review.verify_hint(state, tip, job.close, job.slot, blue, daa)?;
+    } else {
+        Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
+    }
     misaka_cli::paid_hex64::paused_winner(params, state, registration, job.close, daa, || {
         check_winner_funding(job, state, daa, registration, close_daa)?;
         producer()
@@ -3032,10 +3038,11 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
         }
         let body = qf1_source_body(&node, &live.state, tip).await?;
         if !tip_has_original(&chain.as_bytes(), &live.state, &close, job.slot, &body, gc2) {
+            let selected = misaka_cli::paid_hex64::original_window::selected_epoch(&live.state, live_receipt.preparation).map_err(error)?;
             let panel_close = if needs_panel_intake {
                 let rounds = live.state.tb1_prepared_mining_pair(live_receipt.preparation, live.parent).map_err(error)?
                     .ok_or_else(|| error("missing Original intake schedule"))?;
-                if let Some(end) = IntakeEnd::selected(header.blue_score, header.daa_score, rounds.panel().close_blue_score,
+                if let Some(end) = IntakeEnd::for_contract(selected, header.blue_score, header.daa_score, rounds.panel().close_blue_score,
                     registration.post_final.map(|terms| terms.last_final_daa)) {
                     require_empty_intake(&live, job.close, job.slot)?;
                     if worker_sink(&node).await? != tip { continue; }
@@ -3043,17 +3050,26 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                     return Err(expired_mining_window("signed_original", serde_json::json!({"claim":job.claim,"close":job.close,"slot":job.slot}),
                         &header, live.parent, blue, daa));
                 }
-                Some(rounds.panel().close_blue_score)
+                (!selected).then_some(rounds.panel().close_blue_score)
             } else { None };
-            Qf1OriginalAdmission::check_certified_slot_open(&live.state, job.close, job.slot, header.blue_score.saturating_add(1))
-                .map_err(error)?;
+            let hint = if selected {
+                let review = misaka_cli::paid_hex64::original_window::review(&node.client, &live.state, &header, job.close, job.slot, None).await;
+                if worker_sink(&node).await? != tip { continue; }
+                let review = review.map_err(error)?;
+                if !review.due { last_tip = Some(tip); continue; }
+                Some(review)
+            } else {
+                Qf1OriginalAdmission::check_certified_slot_open(&live.state, job.close, job.slot, header.blue_score.saturating_add(1))
+                    .map_err(error)?;
+                None
+            };
             // A closed GC2 service reservation remains terminal even during a pause.
             let service_ready = !gc2 || claim_service_ready(&node, &header, "original", registered_slot).await?;
             let review_pause = |clock, panel_wait: Option<PanelClockWait>| {
                 if panel_wait.is_some() { check_reserved_supplier_spends(&live.state, &native)?; }
                 let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
                 paused_original(&node.params, &live.state, &registration, job, close.header.daa_score,
-                    &chain.as_bytes(), &native, original, clock, panel_wait).map_err(error)
+                    &chain.as_bytes(), &native, original, clock, panel_wait, hint.map(|r| (r, tip))).map_err(error)
             };
             let paused = if needs_panel_intake && (live.state.common_model_stopped(registration.class_id)
                 || live.state.retirement_review(registration.class_id).is_some_and(|review| review.active(header.daa_score))) {
@@ -3719,8 +3735,15 @@ async fn submit_connected(
             }
             // This preflight does not certify work. The same bytes go through
             // ordinary per-transaction submission and native block admission.
-        } else if let Some(contract) = qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
-            .map_err(error)? {
+        } else if let Some(contract) = if misaka_cli::paid_hex64::original_window::selected_epoch(&live.state, receipt.preparation).map_err(error)? {
+            let review = misaka_cli::paid_hex64::original_window::review(
+                &node.client, &live.state, &header, reference.close, reference.slot, Some((blue, daa)),
+            ).await.map_err(error)?;
+            if !review.due { return Ok(Submission::WaitFinalClock); }
+            review.packet(&node.params, &live.state, tip, &close, &native, blue, daa).map_err(error)?
+        } else {
+            qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa).map_err(error)?
+        } {
             misaka_cli::paid_hex64::check_submitted_supplier_inputs(&node.client, &node.params, &live.state, contract, tip)
                 .await.map_err(error)?;
         }

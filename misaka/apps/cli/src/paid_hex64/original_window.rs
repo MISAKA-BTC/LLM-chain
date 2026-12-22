@@ -67,3 +67,46 @@ mod tests {
         assert_eq!(IntakeEnd::selected(98, u64::MAX, 100, Some(u64::MAX)), None);
     }
 }
+
+use super::{Hash64, PalwChainStateV2};
+use kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock::Review;
+
+pub fn selected_epoch(state: &PalwChainStateV2, preparation: Hash64) -> std::io::Result<bool> {
+    Ok(state.tb1_common_prepared_epoch(preparation)?.is_some_and(|e| e.has_selected_joint()))
+}
+
+pub async fn review(
+    client: &kaspa_wrpc_client::KaspaRpcClient, state: &PalwChainStateV2, tip: &kaspa_rpc_core::RpcHeader,
+    close: Hash64, slot: u64, clock: Option<(u64, u64)>,
+) -> Result<Review, Box<dyn std::error::Error>> {
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    let result = super::read_with_transport_retry(|| client.get_palw_fence_schedule(
+        kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-original-clock".into(), key: format!("{}/{close}/{slot}", tip.hash),
+        },
+    )).await?;
+    if !result.available || !result.found || result.now_daa != tip.daa_score || result.view_json.len() > 4096 {
+        return Err("Original reservation review unavailable".into());
+    }
+    let review: Review = serde_json::from_str(&result.view_json)?;
+    if review.tip_daa != tip.daa_score || review.blue <= tip.blue_score || review.daa < tip.daa_score
+        || clock.is_some_and(|expected| expected != (review.blue, review.daa)) {
+        return Err(super::CandidateTipChanged.into());
+    }
+    review.verify_hint(state, tip.hash, close, slot, review.blue, review.daa)?;
+    Ok(review)
+}
+
+impl IntakeEnd {
+    pub fn for_contract(selected: bool, blue: u64, daa: u64, panel: u64, last_final: Option<u64>) -> Option<Self> {
+        if !selected { return Self::selected(blue, daa, panel, last_final); }
+        last_final.filter(|last| daa > *last).and_then(|last| last.checked_add(1)).map(Self::PostFinal)
+    }
+}
+
+#[test]
+fn selected_reservation_preserves_signed_final_across_blue_jumps() {
+    assert_eq!(IntakeEnd::for_contract(false, 100, 50, 99, Some(50)), Some(IntakeEnd::Panel(99)));
+    assert_eq!(IntakeEnd::for_contract(true, 100, 50, 99, Some(50)), None);
+    assert_eq!(IntakeEnd::for_contract(true, 100, 51, 99, Some(50)), Some(IntakeEnd::PostFinal(51)));
+}

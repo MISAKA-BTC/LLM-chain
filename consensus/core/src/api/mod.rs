@@ -749,6 +749,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn palw_tb1_original_clock(&self, _tip: BlockHash, _close: BlockHash, _slot: u64)
+        -> std::io::Result<crate::palw_tb1::qf1_original_carrier::clock::Review> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_tb1_candidate_clock(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

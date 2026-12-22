@@ -2515,6 +2515,22 @@ impl ConsensusApi for Consensus {
         }))
     }
 
+    fn palw_tb1_original_clock(&self, tip: BlockHash, close: BlockHash, slot: u64)
+        -> std::io::Result<kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock::Review> {
+        use kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock;
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_holder_state(tip, |state, _| {
+            if state.last_point().is_none_or(|p| p.block != tip) || state.tb1_exec_certificate(close).is_none() {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            let body = match state.qf1_retained_source_body(close)? {
+                Some(body) => body,
+                None => self.get_block(close).map_err(std::io::Error::other)?,
+            };
+            if body.hash() != close { return Err(std::io::ErrorKind::InvalidData.into()); }
+            clock::review(&self.config.params, state, self, &body, slot, blue, daa)
+        }))
+    }
+
     fn palw_tb1_candidate_clock(&self, tip: BlockHash) -> std::io::Result<(u64, u64)> {
         self.with_gc2_candidate_clock(tip, |blue, daa| Ok((blue, daa)))
     }

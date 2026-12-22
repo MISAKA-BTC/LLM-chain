@@ -4986,6 +4986,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: proposal.selected_daa,
                 view_json: serde_json::to_string(&proposal).map_err(|e| RpcError::General(e.to_string()))? });
         }
+        if request.view == "tb1-original-clock" {
+            let bad = || RpcError::General("expected TIP/CLOSE/SLOT".into());
+            if !(259..=278).contains(&request.key.len()) { return Err(bad()); }
+            let (tip, rest) = request.key.split_once('/').ok_or_else(bad)?;
+            let (close, index) = rest.split_once('/').ok_or_else(bad)?;
+            let tip = parse_hash64(tip, "tip")?;
+            let close = parse_hash64(close, "close")?;
+            let slot = index.parse::<u64>().map_err(|_| bad())?;
+            if slot.to_string() != index { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("Original parent review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_original_clock(tip, close, slot)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
         if request.view == "tb1-selected-exec-clock" {
             let bad = || RpcError::General("expected TIP/PREPARATION".into());
             if request.key.len() != 257 { return Err(bad()); }
