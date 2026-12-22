@@ -1123,6 +1123,7 @@ impl Exchange {
     /// The operator's packet token is never interpreted as a filesystem path.
     fn authorized_packet(
         &mut self,
+        config: &Config,
         native: &dyn ConsensusApi,
         tip: Hash64,
         import: u64,
@@ -1170,6 +1171,14 @@ impl Exchange {
             }
             let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
             if !joint_fee::unpaid(native, tip, epoch.assignment, ready)? {
+                return Ok(None);
+            }
+            if let Some(reason) = joint_fee::calendar_refusal(native, &config.params, tip, blue, epoch.assignment, (next, daa))? {
+                if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-tb1-holder] joint Ready fee withheld assignment={} tip={tip} candidate Blue={next} DAA={daa} EXEC Blue={} release DAA={}: {reason}",
+                        epoch.assignment, exec.vss_and_freeze_blue[5], exec.release_from_daa);
+                    self.last_warning = Some(std::time::Instant::now());
+                }
                 return Ok(None);
             }
             return Ok(Some([COMMON_JOINT_TAG.as_slice(), epoch.assignment.as_byte_slice()].concat()));
@@ -1650,7 +1659,7 @@ impl Exchange {
                     continue;
                 }
                 let Some(seat) = self.selected_seat else { continue };
-                let Some(packet) = self.authorized_packet(native, tip, import, head.blue_score, epoch, &name, seat)? else {
+                let Some(packet) = self.authorized_packet(config, native, tip, import, head.blue_score, epoch, &name, seat)? else {
                     continue;
                 };
                 packet

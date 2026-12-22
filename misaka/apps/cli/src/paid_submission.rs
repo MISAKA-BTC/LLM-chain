@@ -1031,7 +1031,8 @@ fn qualified_ready_cut(json: &str, tip: Hash64, purpose: &str, round: Hash64) ->
 /// Only the joint control is funded here. The accepting node reconstructs both cuts.
 pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64, funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
-        palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{CommonVssEpoch, COMMON_JOINT_TAG}}};
+        palw_tb1::{common_role::handover::generation::receipt, rebootstrap::RecoveryPurpose,
+            vss_public::successor_ready::{CommonVssEpoch, COMMON_JOINT_TAG}}};
     let node = wallet::connect(ctx).await?;
     let (view, head) = selected_carriage(&node, pinned).await?;
     let epoch = CommonVssEpoch::from_state(&view.state).map_err(error)?.ok_or_else(|| error("missing selected common keys"))?;
@@ -1067,6 +1068,18 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     let (blue, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
     if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
         return Err(error("joint Ready candidate reaches EXEC close or release"));
+    }
+    if receipt::active(&node.params, &view.state, assignment).map_err(error)? {
+        // The committee read above is at the tip. Its committed carriage is
+        // one edge older and must also describe an unprepared assignment.
+        if view.state.tb1_common_joint_ready(assignment).map_err(error)?.is_some() {
+            return Err(error("joint Ready already present in the committed parent"));
+        }
+        receipt::check_paid(&node.params, &view.state, &epoch, blue, daa).map_err(|why| error(format!(
+            "joint Ready refused before fee signature at Blue {blue} DAA {daa}, EXEC Blue {} release DAA {}: {why}",
+            exec.vss_and_freeze_blue[5], exec.release_from_daa)))?;
+        let current = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+        check_tb1_fee_clock(pinned, head.hash, (blue, daa), current)?;
     }
     let amount = input.output.value;
     let payload = [COMMON_JOINT_TAG.as_slice(), assignment.as_byte_slice()].concat();
@@ -1984,12 +1997,19 @@ fn selected_unready_exec(
     Ok(Some(exec))
 }
 
-fn check_unready_exec_window(exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64) -> CliResult {
+fn check_unready_exec_window(
+    exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64, receipt_calendar: bool,
+) -> CliResult {
     // Match Tb1MiningRound::registration_open_at without inventing a qualified pair.
     // PAID_WINDOW_EXPIRED advances miner_series to the next job. Missing
     // Joint Ready at the original close must instead stop the whole series.
     if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
         return Err(error("selected EXEC registration window closed without joint Ready"));
+    }
+    // The committing header itself may contain Joint Ready not yet visible
+    // in the carriage. Even that earliest receipt needs registration and close.
+    if receipt_calendar && exec.vss_and_freeze_blue[5] - blue < 2 {
+        return Err(error("missing committed joint Ready leaves no registration edge before the exact EXEC close"));
     }
     Ok(())
 }
@@ -2179,12 +2199,14 @@ async fn mine_authorized_assignment(
         let ready = view.state.tb1_common_joint_ready(assignment).map_err(error)?;
         if ready.is_none()
             && let Some(exec) = selected_unready_exec(&view.state, view.parent, assignment)?
-            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score)
+            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score,
+                reserved_parent.is_none() && kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::active(
+                    &node.params, &view.state, assignment).map_err(error)?)
         {
             if worker_sink(&node).await? != tip { continue; }
             println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":"joint_ready","source":assignment,
                 "sink":tip,"stateAt":view.parent,"headerBlue":head.blue_score,"headerDaa":head.daa_score,
-                "blueLimit":exec.vss_and_freeze_blue[5],"daaLimit":exec.release_from_daa,"nextAction":"stop"}));
+                "blueLimit":exec.vss_and_freeze_blue[5],"daaLimit":exec.release_from_daa,"reason":expired.msg,"nextAction":"stop"}));
             return Err(expired);
         }
         if let Some(guard) = guard { guard.record_assignment(&view.state, assignment)?; }
@@ -4203,9 +4225,16 @@ mod tests {
             deadline_exclusive_daa: 1510,
             freeze_policy: Hash64::default(),
         };
-        assert!(check_unready_exec_window(&exec, 2961, 1482).is_ok());
+        assert!(check_unready_exec_window(&exec, 2961, 1482, false).is_ok());
+        // Same DAA on distinct edges. The header at 2960 may itself carry
+        // joint Ready. At 2961 the old contract may still proceed, the new one cannot.
+        assert!(check_unready_exec_window(&exec, 2960, 1482, true).is_ok());
+        let short = check_unready_exec_window(&exec, 2961, 1482, true).unwrap_err();
+        assert_eq!(short.code, exit::GENERIC);
+        assert!(short.msg.contains("no registration edge"));
+        assert!(check_unready_exec_window(&exec, 2960, 1483, true).is_err());
         for (blue, daa) in [(2962, 1482), (2961, 1483), (2962, 1483), (2963, 1484)] {
-            let refusal = check_unready_exec_window(&exec, blue, daa).unwrap_err();
+            let refusal = check_unready_exec_window(&exec, blue, daa, false).unwrap_err();
             assert_eq!(refusal.code, exit::GENERIC);
             assert_ne!(refusal.code, exit::PAID_WINDOW_EXPIRED);
         }

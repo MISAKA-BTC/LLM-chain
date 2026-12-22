@@ -180,7 +180,9 @@ async fn assemble_stages(
         || !rounds.exec().accepts_exec_close_at(blue, daa) {
         return Err(error("shared EXEC differs from the selected qualified close"));
     }
-    epoch.check_paid_window(&node.params, blue, daa).map_err(error)?;
+    kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+        &node.params, &view.state, &epoch, blue, daa,
+    ).map_err(|why| error(format!("shared EXEC admission refused at Blue {blue} DAA {daa}: {why}")))?;
     let payload = ExecCloseCarrier::merge_signed_registrations(&drafts, limit, max_bytes)
         .map_err(|e| error(format!("cannot assemble signed EXEC registrations: {e:?}")))?;
     let close = ExecCloseCarrier::decode(&payload, limit, max_bytes).map_err(|e| error(format!("shared EXEC carrier: {e:?}")))?;

@@ -659,7 +659,15 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         .filter(|policy| policy.from_daa <= close_daa);
     let prepared_epoch = state.tb1_common_prepared_epoch(preparation)?;
     if let Some(epoch) = prepared_epoch.as_ref() {
-        epoch.check_paid_window(params, close_blue, close_daa)?;
+        // A P2 owner review names its pre-close source. Quotes and signed
+        // EXEC drafts instead use the actual close candidate and its receipts.
+        if matches!(phase, Phase::Review(_)) {
+            epoch.check_paid_window(params, close_blue, close_daa)?;
+        } else {
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                params, state, epoch, close_blue, close_daa,
+            ).map_err(|why| format!("EXEC admission refused at Blue {close_blue} DAA {close_daa}: {why}"))?;
+        }
     }
     let original_capacity_id = prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy);
     let deferred_award = shared_court.map(|policy| {

@@ -103,7 +103,7 @@ fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<Str
 }
 
 impl Exchange {
-    fn role_packet(&mut self, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+    fn role_packet(&mut self, config: &Config, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         epoch: &CommonVssEpoch, blue: u64, seat: usize, name: &str, continued: bool) -> io::Result<Option<Vec<u8>>> {
         if continued {
             if !joint_payer::continued(name, epoch.epoch_number, seat) { return Ok(None); }
@@ -112,7 +112,7 @@ impl Exchange {
             return Ok(None);
         }
         let Some((stage, round)) = Publication::from_name(name) else {
-            return self.authorized_packet(native, tip, import, blue, epoch, name, seat);
+            return self.authorized_packet(config, native, tip, import, blue, epoch, name, seat);
         };
         let Some(purpose) = RecoveryPurpose::ORDERED.into_iter().find(|p| epoch.round_ref(*p) == round) else { return Ok(None); };
         if worker.isolated_generation() && purpose == RecoveryPurpose::Role {
@@ -330,7 +330,7 @@ impl Exchange {
                 continue;
             }
             let publication_generation = native.palw_producer_read_generation_v1();
-            let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name, continued)? else { continue; };
+            let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, name, continued)? else { continue; };
             if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                 epoch.assignment, name, packet, publication_generation, v7.then_some(generation), ordinary)? {
                 return Ok(Some(tx));

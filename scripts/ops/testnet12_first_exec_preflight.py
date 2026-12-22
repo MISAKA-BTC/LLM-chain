@@ -41,6 +41,11 @@ def service_observation(cp, committee):
         status = "execWindowClosed"
     elif current["keysRegistered"] < 4:
         status = "dutyKeysMissing"
+    elif block is None and cp["blue"] + 1 >= freeze:
+        # This RPC reports post-state at the selected tip. Even a one-Blue
+        # child would already be at the close, too late for joint PREPARED.
+        # A larger gap alone cannot prove a matching candidate will exist.
+        status = "noJointReadyBeforeExecClose"
     elif block is None:
         status = "waitingForJointReady"
     else:

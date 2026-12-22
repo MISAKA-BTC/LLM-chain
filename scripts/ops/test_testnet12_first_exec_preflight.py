@@ -175,6 +175,14 @@ class Listing(TestCase):
         self.assertEqual(result["blockers"], ["initialRecoveryMissing", "firstExecNotActive"])
         self.assertIsNone(result["standbyShortfallSompi"])
 
+    def test_missing_joint_ready_needs_a_child_strictly_before_close(self):
+        self.window.update(freezeBlue=132002, jointReadyBlock=None)
+        self.assertEqual(self.read()["blockers"], ["noJointReadyBeforeExecClose"])
+        self.window["freezeBlue"] = 132003
+        self.assertEqual(self.read()["blockers"], ["waitingForJointReady"])
+        self.window.update(freezeBlue=132002, jointReadyBlock="11"*64)
+        self.assertEqual(self.read()["service"]["status"], "jointReadyObserved")
+
     def test_blue_or_daa_closes_independently(self):
         self.window["freezeBlue"] = 132001
         self.assertIn("execWindowClosed", self.read()["blockers"])
