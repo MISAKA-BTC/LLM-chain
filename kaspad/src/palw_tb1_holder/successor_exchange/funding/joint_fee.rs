@@ -35,7 +35,7 @@ pub(super) fn calendar_refusal(
         if state.tb1_common_joint_ready(assignment)?.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        result = Some(receipt::check_paid(params, state, &epoch, blue, daa).err());
+        result = Some(receipt::check_fresh_paid(params, state, &epoch, blue, daa).err());
         Ok(())
     })?;
     result.ok_or_else(|| io::ErrorKind::WouldBlock.into())

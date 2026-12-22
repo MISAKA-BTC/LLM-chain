@@ -1075,7 +1075,7 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
         if view.state.tb1_common_joint_ready(assignment).map_err(error)?.is_some() {
             return Err(error("joint Ready already present in the committed parent"));
         }
-        receipt::check_paid(&node.params, &view.state, &epoch, blue, daa).map_err(|why| error(format!(
+        receipt::check_fresh_paid(&node.params, &view.state, &epoch, blue, daa).map_err(|why| error(format!(
             "joint Ready refused before fee signature at Blue {blue} DAA {daa}, EXEC Blue {} release DAA {}: {why}",
             exec.vss_and_freeze_blue[5], exec.release_from_daa)))?;
         let current = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;

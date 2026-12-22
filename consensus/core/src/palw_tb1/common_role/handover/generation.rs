@@ -12,6 +12,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 mod clock;
+mod fresh_intake;
 pub mod receipt;
 
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";

@@ -664,7 +664,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         if matches!(phase, Phase::Review(_)) {
             epoch.check_paid_window(params, close_blue, close_daa)?;
         } else {
-            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_fresh_paid(
                 params, state, epoch, close_blue, close_daa,
             ).map_err(|why| format!("EXEC admission refused at Blue {close_blue} DAA {close_daa}: {why}"))?;
         }

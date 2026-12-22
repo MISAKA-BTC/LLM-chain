@@ -110,6 +110,35 @@ pub fn check_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEp
     Ok(())
 }
 
+/// Local preflight only, before new funding or registration signatures.
+/// Do not tighten block acceptance, replay, or the handling of saved drafts.
+/// Event-linked and legacy assignments keep their original clocks.
+pub fn check_fresh_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEpoch, blue: u64, daa: u64) -> io::Result<()> {
+    check_paid(params, state, epoch, blue, daa)?;
+    if !active(params, state, epoch.assignment)? {
+        return Ok(());
+    }
+    let row = state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(invalid)?;
+    if row.event_linked() {
+        return Ok(());
+    }
+    let [exec, panel, _] = &epoch.plan.rounds;
+    let mut starts = [exec.release_from_daa; 3];
+    if let Some(windows) = row.split_windows()? {
+        for (start, service) in starts.iter_mut().zip([Service::ShortFreeze, Service::Release, Service::Certificate]) {
+            *start = windows.window(RecoveryPurpose::Exec, service).ok_or_else(invalid)?.start;
+        }
+    }
+    super::fresh_intake::check(
+        (blue, daa),
+        exec.vss_and_freeze_blue[5],
+        panel.vss_and_freeze_blue[5],
+        starts,
+        params.mergeset_size_limit_history().upper_bound(),
+        crate::palw_tb1::short_freeze::MIN_SELECTED_EDGES,
+    )
+}
+
 /// A position can only be used after its prerequisite receipt becomes visible.
 /// The existing close selectors bind the requested close ID to the retained
 /// qualification. Native depth checks count actual ancestry, even at flat DAA.
