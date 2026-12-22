@@ -6363,3 +6363,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 980f2d90dd。tb1-original-clock を推論前と署名済みパケット再審査に接続。RPCは事前検査専用。合意受理は親台帳から独立再計算。edge106/intake.log は期限判定抽出3件、edge106/results はメタデータ型検査。
 - 62950f04c6。候補選別でも同じ履歴を参照。tip本体の観測は再送保留だけに使用。edge107/pin・results は44対象のrustcメタデータ型検査成功、cursor.log は選択履歴7件。抽出器がExecEdge以降の新関数を巻き込んだ初回失敗を initial-extract.log に保存。抽出範囲を構造体までに直し、edge107/extract で既存94件成功。実RPC、Cargo統合、実署名・DB書込、再起動・再編・IBD、8台実走の代替ではない。
 - 残件。G14とFinalの予約時刻検査はanchor/submission.rsに定義されるが本番呼び出し未確認。実Original、PANEL証明書、G14の受理子を各段階で再構成し、通常worker、テンプレート選別、合意受理で同じ期限と既存義務を検査する。費用UTXOと他用途占有、世代更新後の旧予約参照、再送、follow_planを設定した隔離実走を要確認。今回新規会期・公開操作なし。
+
+### G14承認・Finalの選択辺照合（公開未発効）
+
+- d6798fd085、87acee924e。通常の選択辺PostFinalに対して実親からCHOまで一度逆行し、EXEC証明書・Original・PANEL証明書・Finalの場合はG14承認の各収録点と直後の選択子を照合。親・予約・順序・元の抽選とhard end・Final期限を候補選別と受理で再計算。世代交代後はOriginalの親の予約を再読し、現在の台帳に同じROLE・有償の両バッチ、全費用入力が残ることを要求。edge108 は型推論エラー、edge109/results は明示型で44対象成功。
+- 184a5ed55fcd2dfa27020fefc5e5492c223d2db9。tb1-follow-clock を追加し、G14の完全再実行後・承認署名前、Finalの資金署名前、保存グループの再送審査で、親、元のClaim・スロット・PANEL・承認・候補BlueとDAAを照合。各送信直前にも選択先端・時計を再確認。RPC結果を合意証拠にせず、不一致申立・Court・受賞には承認枠を適用しない。
+- edge110/pin、results はrustcメタデータ型検査44対象成功。edge110/extract は既存抽出95件、edge110/cursor.log は子の欠落・別枝・同一DAA・Blue飛越・G14排他的終端・Final等号など20件成功。両抽出は重複あり。Cargo全体、実RPC往復、実際の選択枝における新規受付・繰越・再送の合格を意味しない。
+- 次は隔離設定。scripts/ops/testnet12_tb1_isolated_rules.py --edge と testnet12_tb1_edge_booking.py の draft を同じ実契約から生成し、起動・再開経路と照合する。palw_candidate_v3.rs の extras.tb1_booking → palw_state_v2/ordered_prefix.rs の booking.apply → edge_booking.rs の台帳行は静的に確認。実台帳差分、費用・容量競合、実RPCと署名原本、DB互換・再編・IBD、隔離8台6交代とBFT停止時有償4台Finalは未実証。Mac実空き約13.45 GiB、下限12 GiB。新規会期なし、公開操作なし。
