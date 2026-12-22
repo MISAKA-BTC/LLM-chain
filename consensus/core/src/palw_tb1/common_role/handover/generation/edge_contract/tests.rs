@@ -114,7 +114,7 @@ fn one_occupied_close_cannot_stall_role_or_move_exec_on_the_same_branch() {
     let mut g = generation(&mut book, Some(paid())).unwrap();
     for n in 1..=140 {
         assert!(g.pending());
-        g.observe(header(n), n == 101).unwrap();
+        g.observe_lanes(header(n), [n == 101; 3]).unwrap();
     }
     assert!(!g.pending());
     assert_eq!(g.role.positions().unwrap()[5], header(140));
@@ -276,4 +276,18 @@ fn replay_rejects_relabelled_exec_panel_or_feeds_without_observing_the_chain() {
         assert!(saved.check_recorded_windows(ROLE, 0, wrong).is_err());
     }
     saved.check_recorded_windows(ROLE, 0, terms).unwrap();
+}
+
+#[test]
+fn retained_role_marker_never_frees_a_paid_freeze() {
+    for own in [true, false] {
+        let mut book = empty();
+        let mut g = generation(&mut book, Some(paid())).unwrap();
+        for n in 1..=140 {
+            let lanes = if [101, 112, 140].contains(&n) { [true, true, !own] } else { [false; 3] };
+            g.observe_lanes(header(n), lanes).unwrap();
+        }
+        assert_eq!(g.role.status(), if own { Status::TimingOnly } else { Status::OccupiedFreeze });
+        for lane in g.paid.unwrap().unwrap() { assert_eq!(lane.status(), Status::OccupiedFreeze); }
+    }
 }

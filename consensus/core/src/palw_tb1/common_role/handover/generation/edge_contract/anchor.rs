@@ -415,6 +415,22 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
+    replay_lanes(params, native, tip, assignment, checkpoint, role, funding, paid, |block| {
+        Ok([occupied(block)?; 3])
+    })
+}
+
+fn replay_lanes(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    checkpoint: super::book::branch::Snapshot,
+    role: super::Service,
+    funding: super::Funding<'_>,
+    paid: Option<super::Paid<'_>>,
+    mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
+) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
     let prefix = checkpoint.prefix();
     let child = Hash64::from_bytes(prefix.accepting_child);
@@ -468,7 +484,7 @@ pub fn replay(
                 blue: block.header.blue_score,
                 daa: block.header.daa_score,
             };
-            progress.observe(header, occupied(&block)?).map_err(|_| invalid())?;
+            progress.observe_lanes(header, occupied(&block)?).map_err(|_| invalid())?;
             edge = edge.checked_add(1).ok_or_else(invalid)?;
             parent = id;
             if parent == tip || !progress.pending() {
@@ -676,6 +692,46 @@ fn checked_services<'a>(
     Ok((paid, false))
 }
 
+/// The retained freeze can explain its own exclusive ROLE marker only.
+/// It remains an occupied block for both paid services. Never infer a
+/// receipt from the marker tag or the block's inclusion alone.
+fn role_occupancy(
+    native: &dyn ConsensusApi,
+    block: &crate::block::Block,
+    freeze: Option<&crate::palw_tb1::common_role::CommonRoleFreeze>,
+) -> io::Result<[bool; 3]> {
+    let source = block.header.hash;
+    let mut carriers = block.transactions.iter().enumerate().skip(1)
+        .filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+    let first = carriers.next();
+    let Some(f) = freeze.filter(|f| f.block == source) else {
+        return Ok([first.is_some(); 3]);
+    };
+    let (index, tx) = first.ok_or_else(invalid)?;
+    let mut expected = b"TB1CRF01".to_vec();
+    expected.extend_from_slice(f.ready_cut.as_byte_slice());
+    borsh::to_writer(&mut expected, &f.terms)?;
+    if carriers.next().is_some() || tx.inputs.is_empty() || !tx.id_is_current() || tx.payload != expected
+        || native.get_selected_parent_hash(source).map_err(io::Error::other)? != f.parent
+    {
+        return Err(invalid());
+    }
+    let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
+    let [child] = path.added.as_slice() else { return Err(invalid()) };
+    let header = native.get_header(*child).map_err(io::Error::other)?;
+    if !path.removed.is_empty() || crate::hashing::header::hash(&header) != *child
+        || native.get_selected_parent_hash(*child).map_err(io::Error::other)? != source
+        || !header.direct_parents().contains(&source)
+    {
+        return Err(invalid());
+    }
+    let data = native.get_block_acceptance_data(*child).map_err(io::Error::other)?;
+    let coinbase = block.transactions.first().filter(|t| t.is_coinbase() && t.id_is_current()).ok_or_else(invalid)?;
+    initial::check_acceptance(&data, source, index.try_into().map_err(io::Error::other)?, tx.id(), coinbase.id(),
+        block.header.accepted_id_merkle_root, header.accepted_id_merkle_root)?;
+    Ok([true, true, false])
+}
+
 /// Load from one selected view, then release its history guard before
 /// consulting ancestry or VSS. None denotes an original contract only.
 /// An unmaterialized or stale booking cannot authorize legacy signing.
@@ -711,18 +767,19 @@ pub fn from_selected(
         let (fields, base, saved, terms) = state.tb1_edge_replay_input(assignment)?;
         // replay authenticates the signed opening and checks all three
         // commitments. Its rejected paid result invalidates a stored row.
-        snapshot = Some(Some((fields, base, saved, terms)));
+        let freeze = state.tb1_common_role_freeze(round)?;
+        if freeze.as_ref().is_some_and(|f| f.round != round) { return Err(invalid()); }
+        snapshot = Some(Some((fields, base, saved, terms, freeze)));
         Ok(())
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-    let Some((fields, base_edge, saved, terms)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
+    let Some((fields, base_edge, saved, terms, freeze)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay(params, native, tip, assignment, before.snapshot(), terms.role, funding, paid, |block| {
-        // Exclusive close. No inspection here confers validity on a marker.
-        Ok(block.transactions.iter().skip(1).any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE))
+    let projection = replay_lanes(params, native, tip, assignment, before.snapshot(), terms.role, funding, paid, |block| {
+        role_occupancy(native, block, freeze.as_ref())
     })?;
     if projection.import_epoch != epoch || projection.book != saved
         || projection.receipt.selected.handover_block != fields[2]

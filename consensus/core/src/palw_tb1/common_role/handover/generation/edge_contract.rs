@@ -189,17 +189,17 @@ impl Progress {
 
     /// A missed paid boundary is terminal only for that attempt. A malformed
     /// branch is an error and the caller must discard the entire projection.
-    fn observe(&mut self, child: Header, occupied: bool) -> Result<(), Error> {
-        let advance = |lane: &mut Cuts| -> Result<(), Error> {
+    fn observe_lanes(&mut self, child: Header, occupied: [bool; 3]) -> Result<(), Error> {
+        let advance = |lane: &mut Cuts, occupied: bool| -> Result<(), Error> {
             if lane.status() == Status::Pending {
                 lane.advance(child, occupied).map_err(Error::Clock)?;
             }
             Ok(())
         };
-        advance(&mut self.role)?;
+        advance(&mut self.role, occupied[2])?;
         if let Ok(Some(rows)) = &mut self.paid {
-            for lane in rows {
-                advance(lane)?;
+            for (lane, used) in rows.iter_mut().zip(occupied) {
+                advance(lane, used)?;
             }
         }
         Ok(())
