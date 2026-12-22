@@ -17,6 +17,20 @@
 
 検査はPython統合188件と選択辺5件、隔離許可読取と判定を抽出したRust試験13件が成功。Rust 1.93.0で既存依存を再利用し私設網ノードライブラリとCLIを `rustc --emit=metadata` で検査。サービス結合を含むCargo試験とLinux版のリンクは未実施。上記は未採択の試験条件であり、公開設定と初回権を維持する。
 
+### 12月22日 18時58分　受理証拠・共同Ready・予約復元の統合準備
+
+`8a30acfca9`。公開Testnet12の現行規則、旧署名と復旧権は維持。隔離09は固定版 `b24f273e57` のROLEのみ。第3世代のCRAはBlue 2,122収録・2,123受理、HCR 2,128、第4世代開始2,180。8台一致で3/6交代（作業ツリーの親の `edge12/g3-status.json`）。新版の合格には算入しない。
+
+| 経路 | 実装 | 残る条件 |
+|---|---|---|
+| 初回復旧と後継 | `anchor::initial::accepted` はTB1RCV03原本・親時点の予約・権限・選択子と受理ID列のrootを照合。後継のCHOも同一の受理検査。`funded_bindings` は4席鍵の事後登録と現時点の担保を別途確認 | 過去UTXOは当時の正規遷移と保持された役務記録に依存。未採択G1を生成・署名する権限はない。G1専用の新規則、役務と署名workerへの接続は未完 |
+| EXECとPANEL | `Projection::observed_joint` は実測5点・署名済み両履歴・資格・受理子・予約簿に拘束。親から3辺を確保 | 新Jointの取引搬送・選択受理・消費は未接続。旧Jointを転用しない |
+| 予約簿とPALW差分 | `book::persist` で上限・重複・退役・9軸を検査。`edge_booking` で単一行の検査と復元、`rehearse_native_booking` で非公開の書込・再生・復元・取消検査を実装 | 本物の選択状態・原資を与えた実行は未実施。認証済みの見積と既存義務の導出、世代越し失効・引継ぎ、実際の受付時に台帳へ反映する処理、再起動・再編・IBDの実証が必要 |
+
+Mac Rust 1.93.0。既存テスト依存はTIR更新前の3クレートでE0460。共有キャッシュを変更せず、tir/exec、tir/sketch、kernelのmetadataを別途作成した。`edge12/recheck.py` の合意コア全テスト型検査は4工程とも終了0（`check2-status`）。抽出実行は `combined.log` 32件と `frames.log` 2件合格。テスト全件の実行・配布版リンクは未実施。
+
+18:43 JSTに公開4台のRPC各19応答を採取・再生して selected DAA 34,058、Blue 134,944、採掘認可3/7を確認（`custody06/allocation-1797932594242614000`）。`edge12/rates.json` は09:37、17:03、18:03からの区間平均19.73〜21.69 DAA/時。＋100は約4.6〜5.1時間。発効後7〜10時間は旧案に基づく試算で未実測。公開用G1・復旧窓・Fenceは未採択、公開Final未達。
+
 ### 12月22日 18時40分　実受理から決める期限と役務の一括予約
 
 [RFC-0006](docs/rfc/0006-tb1-randomness-and-release.md#selected-edge-contract)・[RFC-0014](docs/rfc/0014-exec-schedule-and-capacity.md#tb1-selected-reservation)と対応するADRを `1a6e52374a` 以降で更新。新規契約の構造を採用した。公開値の採択、既存契約の読替え、公開発効は行っていない。証跡はこのworktreeの親に置いた。
