@@ -2414,6 +2414,12 @@ async fn mine_authorized_assignment(
         let mut packet = match request.sign_admitted(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
             snapshot, opening.as_ref(), model.as_ref(), |report, retained, context| {
                 if reserved_parent.is_none() {
+                    // Recheck the actual unsigned registration before touching the
+                    // fee inventory or opening a new signing journal. A retained
+                    // packet stays subject to its original replay obligations.
+                    misaka_cli::paid_registration::check_fresh_final(
+                        &node.params, &view.state, ready.block, &rounds, blue, daa, context,
+                    )?;
                     let actors = miner.check_unsigned_slot(&node.params, &view.state, context)?;
                     // The assembling producer prices shared drafts as an entire batch.
                     if !shared_exec {

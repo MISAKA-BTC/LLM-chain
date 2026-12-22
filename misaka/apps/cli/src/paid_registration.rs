@@ -26,6 +26,7 @@ use serde::Deserialize;
 use misaka_palw_remote::registered_artifact::{self, FetchStage};
 use kaspa_consensus_core::palw_artifact_identity_v1::palw_registered_inventory_root_v1;
 mod award_clock;
+mod final_horizon;
 pub mod template_mass;
 pub mod p2_opening;
 use p2_opening::{Phase, SignedOpening};
@@ -283,16 +284,18 @@ pub async fn prepare_online(
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("EXEC close window changed during model acquisition".into()); }
     }
     let opening = p2_opening::selected(client, params, rounds, request.p2_opening.as_deref()).await?;
-    if params.net.to_string() == "testnet-12" {
-        let block = crate::paid_hex64::reviewed_candidate_block(client, params, tip, &request.close_funding, false).await?;
-        prepare_reserved(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()),
-            None, |report, _, _| {
-                template_mass::registration(params, &block, report, &[])?;
-                Ok(None)
-            })
-    } else {
-        prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()))
-    }
+    let block = if params.net.to_string() == "testnet-12" {
+        Some(crate::paid_hex64::reviewed_candidate_block(client, params, tip, &request.close_funding, false).await?)
+    } else { None };
+    // RegisterPaidHex64 creates a new packet and has no retained-result branch.
+    prepare_reserved(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()),
+        None, |report, _, context| {
+            check_fresh_final(params, state, preparation, rounds, blue, daa, context)?;
+            if let Some(block) = &block {
+                template_mass::registration(params, block, report, &[])?;
+            }
+            Ok(None)
+        })
 }
 
 /// Initial authority fixes the assignment at the CLI and preserves all economic limits.
@@ -431,7 +434,11 @@ impl RegistrationIntent {
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        self.sign_reserved(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None, |_| Ok(None))
+        self.sign_admitted(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None,
+            |_, _, context| {
+                check_fresh_final(params, state, preparation, rounds, blue, daa, context)?;
+                Ok(None)
+            })
     }
 
     /// Invoked only after unsigned admission, immediately before the first signature.
@@ -469,6 +476,87 @@ impl RegistrationIntent {
     }
 }
 
+
+/// Local intake only. Called by the fresh branch of the miner's sign_admitted
+/// callback after receipt::check_fresh_paid, before reserving inputs or signing.
+/// Never call on retained drafts, accepted registrations or outstanding duties.
+pub fn check_fresh_final(
+    params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+    blue: u64, daa: u64, context: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{
+        common_role::handover::generation::receipt,
+        exec_registration::{ExecRegistration, HEX64_POST_FINAL_DOMAIN},
+        qf1_original_carrier::check_winner_horizons,
+        rebootstrap::RecoveryPurpose,
+        split_windows::Service,
+    };
+    // Ordinary, immediate-award isolated v4 only. Do not unwrap a distinct
+    // contract (including P2) and then apply the inner context's clocks.
+    if !params.is_paid_devnet() || params.isolated_gc2_profile().is_some()
+        || params.palw_public_gc2.is_some() || params.palw_fast_final600.is_some()
+        || !context.starts_with(HEX64_POST_FINAL_DOMAIN)
+    {
+        return Ok(());
+    }
+    let assignment = Hash64::from_bytes(rounds.exec().schedule_id);
+    if !receipt::active(params, state, assignment)? {
+        return Ok(());
+    }
+    let reservation = state.tb1_stage_reservation(assignment)?.ok_or("missing selected EXEC reservation")?;
+    if reservation.event_linked() {
+        return Ok(());
+    }
+    let epoch = state.tb1_common_prepared_epoch(preparation)?.ok_or("missing selected EXEC preparation")?;
+    let row = ExecRegistration::inspect_context(context).map_err(|_| "invalid ordinary EXEC context")?;
+    if row.gc2_terms.is_some() || row.fast_final.is_some() || row.deferred_award.is_some()
+        || !row.ticket_qualified_panel || row.preparation != preparation || row.registration_anchor != preparation
+        || row.qualified_rounds != Hash64::from_bytes(rounds.commitment()) || row.open_daa != daa
+        || !rounds.exec().accepts_exec_close_at(blue, daa) || epoch.assignment != assignment
+        || reservation.assignment != assignment || epoch.capacity_policy != Some(reservation.policy)
+        || !epoch.requires_short_freeze(params)?
+    {
+        return Err("ordinary EXEC context differs from the selected candidate or preparation".into());
+    }
+    let split = reservation.split_windows()?;
+    let certificate = |purpose: RecoveryPurpose, round: &kaspa_consensus_core::palw_tb1::freeze::Tb1MiningRound| {
+        let plan = &epoch.plan.rounds[purpose.ordinal() as usize];
+        if round.schedule_id != assignment.as_bytes() || round.close_blue_score != plan.vss_and_freeze_blue[5]
+            || round.release_from_daa != plan.release_from_daa || round.deadline_exclusive_daa != plan.deadline_exclusive_daa
+        {
+            return Err("qualified round differs from the selected publication calendar");
+        }
+        let outer = round.release_from_daa..round.deadline_exclusive_daa;
+        match &split {
+            None => Ok(outer),
+            Some(windows) => windows.window(purpose, Service::Certificate)
+                .filter(|cut| cut.start >= outer.start && cut.end <= outer.end)
+                .ok_or("missing selected TB1 certificate interval"),
+        }
+    };
+    let exec = certificate(RecoveryPurpose::Exec, rounds.exec())?;
+    let panel = certificate(RecoveryPurpose::Panel, rounds.panel())?;
+    let quote = row.quote.filter(|q| q.plan == Moe2WorkerPlan::Moe3Atoms).ok_or("missing ordinary MOE3 quote")?;
+    let clock = row.court_policy.ok_or("missing ordinary G14 clock")?;
+    let last_final = row.post_final.ok_or("missing ordinary Final terms")?.last_final_daa;
+    if !params.palw_fow1_public_final_active_at(last_final) {
+        return Err("Final is inactive throughout the signed window".into());
+    }
+    // Native Original admission checks the full Court, material and liability
+    // horizons. Its earliest possible DAA is the EXEC certificate's lower cut.
+    check_winner_horizons(&row, exec.start)?.ok_or("missing funded Original horizon")?;
+    let (_, last_hard) = clock.hard_deadline_window(daa, row.deadline_exclusive_daa, quote.deadline)
+        .ok_or("missing funded G14 window")?;
+    final_horizon::check(final_horizon::Candidate {
+        blue, daa, max_daa_step: params.mergeset_size_limit_history().upper_bound(),
+        exec_certificate: exec, panel_blue: rounds.panel().close_blue_score,
+        panel_release: rounds.panel().release_from_daa, panel_certificate: panel,
+        panel_end: rounds.panel().deadline_exclusive_daa,
+        latest_funded_original: last_hard.checked_sub(clock.hard).ok_or("invalid funded Original clock")?,
+        hard: clock.hard, draw_end: row.deadline_exclusive_daa, last_final, funded: quote.deadline,
+    }).map_err(|why| format!("fresh EXEC refused at Blue {blue} DAA {daa} (last Final {last_final}): {why}"))?;
+    Ok(())
+}
 
 /// Prospective funding evidence for a bonded PostFinal registration. These are
 /// retained liability/service bounds, not an earliest market clock or maturity proof.
@@ -1153,7 +1241,10 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         report["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":close_daa,
             "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
     }
-    if matches!(phase, Phase::InspectOrdinary(_)) { return Ok(report); }
+    if matches!(phase, Phase::InspectOrdinary(_)) {
+        check_fresh_final(params, state, preparation, rounds, close_blue, close_daa, &context)?;
+        return Ok(report);
+    }
     if let Phase::Inspect(opening) = phase {
         report["p2OpeningDigest"] = serde_json::json!(blake2b_simd::blake2b(&serde_json::to_vec(opening)?).to_hex().to_string());
         return Ok(report);

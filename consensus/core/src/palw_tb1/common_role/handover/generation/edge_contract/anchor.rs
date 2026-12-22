@@ -191,6 +191,18 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedHandover> {
+    accepted_with_opening(params, native, tip, assignment, child).map(|(receipt, _)| receipt)
+}
+
+// Keep the checked preimage from the CHO body. A second lookup can cross
+// a state import or return a different branch while the tip is unchanged.
+fn accepted_with_opening(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
+) -> io::Result<(AcceptedHandover, handover::ScheduleOpening)> {
     let check_tip = || -> io::Result<()> {
         if native.get_checked_sink_v1().map_err(io::Error::other)? != tip {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -245,10 +257,13 @@ pub fn accepted(
         let mut bytes = handover::TAG.to_vec();
         bytes.extend_from_slice(receipt.source_round.as_byte_slice());
         bytes.extend_from_slice(&borsh::to_vec(&receipt.opening)?);
-        payload = Some(bytes);
+        payload = Some((bytes, receipt.opening));
         Ok(())
     })?;
-    let payload = payload.ok_or_else(invalid)?;
+    let (payload, opening) = payload.ok_or_else(invalid)?;
+    if opening.commitment() != anchor.opening {
+        return Err(invalid());
+    }
     let block = native.get_block(source).map_err(io::Error::other)?;
     crate::palw_tb1::verify_accepted_body(&block, source).map_err(|error| match error {
         crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
@@ -274,7 +289,7 @@ pub fn accepted(
         block.header.accepted_id_merkle_root, header.accepted_id_merkle_root,
     )?;
     check_tip()?;
-    Ok(AcceptedHandover {
+    let receipt = AcceptedHandover {
         selected: anchor,
         transaction_id: tx.id(),
         signed_hash: crate::hashing::tx::hash(tx),
@@ -282,7 +297,8 @@ pub fn accepted(
         accepting_blue: header.blue_score,
         accepting_daa: header.daa_score,
         handover_committed_root: header.palw_state_root,
-    })
+    };
+    Ok((receipt, opening))
 }
 
 #[cfg(test)]
@@ -361,7 +377,9 @@ pub fn replay(
     let prefix = checkpoint.prefix();
     let child = Hash64::from_bytes(prefix.accepting_child);
     let base = prefix.base_edge;
-    let receipt = accepted(params, native, tip, assignment, child)?;
+    let ids = params.palw_tb1_generation.and_then(|rules| rules.edge_commitments).ok_or_else(invalid)?;
+    let (receipt, opening) = accepted_with_opening(params, native, tip, assignment, child)?;
+    let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;
     let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
     if prefix.genesis != receipt.selected.genesis.as_bytes() || prefix.handover_root != receipt.handover_committed_root.as_bytes() {
@@ -369,6 +387,9 @@ pub fn replay(
     }
     let mut book = checkpoint.book().clone();
     let mut progress = super::project(&mut book, &receipt, base, role, funding, paid).map_err(|_| invalid())?;
+    if rejected {
+        progress.paid = Err(super::Error::Invalid);
+    }
     let mut parent = child;
     // Read bounded pages, stopping as soon as no cut can still be filled.
     // In particular there is no history scan from genesis on restart.
@@ -576,6 +597,26 @@ impl super::Service {
     }
 }
 
+/// Check before the first reservation as well as on restart. Never adjust
+/// the supplied calendar to make a mismatching booking fit. Invalid paid
+/// terms reserve nothing and cannot stop an independent ROLE handover.
+fn checked_services<'a>(
+    ids: [Hash64; 3],
+    rounds: &[crate::palw_tb1::rebootstrap::RecoveryRound; 3],
+    role: super::Service,
+    paid: Option<super::Paid<'a>>,
+) -> io::Result<(Option<super::Paid<'a>>, bool)> {
+    role.matches_opening(RecoveryPurpose::Role, &rounds[2], ids[2])?;
+    if let Some(p) = &paid {
+        if p.exec.matches_opening(RecoveryPurpose::Exec, &rounds[0], ids[0]).is_err()
+            || p.panel.matches_opening(RecoveryPurpose::Panel, &rounds[1], ids[1]).is_err()
+        {
+            return Ok((None, true));
+        }
+    }
+    Ok((paid, false))
+}
+
 /// Load from one selected view, then release its history guard before
 /// consulting ancestry or VSS. None denotes an original contract only.
 /// An unmaterialized or stale booking cannot authorize legacy signing.
@@ -584,7 +625,7 @@ pub fn from_selected(
 ) -> io::Result<Option<Projection>> {
     use super::book::branch::{Branch, Prefix};
     let Some(rules) = params.palw_tb1_generation else { return Ok(None) };
-    let Some(ids) = rules.edge_commitments else { return Ok(None) };
+    if rules.edge_commitments.is_none() { return Ok(None); }
     let epoch = stable(native, tip)?;
     let mut snapshot = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -599,7 +640,7 @@ pub fn from_selected(
             snapshot = Some(None);
             return Ok(());
         }
-        let Some(decision) = decision.filter(|d| d.rules == rules.id()) else {
+        let Some(_) = decision.filter(|d| d.rules == rules.id()) else {
             let hand = state.tb1_common_handover(round)?.ok_or_else(invalid)?;
             let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(invalid)?;
             if hand.assignment != assignment || reservation.accepted_daa >= rules.activation_daa {
@@ -609,12 +650,8 @@ pub fn from_selected(
             return Ok(());
         };
         let (fields, base, saved, terms) = state.tb1_edge_replay_input(assignment)?;
-        let opening = decision.opening()?;
-        terms.role.matches_opening(RecoveryPurpose::Role, &opening.rounds[2], ids[2])?;
-        if let Some((_, exec, panel)) = terms.paid {
-            exec.matches_opening(RecoveryPurpose::Exec, &opening.rounds[0], ids[0])?;
-            panel.matches_opening(RecoveryPurpose::Panel, &opening.rounds[1], ids[1])?;
-        }
+        // replay authenticates the signed opening and checks all three
+        // commitments. Its rejected paid result invalidates a stored row.
         snapshot = Some(Some((fields, base, saved, terms)));
         Ok(())
     })?;
@@ -639,4 +676,65 @@ pub fn from_selected(
     }
     projection.check_view(native)?;
     Ok(Some(projection))
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use crate::palw_tb1::rebootstrap::RecoveryRound;
+    use super::super::{Funding, Lane, Paid, Service, Slot};
+
+    fn candidate() -> Paid<'static> {
+        let service = Service {
+            lane: Lane {
+                start_edges: 1, phase_edges: [48, 16, 16, 16], min_blue: [11, 12, 13, 14, 15, 16],
+                freeze_from_daa: 60, release_daa: 63, end_daa: 70, max_edges: 122,
+            },
+            first_freeze: 112, rates: [1; 4], demand: [[1; 9]; 5],
+        };
+        Paid {
+            exec: service, panel: service,
+            funding: Funding { owner: [7; 64], coins: &[], duties: &[] },
+            follow_on: [Slot { start: 1, end: 2, load: [1; 9] }; 3],
+        }
+    }
+
+    #[test]
+    fn first_booking_checks_signed_dates_and_profile_before_reserving() {
+        let role = candidate().exec;
+        let ids = [RecoveryPurpose::Exec, RecoveryPurpose::Panel, RecoveryPurpose::Role]
+            .map(|purpose| role.edge_commitment(purpose).unwrap());
+        let rounds = std::array::from_fn(|_| RecoveryRound {
+            vss_and_freeze_blue: role.lane.min_blue, release_from_daa: 63,
+            deadline_exclusive_daa: 70, freeze_policy: ids[0],
+        });
+        let check = |role, paid| checked_services(ids, &rounds, role, paid);
+        assert!(matches!(check(role, Some(candidate())), Ok((Some(_), false))));
+        assert!(matches!(check(role, None), Ok((None, false))));
+        let mut wrong = role;
+        wrong.lane.min_blue[5] += 1;
+        assert!(check(wrong, None).is_err());
+        let mut wrong = role;
+        wrong.lane.freeze_from_daa -= 1;
+        assert!(check(wrong, None).is_err());
+        let mut wrong = role;
+        wrong.demand[0][3] += 1;
+        assert!(check(wrong, None).is_err());
+        let mut swapped = ids;
+        swapped.swap(0, 2);
+        assert!(checked_services(swapped, &rounds, role, None).is_err());
+        for change in 0..4 {
+            let mut p = candidate();
+            match change {
+                0 => p.exec.rates[1] += 1,
+                1 => p.panel.lane.end_daa += 1,
+                2 => {
+                    p.exec.lane.release_daa += 1;
+                    p.exec.lane.freeze_from_daa += 1;
+                }
+                _ => p.panel.first_freeze += 1,
+            }
+            assert!(matches!(check(role, Some(p)), Ok((None, true))));
+        }
+    }
 }
