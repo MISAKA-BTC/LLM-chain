@@ -16,7 +16,7 @@ impl Book {
         role: Id,
         base: u64,
         terms: Terms,
-        mut inspect: impl FnMut(Id, u32) -> io::Result<()>,
+        mut inspect: impl FnMut(Id, Id, u32) -> io::Result<()>,
     ) -> io::Result<()> {
         if !self.exclusive_marker_limit() {
             return Err(invalid());
@@ -28,7 +28,7 @@ impl Book {
                 if !self.coins.contains(&(id, index)) {
                     return Err(invalid());
                 }
-                inspect(id, index)?;
+                inspect(owner, id, index)?;
             }
         }
         Ok(())
@@ -116,25 +116,26 @@ mod tests {
         let (mut book, mut terms, _) = fixture();
         let role_coin = (COINS[0].0, 1);
         for denied in [role_coin, COINS[0], COINS[1]] {
-            assert!(book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+            assert!(book.check_new_inputs(ROLE, BASE, terms, |_, id, index| {
                 if (id, index) == denied { Err(invalid()) } else { Ok(()) }
             }).is_err());
         }
         let mut seen = Vec::new();
-        book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+        book.check_new_inputs(ROLE, BASE, terms, |owner, id, index| {
+            assert_eq!(owner, if seen.is_empty() { ROLE } else { PAID });
             seen.push((id, index));
             Ok(())
         }).unwrap();
         assert_eq!(seen, [role_coin, COINS[0], COINS[1]]);
         book.release(PAID).unwrap();
         terms.paid = None;
-        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _| Err(invalid())).is_err());
-        book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _, _| Err(invalid())).is_err());
+        book.check_new_inputs(ROLE, BASE, terms, |_, id, index| {
             assert_eq!((id, index), role_coin);
             Ok(())
         }).unwrap();
         assert!(book.coins.remove(&role_coin));
-        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _| Ok(())).is_err());
+        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _, _| Ok(())).is_err());
     }
 
     #[test]

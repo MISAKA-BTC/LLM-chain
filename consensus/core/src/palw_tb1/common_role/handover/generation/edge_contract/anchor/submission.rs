@@ -27,7 +27,7 @@ impl Projection {
     }
 
     /// New reservations only. Retained duties can have already spent inputs.
-    pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+    pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi, mut budget: super::fees::HolderBudget<'_>) -> io::Result<()> {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         self.check_view(native)?;
         let (tip, daa, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(|_| invalid())?;
@@ -46,20 +46,21 @@ impl Projection {
             self.receipt.selected.assignment.as_bytes(),
             self.before.prefix().base_edge,
             self.stored_terms()?,
-            |id, index| {
+            |owner, id, index| {
                 let out = crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index);
                 if locked.contains(&out)
                     || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
-                    || native.get_virtual_utxo_entry(out).is_none_or(|entry| entry.amount == 0)
                 {
                     return Err(invalid());
                 }
-                Ok(())
+                let entry = native.get_virtual_utxo_entry(out).ok_or_else(invalid)?;
+                budget.consume(Hash64::from_bytes(owner), out, &entry, daa, self.coinbase_maturity)
             },
         );
         self.check_view(native)?;
         check()?;
-        result
+        result?;
+        budget.finish()
     }
 
     /// Timing only. The caller authenticates receipts, limits and occupancy

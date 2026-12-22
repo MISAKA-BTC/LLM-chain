@@ -6,7 +6,7 @@ use crate::{
     api::ConsensusApi,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     palw_tb1::common_role::handover::generation::edge_contract::{
-        anchor::Projection,
+        anchor::{Projection, fees::HolderBudget},
         book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES, reopen::{Terms, MAX_BYTES}},
     },
 };
@@ -304,12 +304,13 @@ impl Projection {
     pub fn rehearse_native_booking(
         &self,
         native: &dyn ConsensusApi,
+        budget: HolderBudget<'_>,
         parent: &PalwChainStateV2,
         params: &PalwStateParamsV2,
         extras: &PalwTransitionExtrasV1,
     ) -> io::Result<Hash64> {
         self.check_view(native)?;
-        self.check_new_funding(native)?;
+        self.check_new_funding(native, budget)?;
         let point = *parent.last_point().ok_or_else(invalid)?;
         let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
         let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;

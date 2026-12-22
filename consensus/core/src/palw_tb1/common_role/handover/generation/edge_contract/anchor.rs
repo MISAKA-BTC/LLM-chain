@@ -20,6 +20,7 @@ use std::io;
 
 mod cursor;
 mod submission;
+pub mod fees;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 handover provenance")
@@ -368,6 +369,7 @@ pub struct Projection {
     // Last authenticated service edge, possibly before the paid submission.
     service_cursor: (Hash64, u64),
     capacity: Box<crate::palw_tb1::stage_capacity::Policy>,
+    coinbase_maturity: u64,
     release_index: bool,
     restart: bool,
 }
@@ -511,6 +513,7 @@ fn replay_lanes(
     Ok(Projection {
         before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
         follow_plan: rules.follow_plan, service_cursor: (parent, edge),
+        coinbase_maturity: params.coinbase_spend_maturity(),
         capacity: Box::new(capacity.clone()), release_index, restart,
     })
 }
