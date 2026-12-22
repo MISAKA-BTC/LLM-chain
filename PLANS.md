@@ -6344,3 +6344,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 24592c7297。TB1JRD03の署名対象に実受理子、両用途の観測結果、予約を拘束。候補親からの再検査、テンプレート、台帳受理、PREPARED照合、復元時の資格ドメイン分離を接続。edge97/results は39クレートのメタデータ型検査、edge97/extract は抽出回帰88件成功。
 - 51216989df。新日程で保存済みの共同Readyを再検証できた場合、ROLEに続いてEXECとPANELの解放中継・費用候補を処理。edge98/results は39クレート、edge98/extract は抽出回帰88件成功。各版で同一の回帰範囲。Holder全体の実行検査は含まない。
 - 次の作業は successor_exchange.rs の元割当ての解放署名に残る edge_review::legacy 限定と scheduled_mining_close のBlue完全一致を調査し、実受理子・選択枝・原期限・予約との照合を接続すること。ローカルのrelease-requestのみから新契約の解放を認めない。実台帳の予約・再編・再起動、Cargo対象回帰、8台無人6交代、BFT停止時の有償推論・G14・同一Claimの4台Finalは未実証。公開用条件は未採択。公開操作なし。
+
+### 有償EXEC・PANELの選択辺と元役務の解放
+- e8525e37b8。Holderは保存された新契約の共同Readyについて、選択枝を64ブロック単位で逆行しPANEL→EXEC→PREPAREDの実受理記録を照合。元割当ての席・鍵と原資を再検査し、ローカルのrelease-request経由で新契約を代替しない。edge99/scan.log は探索関数の抽出回帰4件、edge99/results はedge98の依存を再利用したkaspad_lib型検査。選択台帳での無人署名は未実証。
+- 52e78913ce。EXECの候補親から、実受理子、予約、両Ready、最初の適格辺、原期限を再検査。旧契約は予定Blue完全一致を保持。edge100/extract は89件、edge100/results は39クレートのrustcメタデータ検査成功。
+- 90557466ae。PANELのテンプレートと受理で同じ親の履歴から先行EXECの受理・証明書と両Readyを照合。自分のEXECのみ本人の占有として再生。edge101/extract は90件（前版と重複）、edge101/results は39クレート成功。抽出試験で両用途のBlue飛越し、期限、誤った予約・競合・別EXECを検査。台帳書込やCargo全体の成功を示さない。
+- 次に事前審査、CLIとRPCを接続。panel_policy::common_panel_window、paid_submission/panel_archive/follow.rs、paid_registration.rs、producer_exec.rs、follow_on.rs、selected_replay.rs、palw_heartbeat_miner/exec_close_wait.rsに予定Blueの一致または超過で終了する判定が残る。判定を緩めず同じ選択親で再計算。署名前と送信前の照合、途中再開、既存署名の照合、期限切れと費用競合、旧契約の互換を検査する。新規会期、8台無人6交代、BFT停止の有償G14・4台Final、DB再起動・再編・IBDは未実証。公開操作なし。
