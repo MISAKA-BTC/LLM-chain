@@ -156,6 +156,18 @@ fn sign_once(
     Ok(bytes)
 }
 
+// A mandate uses a purpose and seat before the round exists. Once selected,
+// only the canonical Consistent publication of this round can replace it.
+pub(super) fn token_for_frame(purpose: RecoveryPurpose, round: Hash64, seat: usize, name: &str) -> Option<String> {
+    if round == Hash64::default() || seat >= 4 {
+        return None;
+    }
+    let suffix = name.strip_prefix("vss-")?.strip_prefix(&round.to_string())?.strip_prefix('-')?;
+    let dealer = suffix.strip_suffix(&format!("-{seat}-2-0.packet"))?;
+    let token = format!("{PREFIX}{}-{dealer}-{seat}.packet", purpose.ordinal());
+    role_spec(&token).ok().map(|_| token)
+}
+
 pub(super) fn scoped_binding(
     config: &Config,
     assignment: Hash64,
@@ -187,6 +199,32 @@ pub(super) fn scoped_binding(
     ))
 }
 
+// Paid purposes have their own owner. Resolve it only from the booked
+// descriptor of this generation, never from a matching alias in another one.
+pub(super) fn reserved_frame(fees: &Fees, genesis: Hash64, assignment: Hash64, token: &str) -> io::Result<Option<Hash64>> {
+    let Some(policy) = &fees.policy else { return Ok(None) };
+    for (id, name, _) in &fees.rows {
+        if *id != assignment {
+            continue;
+        }
+        let Some(digest) = descriptor_id(name) else { continue };
+        if !policy.has_reservation(action_id(genesis, assignment, name)?) {
+            continue;
+        }
+        let bytes = submitted_packet(&fees.journal, assignment, name, 1 << 20)?.ok_or_else(bad)?;
+        let plan = descriptor(&bytes, digest, assignment)?;
+        for batch in std::iter::once(&plan.funding).chain(plan.paid.iter().map(|row| &row.2)) {
+            if batch.packets.iter().any(|(alias, _)| alias == token) {
+                if !policy.has_reservation(action_id(genesis, batch.owner, token)?) {
+                    return Err(bad());
+                }
+                return Ok(Some(batch.owner));
+            }
+        }
+    }
+    Ok(None)
+}
+
 // The approval token is never a spendable packet. A separate payer may
 // only consume a published, duty-signed frame from its approved inbox.
 pub(super) fn pay_consistency(
@@ -201,6 +239,7 @@ pub(super) fn pay_consistency(
     point: TransactionOutpoint,
     projection: &kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection,
     epoch: &CommonVssEpoch,
+    local: Option<(&Path, &[misaka_palw_remote::tb1_exposure::successor_dealer::common::edge::Publication])>,
     spent: &impl Fn(TransactionOutpoint) -> bool,
 ) -> io::Result<Option<Transaction>> {
     use kaspa_consensus_core::palw_tb1::common_role::handover::generation::{
@@ -230,7 +269,20 @@ pub(super) fn pay_consistency(
     let round = projection.round(purpose)?;
     let duty = Duty::new(round, dealer.into(), sender.into()).ok_or_else(bad)?;
     let name = duty.name();
-    let Some(packet) = submitted_packet(root, owner, &name, PACKET_BYTES)? else { return Ok(None) };
+    if fees.named_packets.contains(&(epoch.assignment, name.clone())) || fees.named_packets.contains(&(owner, name.clone())) {
+        return Err(bad());
+    }
+    let read = || -> io::Result<Option<Vec<u8>>> {
+        let Some((custody, outbox)) = local else { return submitted_packet(root, owner, &name, PACKET_BYTES) };
+        let mut rows = outbox.iter().filter(|row| row.name() == name);
+        let Some(row) = rows.next() else { return Ok(None) };
+        if rows.next().is_some() || row.purpose() != purpose || !row.active(projection, sender.into())? {
+            return Err(bad());
+        }
+        row.recheck(custody, Some((epoch.assignment, sender.into())))?;
+        Ok(Some(row.packet().to_vec()))
+    };
+    let Some(packet) = read()? else { return Ok(None) };
     let cut = Hash64::from_bytes(header.block);
     if !duty.verifies(cut, &epoch.keys[sender as usize], &packet) {
         return Err(bad());
@@ -270,7 +322,7 @@ pub(super) fn pay_consistency(
             || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
             || native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
             || !native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
-            || submitted_packet(root, owner, &name, PACKET_BYTES)?.as_deref() != Some(tx.payload.as_slice())
+            || read()?.as_deref() != Some(tx.payload.as_slice())
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -539,6 +591,19 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_selected_consistent_names_resolve_to_the_pre_cut_token() {
+        let round = Hash64::from_u64_word(9);
+        let frame = format!("vss-{round}-1-3-2-0.packet");
+        let resolve = |name: &str| token_for_frame(RecoveryPurpose::Role, round, 3, name);
+        assert_eq!(resolve(&frame).as_deref(), Some("edge-consistent-2-1-3.packet"));
+        for suffix in ["01-3-2-0", "4-3-2-0", "1-0-2-0", "1-3-1-0", "1-3-2-1", "1-3-2-0.packet"] {
+            assert!(resolve(&format!("vss-{round}-{suffix}.packet")).is_none());
+        }
+        assert!(token_for_frame(RecoveryPurpose::Role, Hash64::from_u64_word(8), 3, &frame).is_none());
+        assert!(token_for_frame(RecoveryPurpose::Role, round, 4, &frame).is_none());
+    }
 
     #[test]
     fn scoped_tokens_and_signature_domains_cannot_be_substituted() {

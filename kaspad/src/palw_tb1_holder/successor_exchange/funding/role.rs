@@ -54,7 +54,7 @@ pub(super) fn ordinary_v3(worker: &duty_keys::Worker) -> bool {
     worker.staged_duty() && !worker.isolated_generation()
 }
 
-fn resident_action(genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
+pub(super) fn resident_action(genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
     action_id(genesis, worker, &format!("role-{assignment}-{name}"))
 }
 
@@ -422,6 +422,11 @@ impl Exchange {
                     if !consistent::matches(projection.round(row.purpose())?, Hash64::from_bytes(header.block),
                         seat, key, &name, row.packet()) {
                         return Err(invalid("selected VSS consistency fee scope changed"));
+                    }
+                    let token = edge_booking::token_for_frame(row.purpose(),projection.round(row.purpose())?,seat,&name)
+                        .ok_or_else(|| invalid("non-canonical selected Consistent publication"))?;
+                    if edge_booking::reserved_frame(fees,config.params.genesis.hash,epoch.assignment,&token)?.is_some() {
+                        continue;
                     }
                     projection.check_view(native)?;
                 }

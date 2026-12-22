@@ -1474,8 +1474,26 @@ impl Exchange {
                 if fees.income_rows.contains(&index) || close_row.is_some() { continue; }
                 let (owner, token) = (*assignment, name.clone());
                 let protected = |p| spent(p) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(p));
+                let (purpose, dealer, sender) = edge_booking::role_spec(&token)?;
+                if edge_booking::reserved_frame(fees,config.params.genesis.hash,current.assignment,&token)? != Some(owner) {
+                    continue;
+                }
+                let local = if self.selected_seat == Some(sender.into()) {
+                    if !self.current_assignment.is_some_and(|s| s.matches(current.assignment,current.activated_at,import)) {
+                        continue;
+                    }
+                    let name = format!("vss-{}-{dealer}-{sender}-2-0.packet", projection.round(purpose)?);
+                    if let Some(policy) = fees.policy.as_ref() {
+                        for worker in &fees.role_publication_policies {
+                            if policy.has_reservation(role::resident_action(config.params.genesis.hash,*worker,current.assignment,&name)?) {
+                                return Err(invalid("resident already reserved selected consistency publication"));
+                            }
+                        }
+                    }
+                    Some((self.root.as_path(),self.edge_outbox.as_slice()))
+                } else { None };
                 if let Some(tx) = edge_booking::pay_consistency(fees, &self.root, config, native, tip, import,
-                    owner, &token, point, projection, current, &protected)? {
+                    owner, &token, point, projection, current, local, &protected)? {
                     return Ok(Some((tip, import, tx)));
                 }
                 continue;
