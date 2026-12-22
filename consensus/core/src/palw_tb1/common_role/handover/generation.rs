@@ -164,6 +164,31 @@ impl Rules {
             && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
     }
 
+    /// Ordinary paid devnets deliberately have no GC2 profile. Use the
+    /// predecessor's fixed ordinary supply only for a valid, active, opt-in
+    /// generation on that same private genesis. Never enable GC2 here.
+    pub(crate) fn ordinary_edge_supply_at(params: &Params, daa: u64) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        {
+            params.palw_tb1_generation.is_some_and(|rules| {
+                rules.edge_commitments.is_some()
+                    && rules.activation_daa <= daa
+                    && rules.activation_daa != u64::MAX
+                    && rules.genesis == params.genesis.hash
+                    && params.palw_public_gc2.is_none()
+                    && params.palw_public_court.is_none()
+                    && params.t12_pq_rules.is_none()
+                    && rules.isolated_predecessor(params)
+                    && rules.ordered()
+            })
+        }
+        #[cfg(not(feature = "private-integration-config"))]
+        {
+            let _ = (params, daa);
+            false
+        }
+    }
+
     pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {
         next_terms(terms).is_some()
             && self.ordered()
@@ -786,8 +811,21 @@ mod tests {
         assert!(!Rules { genesis: public.genesis.hash, ..rule }.valid(&prior));
         assert!(!Rules { prior_params: Hash::default(), ..rule }.valid(&prior));
         assert!(!Rules { activation_daa: prior.palw_common_recovery_cut().unwrap(), ..rule }.valid(&prior));
-        assert!(next.install_isolated_tb1_generation_file(&file, &digest).is_err());
         let at = rule.activation_daa;
+        assert!(!Rules::ordinary_edge_supply_at(&prior, at));
+        assert!(!Rules::ordinary_edge_supply_at(&public, at));
+        assert!(!Rules::ordinary_edge_supply_at(&next, at - 1));
+        assert_eq!(Rules::ordinary_edge_supply_at(&next, at), rule.edge_commitments.is_some());
+        let mut edge = next.clone();
+        let trial = Rules { edge_commitments: Some([id(1), id(2), id(3)]), ..rule };
+        assert!(trial.valid(&prior));
+        edge.palw_tb1_generation = Some(trial);
+        assert!(!crate::palw_gc2::shared_court_schedule::selected(&edge, at));
+        assert!(!Rules::ordinary_edge_supply_at(&edge, at - 1));
+        assert!(Rules::ordinary_edge_supply_at(&edge, at));
+        edge.palw_tb1_generation = Some(Rules { genesis: public.genesis.hash, ..trial });
+        assert!(!Rules::ordinary_edge_supply_at(&edge, at));
+        assert!(next.install_isolated_tb1_generation_file(&file, &digest).is_err());
         assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
         assert_eq!(next.consensus_params_id_at_role_cut(at-1), prior.consensus_params_id());
         assert_ne!(next.consensus_params_id_at_role_cut(at), prior.consensus_params_id());

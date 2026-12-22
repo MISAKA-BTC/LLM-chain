@@ -319,8 +319,16 @@ impl PalwChainStateV2 {
         use crate::palw_gc2::shared_court_schedule as shared;
         let daa = self.last_point().ok_or_else(|| invalid("missing TB1 supply point"))?.daa_score;
         let supply = supply_for_state(self)?;
-        if !shared::selected(params, daa)
-            || shared::supply_for_params_at(params, daa) != supply
+        if !shared::selected(params, daa) {
+            use crate::palw_tb1::common_role::handover::generation::Rules;
+            if !Rules::ordinary_edge_supply_at(params, daa) {
+                return Err(invalid("TB1 supply requires an active shared or private ordinary contract"));
+            }
+            // The default numerical ceiling is not evidence of the absence
+            // of other contracts. Reject stale or mixed GC2 ledger rows.
+            self.check_gc2_protocol_profile(None)?;
+        }
+        if shared::supply_for_params_at(params, daa) != supply
             || calendar_for_state(self)? != shared::calendar_for_params_at(params, daa)
         {
             return Err(invalid("unbound TB1 shared supply"));

@@ -6256,3 +6256,9 @@ edge65/resultで抽出試験8件成功。対象期間・子の選択・受理証
 16d94ba1b7上の隔離候補。CommonHandoverの収録時には自身の受理子は未確定なので、そこで将来の子を予約行に書かない。prepare_bookingは最初の直系選択子を読み、既存の実受理・状態root・G1からの序数と署名済みopeningを照合する。新規と復元はselected_prefixを共用。初回の選択辺予約簿の固定容量は元の共有供給から通常分を引いた値で作成し、保管済み資料を控除したその時の余力を別途適用する。前任の選択辺台帳が既にある場合はその記録を使用。既存のCourt、stage、原資の検査は別途維持する。呼出側の復元内容が導出値と異なる場合は拒否し、初回扱いで架空の予約や容量を混入できないようにした。準備時と試験書込み直前に対象の前任が現在の行と一致することを確認する。
 
 edge66/test2.log 抽出回帰73件合格（容量・履歴・受理子・起点・rootの差替え、巻き戻し後の古い書込権を含む）。edge66/meta/check.logでcore試験構成の型検査成功。新規準備入口の実台帳での呼出し、支払入力・署名権限を全ノードで一意に照合する受付経路、通常差分書込み、後継役務の稼働、公開規則採択・Fence・4台Finalは未完了。公開操作なし。
+
+### 12月23日 03:33 JST　通常有償Devnetでの共有供給検査の矛盾を修正
+
+651c695ac2で検出。Rules::isolated_predecessorはGC2 profileなしを要求する一方、tb1_edge_supplyはGC2のshared::selected必須であり、通常の有償隔離構成に対して必ず拒否していた。private-integration-configで、同じ隔離genesisの有効な選択辺規則、発効済み、通常の初回役務policy、GC2契約なしを確認した場合だけ、既存の通常供給値で9軸検査に進む。check_gc2_protocol_profile(None)、設定と台帳の供給・カレンダー一致、保管・通常分控除は維持。GC2の導入や公開用の採択は行わない。
+
+edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのSHA256を再照合、元のParams・Schedule IDが一致。既存の依存ライブラリと今回の規則関数を組み合わせた抽出検査。実会期の旧規則に診断用3識別子を加えたメモリ内入力でDAA 141/1454/2037、直前、旧規則、genesis変更、公開T12を比較。初回は試験スレッドのstack上限で停止。RUST_MIN_STACK=67108864で同じ検査実行物の77件合格。edge67/meta/check.logでcore試験構成の型検査合格。フルリンクのisolated_generation_roundtripや有償会期は未実施。edge67/spaceで終了済みedge63/probe・edge67/compareだけを整理し13,179,184→13,368,840 KiB。新予約の通常書込・自動提出・公開G1採択・公開Fence・Finalは未達。
