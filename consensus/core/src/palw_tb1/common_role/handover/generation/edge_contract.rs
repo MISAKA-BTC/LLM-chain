@@ -207,6 +207,26 @@ fn project(
 mod tests;
 
 impl Progress {
+    // Same candidate for all lanes, in RecoveryPurpose order. Finished
+    // lanes no longer advance, so their edge counts may lag the cursor.
+    fn preview(&self, edges: u64, tip: Id, blue: u64, daa: u64) -> Result<[Option<Status>; 3], Error> {
+        let next = |lane: &Cuts| {
+            if lane.status() != Status::Pending {
+                return Ok(None);
+            }
+            if lane.edges() != edges {
+                return Err(Error::Invalid);
+            }
+            lane.next_status(tip, blue, daa, false).map(Some).map_err(Error::Clock)
+        };
+        let mut statuses = [None, None, next(&self.role)?];
+        if let Ok(Some([exec, panel])) = &self.paid {
+            statuses[0] = next(exec)?;
+            statuses[1] = next(panel)?;
+        }
+        Ok(statuses)
+    }
+
     fn pending(&self) -> bool {
         self.role.status() == Status::Pending
             || matches!(&self.paid,Ok(Some(rows)) if rows.iter().any(|c| c.status()==Status::Pending))

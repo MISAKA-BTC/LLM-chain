@@ -319,3 +319,19 @@ fn storage_admission_matches_encoded_batches_and_does_not_spend_role_room() {
     assert_eq!(check(both), Ok(true));
     assert_eq!(prior.encode(), before);
 }
+
+#[test]
+fn candidate_preview_uses_one_parent_and_skips_completed_lanes() {
+    let mut g = generation(&mut empty(), Some(paid())).unwrap();
+    for n in 1..=140 {
+        let h = header(n);
+        assert!(g.preview(n, h.parent, h.blue, h.daa).is_err());
+        let next = g.preview(n - 1, h.parent, h.blue, h.daa).unwrap();
+        g.observe_lanes(h, [false; 3]).unwrap();
+        let lanes = g.paid.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(next, [(n <= 101).then(|| lanes[0].status()), (n <= 112).then(|| lanes[1].status()), Some(g.role.status())]);
+    }
+    let mut g = generation(&mut empty(), None).unwrap();
+    g.paid = Err(Error::Invalid);
+    assert_eq!(g.preview(0, header(0).block, 104, 10).unwrap(), [None, None, Some(Status::Pending)]);
+}
