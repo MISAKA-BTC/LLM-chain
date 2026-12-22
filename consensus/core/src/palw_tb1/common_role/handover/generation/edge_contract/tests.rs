@@ -123,3 +123,12 @@ fn one_occupied_close_cannot_stall_role_or_move_exec_on_the_same_branch() {
     assert_eq!(panel.positions().unwrap()[5], header(112));
     assert!(book.contains(PAID));
 }
+
+#[test]
+fn extra_marker_capacity_cannot_override_an_exclusive_court_or_role_edge() {
+    let mut b = Book::new([500_000; 9]).unwrap();
+    b.reserve(id(601), &[slot(142)], &[]).unwrap();
+    let before = b.clone();
+    assert_eq!(generation(&mut b, Some(paid())).unwrap_err(), Error::Invalid);
+    assert_eq!(b, before);
+}

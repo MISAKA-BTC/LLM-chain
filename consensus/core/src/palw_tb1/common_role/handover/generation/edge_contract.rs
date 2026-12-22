@@ -117,6 +117,9 @@ fn begin(
     funding: Funding<'_>,
     paid: Option<Paid<'_>>,
 ) -> Result<Progress, Error> {
+    if !book.exclusive_marker_limit() {
+        return Err(Error::Invalid);
+    }
     let mut slots = Vec::new();
     let (role, _) = prepare(origin, base, &role, &mut slots)?;
     commit(book, base, funding, slots)?;

@@ -68,6 +68,12 @@ impl Book {
         })
     }
 
+    /// The generic book may model several markers, but a contract with
+    /// exclusive freeze edges must share a single marker ceiling.
+    pub(super) fn exclusive_marker_limit(&self) -> bool {
+        self.cap[0] == 1
+    }
+
     pub fn contains(&self, owner: Id) -> bool {
         matches!(self.owners.get(&owner), Some(Some(_)))
     }
