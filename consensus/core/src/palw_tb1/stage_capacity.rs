@@ -165,8 +165,12 @@ impl Policy {
                 }
                 total.checked_div(native.transient_byte_to_mass_factor)?
             };
-            demand[phase - 1] = [u64::from(phase == 5), bytes, compute, transient,
-                envelope.max_storage_mass.checked_mul(count)?, work, io, transport, stock];
+            // The generic funded envelope quotes only non-contextual mass.
+            // Reserve the phase's contextual ceiling once across its carriers;
+            // actual input and change still require validation at inclusion.
+            let storage = if payload == 0 { 0 } else { compute.max(transient) };
+            if storage > native.max_block_mass { return None; }
+            demand[phase - 1] = [u64::from(phase == 5), bytes, compute, transient, storage, work, io, transport, stock];
         }
         Some(demand)
     }
@@ -1124,7 +1128,8 @@ mod tests {
         for purpose in RecoveryPurpose::ORDERED {
             let rows = policy.successor_demand(params, purpose, [1; 4]).unwrap();
             for (i, row) in rows.iter().enumerate() {
-                let [marker, bytes, compute, transient, _, work, io, transport, stock] = *row;
+                let [marker, bytes, compute, transient, storage, work, io, transport, stock] = *row;
+                assert_eq!(storage, if bytes == 0 { 0 } else { compute.max(transient) });
                 assert_eq!(marker, u64::from(i == 4));
                 assert_eq!(bytes == 0, i == 4 && matches!(purpose, RecoveryPurpose::Panel));
                 assert_eq!(Resources([compute, transient, work, io, transport, stock]), policy.phases[purpose.ordinal() as usize][i + 1]);
