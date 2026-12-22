@@ -165,8 +165,29 @@ pub fn verify(
     {
         return Err(invalid());
     }
-    let mut bytes = tx.payload.strip_prefix(TAG).ok_or_else(invalid)?;
-    if Hash64::from_bytes(*take(&mut bytes)?) != state.last_point().ok_or_else(invalid)?.block {
+    let parent = state.last_point().ok_or_else(invalid)?.block;
+    decode(&tx.payload, parent, |request, budget, consents| {
+        verify_at_parent(
+            state,
+            params,
+            history,
+            Hash64::from_bytes(request.funding.owner),
+            context,
+            request,
+            budget,
+            consents,
+            available,
+        )
+    })
+}
+
+fn decode<T>(
+    payload: &[u8],
+    parent: Hash64,
+    accept: impl FnOnce(BookingRequest<'_>, HolderBudget<'_>, &[Consent<'_>]) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut bytes = payload.strip_prefix(TAG).ok_or_else(invalid)?;
+    if Hash64::from_bytes(*take(&mut bytes)?) != parent {
         return Err(invalid());
     }
     let role = ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?;
@@ -230,15 +251,78 @@ pub fn verify(
         funding: batch.funding(),
         paid: paid.as_ref().map(|(exec, panel, b)| PaidRequest { exec: *exec, panel: *panel, funding: b.funding() }),
     };
-    verify_at_parent(
-        state,
-        params,
-        history,
-        Hash64::from_bytes(batch.owner),
-        context,
-        request,
-        HolderBudget { quotes: &quotes, total_cap },
-        &consents,
-        available,
-    )
+    accept(request, HolderBudget { quotes: &quotes, total_cap }, &consents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_and_paid_round_trip_exactly_and_malformed_frames_never_reach_admission() {
+        let parent = Hash64::from_bytes([1; 64]);
+        let payer = Hash64::from_bytes([2; 64]);
+        let service = ServiceTemplate {
+            start_edges: 3,
+            phase_edges: [2; 4],
+            first_freeze: 13,
+            max_edges: 22,
+            freeze_lead_daa: 2,
+            rates: [1, 2, 3, 4],
+        };
+        let slots = [Slot { start: 40, end: 42, load: [6; 9] }];
+        let coins = [([3; 64], 4), ([3; 64], 5)];
+        let txs = coins.map(|(id, index)| unsigned(TransactionOutpoint::new(Hash64::from_bytes(id), index), payer, 90, &[7, 8, 9]));
+        let quotes = [0usize, 1].map(|i| HolderQuote {
+            reservation: Hash64::from_bytes([10 + i as u8; 64]),
+            payer_address: payer,
+            packet: &txs[i].payload,
+            unsigned: &txs[i],
+            fee: 10,
+            change: 90,
+            cap: 11,
+        });
+        // Dummy signatures exercise only the framing. Admission verifies them independently.
+        let consent = [Consent {
+            key: &[1; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
+            signature: &[2; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
+        }];
+        for paid in [false, true] {
+            let request = BookingRequest {
+                role: service,
+                funding: Funding { owner: [10; 64], coins: &coins[..1], duties: &slots },
+                paid: paid.then_some(PaidRequest {
+                    exec: service,
+                    panel: service,
+                    funding: Funding { owner: [11; 64], coins: &coins[1..], duties: &[] },
+                }),
+            };
+            let budget = HolderBudget { quotes: &quotes[..1 + usize::from(paid)], total_cap: 22 };
+            let wire = encode(parent, &request, &budget, &consent).unwrap();
+            let restored = decode(&wire, parent, |req, fees, sigs| {
+                assert_eq!(req.paid.is_some(), paid);
+                assert_eq!(req.funding.duties, slots);
+                assert_eq!(fees.quotes.len(), budget.quotes.len());
+                for (a, b) in fees.quotes.iter().zip(budget.quotes) {
+                    assert_eq!(a.unsigned, b.unsigned);
+                }
+                encode(parent, &req, &fees, sigs)
+            })
+            .unwrap();
+            assert_eq!(restored, wire);
+            let reject =
+                |data: &[u8], tip| assert!(decode::<()>(data, tip, |_, _, _| panic!("invalid frame reached admission")).is_err());
+            reject(&wire, payer);
+            for n in [0, 8, 72, wire.len() / 2, wire.len() - 1] {
+                reject(&wire[..n], parent);
+            }
+            let mut bad = wire.clone();
+            let count = TAG.len() + 64 + borsh::to_vec(&service).unwrap().len() + 64;
+            bad[count..count + 2].fill(255);
+            reject(&bad, parent);
+            let mut extra = wire;
+            extra.push(0);
+            reject(&extra, parent);
+        }
+    }
 }

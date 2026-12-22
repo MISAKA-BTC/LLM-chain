@@ -6303,3 +6303,7 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 
 - 5d04f00653。新規予約を選択親の状態から再構成する経路を追加。検証用のViewはローカルのproducer世代・import epochを持たず、ライブ署名には流用できない。CloseHistoryでG1当時の親に対する確定点を導出。費用照合は枝ごとのUTXO入力を受け取る。verify_at_parentは履歴読取エラーを保持し、部分採用を拒否、支払者同意を照合する。CheckedBookingの消費は検査済みのblock・DAA・Blueとstageの親・root一致を要求。
 - edge82/pin・resultsで固定ソースの依存29クレートをkaspa_consensusまでrustc metadata検査、全件終了0。検査・適用の関数はまだ通常取引から未呼出。次は版付き搬送本体、選択親と受理グループ・原資の照合、candidate/acceptの接続、実支出の限定認証。未接続部分を実台帳書込・実走の合格としない。
+
+- c4f01011d5。隔離用普通世代規則の有効時に限りTB1EBK01を候補本体で認識。ROLE単独または有償併用の署名対象を復元し、選択親・merge後UTXOの一致、候補内支出との排他、支払者同意を検査。検査済みの行をtransition extrasで運び、ordered prefixの親状態からkernel rowの差分を作成する経路を接続。edge83/pin・resultsは29クレートの型検査成功。公開発効なし。
+- edge84/resultは既存依存で抽出した76件成功。予約フレームの再符号化、別親、件数、途中切れ、余剰データを検査。フレーム試験の署名はダミー、支払者の実署名試験は別。edge84/metaでは旧fixtureの2件に予約欄が不足、Noneを明示しedge85/meta/check.logでcore試験構成型検査成功。edge82の旧検査用rmetaのみ未使用照合後削除、空き13290921984→13461061632 B、ハッシュはedge82/verified.sha256。
+- 未実証。実際のmempool・template選択と署名済み送出、収録後の受理・差分保存と復元、費用UTXOの限定支出、支払済み義務の扱い、競合時の再試行、未生成の後続役務の予約を検証する。現状の費用見積は生成済み単入力取引に限る。実ブロック未実走、変更後の実行物なし。
