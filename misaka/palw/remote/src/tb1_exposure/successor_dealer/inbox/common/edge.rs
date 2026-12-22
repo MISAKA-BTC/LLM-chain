@@ -6,6 +6,7 @@ use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_cont
 use std::path::PathBuf;
 
 pub struct Exchange<'a> {
+    root: PathBuf,
     epoch: &'a CommonVssEpoch,
     projection: &'a Projection,
     native: &'a dyn ConsensusApi,
@@ -72,7 +73,114 @@ impl<'a> Exchange<'a> {
             lanes[p] = Some((dir, round, cut, release));
         }
         projection.check_view(native)?;
-        Ok(Self { native, projection, epoch, seat, lanes })
+        Ok(Self { root: root.to_path_buf(), native, projection, epoch, seat, lanes })
+    }
+
+    /// Prepare the phase currently open for the next selected child.
+    /// One transcript read per purpose. Independent dealers still advance
+    /// when one dealer's private row is unavailable.
+    pub fn publish(
+        &self,
+        purpose: RecoveryPurpose,
+        key: &MLDSA87KeyPair,
+        storage: &[u8; 32],
+        prior: &mut [[Option<Hash64>; 4]; 3],
+        ready: &mut [Option<Hash64>; 4],
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::edge_public::Phase;
+        let p = purpose.ordinal() as usize;
+        let progress = self.projection.progress();
+        let lane = if purpose == RecoveryPurpose::Role {
+            &progress.role
+        } else if let Ok(Some(pair)) = &progress.paid {
+            &pair[p]
+        } else {
+            return Ok(());
+        };
+        let Some((index, header, _)) = lane.publication() else { return Ok(()) };
+        let cut = Hash64::from_bytes(header.block);
+        let saved = if index == 3 { ready } else { &mut prior[index] };
+        if saved.iter().all(|v| *v == Some(cut)) {
+            return Ok(());
+        }
+        let signer = self.epoch.keys.get(self.seat).ok_or_else(|| invalid("unknown selected-edge seat"))?;
+        if signer.as_slice() != key.verification_key.as_slice() {
+            return Err(invalid("wrong selected-edge signing key"));
+        }
+        let generation = self.native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let current = || {
+            self.projection.check_view(self.native)?;
+            if self.native.palw_producer_read_generation_v1() != Some(generation) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        };
+        let Some(mut phase) = Phase::read(self.native, self.epoch, self.projection, purpose)? else { return Ok(()) };
+        let round = phase.round();
+        if phase.index() != index || phase.cut() != cut {
+            return Err(invalid("selected phase changed"));
+        }
+        let dir = self.root.join(format!("edge-vss-{round}"));
+        // A cut can only reopen existing custody, never provision a new dealer.
+        verify_marker(&dir.with_extension("provisioned"), &round.as_bytes())?;
+        read_input::<4>(&dir, round, "coeff", self.seat, self.seat, self.seat, storage)?;
+        let mut error = None;
+        for (dealer, done) in saved.iter_mut().enumerate() {
+            if *done == Some(cut) {
+                continue;
+            }
+            current()?;
+            let seat = self.seat;
+            let mut prepare = || -> io::Result<()> {
+                let messages = match index {
+                    0 => correction::complaints(round, cut, dealer, seat, inputs(&dir, round, dealer, seat, storage)?),
+                    1 if seat == dealer => {
+                        let complaints = phase.complaints(dealer)?;
+                        let coeffs = entry(&dir, round, b"coeff", dealer, dealer, dealer).read(storage)?;
+                        correction::dealer_reveals(round, dealer, cut, coeffs, complaints.rows())?
+                    }
+                    1 => return Ok(()),
+                    2 => {
+                        let ((row, col), incoming) = inputs(&dir, round, dealer, seat, storage)?;
+                        phase.consistency(dealer, seat, &row, &col, &incoming)?.into_iter().collect()
+                    }
+                    3 => {
+                        let ((row, col), incoming) = inputs(&dir, round, dealer, seat, storage)?;
+                        let Some((end, value)) = phase.ready(dealer, seat, &row, &col, &incoming)? else { return Ok(()) };
+                        return PreparedReady {
+                            native: self.native,
+                            tip: self.projection.receipt().selected.state_block,
+                            dir: dir.clone(),
+                            round,
+                            dealer,
+                            holder: seat,
+                            end,
+                            value,
+                            storage,
+                            signer: MLDSA87VerificationKey::new(*signer),
+                        }
+                        .publish(key, current);
+                    }
+                    _ => return Err(invalid("unknown selected-edge phase")),
+                };
+                signing::Group::correction(format!("vss-{round}-{dealer}-{seat}-{index}"), &messages)?.publish(
+                    &dir,
+                    key,
+                    current,
+                    |_| Ok(()),
+                )
+            };
+            match prepare() {
+                Ok(()) => {
+                    current()?;
+                    *done = Some(cut);
+                }
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 
     pub fn deadlines(&self) -> [Option<(u64, u64)>; 3] {

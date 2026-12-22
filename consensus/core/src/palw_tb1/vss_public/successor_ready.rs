@@ -405,6 +405,20 @@ fn read_epoch_cut(
     verify_phase_history(native, purpose, roster, round, cut, cuts, [scores[0], scores[1], scores[2], scores[3], scores[4]], blocks)
 }
 
+fn apply_public(
+    transcripts: &mut [PublicTranscript; 4], roster: PublicRoster<'_>, round: Hash64, phase: usize, cut: Hash64, payload: &[u8],
+) {
+    for (dealer, transcript) in transcripts.iter_mut().enumerate() {
+        if phase != 0 && !transcript.has_complaints() {
+            continue;
+        }
+        if let Some(frame) = decode_frame(roster, payload, &round.as_bytes(), dealer, phase as u8, cut) {
+            let _ = transcript.apply(phase as u8, dealer, roster, frame);
+            break;
+        }
+    }
+}
+
 // Keep the signed transcripts and dealer/holder quorum check common.
 // Only the derivation of the five observed phase boundaries differs.
 fn verify_phase_history(
@@ -441,15 +455,7 @@ fn verify_phase_history(
                     }
                 }
             } else {
-                for (dealer, transcript) in transcripts.iter_mut().enumerate() {
-                    if phase != 0 && !transcript.has_complaints() {
-                        continue;
-                    }
-                    if let Some(frame) = decode_frame(roster, &tx.payload, &round.as_bytes(), dealer, phase as u8, cuts[phase]) {
-                        let _ = transcript.apply(phase as u8, dealer, roster, frame);
-                        break;
-                    }
-                }
+                apply_public(&mut transcripts, roster, round, phase, cuts[phase], &tx.payload);
             }
         }
         if blue == scores[3] {
@@ -470,16 +476,28 @@ pub(crate) fn review_edge_ready(
     native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
     phases: [crate::palw_tb1::common_role::handover::generation::selected_edges::Header; 5], span: u64,
 ) -> io::Result<SuccessorReadyCut> {
+    let blocks = edge_history(native, epoch, purpose, round, &phases, span)?;
+    let [start, complaint, reveal, consistent, ready] = phases.map(|h| Hash64::from_bytes(h.block));
+    verify_phase_history(native, purpose, PublicRoster::Common(epoch), round, ready,
+        [start, complaint, reveal, consistent], phases.map(|h| h.blue), blocks)
+}
+
+// Use the same selected-parent and original authorization checks when
+// signing a partial phase as when reconstructing the complete Ready set.
+fn edge_history(
+    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
+    phases: &[crate::palw_tb1::common_role::handover::generation::selected_edges::Header], span: u64,
+) -> io::Result<Vec<(Hash64, u64)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "inconsistent selected-edge Ready history");
-    if !(1..=1_000_000).contains(&span) || phases.windows(2).any(|p| p[0].blue >= p[1].blue || p[0].daa > p[1].daa)
+    if phases.is_empty() || phases.len() > 5 || span > 1_000_000 || span < (phases.len() - 1) as u64 || phases.windows(2).any(|p| p[0].blue >= p[1].blue || p[0].daa > p[1].daa)
         || round == epoch.round_ref(purpose) || round == Hash64::default() {
         return Err(invalid());
     }
-    let [start, complaint, reveal, consistent, ready] = phases.map(|h| Hash64::from_bytes(h.block));
+    let start = Hash64::from_bytes(phases[0].block);
     if !epoch.authenticated_at(native, start)? { return Err(invalid()); }
     let mut blocks = Vec::new();
-    let mut current = ready;
-    let mut next = 5usize;
+    let mut current = Hash64::from_bytes(phases[phases.len()-1].block);
+    let mut next = phases.len();
     let mut newer: Option<(u64, u64)> = None;
     for edge in 0..=span {
         let header = native.get_header(current).map_err(io::Error::other)?;
@@ -503,9 +521,10 @@ pub(crate) fn review_edge_ready(
         newer = Some((header.blue_score, header.daa_score));
         current = parent;
     }
-    verify_phase_history(native, purpose, PublicRoster::Common(epoch), round, ready,
-        [start, complaint, reveal, consistent], phases.map(|h| h.blue), blocks)
+    Ok(blocks)
 }
+
+pub mod edge_public;
 
 /// One-time recording of the public qualification evidence, before EXEC freeze.
 /// Funding and resource availability are separate checks at the point of use.

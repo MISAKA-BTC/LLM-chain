@@ -856,7 +856,13 @@ impl Exchange {
         let (open, result, closes) = if let (Some(session), Some(projection)) = (&exchange, &edge) {
             // The old public-phase, ballot, freeze and release routines all
             // use exact Blue deadlines. They cannot sign on this branch.
-            (session.deadlines(), edge_review::observe(native, projection, status.epoch), [None; 3])
+            let mut outcome = Ok(());
+            for purpose in [RecoveryPurpose::Role, RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+                let p = purpose.ordinal() as usize;
+                let step = session.publish(purpose, &key, &storage, &mut self.common_public_cuts[p], &mut self.ready_cuts[p]);
+                outcome = outcome.and(step);
+            }
+            (session.deadlines(), outcome.and(edge_review::observe(native, projection, status.epoch)), [None; 3])
         } else {
             let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
             if self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation())

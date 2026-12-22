@@ -70,6 +70,16 @@ impl Cuts {
         self.status() == Status::Pending && self.edges() < self.ordinals[0] && self.phases[0].is_none() && daa < release
     }
 
+    /// Parent state that admits the next public message. The right cut is
+    /// inclusive for the carrying child and exclusive for a new parent.
+    pub fn publication(&self) -> Option<(usize, Header, u64)> {
+        let phase = self.phases.partition_point(Option::is_some).checked_sub(1)?;
+        if self.status() != Status::Pending || phase >= 4 || self.edges() >= self.ordinals[phase + 1] {
+            return None;
+        }
+        Some((phase, self.phases[phase]?, self.ordinals[phase].checked_sub(self.ordinals[0])?))
+    }
+
     /// Earlier phase anchors are needed to verify messages before freeze.
     /// A failed run retains its observed prefix for diagnosis only.
     pub fn phase_positions(&self) -> [Option<Header>; 5] {
@@ -147,6 +157,23 @@ mod tests {
         assert!(!cuts.exchange_open(41, 46));
         cuts.rewind(row(1)).unwrap();
         assert!(cuts.exchange_open(40, 46));
+    }
+
+    #[test]
+    fn actual_phases_do_not_use_blue_distance_and_end_at_ready() {
+        let mut cuts = new(lane());
+        let expected = [None, None, Some((0,2)),Some((0,2)),Some((1,4)),Some((2,5)),Some((2,5)),Some((3,7)),None];
+        for (edge, phase) in expected.into_iter().enumerate() {
+            if edge != 0 { prefix(&mut cuts, edge as u64, edge as u64); }
+            assert_eq!(cuts.publication(), phase.map(|(p,at)| (p,row(at),at-2)));
+        }
+        cuts.rewind(row(4)).unwrap();
+        assert_eq!(cuts.publication(), Some((1,row(4),2)));
+        let mut replacement = row(5);
+        replacement.block = id(130);
+        replacement.blue += 90;
+        cuts.advance(replacement,false).unwrap();
+        assert_eq!(cuts.publication(),Some((2,replacement,3)));
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub fn prepare_packets_checked(
     )
 }
 
-fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, incoming): HolderInputs) -> Vec<Vec<u8>> {
+pub(super) fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, incoming): HolderInputs) -> Vec<Vec<u8>> {
     incoming
         .into_iter()
         .enumerate()
@@ -98,7 +98,7 @@ fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, in
         .collect()
 }
 
-fn dealer_reveals(
+pub(super) fn dealer_reveals(
     round: Hash64,
     dealer: usize,
     cut: Hash64,
