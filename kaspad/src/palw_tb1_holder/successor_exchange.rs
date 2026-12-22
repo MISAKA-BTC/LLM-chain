@@ -2,6 +2,7 @@
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
 mod edge_review;
+mod selected_close;
 mod ready_pairs;
 pub(super) use dealer_routes::after_transfer;
 mod freeze_votes;
@@ -187,6 +188,7 @@ pub(super) struct Exchange {
     edge_scope: Option<(Hash64, Option<Hash64>)>,
     selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
+    selected_cursors: std::collections::BTreeMap<(Hash64, u64), selected_close::Cursor<Hash64>>,
     close_cursors: std::collections::BTreeMap<(Hash64, u64), Hash64>,
     last_ballot_tip: Option<(Hash64, u64, u64)>,
     ballot: Option<handover_votes::Ballot>,
@@ -318,6 +320,7 @@ impl Exchange {
             edge_scope: None,
             selected_seat: None,
             mining_cursor: None,
+            selected_cursors: Default::default(),
             close_cursors: Default::default(),
             last_ballot_tip: None,
             ballot: None,
@@ -417,6 +420,7 @@ impl Exchange {
         let tip = native.get_sink();
         let key = (assignment, purpose.ordinal());
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else {
+            self.selected_cursors.remove(&key);
             self.close_cursors.remove(&key);
             return Ok(None);
         };
@@ -424,9 +428,17 @@ impl Exchange {
         let mut head = native.get_header(tip).map_err(io::Error::other)?;
         if head.hash != tip || head.daa_score >= plan.deadline_exclusive_daa
             || head.daa_score < plan.release_from_daa && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, assignment)?) {
+            self.selected_cursors.remove(&key);
             self.close_cursors.remove(&key);
             return Ok(None);
         }
+        if epoch.has_selected_joint() {
+            self.close_cursors.remove(&key);
+            let (cursor, close) = selected_close::find(native, tip, &epoch, purpose, self.selected_cursors.remove(&key))?;
+            self.selected_cursors.insert(key, cursor);
+            return Ok(close);
+        }
+        self.selected_cursors.remove(&key);
         if let Some([_, close, _]) = native.palw_tb1_short_freeze(tip, epoch.round_ref(purpose))? {
             return Ok(Some(close));
         }
@@ -511,7 +523,11 @@ impl Exchange {
         self.mining_cursor = Some(assignment);
         // Check the original assignment, not the current cohort. Neither a
         // cached close nor a local release-request can change its contract.
-        if !edge_review::legacy(native, native.get_sink(), assignment)? {
+        let tip = native.get_sink();
+        let Some(original) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else { return Ok(()) };
+        let selected = original.has_selected_joint();
+        if original.assignment != assignment || self.common_journals.mining_seat(&original) != Some(seat)
+            || !selected && !edge_review::legacy(native, tip, assignment)? {
             return Ok(());
         }
         let directory = self.root.join(format!("common-tb1-{assignment}"));
@@ -520,6 +536,7 @@ impl Exchange {
             let mut process = || -> io::Result<Option<(Hash64, Hash64)>> {
                 let close = match self.scheduled_mining_close(native, assignment, purpose)? {
                     Some(close) => close,
+                    None if selected => return Ok(None),
                     None => match read_configuration::<Hash64>(&directory.join(format!("release-request-{round}"))) {
                         Ok(close) => close,
                         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -527,6 +544,12 @@ impl Exchange {
                     },
                 };
                 if self.written_mining.contains(&(round, close)) { return Ok(None); }
+                if round != original.round_ref(purpose) || native.get_sink() != tip { return Ok(None); }
+                if selected && !native.palw_tb1_funded_mining_duty(tip, assignment, seat, close, purpose)?
+                    .is_some_and(|(epoch, joint)| epoch.has_selected_joint() && epoch.assignment == assignment
+                        && joint.matches_common(&original) && joint.matches_common(&epoch)) {
+                    return Ok(None);
+                }
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(

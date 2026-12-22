@@ -1658,7 +1658,7 @@ impl Exchange {
                     Some(RoleSource::Common(current)) if current.assignment == assignment => (current, true),
                     _ => {
                         let Some(original) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else { continue };
-                        if !super::edge_review::legacy(native, tip, assignment)? { continue; }
+                        if !original.has_selected_joint() && !super::edge_review::legacy(native, tip, assignment)? { continue; }
                         historical = original;
                         (&historical, false)
                     }
