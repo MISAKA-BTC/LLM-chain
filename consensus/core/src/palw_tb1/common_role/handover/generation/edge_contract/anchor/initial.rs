@@ -165,7 +165,7 @@ pub struct AcceptedInitial {
     pub accepting_daa: u64,
     pub parent_committed_root: Hash64,
     pub recovery_committed_root: Hash64,
-    import_epoch: u64,
+    import_epoch: Option<u64>,
 }
 
 fn child_clock(source: (u64, u64), child: (u64, u64), tip: (u64, u64), child_is_tip: bool) -> bool {
@@ -231,12 +231,13 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedInitial> {
-    accepted_at(params, native, tip, assignment, child, tip)
+    accepted_at(super::View::Live, params, native, tip, assignment, child, tip)
 }
 
 /// Once G2 is selected the live tip no longer describes a G1-only state.
 /// Reopen G1 at its actual first child under the current tip's history guard.
 pub(super) fn check_origin(
+    view: super::View<'_>,
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -244,7 +245,7 @@ pub(super) fn check_origin(
     source: Hash64,
     child: Hash64,
 ) -> io::Result<()> {
-    let initial = accepted_at(params, native, tip, assignment, child, child)?;
+    let initial = accepted_at(view, params, native, tip, assignment, child, child)?;
     if initial.selected.recovery_block != source {
         return Err(invalid());
     }
@@ -252,6 +253,7 @@ pub(super) fn check_origin(
 }
 
 fn accepted_at(
+    view: super::View<'_>,
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -259,7 +261,7 @@ fn accepted_at(
     child: Hash64,
     observation: Hash64,
 ) -> io::Result<AcceptedInitial> {
-    let import_epoch = stable(native, tip)?;
+    let import_epoch = view.epoch(native, tip)?;
     let (anchor, terms, certificate) = at(native, tip, observation, |state| read(params, state, assignment))?;
     let source = anchor.recovery_block;
     let parent = anchor.recovery_parent;
@@ -368,7 +370,7 @@ fn accepted_at(
         block.header.accepted_id_merkle_root,
         header.accepted_id_merkle_root,
     )?;
-    if stable(native, tip)? != import_epoch {
+    if view.epoch(native, tip)? != import_epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(AcceptedInitial {
@@ -439,7 +441,7 @@ pub fn funded_bindings(
             return Err(invalid());
         }
     }
-    if stable(native, tip)? != receipt.import_epoch {
+    if Some(stable(native, tip)?) != receipt.import_epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok((receipt, epoch.key_blocks))
@@ -472,7 +474,7 @@ pub(super) fn verify_live(
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = accepting_child(source, &path.removed, &path.added)?;
     let (receipt, _) = funded_bindings(params, native, tip, assignment, child)?;
-    if receipt.selected.recovery_block != source || receipt.import_epoch != import
+    if receipt.selected.recovery_block != source || receipt.import_epoch != Some(import)
         || native.palw_producer_read_generation_v1() != Some(generation)
         || stable(native, tip)? != import
     {

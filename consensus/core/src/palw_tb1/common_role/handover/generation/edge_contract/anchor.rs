@@ -201,12 +201,13 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedHandover> {
-    accepted_with_opening(params, native, tip, assignment, child, |_, _| Ok(())).map(|(receipt, _, _)| receipt)
+    accepted_with_opening(View::Live, params, native, tip, assignment, child, |_, _| Ok(())).map(|(receipt, _, _)| receipt)
 }
 
 // Keep the checked preimage from the CHO body. A second lookup can cross
 // a state import or return a different branch while the tip is unchanged.
 fn accepted_with_opening<T>(
+    view: View<'_>,
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -214,22 +215,8 @@ fn accepted_with_opening<T>(
     child: Hash64,
     read: impl Fn(&PalwChainStateV2, Hash64) -> io::Result<T>,
 ) -> io::Result<(AcceptedHandover, handover::ScheduleOpening, T)> {
-    let check_tip = || -> io::Result<()> {
-        if native.get_checked_sink_v1().map_err(io::Error::other)? != tip {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
-    };
-    check_tip()?;
-    let mut observed = None;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if observed.is_some() {
-            return Err(invalid());
-        }
-        observed = Some(selected(params, state, assignment)?);
-        Ok(())
-    })?;
-    let anchor = observed.ok_or_else(invalid)?;
+    let epoch = view.epoch(native, tip)?;
+    let anchor = view.read_tip(native, tip, |state| selected(params, state, assignment))?;
     let source = anchor.handover_block;
     let header = native.get_header(child).map_err(io::Error::other)?;
     if anchor.state_block != tip
@@ -299,7 +286,7 @@ fn accepted_with_opening<T>(
         &acceptance, source, index.try_into().map_err(io::Error::other)?, tx.id(), coinbase.id(),
         block.header.accepted_id_merkle_root, header.accepted_id_merkle_root,
     )?;
-    check_tip()?;
+    if view.epoch(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
     let receipt = AcceptedHandover {
         selected: anchor,
         transaction_id: tx.id(),
@@ -342,6 +329,35 @@ mod tests {
     }
 }
 
+/// A validation reader is scoped to the actual candidate parent. It must
+/// never acquire the local producer's sink, import epoch or signing rights.
+#[derive(Clone, Copy)]
+enum View<'a> {
+    Live,
+    Parent(&'a PalwChainStateV2),
+}
+
+impl View<'_> {
+    fn epoch(self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<Option<u64>> {
+        match self {
+            Self::Live => stable(native, tip).map(Some),
+            Self::Parent(state) if state.last_point().map(|p| p.block) == Some(tip) => Ok(None),
+            Self::Parent(_) => Err(invalid()),
+        }
+    }
+
+    fn read_tip<T>(self, native: &dyn ConsensusApi, tip: Hash64,
+        read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+        match self {
+            Self::Live => initial::at(native, tip, tip, read),
+            Self::Parent(state) => {
+                self.epoch(native, tip)?;
+                read(state)
+            }
+        }
+    }
+}
+
 /// Refuse a mixed selected snapshot even when the tip returned to the
 /// original hash during an import.
 fn stable(native: &dyn ConsensusApi, tip: Hash64) -> io::Result<u64> {
@@ -366,7 +382,7 @@ pub struct Projection {
     progress: super::Progress,
     terms: [Option<super::Service>; 3],
     paid_owner: Option<super::book::Id>,
-    import_epoch: u64,
+    import_epoch: Option<u64>,
     admission_generation: Option<u64>,
     follow_plan: Option<super::super::FollowPlan>,
     // Last authenticated service edge, possibly before the paid submission.
@@ -381,6 +397,7 @@ pub struct Projection {
 /// semantics as the receipt. A local header-store index can reset at
 /// a pruning point and must never determine the reservation axis.
 fn ordinal(
+    view: View<'_>,
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -397,7 +414,7 @@ fn ordinal(
     if child.is_none() {
         // Only the initial predecessor lacks a stored accepting child.
         // Ancestry alone does not prove that its transaction was accepted.
-        initial::check_origin(params, native, tip, predecessor, carrier, Hash64::from_bytes(first))?;
+        initial::check_origin(view, params, native, tip, predecessor, carrier, Hash64::from_bytes(first))?;
     }
     Ok(ordinal)
 }
@@ -434,7 +451,7 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
-    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), None,
+    replay_lanes(View::Live, params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), None,
         |_, _, _| Ok((role, funding, paid, false)), |block| {
         Ok([occupied(block)?; 3])
     })
@@ -444,6 +461,7 @@ pub fn replay(
 /// child. A caller may reuse a writer token only for the same complete
 /// preimage; neither capacity nor the absolute ordinal comes from that token.
 fn selected_prefix(
+    view: View<'_>,
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, child: Hash64,
     prior: Option<super::book::branch::Snapshot>,
 ) -> io::Result<(
@@ -452,7 +470,7 @@ fn selected_prefix(
 )> {
     use super::book::branch::{Branch, Prefix};
     let (receipt, opening, (previous, book, partition, supply)) =
-        accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
+        accepted_with_opening(view, params, native, tip, assignment, child, |state, pred| {
             let (ceiling, supply) = state.tb1_edge_supply(params)?;
             let (previous, book) = state.tb1_edge_predecessor(pred, ceiling)?;
             let partition = crate::palw_tb1::stage_capacity::successor_room(params, state, assignment)?;
@@ -463,7 +481,7 @@ fn selected_prefix(
         genesis: s.genesis.as_bytes(),
         accepting_child: child.as_bytes(),
         handover_root: receipt.handover_committed_root.as_bytes(),
-        base_edge: ordinal(params, native, tip, s.predecessor, previous, s.handover_block)?,
+        base_edge: ordinal(view, params, native, tip, s.predecessor, previous, s.handover_block)?,
     };
     let checkpoint = match prior {
         Some(read) => read.checked(prefix, &book)?,
@@ -481,7 +499,34 @@ pub fn prepare_booking(
 ) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-    let source = initial::at(native, tip, tip, |state| {
+    let mut projection = prepare_in_view(View::Live, params, native, tip, assignment, request)?;
+    if projection.import_epoch != Some(epoch) || native.palw_producer_read_generation_v1() != Some(generation) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    projection.check_view(native)?;
+    projection.admission_generation = Some(generation);
+    Ok(projection)
+}
+
+/// Reconstruct independently of any producer quote or node's current tip.
+/// Only the native admission checker may consume this unsigned projection.
+pub(crate) fn booking_at_parent(
+    params: &Params, native: &dyn ConsensusApi, parent: &PalwChainStateV2,
+    assignment: Hash64, request: request::BookingRequest<'_>,
+) -> io::Result<Projection> {
+    let tip = parent.last_point().ok_or_else(invalid)?.block;
+    let projection = prepare_in_view(View::Parent(parent), params, native, tip, assignment, request)?;
+    if projection.receipt.selected.state_root != parent.state_root() || projection.import_epoch.is_some() {
+        return Err(invalid());
+    }
+    Ok(projection)
+}
+
+fn prepare_in_view(
+    view: View<'_>, params: &Params, native: &dyn ConsensusApi, tip: Hash64,
+    assignment: Hash64, request: request::BookingRequest<'_>,
+) -> io::Result<Projection> {
+    let source = view.read_tip(native, tip, |state| {
         let s = selected(params, state, assignment)?;
         if state.tb1_common_role_freeze(common_round_ref(assignment, RecoveryPurpose::Role))?.is_some() {
             return Err(invalid());
@@ -499,25 +544,20 @@ pub fn prepare_booking(
     let (child, path) = cursor::admission_path(source.as_bytes(), tip.as_bytes(), start,
         |bytes| selected_step(native, source, bytes))?;
     let elapsed = u64::try_from(path.len()).map_err(|_| invalid())?;
-    let mut projection = replay_lanes(params, native, tip, assignment, Hash64::from_bytes(child), None, Some(&path),
+    let projection = replay_lanes(view, params, native, tip, assignment, Hash64::from_bytes(child), None, Some(&path),
         |receipt, opening, base| request.resolve(params, receipt, opening, base, elapsed), |block| {
         role_occupancy(native, block, None)
     })?;
-    if projection.import_epoch != epoch || projection.receipt.selected.handover_block != source
-        || native.palw_producer_read_generation_v1() != Some(generation)
-    {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
+    if projection.receipt.selected.handover_block != source { return Err(invalid()); }
     if projection.service_cursor != (tip, projection.prior().prefix().base_edge.checked_add(elapsed).ok_or_else(invalid)?)
         || projection.progress.role.status() != super::Status::Pending {
         return Err(invalid());
     }
-    projection.check_view(native)?;
-    projection.admission_generation = Some(generation);
     Ok(projection)
 }
 
 fn replay_lanes<'a>(
+    view: View<'_>,
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -529,10 +569,11 @@ fn replay_lanes<'a>(
         -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
 ) -> io::Result<Projection> {
-    let epoch = stable(native, tip)?;
+    let epoch = view.epoch(native, tip)?;
+    if epoch.is_none() && (admission_path.is_none() || prior.is_some()) { return Err(invalid()); }
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
-    let (receipt, opening, checkpoint, partition, supply) = selected_prefix(params, native, tip, assignment, child, prior)?;
+    let (receipt, opening, checkpoint, partition, supply) = selected_prefix(view, params, native, tip, assignment, child, prior)?;
     let prefix = checkpoint.prefix();
     let base = prefix.base_edge;
     let (role, funding, paid, refused) = inputs(&receipt, &opening, base)?;
@@ -618,7 +659,7 @@ fn replay_lanes<'a>(
     if admission_path.is_some_and(|rest| !rest.is_empty() || parent != tip) {
         return Err(invalid());
     }
-    if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
+    if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || view.epoch(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(Projection {
@@ -645,7 +686,7 @@ impl Projection {
         native: &dyn ConsensusApi,
         branch: &mut super::book::branch::Branch,
     ) -> io::Result<super::book::branch::Undo> {
-        if stable(native, self.receipt.selected.state_block)? != self.import_epoch {
+        if stable(native, self.receipt.selected.state_block)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         branch.install(&self.before, self.book)
@@ -716,7 +757,7 @@ impl Projection {
         let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
         let next = self.progress.preview(edges, tip.as_bytes(), blue, daa).map_err(|_| invalid())?;
         self.check_view(native)?;
-        if !native.palw_producer_view_current_v1(tip, daa, self.import_epoch) {
+        if !native.palw_producer_view_current_v1(tip, daa, self.import_epoch.ok_or_else(invalid)?) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(Some((blue, daa, next)))
@@ -742,7 +783,7 @@ impl Projection {
         let phases = cuts.phase_positions().map(|h| h.ok_or(io::ErrorKind::WouldBlock));
         let [a, b, c, d, e] = phases;
         let headers = [a?, b?, c?, d?, e?];
-        if stable(native, tip)? != self.import_epoch {
+        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let mut epoch = None;
@@ -762,7 +803,7 @@ impl Projection {
         }
         let span = lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
         let proof = review_edge_ready(native, &epoch, purpose, self.round(purpose)?, headers, span)?;
-        if stable(native, tip)? != self.import_epoch {
+        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(proof.qualified_dealers().collect())
@@ -800,7 +841,7 @@ impl Projection {
     }
 
     pub fn check_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
-        if stable(native, self.receipt.selected.state_block)? != self.import_epoch {
+        if stable(native, self.receipt.selected.state_block)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
@@ -955,11 +996,11 @@ pub fn from_selected(
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()), None,
+    let projection = replay_lanes(View::Live, params, native, tip, assignment, fields[3], Some(before.snapshot()), None,
         |_, _, _| Ok((terms.role, funding, paid, false)), |block| {
         role_occupancy(native, block, freeze.as_ref())
     })?;
-    if projection.import_epoch != epoch || projection.book != saved
+    if projection.import_epoch != Some(epoch) || projection.book != saved
         || projection.receipt.selected.handover_block != fields[2]
         || projection.receipt.selected.rules_id != fields[5]
         || projection.receipt.selected.reservation != fields[6]

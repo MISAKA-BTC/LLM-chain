@@ -64,6 +64,18 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_tb1_batch_parent_stable(&self, tip: Hash64, parent: Hash64, close: Hash64,
+        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        let state = self.1.filter(|s| s.last_point().is_some_and(|p| p.block == tip))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "unbound TB1 history parent"))?;
+        if !self.0.gc2_is_chain_ancestor_checked_v1(parent, tip)? { return Ok(false); }
+        match purpose {
+            RecoveryPurpose::Role => self.0.tb1_recovery_anchor_at_parent(parent, close).map(|(_, stable)| stable),
+            RecoveryPurpose::Exec | RecoveryPurpose::Panel => self.0.tb1_mining_batch_parent_stable(state, parent, close),
+        }
+    }
+
     fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
         visit: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
         self.0.palw_read_schedule_state_checked_v2(tip, block, visit)

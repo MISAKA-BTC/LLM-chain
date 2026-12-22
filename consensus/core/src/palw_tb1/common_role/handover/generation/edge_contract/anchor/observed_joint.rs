@@ -124,7 +124,7 @@ impl Projection {
     pub fn observed_joint(&self, native: &dyn ConsensusApi) -> io::Result<ObservedJoint> {
         let s = self.receipt.selected;
         let tip = s.state_block;
-        if stable(native, tip)? != self.import_epoch {
+        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let cuts = self.progress.paid.as_ref().map_err(|_| invalid())?.as_ref().ok_or_else(invalid)?;
@@ -171,7 +171,7 @@ impl Projection {
             booking: booking(&self.book),
             rounds: [resolve(RecoveryPurpose::Exec, exec)?, resolve(RecoveryPurpose::Panel, panel)?],
         };
-        if stable(native, tip)? != self.import_epoch {
+        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(joint)

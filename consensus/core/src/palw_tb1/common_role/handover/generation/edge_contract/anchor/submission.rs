@@ -33,13 +33,13 @@ impl Projection {
     }
 
     /// New reservations only. Retained duties can have already spent inputs.
-    pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi, mut budget: super::fees::HolderBudget<'_>) -> io::Result<()> {
+    pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi, budget: super::fees::HolderBudget<'_>) -> io::Result<()> {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         self.check_view(native)?;
         let (tip, daa, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(|_| invalid())?;
         let check = || -> io::Result<()> {
             if tip != self.receipt.selected.state_block || daa < self.receipt.selected.state_daa
-                || !native.palw_producer_view_current_v1(tip, daa, self.import_epoch)
+                || !native.palw_producer_view_current_v1(tip, daa, self.import_epoch.ok_or_else(invalid)?)
                 || native.palw_producer_read_generation_v1() != Some(generation)
             {
                 return Err(io::ErrorKind::WouldBlock.into());
@@ -48,24 +48,35 @@ impl Projection {
         };
         check()?;
         let locked: std::collections::HashSet<_> = locks.into_iter().collect();
-        let result = self.book.check_new_inputs(
+        let result = self.check_funding_at(daa, budget, |out| {
+            if locked.contains(&out)
+                || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
+            {
+                return Err(invalid());
+            }
+            native.get_virtual_utxo_entry(out).ok_or_else(invalid)
+        });
+        self.check_view(native)?;
+        check()?;
+        result
+    }
+
+    /// Validation supplies the branch-local UTXO view, excluding conflicting
+    /// inputs in the candidate. No fallback to the producer's virtual UTXOs.
+    pub(crate) fn check_funding_at(
+        &self, daa: u64, mut budget: super::fees::HolderBudget<'_>,
+        mut available: impl FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>,
+    ) -> io::Result<()> {
+        if daa < self.receipt.selected.state_daa { return Err(invalid()); }
+        self.book.check_new_inputs(
             self.receipt.selected.assignment.as_bytes(),
             self.before.prefix().base_edge,
             self.stored_terms()?,
             |owner, id, index| {
                 let out = crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index);
-                if locked.contains(&out)
-                    || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
-                {
-                    return Err(invalid());
-                }
-                let entry = native.get_virtual_utxo_entry(out).ok_or_else(invalid)?;
-                budget.consume(Hash64::from_bytes(owner), out, &entry, daa, self.coinbase_maturity)
+                budget.consume(Hash64::from_bytes(owner), out, &available(out)?, daa, self.coinbase_maturity)
             },
-        );
-        self.check_view(native)?;
-        check()?;
-        result?;
+        )?;
         budget.finish()
     }
 
@@ -90,7 +101,7 @@ impl Projection {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         let current = || -> io::Result<()> {
             self.check_view(native)?;
-            if !native.palw_producer_view_current_v1(self.receipt.selected.state_block, candidate_daa, self.import_epoch)
+            if !native.palw_producer_view_current_v1(self.receipt.selected.state_block, candidate_daa, self.import_epoch.ok_or_else(invalid)?)
                 || native.palw_producer_read_generation_v1() != Some(generation)
             {
                 return Err(io::ErrorKind::WouldBlock.into());

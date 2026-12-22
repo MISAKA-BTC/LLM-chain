@@ -6,7 +6,7 @@ use crate::{
     api::ConsensusApi,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     palw_tb1::common_role::handover::generation::edge_contract::{
-        anchor::{Projection, consent::{Challenge, Consent}, fees::HolderBudget},
+        anchor::{self, Projection, consent::{Challenge, Consent}, fees::HolderBudget},
         book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES, reopen::{Terms, MAX_BYTES}},
     },
 };
@@ -314,6 +314,50 @@ fn check_obligations(
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Private result of checking the funding and signed parent. No wire
+/// decoder or caller-supplied row can construct this capability.
+pub(in crate::palw_state_v2) struct CheckedBooking {
+    point: (Hash64, u64, u64),
+    projection: Projection,
+}
+
+/// Preserve history read errors so the candidate processor can distinguish
+/// unavailable context from a malformed request before invoking the writer.
+pub(in crate::palw_state_v2) fn verify_at_parent(
+    parent: &PalwChainStateV2,
+    params: &crate::config::params::Params,
+    history: &dyn ConsensusApi,
+    assignment: Hash64,
+    context: &PalwBlockContextV2,
+    request: anchor::request::BookingRequest<'_>,
+    budget: HolderBudget<'_>,
+    consents: &[Consent<'_>],
+    available: impl FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>,
+) -> io::Result<CheckedBooking> {
+    let paid = request.paid.is_some();
+    let projection = anchor::booking_at_parent(params, history, parent, assignment, request)?;
+    // A planner may retry ROLE alone. Never drop half of a signed batch.
+    let terms = projection.stored_terms()?;
+    if terms.paid.is_some() != paid { return Err(invalid()); }
+    let selected = projection.receipt().selected;
+    check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
+    let challenge = Challenge::derive(selected.state_block, selected.state_root, &row(&projection)?, &budget)?;
+    projection.check_funding_at(context.daa_score, budget, available)?;
+    challenge.verify(consents)?;
+    Ok(CheckedBooking { point: (context.block, context.daa_score, context.blue_score), projection })
+}
+
+impl CheckedBooking {
+    pub(in crate::palw_state_v2) fn apply(
+        self, builder: &mut TransitionBuilder<'_>, context: &PalwBlockContextV2,
+    ) -> Result<(), PalwStateV2Error> {
+        if self.point != (context.block, context.daa_score, context.blue_score) {
+            return Err(PalwStateV2Error::DeltaMismatch("wrong TB1 admission block"));
+        }
+        stage(builder, &self.projection)
+    }
 }
 
 fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result<(), PalwStateV2Error> {
