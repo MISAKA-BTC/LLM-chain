@@ -329,7 +329,40 @@ impl ConsensusApi for CandidateCloseHistory<'_> {
     }
 }
 
+/// ROLE controls reach resolve_initial_tb1_recovery only with no coinbase
+/// marker. A single selected lifecycle control occupies that position even
+/// when it shares the block with payments. This is a template hint only:
+/// admission still checks the parent, terms, signatures and service windows.
+fn markerless_role_control(txs: &[kaspa_consensus_core::tx::Transaction]) -> bool {
+    use kaspa_consensus_core::{
+        palw_tb1::{common_keys, common_role::{CommonRoleTerms, handover}, short_freeze},
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    };
+    let mut controls = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+    let Some(tx) = controls.next() else { return false };
+    if controls.next().is_some() { return false; }
+    let payload = tx.payload.as_slice();
+    let Some((tag, body)) = payload.split_first_chunk::<8>() else { return false };
+    match tag {
+        b"TB1CRF01" => body.get(64..).is_some_and(|terms| borsh::from_slice::<CommonRoleTerms>(terms).is_ok()),
+        b"TB1CRA01" => body.len() == 2 * 64,
+        handover::authorization::TAG => payload.len() == handover::authorization::CERTIFICATE_BYTES,
+        handover::TAG => body.len() == 64 + handover::authorization::OPENING_BYTES,
+        short_freeze::TAG => payload.len() == short_freeze::CERTIFICATE_BYTES,
+        common_keys::SCHEDULE_TAG => payload.len() == common_keys::SCHEDULE_PAYLOAD_LEN,
+        _ => common_keys::is_binding(payload) && payload.len() == common_keys::PAYLOAD_LEN,
+    }
+}
+
 impl VirtualStateProcessor {
+    pub(super) fn tb1_role_occupies_marker(&self, template: &kaspa_consensus_core::block::BlockTemplate) -> bool {
+        let daa = template.block.header.daa_score;
+        self.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
+            && self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none()
+            && markerless_role_control(&template.block.transactions)
+    }
+
     /// Verify KEY06 against its authenticated derivation source and the current admission state.
     /// Retained accepted proposals remain the canonical source for the remaining three seats.
     pub(crate) fn tb1_verify_key_binding_at(
@@ -633,6 +666,10 @@ impl VirtualStateProcessor {
                 {
                     template.miner_data.extra_data.extend_from_slice(&marker);
                 } else if self.palw_tb1_panel_policy_at(daa).is_some() {
+                    // Only the unsolicited, otherwise-idle verdict scan can
+                    // yield to ROLE. A paid request or a booked Court pair is
+                    // itself lifecycle traffic, hence never a ROLE singleton.
+                    if self.tb1_role_occupies_marker(template) { return Ok(()); }
                     let requested = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions);
                     let state = self.tb1_template_parent_state(template.selected_parent_hash)?;
                     let marker = match requested {
@@ -1938,6 +1975,64 @@ fn private_tb1_history_fault(error: RuleError) -> PalwLocalTransitionFaultV1 {
         RuleError::LocalNativeCapacityUnavailable(why) => why.into(),
         RuleError::LocalNativeStateContextUnavailable(why) => PalwLocalTransitionFaultV1::Context(why),
         _ => PalwLocalTransitionFaultV1::Context(HistoryUnavailable),
+    }
+}
+
+#[cfg(test)]
+mod role_marker_tests {
+    use super::markerless_role_control;
+    use kaspa_consensus_core::{
+        palw_tb1::{
+            common_keys, common_role::handover, panel_material, publication, qf1_terminal_carrier,
+            release_batch_carrier, short_freeze, vss_public::successor_ready::COMMON_JOINT_TAG,
+        },
+        subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
+        tx::Transaction,
+    };
+
+    fn control(payload: Vec<u8>) -> Transaction {
+        Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn role_and_handover_keep_the_marker_empty_with_native_payments() {
+        // Shape fixtures exercise template dispatch only, never admission.
+        for (tag, len) in [
+            (b"TB1CRF01", 8 + 64 + 2 * 64 + 4 * 8 + 4),
+            (b"TB1CRA01", 8 + 2 * 64),
+            (short_freeze::TAG, short_freeze::CERTIFICATE_BYTES),
+            (handover::authorization::TAG, handover::authorization::CERTIFICATE_BYTES),
+            (handover::TAG, 8 + 64 + handover::authorization::OPENING_BYTES),
+            (common_keys::TAG, common_keys::PAYLOAD_LEN),
+            (common_keys::SPLIT_TAG, common_keys::PAYLOAD_LEN),
+            (common_keys::EVENT_TAG, common_keys::PAYLOAD_LEN),
+            (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN),
+        ] {
+            let mut wire = tag.to_vec();
+            wire.resize(len, 1);
+            let payment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, wire.clone());
+            assert!(!markerless_role_control(std::slice::from_ref(&payment)));
+            assert!(markerless_role_control(&[payment.clone(), control(wire.clone()), payment]));
+            wire.pop();
+            assert!(!markerless_role_control(&[control(wire)]));
+        }
+    }
+
+    #[test]
+    fn court_requests_and_own_marker_carriers_are_never_idle_role_slots() {
+        let role = control([b"TB1CRA01".as_slice(), &[4; 128]].concat());
+        let request = control(qf1_terminal_carrier::encode_verdict_request([7; 64]));
+        assert!(!markerless_role_control(&[]));
+        for rows in [vec![request.clone()], vec![request.clone(), role.clone()], vec![role.clone(), request]] {
+            assert_eq!(qf1_terminal_carrier::requested_verdict(&rows), Some([7; 64]));
+            assert!(!markerless_role_control(&rows));
+        }
+        for tag in [panel_material::REPLY_TAG, COMMON_JOINT_TAG, release_batch_carrier::COMMON_BATCH_TAG,
+            publication::EXEC_CERTIFICATE_TAG, publication::PANEL_CERTIFICATE_TAG] {
+            let tx = control(tag.to_vec());
+            assert!(!markerless_role_control(std::slice::from_ref(&tx)));
+            assert!(!markerless_role_control(&[role.clone(), tx]));
+        }
     }
 }
 

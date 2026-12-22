@@ -383,6 +383,7 @@ impl VirtualStateProcessor {
         self.set_tb1_heartbeat_marker(&mut template)?;
         if template.miner_data.extra_data.is_empty()
             && let Some(policy) = self.exec_schedule_policy_at(template.block.header.daa_score)
+            && !self.tb1_role_occupies_marker(&template)
         {
             // Publishing is optional. Missing quorum, retained evidence or a ready plan
             // defers this marker while the native heartbeat and Court clock advance.
