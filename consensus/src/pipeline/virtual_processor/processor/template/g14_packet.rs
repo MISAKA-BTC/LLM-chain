@@ -70,7 +70,7 @@ pub(super) fn retain_complete(
     Ok(())
 }
 
-fn member(tx: &Transaction) -> bool {
+pub(super) fn member(tx: &Transaction) -> bool {
     reply(tx) || consent(tx) || Moe2AwardReference::is_carrier(tx)
 }
 

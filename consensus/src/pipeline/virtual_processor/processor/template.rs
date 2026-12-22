@@ -6,6 +6,7 @@ mod common_role;
 mod role_release;
 mod g14_packet;
 mod market_window;
+mod paid_room;
 #[cfg(test)]
 mod service_filter_tests;
 mod work_packet;
@@ -558,6 +559,13 @@ impl VirtualStateProcessor {
                 || state.tb1_common_joint_ready(epoch.assignment).ok()?.is_some() {
                 return None;
             }
+            // An already signed Joint may have arrived late. Apply the same
+            // selected-parent contract as marker construction, including the
+            // observation edge before EXEC, on both initial draw and refill.
+            // Fresh-signature policy must not reinterpret historical drafts.
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                &self.native_redemption_params_v33, state, &epoch, blue, daa,
+            ).ok()?;
             joint_fee::history_unpaid(*tip, epoch.assignment, ready,
                 |id| self.headers_store.get_blue_score(id).map_err(std::io::Error::other),
                 |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
@@ -1214,13 +1222,32 @@ impl VirtualStateProcessor {
                 }
             }
         }
+        // ADR-0109 Decision 1: every lock the virtual set holds is claimed here, unasked — read under
+        // the same lock as `virtual_utxo_view`, so `prepare_deposit_claims` below validates each
+        // claim against exactly the generation it was read from.
+        let evm_template_data = self.with_indexed_deposit_claims(evm_template_data, virtual_state.daa_score);
+        let empty_evm = evm_template_data.transactions.is_empty() && evm_template_data.system_ops.is_empty();
         if let Some(packet) = original_packet {
-            if let Some((_,state))=prepared.state.as_ref()
-                && !packet.physical_template_fits(&self.native_redemption_params_v33,state,batch_point.blue_score,marker_daa,&txs,|o|virtual_utxo_view.get(o))
-                    .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))? {
-                defer_packet_rows(&mut txs, &mut calculated_fees, |tx| packet.contains(tx));
-            }else{
+            if !packet.complete(&txs) {
                 packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
+            } else if let Some((_, state)) = prepared.state.as_ref() {
+                let fits = |body: &[Transaction]| {
+                    packet.physical_template_fits(paid_params, state, batch_point.blue_score, marker_daa, body,
+                        |outpoint| virtual_utxo_view.get(outpoint))
+                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
+                };
+                if !fits(&txs)? {
+                    if empty_evm
+                        && let Some((projected, deferred)) = paid_room::projected(
+                            paid_params, marker_daa, &txs, |tx| packet.contains(tx), |p| virtual_utxo_view.get(p),
+                        )
+                        && packet.complete(&projected) && fits(&projected)?
+                    {
+                        defer_packet_rows(&mut txs, &mut calculated_fees, |tx| deferred.contains(&tx.id()));
+                    } else {
+                        defer_packet_rows(&mut txs, &mut calculated_fees, |tx| packet.contains(tx));
+                    }
+                }
             }
         }
         if let Some(packet) = exec_packet {
@@ -1239,6 +1266,10 @@ impl VirtualStateProcessor {
         }
 
         if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
+            // A competing reply may cause many trial projections. Only the
+            // unambiguous single group can commit a background change.
+            let mut g14_deferred = None;
+            let original_length = txs.len();
             g14_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag,
                 |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),
@@ -1259,11 +1290,29 @@ impl VirtualStateProcessor {
                         return Ok(false);
                     }
                     if !state.gc2_known_conditional_slots() { return Ok(true); }
-                    state.gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, body,
-                        |outpoint| virtual_utxo_view.get(outpoint))
-                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
+                    let fits = |rows: &[Transaction]| {
+                        state.gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, rows,
+                            |outpoint| virtual_utxo_view.get(outpoint))
+                            .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
+                    };
+                    if fits(body)? { return Ok(true); }
+                    if empty_evm && body.len() == original_length
+                        && let Some((projected, deferred)) = paid_room::projected(
+                            paid_params, marker_daa, body, g14_packet::member, |p| virtual_utxo_view.get(p),
+                        )
+                        && draw.check_reply_group(&projected, marker_daa).is_ok()
+                        && (!has_consent || palw_bmr1_consent::verify(state, &draw, &projected).is_ok())
+                        && fits(&projected)?
+                    {
+                        g14_deferred = Some(deferred);
+                        return Ok(true);
+                    }
+                    Ok(false)
                 },
             )?;
+            if let Some(deferred) = g14_deferred {
+                defer_packet_rows(&mut txs, &mut calculated_fees, |tx| deferred.contains(&tx.id()));
+            }
         }
 
         if market_deferred > 0 {
@@ -1306,10 +1355,6 @@ impl VirtualStateProcessor {
         // Block validation deliberately does not reject by reading the current
         // dns_state_store; validity must stay determined by the candidate block and
         // its selected-parent state.
-        // ADR-0109 Decision 1: every lock the virtual set holds is claimed here, unasked — read under
-        // the same lock as `virtual_utxo_view`, so `prepare_deposit_claims` below validates each
-        // claim against exactly the generation it was read from.
-        let evm_template_data = self.with_indexed_deposit_claims(evm_template_data, virtual_state.daa_score);
         // ADR-0109 Decision 2: under `Label` the anchor's distance decides nothing here; under `Pause`
         // (the behaviour before ADR-0109) a stale anchor empties the payload.
         let bridge_finality_fresh = self.evm_bridge_finality == kaspa_consensus_core::evm::EvmBridgeFinalityPolicy::Label
