@@ -1,5 +1,6 @@
 //! Bounded native-lineage publication for the ordinary ROLE worker.
 //! Existing native packet builders and payer journals remain authoritative.
+mod consistent;
 mod joint_payer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +412,19 @@ impl Exchange {
                 } else if fees.named_packets.contains(&(epoch.assignment,name.clone())) {continue;}
                 if continued && !joint_payer::continued(&name,epoch.epoch_number,seat) {continue;}
                 row.recheck(&self.root,Some((epoch.assignment,seat)))?;
+                let lane = if row.purpose() == RecoveryPurpose::Role {
+                    &projection.progress().role
+                } else if let Ok(Some(pair)) = &projection.progress().paid {
+                    &pair[p]
+                } else { continue };
+                if let Some((2, header, _)) = lane.publication() {
+                    let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown VSS fee seat"))?;
+                    if !consistent::matches(projection.round(row.purpose())?, Hash64::from_bytes(header.block),
+                        seat, key, &name, row.packet()) {
+                        return Err(invalid("selected VSS consistency fee scope changed"));
+                    }
+                    projection.check_view(native)?;
+                }
                 let packet = row.packet().to_vec();
                 if let Some(tx) = self.fund_role_packet(fees,native,config,tip,import,spent,&protected,
                     worker_policy,epoch.assignment,&name,packet,publication_generation,
