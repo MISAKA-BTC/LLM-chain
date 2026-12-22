@@ -315,7 +315,7 @@ fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
 /// Physical ceiling for every booking on the selected-edge trial, including
 /// the first one. The caller supplies no capacity or retention estimate.
 impl PalwChainStateV2 {
-    pub(crate) fn tb1_edge_supply(&self, params: &Params) -> io::Result<[u64; 9]> {
+    pub(crate) fn tb1_edge_supply(&self, params: &Params) -> io::Result<([u64; 9], [u64; 9])> {
         use crate::palw_gc2::shared_court_schedule as shared;
         let daa = self.last_point().ok_or_else(|| invalid("missing TB1 supply point"))?.daa_score;
         let supply = supply_for_state(self)?;
@@ -327,7 +327,10 @@ impl PalwChainStateV2 {
         }
         let dealers = DealerCalendar::load(self, None)?;
         let (held, assigned) = self.winner_work_material_totals(daa).map_err(invalid)?;
-        edge_supply(supply, params.max_block_mass, held, assigned, dealers.retained)
+        // Keep the immutable ceiling separate from transient occupancy.
+        // Releasing old stock later must not permanently shrink the book.
+        Ok((edge_supply(supply, params.max_block_mass, 0, 0, 0)?,
+            edge_supply(supply, params.max_block_mass, held, assigned, dealers.retained)?))
     }
 }
 

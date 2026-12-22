@@ -456,7 +456,7 @@ pub(super) fn live_source(
     Ok(Some(carrier))
 }
 
-fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
+pub(super) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
     if !removed.is_empty() || added.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
     let [child] = added else { return Err(invalid()) };
     if [Hash64::default(), source].contains(child) { return Err(invalid()); }

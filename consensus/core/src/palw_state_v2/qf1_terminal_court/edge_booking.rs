@@ -176,21 +176,32 @@ impl PalwChainStateV2 {
     /// booking. The replay input cannot silently discard a retained duty,
     /// replace the capacity or treat a missing prior row as a fresh start.
     pub(crate) fn tb1_edge_predecessor(
-        &self, predecessor: Hash64, prior: &Book,
-    ) -> io::Result<(Hash64, Option<Hash64>, u64)> {
+        &self, predecessor: Hash64, ceiling: [u64; 9],
+    ) -> io::Result<((Hash64, Option<Hash64>, u64), Book)> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
         let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         let previous = current(route)?;
         if predecessor == origin.terms.assignment() {
             if previous.is_some() { return Err(invalid()); }
-            return Ok((origin.block, None, 0));
+            let book = Book::new(ceiling).map_err(|_| invalid())?;
+            if !book.exclusive_marker_limit() { return Err(invalid()); }
+            return Ok(((origin.block, None, 0), book));
         }
         let raw = previous.ok_or(io::ErrorKind::WouldBlock)?;
         let (ids, base, _, terms) = frame(raw)?;
-        if ids[1] != predecessor || terms.is_none() || &binding(route, raw)? != prior {
+        if ids[1] != predecessor || terms.is_none() {
             return Err(invalid());
         }
-        Ok((ids[2], Some(ids[3]), base))
+        Ok(((ids[2], Some(ids[3]), base), binding(route, raw)?))
+    }
+
+    pub(crate) fn tb1_edge_admission_open(&self, predecessor: Hash64) -> io::Result<()> {
+        let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
+        let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        let expected = (predecessor != origin.terms.assignment()).then_some(predecessor);
+        let found = current(route)?.map(|raw| decode(raw).map(|(ids, _, _)| ids[1])).transpose()?;
+        if expected != found { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(())
     }
 
     /// Snapshot the fixed replay input under the native reader. Never call
@@ -273,6 +284,7 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result
     {
         return Err(bad());
     }
+    builder.state.tb1_edge_admission_open(selected.predecessor).map_err(|_| bad())?;
     let route = builder.state.kernel_route_state_v1().ok_or_else(bad)?;
     check_selected_inputs(
         &builder.state, projection.book(), selected.assignment, projection.prior().prefix().base_edge,

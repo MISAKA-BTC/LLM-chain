@@ -431,9 +431,72 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
-    replay_lanes(params, native, tip, assignment, checkpoint, role, funding, paid, |block| {
+    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), role, funding, paid, |block| {
         Ok([occupied(block)?; 3])
     })
+}
+
+/// Resolve the booking from the accepted CHO and its immediate selected
+/// child. A caller may reuse a writer token only for the same complete
+/// preimage; neither capacity nor the absolute ordinal comes from that token.
+fn selected_prefix(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, child: Hash64,
+    prior: Option<super::book::branch::Snapshot>,
+) -> io::Result<(
+    AcceptedHandover, handover::ScheduleOpening, super::book::branch::Snapshot,
+    crate::palw_tb1::stage_capacity::Resources, [u64; 9],
+)> {
+    use super::book::branch::{Branch, Prefix};
+    let (receipt, opening, (previous, book, partition, supply)) =
+        accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
+            let (ceiling, supply) = state.tb1_edge_supply(params)?;
+            let (previous, book) = state.tb1_edge_predecessor(pred, ceiling)?;
+            let partition = crate::palw_tb1::stage_capacity::successor_room(params, state, assignment)?;
+            Ok((previous, book, partition, supply))
+        })?;
+    let s = receipt.selected;
+    let prefix = Prefix {
+        genesis: s.genesis.as_bytes(),
+        accepting_child: child.as_bytes(),
+        handover_root: receipt.handover_committed_root.as_bytes(),
+        base_edge: ordinal(params, native, tip, s.predecessor, previous, s.handover_block)?,
+    };
+    let checkpoint = match prior {
+        Some(read) => read.checked(prefix, &book)?,
+        None => Branch::from_prefix(prefix, book)?.snapshot(),
+    };
+    Ok((receipt, opening, checkpoint, partition, supply))
+}
+
+/// First admission and restart before publication. Nothing supplied by the
+/// funding planner can initialize the prior book, choose the branch, mark
+/// a block unoccupied, or substitute a different first accepting child.
+pub fn prepare_booking(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    role: super::Service, funding: super::Funding<'_>, paid: Option<super::Paid<'_>>,
+) -> io::Result<Projection> {
+    let epoch = stable(native, tip)?;
+    let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+    let source = initial::at(native, tip, tip, |state| {
+        let s = selected(params, state, assignment)?;
+        if state.tb1_common_role_freeze(common_round_ref(assignment, RecoveryPurpose::Role))?.is_some() {
+            return Err(invalid());
+        }
+        state.tb1_edge_admission_open(s.predecessor)?;
+        Ok(s.handover_block)
+    })?;
+    let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
+    let child = initial::accepting_child(source, &path.removed, &path.added)?;
+    let projection = replay_lanes(params, native, tip, assignment, child, None, role, funding, paid, |block| {
+        role_occupancy(native, block, None)
+    })?;
+    if projection.import_epoch != epoch || projection.receipt.selected.handover_block != source
+        || native.palw_producer_read_generation_v1() != Some(generation)
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    projection.check_view(native)?;
+    Ok(projection)
 }
 
 fn replay_lanes(
@@ -441,26 +504,19 @@ fn replay_lanes(
     native: &dyn ConsensusApi,
     tip: Hash64,
     assignment: Hash64,
-    checkpoint: super::book::branch::Snapshot,
+    child: Hash64,
+    prior: Option<super::book::branch::Snapshot>,
     role: super::Service,
     funding: super::Funding<'_>,
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
 ) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
-    let prefix = checkpoint.prefix();
-    let child = Hash64::from_bytes(prefix.accepting_child);
-    let base = prefix.base_edge;
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
-    let (receipt, opening, (previous, partition, supply)) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
-        let previous = state.tb1_edge_predecessor(pred, checkpoint.book())?;
-        let room = crate::palw_tb1::stage_capacity::successor_room(params, state, assignment)?;
-        Ok((previous, room, state.tb1_edge_supply(params)?))
-    })?;
-    if ordinal(params, native, tip, receipt.selected.predecessor, previous, receipt.selected.handover_block)? != base {
-        return Err(invalid());
-    }
+    let (receipt, opening, checkpoint, partition, supply) = selected_prefix(params, native, tip, assignment, child, prior)?;
+    let prefix = checkpoint.prefix();
+    let base = prefix.base_edge;
     let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;
     // Only a new opt-in contract has deterministic follow-on windows.
     // A submitted or restored batch must already contain the exact slots.
@@ -848,7 +904,7 @@ pub fn from_selected(
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay_lanes(params, native, tip, assignment, before.snapshot(), terms.role, funding, paid, |block| {
+    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()), terms.role, funding, paid, |block| {
         role_occupancy(native, block, freeze.as_ref())
     })?;
     if projection.import_epoch != epoch || projection.book != saved

@@ -19,6 +19,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn checked(self, prefix: Prefix, book: &Book) -> io::Result<Self> {
+        if self.prefix != prefix || self.book() != book {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(self)
+    }
+
     pub fn prefix(&self) -> Prefix {
         self.prefix
     }
@@ -89,6 +96,30 @@ mod tests {
         let mut b = read.book().clone();
         b.reserve([id; 64], &[Slot { start: edge, end: edge + 1, load: [1; 9] }], &[([9; 64], edge as u32)]).unwrap();
         b
+    }
+
+    #[test]
+    fn first_writer_cannot_supply_its_own_ceiling_history_or_ordinal() {
+        let mut branch = branch();
+        let read = branch.snapshot();
+        let prefix = read.prefix();
+        let original = read.book().clone();
+        let injected = proposal(&read, 6, 901);
+        assert!(read.clone().checked(prefix, &injected).is_err());
+        assert!(read.clone().checked(prefix, &Book::new([2; 9]).unwrap()).is_err());
+        for changed in [
+            Prefix { base_edge: 0, ..prefix },
+            Prefix { genesis: [4; 64], ..prefix },
+            Prefix { accepting_child: [5; 64], ..prefix },
+            Prefix { handover_root: [6; 64], ..prefix },
+        ] {
+            assert!(read.clone().checked(changed, &original).is_err());
+        }
+        let verified = read.clone().checked(prefix, &original).unwrap();
+        let undo = branch.install(&verified, injected.clone()).unwrap();
+        branch.rollback(&undo).unwrap();
+        let stale = read.checked(prefix, &original).unwrap();
+        assert!(branch.install(&stale, injected).is_err());
     }
 
     #[test]
