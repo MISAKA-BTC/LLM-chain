@@ -57,6 +57,12 @@ fn prepare(origin: Header, base: u64, service: &Service, slots: &mut Vec<Slot>) 
     if cuts.status() != Status::Pending || service.demand[4][0] != 1 {
         return Err(Error::Invalid);
     }
+    let ready = service_slots(base, service, slots)?;
+    Ok((cuts, ready))
+}
+
+fn service_slots(base: u64, service: &Service, slots: &mut Vec<Slot>) -> Result<u64, Error> {
+    let lane = service.lane;
     let mut ready = lane.start_edges;
     for (i, len) in lane.phase_edges.into_iter().enumerate() {
         // (previous, end] expressed as [previous + 1, end + 1).
@@ -66,28 +72,30 @@ fn prepare(origin: Header, base: u64, service: &Service, slots: &mut Vec<Slot>) 
     }
     // No forecast of the Blue/DAA ratio. Protect every possible freeze.
     slots.push(Slot { start: plus(base, service.first_freeze)?, end: plus(base, plus(lane.max_edges, 1)?)?, load: service.demand[4] });
-    Ok((cuts, ready))
+    Ok(ready)
 }
 
-fn commit(book: &mut Book, base: u64, funding: Funding<'_>, mut slots: Vec<Slot>) -> Result<(), Error> {
+fn check_funding(base: u64, funding: &Funding<'_>, fixed: usize) -> Result<(), Error> {
     if funding.owner == [0; 64]
         || funding.coins.is_empty()
         || funding.coins.len() > book::MAX_COINS
         || funding.coins.iter().any(|(id, _)| *id == [0; 64])
         || funding.duties.is_empty()
-        || funding.duties.len() > book::MAX_SLOTS - slots.len()
+        || funding.duties.len() > book::MAX_SLOTS - fixed
         || funding.duties.iter().any(|s| s.start <= base)
     {
         return Err(Error::Invalid);
     }
+    Ok(())
+}
+
+fn commit(book: &mut Book, base: u64, funding: Funding<'_>, mut slots: Vec<Slot>) -> Result<(), Error> {
+    check_funding(base, &funding, slots.len())?;
     slots.extend_from_slice(funding.duties);
     book.reserve(funding.owner, &slots, funding.coins).map_err(Error::Booking)
 }
 
-fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> Result<[Cuts; 2], Error> {
-    let mut slots = Vec::new();
-    let (exec, exec_ready) = prepare(origin, base, &paid.exec, &mut slots)?;
-    let (panel, panel_ready) = prepare(origin, base, &paid.panel, &mut slots)?;
+fn check_paid_windows(base: u64, paid: &Paid<'_>, exec_ready: u64, panel_ready: u64) -> Result<(), Error> {
     let [original, reply, final_slot] = paid.follow_on;
     let exec_last = plus(base, paid.exec.lane.max_edges)?;
     let panel_last = plus(base, paid.panel.lane.max_edges)?;
@@ -108,6 +116,14 @@ fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> R
     {
         return Err(Error::NoObservationRoom);
     }
+    Ok(())
+}
+
+fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> Result<[Cuts; 2], Error> {
+    let mut slots = Vec::new();
+    let (exec, exec_ready) = prepare(origin, base, &paid.exec, &mut slots)?;
+    let (panel, panel_ready) = prepare(origin, base, &paid.panel, &mut slots)?;
+    check_paid_windows(base, &paid, exec_ready, panel_ready)?;
     slots.extend(paid.follow_on);
     commit(book, base, paid.funding, slots)?;
     Ok([exec, panel])

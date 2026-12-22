@@ -151,6 +151,8 @@ fn reopen_replays_only_current_services_and_preserves_prior_duties() {
         let mut input = bytes.as_slice();
         let decoded = Terms::read(&mut input).unwrap();
         assert!(input.is_empty());
+        saved.check_recorded_windows(ROLE, 0, decoded).unwrap();
+        assert!(saved.check_recorded_windows(ROLE, 1, decoded).is_err());
         let (mut scratch, funding, job) = saved.replay_inputs(ROLE, decoded).unwrap();
         assert_eq!(scratch, prior);
         begin(&mut scratch, header(0), 0, decoded.role, funding, job).unwrap().paid.unwrap();
@@ -244,9 +246,34 @@ fn replay_must_recheck_stored_paid_windows_after_reconstructing_the_prior_book()
     prepare(header(0), 0, &p.panel, &mut slots).unwrap();
     slots.extend([slot(110), slot(121), slot(122)]);
     commit(&mut saved, 0, p.funding, slots).unwrap();
+    assert!(saved.check_recorded_windows(ROLE, 0, terms).is_err());
     let (mut scratch, funding, job) = saved.replay_inputs(ROLE, terms).unwrap();
     let replayed = begin(&mut scratch, header(0), 0, terms.role, funding, job).unwrap();
     assert_eq!(replayed.paid.unwrap_err(), Error::NoObservationRoom);
     assert_eq!(scratch, role_only);
     assert!(saved.contains(PAID));
+}
+
+#[test]
+fn replay_rejects_relabelled_exec_panel_or_feeds_without_observing_the_chain() {
+    let mut saved = empty();
+    generation(&mut saved, Some(paid())).unwrap().paid.unwrap();
+    let saved = Book::decode(&saved.encode()).unwrap();
+    let terms = book::reopen::Terms { role: service(40, 140, 142, 90), paid: Some((PAID, paid().exec, paid().panel)) };
+    saved.check_recorded_windows(ROLE, 0, terms).unwrap();
+    for i in 0..7 {
+        let mut wrong = terms;
+        let (owner, exec, panel) = wrong.paid.as_mut().unwrap();
+        match i {
+            0 => *owner = ROLE,
+            1 => *owner = id(904),
+            2 => std::mem::swap(exec, panel),
+            3 => exec.demand[2][1] += 1,
+            4 => panel.first_freeze -= 1,
+            5 => panel.lane.end_daa = panel.lane.release_daa,
+            _ => exec.lane.end_daa = panel.lane.release_daa + 1,
+        }
+        assert!(saved.check_recorded_windows(ROLE, 0, wrong).is_err());
+    }
+    saved.check_recorded_windows(ROLE, 0, terms).unwrap();
 }

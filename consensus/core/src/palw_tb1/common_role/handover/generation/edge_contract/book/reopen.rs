@@ -81,6 +81,49 @@ impl Terms {
 }
 
 impl Book {
+    /// Validate the current batches even during snapshot decoding, when
+    /// there is no trusted acceptance header. Full selected replay is still
+    /// required before using a projection. No synthetic header or DAA here.
+    pub(crate) fn check_recorded_windows(&self, role: Id, base: u64, terms: Terms) -> io::Result<()> {
+        use super::super::super::selected_edges::Clock;
+        use super::super::{check_funding, check_paid_windows, service_slots};
+        let mut expected = Vec::with_capacity(10);
+        let mut check = |owner: Id, services: &[Service], fixed: usize| -> io::Result<_> {
+            let batch = self.owners.get(&owner).and_then(Option::as_ref).ok_or_else(invalid)?;
+            let duties = batch.slots.get(fixed..).ok_or_else(invalid)?;
+            let funding = Funding { owner, coins: &batch.coins, duties };
+            check_funding(base, &funding, fixed).map_err(|_| invalid())?;
+            expected.clear();
+            let mut ready = [0; 2];
+            for (slot, service) in ready.iter_mut().zip(services) {
+                let (cuts, insufficient) = Clock::layout(service.lane, service.rates).map_err(|_| invalid())?;
+                if insufficient
+                    || service.demand[4][0] != 1
+                    || service.first_freeze <= cuts[4]
+                    || service.first_freeze > service.lane.max_edges
+                {
+                    return Err(invalid());
+                }
+                *slot = service_slots(base, service, &mut expected).map_err(|_| invalid())?;
+            }
+            if !batch.slots.starts_with(&expected) {
+                return Err(invalid());
+            }
+            Ok((funding, ready, batch))
+        };
+        check(role, &[terms.role], 5)?;
+        if let Some((owner, exec, panel)) = terms.paid {
+            if owner == role {
+                return Err(invalid());
+            }
+            let (funding, [exec_ready, panel_ready], batch) = check(owner, &[exec, panel], 13)?;
+            let follow_on = batch.slots[10..13].try_into().map_err(|_| invalid())?;
+            let paid = Paid { exec, panel, funding, follow_on };
+            check_paid_windows(base, &paid, exec_ready, panel_ready).map_err(|_| invalid())?;
+        }
+        Ok(())
+    }
+
     /// Remove only from the temporary predecessor. Ordinary release would
     /// leave a retired ID and prevent the required exact replay.
     pub(crate) fn replay_inputs(&self, role: Id, terms: Terms) -> io::Result<(Book, Funding<'_>, Option<Paid<'_>>)> {

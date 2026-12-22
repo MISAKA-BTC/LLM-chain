@@ -49,7 +49,7 @@ fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
         return Err(invalid());
     }
     if let Some(terms) = terms {
-        book.replay_inputs(fields[1].as_bytes(), terms)?;
+        book.check_recorded_windows(fields[1].as_bytes(), base, terms)?;
     }
     Ok((fields, base, book, terms))
 }
@@ -284,6 +284,45 @@ mod tests {
         changed[1] = ids[6];
         assert!(decode(&encode(changed, 500, &book)).is_err());
         assert!(decode(&encode(ids, 500, &fixture(2).1)).is_err());
+    }
+
+    #[test]
+    fn persisted_service_is_bound_to_the_absolute_edges_and_resource_demand() {
+        use crate::palw_tb1::common_role::handover::generation::edge_contract::Service;
+        use crate::palw_tb1::common_role::handover::generation::selected_edges::Lane;
+        let (ids, _) = fixture(1);
+        let mut cap = [9; 9];
+        cap[0] = 1;
+        let mut book = Book::new(cap).unwrap();
+        let role = ids[1].as_bytes();
+        let mut demand = [[0, 1, 1, 1, 1, 1, 1, 1, 1]; 5];
+        demand[4][0] = 1;
+        let lane = Lane {
+            start_edges: 1,
+            phase_edges: [48, 16, 16, 16],
+            min_blue: [1; 6],
+            freeze_from_daa: 11,
+            release_daa: 65,
+            end_daa: 66,
+            max_edges: 102,
+        };
+        let service = Service { lane, rates: [1; 4], first_freeze: 101, demand };
+        let terms = Terms { role: service, paid: None };
+        let slots = [(502, 550), (550, 566), (566, 582), (582, 598), (601, 603), (501, 620)];
+        let batch: Vec<_> = slots.into_iter().enumerate().map(|(i, (start, end))| Slot { start, end, load: demand[i % 5] }).collect();
+        book.reserve(role, &batch, &[(role, 0)]).unwrap();
+        let encoded = |base, terms| encode_with(ids, base, &book, Some(terms));
+        assert!(decode(&encoded(500, terms)).is_ok());
+        assert!(decode(&encoded(501, terms)).is_err());
+        assert!(decode(&encoded(u64::MAX, terms)).is_err());
+        for i in 0..5 {
+            let mut wrong = terms;
+            wrong.role.demand[i][2] += 1;
+            assert!(decode(&encoded(500, wrong)).is_err());
+        }
+        let mut wrong = terms;
+        wrong.role.rates[0] = 0;
+        assert!(decode(&encoded(500, wrong)).is_err());
     }
 
     #[test]

@@ -78,6 +78,21 @@ impl Clock {
         if accepted != anchor.block || accepted == [0; 64] || anchor.parent == [0; 64] || anchor.parent == accepted {
             return Err(Error::InvalidAnchor);
         }
+        let (cuts, insufficient) = Self::layout(lane, rates)?;
+        let status = if insufficient {
+            Status::StageCapacity
+        } else if cuts[4] >= lane.max_edges {
+            Status::EdgeLimit
+        } else if anchor.daa >= lane.release_daa {
+            Status::Expired
+        } else {
+            Status::Pending
+        };
+        Ok(Self { lane, cuts, earliest: 0, status, path: vec![accepted], observed: BTreeMap::from([(accepted, (anchor, false))]) })
+    }
+
+    /// Contract bounds independent of the observed acceptance header.
+    pub(super) fn layout(lane: Lane, rates: [u64; 4]) -> Result<([u64; 5], bool), Error> {
         if lane.start_edges == 0
             || lane.phase_edges.contains(&0)
             || rates.contains(&0)
@@ -94,16 +109,7 @@ impl Clock {
             cuts[i + 1] = cuts[i].checked_add(lane.phase_edges[i]).ok_or(Error::InvalidLane)?;
             insufficient |= lane.phase_edges[i] < LOADS[i].div_ceil(rates[i]);
         }
-        let status = if insufficient {
-            Status::StageCapacity
-        } else if cuts[4] >= lane.max_edges {
-            Status::EdgeLimit
-        } else if anchor.daa >= lane.release_daa {
-            Status::Expired
-        } else {
-            Status::Pending
-        };
-        Ok(Self { lane, cuts, earliest: 0, status, path: vec![accepted], observed: BTreeMap::from([(accepted, (anchor, false))]) })
+        Ok((cuts, insufficient))
     }
 
     /// A signed edge floor may separate Ready from freeze. It cannot be
