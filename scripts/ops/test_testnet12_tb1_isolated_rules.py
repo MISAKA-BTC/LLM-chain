@@ -112,6 +112,11 @@ class IsolatedEdgeTest(TestCase):
         restart = dict(normal_until_offset=4, from_offset=8, until_offset=10)
         rules = isolated.descriptor(before, "03"*32, fixture.trial, 141, restart=restart, edge=edge)
         binding = dict(rules=rules, id=isolated.isolated_id(rules), inputSha256=sha256(isolated.canonical(rules)).hexdigest())
+        # Same ID as generation/plan_wire.rs, including the outer restart domain.
+        self.assertEqual(binding["id"], (
+            "5388ed158dfde26e52a6db29d68dc2c18c6348244493002dbca0821542958f86"
+            "994768cdff90ff4c8c838567fb369bc295b423a0f311abce8a96f42dd113f944"
+        ))
         after = dict(before, tb1Generation=binding, consensusParamsId="06"*32, consensusScheduleId="07"*32)
         isolated.compare(before, rules, after)
         with self.assertRaises(ValueError):

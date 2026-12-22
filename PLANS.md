@@ -6172,3 +6172,9 @@ custody06/allocation-1797948548089924000とedge49/state。公開4台各19呼出�
 ### 隔離用日程の未署名ID照合
 
 testnet12_tb1_isolated_rules.pyの任意 --edge 入力でEXEC/PANEL/ROLEの3つのcommitmentとTB1FPL01（304 B）を取り込み、両端の位相で受理子・上限・幅を検査。旧calendar→edges→follow→restartの順で照合。未指定時の旧IDと共通署名側の入力制限を維持。edge50/full.logで隔離設定、日程、事前検査、HolderのPython試験51件成功。新規入力の読み戻しは模擬。実際のRust出力との比較、役務条件からの再導出、合意受付・署名・運転には未接続。公開採択資料に使わない。
+
+### 隔離日程IDのRust・Python相互照合（edge51）
+
+be27057492 を基に run12/isolated-316-4057 の generation.json を funded-plan.json の入力SHA256・規則・IDと照合。edge48のG5/G6模擬160入力から Rust Service::edge_commitment を再導出すると正規化後は同じ1組。各入力で3役務のみ、続行計画付き、役務順反転の3 IDを両言語で照合し、順反転で別IDになることを確認。旧設定1、160×3、破損4（切断・大文字・タグ・幅ゼロ）、共通固定例1の486行で一致。独立486日程の実証ではない。共通固定例を両言語の回帰に追加。
+
+edge51/compare.py・vectors.py、all.log。既存依存を利用し Rules のID部分、RestartWindows、digest、plan_wire、役務処理を抜粋したRust試験69件、Python isolated_rules 6件成功。試験用のWindow importのみ抜粋側に合わせた。ノード全体のビルド、署名、実際の起動・受付・全資源予約、公開発効は未確認。試験用負荷と続行窓を公開採択値に流用しない。

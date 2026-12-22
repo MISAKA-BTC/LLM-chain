@@ -73,4 +73,33 @@ mod tests {
         plan.windows[2].width = 0;
         assert!(FollowPlan::new(plan).is_err());
     }
+
+    #[test]
+    fn isolated_descriptor_matches_python_generation_id() {
+        // Mirror test_unsigned_edge_descriptor_reopen in the isolated preparation tool.
+        let windows = [269, 285, 288].map(|earliest| Window {
+            earliest,
+            latest: earliest + 3,
+            width: 2,
+            load: [1, 0, 0, 0, 0, 0, 0, 0, 0],
+        });
+        let plan = FollowPlan::new(Plan { max_phase: 7, windows }).unwrap();
+        let rules: super::super::Rules = serde_json::from_value(serde_json::json!({
+            "genesis": "01".repeat(64),
+            "prior_params": "04".repeat(32),
+            "prior_schedule": "05".repeat(32),
+            "activation_daa": 141,
+            "blue_after_result": [[321,385,409,433,457,474],[161,225,249,273,297,491],[573,637,661,685,709,733]],
+            "daa_after_start": [[180,187],[188,196],[312,344]],
+            "max_shift": 15,
+            "receipt_calendar": true,
+            "restart": {"from_offset":8,"normal_until_offset":4,"until_offset":10},
+            "edge_commitments": ["01".repeat(64), "02".repeat(64), "03".repeat(64)],
+            "follow_plan": plan,
+        })).unwrap();
+        assert_eq!(faster_hex::hex_string(rules.id().as_byte_slice()), concat!(
+            "5388ed158dfde26e52a6db29d68dc2c18c6348244493002dbca0821542958f86",
+            "994768cdff90ff4c8c838567fb369bc295b423a0f311abce8a96f42dd113f944",
+        ));
+    }
 }
