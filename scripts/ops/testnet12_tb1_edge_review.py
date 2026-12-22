@@ -63,7 +63,7 @@ def project(rows, accepted, lane, rates, *, busy=()):
     return result("edgeLimit" if len(span) > lane.max_edges else "pending")
 
 
-def compare_openings(trace, rates, origins, *, respect_busy):
+def compare_openings(trace, rates, origins, *, respect_busy, occupied_indices=None):
     """First generation only. Compare identical origins with/without conflicting carriers.
 
     Constants in this experiment are unsigned and deliberately independent
@@ -74,10 +74,16 @@ def compare_openings(trace, rates, origins, *, respect_busy):
 
     counts = {name: Counter() for name in ("EXEC", "PANEL", "ROLE", "paidTiming")}
     require(type(respect_busy) is bool and origins and len(set(origins)) == len(origins), "bad comparison")
+    if occupied_indices is not None:
+        require(respect_busy and type(occupied_indices) in (set, frozenset)
+                and all(type(n) is int and 0 <= n < len(trace) for n in occupied_indices),
+                "invalid selected occupancy")
     for i in origins:
         require(type(i) is int and 0 <= i < len(trace), "bad origin")
         rows = trace[i:i+900]
         busy = {n for n,x in enumerate(rows) if x[5] > 1 or x[6] != "LEGACY_HEARTBEAT"} if respect_busy else set()
+        if occupied_indices is not None:
+            busy = {n for n in range(len(rows)) if i+n in occupied_indices}
         base = rows[0][2]
         plan = {}
         for name, begin, lo, hi in (("PANEL",36,144,152), ("EXEC",135,136,143), ("ROLE",287,284,316)):
@@ -93,7 +99,9 @@ def compare_openings(trace, rates, origins, *, respect_busy):
             status = intake([x[:4] for x in rows], 0, {}, plan, Counter(), rates, 16,
                             occupied=busy, local_packets=True, fresh_registration=True)
         counts["paidTiming"][status] += 1
-    return dict(origins=len(origins), respectBusy=respect_busy, outcomes=counts, signingAuthorized=False)
+    return dict(origins=len(origins), respectBusy=respect_busy, outcomes=counts, signingAuthorized=False,
+                occupancy="explicitSensitivity" if occupied_indices is not None else
+                ("conservativeHeader" if respect_busy else "ignoreOccupancy"))
 
 
 if __name__ == "__main__":

@@ -49,3 +49,16 @@ class Review(unittest.TestCase):
         self.assertEqual(a["outcomes"]["ROLE"], {"timingOnly":1})
         self.assertEqual(b["outcomes"]["paidTiming"], {"timingOnly":1})
         self.assertFalse(a["signingAuthorized"] or b["signingAuthorized"])
+
+    def test_explicit_occupancy_is_anchored_to_global_selected_indices(self):
+        rows = [(i+1, i*3, i//2, 0, i, 1, "LEGACY_HEARTBEAT") for i in range(820)]
+        rates = {k:[1]*4 for k in ("EXEC","PANEL","ROLE")}
+        a = compare_openings(rows, rates, [2,4], respect_busy=True, occupied_indices={270})
+        self.assertEqual(a["outcomes"]["EXEC"], {"occupiedFreeze":1, "timingOnly":1})
+        self.assertEqual(a["occupancy"], "explicitSensitivity")
+        self.assertFalse(a["signingAuthorized"])
+        for invalid in ({-1}, {True}, {820}, [270]):
+            with self.assertRaises(ValueError):
+                compare_openings(rows, rates, [2], respect_busy=True, occupied_indices=invalid)
+        with self.assertRaises(ValueError):
+            compare_openings(rows, rates, [2], respect_busy=False, occupied_indices=set())
