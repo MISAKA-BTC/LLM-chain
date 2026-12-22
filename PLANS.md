@@ -6279,3 +6279,6 @@ edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのS
 
 ### 2026-12-23 03:54 JST — 予約の保存量
 e2edbcf579 差分。aux の値は Borsh Vec の中に型付き Vec を格納するため、外側の値長に加え内側の4 Bが必要。見積と書込みの共通計算を導入。26区間2所有者2入力の例は4,848 B、旧ID10個で5,578 B、11個で5,651 Bとなり5,634 Bを超える。edge72/result Borsh 抽出1件、py.log BookingCapacityTests 2件、meta/check.log core test 型検査成功。書式と旧台帳は変更なし。
+
+### 2026-12-23 03:57 JST — 新規予約と復元の分離
+f361df74b9 差分。受理子から親まで実選択辺を辿り、予約候補が開始境界を過ぎる場合、公開DAA到達時、過去の費用義務を含む場合は新規受入を拒否。有償側だけの不足はROLEに波及させない。見積開始時の読取世代を台帳外で固定し、復元や任意の履歴再生からは新規書込検査に進めない。edge73/result 21件の抽出試験と meta/check.log 型検査成功。実予約、実送信は未実施。

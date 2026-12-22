@@ -53,19 +53,32 @@ pub struct BookingRequest<'a> {
     pub paid: Option<PaidRequest<'a>>,
 }
 
+// The booking candidate follows the pinned parent. It must precede
+// public VSS traffic, and no newly charged duty may lie in the past.
+fn available(base: u64, elapsed: u64, service: &Service, funding: &Funding<'_>, daa: u64) -> bool {
+    elapsed < service.lane.start_edges && daa < service.lane.release_daa
+        && base.checked_add(elapsed).is_some_and(|parent| funding.duties.iter().all(|s| s.start > parent))
+}
+
 impl<'a> BookingRequest<'a> {
     pub(super) fn resolve(
-        self, params: &Params, receipt: &AcceptedHandover, opening: &handover::ScheduleOpening, base: u64,
+        self, params: &Params, receipt: &AcceptedHandover, opening: &handover::ScheduleOpening, base: u64, elapsed: u64,
     ) -> io::Result<(Service, Funding<'a>, Option<Paid<'a>>, bool)> {
         let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
         let resolve = |template: ServiceTemplate, purpose: RecoveryPurpose| {
             template.resolve(params, policy, purpose, &opening.rounds[purpose.ordinal() as usize])
         };
         let role = resolve(self.role, RecoveryPurpose::Role)?;
+        let daa = receipt.selected.state_daa;
+        if !available(base, elapsed, &role, &self.funding, daa) { return Err(invalid()); }
         let paid = self.paid.map(|request| -> io::Result<_> {
             let plan = params.palw_tb1_generation.and_then(|r| r.follow_plan).ok_or_else(invalid)?;
             let exec = resolve(request.exec, RecoveryPurpose::Exec)?;
             let panel = resolve(request.panel, RecoveryPurpose::Panel)?;
+            if !available(base, elapsed, &exec, &request.funding, daa)
+                || !available(base, elapsed, &panel, &request.funding, daa) {
+                return Err(invalid());
+            }
             let follow_on = submission::derive_plan(plan, receipt, base, &exec, &panel)?;
             Ok(Paid { exec, panel, follow_on, funding: request.funding })
         }).transpose();
@@ -97,6 +110,13 @@ mod tests {
         assert_eq!(first.lane.freeze_from_daa, 1544);
         assert_eq!(first.lane.min_blue, round.vss_and_freeze_blue);
         assert_eq!(first.demand[3][1], 12330);
+        let duty = super::super::super::book::Slot { start: 122, end: 125, load: [1; 9] };
+        let funds = Funding { owner: [1; 64], coins: &[([2; 64], 0)], duties: &[duty] };
+        assert!(available(100, 21, &first, &funds, 1546));
+        assert!(!available(100, 22, &first, &funds, 1546));
+        assert!(!available(101, 21, &first, &funds, 1546));
+        assert!(!available(100, 0, &first, &funds, 1547));
+        assert!(!available(u64::MAX, 1, &first, &funds, 1546));
         for bad in [
             ServiceTemplate { first_freeze: 122, ..template },
             ServiceTemplate { first_freeze: 278, ..template },

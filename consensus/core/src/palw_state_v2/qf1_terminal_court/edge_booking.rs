@@ -393,11 +393,12 @@ impl Projection {
         params: &PalwStateParamsV2,
         extras: &PalwTransitionExtrasV1,
     ) -> io::Result<Hash64> {
-        self.check_view(native)?;
+        self.check_admission_view(native)?;
         self.check_new_funding(native, budget)?;
         let point = *parent.last_point().ok_or_else(invalid)?;
         let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
         let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;
+        self.check_admission_view(native)?;
         stage(&mut builder, self).map_err(err)?;
         let after = builder.state.state_root();
         let delta = PalwStateDeltaV2 { point, entries: builder.entries };
@@ -418,7 +419,7 @@ impl Projection {
         if fresh.snapshot().book() != self.book() || &revert_delta_v2(&restored, &delta, params).map_err(err)? != parent {
             return Err(invalid());
         }
-        self.check_view(native)?;
+        self.check_admission_view(native)?;
         Ok(after)
     }
 }

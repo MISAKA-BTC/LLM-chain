@@ -366,6 +366,7 @@ pub struct Projection {
     terms: [Option<super::Service>; 3],
     paid_owner: Option<super::book::Id>,
     import_epoch: u64,
+    admission_generation: Option<u64>,
     follow_plan: Option<super::super::FollowPlan>,
     // Last authenticated service edge, possibly before the paid submission.
     service_cursor: (Hash64, u64),
@@ -489,8 +490,17 @@ pub fn prepare_booking(
     })?;
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = initial::accepting_child(source, &path.removed, &path.added)?;
-    let projection = replay_lanes(params, native, tip, assignment, child, None,
-        |receipt, opening, base| request.resolve(params, receipt, opening, base), |block| {
+    // Use the selected path even when Blue jumps or DAA is stationary.
+    // The earliest public VSS carrier is start_edges + 1. Bound the walk
+    // before reading any unverified template's full history.
+    let start = request.role.start_edges;
+    if start == 0 || start >= request.role.max_edges || request.role.max_edges > 1_000_000 {
+        return Err(invalid());
+    }
+    let elapsed = cursor::submission_parent((child.as_bytes(), 0), tip.as_bytes(), start + 1,
+        |bytes| selected_step(native, child, bytes))?;
+    let mut projection = replay_lanes(params, native, tip, assignment, child, None,
+        |receipt, opening, base| request.resolve(params, receipt, opening, base, elapsed), |block| {
         role_occupancy(native, block, None)
     })?;
     if projection.import_epoch != epoch || projection.receipt.selected.handover_block != source
@@ -498,7 +508,12 @@ pub fn prepare_booking(
     {
         return Err(io::ErrorKind::WouldBlock.into());
     }
+    if projection.service_cursor != (tip, projection.prior().prefix().base_edge.checked_add(elapsed).ok_or_else(invalid)?)
+        || projection.progress.role.status() != super::Status::Pending {
+        return Err(invalid());
+    }
     projection.check_view(native)?;
+    projection.admission_generation = Some(generation);
     Ok(projection)
 }
 
@@ -595,7 +610,7 @@ fn replay_lanes<'a>(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(Projection {
-        before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
+        before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch, admission_generation: None,
         follow_plan: rules.follow_plan, service_cursor: (parent, edge),
         coinbase_maturity: params.coinbase_spend_maturity(),
         capacity: Box::new(capacity.clone()), release_index, restart,
@@ -760,6 +775,16 @@ impl Projection {
             Some((self.paid_owner.ok_or_else(invalid)?, self.terms[0].ok_or_else(invalid)?, self.terms[1].ok_or_else(invalid)?))
         } else { None };
         Ok(Terms { role, paid })
+    }
+
+    /// An observed or replayed book never authorizes a new ledger write.
+    pub(crate) fn check_admission_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        let generation = self.admission_generation.ok_or_else(invalid)?;
+        self.check_view(native)?;
+        if native.palw_producer_read_generation_v1() != Some(generation) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
     }
 
     pub fn check_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
