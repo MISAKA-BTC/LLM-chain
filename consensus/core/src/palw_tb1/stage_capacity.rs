@@ -780,6 +780,67 @@ pub(crate) fn selected_position_upper_bounds(
     positions.iter().map(|&bounds| range_upper_bound(&rows, bounds)).collect()
 }
 
+/// Capacity still usable by the selected-edge lanes at the signed handover.
+/// Keep the original calendar valid independently. The four exchange phases
+/// and freeze of this assignment are the same work as the five edge slices.
+/// Ready, publication, stock and every older assignment remain protected.
+pub(crate) fn successor_room(
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+) -> io::Result<Resources> {
+    let invalid = || io::Error::other("inconsistent selected TB1 successor capacity");
+    let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
+    let mut room = match params.palw_winner_schedule_policy() {
+        Some(schedule) => policy.partition.subtract(schedule.schedule_partition).ok_or_else(invalid)?,
+        None => policy.partition,
+    };
+    let reader = SelectedRangeReader::new(state)?;
+    if let Some(shared) = params.palw_shared_winner_mass_at(reader.daa) {
+        if room.0[..2] != shared { return Err(invalid()); }
+        let cap = params.palw_winner_service_capacity_at(reader.daa).ok_or_else(invalid)?;
+        let available = state.tb1_unlent_mass(reader.daa, cap, shared).map_err(io::Error::other)?;
+        room.0[..2].copy_from_slice(&available);
+    }
+    reader.successor_room(assignment, policy.id(), room)
+}
+
+impl SelectedRangeReader {
+    fn successor_room(&self, assignment: Hash64, policy: Hash64, room: Resources) -> io::Result<Resources> {
+        let invalid = || io::Error::other("missing or oversized TB1 successor reservation");
+        let mut other = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut own = None;
+        for (row, held) in &self.rows {
+            if row.assignment == assignment {
+                if own.is_some() || row.policy != policy || row.accepted_blue != self.blue || row.accepted_daa != self.daa {
+                    return Err(invalid());
+                }
+                own = Some((row, *held));
+            } else {
+                other.add(row, self.blue, self.daa, *held)?;
+            }
+        }
+        let (row, held) = own.ok_or_else(invalid)?;
+        // Compare the complete signed envelope as well as the edge offer.
+        // A narrower offer cannot make an overbooked original valid.
+        let mut full = Calendar { blue: other.blue.clone(), daa: other.daa.clone() };
+        full.add(row, self.blue, self.daa, held)?;
+        if !full.fits(room) { return Err(invalid()); }
+        row.visit_capacity_windows(|_, phase, window, blue_axis| {
+            if blue_axis {
+                if phase == 4 { add_window(&mut other.blue, window, self.blue, false); }
+            } else {
+                add_window(&mut other.daa, window, self.daa, held && phase == 8);
+            }
+        })?;
+        let mut remaining = room;
+        for (free, peak) in remaining.0.iter_mut().zip(other.peaks()) {
+            *free = free.checked_sub(peak.try_into().map_err(io::Error::other)?).ok_or_else(invalid)?;
+        }
+        Ok(remaining)
+    }
+}
+
 /// Preserve all remaining blue-clock service, without estimating a blue/DAA
 /// conversion. Within each clock, half-open disjoint phases use different blocks.
 pub(crate) fn future_mass_peak(
@@ -1005,6 +1066,41 @@ mod tests {
             original_window: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30, 1).unwrap()
+    }
+
+    #[test]
+    fn successor_keeps_ready_publication_older_owners_and_held_stock() {
+        let mut own = example();
+        own.assignment = Hash64::from_bytes([1; 64]);
+        // Heavy own exchange is covered by the edge lanes, not charged twice.
+        own.windows[0][0].resources.0[0] = 11;
+        let mut reader = SelectedRangeReader {
+            rows: vec![(own.clone(), false)], blue: 9, daa: 10, remaining: 1,
+        };
+        let room = |r: &SelectedRangeReader, cap| r.successor_room(own.assignment, own.policy, Resources([cap; 6]));
+        // 3 Ready, 6 publication and 3 retained. Signed peak is 22.
+        assert_eq!(room(&reader, 22).unwrap(), Resources([10; 6]));
+        assert!(room(&reader, 21).is_err());
+        let mut older = example();
+        older.assignment = Hash64::from_bytes([2; 64]);
+        reader.rows.push((older, false));
+        assert_eq!(room(&reader, 40).unwrap(), Resources([16; 6]));
+        for lanes in &mut reader.rows[1].0.windows {
+            for window in lanes {
+                window.start = 1;
+                window.end = 8;
+            }
+        }
+        assert_eq!(room(&reader, 40).unwrap(), Resources([28; 6]));
+        reader.rows[1].1 = true;
+        assert_eq!(room(&reader, 40).unwrap(), Resources([25; 6]));
+        reader.rows.push((own.clone(), false));
+        assert!(room(&reader, 40).is_err());
+        reader.rows.pop();
+        reader.blue += 1;
+        assert!(room(&reader, 40).is_err());
+        reader.rows.clear();
+        assert!(room(&reader, 40).is_err());
     }
 
     #[test]

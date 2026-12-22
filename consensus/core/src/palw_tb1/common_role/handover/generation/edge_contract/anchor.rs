@@ -453,8 +453,10 @@ fn replay_lanes(
     let base = prefix.base_edge;
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
-    let (receipt, opening, previous) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
-        state.tb1_edge_predecessor(pred, checkpoint.book())
+    let (receipt, opening, (previous, partition)) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
+        let previous = state.tb1_edge_predecessor(pred, checkpoint.book())?;
+        let room = crate::palw_tb1::stage_capacity::successor_room(params, state, assignment)?;
+        Ok((previous, room))
     })?;
     if ordinal(params, native, tip, receipt.selected.predecessor, previous, receipt.selected.handover_block)? != base {
         return Err(invalid());
@@ -467,10 +469,6 @@ fn replay_lanes(
         (_, paid) => (paid, rejected),
     };
     let capacity = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
-    let partition = match params.palw_winner_schedule_policy() {
-        Some(schedule) => capacity.partition.subtract(schedule.schedule_partition).ok_or_else(invalid)?,
-        None => capacity.partition,
-    };
     let admitted = super::service_partition(base, partition.0, params.max_block_mass, &role, paid.as_ref())
         .map_err(|_| invalid())?;
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
