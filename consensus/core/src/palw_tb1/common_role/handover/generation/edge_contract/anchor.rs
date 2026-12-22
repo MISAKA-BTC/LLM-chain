@@ -525,6 +525,16 @@ fn replay_lanes(
         (_, paid) => (paid, rejected),
     };
     let capacity = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
+    // A matching digest alone cannot justify a placeholder demand or a
+    // rate that cannot carry the signed VSS transactions. Recheck on replay.
+    let priced = |purpose, service: &super::Service| {
+        capacity.successor_demand(params, purpose, service.rates) == Some(service.demand)
+    };
+    if !priced(RecoveryPurpose::Role, &role) { return Err(invalid()); }
+    let (paid, rejected) = match paid {
+        Some(p) if !priced(RecoveryPurpose::Exec, &p.exec) || !priced(RecoveryPurpose::Panel, &p.panel) => (None, true),
+        paid => (paid, rejected),
+    };
     let admitted = super::service_partition(base, partition.0, params.max_block_mass, &role, paid.as_ref())
         .map_err(|_| invalid())?;
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };

@@ -131,6 +131,46 @@ pub const COMMON_ROLE_RELEASE_V2_BYTES: u64 = 207;
 const ROLE_FREEZE_BYTES: u64 = 8 + 64 + 2 * 64 + 4 * 8 + 4;
 
 impl Policy {
+    /// Exact per-edge reservation for the four public VSS phases and close.
+    /// Phase zero (private exchange) and retained material stay on the original
+    /// calendar. PANEL's joint control is charged once, to EXEC.
+    pub fn successor_demand(
+        &self, params: &Params, purpose: RecoveryPurpose, rates: [u64; 4],
+    ) -> Option<[[u64; 9]; 5]> {
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let native = NativeCarriageMassParamsV22::from_consensus_params(params);
+        let envelope = super::winner_capacity::funded_control_envelope();
+        let stages = &self.phases[purpose.ordinal() as usize];
+        let close = match purpose {
+            RecoveryPurpose::Exec => JOINT_READY_BYTES,
+            RecoveryPurpose::Role => ROLE_FREEZE_BYTES,
+            RecoveryPurpose::Panel => 0,
+        };
+        let mut demand = [[0; 9]; 5];
+        for (phase, _, payload) in PUBLIC_VSS.into_iter().chain([(5, 1, close)]) {
+            let [compute, transient, work, io, transport, stock] = stages[phase].0;
+            let count = if phase == 5 { 1 } else { rates[phase - 1] };
+            if count == 0 || work < count || transport < payload.checked_mul(count)? {
+                return None;
+            }
+            let bytes = if payload == 0 {
+                0
+            } else {
+                let mass = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+                    max_payload_bytes: payload, ..envelope
+                }).ok()?;
+                let total = mass.transient_mass.checked_mul(count)?;
+                if mass.compute_mass.checked_mul(count)? > compute || total > transient {
+                    return None;
+                }
+                total.checked_div(native.transient_byte_to_mass_factor)?
+            };
+            demand[phase - 1] = [u64::from(phase == 5), bytes, compute, transient,
+                envelope.max_storage_mass.checked_mul(count)?, work, io, transport, stock];
+        }
+        Some(demand)
+    }
+
     /// A common Blue shift can never repair a VSS slice too short for its carriers.
     /// Check the signed relative widths before a generation profile can be installed.
     pub(crate) fn fits_generation_vss(&self, params: &Params, cuts: &[[u64; 6]; 3]) -> bool {
@@ -783,7 +823,7 @@ pub(crate) fn selected_position_upper_bounds(
 /// Capacity still usable by the selected-edge lanes at the signed handover.
 /// Keep the original calendar valid independently. The four exchange phases
 /// and freeze of this assignment are the same work as the five edge slices.
-/// Ready, publication, stock and every older assignment remain protected.
+/// Initial exchange (phase 0), publication, stock and older assignments stay charged.
 pub(crate) fn successor_room(
     params: &Params,
     state: &PalwChainStateV2,
@@ -828,7 +868,7 @@ impl SelectedRangeReader {
         if !full.fits(room) { return Err(invalid()); }
         row.visit_capacity_windows(|_, phase, window, blue_axis| {
             if blue_axis {
-                if phase == 4 { add_window(&mut other.blue, window, self.blue, false); }
+                if phase == 0 { add_window(&mut other.blue, window, self.blue, false); }
             } else {
                 add_window(&mut other.daa, window, self.daa, held && phase == 8);
             }
@@ -1069,16 +1109,38 @@ mod tests {
     }
 
     #[test]
-    fn successor_keeps_ready_publication_older_owners_and_held_stock() {
+    fn successor_prices_real_carriers_and_rejects_inflated_rates() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let policy = TESTNET12_INITIAL_POLICY;
+        for purpose in RecoveryPurpose::ORDERED {
+            let rows = policy.successor_demand(params, purpose, [1; 4]).unwrap();
+            for (i, row) in rows.iter().enumerate() {
+                let [marker, bytes, compute, transient, _, work, io, transport, stock] = *row;
+                assert_eq!(marker, u64::from(i == 4));
+                assert_eq!(bytes == 0, i == 4 && matches!(purpose, RecoveryPurpose::Panel));
+                assert_eq!(Resources([compute, transient, work, io, transport, stock]), policy.phases[purpose.ordinal() as usize][i + 1]);
+            }
+            for i in 0..4 {
+                for rate in [0, 2, u64::MAX] {
+                    let mut rates = [1; 4];
+                    rates[i] = rate;
+                    assert!(policy.successor_demand(params, purpose, rates).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn successor_keeps_exchange_publication_older_owners_and_held_stock() {
         let mut own = example();
         own.assignment = Hash64::from_bytes([1; 64]);
-        // Heavy own exchange is covered by the edge lanes, not charged twice.
-        own.windows[0][0].resources.0[0] = 11;
+        // Heavy own Ready is covered by the edge lanes, not charged twice.
+        own.windows[0][4].resources.0[0] = 11;
         let mut reader = SelectedRangeReader {
             rows: vec![(own.clone(), false)], blue: 9, daa: 10, remaining: 1,
         };
         let room = |r: &SelectedRangeReader, cap| r.successor_room(own.assignment, own.policy, Resources([cap; 6]));
-        // 3 Ready, 6 publication and 3 retained. Signed peak is 22.
+        // 3 initial exchanges, 6 publication and 3 retained. Signed peak is 22.
         assert_eq!(room(&reader, 22).unwrap(), Resources([10; 6]));
         assert!(room(&reader, 21).is_err());
         let mut older = example();

@@ -6262,3 +6262,9 @@ edge66/test2.log 抽出回帰73件合格（容量・履歴・受理子・起点�
 651c695ac2で検出。Rules::isolated_predecessorはGC2 profileなしを要求する一方、tb1_edge_supplyはGC2のshared::selected必須であり、通常の有償隔離構成に対して必ず拒否していた。private-integration-configで、同じ隔離genesisの有効な選択辺規則、発効済み、通常の初回役務policy、GC2契約なしを確認した場合だけ、既存の通常供給値で9軸検査に進む。check_gc2_protocol_profile(None)、設定と台帳の供給・カレンダー一致、保管・通常分控除は維持。GC2の導入や公開用の採択は行わない。
 
 edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのSHA256を再照合、元のParams・Schedule IDが一致。既存の依存ライブラリと今回の規則関数を組み合わせた抽出検査。実会期の旧規則に診断用3識別子を加えたメモリ内入力でDAA 141/1454/2037、直前、旧規則、genesis変更、公開T12を比較。初回は試験スレッドのstack上限で停止。RUST_MIN_STACK=67108864で同じ検査実行物の77件合格。edge67/meta/check.logでcore試験構成の型検査合格。フルリンクのisolated_generation_roundtripや有償会期は未実施。edge67/spaceで終了済みedge63/probe・edge67/compareだけを整理し13,179,184→13,368,840 KiB。新予約の通常書込・自動提出・公開G1採択・公開Fence・Finalは未達。
+
+### 2026-12-23 03:37 JST — selected-edge の実搬送量（ce16dd4180 差分）
+- stage_capacity の PUBLIC_VSS は phase 1–4（Ready 含む）、close は 5。successor_room が 4 を旧暦にも残し 0 を消していたため、初期交換 0 を残し 1–5 を新暦で予約する。旧暦全量の独立検査、他世代、公開と保管は維持。
+- Policy::successor_demand が署名付き 1 入出力の native envelope と段階別枠から 9 軸を導出。anchor の新規・復元共通経路で仮の需要を拒否し、有償側のみ不適合なら ROLE は独立。PANEL 共同制御の実取引は EXEC 側に一度計上。
+- ../edge68/meta/check.log は core test metadata 終了0。../edge68/result は抽出試験8件成功。TESTNET_PARAMS + 初期 policy で 3用途各4段階1件、見積 12399/12531/12263/12330 B、0・2・u64::MAX を拒否。合意上のサイズ算式であり伝播実測ではない。
+- 未検証は実 profile の再生成・承認、予約書込みと実収録、統合リンク・有償実走、公開 Fence と同一 Claim の4台 Final。旧診断の仮需要による合格を流用しない。署名・送信なし。
