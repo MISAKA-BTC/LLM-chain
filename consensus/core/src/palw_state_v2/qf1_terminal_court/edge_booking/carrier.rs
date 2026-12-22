@@ -150,6 +150,17 @@ fn unsigned(point: TransactionOutpoint, payer: Hash64, change: u64, packet: &[u8
     )
 }
 
+/// Producer-side snapshot only. The decoder and the native verifier
+/// independently reconstruct the same input list from the signed payload.
+pub fn fee_inputs(payload: &[u8], parent: Hash64) -> io::Result<Vec<TransactionOutpoint>> {
+    decode(payload, parent, |_, budget, _| {
+        budget.quotes.iter().map(|q| {
+            let [input] = q.unsigned.inputs.as_slice() else { return Err(invalid()) };
+            Ok(input.previous_outpoint)
+        }).collect()
+    })
+}
+
 pub fn verify(
     params: &Params,
     history: &dyn ConsensusApi,
@@ -299,6 +310,9 @@ mod tests {
             };
             let budget = HolderBudget { quotes: &quotes[..1 + usize::from(paid)], total_cap: 22 };
             let wire = encode(parent, &request, &budget, &consent).unwrap();
+            assert_eq!(fee_inputs(&wire, parent).unwrap(),
+                budget.quotes.iter().map(|q| q.unsigned.inputs[0].previous_outpoint).collect::<Vec<_>>());
+            assert!(fee_inputs(&wire, payer).is_err());
             let restored = decode(&wire, parent, |req, fees, sigs| {
                 assert_eq!(req.paid.is_some(), paid);
                 assert_eq!(req.funding.duties, slots);

@@ -749,9 +749,12 @@ impl VirtualStateProcessor {
         let mut paid_primary_kept = false;
         // Common ROLE keys and their handover are singletons even beside
         // non-primary lifecycle rows. Preserve selection across refills.
+        use kaspa_consensus_core::palw_state_v2::tb1_booking_carrier as booking;
+        let booking_parent = booking::enabled(&self.native_redemption_params_v33, marker_daa)
+            .then_some(virtual_state.ghostdag_data.selected_parent);
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_freeze(freeze_window).with_release(release_window);
+        ).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
@@ -1375,8 +1378,42 @@ impl VirtualStateProcessor {
         let prepared_claims =
             crate::processes::evm::prepare_deposit_claims(&evm_template_data.system_ops, virtual_utxo_view, virtual_state.daa_score);
 
-        // At this point we can safely drop the read lock
+        // Snapshot only the requested coins under virtual_read. History
+        // restoration and signature checks must run outside that lock.
+        let is_booking = |tx: &Transaction| {
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(booking::TAG)
+        };
+        let booking_snapshot = booking_parent.and_then(|tip| {
+            let tx = txs.iter().find(|tx| is_booking(tx))?;
+            let inputs = booking::fee_inputs(&tx.payload, tip).ok().and_then(|points| {
+                let spent = txs.iter().flat_map(|t| t.inputs.iter().map(|i| i.previous_outpoint))
+                    .collect::<std::collections::HashSet<_>>();
+                let mut entries = std::collections::HashMap::new();
+                for point in points {
+                    if spent.contains(&point) || entries.insert(point, virtual_utxo_view.get(&point)?).is_some() {
+                        return None;
+                    }
+                }
+                Some(entries)
+            });
+            Some((tx, inputs))
+        });
         drop(virtual_read);
+
+        if let Some((tx, inputs)) = booking_snapshot {
+            let pruning = self.template_parent_pruning_guard_v1();
+            self.check_prepared_template_parent_v1(&prepared).map_err(template_parent_fault_v1)?;
+            let valid = role_parent.zip(inputs).is_some_and(|(state, mut entries)| {
+                self.with_carrier_history(state, |history| {
+                    booking::verify(&self.native_redemption_params_v33, history, state, &batch_point, tx, |out| {
+                        entries.remove(&out).ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+                    }).is_ok() && entries.is_empty()
+                })
+            });
+            drop(pruning);
+            if !valid { defer_packet_rows(&mut txs, &mut calculated_fees, is_booking); }
+        }
 
         // Build the template
         self.build_block_template_from_prepared_virtual_state_v1(

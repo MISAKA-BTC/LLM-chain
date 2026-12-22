@@ -2,7 +2,7 @@
 //! lifecycle transaction. Consensus still checks each block independently.
 use kaspa_consensus_core::{
     Hash64,
-    palw_state_v2::PalwChainStateV2,
+    palw_state_v2::{PalwChainStateV2, tb1_booking_carrier as booking},
     palw_tb1::{common_keys, common_rebootstrap, common_role::handover, short_freeze, vss_public::successor_ready::COMMON_JOINT_TAG},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
@@ -62,6 +62,7 @@ pub(super) struct RoleSelection {
     active: bool,
     has_lifecycle: bool,
     exclusive: bool,
+    booking_parent: Option<Hash64>,
     freeze: Option<FreezeWindow>,
     release: Option<super::role_release::Window>,
 }
@@ -133,7 +134,13 @@ impl RoleSelection {
         self.exclusive
     }
 
-    fn requires_singleton(tx: &Transaction) -> bool {
+    pub(super) fn with_booking(mut self, parent: Option<Hash64>) -> Self {
+        self.booking_parent = parent;
+        self
+    }
+
+    fn requires_singleton(&self, tx: &Transaction) -> bool {
+        if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) { return true; }
         common_keys::is_binding(&tx.payload)
             || [
                 common_rebootstrap::TAG,
@@ -157,12 +164,19 @@ impl RoleSelection {
     pub(super) fn conflicts(&self, tx: &Transaction, packet_booked: bool) -> bool {
         self.active
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && (self.exclusive || ((self.has_lifecycle || packet_booked) && Self::requires_singleton(tx)))
+            && (self.exclusive || ((self.has_lifecycle || packet_booked) && self.requires_singleton(tx)))
     }
 
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
     pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
+        if let Some(tip) = self.booking_parent
+            && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && let Some(body) = tx.payload.strip_prefix(booking::TAG)
+        {
+            return !self.active || !body.starts_with(tip.as_byte_slice())
+                || parent.and_then(|p| p.last_point()).map(|p| p.block) != Some(tip);
+        }
         if self.active && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && super::role_release::defer(tx, parent, self.release) {
             return true;
         }
@@ -222,7 +236,7 @@ impl RoleSelection {
     pub(super) fn kept(&mut self, tx: &Transaction) {
         if self.active && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
             self.has_lifecycle = true;
-            self.exclusive |= Self::requires_singleton(tx);
+            self.exclusive |= self.requires_singleton(tx);
         }
     }
 }
@@ -234,6 +248,27 @@ mod tests {
 
     fn carrier(tag: &[u8], nonce: u64) -> Transaction {
         Transaction::new(0, vec![], vec![], nonce, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn booking_excludes_other_lifecycle_rows_across_refills_only_when_enabled() {
+        let tip = Hash64::from_bytes([3; 64]);
+        let book = carrier(&[booking::TAG.as_slice(), tip.as_byte_slice()].concat(), 1);
+        let other = carrier(b"TB1VSP03", 2);
+        let fresh = || RoleSelection::new(true).with_booking(Some(tip));
+        let mut first = fresh();
+        assert!(first.deferred_at(&book, None, None));
+        assert!(first.conflicts(&book, true));
+        assert!(!first.conflicts(&book, false));
+        first.kept(&book);
+        assert!(first.conflicts(&other, false));
+        assert!(first.conflicts(&book, false));
+        let mut reverse = fresh();
+        reverse.kept(&other);
+        assert!(reverse.conflicts(&book, false));
+        let mut dormant = RoleSelection::new(true);
+        dormant.kept(&book);
+        assert!(!dormant.conflicts(&other, false));
     }
 
     #[test]
