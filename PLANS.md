@@ -6356,3 +6356,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 72f73343b1。tb1-selected-exec-clock を既存のスケジュールRPCに追加。新契約のEXECについて、ノードがtip直下の受理履歴と両用途の予約を検査。CLIでtip、1辺前のコミット済み台帳、共同Ready、資格、Blue・DAAを照合。単独・共同作成、役務支払指示、署名済み再送に接続。edge103/results はRPCサービス・ノード・CLIを含む44対象のrustcメタデータ型検査に成功。変更したRPCサービスもedge20-treeから読取。edge103/clean.log に使用終了した7版のメタデータ整理を記録。ログ、SHA256と現行のキャッシュは保全。実空き約13.40→14.87 GiB。
 - ffd8892cf7。EXEC候補の差し替え、期限とBlue下限の抽出試験を追加。edge104/extract は94件成功（既存92件を含む）。edge104/results はedge103の依存を再利用し、変更対象のmisaka_cliとmisakaの型検査成功。いずれも全体のCargo試験、実RPC、実署名、実台帳の証跡ではない。
 - 次の阻害点はOriginal。qf1_original_carrier::check_certified_slot_open、bmr1/qf1の復元判定、paid_hex64.rs、paid_submission.rsのwindow_closedとIntakeEnd、final_horizonの固定Blue算定を確認する。anchor/submission.rsのcheck_follow_on_candidateは本体からの呼び出し未確認。選択親・実受理子に基づくOriginal、G14、Finalの予約と原期限を、署名前、合意、復元で整合させる。旧契約や別の監査用プロファイルに適用しない。隔離運転は未開始。公開操作なし。
+
+### 選択辺の有償Original受付と送信前照合
+
+- 6d2457bc70。実親からCHOと受理子まで履歴を逆行し、同一枝のEXEC証明書と直後の子を特定。保存済み予約、共同Ready、登録原期限、PostFinal、既受理スロットを照合。選択辺契約で履歴を照合できない場合に旧Blue判定を代用しない。メタデータ型検査 edge105/results。
+- 980f2d90dd。tb1-original-clock を推論前と署名済みパケット再審査に接続。RPCは事前検査専用。合意受理は親台帳から独立再計算。edge106/intake.log は期限判定抽出3件、edge106/results はメタデータ型検査。
+- 62950f04c6。候補選別でも同じ履歴を参照。tip本体の観測は再送保留だけに使用。edge107/pin・results は44対象のrustcメタデータ型検査成功、cursor.log は選択履歴7件。抽出器がExecEdge以降の新関数を巻き込んだ初回失敗を initial-extract.log に保存。抽出範囲を構造体までに直し、edge107/extract で既存94件成功。実RPC、Cargo統合、実署名・DB書込、再起動・再編・IBD、8台実走の代替ではない。
+- 残件。G14とFinalの予約時刻検査はanchor/submission.rsに定義されるが本番呼び出し未確認。実Original、PANEL証明書、G14の受理子を各段階で再構成し、通常worker、テンプレート選別、合意受理で同じ期限と既存義務を検査する。費用UTXOと他用途占有、世代更新後の旧予約参照、再送、follow_planを設定した隔離実走を要確認。今回新規会期・公開操作なし。
