@@ -6,7 +6,7 @@ use super::super::{Funding, Lane, Paid, Service};
 use crate::palw_tb1::{rebootstrap::RecoveryRound, stage_capacity::Policy};
 use std::io;
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceTemplate {
     pub start_edges: u64,

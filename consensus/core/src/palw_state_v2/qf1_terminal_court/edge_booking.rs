@@ -1,6 +1,7 @@
-//! Native journal rehearsal for the selected-edge contract. Only an already
+//! Native booking admission and journal rehearsal for the selected-edge contract. Only an already
 //! verified projection can be staged. Neither a cached book nor a digest can
 //! create a live reservation. No old contract dispatches this writer.
+pub mod carrier;
 use super::*;
 use crate::{
     api::ConsensusApi,
@@ -318,10 +319,16 @@ fn check_obligations(
 
 /// Private result of checking the funding and signed parent. No wire
 /// decoder or caller-supplied row can construct this capability.
-pub(in crate::palw_state_v2) struct CheckedBooking {
-    point: (Hash64, u64, u64),
-    projection: Projection,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedBooking {
+    point: PalwBlockContextV2,
+    parent: Hash64,
+    root: Hash64,
+    predecessor: Hash64,
+    raw: Vec<u8>,
 }
+
+crate::palw_native_resource_v1::native_struct!(CheckedBooking; point, parent, root, predecessor, raw);
 
 /// Preserve history read errors so the candidate processor can distinguish
 /// unavailable context from a malformed request before invoking the writer.
@@ -343,20 +350,32 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
     if terms.paid.is_some() != paid { return Err(invalid()); }
     let selected = projection.receipt().selected;
     check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
-    let challenge = Challenge::derive(selected.state_block, selected.state_root, &row(&projection)?, &budget)?;
+    let raw = row(&projection)?;
+    let challenge = Challenge::derive(selected.state_block, selected.state_root, &raw, &budget)?;
     projection.check_funding_at(context.daa_score, budget, available)?;
     challenge.verify(consents)?;
-    Ok(CheckedBooking { point: (context.block, context.daa_score, context.blue_score), projection })
+    let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
+    if binding(route, &raw)? != *projection.book() { return Err(invalid()); }
+    if let Some(old) = current(route)? {
+        let (ids, base, book) = decode(old)?;
+        if ids[0] != selected.genesis || ids[1] != selected.predecessor
+            || base >= projection.prior().prefix().base_edge || &book != projection.prior().book() {
+            return Err(invalid());
+        }
+    }
+    Ok(CheckedBooking { point: *context, parent: selected.state_block, root: selected.state_root,
+        predecessor: selected.predecessor, raw })
 }
 
 impl CheckedBooking {
     pub(in crate::palw_state_v2) fn apply(
-        self, builder: &mut TransitionBuilder<'_>, context: &PalwBlockContextV2,
+        &self, builder: &mut TransitionBuilder<'_>, context: &PalwBlockContextV2,
     ) -> Result<(), PalwStateV2Error> {
-        if self.point != (context.block, context.daa_score, context.blue_score) {
+        if self.point != *context || builder.state.last_point().map(|p| p.block) != Some(self.parent)
+            || builder.state.state_root() != self.root || builder.state.tb1_edge_admission_open(self.predecessor).is_err() {
             return Err(PalwStateV2Error::DeltaMismatch("wrong TB1 admission block"));
         }
-        stage(builder, &self.projection)
+        builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&self.raw))
     }
 }
 

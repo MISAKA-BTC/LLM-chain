@@ -4434,6 +4434,7 @@ impl VirtualStateProcessor {
             paid_devnet_rules: self.native_redemption_params_v33.paid_devnet_transition_rules_at(daa_score),
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
+            tb1_booking: None,
             gc2_dealer_plan: None,
             gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None,
             gc2_dealer_stage_debits: Vec::new(), gc2_panel_enrollments: Vec::new(), gc2_selected_frames: Vec::new(),

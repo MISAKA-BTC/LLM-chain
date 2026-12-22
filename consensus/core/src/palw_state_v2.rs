@@ -12046,6 +12046,7 @@ pub mod gc2_dealer_lifecycle;
 pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
+pub use qf1_terminal_court::edge_booking::{CheckedBooking, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
@@ -22178,6 +22179,7 @@ pub struct PalwTransitionExtrasV1 {
     pub gc2_dealer_activation: Option<gc2_dealer_fold::DealerFoldInput>,
     /// Exactly one GC2 native funding carrier at a selected transition.
     pub gc2_dealer_funding: Option<gc2_dealer_funding::AcceptedDealerFunding>,
+    pub tb1_booking: Option<CheckedBooking>,
     pub gc2_dealer_plan: Option<gc2_dealer_lifecycle::AcceptedDealerPlan>,
     pub gc2_dealer_stage: Option<gc2_dealer_publication::VerifiedGc2DealerStageV1>,
     pub gc2_dealer_stage_transfer: Option<gc2_dealer_publication::VerifiedGc2StageTransfer>,

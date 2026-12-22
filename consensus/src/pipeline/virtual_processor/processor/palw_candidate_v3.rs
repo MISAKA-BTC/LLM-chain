@@ -1207,6 +1207,46 @@ impl VirtualStateProcessor {
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
+            {
+                use kaspa_consensus_core::{
+                    palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    palw_state_v2::tb1_booking_carrier as booking,
+                    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                };
+                let params = &*self.native_redemption_params_v33;
+                if !projecting && booking::enabled(params, point.daa_score) {
+                    let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+                    let body = if let Some(input) = template_state.as_ref() {
+                        input.candidate.transactions.clone()
+                    } else {
+                        self.block_transactions_store.get(header.hash).map_err(|_| missing())?
+                    };
+                    let mut markers = body.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+                    if let Some(tx) = markers.clone().find(|tx| tx.payload.starts_with(booking::TAG)) {
+                        let refused = |why: String| PalwCandidateResultV3::Refused { stage: "TB1 booking", why };
+                        if markers.nth(1).is_some() || state.last_point().map(|p| p.block) != Some(selected_parent) {
+                            return Ok(refused("nonexclusive or misplaced TB1 booking".into()));
+                        }
+                        let spent = body.iter().flat_map(|t| t.inputs.iter().map(|i| i.previous_outpoint))
+                            .collect::<std::collections::HashSet<_>>();
+                        let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        let result = self.with_carrier_history(state, |history| {
+                            booking::verify(params, history, state, &point, tx, |out| {
+                                let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unavailable TB1 fee input");
+                                if spent.contains(&out) { return Err(bad()); }
+                                let entry = selected_parent_utxo_view.get(&out).ok_or_else(bad)?;
+                                if after.get(&out).as_ref() != Some(&entry) { return Err(bad()); }
+                                Ok(entry)
+                            })
+                        });
+                        match result {
+                            Ok(checked) => extras.tb1_booking = Some(checked),
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(refused(e.to_string())),
+                            Err(_) => return Err(missing()),
+                        }
+                    }
+                }
+            }
             if let Some(policy) = extras.exec_schedule_policy {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
