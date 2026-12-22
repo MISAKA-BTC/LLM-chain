@@ -79,12 +79,17 @@ impl FreezeWindow {
     // Called before locking the virtual store. No branch-local result is
     // reused after the candidate generation changes.
     pub(super) fn selected(
-        state: &PalwChainStateV2, tip: Hash64, blue: u64, daa: u64,
+        params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, tip: Hash64, blue: u64, daa: u64,
         history: &dyn kaspa_consensus_core::api::ConsensusApi,
     ) -> Option<Self> {
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let source = RoleSource::selected(state).ok()??;
         let schedule = source.schedule();
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::role_lock;
+        if role_lock::applies(params,state,&source).ok()? {
+            let cut = role_lock::template_cut(params,state,history,tip,blue,daa).ok()?;
+            return Some(Self {cut,policy:schedule.freeze_policy});
+        }
         if !schedule.accepts_role_freeze_at(blue, daa)
             || state.tb1_common_role_freeze(source.round()).ok()?.is_some()
             || state.tb1_common_role_assignment(source.round()).ok()?.is_some()

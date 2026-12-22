@@ -16414,6 +16414,9 @@ fn apply_palw_transition_v7_inner(
         _ => None,
     };
     if let Some(court) = private_qf1_court {
+        if let Qf1TerminalUpdate::SelectedRoleFreeze(checked) = &court {
+            checked.check_parent(parent).map_err(|_| PalwStateV2Error::DeltaMismatch("ROLE freeze parent changed"))?;
+        }
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
             let fault = gc2_fault_receipt::prepare(parent, *ctx, &court)?;
             bmr1::qf1::before_court(&mut builder, ctx, &court)?;

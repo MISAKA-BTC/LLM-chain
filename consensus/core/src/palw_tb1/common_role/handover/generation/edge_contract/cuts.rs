@@ -80,6 +80,16 @@ impl Cuts {
         Some((phase, self.phases[phase]?, self.ordinals[phase].checked_sub(self.ordinals[0])?))
     }
 
+    /// The candidate has no hash yet. Return the five actual phase headers
+    /// only at the first eligible child of this exact parent.
+    pub(super) fn freeze_prefix(&self, parent: [u8; 64], blue: u64, daa: u64) -> Option<[Header; 5]> {
+        if self.status() != Status::Pending || self.next_status(parent, blue, daa, false).ok()? != Status::TimingOnly {
+            return None;
+        }
+        let [a,b,c,d,e] = self.phases;
+        Some([a?, b?, c?, d?, e?])
+    }
+
     /// Earlier phase anchors are needed to verify messages before freeze.
     /// A failed run retains its observed prefix for diagnosis only.
     pub fn phase_positions(&self) -> [Option<Header>; 5] {
@@ -174,6 +184,23 @@ mod tests {
         replacement.blue += 90;
         cuts.advance(replacement,false).unwrap();
         assert_eq!(cuts.publication(),Some((2,replacement,3)));
+    }
+
+    #[test]
+    fn freeze_prefix_is_bound_to_the_actual_parent_and_cannot_reopen_after_occupation() {
+        let mut cuts = new(lane());
+        prefix(&mut cuts, 1, 9);
+        assert_eq!(cuts.freeze_prefix(row(9).block, 215, 45), Some([2, 4, 5, 7, 8].map(row)));
+        assert_eq!(cuts.freeze_prefix(row(8).block, 215, 45), None);
+        assert_eq!(cuts.freeze_prefix(row(9).block, 215, 46), None);
+        assert_eq!(cuts.advance(row(10), true), Ok(Status::OccupiedFreeze));
+        assert_eq!(cuts.freeze_prefix(row(10).block, 215, 45), None);
+        cuts.rewind(row(7)).unwrap();
+        let replacement = Header { block: id(91), ..row(8) };
+        cuts.advance(replacement, false).unwrap();
+        cuts.advance(Header { parent: replacement.block, block: id(92), ..row(9) }, false).unwrap();
+        assert_eq!(cuts.freeze_prefix(row(9).block, 215, 45), None);
+        assert_eq!(cuts.freeze_prefix(id(92), 215, 45).unwrap()[4], replacement);
     }
 
     #[test]

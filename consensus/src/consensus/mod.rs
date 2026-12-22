@@ -2486,11 +2486,20 @@ impl ConsensusApi for Consensus {
         let source = RoleSource::Common(epoch);
         let schedule = source.schedule();
         let blue = self.get_header_blue_score(tip).map_err(std::io::Error::other)?;
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::role_lock;
+        let edge = self.palw_tb1_edge_projection(tip, assignment)?;
         self.with_gc2_candidate_clock(tip, |candidate_blue, daa| {
-            // The Ready cut becomes visible earlier than the one blue position
-            // where consensus applies a ROLE freeze. Keep its fee input until then.
-            if !schedule.accepts_role_freeze_at(candidate_blue, daa) { return Ok(None); }
-            let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
+            let (preview,legacy) = if let Some(view) = &edge {
+                if view.next_role_clock(self)? != Some((candidate_blue,daa,
+                    kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status::TimingOnly)) {
+                    return Ok(None);
+                }
+                (Some(role_lock::Preview::read(view,self,&source,candidate_blue,daa)?),None)
+            } else {
+                if !schedule.accepts_role_freeze_at(candidate_blue, daa) { return Ok(None); }
+                let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
+                (None,Some(ready))
+            };
             self.read_funded_tb1_state(tip, |state,unspent| {
                 let round = source.round();
                 if state.tb1_common_role_freeze(round)?.is_some() || state.tb1_common_role_assignment(round)?.is_some() {
@@ -2506,6 +2515,10 @@ impl ConsensusApi for Consensus {
                     let Some(terms) = initial_terms else {return Ok(None)};
                     terms.clone()
                 };
+                if let Some(candidate) = preview {
+                    return candidate.payload(&self.config.params,state,&source,terms,candidate_blue,daa,unspent).map(Some);
+                }
+                let Some(ready) = legacy else {return Ok(None)};
                 let frozen = CommonRoleFreeze::from_parent(&self.config.params, state, &source, &ready, terms,
                     BlockHash::default(), candidate_blue, daa, unspent).map_err(std::io::Error::other)?;
                 let mut bytes = b"TB1CRF01".to_vec();

@@ -19,6 +19,7 @@ use crate::{
 use std::io;
 
 mod cursor;
+pub mod role_lock;
 mod submission;
 pub mod request;
 pub mod fees;
@@ -569,8 +570,9 @@ fn replay_lanes<'a>(
         -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
 ) -> io::Result<Projection> {
+    let admitting = admission_path.is_some() && prior.is_none();
     let epoch = view.epoch(native, tip)?;
-    if epoch.is_none() && (admission_path.is_none() || prior.is_some()) { return Err(invalid()); }
+    if epoch.is_none() && admission_path.is_none() { return Err(invalid()); }
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
     let (receipt, opening, checkpoint, partition, supply) = selected_prefix(view, params, native, tip, assignment, child, prior)?;
@@ -601,7 +603,7 @@ fn replay_lanes<'a>(
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
     let release_index = params.palw_common_role_release_v2.is_some();
     let restart = rules.restart.is_some();
-    let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), admission_path.is_some(), |body| {
+    let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), admitting, |body| {
         Projection::projected_charge(body).is_some_and(|bytes|
             capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
     }).map_err(|_| invalid())?;

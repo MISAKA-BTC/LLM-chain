@@ -1217,9 +1217,15 @@ impl VirtualStateProcessor {
         let frozen = state.tb1_common_role_freeze(round).map_err(unavailable)?;
         match tag {
             b"TB1CRF01" => {
-                if frozen.is_some() || !schedule.accepts_role_freeze_at(candidate.header.blue_score, candidate.header.daa_score)
-                { return Ok(None); }
+                use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::role_lock;
+                if frozen.is_some() { return Ok(None); }
                 let Ok(terms) = borsh::from_slice::<CommonRoleTerms>(data) else { return Ok(None) };
+                if role_lock::applies(params,state,&recovery).map_err(unavailable)? {
+                    let checked = role_lock::Checked::verify(params,state,&history,cut,terms,candidate.hash(),
+                        candidate.header.blue_score,candidate.header.daa_score,unspent);
+                    return Ok(private_tb1_evidence_result(checked)?.map(|row| Qf1TerminalUpdate::SelectedRoleFreeze(Box::new(row))));
+                }
+                if !schedule.accepts_role_freeze_at(candidate.header.blue_score, candidate.header.daa_score) { return Ok(None); }
                 if !self.headers_store.has(cut).map_err(unavailable)? { return Ok(None); }
                 let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, parent, cut, span))? else { return Ok(None) };
                 Ok(CommonRoleFreeze::from_parent(params, state, &recovery, &ready, terms, candidate.hash(),

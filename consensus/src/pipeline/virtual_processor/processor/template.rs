@@ -541,7 +541,7 @@ impl VirtualStateProcessor {
                 return None;
             }
             self.with_carrier_history(state, |history| {
-                common_role::FreezeWindow::selected(state, *tip, warm_virtual.ghostdag_data.blue_score, daa, history)
+                common_role::FreezeWindow::selected(&self.native_redemption_params_v33, state, *tip, warm_virtual.ghostdag_data.blue_score, daa, history)
             })
         });
         let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {

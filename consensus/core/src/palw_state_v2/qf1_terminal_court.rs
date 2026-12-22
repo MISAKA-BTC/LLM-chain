@@ -1762,6 +1762,7 @@ pub enum Qf1TerminalUpdate {
     CommonJointReady(Box<JointReadyReceipt>, Hash64),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
+    SelectedRoleFreeze(Box<handover::generation::edge_contract::anchor::role_lock::Checked>),
     CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>, Option<handover::restart::ledger::Permit>),
     CohortAuthorization(Box<handover::authorization::Verified>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
@@ -4133,7 +4134,7 @@ impl Qf1TerminalUpdate {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
-            | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
+            | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
@@ -4537,11 +4538,17 @@ pub(super) fn fold_terminal_court(
             super::bmr1::move_holder_lease(builder, &lease, false)?;
             return builder.write_kernel_row(TABLE, row, None);
         }
-        Qf1TerminalUpdate::CommonRoleFreeze(freeze) => {
+        control @ (Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)) => {
+            let (freeze, pinned) = match control {
+                Qf1TerminalUpdate::CommonRoleFreeze(f) => (f, false),
+                Qf1TerminalUpdate::SelectedRoleFreeze(check) => (Box::new(check.take(point.blue_score,point.daa_score)
+                    .map_err(|_| mismatch("ROLE freeze candidate changed"))?), true),
+                _ => return Err(mismatch("invalid ROLE control")),
+            };
             let recovery = crate::palw_tb1::common_role::RoleSource::selected(&builder.state).map_err(|_| mismatch("invalid recovery state"))?
                 .ok_or(mismatch("ROLE freeze without predecessor"))?;
             let schedule = recovery.schedule();
-            if point.block != freeze.block || selected_parent != Some(freeze.parent) || schedule.vss_and_freeze_blue[5] != point.blue_score
+            if point.block != freeze.block || selected_parent != Some(freeze.parent) || (!pinned && schedule.vss_and_freeze_blue[5] != point.blue_score)
                 || point.daa_score >= schedule.release_from_daa || freeze.round != recovery.round()
                 || freeze.terms.policy_root() != schedule.freeze_policy || freeze.candidates.len() < 4
                 || freeze.candidates.len() > freeze.terms.max_candidates as usize

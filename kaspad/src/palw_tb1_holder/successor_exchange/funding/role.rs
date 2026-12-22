@@ -293,7 +293,7 @@ impl Exchange {
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
         if let Some(projection) = super::super::edge_review::selected(native, tip, import, &epoch)? {
-            if self.edge_outbox.is_empty() || self.current_assignment.is_none_or(|s|
+            if self.current_assignment.is_none_or(|s|
                 !s.matches(epoch.assignment,epoch.activated_at,import)) { return Ok(None); }
             let Some(seat) = self.selected_seat else { return Ok(None) };
             let Some(generation) = worker.current_generation(native,tip,import,&epoch)? else { return Ok(None) };
@@ -303,7 +303,27 @@ impl Exchange {
             let publication_generation = native.palw_producer_read_generation_v1();
             projection.exchange_windows(native,&epoch)?;
             let Some((_,_,next)) = projection.next_service_clock(native)? else {return Ok(None)};
+            // A ROLE freeze is due after the Ready outbox has closed. It
+            // owns the lifecycle slot, even if a paid packet is also queued.
+            if next[RecoveryPurpose::Role.ordinal() as usize] == Some(
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status::TimingOnly
+            ) {
+                let name = "role-freeze.packet";
+                let resident = if ordinary {
+                    fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
+                } else {
+                    !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
+                };
+                if !resident { return Ok(None); }
+                let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
+                let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, name, continued)?
+                    else {return Ok(None)};
+                projection.check_view(native)?;
+                return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                    epoch.assignment, name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary);
+            }
             let len = self.edge_outbox.len();
+            if len == 0 { return Ok(None); }
             let cursor = worker.role_cursor % len;
             for offset in 0..len {
                 let index = (cursor+offset)%len;
