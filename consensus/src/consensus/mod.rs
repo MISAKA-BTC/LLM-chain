@@ -1955,7 +1955,7 @@ impl ConsensusApi for Consensus {
             .map_err(|e| Error::other(format!("invalid singleton EXEC draft: {e:?}")))?;
         let actual_parent = self.get_ghostdag_data(tip).map_err(Error::other)?.selected_parent;
         let header = self.get_header(tip).map_err(Error::other)?;
-        if actual_parent != source_parent || !close.closure.round.registration_open_at(header.blue_score, header.daa_score)
+        if actual_parent != source_parent || header.daa_score >= close.closure.round.release_from_daa
             || candidate_daa < header.daa_score || !close.closure.round.accepts_exec_close_at(close.closure.round.close_blue_score, candidate_daa)
         {
             return Err(Error::other("EXEC draft is outside the selected parent or close window"));
@@ -1975,9 +1975,22 @@ impl ConsensusApi for Consensus {
             {
                 return Err(Error::other("EXEC draft differs from the selected qualification"));
             }
-            kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
-                params, state, &epoch, rounds.exec().close_blue_score, candidate_daa,
-            )?;
+            if epoch.has_selected_joint() {
+                self.with_gc2_candidate_clock(tip, |blue, daa| {
+                    if daa != candidate_daa {return Err(std::io::ErrorKind::WouldBlock.into());}
+                    let due = kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::review(
+                        params, state, self, &epoch, close.preparation, tip, blue, daa, None)?;
+                    if !due {return Err(std::io::ErrorKind::WouldBlock.into());}
+                    Ok(())
+                })?;
+            } else {
+                if !close.closure.round.registration_open_at(header.blue_score,header.daa_score) {
+                    return Err(Error::other("EXEC draft outside original registration window"));
+                }
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+                    params, state, &epoch, rounds.exec().close_blue_score, candidate_daa,
+                )?;
+            }
             let prep_parent = self.get_ghostdag_data(close.preparation).map_err(Error::other)?.selected_parent;
             let prep_header = self.get_header(close.preparation).map_err(Error::other)?;
             let (_, prepared) = self.virtual_processor.palw_v2_state_at(prep_parent)
@@ -1986,7 +1999,7 @@ impl ConsensusApi for Consensus {
             if opening.committed_root() != state_root_of_pinned_header_v1(&prep_header, close.preparation).map_err(Error::other)? {
                 return Err(Error::other("prepared funding ledger disagrees with the committed state"));
             }
-            let rows = close.verify(tip, rounds.exec().close_blue_score, candidate_daa, close.closure.commitment(tip), |quote| {
+            let rows = close.verify_records(tip, close.closure.commitment(tip), |quote| {
                 prepared.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice())
             }).map_err(|e| Error::other(format!("invalid EXEC draft signatures: {e:?}")))?;
             let (slot, row) = rows.into_iter().next().ok_or_else(|| Error::other("missing signed EXEC row"))?;
@@ -2483,6 +2496,23 @@ impl ConsensusApi for Consensus {
             let keys = self.virtual_processor.tb1_verify_key_binding_at(packet, state, network, daa)?;
             Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
         })
+    }
+
+    fn palw_tb1_selected_exec_clock(&self, tip: BlockHash, preparation: BlockHash)
+        -> std::io::Result<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::ExecEdge> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close;
+        let missing = || std::io::Error::new(std::io::ErrorKind::InvalidData, "missing selected EXEC preparation");
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(missing)?;
+            let epoch = state.tb1_common_prepared_epoch(preparation)?.filter(|e| e.has_selected_joint()).ok_or_else(missing)?;
+            let pair = state.tb1_prepared_mining_pair(preparation, tip)?.ok_or_else(missing)?;
+            let source = self.get_selected_parent_hash(tip).map_err(std::io::Error::other)?;
+            let due = paid_close::review(&self.config.params, state, self, &epoch, preparation, tip, blue, daa, None)?;
+            Ok(paid_close::ExecEdge {
+                tip, source, preparation, assignment: epoch.assignment, qualification: Hash64::from_bytes(pair.commitment()),
+                tip_daa: point.daa_score, blue, daa, due,
+            })
+        }))
     }
 
     fn palw_tb1_candidate_clock(&self, tip: BlockHash) -> std::io::Result<(u64, u64)> {

@@ -178,12 +178,15 @@ async fn assemble_stages(
     if first.qualified_rounds.as_bytes() != rounds.commitment()
         || first.closure.round.id() != rounds.exec().id() || first.closure.qual_root != rounds.exec_qual()
         || first.closure.policy_root != epoch.plan.rounds[0].freeze_policy.as_bytes()
-        || !rounds.exec().accepts_exec_close_at(blue, daa) {
+        {
         return Err(error("shared EXEC differs from the selected qualified close"));
     }
-    kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
-        &node.params, &view.state, &epoch, blue, daa,
-    ).map_err(|why| error(format!("shared EXEC admission refused at Blue {blue} DAA {daa}: {why}")))?;
+    super::first_exec::review_position(node, &view.state, &head, first, blue, daa).await?;
+    if !epoch.has_selected_joint() {
+        kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
+            &node.params, &view.state, &epoch, blue, daa,
+        ).map_err(|why| error(format!("shared EXEC admission refused at Blue {blue} DAA {daa}: {why}")))?;
+    }
     let payload = ExecCloseCarrier::merge_signed_registrations(&drafts, limit, max_bytes)
         .map_err(|e| error(format!("cannot assemble signed EXEC registrations: {e:?}")))?;
     let close = ExecCloseCarrier::decode(&payload, limit, max_bytes).map_err(|e| error(format!("shared EXEC carrier: {e:?}")))?;
@@ -200,7 +203,7 @@ async fn assemble_stages(
     }
     let (prepared, preparation) = selected_carriage(&node, close.preparation).await?;
     let freeze = close.closure.commitment(tip);
-    let verified = close.verify(tip, blue, daa, freeze, |quote| {
+    let verified = close.verify_records(tip, freeze, |quote| {
         prepared.state.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice())
     }).map_err(|e| error(format!("shared EXEC registration signature or funding: {e:?}")))?;
     super::first_exec::review_verified(&node.params, &view.state, &prepared.state, preparation.daa_score, tip, daa, &verified)?;
@@ -294,7 +297,7 @@ async fn assemble_stages(
     transactions.extend(programs.values().map(|tx| kaspa_rpc_core::RpcTransaction::from(*tx)));
     let mut packet = serde_json::json!({"point":view.parent,"transactions":transactions});
     if let panel_directions::Attachment::SelectedTipChanged(why) =
-        panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, daa, &mut packet, signers, journal.as_ref()).await?
+        panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, blue, daa, &mut packet, signers, journal.as_ref()).await?
     {
         return Err(why);
     }

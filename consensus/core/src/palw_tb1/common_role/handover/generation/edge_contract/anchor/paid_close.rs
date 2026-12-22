@@ -97,3 +97,17 @@ pub fn review(
     .map_err(|_| invalid())?;
     Ok(true)
 }
+
+/// Local selected-parent observation, never a transferable authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecEdge {
+    pub tip: Hash64,
+    pub source: Hash64,
+    pub preparation: Hash64,
+    pub assignment: Hash64,
+    pub qualification: Hash64,
+    pub tip_daa: u64,
+    pub blue: u64,
+    pub daa: u64,
+    pub due: bool,
+}

@@ -1,4 +1,5 @@
 //! Prepare the fee-funded EXEC close from its selected PREPARED pair.
+pub mod edge;
 use crate::paid_hex64::{Funding, fund, read, seed, randomness};
 use kaspa_consensus_core::{
     Hash64,
@@ -271,7 +272,7 @@ pub async fn prepare_online(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request = parse_close_request(params, &read(path, 64 << 10)?)?;
     let (mut blue, mut daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
-    if !rounds.exec().accepts_exec_close_at(blue, daa) {
+    if edge::review(client,params,state,preparation,rounds,tip,blue,daa).await?.is_none() {
         return Err(format!("candidate blue {blue}, DAA {daa} cannot carry EXEC close at blue {} before release DAA {}",
             rounds.exec().close_blue_score, rounds.exec().release_from_daa).into());
     }
@@ -281,15 +282,17 @@ pub async fn prepare_online(
         }
         request.warm_model(params, state, daa)?;
         (blue, daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
-        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("EXEC close window changed during model acquisition".into()); }
+        if edge::review(client,params,state,preparation,rounds,tip,blue,daa).await?.is_none() { return Err("EXEC close window changed during model acquisition".into()); }
     }
     let opening = p2_opening::selected(client, params, rounds, request.p2_opening.as_deref()).await?;
     let block = if params.net.to_string() == "testnet-12" {
         Some(crate::paid_hex64::reviewed_candidate_block(client, params, tip, &request.close_funding, false).await?)
     } else { None };
+    let admission = edge::review(client, params, state, preparation, rounds, tip, blue, daa).await?
+        .ok_or("EXEC candidate changed before online registration")?;
     // RegisterPaidHex64 creates a new packet and has no retained-result branch.
     prepare_reserved(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()),
-        None, |report, _, context| {
+        None, admission, |report, _, context| {
             check_fresh_final(params, state, preparation, rounds, blue, daa, context)?;
             if let Some(block) = &block {
                 template_mass::registration(params, block, report, &[])?;
@@ -412,14 +415,14 @@ impl RegistrationIntent {
     pub fn quote(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        self.quote_preloaded(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None)
+        self.quote_preloaded(edge::fixed(), params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None)
     }
 
-    pub fn quote_preloaded(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+    pub fn quote_preloaded(self, admission: edge::Admission, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
         preloaded: Option<&CloseModel>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("unsigned registration quote requires the actual EXEC close candidate".into()); }
+        admission.check(state, preparation, rounds, parent, blue, daa)?;
         let public_key;
         let phase = match opening {
             Some(opening) => Phase::Inspect(opening),
@@ -428,13 +431,13 @@ impl RegistrationIntent {
                 Phase::InspectOrdinary(&public_key)
             }
         };
-        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_, _, _| Ok(None))
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, admission, |_, _, _| Ok(None))
     }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        self.sign_admitted(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None,
+        self.sign_admitted(edge::fixed(), params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None,
             |_, _, context| {
                 check_fresh_final(params, state, preparation, rounds, blue, daa, context)?;
                 Ok(None)
@@ -460,19 +463,19 @@ impl RegistrationIntent {
         preloaded: Option<&CloseModel>,
         reserve: impl FnOnce(&serde_json::Value, &[&[u8]]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        self.sign_admitted(params, state, preparation, rounds, parent, blue, daa, snapshot, opening,
+        self.sign_admitted(edge::fixed(), params, state, preparation, rounds, parent, blue, daa, snapshot, opening,
             preloaded, |report, retained, _| reserve(report, retained))
     }
 
     /// Let the miner recheck the exact unsigned Original context before any signing intent.
     /// No placeholder signature or proposed packet is exported.
-    pub fn sign_admitted(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+    pub fn sign_admitted(self, admission: edge::Admission, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
         preloaded: Option<&CloseModel>,
         reserve: impl FnOnce(&serde_json::Value, &[&[u8]], &[u8]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("candidate outside signed EXEC close".into()); }
-        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening), preloaded, reserve)
+        admission.check(state, preparation, rounds, parent, blue, daa)?;
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening), preloaded, admission, reserve)
     }
 }
 
@@ -512,7 +515,8 @@ pub fn check_fresh_final(
     if row.gc2_terms.is_some() || row.fast_final.is_some() || row.deferred_award.is_some()
         || !row.ticket_qualified_panel || row.preparation != preparation || row.registration_anchor != preparation
         || row.qualified_rounds != Hash64::from_bytes(rounds.commitment()) || row.open_daa != daa
-        || !rounds.exec().accepts_exec_close_at(blue, daa) || epoch.assignment != assignment
+        || (!epoch.has_selected_joint() && !rounds.exec().accepts_exec_close_at(blue, daa))
+        || blue < rounds.exec().close_blue_score || daa >= rounds.exec().release_from_daa || epoch.assignment != assignment
         || reservation.assignment != assignment || epoch.capacity_policy != Some(reservation.policy)
         || !epoch.requires_short_freeze(params)?
     {
@@ -646,13 +650,14 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_, _, _| Ok(None))
+    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, edge::fixed(), |_, _, _| Ok(None))
 }
 
 fn prepare_reserved<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
     preloaded: Option<&CloseModel>,
+    admission: edge::Admission,
     reserve: impl FnOnce(&serde_json::Value, &[&[u8]], &[u8]) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let declared_owner = request.declared_owner()?;
@@ -759,7 +764,10 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     if let Some(epoch) = prepared_epoch.as_ref() {
         // A P2 owner review names its pre-close source. Quotes and signed
         // EXEC drafts instead use the actual close candidate and its receipts.
-        if matches!(phase, Phase::Review(_)) {
+        if epoch.has_selected_joint() && !matches!(phase, Phase::Review(_)) {
+            admission.check(state, preparation, rounds, close_parent, close_blue, close_daa)?;
+            epoch.check_paid_window(params, close_blue, close_daa)?;
+        } else if matches!(phase, Phase::Review(_)) {
             epoch.check_paid_window(params, close_blue, close_daa)?;
         } else {
             kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_fresh_paid(

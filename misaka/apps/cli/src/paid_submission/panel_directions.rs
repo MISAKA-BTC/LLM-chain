@@ -44,6 +44,8 @@ struct Request {
     assignment: Hash64,
     preparation: Hash64,
     parent: Hash64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_blue: Option<u64>,
     candidate_daa: u64,
     closure: Vec<u8>,
     actor: Hash64,
@@ -165,10 +167,16 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         || closure.qual_root != pair.exec_qual()
         || closure.policy_root != epoch.plan.rounds[0].freeze_policy.as_bytes()
         || head.daa_score > request.candidate_daa
-        || head.blue_score >= pair.exec().close_blue_score
+        || epoch.has_selected_joint() != request.candidate_blue.is_some()
+        || (!epoch.has_selected_joint() && head.blue_score >= pair.exec().close_blue_score)
         || !pair.exec().accepts_exec_close_at(pair.exec().close_blue_score, request.candidate_daa)
     {
         return Err(error("PANEL direction differs from the qualified EXEC schedule"));
+    }
+    if let Some(blue) = request.candidate_blue
+        && misaka_cli::paid_registration::edge::review(&node.client,&node.params,&view.state,request.preparation,
+            &pair,&head,blue,request.candidate_daa).await.map_err(error)?.is_none() {
+        return Err(error("PANEL direction missed the selected EXEC edge"));
     }
     let actor = ml_dsa_87::generate_key_pair(seed(&local.actor_seed).map_err(error)?);
     let owner = ml_dsa_87::generate_key_pair(seed(&local.bond_seed).map_err(error)?);
@@ -240,6 +248,7 @@ pub(super) async fn attach_journaled(
     state: &PalwChainStateV2,
     assignment: Hash64,
     parent: Hash64,
+    blue: u64,
     daa: u64,
     packet: &mut serde_json::Value,
     signers: Vec<Signer>,
@@ -275,6 +284,8 @@ pub(super) async fn attach_journaled(
             assignment,
             preparation,
             parent,
+            candidate_blue: state.tb1_common_prepared_epoch(preparation).map_err(error)?
+                .filter(|e|e.has_selected_joint()).map(|_|blue),
             candidate_daa: daa,
             closure: borsh::to_vec(&closure).map_err(error)?,
             actor: signer.actor,

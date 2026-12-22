@@ -653,7 +653,9 @@ impl<'a> ExecCloseCarrier<'a> {
         self.verify_records(parent, freeze_marker, funder_at_preparation)
     }
 
-    pub(super) fn verify_records<'state>(
+    /// Verify registration signatures, input bindings and the parent-bound
+    /// marker only. Callers must independently verify the admission calendar.
+    pub fn verify_records<'state>(
         &self, parent: Hash64, freeze_marker: [u8; 64],
         funder_at_preparation: impl FnMut(&Moe2PreDrawQuote) -> Option<&'state [u8]>,
     ) -> Result<BTreeMap<u64, ExecRegistration<'_>>, ExecCloseCarrierError> {

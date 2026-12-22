@@ -2255,7 +2255,7 @@ async fn mine_authorized_assignment(
         if reserved_parent.is_some_and(|parent| parent != tip) {
             if let Some(ready) = &ready
                 && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
-                && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+                && !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&pair,head.blue_score,head.daa_score).map_err(error)?
             {
                 if worker_sink(&node).await? != tip { continue; }
                 return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
@@ -2290,7 +2290,7 @@ async fn mine_authorized_assignment(
                     // keys or the model after the only eligible EXEC parent.
                     if let Some(ready) = &ready
                         && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
-                        && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+                        && !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&pair,head.blue_score,head.daa_score).map_err(error)?
                     {
                         if worker_sink(&node).await? != tip { continue; }
                         return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
@@ -2314,7 +2314,7 @@ async fn mine_authorized_assignment(
         }
         let rounds = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
             .ok_or_else(|| error("missing qualified pair for selected common PREPARED"))?;
-        if !rounds.exec().registration_open_at(head.blue_score, head.daa_score) {
+        if !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&rounds,head.blue_score,head.daa_score).map_err(error)? {
             if worker_sink(&node).await? != tip { continue; }
             return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
                 Some(rounds.exec().close_blue_score), Some(rounds.exec().release_from_daa)));
@@ -2336,7 +2336,8 @@ async fn mine_authorized_assignment(
             continue;
         };
         let (blue, daa) = candidate.clock;
-        if !rounds.exec().accepts_exec_close_at(blue, daa) { continue; }
+        let Some(admission) = misaka_cli::paid_registration::edge::review(&node.client, &node.params,
+            &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? else { continue };
         if let Some(anchor) = checkpoint {
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
@@ -2384,7 +2385,7 @@ async fn mine_authorized_assignment(
             let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
             let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
                 .map_err(error)?
-                .quote_preloaded(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening), model.as_ref());
+                .quote_preloaded(admission, &node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening), model.as_ref());
             let unsigned = match unsigned {
                 Ok(quote) => quote,
                 Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
@@ -2441,7 +2442,12 @@ async fn mine_authorized_assignment(
             .collect::<Result<Vec<_>, _>>()?;
         miner_signing::Registration::bind_panel(journal, &mut pin, &grants, reserved_parent.is_some())?;
         let mut reserved = None;
-        let mut packet = match request.sign_admitted(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+        if admission.selected() && misaka_cli::paid_registration::edge::review(&node.client, &node.params,
+            &view.state, ready.block, &rounds, &head, blue, daa).await.map_err(error)? != Some(admission) {
+            last_view = None;
+            continue;
+        }
+        let mut packet = match request.sign_admitted(admission, &node.params, &view.state, ready.block, &rounds, tip, blue, daa,
             snapshot, opening.as_ref(), model.as_ref(), |report, retained, context| {
                 if reserved_parent.is_none() {
                     // Recheck the actual unsigned registration before touching the
@@ -2524,7 +2530,7 @@ async fn mine_authorized_assignment(
         if let Some(group) = signers.take() {
             let pins: Vec<_> = group.iter().map(panel_directions::Signer::funding_pin).collect();
             if let panel_directions::Attachment::SelectedTipChanged(why) =
-                panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, group, Some(&stages)).await?
+                panel_directions::attach_journaled(&node, &view.state, assignment, tip, blue, daa, &mut packet, group, Some(&stages)).await?
             {
                 eprintln!("{}", why.msg);
                 signers = Some(panel_directions::retry(
@@ -3604,11 +3610,9 @@ async fn submit_connected(
             .map_err(|e| error(format!("invalid EXEC close: {e:?}")))?;
         let round = &close.closure.round;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
-        if !round.accepts_exec_close_at(blue, daa) {
-            return Err(error(format!("candidate blue {blue}, DAA {daa} cannot carry this signed EXEC close")));
-        }
-        if first_exec::configured(&node.params) {
-            first_exec::review_saved(node, &view.state, stage.pinned_block, &close, blue, daa).await?;
+        first_exec::review_saved(node, &view.state, &head, &close, blue, daa).await?;
+        if first_exec::configured(&node.params) || view.state.tb1_common_prepared_epoch(close.preparation)
+            .map_err(error)?.is_some_and(|e|e.has_selected_joint()) {
             exec_review = Some((tx, (blue, daa)));
         }
         let freeze = close.closure.commitment(stage.pinned_block);

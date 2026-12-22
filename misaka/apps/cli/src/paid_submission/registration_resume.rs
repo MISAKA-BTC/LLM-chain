@@ -267,14 +267,11 @@ async fn send_exec_draft(
     let programs: Vec<_> = transactions.iter().filter(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)).collect();
     let [program] = programs.as_slice() else { return Err(error("shared EXEC draft requires one signed program")); };
     let (blue, daa) = super::lifecycle_inclusion_clock(node, header, carrier).await?;
-    if !close.closure.round.accepts_exec_close_at(blue, daa) {
-        return Err(error("shared EXEC draft is outside the selected close window"));
-    }
+    super::first_exec::review_saved(node, selected, header, close, blue, daa).await?;
     if super::first_exec::configured(&node.params) {
         if stage.pinned_block != header.hash || selected.last_point().map(|point| point.block) != Some(stage.source_parent) {
             return Err(error("saved EXEC draft differs from its pinned state parent"));
         }
-        super::first_exec::review_saved(node, selected, stage.pinned_block, close, blue, daa).await?;
         if super::lifecycle_inclusion_clock(node, header, carrier).await? != (blue, daa)
             || worker_sink(node).await? != stage.pinned_block
         {

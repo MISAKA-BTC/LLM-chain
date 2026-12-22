@@ -928,10 +928,11 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
     let rounds=view.state.tb1_prepared_mining_pair(ready.block,view.parent).map_err(error)?
         .ok_or_else(||error("missing native qualified mining pair"))?;
     let (blue,daa)=misaka_cli::paid_hex64::candidate_clock(&node.client,&node.params,head,inputs.intent.close_fee()).await.map_err(error)?;
-    if !rounds.exec().accepts_exec_close_at(blue,daa) {
+    let Some(admission) = misaka_cli::paid_registration::edge::review(&node.client, &node.params, &view.state,
+        ready.block, &rounds, head, blue, daa).await.map_err(error)? else {
         return Ok(json!({"status":"awaiting-actual-close-candidate","candidateBlue":blue,"candidateDaa":daa,
             "closeBlue":rounds.exec().close_blue_score,"releaseDaa":rounds.exec().release_from_daa,"projectedDaa":null}));
-    }
+    };
     let p2 = node.params.isolated_gc2_profile_at(daa).is_some_and(|profile| profile.manifest().version == 2);
     inputs.intent.check_quote_authority(p2).map_err(error)?;
     let path = inputs.intent.opening_path();
@@ -943,7 +944,7 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
     let (snapshot,prep)=super::selected_carriage(node,ready.block).await?;
     if snapshot.parent!=ready.parent {return Err(error("PREPARED parent differs from its native receipt"));}
     let intent=misaka_cli::paid_registration::RegistrationIntent::from_bytes(&inputs.registration_bytes).map_err(error)?;
-    match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref()) {
+    match intent.quote_preloaded(admission,&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref(),None) {
         Ok(mut quote)=>{
             let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;check_quote_group_mass(&node.params,&quote,&extra)?;
             if !inputs.route.shared() && node.params.net.to_string() == "testnet-12" {
