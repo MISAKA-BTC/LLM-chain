@@ -250,3 +250,17 @@ mod observed_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn missing_observer_history_is_not_a_missed_slot() {
+    let err = observed_at(
+        Prior { carrier: [1; 64], child: Some([2; 64]), base: 90 },
+        [6; 64], [3; 64], 96,
+        |id| {
+            if id == [4; 64] { return Err(io::ErrorKind::NotFound.into()); }
+            Ok(Step { parent: [id[0] - 1; 64], blue: u64::from(id[0]), daa: 7 })
+        },
+    ).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}

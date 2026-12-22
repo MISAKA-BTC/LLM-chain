@@ -1,5 +1,5 @@
 //! Producer policy for the funded Original's inseparable lifecycle carriers.
-use super::{Qf1OriginalCarrier, TAG, certified_registration_fields, check_original_submission};
+use super::{Qf1OriginalCarrier, TAG, certified_registration_fields};
 use crate::{
     Hash64,
     block::Block,
@@ -214,9 +214,20 @@ pub fn select_funded_original_packet<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn select_funded_original_packet_with_gc2<'a>(
     transactions: impl IntoIterator<Item = &'a Transaction>, params: &Params, state: &PalwChainStateV2,
+    blue: u64, daa: u64, read_close: impl FnMut(Hash64) -> Option<Block>,
+    lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    verify_gc2: impl FnMut(&Block, Moe2AwardReference, &Qf1OriginalCarrier<'_>) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
+) -> Option<FundedOriginalTemplatePacket> {
+    select_with_history(transactions, params, state, blue, daa, read_close, lookup_utxo, verify_gc2, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_with_history<'a>(
+    transactions: impl IntoIterator<Item = &'a Transaction>, params: &Params, state: &PalwChainStateV2,
     blue: u64, daa: u64, mut read_close: impl FnMut(Hash64) -> Option<Block>,
     mut lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
     mut verify_gc2: impl FnMut(&Block, Moe2AwardReference, &Qf1OriginalCarrier<'_>) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
+    history: Option<&dyn crate::api::ConsensusApi>,
 ) -> Option<FundedOriginalTemplatePacket> {
     let mut groups: [Vec<&Transaction>; 4] = std::array::from_fn(|_| Vec::new());
     for tx in transactions {
@@ -281,6 +292,13 @@ pub fn select_funded_original_packet_with_gc2<'a>(
             } else {
                 producers
             };
+            // Reuse the same parent review only within this authenticated
+            // reference. Never walk the branch for each supplier combination.
+            if qualified_producers.is_empty() || suppliers.is_empty() { continue; }
+            let edge = match (history, gc2.as_ref()) {
+                (Some(native), None) => super::clock::check(params, state, native, &close, reference.slot, blue, daa).ok()?,
+                _ => None,
+            };
             for producer in qualified_producers {
                 for supplier in &suppliers {
                     checks = checks.checked_sub(1)?;
@@ -292,7 +310,7 @@ pub fn select_funded_original_packet_with_gc2<'a>(
                     let native = rows.map(|tx| (*tx).clone());
                     let reviewed = match gc2.as_ref() {
                         Some(packet) => super::check_original_submission_gc2(params, state, &close, &native, blue, daa, packet),
-                        None => check_original_submission(params, state, &close, &native, blue, daa),
+                        None => super::check_original_submission_with_packet(params, state, &close, &native, blue, daa, None, edge),
                     };
                     let Ok(Some((terms, funding, local))) = reviewed else {
                         continue;

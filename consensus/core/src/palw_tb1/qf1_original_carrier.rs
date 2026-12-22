@@ -255,8 +255,15 @@ impl Qf1OriginalAdmission {
     /// Callers authenticate both bodies against their requested block hashes.
     pub fn tip_carries_slot(chain: &[u8; 64], parent: &PalwChainStateV2, close: &Block, slot: u64, tip: &Block) -> bool {
         let Ok(source) = Moe2AwardSource::from_transactions(tip.transactions.iter()) else { return false };
-        (source.reference.close, source.reference.slot) == (close.hash(), slot)
-            && Self::prepare_certified(chain, parent, source, close, tip).is_ok()
+        if (source.reference.close, source.reference.slot) != (close.hash(), slot) { return false; }
+        // A tip body is an observation only. Suppress a competing submission
+        // until its child commits the actual decision; never manufacture a
+        // selected-edge admission from the parent's state alone.
+        if let Some(row) = parent.tb1_exec_close_receipt(close.hash())
+            && parent.tb1_common_prepared_epoch(row.preparation).is_ok_and(|e| e.is_some_and(|e| e.has_selected_joint())) {
+            return authenticate_certified_original_inner(chain, parent, source, close, tip, None).is_ok();
+        }
+        Self::prepare_certified(chain, parent, source, close, tip).is_ok()
     }
 
     /// Authenticate a Court subject from the accepted EXEC close and seed.

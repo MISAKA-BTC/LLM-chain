@@ -883,12 +883,13 @@ impl VirtualStateProcessor {
                 Some(block)
             };
             let choose_packet = |valid: &[&Transaction]| {
-                qf1_original_carrier::template_packet::select_funded_original_packet_with_gc2(
+                self.with_carrier_history(state, |history| qf1_original_carrier::template_packet::select_with_history(
                     valid.iter().copied(), paid_params, state, batch_point.blue_score, marker_daa,
                     read_close, |point| virtual_utxo_view.get(point),
                     |close, reference, original| self.gc2_original_packet_from_warmed_v1(state,
                         gc2_original_contexts.as_ref()?, close, reference, original).ok(),
-                )
+                    Some(history),
+                ))
             };
             let valid: Vec<_> = txs.iter().zip(&results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
             let primary = valid.iter().copied().find(|tx| primary_tx(tx));

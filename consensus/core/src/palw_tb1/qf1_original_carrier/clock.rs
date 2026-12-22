@@ -14,9 +14,10 @@ use crate::{
 };
 use std::io;
 
+#[derive(Clone, Copy)]
 pub(super) struct Checked(());
 
-fn check(
+pub(super) fn check(
     params: &Params,
     state: &PalwChainStateV2,
     native: &dyn ConsensusApi,
