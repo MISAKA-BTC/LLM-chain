@@ -6134,3 +6134,7 @@ edge41/join.pyで保存済みapproval・eligibilityを再生成照合し、延�
 edge42/replay.py・result.jsonで33862〜34118の保存済み11時点、4台計836呼出分を再生。全時点で対象SmolLM2の有効YES・世代1・32506の同じ採択ブロック・reservedSompi=0を確認。33862→34022は160 DAA差。時点間で完結した利用や報酬ゼロのAttemptを排除できないため連続走査に代用しない。
 
 現行objects.rsのTirClassContainerBoundV1は同一rootを再記録せず異なるrootを拒否。common_admission.rsのnext_admission_generationは既存headの保留解消後にchecked_add(1)。aux_rowが読めない場合もNoneなので、現行コードと有効世代1の観測だけでは歴代版の登録・削除や全生涯未使用を認定しない。
+
+### DAA 33830から34147の受理ID連続照合
+
+edge43/verify.py・route.jsonで4台のRC3同一経路634辺、810受理IDと33830の根から34147までの受理根を照合。1台の本文では同じIDが複数ブロックに存在し、厳格な一意収録元検査は不合格（body.log）。別途content.pyで署名ハッシュ・verboseDataを除く全取引フィールド一致を要求し、重複4件は全候補を保持、収録元を未特定として内容のみ検査。20の追加マージヘッダーを含み、662呼出を保存・再生。対象Attempt候補0。read.py・read.rsで受理済み非Coinbase176件を既存Rust型で復号・再符号化。SeatReadinessProvedV2 170件（対象74）、KernelRouteV1 6件（本文内に対象IDの直接記載0）。Kernel内部の間接参照、予算差分とRider、全期間未使用の確定には使わない。初回予約・署名根拠には不十分。
