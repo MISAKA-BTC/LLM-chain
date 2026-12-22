@@ -5,6 +5,7 @@ mod change;
 #[path = "income.rs"]
 mod income;
 mod continuation;
+mod group;
 #[path = "reservation_limits.rs"]
 mod reservation_limits;
 use super::{bounded_packet, invalid};
@@ -167,29 +168,57 @@ impl Policy {
         }
         policy.restore_income(root)?;
         policy.restore_changes(root)?;
-        let mut missing = false;
-        for index in 0..policy.terms.maximum_actions as usize {
-            let name = format!("autonomous-reservation-{}-{index}", policy.id);
-            match bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)? {
-                Some(bytes) => {
-                    if missing {
-                        return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap"));
-                    }
-                    let record: Reservation =
-                        borsh::from_slice(&bytes).map_err(|_| invalid("SigningStateUncertain: corrupt autonomy reservation"))?;
-                    if let Some(grant) = &policy.continuation {
-                        grant.restore(index, &record)?;
-                    }
-                    policy.check_new(&record)?;
-                    policy.add(record)?;
-                }
-                None => missing = true,
-            }
-        }
+        policy.restore_reservations(root)?;
         policy.check_pending_pin(root)?;
         policy.validate_changes(root)?;
         policy.reconcile_changes(root)?;
         Ok(Some(policy))
+    }
+
+    fn restore_reservations(&mut self, root: &Path) -> io::Result<()> {
+        for index in 0..self.terms.maximum_actions as usize {
+            let name = format!("autonomous-reservation-{}-{index}", self.id);
+            let Some(bytes) = bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)? else { continue };
+            // A multi-action file consumes several logical indices. Any file
+            // inside its span, or beyond a missing prefix, is inconsistent.
+            if index != self.reservations.len() {
+                return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+            }
+            let records = group::decode(self.id, index, &bytes)?;
+            if records.len() > 1 && self.continuation.is_some() {
+                return Err(invalid("resident group cannot reuse single-action continuation authority"));
+            }
+            for record in records {
+                if let Some(grant) = &self.continuation {
+                    grant.restore(index, &record)?;
+                }
+                self.check_new(&record)?;
+                self.add(record)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_resident_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if self.continuation.is_some() || !(3..=4).contains(&records.len()) {
+            return Err(invalid("resident group lacks independent fee authority"));
+        }
+        self.preflight_members(&records)?;
+        let mut fresh: Vec<_> = records.into_iter().filter(|r| !self.has_reservation(r.action)).collect();
+        match fresh.len() {
+            0 => return Ok(()),
+            1 => return self.reserve(root, config, fresh.remove(0)),
+            _ => {}
+        }
+        let index = self.reservations.len();
+        let bytes = group::encode(self.id, index, &fresh)?;
+        if bytes.len() > MAX_RESERVATION_BYTES {
+            return Err(invalid("resident group exceeds journal limit"));
+        }
+        super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
+        for record in fresh { self.add(record)?; }
+        Ok(())
     }
 
     fn check_new(&self, record: &Reservation) -> io::Result<()> {
@@ -1069,6 +1098,67 @@ mod tests {
         group[3].sources = group[0].sources.clone();
         assert!(policy.preflight_original(&config, &group).is_err());
         assert_eq!(policy.reservations.len(), 1);
+    }
+
+    #[test]
+    fn resident_group_restart_conflict_and_old_partial_reservation() {
+        let (config, key, terms) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save(root, &key, &terms);
+        let open = || Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let mut group = vec![record(1), record(2), record(3)];
+        for row in &mut group { row.fee_sompi = 50; }
+        let mut original = open();
+        original.reserve(root, &config, group[0].clone()).unwrap();
+        let mut stale = open();
+        original.reserve_resident_group(root, &config, group.clone()).unwrap();
+        let mut other = group.clone();
+        other[2].binding = Hash64::from_u64_word(99);
+        assert!(stale.reserve_resident_group(root, &config, other).is_err());
+        assert_eq!(stale.reservations.len(), 1);
+        let mut restored = open();
+        restored.reserve_resident_group(root, &config, group.clone()).unwrap();
+        assert_eq!((restored.reservations.len(), restored.reserved_fees, restored.reserved_input), (3, 150, 3000));
+        let overlap = root.join(format!("autonomous-reservation-{}-2", restored.id));
+        assert!(!overlap.exists());
+        std::fs::write(overlap, borsh::to_vec(&group[2]).unwrap()).unwrap();
+        assert!(Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).is_err());
+    }
+
+    #[test]
+    fn conflicting_final_groups_publish_only_one_complete_snapshot() {
+        let (config, key, terms) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save(root, &key, &terms);
+        let open = || Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let first = open();
+        let second = open();
+        let barrier = std::sync::Barrier::new(2);
+        let submit = |mut policy: Policy, variant| {
+            let mut group = vec![record(1), record(2), record(3)];
+            for row in &mut group {
+                row.fee_sompi = 50;
+                row.binding = Hash64::from_u64_word(variant);
+            }
+            policy.preflight_final(&config, &group).unwrap();
+            barrier.wait();
+            let result = policy.reserve_resident_group(root, &config, group);
+            if result.is_err() { assert!(policy.reservations.is_empty()); }
+            result.is_ok()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let task = scope.spawn(|| submit(first, 41));
+            let b = submit(second, 42);
+            (task.join().unwrap(), b)
+        });
+        assert_ne!(a, b);
+        let restored = open();
+        assert_eq!(restored.reservations.len(), 3);
+        assert_eq!(restored.reserved_fees, 150);
+        let winner = Hash64::from_u64_word(if a { 41 } else { 42 });
+        assert!(restored.reservations.values().all(|r| r.binding == winner));
     }
 
     #[test]

@@ -677,9 +677,6 @@ impl Exchange {
             check_group_mass(&group_quotes, config.params.max_block_mass)?;
             policy.preflight_original(config, &records)?;
         }
-        for record in records {
-            policy.reserve(&self.root, config, record)?;
-        }
         let all_unspent=||->io::Result<()>{
             handover_votes::current(native,tip,epoch)?;
             plan.check_original_window(native)?;
@@ -695,6 +692,13 @@ impl Exchange {
             let current=worker.preview(native,&config.params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
             if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}Ok(())
         };
+        // A stale member must not consume the group's finite budget.
+        all_unspent()?;
+        if plan.kind == 1 || plan.original.is_some() {
+            policy.reserve_resident_group(&self.root, config, records)?;
+        } else {
+            for record in records { policy.reserve(&self.root, config, record)?; }
+        }
         all_unspent()?;
         let mut transactions=Vec::new();
         for (index, (action,point,entry,class,prepared,binding)) in members.iter().enumerate() {
