@@ -238,7 +238,7 @@ fn review_stage(
     let tip = parent.block.as_bytes();
     let read = |bytes| selected_step(native, ids[2], bytes);
     let point = |(edge, daa)| Point { edge, daa };
-    let receipt = |[included, observed]| Receipt { included: point(included), observed: point(observed) };
+    let receipt = |[included, observed]: [(u64, u64); 2]| Receipt { included: point(included), observed: point(observed) };
     let exec_id = certificate.as_bytes();
     let (stage, tip, seen, draw_end, hard_end) = if let Some(later) = later {
         let original = later.draw.original_block.as_bytes();
