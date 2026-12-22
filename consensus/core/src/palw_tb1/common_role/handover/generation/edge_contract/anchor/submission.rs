@@ -6,13 +6,19 @@ use super::super::super::FollowPlan;
 use std::io;
 
 pub(super) fn matches_plan(plan: FollowPlan, receipt: &AcceptedHandover, base: u64, paid: &Paid<'_>) -> bool {
+    derive_plan(plan, receipt, base, &paid.exec, &paid.panel).is_ok_and(|slots| slots == paid.follow_on)
+}
+
+pub(super) fn derive_plan(
+    plan: FollowPlan, receipt: &AcceptedHandover, base: u64, exec: &super::super::Service, panel: &super::super::Service,
+) -> io::Result<[Slot; 3]> {
     let at = Timing {
         base,
         service_from: receipt.selected.service_from,
         cho_daa: receipt.selected.handover_daa,
         accepting_daa: receipt.accepting_daa,
     };
-    plan.terms().is_ok_and(|rule| rule.derive(at, &paid.exec, &paid.panel) == Ok(paid.follow_on))
+    plan.terms()?.derive(at, exec, panel).map_err(|_| invalid())
 }
 
 impl Projection {

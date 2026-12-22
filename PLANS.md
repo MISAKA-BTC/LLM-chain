@@ -6273,3 +6273,6 @@ edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのS
 - fcda0b02e7 差分。TB1EBL02 復元時、初回後継が別の所有者（失効済みを含む）を持ち込めないようにし、ROLE および予約済み EXEC/PANEL の Blue 下限・公開 DAA・期限と各5段階6資源を元の opening・Reservation に照合。旧形式を維持。選択枝での完全再計算は別途必須。
 - ../edge69/result 73件、calendar 9件の抽出試験成功、meta/check.log core test 型検査成功。実取引による台帳書込・実収録の実証ではない。署名・送信・配備なし。
 - ../edge69/public.log 03:39 JST 公開4台同一ブロック DAA34252 Blue135339。03:05の34240から毎時約21.4 DAA。仮に +100、隔離案1世代316、G6模擬144〜147 DAAを順次要する場合、起算後約26時間。採択・実走・配備時間を含まない参考値。公開用の日程と発効点は未確定。
+
+### 2026-12-23 03:52 JST — 初回予約の入力と再読込
+11c6ef06bb 差分。edge70/meta の3エラーは replay の引数変更漏れ。旧予約は保存値を再検証し、新規 prepare_booking は受理済み opening から各用途の絶対日程、容量 policy から9軸需要、署名済み follow plan と実受理子から有償3区間を導出する。edge71/meta/check.log core test 型検査成功、edge71/result 抽出17件成功（PANEL 2世代の日程、短い段階、過大な率、早過ぎる凍結、期限差分不正等）。運用者の入力を合意上の支出権限にはしない。実台帳反映、実送信、公開採択は未達。

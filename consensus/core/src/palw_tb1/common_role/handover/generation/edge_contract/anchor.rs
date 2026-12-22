@@ -20,6 +20,7 @@ use std::io;
 
 mod cursor;
 mod submission;
+pub mod request;
 pub mod fees;
 
 fn invalid() -> io::Error {
@@ -431,7 +432,8 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
-    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), role, funding, paid, |block| {
+    replay_lanes(params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint),
+        |_, _, _| Ok((role, funding, paid, false)), |block| {
         Ok([occupied(block)?; 3])
     })
 }
@@ -473,7 +475,7 @@ fn selected_prefix(
 /// a block unoccupied, or substitute a different first accepting child.
 pub fn prepare_booking(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
-    role: super::Service, funding: super::Funding<'_>, paid: Option<super::Paid<'_>>,
+    request: request::BookingRequest<'_>,
 ) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
@@ -487,7 +489,8 @@ pub fn prepare_booking(
     })?;
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = initial::accepting_child(source, &path.removed, &path.added)?;
-    let projection = replay_lanes(params, native, tip, assignment, child, None, role, funding, paid, |block| {
+    let projection = replay_lanes(params, native, tip, assignment, child, None,
+        |receipt, opening, base| request.resolve(params, receipt, opening, base), |block| {
         role_occupancy(native, block, None)
     })?;
     if projection.import_epoch != epoch || projection.receipt.selected.handover_block != source
@@ -499,16 +502,15 @@ pub fn prepare_booking(
     Ok(projection)
 }
 
-fn replay_lanes(
+fn replay_lanes<'a>(
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
     assignment: Hash64,
     child: Hash64,
     prior: Option<super::book::branch::Snapshot>,
-    role: super::Service,
-    funding: super::Funding<'_>,
-    paid: Option<super::Paid<'_>>,
+    inputs: impl FnOnce(&AcceptedHandover, &handover::ScheduleOpening, u64)
+        -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
 ) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
@@ -517,7 +519,9 @@ fn replay_lanes(
     let (receipt, opening, checkpoint, partition, supply) = selected_prefix(params, native, tip, assignment, child, prior)?;
     let prefix = checkpoint.prefix();
     let base = prefix.base_edge;
+    let (role, funding, paid, refused) = inputs(&receipt, &opening, base)?;
     let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;
+    let rejected = rejected || refused;
     // Only a new opt-in contract has deterministic follow-on windows.
     // A submitted or restored batch must already contain the exact slots.
     let (paid, rejected) = match (rules.follow_plan, paid) {
@@ -914,7 +918,8 @@ pub fn from_selected(
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()), terms.role, funding, paid, |block| {
+    let projection = replay_lanes(params, native, tip, assignment, fields[3], Some(before.snapshot()),
+        |_, _, _| Ok((terms.role, funding, paid, false)), |block| {
         role_occupancy(native, block, freeze.as_ref())
     })?;
     if projection.import_epoch != epoch || projection.book != saved
