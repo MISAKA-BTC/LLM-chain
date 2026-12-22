@@ -183,6 +183,7 @@ fn quote(params: &Params, policy: LockPolicy, terms: &Terms, entries: [UtxoEntry
 fn reserved(state: &PalwChainStateV2, points: &[TransactionOutpoint; 2]) -> Result<bool, CliError> {
     let mut held = state.gc2_native_locked_fee_outpoints().map_err(error)?;
     held.extend(state.fast_job_locked_fee_outpoints().map_err(error)?);
+    held.extend(state.tb1_edge_locked_fee_outpoints().map_err(error)?);
     held.extend(state.minimal_review_fee_locked_outpoints().map_err(error)?);
     Ok(points.iter().any(|p| state.bond(&PalwBondKeyV2(*p)).is_some() || state.qf1_supplier_input_reserved(*p) || held.contains(p)))
 }

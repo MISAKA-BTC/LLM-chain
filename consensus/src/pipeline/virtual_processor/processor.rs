@@ -4275,12 +4275,13 @@ impl VirtualStateProcessor {
             .map_err(|why| PalwLocalTransitionFaultV1::Resource(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))
                 .into_rule_error_v1())?.flatten();
-        ctx.palw_v2_locked_bonds = virtual_palw_state
+        let (locked, tb1_inputs) = virtual_palw_state
             .as_ref()
-            .map(|state| self.palw_v2_locked_bond_outpoints(state, virtual_daa_window.daa_score))
+            .map(|state| self.palw_v2_locks_and_tb1_inputs(state, virtual_daa_window.daa_score))
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .unwrap_or_default();
+        ctx.palw_v2_locked_bonds = locked;
         // …including the bonds this mergeset itself declares, exactly as the candidate walk above
         // does. The two sides must compute the SAME set or the claim made there — "construction and
         // validation compute the same set" — is false in the direction that hurts: a template built
@@ -4291,6 +4292,7 @@ impl VirtualStateProcessor {
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}
         }
+        ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_bond_burns = virtual_palw_state
             .as_ref()
             .map(|state| self.palw_v2_bond_burn_obligations(state, virtual_daa_window.daa_score))

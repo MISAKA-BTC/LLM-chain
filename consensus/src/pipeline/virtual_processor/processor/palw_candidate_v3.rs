@@ -405,7 +405,8 @@ impl VirtualStateProcessor {
             PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
         ctx.moe3_market_burn = state.map(|s| s.moe3_due_market_burn(daa)).transpose().map_err(|why|
             PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
-        ctx.palw_v2_locked_bonds = state.map(|s| self.palw_v2_locked_bond_outpoints(s, daa)).transpose()?.unwrap_or_default();
+        let (locked, tb1_inputs) = state.map(|s| self.palw_v2_locks_and_tb1_inputs(s, daa)).transpose()?.unwrap_or_default();
+        ctx.palw_v2_locked_bonds = locked;
         if state.is_some() {
             let declared = self.palw_v2_bonds_declared_in_mergeset(ctx);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
@@ -417,6 +418,7 @@ impl VirtualStateProcessor {
             }
             if fast { ctx.fast_job_accepting_point=Some(point); }
         }
+        ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_escrow_withheld = state.map(|s| self.palw_v2_escrow_withheld_at(s, ctx.selected_parent(), daa)).unwrap_or(0);
         ctx.palw_v2_unentitled_blues = state
             .map(|s| self.palw_v2_unentitled_blues_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))

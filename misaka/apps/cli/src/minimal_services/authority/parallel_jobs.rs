@@ -83,6 +83,7 @@ pub(super) fn review(
     let mut locked = HashSet::<TransactionOutpoint>::new();
     if let Some((_, state)) = selected {
         locked.extend(state.fast_job_locked_fee_outpoints().map_err(fail)?);
+        locked.extend(state.tb1_edge_locked_fee_outpoints().map_err(fail)?);
         locked.extend(state.minimal_review_fee_locked_outpoints().map_err(fail)?);
         locked.extend(state.gc2_native_locked_fee_outpoints().map_err(fail)?);
     }

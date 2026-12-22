@@ -196,6 +196,22 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
 }
 
 impl PalwChainStateV2 {
+    /// Exclude reserved fees from unrelated transactions. Only the replayable
+    /// contract owns a native lock. An invalid binding is a read failure, not
+    /// an empty set. No time-based unlock or locally inferred payment.
+    pub fn tb1_edge_locked_fee_outpoints(&self) -> io::Result<Vec<crate::tx::TransactionOutpoint>> {
+        let Some(route) = self.kernel_route_state_v1() else { return Ok(Vec::new()) };
+        let Some(raw) = current(route)? else { return Ok(Vec::new()) };
+        if raw.starts_with(TAG) {
+            decode(raw)?;
+            return Ok(Vec::new());
+        }
+        let book = binding(route, raw)?;
+        Ok(book.locked_inputs().map(|(id, index)| {
+            crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)
+        }).collect())
+    }
+
     /// Inspect the book committed at the CHO carrier, before the next
     /// booking. The replay input cannot silently discard a retained duty,
     /// replace the capacity or treat a missing prior row as a fresh start.
@@ -451,6 +467,25 @@ mod tests {
         assert_eq!(Projection::projected_charge(4287), Some(4848));
         assert_eq!(Projection::projected_charge(MAX_ROW - HEADER + 1), None);
         assert_eq!(Projection::projected_charge(usize::MAX), None);
+    }
+
+    #[test]
+    fn corrupt_or_unbound_fee_index_cannot_report_unlocked() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let mut state = PalwChainStateV2::genesis();
+        assert!(state.tb1_edge_locked_fee_outpoints().unwrap().is_empty());
+        let id = Hash64::from_u64_word;
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(2), id(3)), None, Default::default()));
+        assert!(state.tb1_edge_locked_fee_outpoints().unwrap().is_empty());
+        let (ids, book) = fixture(1);
+        let raw = encode(ids, 500, &book);
+        let key = (TABLE, KEY.to_vec());
+        state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&raw).unwrap());
+        assert!(state.tb1_edge_locked_fee_outpoints().unwrap().is_empty());
+        for bytes in [raw, borsh::to_vec(REPLAY_TAG.as_slice()).unwrap()] {
+            state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), bytes);
+            assert!(state.tb1_edge_locked_fee_outpoints().is_err());
+        }
     }
 
     #[test]

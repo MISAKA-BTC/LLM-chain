@@ -9,6 +9,12 @@ fn invalid() -> io::Error {
 }
 
 impl Book {
+    /// Canonical live outpoints, including earlier owners with unfinished
+    /// obligations. The live index is rebuilt by checked snapshot decoding.
+    pub(crate) fn locked_inputs(&self) -> impl ExactSizeIterator<Item = (Id, u32)> + '_ {
+        self.coins.iter().copied()
+    }
+
     /// Inspect exactly the newly reserved batches. Historical obligations
     /// may already have spent their coins and must not be checked as new.
     pub(crate) fn check_new_inputs(
@@ -109,6 +115,21 @@ mod tests {
         let paid = Paid { exec, panel, funding: Funding { owner: PAID, coins: &COINS, duties: &[DUTY] }, follow_on };
         assert!(begin(&mut book, header, BASE, role, funding, Some(paid)).unwrap().paid.unwrap().is_some());
         (book, Terms { role, paid: Some((PAID, exec, panel)) }, follow_on)
+    }
+
+    #[test]
+    fn retained_inputs_remain_exclusive_across_reload_and_undo() {
+        let (mut book, _, _) = fixture();
+        let before = book.encode();
+        let locked = |b: &Book| b.locked_inputs().map(|(_, i)| i).collect::<Vec<_>>();
+        assert_eq!(locked(&book), [1, 2, 3, 7]);
+        assert_eq!(locked(&Book::decode(&before).unwrap()), [1, 2, 3, 7]);
+        // Releasing one owner must not unlock another output of the same tx.
+        book.release(PAID).unwrap();
+        assert_eq!(locked(&Book::decode(&book.encode()).unwrap()), [1, 3]);
+        assert!(book.reserve([98; 64], &[DUTY], &[(COINS[0].0, 3)]).is_err());
+        assert_eq!(locked(&book), [1, 3]);
+        assert_eq!(locked(&Book::decode(&before).unwrap()), [1, 2, 3, 7]);
     }
 
     #[test]

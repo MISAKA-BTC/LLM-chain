@@ -5152,6 +5152,17 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         now_daa: u64,
     ) -> Result<std::collections::HashSet<TransactionOutpoint>, PalwLocalTransitionFaultV1> {
+        self.palw_v2_locks_and_tb1_inputs(state, now_daa).map(|(locked, _)| locked)
+    }
+
+    // The GC2, fast job and review fee exceptions must never spend a TB1
+    // reservation. Keep these points in the principal exclusion set as
+    // well as the ordinary spend gate. Decode the book once per parent.
+    pub(in crate::pipeline::virtual_processor) fn palw_v2_locks_and_tb1_inputs(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        now_daa: u64,
+    ) -> Result<(std::collections::HashSet<TransactionOutpoint>, Vec<TransactionOutpoint>), PalwLocalTransitionFaultV1> {
         // Both clocks, after the liveness escape; past the fence the gate also reads what the bond
         // still stands behind — its reservations and its live slashable locks (2026-09-24 DoS
         // audit, fix #1). One predicate for the lock and the burn beside it.
@@ -5167,16 +5178,20 @@ impl VirtualStateProcessor {
         out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
+        let reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?;
+        out.extend(reserved.iter().copied());
         out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
-        if self.palw_bond_params_v2.is_none() {return Ok(out);}
+        if self.palw_bond_params_v2.is_none() {return Ok((out, reserved));}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
                 out.insert(key.0);
             }
         }
-        Ok(out)
+        Ok((out, reserved))
     }
 
     /// **The one withdrawal gate both UTXO sites read** (ADR-0152 B-3, S-SPEC §3.10, §9 P3):
