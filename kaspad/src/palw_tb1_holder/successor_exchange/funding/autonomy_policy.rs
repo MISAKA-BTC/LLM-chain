@@ -206,6 +206,30 @@ impl Policy {
         if self.continuation.is_some() || !(3..=4).contains(&records.len()) {
             return Err(invalid("resident group lacks independent fee authority"));
         }
+        self.reserve_group(root, config, records)
+    }
+
+    pub(super) fn check_booking_group(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if self.continuation.is_some() || !(2..=group::MAX_BOOKING).contains(&records.len())
+            || records[0].source_class != SourceClass::SpendableNative
+            || records[1..].iter().any(|r| r.source_class != SourceClass::NativeTb1Reservation)
+        {
+            return Err(invalid("invalid TB1 booking funding authority"));
+        }
+        let retained = records.iter().filter(|r| self.has_reservation(r.action)).count();
+        if retained != 0 && retained != records.len() {
+            return Err(invalid("partial TB1 fee commitment cannot fund a new booking"));
+        }
+        self.preflight_members(records)
+    }
+
+    pub(super) fn reserve_booking_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
+        self.check_booking_group(config, &records)?;
+        self.reserve_group(root, config, records)
+    }
+
+    fn reserve_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
         self.preflight_members(&records)?;
         let mut fresh: Vec<_> = records.into_iter().filter(|r| !self.has_reservation(r.action)).collect();
         match fresh.len() {

@@ -2,6 +2,7 @@
 pub(in crate::palw_tb1_holder) mod action_journal;
 pub(in crate::palw_tb1_holder) mod autonomy_policy;
 use autonomy_policy::PacketCost;
+mod edge_booking;
 mod minimal_payment;
 mod joint_fee;
 mod publication_clock;
@@ -557,6 +558,14 @@ fn common_publication_ready(native: &dyn ConsensusApi, tip: Hash64, name: &str, 
         return misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native, tip, tx);
     }
     Ok(true)
+}
+
+fn named_binding(
+    config: &Config, assignment: Hash64, name: &str, cap: u64, point: TransactionOutpoint,
+    entry: &kaspa_consensus_core::tx::UtxoEntry, unsigned: &Transaction,
+) -> io::Result<Vec<u8>> {
+    borsh::to_vec(&(config.params.genesis.hash, config.params.consensus_params_id(),
+        config.params.consensus_schedule_id(), assignment, name, cap, point, entry, unsigned))
 }
 
 fn action_id(network: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
@@ -1447,7 +1456,13 @@ impl Exchange {
             let (assignment, name, point) = &fees.rows[index];
             // Never fall back to the old round clock for a selected booking.
             // Only an explicit named input with a live policy can enter here.
-            let edge_key = if blocked == Some(*assignment) {
+            let booking = edge_booking::descriptor_id(name);
+            if booking.is_some() && (blocked != Some(*assignment) || edge.is_some()
+                || !read_error.as_ref().is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+                || point.is_none() || fees.income_rows.contains(&index) || fees.policy.is_none()) {
+                continue;
+            }
+            let edge_key = if blocked == Some(*assignment) && booking.is_none() {
                 let Some(projection) = edge.as_ref() else { continue };
                 let Some(seat) = (0..4u8).find(|s| *name == format!("duty-key-{s}.packet")) else { continue };
                 if point.is_none() || fees.income_rows.contains(&index) || fees.policy.is_none() { continue; }
@@ -1519,7 +1534,12 @@ impl Exchange {
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
             let mut gc2_funding = None;
-            let packet = if name == super::gc2::c1::FEE_NAME {
+            let packet = if let Some(id) = booking {
+                let protected = |p| spent(p) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(p));
+                let Some(wire) = edge_booking::prepare(fees, &self.root, config, native, tip, import,
+                    assignment, &name, id, point, &entry, &protected)? else { continue };
+                wire
+            } else if name == super::gc2::c1::FEE_NAME {
                 let Some(profile) = config.params.isolated_gc2_profile_at(head.daa_score).filter(|p| p.manifest().version == 2) else {
                     continue;
                 };
@@ -1753,17 +1773,7 @@ impl Exchange {
                     cap,
                 }.check_action(action, point, &entry, native.get_virtual_daa_score(), config.params.coinbase_spend_maturity())?;
             }
-            let binding = borsh::to_vec(&(
-                config.params.genesis.hash,
-                config.params.consensus_params_id(),
-                config.params.consensus_schedule_id(),
-                assignment,
-                &name,
-                cap,
-                point,
-                &entry,
-                prepared.unsigned_transaction(),
-            ))?;
+            let binding = named_binding(config, assignment, &name, cap, point, &entry, prepared.unsigned_transaction())?;
             let legacy = format!("common-fee-{}-{}.borsh", point.transaction_id, point.index);
             let is_original_named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, &name)?;
             if edge_key.is_some() && (is_original_named_fee || !ordinary) { continue; }

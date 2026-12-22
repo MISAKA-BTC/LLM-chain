@@ -77,7 +77,7 @@ impl Challenge {
         Ok(Self { digest: Hash64::from_bytes(hash.finalize().into()), payers })
     }
 
-    pub(crate) fn verify(&self, consents: &[Consent<'_>]) -> io::Result<()> {
+    pub fn verify(&self, consents: &[Consent<'_>]) -> io::Result<()> {
         if self.payers.is_empty() || consents.len() != self.payers.len() { return Err(invalid()); }
         for (address, consent) in self.payers.iter().zip(consents) {
             if blake2b_512_address_payload(consent.key) != *address

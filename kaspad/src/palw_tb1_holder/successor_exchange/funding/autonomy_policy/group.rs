@@ -7,6 +7,15 @@ use std::io;
 // Policy ID and checksum occupy the first two Hash64 fields. A zero
 // source count there is impossible for a valid legacy reservation.
 const TAG: &[u8; 8] = b"TB1FEE01";
+const BOOKING: &[u8; 8] = b"TB1FEE02";
+pub(super) const MAX_BOOKING: usize = 32;
+
+fn booking(records: &[Reservation]) -> bool {
+    records.len() >= 2
+        && records[0].source_class == super::SourceClass::SpendableNative
+        && records[1..].iter().all(|r| r.source_class == super::SourceClass::NativeTb1Reservation)
+}
+
 const HEADER: usize = 128 + 4 + 8 + 1;
 const ONE: usize = 3 * 64 + 4 + 68 + 1 + 5 * 8;
 
@@ -15,12 +24,13 @@ fn checksum(policy: Hash64, index: usize, body: &[u8]) -> Hash64 {
 }
 
 pub(super) fn encode(policy: Hash64, index: usize, records: &[Reservation]) -> io::Result<Vec<u8>> {
-    if !(2..=4).contains(&records.len()) || records.iter().any(|r| r.sources.len() != 1) {
+    let (tag, limit) = if booking(records) { (BOOKING, MAX_BOOKING) } else { (TAG, 4) };
+    if !(2..=limit).contains(&records.len()) || records.iter().any(|r| r.sources.len() != 1) {
         return Err(invalid("invalid resident fee group"));
     }
     let mut bytes = vec![0; HEADER];
     bytes[..64].copy_from_slice(policy.as_byte_slice());
-    bytes[132..140].copy_from_slice(TAG);
+    bytes[132..140].copy_from_slice(tag);
     bytes[140] = records.len() as u8;
     for record in records {
         borsh::to_writer(&mut bytes, record)?;
@@ -40,15 +50,17 @@ pub(super) fn decode(policy: Hash64, index: usize, bytes: &[u8]) -> io::Result<V
         return Ok(vec![borsh::from_slice(bytes).map_err(|_| bad())?]);
     }
     let n = *bytes.get(140).ok_or_else(bad)? as usize;
-    if !(2..=4).contains(&n)
+    let is_booking = &bytes[132..140] == BOOKING;
+    let limit = if is_booking { MAX_BOOKING } else { 4 };
+    if !(2..=limit).contains(&n)
         || bytes.len() != HEADER + n * ONE
-        || &bytes[132..140] != TAG
+        || (!is_booking && &bytes[132..140] != TAG)
         || &bytes[..64] != policy.as_byte_slice()
         || &bytes[64..128] != checksum(policy, index, &bytes[128..]).as_byte_slice()
     {
         return Err(bad());
     }
-    bytes[HEADER..]
+    let records = bytes[HEADER..]
         .chunks_exact(ONE)
         .map(|raw| {
             if raw[128..132] != 1u32.to_le_bytes() {
@@ -56,7 +68,11 @@ pub(super) fn decode(policy: Hash64, index: usize, bytes: &[u8]) -> io::Result<V
             }
             borsh::from_slice(raw).map_err(|_| bad())
         })
-        .collect()
+        .collect::<io::Result<Vec<Reservation>>>()?;
+    if is_booking != booking(&records) {
+        return Err(bad());
+    }
+    Ok(records)
 }
 
 #[cfg(test)]
@@ -81,6 +97,19 @@ mod tests {
             admitted_daa: 5,
         });
         assert_eq!(decode(id(1), 0, &borsh::to_vec(&rows[0]).unwrap()).unwrap(), rows[..1]);
+        let mut batch = vec![rows[0].clone(); MAX_BOOKING];
+        for (n, row) in batch.iter_mut().enumerate().skip(1) {
+            row.source_class = SourceClass::NativeTb1Reservation;
+            row.action = id(n as u64 + 1);
+            row.sources[0].index = n as u32;
+        }
+        let packet = encode(id(1), 0, &batch).unwrap();
+        assert_eq!(decode(id(1), 0, &packet).unwrap(), batch);
+        assert!(decode(id(1), 0, &packet[..packet.len() - 1]).is_err());
+        batch.push(batch[1].clone());
+        assert!(encode(id(1), 0, &batch).is_err());
+        batch[1].source_class = SourceClass::SpendableNative;
+        assert!(encode(id(1), 0, &batch[..5]).is_err());
         for n in 2..=4 {
             let mut raw = encode(id(1), 1, &rows[..n]).unwrap();
             assert_eq!(decode(id(1), 1, &raw).unwrap(), rows[..n]);
