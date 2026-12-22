@@ -499,9 +499,21 @@ pub fn prepare_booking(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
     request: request::BookingRequest<'_>,
 ) -> io::Result<Projection> {
+    prepare_booking_from(params, native, tip, assignment, request.role, |_| Ok((request.funding, request.paid)))
+}
+
+/// Price obligations at the authenticated handover ordinal. The planner is
+/// called once outside the state reader. Its result is still subject to the
+/// same admission path, capacity, original deadlines and import guards.
+/// The wire and replay formats always contain absolute slots.
+pub fn prepare_booking_from<'a>(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    role: request::ServiceTemplate,
+    funding: impl FnOnce(u64) -> io::Result<(super::Funding<'a>, Option<request::PaidRequest<'a>>)>,
+) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
-    let mut projection = prepare_in_view(View::Live, params, native, tip, assignment, request)?;
+    let mut projection = prepare_in_view(View::Live, params, native, tip, assignment, role, funding)?;
     if projection.import_epoch != Some(epoch) || native.palw_producer_read_generation_v1() != Some(generation) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -517,16 +529,18 @@ pub(crate) fn booking_at_parent(
     assignment: Hash64, request: request::BookingRequest<'_>,
 ) -> io::Result<Projection> {
     let tip = parent.last_point().ok_or_else(invalid)?.block;
-    let projection = prepare_in_view(View::Parent(parent), params, native, tip, assignment, request)?;
+    let projection = prepare_in_view(View::Parent(parent), params, native, tip, assignment, request.role,
+        |_| Ok((request.funding, request.paid)))?;
     if projection.receipt.selected.state_root != parent.state_root() || projection.import_epoch.is_some() {
         return Err(invalid());
     }
     Ok(projection)
 }
 
-fn prepare_in_view(
+fn prepare_in_view<'a>(
     view: View<'_>, params: &Params, native: &dyn ConsensusApi, tip: Hash64,
-    assignment: Hash64, request: request::BookingRequest<'_>,
+    assignment: Hash64, role: request::ServiceTemplate,
+    funding: impl FnOnce(u64) -> io::Result<(super::Funding<'a>, Option<request::PaidRequest<'a>>)>,
 ) -> io::Result<Projection> {
     let source = view.read_tip(native, tip, |state| {
         let s = selected(params, state, assignment)?;
@@ -539,15 +553,18 @@ fn prepare_in_view(
     // Use the selected path even when Blue jumps or DAA is stationary.
     // The earliest public VSS carrier is start_edges + 1. Bound the walk
     // before reading any unverified template's full history.
-    let start = request.role.start_edges;
-    if start == 0 || start >= request.role.max_edges || request.role.max_edges > 1_000_000 {
+    let start = role.start_edges;
+    if start == 0 || start >= role.max_edges || role.max_edges > 1_000_000 {
         return Err(invalid());
     }
     let (child, path) = cursor::admission_path(source.as_bytes(), tip.as_bytes(), start,
         |bytes| selected_step(native, source, bytes))?;
     let elapsed = u64::try_from(path.len()).map_err(|_| invalid())?;
     let projection = replay_lanes(view, params, native, tip, assignment, Hash64::from_bytes(child), None, Some(&path),
-        |receipt, opening, base| request.resolve(params, receipt, opening, base, elapsed), |block| {
+        |receipt, opening, base| {
+            let (funding, paid) = funding(base)?;
+            request::BookingRequest { role, funding, paid }.resolve(params, receipt, opening, base, elapsed)
+        }, |block| {
         role_occupancy(native, block, None)
     })?;
     if projection.receipt.selected.handover_block != source { return Err(invalid()); }

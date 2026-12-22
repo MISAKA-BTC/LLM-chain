@@ -1,7 +1,7 @@
 """Build unsigned, isolated Holder inputs. Never writes a journal or signs.
 
-The caller supplies already authenticated lane templates, absolute slots,
-ordinary packet bytes and independently checked, unencumbered coins from one
+The caller supplies already authenticated lane templates,
+absolute or handover-relative obligations, packet bytes and independently checked, unencumbered coins from one
 selected view. Use a dedicated payer. Keep the split ROLE mandate separate.
 Both the signed policy and the actual native ledger remain mandatory.
 """
@@ -83,9 +83,12 @@ def consistency(purpose, dealer, sender):
             b'TB1CFQ01' + bytes([purpose, dealer, sender]))
 
 
-def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None):
+def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None, slot_origin="absolute"):
     """Each batch is (owner, [(file name, payload)], [(start,end,load)]).
 
+    Default slots remain absolute for legacy plans. accepted_handover_v1
+    fixes both endpoints relative to the authenticated accepting child.
+    The current tip, DAA and Blue score are never used as an offset.
     Sources are ordered booking, ROLE, then paid. Return the exact approved
     files, common-fees and policy digest. The caller must not reserialize
     approved files. No existing signed terms are modified.
@@ -141,6 +144,10 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
     if paid is not None:
         exec_lane, panel, paid_batch = paid
         desc['paid'] = [template(exec_lane), template(panel), batch(*paid_batch)]
+    check(slot_origin in ("absolute", "accepted_handover_v1"))
+    if slot_origin != "absolute":
+        check(modes == {True})
+        desc["slot_origin"] = slot_origin
     raw = dumps(desc, sort_keys=True, separators=(',', ':')).encode()
     check(len(raw) <= 1 << 20)
     files = {(funding[0], 'edge-booking-' + digest(raw) + '.packet'): raw, **files}
@@ -220,3 +227,105 @@ def stage_sponsor(holder, authority, seat, signed, **inputs):
     retained(root / FILES['common-fees'], raw)
     return dict(assignment=owner, seat=seat, authority=verified['authorityId'],
                 feePlan=terms['fee_plan'], outputs=len(files), nativeAdmissionConfirmed=False)
+
+
+def generation_inputs(installed, edge_review, predecessor, current, seat, policy, coins, occupied,
+                      *, role_dealers, role_slots, total_cap, paid=None):
+    """Build the unsigned Holder request after a selected successor starts.
+
+    predecessor/current are consecutive native tb1-committee views. A caller
+    retains the predecessor after certificate acceptance. The live Holder
+    checks ancestry, seat authority, input ownership, capacity and exact
+    admission again. No local observation authorizes a signature.
+    """
+    check(type(seat) is int and 0 <= seat < 4 and installed['network'] == 'devnet-1')
+    for view in (predecessor, current):
+        check(view['network'] == installed['network'] and view['timingInput'] == 'verified_plan'
+              and view['tb1BootstrapPlanId'] == installed['predecessorPlan']
+              and view['commonAdmissionActiveNow'] is True)
+        ident(view['selectedTip'])
+    old, live = (view['currentGeneration'] for view in (predecessor, current))
+    chosen = old['successor']
+    check(isinstance(chosen, dict) and old['stage'] in ('WaitingForService', 'RecheckSuccessorStart')
+          and chosen['keysRegistered'] == 4 and 'refusal' not in chosen
+          and positive(old['generation']) + 1 == positive(live['generation'])
+          and live['keysRegistered'] == 4 and live['stage'] == 'AwaitingRoleFreeze'
+          and live['successor'] is None and live['signingAuthorized'] is False
+          and live['execWindow']['jointReadyBlock'] is None)
+    for field in ('assignment', 'authority'):
+        check(ident(chosen[field]) == ident(live[field]) != ident(old[field]))
+    check(ident(chosen['certificateBlock']) != ident(live['startBlock'])
+          and ident(current['selectedTip']) != ident(live['startBlock'])
+          and positive(predecessor['nowDaa']) <= positive(current['nowDaa'])
+          and positive(predecessor['selectedTipBlueScore']) < positive(current['selectedTipBlueScore']))
+    daa = current['nowDaa']
+    check(chosen['serviceFromDaa'] <= daa < chosen['serviceUntilExclusive']
+          and policy['not_before_daa'] <= daa < policy['expires_daa'] <= policy['drain_until_daa']
+          and daa < live['roleDeadlineExclusiveDaa'])
+    spec, preview = edge_review
+    verified_edge(spec, preview)
+    exec_lane, panel, role = spec['services']
+    owner = live['assignment']
+    role_packets = [consistency(2, dealer, seat) for dealer in role_dealers]
+    extra = None
+    if paid is not None:
+        check(daa < live['execWindow']['releaseFromDaa'])
+        duties, paid_slots = paid
+        packets = [consistency(purpose, dealer, seat) for purpose, dealer in duties]
+        check(packets and all(raw[-3] < 2 for _, raw in packets))
+        paid_owner = blake2b(b'MISAKA/TB1/isolated-paid-owner/v1' + ident(installed['genesis'])
+                             + ident(owner) + ident(live['authority'])).hexdigest()
+        extra = exec_lane, panel, (paid_owner, packets, paid_slots)
+    inputs = dict(installed=installed, policy=policy, coins=coins, occupied=occupied,
+                  funding=(owner, role_packets, role_slots), role=role, paid=extra,
+                  total_cap=total_cap, edge_review=edge_review, slot_origin='accepted_handover_v1')
+    # Fail before returning a signing request on stale service pins, source
+    # reuse or invalid cost bounds. The caller still verifies resident scope.
+    draft(**inputs)
+    return inputs
+
+
+def observe_sponsor(peers, manifest, installed, address, policy):
+    """Read exactly the authorized sponsor coins in policy order, without signing."""
+    import testnet12_tb1_isolated_holders as holders
+    roots = list(map(point, policy['authorized_sources']))
+    check(address.startswith('misakadev:') and 2 <= len(roots) <= 32 and len(set(roots)) == len(roots)
+          and installed['genesis'] == policy['genesis'] and installed['consensusParamsId'] == policy['consensus_params']
+          and installed['consensusScheduleId'] == policy['consensus_schedule'])
+    ident(policy['payer'])
+    script = '000076c440' + policy['payer'] + '88a6'
+
+    def inspect(peer, cut):
+        entries = peer.call('getUtxosByAddresses', dict(addresses=[address]))['entries']
+        selected = {}
+        for entry in entries:
+            name = point(entry['outpoint'])
+            if name not in roots:
+                continue
+            coin = entry['utxoEntry']
+            check(name not in selected and entry['address'] == address and coin['isCoinbase'] is False
+                  and coin['scriptPublicKey'] == script)
+            selected[name] = entry
+        check(len(selected) == len(roots))
+        rows = [selected[name] for name in roots]
+        check(holders._check_inputs(peer, cut, rows, False) == len(roots))
+        return rows
+
+    cut, view, coins = holders._observe_cut(peers, manifest, installed, inspect)
+    check(policy['not_before_daa'] <= view['nowDaa'] <= cut['virtualDaa'] < policy['expires_daa'])
+    return cut, view, coins
+
+
+def prepare_generation(peers, manifest, installed, address, authority, resident, **plan):
+    """Prepare a native request from the current isolated generation. No payment."""
+    from testnet12_tb1_continuous_setup import POLICY
+    from testnet12_mad2_payments import canonical
+    cut, current, coins = observe_sponsor(peers, manifest, installed, address, plan['policy'])
+    inputs = generation_inputs(installed=installed, current=current, coins=coins, **plan)
+    _, fees, terms = sponsor_plan(plan['seat'], resident, **inputs)
+    inspected, _ = authority.call('inspect', 'common-fees', fees, canonical(fees))
+    check(inspected['authorityId'] == terms['fee_plan'])
+    reviewed, request = authority.call('prepare', POLICY, terms)
+    check(observe_sponsor(peers, manifest, installed, address, plan['policy']) == (cut, current, coins))
+    return inputs, request, dict(cut, assignment=current['currentGeneration']['assignment'],
+                                authority=reviewed['authorityId'], signingAuthorized=False, submitted=False)

@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
         anchor::{
             consent::{Challenge, Consent, DOMAIN, consistency as scoped_consent},
             fees::{HolderBudget, HolderQuote, consistency::Duty, preflight::ConsistencyFee},
-            prepare_booking,
+            prepare_booking_from,
             request::{BookingRequest, PaidRequest, ServiceTemplate},
         },
         book::{MAX_SLOTS, Slot},
@@ -32,10 +32,20 @@ struct Batch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Descriptor {
+    #[serde(default)]
+    slot_origin: SlotOrigin,
     role: ServiceTemplate,
     funding: Batch,
     paid: Option<(ServiceTemplate, ServiceTemplate, Batch)>,
     total_cap: u64,
+}
+
+#[derive(Default, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum SlotOrigin {
+    #[default]
+    Absolute,
+    AcceptedHandoverV1,
 }
 
 fn bad() -> io::Error {
@@ -65,6 +75,12 @@ fn descriptor(bytes: &[u8], id: Hash64, assignment: Hash64) -> io::Result<Descri
             return Err(bad());
         }
         for (name, hash) in &b.packets {
+            if matches!(plan.slot_origin, SlotOrigin::AcceptedHandoverV1) {
+                let (purpose, _, _) = role_spec(name)?;
+                if (purpose == RecoveryPurpose::Role) != (b.owner == assignment) {
+                    return Err(bad());
+                }
+            }
             if name.len() > 255
                 || !name.ends_with(".packet")
                 || name.starts_with("edge-booking-")
@@ -80,8 +96,21 @@ fn descriptor(bytes: &[u8], id: Hash64, assignment: Hash64) -> io::Result<Descri
     Ok(plan)
 }
 
-fn slots(batch: &Batch) -> Vec<Slot> {
-    batch.slots.iter().map(|&(start, end, load)| Slot { start, end, load }).collect()
+fn slots(batch: &Batch, origin: SlotOrigin, base: u64) -> io::Result<Vec<Slot>> {
+    let offset = match origin {
+        SlotOrigin::Absolute => 0,
+        SlotOrigin::AcceptedHandoverV1 => base,
+    };
+    batch
+        .slots
+        .iter()
+        .map(|&(start, end, load)| {
+            if start == 0 || start >= end || load == [0; 9] {
+                return Err(bad());
+            }
+            Ok(Slot { start: offset.checked_add(start).ok_or_else(bad)?, end: offset.checked_add(end).ok_or_else(bad)?, load })
+        })
+        .collect()
 }
 
 // A typed mandate, never a lifecycle packet. The descriptor commits to
@@ -510,18 +539,29 @@ pub(super) fn prepare(
         clock.check(native)
     };
     check()?;
-    let role_slots = slots(&plan.funding);
-    let paid_slots = plan.paid.as_ref().map(|row| slots(&row.2)).unwrap_or_default();
-    let request = || BookingRequest {
-        role: plan.role,
-        funding: Funding { owner: assignment.as_bytes(), coins: &coins[0], duties: &role_slots },
-        paid: plan.paid.as_ref().map(|(exec, panel, b)| PaidRequest {
-            exec: *exec,
-            panel: *panel,
-            funding: Funding { owner: b.owner.as_bytes(), coins: &coins[1], duties: &paid_slots },
-        }),
+    // Materialize once at the selected handover. Keep these exact slices
+    // through consent, fee quotation and encoding; a retry never advances
+    // the start to compensate for elapsed time.
+    let resolved = std::cell::OnceCell::<[Vec<Slot>; 2]>::new();
+    let request = || -> io::Result<BookingRequest<'_>> {
+        let [role_slots, paid_slots] = resolved.get().ok_or_else(bad)?;
+        Ok(BookingRequest {
+            role: plan.role,
+            funding: Funding { owner: assignment.as_bytes(), coins: &coins[0], duties: role_slots },
+            paid: plan.paid.as_ref().map(|(exec, panel, b)| PaidRequest {
+                exec: *exec,
+                panel: *panel,
+                funding: Funding { owner: b.owner.as_bytes(), coins: &coins[1], duties: paid_slots },
+            }),
+        })
     };
-    let projection = prepare_booking(&config.params, native, tip, assignment, request())?;
+    let projection = prepare_booking_from(&config.params, native, tip, assignment, plan.role, |base| {
+        let role = slots(&plan.funding, plan.slot_origin, base)?;
+        let paid = plan.paid.as_ref().map(|row| slots(&row.2, plan.slot_origin, base)).transpose()?.unwrap_or_default();
+        resolved.set([role, paid]).map_err(|_| bad())?;
+        let req = request()?;
+        Ok((req.funding, req.paid))
+    })?;
     if projection.progress().paid.as_ref().map_err(|_| bad())?.is_some() != plan.paid.is_some() {
         return Err(bad());
     }
@@ -574,9 +614,9 @@ pub(super) fn prepare(
     let encode = |signature: &[u8; MLDSA87_SIGNATURE_LEN]| {
         let consent = [Consent { key: key.as_slice().try_into().map_err(|_| bad())?, signature }];
         if scoped {
-            carrier::encode_consistency(tip, &request(), &future, plan.total_cap, &consent)
+            carrier::encode_consistency(tip, &request()?, &future, plan.total_cap, &consent)
         } else {
-            carrier::encode(tip, &request(), &budget, &consent)
+            carrier::encode(tip, &request()?, &budget, &consent)
         }
     };
     let booking = |packet| {
@@ -604,6 +644,26 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handover_slots_are_absolute_once_and_cannot_roll_over() {
+        let mut batch = Batch { owner: Hash64::from_u64_word(1), packets: vec![], slots: vec![(5, 8, [2; 9])] };
+        let relative = SlotOrigin::AcceptedHandoverV1;
+        let at = |origin, base| {
+            let s = slots(&batch, origin, base).unwrap()[0];
+            (s.start, s.end, s.load)
+        };
+        assert_eq!(at(SlotOrigin::Absolute, 600), (5, 8, [2; 9]));
+        assert_eq!(at(relative, 600), (605, 608, [2; 9]));
+        let once = slots(&batch, relative, 600).unwrap()[0];
+        assert_eq!(once.start, batch.slots[0].0 + 600);
+        assert_eq!(at(relative, 610), (615, 618, [2; 9]));
+        assert!(slots(&batch, relative, u64::MAX - 7).is_err());
+        for (start, end, load) in [(0, 8, [1; 9]), (5, 5, [1; 9]), (5, 6, [0; 9])] {
+            batch.slots = vec![(start, end, load)];
+            assert!(slots(&batch, relative, 20).is_err());
+        }
+    }
 
     #[test]
     fn sponsor_must_cover_exact_sender_owner_purpose_and_order() {
@@ -666,6 +726,12 @@ mod tests {
         assert!(descriptor(&bytes, digest, id(1)).is_ok());
         assert!(descriptor(&bytes, digest, id(2)).is_err());
         assert!(descriptor(&bytes, id(4), id(1)).is_err());
+        for origin in ["current_tip", "accepted_handover_v1"] {
+            let mut changed = body.clone();
+            changed["slot_origin"] = serde_json::json!(origin);
+            let bytes = serde_json::to_vec(&changed).unwrap();
+            assert!(descriptor(&bytes, autonomy_policy::plan_id(&bytes), id(1)).is_err());
+        }
         body["funding"]["packets"] = serde_json::json!([["duty-key-1.packet", id(3)], ["duty-key-1.packet", id(4)]]);
         let bytes = serde_json::to_vec(&body).unwrap();
         assert!(descriptor(&bytes, autonomy_policy::plan_id(&bytes), id(1)).is_err());

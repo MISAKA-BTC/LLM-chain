@@ -54,6 +54,26 @@ class Booking(unittest.TestCase):
         self.assertEqual(fee_id, '51577f4db7c8d8687b6da75599a010affa119c8ca08e1b56b6653ee10db1aacd3bd8d6722b9370e658ffe9c560a456433ef7e7d80ec1ebbac33e8d47aacc2e7b')
         self.assertNotIn('fee_plan', args['policy'])
 
+    def test_handover_slot_origin_is_part_of_payer_approval(self):
+        import json
+        args = fixture()
+        origin = 'accepted_handover_v1'
+        with self.assertRaises(ValueError):
+            draft(**args, slot_origin=origin)
+        args['funding'][1][0] = consistency(2, 1, 3)
+        args['paid'][2][1][0] = consistency(1, 0, 3)
+        absolute = draft(**args)
+        self.assertEqual(draft(**args, slot_origin='absolute'), absolute)
+        files, plan, fee_id = draft(**args, slot_origin=origin)
+        self.assertNotEqual(fee_id, absolute[2])
+        self.assertNotEqual(plan['entries'][0], absolute[1]['entries'][0])
+        descriptor = json.loads(next(iter(files.values())))
+        self.assertEqual(descriptor.pop('slot_origin'), origin)
+        self.assertEqual(descriptor, json.loads(next(iter(absolute[0].values()))))
+        for invalid in (False, None, 'current_tip', 'daa', 'blue'):
+            with self.assertRaises(ValueError):
+                draft(**args, slot_origin=invalid)
+
     def test_consistency_mandate(self):
         args = fixture()
         role = args['funding'][1]
@@ -159,6 +179,121 @@ class Sponsor(unittest.TestCase):
                 self.assertEqual((root/'common-fees.json').read_bytes(), canonical(plan))
                 for (owner, name), packet in files.items():
                     self.assertEqual((root/('approved-'+owner)/name).read_bytes(), packet)
+
+
+class Generation(unittest.TestCase):
+    def test_four_observers_check_native_locks_order_and_pending_inputs(self):
+        import json
+        from unittest.mock import patch
+        from testnet12_tb1_edge_booking import observe_sponsor, point
+        from test_testnet12_tb1_isolated_holders import PremineTest
+        origin = PremineTest()
+        origin.setUp()
+        args = fixture()
+        installed = dict(args['installed'], manifestSha256=origin.profile['manifestSha256'],
+                         predecessorPlan=origin.profile['predecessorPlan'])
+        policy = dict(args['policy'], not_before_daa=100, expires_daa=210)
+        address = 'misakadev:sponsor'
+        rows = [dict(r, address=address, utxoEntry=dict(r['utxoEntry'], blockDaaScore=123, isCoinbase=False))
+                for r in args['coins']]
+        listed = {point(row['outpoint']): row['utxoEntry'] for row in rows}
+        tip = '18'*64
+        view = dict(network='devnet-1', timingInput='verified_plan', selectedTip=tip,
+                    tb1BootstrapPlanId=installed['predecessorPlan'], nowDaa=200)
+        locks = []
+        pending = set()
+
+        class Peer:
+            def __init__(self, i):
+                self.i = i
+
+            def call(self, method, args):
+                if method == 'getPalwAcceptanceReads':
+                    return dict(available=True, sink=tip, virtualDaa=201, outpoints=[
+                        dict(outpoint=k, present=True, isCoinbase=False, blockDaaScore=123,
+                             amount=listed[k]['amount'], scriptVersion=0, scriptHex=listed[k]['scriptPublicKey'][4:])
+                        for k in args['outpoints']])
+                return {
+                    'getPalwNodeStatus': dict(genesisHash=installed['genesis'], consensusParamsId=installed['consensusParamsId'],
+                                              consensusScheduleId=installed['consensusScheduleId'], importSessionAvailable=True,
+                                              pruningImportStable=True, importSessionEpoch=self.i),
+                    'getInfo': dict(p2pId=str(self.i), isSynced=True),
+                    'getBlockDagInfo': dict(sink=tip, virtualDaaScore=201, virtualParentHashes=[tip]),
+                    'getPalwFenceSchedule': dict(available=True, found=True, viewJson=json.dumps(view)),
+                    'getPalwProducerFacts': dict(available=True, chainPoint=tip, lockedBondOutpoints=locks),
+                    'getStakeBond': dict(available=False),
+                    'getUtxosByAddresses': dict(entries=rows[::-1]),
+                }[method]
+
+        peers = [Peer(i) for i in range(4)]
+        def observe():
+            return observe_sponsor(peers, origin.wire, installed, address, policy)
+        with patch('testnet12_registrant_observation.index', return_value=(listed, pending)):
+            cut, current, coins = observe()
+            self.assertEqual((cut['matchingPeers'], current, coins), (4, view, rows))
+            locks.append(next(iter(listed)))
+            with self.assertRaises(ValueError):
+                observe()
+            pending.add(locks.pop())
+            with self.assertRaises(ValueError):
+                observe()
+            pending.clear()
+            peers[-1].i = 0
+            with self.assertRaises(ValueError):
+                observe()
+
+    def test_successor_uses_native_edges_even_with_flat_daa(self):
+        from hashlib import sha256
+        from testnet12_tb1_edge_booking import generation_inputs, verified_edge
+        from test_testnet12_tb1_isolated_rules import IsolatedRuleTest
+        import testnet12_tb1_isolated_rules as iso
+
+        args = fixture()
+        trial = IsolatedRuleTest()
+        trial.setUp()
+        services = [dict(args['role'], first_freeze=28+i, max_edges=32+i) for i in range(3)]
+        load = [[0, 1, 2, 3, 4, 5, 6, 7, 0]]*4 + [[1, 2, 3, 4, 5, 6, 7, 8, 0]]
+        windows = [v for n in (269, 285, 288) for v in (n, n+3, 2, 1, *([0]*8))]
+        spec = dict(services=services, restart=dict(normal_until_offset=4, from_offset=8, until_offset=10),
+                    follow_plan=pack('<8s37Q', b'TB1FPL01', 7, *windows).hex())
+        preview = dict(follow_plan=spec['follow_plan'], demand=[load]*3,
+                       edge_commitments=[service_commitment(i, lane, load) for i, lane in enumerate(services)])
+        rules = iso.descriptor(trial.summary, '03'*32, trial.trial, 141, restart=spec['restart'],
+                               edge=verified_edge(spec, preview))
+        installed = dict(args['installed'], predecessorPlan=trial.summary['predecessorPlan'],
+                         tb1Generation=dict(rules=rules, id=iso.isolated_id(rules),
+                                            inputSha256=sha256(iso.canonical(rules)).hexdigest()))
+        shared = dict(network='devnet-1', timingInput='verified_plan', tb1BootstrapPlanId=installed['predecessorPlan'],
+                      commonAdmissionActiveNow=True, nowDaa=200)
+        chosen = dict(assignment='16'*64, authority='17'*64, certificateBlock='18'*64, keysRegistered=4,
+                      serviceFromDaa=200, serviceUntilExclusive=516)
+        previous = dict(shared, selectedTip='10'*64, selectedTipBlueScore=500,
+                        currentGeneration=dict(generation=1, assignment='11'*64, authority='12'*64,
+                                               successor=chosen, stage='RecheckSuccessorStart'))
+        live = dict(generation=2, startBlock='13'*64, successor=None, stage='AwaitingRoleFreeze',
+                    authority=chosen['authority'], assignment=chosen['assignment'], keysRegistered=4,
+                    signingAuthorized=False, roleDeadlineExclusiveDaa=516,
+                    execWindow=dict(jointReadyBlock=None, releaseFromDaa=348))
+        current = dict(shared, selectedTip='14'*64, selectedTipBlueScore=600, currentGeneration=live)
+        details = dict(installed=installed, edge_review=(spec, preview), predecessor=previous,
+                       seat=2, policy=dict(args['policy'], not_before_daa=150, expires_daa=516, drain_until_daa=600),
+                       coins=args['coins'], occupied=[], role_dealers=[1], role_slots=args['funding'][2],
+                       total_cap=40, paid=([(1, 2)], args['paid'][2][2]))
+        def plan(view):
+            return draft(**generation_inputs(current=view, **details))
+        files, fee, _ = plan(current)
+        self.assertEqual(fee['entries'][0]['assignment'], chosen['assignment'])
+        self.assertEqual(fee['entries'][1]['packet'], 'edge-consistent-2-1-2.packet')
+        self.assertEqual(fee['entries'][2]['packet'], 'edge-consistent-1-2-2.packet')
+        self.assertEqual(plan(dict(current, selectedTip='15'*64, selectedTipBlueScore=703)), plan(current))
+        for change in (dict(nowDaa=348), dict(network='testnet-12'), dict(selectedTip=live['startBlock']),
+                       dict(selectedTipBlueScore=499), dict(timingInput='missing')):
+            with self.assertRaises(ValueError):
+                plan(dict(current, **change))
+        for change in (dict(generation=1), dict(authority='21'*64), dict(assignment='22'*64),
+                       dict(keysRegistered=3), dict(stage='RoleExpired')):
+            with self.assertRaises(ValueError):
+                plan(dict(current, currentGeneration=dict(live, **change)))
 
 
 if __name__ == '__main__':

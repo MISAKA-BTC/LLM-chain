@@ -362,15 +362,14 @@ def _preview_balance(manifest, installed, entries, split_history):
                                      split_mode=True, **caps)
 
 
-def observe_unspent(peers, manifest, installed, addresses, *, split_history=None):
-    """Pin four independent devnet reads around the UTXO index and verified TB1 plan."""
+def _observe_cut(peers, manifest, installed, inspect):
+    """Bracket one domain-specific read with the same four import/selection guards."""
     from concurrent.futures import ThreadPoolExecutor
     from paid_devnet_resume import read_view
     require(len(peers) == 4 and len({id(p) for p in peers}) == 4 and installed['network'] == 'devnet-1'
             and installed['genesis'] != tb.GENESIS and installed['build']['privateIntegrationConfig'] is True
-            and installed['manifestSha256'] == sha256(manifest).hexdigest() and manifest.startswith(b'MSKPDV02')
-            and len(addresses) == len(set(addresses)) == 9 and all(a.startswith('misakadev:') for a in addresses),
-            'expected four private observers and nine distinct devnet addresses')
+            and installed['manifestSha256'] == sha256(manifest).hexdigest() and manifest.startswith(b'MSKPDV02'),
+            'expected four private observers on one isolated manifest')
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
     require(tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex() == installed['predecessorPlan'],
             'different isolated bootstrap plan')
@@ -391,8 +390,7 @@ def observe_unspent(peers, manifest, installed, addresses, *, split_history=None
         require(view['network'] == 'devnet-1' and view['timingInput'] == 'verified_plan'
                 and view['selectedTip'] == before[2] and view['tb1BootstrapPlanId'] == installed['predecessorPlan'],
                 'committee and selection differ')
-        data = peer.call('getUtxosByAddresses', {'addresses': addresses})
-        allocation = _preview_balance(manifest, installed, data['entries'], split_history)
+        allocation = inspect(peer, dict(selected=before[2], virtualDaa=before[4]))
         require(before == pin(peer), 'observer changed during inspection')
         return before, view, allocation
 
@@ -402,12 +400,25 @@ def observe_unspent(peers, manifest, installed, addresses, *, split_history=None
             r[0][2:] == rows[0][0][2:] and r[1:] == rows[0][1:] for r in rows),
             'duplicate observer or different isolated selection')
         require(list(pool.map(pin, peers)) == [r[0] for r in rows], 'fleet changed after inspection')
-    point, view, balance = rows[0]
+    point, view, data = rows[0]
     # Preserve identity and import epochs across the entire preview, including
     # a restart that returns to the same tip and parent set.
     sessions = sha256(isolated.canonical([row[0][:2] for row in rows])).hexdigest()
-    return dict(matchingPeers=4, observerSessionsSha256=sessions, selected=point[2], virtualParents=point[3], virtualDaa=point[4],
-                daa=view['nowDaa'], blue=view['selectedTipBlueScore'], allocation=balance,
+    return dict(matchingPeers=4, observerSessionsSha256=sessions, selected=point[2], virtualParents=point[3],
+                virtualDaa=point[4]), view, data
+
+
+def observe_unspent(peers, manifest, installed, addresses, *, split_history=None):
+    """Pin four independent devnet reads around the UTXO index and verified TB1 plan."""
+    require(len(addresses) == len(set(addresses)) == 9 and all(a.startswith('misakadev:') for a in addresses),
+            'expected nine distinct devnet addresses')
+
+    def inspect(peer, _):
+        data = peer.call('getUtxosByAddresses', {'addresses': addresses})
+        return _preview_balance(manifest, installed, data['entries'], split_history)
+
+    cut, view, balance = _observe_cut(peers, manifest, installed, inspect)
+    return dict(cut, daa=view['nowDaa'], blue=view['selectedTipBlueScore'], allocation=balance,
                 preparation=view['bootstrapPreparation']['state'], recovery=view['initialRecovery']['state'],
                 signingAuthorized=False, submitted=False)
 
@@ -467,9 +478,6 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
 
 def check_fee_sources(peer, snapshot, rows, *, split_history=None):
     """Check all non-collateral MSKPDV02 outputs at this cut, without reserving them."""
-    from smol_admission_carriers import point
-    from testnet12_registrant_observation import index
-
     if split_history is None:
         candidates = sorted((r for r in rows if r['outpoint']['index'] >= 40), key=lambda r: r['outpoint']['index'])
         require([r['outpoint']['index'] for r in candidates] == list(range(40, 49)), 'wrong private float indices')
@@ -484,6 +492,13 @@ def check_fee_sources(peer, snapshot, rows, *, split_history=None):
                         == set(range(16)) for txid in children), 'wrong private split outputs')
     require(len({r['address'] for r in candidates}) == 9
             and all(r['address'].startswith('misakadev:') for r in candidates), 'wrong private fee candidates')
+    return _check_inputs(peer, snapshot, candidates, split_history is None)
+
+
+def _check_inputs(peer, snapshot, candidates, premine):
+    from smol_admission_carriers import point
+    from testnet12_registrant_observation import index
+
     sources = [point(r['outpoint']) for r in candidates]
     require(len(set(sources)) == len(sources), 'duplicate fee source')
     locks = peer.call('getPalwProducerFacts', dict(classId='', bondTransactionId='', bondIndex=0, withBond=False))
@@ -501,7 +516,7 @@ def check_fee_sources(peer, snapshot, rows, *, split_history=None):
         expected, key = row['utxoEntry'], point(row['outpoint'])
         require(coin['outpoint'] == key and coin['present'] is True and coin['isCoinbase'] is False
                 and tb.uint(coin['amount']) == expected['amount']
-                and tb.uint(coin['blockDaaScore']) == (expected['blockDaaScore'] if split_history is not None else 0)
+                and tb.uint(coin['blockDaaScore']) == (0 if premine else expected['blockDaaScore'])
                 and coin['blockDaaScore'] <= snapshot['virtualDaa']
                 and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == expected['scriptPublicKey'],
                 'fee output differs from acceptance view')
