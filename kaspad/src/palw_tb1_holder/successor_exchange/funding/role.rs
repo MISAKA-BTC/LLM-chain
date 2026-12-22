@@ -292,7 +292,40 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
-        if super::super::edge_review::selected(native, tip, import, &epoch)?.is_some() {
+        if let Some(projection) = super::super::edge_review::selected(native, tip, import, &epoch)? {
+            if self.edge_outbox.is_empty() || self.current_assignment.is_none_or(|s|
+                !s.matches(epoch.assignment,epoch.activated_at,import)) { return Ok(None); }
+            let Some(seat) = self.selected_seat else { return Ok(None) };
+            let Some(generation) = worker.current_generation(native,tip,import,&epoch)? else { return Ok(None) };
+            if epoch.keys.get(seat).zip(epoch.channels.get(seat)).is_none_or(|(k,c)|!worker.matches_operational_keys(k,c)) {
+                return Err(invalid("selected publication authority changed"));
+            }
+            let publication_generation = native.palw_producer_read_generation_v1();
+            projection.exchange_windows(native,&epoch)?;
+            let Some((_,_,next)) = projection.next_service_clock(native)? else {return Ok(None)};
+            let len = self.edge_outbox.len();
+            let cursor = worker.role_cursor % len;
+            for offset in 0..len {
+                let index = (cursor+offset)%len;
+                worker.role_cursor = index+1;
+                let row = &self.edge_outbox[index];
+                let p = row.purpose().ordinal() as usize;
+                if next[p] != Some(kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status::Pending)
+                    || !row.active(&projection,seat)? { continue; }
+                let name = row.name().to_owned();
+                if ordinary {
+                    if fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,&name)? != Lane::Resident {continue;}
+                } else if fees.named_packets.contains(&(epoch.assignment,name.clone())) {continue;}
+                if continued && !joint_payer::continued(&name,epoch.epoch_number,seat) {continue;}
+                row.recheck(&self.root,Some((epoch.assignment,seat)))?;
+                let packet = row.packet().to_vec();
+                if let Some(tx) = self.fund_role_packet(fees,native,config,tip,import,spent,&protected,
+                    worker_policy,epoch.assignment,&name,packet,publication_generation,
+                    worker.uses_v7_fee_pools().then_some(generation),ordinary)? {
+                    projection.check_view(native)?;
+                    return Ok(Some(tx));
+                }
+            }
             return Ok(None);
         }
         let publication_generation = native.palw_producer_read_generation_v1();

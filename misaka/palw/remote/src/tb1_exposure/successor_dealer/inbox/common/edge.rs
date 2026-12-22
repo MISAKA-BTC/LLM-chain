@@ -5,6 +5,67 @@ use super::*;
 use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection;
 use std::path::PathBuf;
 
+/// A packet can only be constructed by reopening a checked signing group.
+/// A cache entry never replaces the durable original or a retained Ready share.
+pub struct Publication {
+    assignment: Hash64,
+    purpose: RecoveryPurpose,
+    round: Hash64,
+    seat: usize,
+    phase: usize,
+    cut: Hash64,
+    name: String,
+    packet: Vec<u8>,
+    records: std::sync::Arc<signing::Snapshot>,
+    share: Option<(usize, Tb1VssEnd)>,
+}
+
+impl Publication {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn packet(&self) -> &[u8] {
+        &self.packet
+    }
+    pub fn purpose(&self) -> RecoveryPurpose {
+        self.purpose
+    }
+
+    pub fn active(&self, projection: &Projection, seat: usize) -> io::Result<bool> {
+        if self.assignment != projection.receipt().selected.assignment || self.seat != seat {
+            return Ok(false);
+        }
+        let progress = projection.progress();
+        let lane = if self.purpose == RecoveryPurpose::Role {
+            &progress.role
+        } else if let Ok(Some(pair)) = &progress.paid {
+            &pair[self.purpose.ordinal() as usize]
+        } else {
+            return Ok(false);
+        };
+        Ok(lane.publication().is_some_and(|(phase, cut, _)| phase == self.phase && cut.block == self.cut.as_bytes())
+            && projection.round(self.purpose)? == self.round)
+    }
+
+    pub fn recheck(&self, root: &Path, duty: Option<(Hash64, usize)>) -> io::Result<()> {
+        if duty != Some((self.assignment, self.seat)) {
+            return Err(invalid("selected publication lost its seat"));
+        }
+        let dir = root.join(format!("edge-vss-{}", self.round));
+        let meta = std::fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+            return Err(invalid("invalid selected publication directory"));
+        }
+        verify_marker(&dir.with_extension("provisioned"), &self.round.as_bytes())?;
+        self.records.recheck(&dir)?;
+        if let Some((dealer, end)) = self.share {
+            let storage = Zeroizing::new(crate::tb1_exposure::common_keys::read_key(&root.join("common-87-keys/storage.key"))?);
+            ready_output(&dir, self.round, dealer, self.seat, end).read::<1>(&storage)?;
+        }
+        Ok(())
+    }
+}
+
 pub struct Exchange<'a> {
     root: PathBuf,
     epoch: &'a CommonVssEpoch,
@@ -86,6 +147,7 @@ impl<'a> Exchange<'a> {
         storage: &[u8; 32],
         prior: &mut [[Option<Hash64>; 4]; 3],
         ready: &mut [Option<Hash64>; 4],
+        outbox: &mut Vec<Publication>,
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::edge_public::Phase;
         let p = purpose.ordinal() as usize;
@@ -132,6 +194,32 @@ impl<'a> Exchange<'a> {
             current()?;
             let seat = self.seat;
             let mut prepare = || -> io::Result<()> {
+                let mut retain = |group: signing::Group<'_>, share: Option<(usize, Tb1VssEnd)>| -> io::Result<()> {
+                    let packets = group.published(&dir, &key.verification_key)?;
+                    current()?;
+                    let records = std::sync::Arc::new(group.snapshot(&packets));
+                    for (name, packet) in packets {
+                        if let Some(prior) = outbox.iter().find(|v| v.name == name) {
+                            if prior.packet != packet || prior.cut != cut || prior.share != share {
+                                return Err(invalid("selected publication changed during replay"));
+                            }
+                            continue;
+                        }
+                        outbox.push(Publication {
+                            assignment: self.epoch.assignment,
+                            purpose,
+                            round,
+                            seat,
+                            phase: index,
+                            cut,
+                            name,
+                            packet,
+                            records: records.clone(),
+                            share,
+                        });
+                    }
+                    Ok(())
+                };
                 let messages = match index {
                     0 => correction::complaints(round, cut, dealer, seat, inputs(&dir, round, dealer, seat, storage)?),
                     1 if seat == dealer => {
@@ -147,7 +235,7 @@ impl<'a> Exchange<'a> {
                     3 => {
                         let ((row, col), incoming) = inputs(&dir, round, dealer, seat, storage)?;
                         let Some((end, value)) = phase.ready(dealer, seat, &row, &col, &incoming)? else { return Ok(()) };
-                        return PreparedReady {
+                        PreparedReady {
                             native: self.native,
                             tip: self.projection.receipt().selected.state_block,
                             dir: dir.clone(),
@@ -159,16 +247,18 @@ impl<'a> Exchange<'a> {
                             storage,
                             signer: MLDSA87VerificationKey::new(*signer),
                         }
-                        .publish(key, current);
+                        .publish(key, current)?;
+                        let message = ready_body(round, dealer, seat, end)?;
+                        return retain(signing::Group::ready(&format!("{round}-{dealer}-{seat}"), &message), Some((dealer, end)));
                     }
                     _ => return Err(invalid("unknown selected-edge phase")),
                 };
-                signing::Group::correction(format!("vss-{round}-{dealer}-{seat}-{index}"), &messages)?.publish(
-                    &dir,
-                    key,
-                    current,
-                    |_| Ok(()),
-                )
+                let group = signing::Group::correction(format!("vss-{round}-{dealer}-{seat}-{index}"), &messages)?;
+                group.publish(&dir, key, current, |_| Ok(()))?;
+                if messages.is_empty() {
+                    return Ok(());
+                }
+                retain(group, None)
             };
             match prepare() {
                 Ok(()) => {

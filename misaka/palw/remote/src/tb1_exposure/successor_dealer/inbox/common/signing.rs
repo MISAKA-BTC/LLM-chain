@@ -15,6 +15,23 @@ pub(super) struct Group<'a> {
     domain: &'static [u8],
 }
 
+pub(super) struct Snapshot {
+    name: String,
+    records: Vec<(String, Option<Vec<u8>>)>,
+}
+
+impl Snapshot {
+    pub(super) fn recheck(&self, dir: &Path) -> io::Result<()> {
+        let _guard = lock(dir, &self.name)?;
+        for (file, expected) in &self.records {
+            if &optional_file(&dir.join(file), expected.as_ref().map_or(WIDTH, Vec::len))? != expected {
+                return Err(invalid("selected VSS signing records changed"));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl<'a> Group<'a> {
     pub(super) fn ready(id: &str, message: &'a Vec<u8>) -> Self {
         Self {
@@ -160,6 +177,39 @@ impl<'a> Group<'a> {
         current()
     }
 
+    pub(super) fn snapshot(&self, packets: &[(String, Vec<u8>)]) -> Snapshot {
+        let mut records = vec![(format!("reserved-{}", self.name), Some(self.reservation.clone()))];
+        for file in &self.files {
+            records.push((file.clone(), packets.iter().find(|(name, _)| name == file).map(|(_, raw)| raw.clone())));
+        }
+        Snapshot { name: self.name.clone(), records }
+    }
+
+    /// Reopen the entire signed set before offering any member for funding.
+    pub(super) fn published(&self, dir: &Path, key: &MLDSA87VerificationKey) -> io::Result<Vec<(String,Vec<u8>)>> {
+        let _guard = lock(dir, &self.name)?;
+        let recorded = optional_file(&dir.join(format!("reserved-{}",self.name)),self.reservation.len())?;
+        if recorded.as_deref() != Some(self.reservation.as_slice()) {
+            return Err(invalid("selected VSS reservation missing or changed"));
+        }
+        let mut packets = Vec::new();
+        let mut signatures = Vec::new();
+        for (i,file) in self.files.iter().enumerate() {
+            let message = self.messages.get(i);
+            let raw = optional_file(&dir.join(file),message.map_or(0,Vec::len)+WIDTH)?;
+            match (message,raw) {
+                (Some(body),Some(bytes)) if bytes.len()==body.len()+WIDTH && bytes.starts_with(body) => {
+                    signatures.extend_from_slice(&bytes[body.len()..]);
+                    packets.push((file.clone(),bytes));
+                }
+                (None,None) => (),
+                _ => return Err(invalid("incomplete selected VSS publication")),
+            }
+        }
+        self.verify(&signatures,key)?;
+        Ok(packets)
+    }
+
     fn verify(&self, signatures: &[u8], key: &MLDSA87VerificationKey) -> io::Result<()> {
         for (message, bytes) in self.messages.iter().zip(signatures.chunks_exact(WIDTH)) {
             let signature = MLDSA87Signature::new(bytes.try_into().map_err(|_| invalid("incorrect common VSS signature width"))?);
@@ -209,6 +259,8 @@ mod tests {
             )
             .unwrap();
         let original = fs::read(&packet).unwrap();
+        assert_eq!(group.published(dir, &key.verification_key).unwrap(), vec![("ready-packet-a-0-1".to_owned(), original.clone())]);
+        assert!(group.published(dir, &other.verification_key).is_err());
         assert_eq!(fs::read(&reserved).unwrap(), message);
         reuse(&group, dir, &key.verification_key).unwrap();
         assert_eq!(fs::read(&packet).unwrap(), original);
@@ -216,6 +268,7 @@ mod tests {
         let fork = vec![3, 2, 1];
         assert!(reuse(&Group::ready("a-0-1", &fork), dir, &key.verification_key).is_err());
         fs::remove_file(&reserved).unwrap();
+        assert!(group.published(dir, &key.verification_key).is_err());
         assert!(reuse(&group, dir, &key.verification_key).is_err());
         assert!(reuse(&Group::ready("a-0-1", &fork), dir, &key.verification_key).is_err());
         assert!(!reserved.exists());
@@ -241,11 +294,17 @@ mod tests {
         group.publish(dir, &key, || Ok(()), |_| Ok(())).unwrap();
         // Existing deployments have only the reservation and signed packets.
         fs::remove_file(dir.join("attempted-vss-test")).unwrap();
+        let packets = group.published(dir, &key.verification_key).unwrap();
+        assert_eq!(packets.len(), messages.len());
+        let snapshot = group.snapshot(&packets);
+        snapshot.recheck(dir).unwrap();
         reuse(&group, dir, &key.verification_key).unwrap();
         let reordered = [vec![2], vec![1], vec![3]];
         let changed = Group::correction("vss-test".into(), &reordered).unwrap();
         assert!(reuse(&changed, dir, &key.verification_key).is_err());
         fs::remove_file(dir.join("vss-test-0.packet")).unwrap();
+        assert!(snapshot.recheck(dir).is_err());
+        assert!(group.published(dir, &key.verification_key).is_err());
         assert!(reuse(&group, dir, &key.verification_key).is_err());
         fs::remove_file(dir.join("reserved-vss-test")).unwrap();
         // Only old higher indexes exist. Even a shorter new batch cannot sign.

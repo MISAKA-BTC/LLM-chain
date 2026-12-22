@@ -183,6 +183,7 @@ pub(super) struct Exchange {
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
+    edge_outbox: Vec<misaka_palw_remote::tb1_exposure::successor_dealer::common::edge::Publication>,
     edge_scope: Option<(Hash64, Option<Hash64>)>,
     selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
@@ -313,6 +314,7 @@ impl Exchange {
             root: root.into(),
             listener,
             current_assignment: None,
+            edge_outbox: Vec::new(),
             edge_scope: None,
             selected_seat: None,
             mining_cursor: None,
@@ -344,6 +346,7 @@ impl Exchange {
     }
 
     fn standby(&mut self) {
+        self.edge_outbox.clear();
         self.selected_seat = None;
         self.last_ballot_tip = None;
         self.ballot = None;
@@ -857,9 +860,26 @@ impl Exchange {
             // The old public-phase, ballot, freeze and release routines all
             // use exact Blue deadlines. They cannot sign on this branch.
             let mut outcome = Ok(());
+            // A detached cut invalidates its outbox and completion flags together.
+            for purpose in RecoveryPurpose::ORDERED {
+                let p = purpose.ordinal() as usize;
+                let lane = match purpose {
+                    RecoveryPurpose::Role => Some(&projection.progress().role),
+                    _ => projection.progress().paid.as_ref().ok().and_then(|v|v.as_ref()).map(|pair| &pair[p]),
+                };
+                let active = lane.and_then(|v| v.publication()).map(|(i,h,_)|(i,Hash64::from_bytes(h.block)));
+                for (i, flags) in self.common_public_cuts[p].iter_mut().enumerate()
+                    .chain(std::iter::once((3,&mut self.ready_cuts[p]))) {
+                    for flag in flags {
+                        if flag.is_some_and(|id| active != Some((i,id))) { *flag = None; }
+                    }
+                }
+            }
+            let mut keep = self.edge_outbox.iter().map(|v| v.active(projection, slot)).collect::<io::Result<Vec<_>>>()?.into_iter();
+            self.edge_outbox.retain(|_| keep.next().unwrap_or(false));
             for purpose in [RecoveryPurpose::Role, RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
                 let p = purpose.ordinal() as usize;
-                let step = session.publish(purpose, &key, &storage, &mut self.common_public_cuts[p], &mut self.ready_cuts[p]);
+                let step = session.publish(purpose, &key, &storage, &mut self.common_public_cuts[p], &mut self.ready_cuts[p], &mut self.edge_outbox);
                 outcome = outcome.and(step);
             }
             (session.deadlines(), outcome.and(edge_review::observe(native, projection, status.epoch)), [None; 3])

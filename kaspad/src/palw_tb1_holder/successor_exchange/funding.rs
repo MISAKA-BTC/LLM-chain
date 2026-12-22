@@ -1122,7 +1122,11 @@ impl Exchange {
     // scopes. Restarting or selecting another scope cannot reset this budget.
     pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
         let duty = self.current_assignment.map(|s| s.assignment).zip(self.selected_seat);
-        check_funded_ready(&self.root, duty, &tx.payload)?;
+        if let Some(publication) = self.edge_outbox.iter().find(|item|item.packet()==tx.payload.as_slice()) {
+            publication.recheck(&self.root, duty)?;
+        } else {
+            check_funded_ready(&self.root, duty, &tx.payload)?;
+        }
         let additional = self.additional_successor.as_ref().and_then(|s| s.active.as_ref()).map(|(_, fees)| fees);
         for fees in self.fees.iter().chain(additional) {
             if let Some(policy) = &fees.policy {
