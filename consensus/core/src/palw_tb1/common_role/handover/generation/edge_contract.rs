@@ -116,10 +116,10 @@ fn check_funding(base: u64, funding: &Funding<'_>, fixed: usize) -> Result<(), E
     Ok(())
 }
 
-fn commit(book: &mut Book, base: u64, funding: Funding<'_>, mut slots: Vec<Slot>) -> Result<(), Error> {
+fn commit(book: &mut Book, base: u64, room: [u64; 9], funding: Funding<'_>, mut slots: Vec<Slot>) -> Result<(), Error> {
     check_funding(base, &funding, slots.len())?;
     slots.extend_from_slice(funding.duties);
-    book.reserve(funding.owner, &slots, funding.coins).map_err(Error::Booking)
+    book.reserve_from(funding.owner, &slots, funding.coins, plus(base, 1)?, room).map_err(Error::Booking)
 }
 
 fn check_paid_windows(base: u64, paid: &Paid<'_>, exec_ready: u64, panel_ready: u64) -> Result<(), Error> {
@@ -152,13 +152,13 @@ fn check_service_windows(
     Ok(())
 }
 
-fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> Result<[Cuts; 2], Error> {
+fn reserve_paid(book: &mut Book, origin: Header, base: u64, room: [u64; 9], paid: Paid<'_>) -> Result<[Cuts; 2], Error> {
     let mut slots = Vec::new();
     let (exec, exec_ready) = prepare(origin, base, &paid.exec, &mut slots)?;
     let (panel, panel_ready) = prepare(origin, base, &paid.panel, &mut slots)?;
     check_paid_windows(base, &paid, exec_ready, panel_ready)?;
     slots.extend(paid.follow_on);
-    commit(book, base, paid.funding, slots)?;
+    commit(book, base, room, paid.funding, slots)?;
     Ok([exec, panel])
 }
 
@@ -187,6 +187,7 @@ fn storage_room(
     Ok(all_slots.zip(all_coins).is_some_and(|(s, c)| sized(2, s, c)))
 }
 
+#[cfg(test)]
 fn begin(
     book: &mut Book,
     origin: Header,
@@ -195,13 +196,25 @@ fn begin(
     funding: Funding<'_>,
     paid: Option<Paid<'_>>,
 ) -> Result<Progress, Error> {
+    begin_limited(book, origin, base, role, funding, paid, [u64::MAX; 9])
+}
+
+fn begin_limited(
+    book: &mut Book,
+    origin: Header,
+    base: u64,
+    role: Service,
+    funding: Funding<'_>,
+    paid: Option<Paid<'_>>,
+    room: [u64; 9],
+) -> Result<Progress, Error> {
     if !book.exclusive_marker_limit() {
         return Err(Error::Invalid);
     }
     let mut slots = Vec::new();
     let (role, _) = prepare(origin, base, &role, &mut slots)?;
-    commit(book, base, funding, slots)?;
-    let paid = paid.map(|p| reserve_paid(book, origin, base, p)).transpose();
+    commit(book, base, room, funding, slots)?;
+    let paid = paid.map(|p| reserve_paid(book, origin, base, room, p)).transpose();
     Ok(Progress { role, paid })
 }
 
@@ -215,6 +228,7 @@ fn project(
     role: Service,
     funding: Funding<'_>,
     paid: Option<Paid<'_>>,
+    room: [u64; 9],
 ) -> Result<Progress, Error> {
     if funding.owner != accepted.selected.assignment.as_bytes() {
         return Err(Error::Invalid);
@@ -225,7 +239,7 @@ fn project(
         blue: accepted.accepting_blue,
         daa: accepted.accepting_daa,
     };
-    begin(book, origin, base, role, funding, paid)
+    begin_limited(book, origin, base, role, funding, paid, room)
 }
 
 #[cfg(test)]

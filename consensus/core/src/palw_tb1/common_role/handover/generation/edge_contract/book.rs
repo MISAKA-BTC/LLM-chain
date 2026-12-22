@@ -83,6 +83,14 @@ impl Book {
     }
 
     pub fn reserve(&mut self, owner: Id, slots: &[Slot], coins: &[(Id, u32)]) -> Result<(), Error> {
+        self.reserve_from(owner, slots, coins, 0, self.cap)
+    }
+
+    /// Apply the live ceiling only from the first future edge. Historical
+    /// slots remain byte-identical, including intervals crossing the cut.
+    pub(super) fn reserve_from(
+        &mut self, owner: Id, slots: &[Slot], coins: &[(Id, u32)], first: u64, room: [u64; 9],
+    ) -> Result<(), Error> {
         if self.owners.contains_key(&owner) {
             return Err(Error::OwnerUsed);
         }
@@ -91,7 +99,7 @@ impl Book {
         if self.owners.len() >= MAX_OWNERS || slots.len() > MAX_SLOTS - self.slots || coins.len() > MAX_COINS - self.coins.len() {
             return Err(Error::Limit);
         }
-        if slots.is_empty() || slots.iter().any(|s| s.start >= s.end || s.load == [0; 9]) {
+        if slots.is_empty() || slots.iter().any(|s| s.start < first || s.start >= s.end || s.load == [0; 9]) {
             return Err(Error::InvalidSlot);
         }
         let mut incoming = BTreeSet::new();
@@ -105,7 +113,8 @@ impl Book {
         let mut events = Vec::with_capacity(2 * count);
         let prior = self.owners.values().flatten().flat_map(|batch| batch.slots.iter());
         for slot in prior.chain(slots.iter()) {
-            events.push((slot.start, true, &slot.load));
+            if slot.end <= first { continue; }
+            events.push((slot.start.max(first), true, &slot.load));
             events.push((slot.end, false, &slot.load));
         }
         // End before start at an equal boundary. Process each delta directly
@@ -120,7 +129,7 @@ impl Book {
                     used[axis].checked_sub(load[axis])
                 }
                 .ok_or(Error::Overflow)?;
-                if used[axis] > self.cap[axis] {
+                if used[axis] > self.cap[axis].min(room[axis]) {
                     return Err(Error::Capacity { edge, axis });
                 }
             }

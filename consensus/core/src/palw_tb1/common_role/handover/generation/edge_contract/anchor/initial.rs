@@ -142,7 +142,7 @@ fn read(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Re
     Ok((anchor, terms, certificate))
 }
 
-fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+pub(super) fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
     let mut result = None;
     native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
         if result.is_some() || state.last_point().is_none_or(|p| p.block != block) {

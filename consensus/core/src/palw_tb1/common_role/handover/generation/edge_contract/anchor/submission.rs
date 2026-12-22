@@ -63,13 +63,17 @@ impl Projection {
         budget.finish()
     }
 
-    /// Timing only. The caller authenticates receipts, limits and occupancy
-    /// against this same view. Never extrapolate past the last verified edge.
-    pub fn check_follow_on_clock(
+    /// Reopen the live booking and the native marker calendar at the same
+    /// parent. The caller authenticates receipts and supplies actual candidate
+    /// header scores and ordinary I/O and transport from the same template.
+    /// A successful check grants no signing or spending authority.
+    pub fn check_follow_on_candidate(
         &self,
         native: &dyn ConsensusApi,
         stage: follow::Stage,
+        candidate_blue: u64,
         candidate_daa: u64,
+        background: [u64; 2],
         occupied: bool,
         seen: &follow::Seen,
         limits: &follow::Limits,
@@ -120,7 +124,24 @@ impl Projection {
             daa: self.receipt.selected.state_daa,
         };
         let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, &limits).map_err(|_| invalid())?;
+        let slot = match stage {
+            follow::Stage::Original => slots[0],
+            follow::Stage::G14 => slots[1],
+            follow::Stage::Final => slots[2],
+        };
+        let tip = self.receipt.selected.state_block;
+        let free = super::initial::at(native, tip, tip, |state| {
+            if state.state_root() != self.receipt.selected.state_root {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            state.tb1_reopen_edge_booking(self)?;
+            let [marker, bytes, compute, transient, storage, verify, io, transport, _] = slot.load;
+            state.tb1_conditional_packet_room(
+                candidate_blue, candidate_daa, [marker, bytes, compute, transient, storage, verify], io, transport, background,
+            )
+        })?;
         current()?;
+        if !free { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(edge)
     }
 }

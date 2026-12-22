@@ -245,7 +245,7 @@ fn replay_must_recheck_stored_paid_windows_after_reconstructing_the_prior_book()
     prepare(header(0), 0, &p.exec, &mut slots).unwrap();
     prepare(header(0), 0, &p.panel, &mut slots).unwrap();
     slots.extend([slot(110), slot(121), slot(122)]);
-    commit(&mut saved, 0, p.funding, slots).unwrap();
+    commit(&mut saved, 0, [u64::MAX; 9], p.funding, slots).unwrap();
     assert!(saved.check_recorded_windows(ROLE, 0, terms).is_err());
     let (mut scratch, funding, job) = saved.replay_inputs(ROLE, terms).unwrap();
     let replayed = begin(&mut scratch, header(0), 0, terms.role, funding, job).unwrap();
@@ -365,4 +365,42 @@ fn scheduled_slice_is_reusable_at_the_exact_release_edge() {
     assert_eq!(service_partition(0, [2; 6], 2, &role, Some(&p)), Ok(true));
     role.lane.start_edges -= 1;
     assert_eq!(service_partition(0, [2; 6], 2, &role, Some(&p)), Ok(false));
+}
+
+#[test]
+fn selected_supply_checks_every_axis_and_preserves_role_when_paid_is_too_large() {
+    for axis in 0..9 {
+        let mut book = empty();
+        let mut cap = [500_000; 9];
+        cap[axis] = 1;
+        let mut p = paid();
+        // An independent duty outside all other windows.
+        let mut extra = slot(400);
+        extra.load[axis] = 2;
+        let duties = [extra];
+        p.funding.duties = &duties;
+        let result = begin_limited(&mut book, header(0), 0, service(40, 140, 142, 90), role(), Some(p), cap);
+        let progress = result.unwrap();
+        assert!(progress.paid.is_err());
+        assert!(book.contains(ROLE));
+        assert!(!book.contains(PAID));
+    }
+}
+
+#[test]
+fn selected_supply_rechecks_live_tails_but_preserves_expired_history() {
+    let mut book = empty();
+    let cap = [1; 9];
+    let mut past = slot(2);
+    past.load[1] = 9;
+    let mut live = slot(5);
+    live.end = 10;
+    live.load[0] = 0;
+    book.reserve(id(1), &[past, live], &[]).unwrap();
+    let prior = book.clone();
+    assert!(book.reserve_from(id(2), &[slot(8)], &[], 8, cap).is_err());
+    assert_eq!(book, prior);
+    book.reserve_from(id(2), &[slot(10)], &[], 8, cap).unwrap();
+    assert!(book.contains(id(1)));
+    assert_eq!(Book::decode(&book.encode()).unwrap(), book);
 }

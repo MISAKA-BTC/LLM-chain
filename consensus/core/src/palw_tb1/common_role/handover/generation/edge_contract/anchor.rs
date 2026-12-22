@@ -453,10 +453,10 @@ fn replay_lanes(
     let base = prefix.base_edge;
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
-    let (receipt, opening, (previous, partition)) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
+    let (receipt, opening, (previous, partition, supply)) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
         let previous = state.tb1_edge_predecessor(pred, checkpoint.book())?;
         let room = crate::palw_tb1::stage_capacity::successor_room(params, state, assignment)?;
-        Ok((previous, room))
+        Ok((previous, room, state.tb1_edge_supply(params)?))
     })?;
     if ordinal(params, native, tip, receipt.selected.predecessor, previous, receipt.selected.handover_block)? != base {
         return Err(invalid());
@@ -485,7 +485,7 @@ fn replay_lanes(
         return Err(invalid());
     }
     let mut book = checkpoint.book().clone();
-    let mut progress = super::project(&mut book, &receipt, base, role, funding, paid).map_err(|_| invalid())?;
+    let mut progress = super::project(&mut book, &receipt, base, role, funding, paid, supply).map_err(|_| invalid())?;
     if rejected {
         progress.paid = Err(super::Error::Invalid);
     }
