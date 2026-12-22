@@ -742,6 +742,55 @@ impl Projection {
         Ok(Hash64::from_bytes(hash.finalize().into()))
     }
 
+    /// Authenticate a live, persisted reservation before opening the private
+    /// exchange. A projected admission (including an unsigned rehearsal) is
+    /// insufficient. Order is EXEC, PANEL, ROLE. Each tuple is the scoped
+    /// round, first selected cut ordinal and exclusive release DAA.
+    pub fn exchange_windows(
+        &self, native: &dyn ConsensusApi,
+        epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+    ) -> io::Result<[Option<(Hash64, u64, u64)>; 3]> {
+        self.check_view(native)?;
+        let selected = self.receipt.selected;
+        let tip = selected.state_block;
+        if self.admission_generation.is_some() || epoch.assignment != selected.assignment
+            || epoch.epoch_number != selected.generation || epoch.activated_at != selected.handover_block
+            || epoch.authority_id != Some(selected.authority) || !epoch.authenticated_at(native, tip)? {
+            return Err(invalid());
+        }
+        let mut confirmed = false;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if confirmed || state.state_root() != selected.state_root { return Err(invalid()); }
+            state.tb1_reopen_edge_booking(self)?;
+            let original = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+            if original.keys != epoch.keys || original.channels != epoch.channels || original.key_blocks != epoch.key_blocks
+                || original.assignment != epoch.assignment || original.authority_id != epoch.authority_id {
+                return Err(invalid());
+            }
+            confirmed = true;
+            Ok(())
+        })?;
+        if !confirmed { return Err(invalid()); }
+        let mut windows = [None; 3];
+        for purpose in RecoveryPurpose::ORDERED {
+            let p = purpose.ordinal() as usize;
+            let cuts = if purpose == RecoveryPurpose::Role {
+                &self.progress.role
+            } else if let Ok(Some(pair)) = &self.progress.paid {
+                &pair[p]
+            } else {
+                continue;
+            };
+            let lane = self.terms[p].ok_or_else(invalid)?.lane;
+            if lane.release_daa != epoch.plan.rounds[p].release_from_daa { return Err(invalid()); }
+            if cuts.exchange_open(selected.state_daa, lane.release_daa) {
+                windows[p] = Some((self.round(purpose)?, lane.start_edges, lane.release_daa));
+            }
+        }
+        self.check_view(native)?;
+        Ok(windows)
+    }
+
     /// Review the native template clock without inventing a block ID.
     /// This is timing only, before template occupancy and signing checks.
     pub fn next_service_clock(&self, native: &dyn ConsensusApi) -> io::Result<Option<(u64, u64, [Option<super::Status>; 3])>> {

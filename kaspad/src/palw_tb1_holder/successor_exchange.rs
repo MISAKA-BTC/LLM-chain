@@ -183,6 +183,7 @@ pub(super) struct Exchange {
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
+    edge_scope: Option<(Hash64, Option<Hash64>)>,
     selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
     close_cursors: std::collections::BTreeMap<(Hash64, u64), Hash64>,
@@ -312,6 +313,7 @@ impl Exchange {
             root: root.into(),
             listener,
             current_assignment: None,
+            edge_scope: None,
             selected_seat: None,
             mining_cursor: None,
             close_cursors: Default::default(),
@@ -778,17 +780,23 @@ impl Exchange {
         let Some(RoleSource::Common(ref epoch)) = active else { return Ok(()) };
         // This dispatch precedes the operational key, custody preparation,
         // signed VSS, handover ballot and release paths for this assignment.
-        match edge_review::selected(native, tip, status.epoch, epoch) {
-            Ok(None) => (),
-            Ok(Some(projection)) => {
-                self.standby();
-                PollTiming::mark(timing, "selected-edge-review");
-                return edge_review::observe(native, &projection, status.epoch);
-            }
+        let edge = match edge_review::selected(native, tip, status.epoch, epoch) {
+            Ok(value) => value,
             Err(error) => {
                 self.standby();
                 return Err(error);
             }
+        };
+        // Selected-child identity can change even when the handover block
+        // and assignment are unchanged. Never carry completion bits across it.
+        let scope = edge.as_ref().map(|projection| -> io::Result<_> {
+            let paid = matches!(projection.progress().paid, Ok(Some(_)));
+            Ok((projection.round(RecoveryPurpose::Role)?,
+                paid.then(|| projection.round(RecoveryPurpose::Exec)).transpose()?))
+        }).transpose()?;
+        if self.edge_scope != scope {
+            self.standby();
+            self.edge_scope = scope;
         }
         let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
             epoch.authenticated_at(native, tip)?
@@ -823,9 +831,15 @@ impl Exchange {
             || !self.current_assignment.is_some_and(|s| s.matches(epoch.assignment, epoch.activated_at, status.epoch));
         // A new process can reuse custody, but cannot measure the original
         // start of an already provisioned assignment with its own clock.
-        let resumed = beginning && !matches!(std::fs::symlink_metadata(common::directory(&self.root, epoch)),
+        let resumed = edge.is_none() && beginning && !matches!(std::fs::symlink_metadata(common::directory(&self.root, epoch)),
             Err(e) if e.kind() == io::ErrorKind::NotFound);
-        common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
+        let exchange = if let Some(projection) = &edge {
+            PollTiming::mark(timing, "selected-edge-exchange");
+            Some(common::edge::Exchange::open(&self.root, native, epoch, projection, slot, &storage)?)
+        } else {
+            common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
+            None
+        };
         handover_votes::current(native, tip, status.epoch)?;
         if beginning && self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation()) {
             kaspa_core::info!("[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
@@ -836,81 +850,88 @@ impl Exchange {
             for history in &mut self.transfer_history { history.interrupted = true; }
         }
         let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
-        let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
-        if self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation())
-            && let Some(start) = self.current_assignment
-        {
-            // First selected observation at or after each cut. Its elapsed
-            // duration is an upper bound, even if no exchange ever finished.
-            for (p, window) in open.iter().enumerate() {
-                if window.is_some() { continue; }
-                let Some(stats) = self.routes.observe_cut(p) else { continue };
-                let history = self.transfer_history[p];
-                let previous = history.last_tip.unwrap_or(start.tip);
-                let interrupted = history.interrupted
-                    || (previous != tip && !matches!(native.is_chain_ancestor_of(previous, tip), Ok(true)))
-                    || handover_votes::current(native, tip, status.epoch).is_err();
-                let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
-                kaspa_core::info!(
-                    "[palw-tb1-holder] VSS window observed assignment={} seat={slot} purpose={} tip={tip} blue={} daa={} import={} elapsed_ms={} exchange_cut_blue={} release_from_daa={} completed={completed} attempted={} timeouts={} missing_rows={} interrupted={interrupted}",
-                    start.assignment, RecoveryPurpose::ORDERED[p].name(), head.blue_score, head.daa_score, status.epoch,
-                    start.observed.elapsed().as_millis(), cuts[p].0, cuts[p].1, stats.attempted, stats.timeouts, stats.missing_rows,
-                );
-            }
-        }
-        if epoch.uses_authenticated_policy(self.authenticated_policy)?
-            && let Some(generation) = native.palw_producer_read_generation_v1()
-            && self.last_ballot_tip != Some((tip, status.epoch, generation))
-        {
-            self.ballot = None;
-            match self.prepare_handover_vote(native, tip, status.epoch, generation, epoch, slot, &key) {
-                Ok(ballot) => {
-                    self.last_ballot_tip = Some((tip, status.epoch, generation));
-                    self.ballot = ballot;
+        let current = || handover_votes::current(native, tip, status.epoch);
+        let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
+            epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
+        let (open, result, closes) = if let (Some(session), Some(projection)) = (&exchange, &edge) {
+            // The old public-phase, ballot, freeze and release routines all
+            // use exact Blue deadlines. They cannot sign on this branch.
+            (session.deadlines(), edge_review::observe(native, projection, status.epoch), [None; 3])
+        } else {
+            let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
+            if self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation())
+                && let Some(start) = self.current_assignment
+            {
+                // First selected observation at or after each cut. Its elapsed
+                // duration is an upper bound, even if no exchange ever finished.
+                for (p, window) in open.iter().enumerate() {
+                    if window.is_some() { continue; }
+                    let Some(stats) = self.routes.observe_cut(p) else { continue };
+                    let history = self.transfer_history[p];
+                    let previous = history.last_tip.unwrap_or(start.tip);
+                    let interrupted = history.interrupted
+                        || (previous != tip && !matches!(native.is_chain_ancestor_of(previous, tip), Ok(true)))
+                        || handover_votes::current(native, tip, status.epoch).is_err();
+                    let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
+                    kaspa_core::info!(
+                        "[palw-tb1-holder] VSS window observed assignment={} seat={slot} purpose={} tip={tip} blue={} daa={} import={} elapsed_ms={} exchange_cut_blue={} release_from_daa={} completed={completed} attempted={} timeouts={} missing_rows={} interrupted={interrupted}",
+                        start.assignment, RecoveryPurpose::ORDERED[p].name(), head.blue_score, head.daa_score, status.epoch,
+                        start.observed.elapsed().as_millis(), cuts[p].0, cuts[p].1, stats.attempted, stats.timeouts, stats.missing_rows,
+                    );
                 }
-                Err(e) => {
-                    if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                        kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
-                        self.last_warning = Some(Instant::now());
+            }
+            if epoch.uses_authenticated_policy(self.authenticated_policy)?
+                && let Some(generation) = native.palw_producer_read_generation_v1()
+                && self.last_ballot_tip != Some((tip, status.epoch, generation))
+            {
+                self.ballot = None;
+                match self.prepare_handover_vote(native, tip, status.epoch, generation, epoch, slot, &key) {
+                    Ok(ballot) => {
+                        self.last_ballot_tip = Some((tip, status.epoch, generation));
+                        self.ballot = ballot;
+                    }
+                    Err(e) => {
+                        if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                            kaspa_core::warn!("[palw-tb1-holder] successor authorization: {e}");
+                            self.last_warning = Some(Instant::now());
+                        }
                     }
                 }
             }
-        }
-        PollTiming::mark(timing, "common-public-phases");
-        let result = self.prepare_common_public_phases(native, tip, status.epoch, &head, epoch, slot, &key, &storage);
-        let directory = common::directory(&self.root, epoch);
-        let purpose = RecoveryPurpose::Role;
-        let index = purpose.ordinal() as usize;
-        let schedule = &epoch.plan.rounds[index];
-        let round = epoch.round_ref(purpose);
-        if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
-            && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
-            && self.released[index] != Some(freeze.block)
-            && let Some((round, close, packet)) = self.common_journals.release(
-                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
-            |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
-        {
-            let name = release_packets::name(round, close, slot);
-            retain_once(&directory, &name, &packet)?;
-            self.released[index] = Some(close);
-        }
-        PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
-        let current = || handover_votes::current(native, tip, status.epoch);
-        PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
-            epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
-        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
-        let mut result = result.and(freeze);
-        if let Some(ballot) = &self.ballot
-            && let Some((parent, import, generation)) = self.last_ballot_tip
-            && (parent, import) == (tip, status.epoch)
-        {
-            let check_vote = || Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa);
-            result = result.and(timing::timed("handover_vote_exchange_us", ||
-                self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
-        }
-        let closes = self.relay_closes(native, tip, epoch, false)?;
-        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
+            PollTiming::mark(timing, "common-public-phases");
+            let result = self.prepare_common_public_phases(native, tip, status.epoch, &head, epoch, slot, &key, &storage);
+            let directory = common::directory(&self.root, epoch);
+            let purpose = RecoveryPurpose::Role;
+            let index = purpose.ordinal() as usize;
+            let schedule = &epoch.plan.rounds[index];
+            let round = epoch.round_ref(purpose);
+            if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
+                && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
+                && self.released[index] != Some(freeze.block)
+                && let Some((round, close, packet)) = self.common_journals.release(
+                    native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
+                |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
+            {
+                let name = release_packets::name(round, close, slot);
+                retain_once(&directory, &name, &packet)?;
+                self.released[index] = Some(close);
+            }
+            PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
+            PollTiming::mark(timing, "common-freeze-vote-release-relay");
+            let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
+            let mut result = result.and(freeze);
+            if let Some(ballot) = &self.ballot
+                && let Some((parent, import, generation)) = self.last_ballot_tip
+                && (parent, import) == (tip, status.epoch)
+            {
+                let check_vote = || Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa);
+                result = result.and(timing::timed("handover_vote_exchange_us", ||
+                    self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
+            }
+            let closes = self.relay_closes(native, tip, epoch, false)?;
+            result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
+            (open, result, closes)
+        };
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
         let mut socket = None;
@@ -929,7 +950,10 @@ impl Exchange {
         };
         let next = if incoming.is_none() {
             self.routes.select(Instant::now(), slot, &self.done, open, |p, dealer| {
-                common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage)
+                match &exchange {
+                    Some(session) => session.cross_available(p, dealer, &storage),
+                    None => common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage),
+                }
             }, || accept(None))?
         } else {
             None
@@ -974,6 +998,9 @@ impl Exchange {
             }
             if &header == release_packets::ORIGINAL_TAG || &header == freeze_votes::ORIGINAL_TAG {
                 return result.and(self.receive_original_packet(native, (tip, status.epoch), stream, &header == freeze_votes::ORIGINAL_TAG));
+            }
+            if exchange.is_some() && (&header == release_packets::TAG || &header == freeze_votes::TAG || &header == handover_votes::TAG) {
+                return Err(io::ErrorKind::WouldBlock.into());
             }
             if &header == release_packets::TAG {
                 return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,&closes));
@@ -1045,9 +1072,13 @@ impl Exchange {
             }
             handover_votes::current(native, now, status.epoch)
         };
-        misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
-            &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream), live_route,
-        )?;
+        if let Some(session) = &exchange {
+            session.transfer(p, phase.checked_sub(1), sender, r, keys, &local, &storage, &mut self.routes.socket(index, &mut stream))?;
+        } else {
+            misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
+                &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream), live_route,
+            )?;
+        }
         // Both endpoints observe the same directed transfer. Incoming peers
         // occupy lower peer indexes, which the outgoing scheduler never scans.
         let route = local_route_index(slot, p, sender, r, phase);
@@ -1072,8 +1103,11 @@ impl Exchange {
                 // rolls back an acknowledged and persisted private transfer.
                 let same_view = start.import_epoch == status.epoch
                     && handover_votes::current(native, completion_tip, status.epoch).is_ok();
-                let within_window = completion.blue_score < schedule.vss_and_freeze_blue[0]
-                    && completion.daa_score < schedule.release_from_daa;
+                let within_window = if exchange.is_some() {
+                    completion_tip == tip && open[p].is_some()
+                } else {
+                    completion.blue_score < schedule.vss_and_freeze_blue[0] && completion.daa_score < schedule.release_from_daa
+                };
                 let transfers_contiguous = !self.transfer_history[p].interrupted;
                 let sample_usable = transfers_contiguous && same_view && on_branch && within_window;
                 kaspa_core::info!(

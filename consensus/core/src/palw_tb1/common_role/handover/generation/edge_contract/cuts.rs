@@ -64,6 +64,12 @@ impl Cuts {
         Ok(status)
     }
 
+    /// Private exchange is exclusive of the first selected phase header.
+    /// A Blue jump alone does not consume a selected edge.
+    pub(super) fn exchange_open(&self, daa: u64, release: u64) -> bool {
+        self.status() == Status::Pending && self.edges() < self.ordinals[0] && self.phases[0].is_none() && daa < release
+    }
+
     /// Earlier phase anchors are needed to verify messages before freeze.
     /// A failed run retains its observed prefix for diagnosis only.
     pub fn phase_positions(&self) -> [Option<Header>; 5] {
@@ -129,6 +135,18 @@ mod tests {
             assert_eq!(cuts.advance(row(i), false), Ok(Status::Pending));
             assert_eq!(cuts.positions(), None);
         }
+    }
+
+    #[test]
+    fn exchange_stops_at_the_selected_cut_or_original_release() {
+        let mut cuts = new(lane());
+        prefix(&mut cuts, 1, 1);
+        assert!(cuts.exchange_open(40, 46));
+        assert!(!cuts.exchange_open(46, 46));
+        prefix(&mut cuts, 2, 2);
+        assert!(!cuts.exchange_open(41, 46));
+        cuts.rewind(row(1)).unwrap();
+        assert!(cuts.exchange_open(40, 46));
     }
 
     #[test]

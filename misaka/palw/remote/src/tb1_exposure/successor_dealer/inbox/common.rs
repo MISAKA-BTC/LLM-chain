@@ -1,5 +1,6 @@
 //! Common-duty private exchange: immutable encrypted records scoped to the assigned cohort and purpose.
 use super::*;
+pub mod edge;
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 use kaspa_consensus_core::{
     Hash64,
