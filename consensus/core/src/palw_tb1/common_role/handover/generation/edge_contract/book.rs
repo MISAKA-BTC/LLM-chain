@@ -5,6 +5,8 @@
 //! earlier one. The caller owns the branch snapshot and release authority.
 //! Bounds below limit this in-memory trial, not network policy.
 
+pub mod branch;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = [u8; 64];

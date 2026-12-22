@@ -332,6 +332,7 @@ fn stable(native: &dyn ConsensusApi, tip: Hash64) -> io::Result<u64> {
 #[derive(Debug)]
 pub struct Projection {
     receipt: AcceptedHandover,
+    before: super::book::branch::Snapshot,
     book: super::Book,
     progress: super::Progress,
     terms: [Option<super::Service>; 3],
@@ -347,17 +348,22 @@ pub fn replay(
     native: &dyn ConsensusApi,
     tip: Hash64,
     assignment: Hash64,
-    checkpoint: (Hash64, &super::Book, u64),
+    checkpoint: super::book::branch::Snapshot,
     role: super::Service,
     funding: super::Funding<'_>,
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
     let epoch = stable(native, tip)?;
-    let (child, prior, base) = checkpoint;
+    let prefix = checkpoint.prefix();
+    let child = Hash64::from_bytes(prefix.accepting_child);
+    let base = prefix.base_edge;
     let receipt = accepted(params, native, tip, assignment, child)?;
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
-    let mut book = prior.clone();
+    if prefix.genesis != receipt.selected.genesis.as_bytes() || prefix.handover_root != receipt.handover_committed_root.as_bytes() {
+        return Err(invalid());
+    }
+    let mut book = checkpoint.book().clone();
     let mut progress = super::project(&mut book, &receipt, base, role, funding, paid).map_err(|_| invalid())?;
     let mut parent = child;
     // Read bounded pages, stopping as soon as no cut can still be filled.
@@ -392,7 +398,7 @@ pub fn replay(
     if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Projection { receipt, book, progress, terms, import_epoch: epoch })
+    Ok(Projection { before: checkpoint, receipt, book, progress, terms, import_epoch: epoch })
 }
 
 /// Commit to the rules before reading any VSS outcome. A future Blue score
@@ -412,6 +418,20 @@ fn schedule_key(hash: &mut sha3::Sha3_512, terms: super::Service) {
 }
 
 impl Projection {
+    /// Publish to the single local writer only while holding the selected
+    /// state guard. A stale worker must re-read all obligations and replay.
+    /// This is not a database commit or permission to sign.
+    pub fn install(
+        self,
+        native: &dyn ConsensusApi,
+        branch: &mut super::book::branch::Branch,
+    ) -> io::Result<super::book::branch::Undo> {
+        if stable(native, self.receipt.selected.state_block)? != self.import_epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        branch.install(&self.before, self.book)
+    }
+
     pub fn progress(&self) -> &super::Progress {
         &self.progress
     }
