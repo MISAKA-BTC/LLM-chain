@@ -3373,6 +3373,15 @@ fn await_panel_clock(
     reviewed_tip == sink && panel_close.and_then(|close| PanelClockWait::new(tip_blue, clock, close)).is_some()
 }
 
+// G14 and Final review is bound to the Court state and candidate DAA.
+// Blue may advance independently. Never substitute the quote expiry here.
+fn check_claim_send_clock(reviewed: (Hash64, u64), current: (Hash64, u64)) -> CliResult {
+    if reviewed != current {
+        return Err(carrier_unconfirmed("G14 or Final parent or DAA changed before submission; reconcile the saved signed group"));
+    }
+    Ok(())
+}
+
 fn check_original_send_clock(
     reviewed_tip: Hash64, reviewed_clock: (u64, u64), sink: Hash64, clock: (u64, u64),
 ) -> CliResult {
@@ -3702,6 +3711,7 @@ async fn submit_connected(
     if stage.g14_approval.is_some() && approval.is_none() {
         return Err(error("G14 approval packet lacks its signed reply"));
     }
+    let mut claim_review = None;
     if let Some(carrier) = approval.or(mismatch) {
         if approval.is_some() && mismatch.is_some() { return Err(error("conflicting G14 approval and mismatch notice")); }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
@@ -3754,6 +3764,7 @@ async fn submit_connected(
         if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
+        claim_review = Some((header, carrier, daa));
     }
     use kaspa_consensus_core::palw_tb1::{
         panel_material::{OriginalMaterial, PublicMaterialTerms},
@@ -3890,6 +3901,10 @@ async fn submit_connected(
         if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during Final review; retry the signed packet"));
         }
+        if claim_review.is_some() {
+            return Err(error("G14 and Final require separate reviewed groups"));
+        }
+        claim_review = Some((header, marker, daa));
     }
     use kaspa_consensus_core::palw_state_v2::moe3_award;
     if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(moe3_award::TAG)) {
@@ -4070,6 +4085,12 @@ async fn submit_connected(
                 return Err(error("TB1 candidate changed before submission; review the saved carrier again"));
             }
         }
+        // Recheck every member, including support transactions. A partial
+        // group must return through selected-carrier reconciliation on retry.
+        if let Some((header, marker, reviewed_daa)) = &claim_review {
+            let (_, current_daa) = lifecycle_inclusion_clock(node, header, marker).await?;
+            check_claim_send_clock((header.hash, *reviewed_daa), (worker_sink(node).await?, current_daa))?;
+        }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),
@@ -4155,6 +4176,17 @@ mod tests {
         assert_eq!(review(&[]), Err("missing winner producer consent"));
         assert!(review(std::slice::from_ref(&carrier)).is_err());
         assert!(review(&[carrier.clone(), carrier]).is_err());
+    }
+
+    #[test]
+    fn claim_send_rechecks_parent_and_candidate_even_after_first_member() {
+        let parent = Hash64::from_bytes([1; 64]);
+        let other = Hash64::from_bytes([2; 64]);
+        let reviewed = (parent, 1553);
+        assert!(check_claim_send_clock(reviewed, reviewed).is_ok());
+        for changed in [(parent, 1554), (parent, 1552), (other, 1553)] {
+            assert_eq!(check_claim_send_clock(reviewed, changed).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        }
     }
 
     #[test]

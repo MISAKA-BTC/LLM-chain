@@ -6076,3 +6076,8 @@ next06/edge27 のmeta/check.logはcoreテスト構成の型検査、all.logは�
 
 run12 40577fb144のROLE専用G5でBlue 3075の実際の選択親と収録時計を再生。ここで通常EXECなら開設1537、最終1553。旧日程の最遅開設からの見積1556とは3 DAA差。edge30/actual.jsonの仮想遅延42通り中、旧316日程で時刻条件内6、見積を上限に誤用すると8通りの超過を見逃す。実際の有償JobやFinalは発生していない。
 新規契約のcheck_follow_on_clockは同じJobの認証済み登録を呼出元に要求し、PostFinal期限、見積原資、Courtと各提出期限を照合する。独立に登録の真正性を認証しない。通常の非繰延のみ。edge30/all.logで抽出68件成功、meta/check.logでcoreテスト構成型検査成功。通常workerの実送信への接続と新規則の実走は未検証。
+
+### 12月22日 22:14 JST　CLIでのG14・Final送信直前の選択親とDAA再照合
+
+paid_submission.rs でG14応答・異議およびFinalの審査時の選択親と候補DAAを保持。各RPC送信前に同じマーカーから再取得、変化時はPAID_SUBMISSION_UNCONFIRMEDで打ち切る。保存済み原本の選択済み取引照合・再審査を維持する。送信中の競合や複数RPCの原子性を保証しない。
+next06/edge31/meta.logは既存edge22依存メタデータとcoreプローブを使うCLI binの型検査。終了0、未使用警告2件。test.logは診断フィールドを単純化した抽出1試験（同一、DAA前後、親変更）。実接続での送信・再編と最終配布版の結合試験は未実施。live.logの公開4台照合はDAA34135、Blue135099。署名・配備なし。隔離run12は旧版の第5世代。
