@@ -110,3 +110,42 @@ fn selected_reservation_preserves_signed_final_across_blue_jumps() {
     assert_eq!(IntakeEnd::for_contract(true, 100, 50, 99, Some(50)), None);
     assert_eq!(IntakeEnd::for_contract(true, 100, 51, 99, Some(50)), Some(IntakeEnd::PostFinal(51)));
 }
+
+/// A remote answer may postpone a signature. It cannot admit a transaction.
+/// Always check the local selected duty and the actual template clock as well.
+pub async fn require_follow(
+    state: &PalwChainStateV2,
+    online: Option<(&kaspa_wrpc_client::KaspaRpcClient, &kaspa_rpc_core::RpcHeader)>,
+    job: super::Moe2AwardReference,
+    blue: u64,
+    daa: u64,
+    final_stage: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::FollowClock;
+    use kaspa_rpc_core::api::rpc::RpcApi;
+    let Some(row) = state.tb1_exec_close_receipt(job.close) else { return Ok(false) };
+    if !selected_epoch(state, row.preparation)? { return Ok(false); }
+    let (client, tip) = online.ok_or("selected paid follow-up requires live history")?;
+    let stage = if final_stage { "final" } else { "g14" };
+    let key = format!("{}/{}/{}/{}/{stage}", tip.hash, job.close, job.slot, job.claim);
+    let result = super::read_with_transport_retry(|| client.get_palw_fence_schedule(
+        kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "tb1-follow-clock".into(), key: key.clone() },
+    )).await;
+    if super::read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != tip.hash {
+        return Err(super::CandidateTipChanged.into());
+    }
+    let result = result?;
+    if !result.available || !result.found || result.now_daa != tip.daa_score || result.view_json.len() > 4096 {
+        return Err("unavailable paid follow-up reservation".into());
+    }
+    let hint: FollowClock = serde_json::from_str(&result.view_json)?;
+    if hint.tip_daa != tip.daa_score || blue <= tip.blue_score || daa < tip.daa_score
+        || !hint.matches(state, tip.hash, job, blue, daa, final_stage) {
+        return Err(super::CandidateTipChanged.into());
+    }
+    if hint.edge.is_none() {
+        if final_stage { return Err(super::FinalNotReady.into()); }
+        return Err(super::ApprovalClockWait.into());
+    }
+    Ok(true)
+}

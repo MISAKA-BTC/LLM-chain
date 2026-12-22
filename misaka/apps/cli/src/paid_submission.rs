@@ -3785,7 +3785,8 @@ async fn submit_connected(
             || live.state.qf1_court_outcome(reference.claim) != Some(Qf1CourtOutcome::Pending) {
             return Err(error("G14 reply requires a pending selected Original without approval"));
         }
-        let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+        let mut booked_blue = None;
         if mismatch.is_some() {
             if live.state.qf1_filing_end(reference.claim).is_none_or(|end| daa >= end) {
                 return Err(error("G14 mismatch notice outside the selected Court filing window"));
@@ -3817,11 +3818,15 @@ async fn submit_connected(
                 || terms.marker.as_bytes() != marker) {
                 return Err(error("G14 packet marker or deadline differs from the selected duty"));
             }
+            if misaka_cli::paid_hex64::original_window::require_follow(&live.state, Some((&node.client, &header)),
+                reference, blue, daa, false).await.map_err(selected_replay::claim_review_error)? {
+                booked_blue = Some(blue);
+            }
         }
         if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
-        claim_review = Some((header, carrier, daa));
+        claim_review = Some((header, carrier, daa, booked_blue));
     }
     use kaspa_consensus_core::palw_tb1::{
         panel_material::{OriginalMaterial, PublicMaterialTerms},
@@ -3933,7 +3938,7 @@ async fn submit_connected(
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
         let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
-        let (_, daa) = lifecycle_inclusion_clock(&node, &header, marker).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, marker).await?;
         if !node.params.palw_fow1_public_final_active_at(daa)
             || marker.payload.as_slice() != FINAL_TAG
             || candidate_carriage::profile_transition_tag(&native, true, true, node.params.palw_final_material_validation_at(daa)).ok() != Some(Some(FINAL_TAG)) {
@@ -3961,7 +3966,9 @@ async fn submit_connected(
         if claim_review.is_some() {
             return Err(error("G14 and Final require separate reviewed groups"));
         }
-        claim_review = Some((header, marker, daa));
+        let booked = misaka_cli::paid_hex64::original_window::require_follow(&live.state, Some((&node.client, &header)),
+            source.reference, blue, daa, true).await.map_err(selected_replay::claim_review_error)?;
+        claim_review = Some((header, marker, daa, booked.then_some(blue)));
     }
     use kaspa_consensus_core::palw_state_v2::moe3_award;
     if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(moe3_award::TAG)) {
@@ -4144,8 +4151,11 @@ async fn submit_connected(
         }
         // Recheck every member, including support transactions. A partial
         // group must return through selected-carrier reconciliation on retry.
-        if let Some((header, marker, reviewed_daa)) = &claim_review {
-            let (_, current_daa) = lifecycle_inclusion_clock(node, header, marker).await?;
+        if let Some((header, marker, reviewed_daa, booked_blue)) = &claim_review {
+            let (blue, current_daa) = lifecycle_inclusion_clock(node, header, marker).await?;
+            if booked_blue.is_some_and(|expected| expected != blue) {
+                return Err(carrier_unconfirmed("reserved Blue changed before send; reconcile the saved group"));
+            }
             // The virtual clock can advance without a sink change after template retrieval.
             let dag = worker_dag(node).await?;
             check_claim_send_clock((header.hash, *reviewed_daa), current_daa, (dag.sink, dag.virtual_daa_score))?;

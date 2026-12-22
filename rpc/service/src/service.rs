@@ -4986,6 +4986,28 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: proposal.selected_daa,
                 view_json: serde_json::to_string(&proposal).map_err(|e| RpcError::General(e.to_string()))? });
         }
+        if request.view == "tb1-follow-clock" {
+            let bad = || RpcError::General("expected TIP/CLOSE/SLOT/CLAIM/g14|final".into());
+            if !(392..=413).contains(&request.key.len()) { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
+            let close = parse_hash64(parts.next().ok_or_else(bad)?, "close")?;
+            let index = parts.next().ok_or_else(bad)?;
+            let slot = index.parse::<u64>().map_err(|_| bad())?;
+            let claim = parse_hash64(parts.next().ok_or_else(bad)?, "claim")?;
+            let final_stage = match parts.next() { Some("g14") => false, Some("final") => true, _ => return Err(bad()) };
+            if slot.to_string() != index || parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("follow-up review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_follow_clock(tip, close, slot, claim, final_stage)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
         if request.view == "tb1-original-clock" {
             let bad = || RpcError::General("expected TIP/CLOSE/SLOT".into());
             if !(259..=278).contains(&request.key.len()) { return Err(bad()); }

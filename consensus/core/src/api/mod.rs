@@ -754,6 +754,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn palw_tb1_follow_clock(&self, _tip: BlockHash, _close: BlockHash, _slot: u64, _claim: BlockHash, _final_stage: bool)
+        -> std::io::Result<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::FollowClock> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_tb1_candidate_clock(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

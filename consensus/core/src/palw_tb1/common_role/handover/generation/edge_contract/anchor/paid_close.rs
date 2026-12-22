@@ -283,3 +283,37 @@ fn review_stage(
         Err(_) => Err(invalid()),
     }
 }
+
+/// Read-only hint to a remote worker. Never consumed by native acceptance.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FollowClock {
+    pub tip: Hash64,
+    pub source: Hash64,
+    pub tip_daa: u64,
+    pub blue: u64,
+    pub daa: u64,
+    pub close: Hash64,
+    pub slot: u64,
+    pub claim: Hash64,
+    pub original: Hash64,
+    pub panel: Hash64,
+    pub approval: Option<Hash64>,
+    pub edge: Option<u64>,
+}
+
+impl FollowClock {
+    pub fn matches(
+        &self, state: &PalwChainStateV2, tip: Hash64, job: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        blue: u64, daa: u64, final_stage: bool,
+    ) -> bool {
+        (self.tip, self.close, self.slot, self.claim, self.blue, self.daa) == (tip, job.close, job.slot, job.claim, blue, daa)
+            && state.last_point().is_some_and(|p| p.block == self.source && p.daa_score <= self.tip_daa)
+            && state.qf1_panel_draw(self.claim).is_some_and(|d| {
+                d.original == self.claim && d.original_block == self.original && d.certificate == self.panel
+                    && state.qf1_original_receipt(self.claim) == Some((self.original, d.deadline))
+            })
+            && state.qf1_panel_intake_slot_matches(self.close, self.slot, self.claim, self.original)
+            && self.approval.is_some() == final_stage
+            && self.approval == state.qf1_panel_approval_block(self.claim)
+    }
+}

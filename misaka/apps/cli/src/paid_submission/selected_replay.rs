@@ -511,7 +511,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
 // Recheck the saved group on a new tip after a candidate-only G14
 // deadline crossing or a pending Final review. Neither permits a send.
 pub(super) fn claim_review_error(e: Box<dyn std::error::Error>) -> CliError {
-    if e.is::<FinalNotReady>() || e.is::<ApprovalClockWait>() {
+    if e.is::<FinalNotReady>() || e.is::<ApprovalClockWait>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() {
         CliError::new(crate::exit::NOT_READY, e.to_string())
     } else {
         error(e)

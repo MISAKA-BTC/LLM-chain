@@ -2531,6 +2531,35 @@ impl ConsensusApi for Consensus {
         }))
     }
 
+    fn palw_tb1_follow_clock(&self, tip: BlockHash, close: BlockHash, slot: u64, claim: BlockHash, final_stage: bool)
+        -> std::io::Result<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::FollowClock> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::{
+            anchor::paid_close::{self, Timing}, follow::Stage,
+        };
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "no selected paid follow-up");
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(bad)?;
+            let draw = state.qf1_panel_draw(claim).ok_or_else(bad)?;
+            if !state.qf1_panel_intake_slot_matches(close, slot, claim, draw.original_block) { return Err(bad()); }
+            let body = match state.qf1_retained_source_body(close)? {
+                Some(body) => body,
+                None => self.get_block(close).map_err(std::io::Error::other)?,
+            };
+            if body.hash() != close { return Err(bad()); }
+            let stage = if final_stage { Stage::Final } else { Stage::G14 };
+            let edge = match paid_close::scheduled(&self.config.params, state, self, &body, claim, slot, blue, daa, stage)? {
+                Timing::Due(edge) => Some(edge),
+                Timing::BeforeSlot => None,
+                Timing::Legacy => return Err(bad()),
+            };
+            Ok(paid_close::FollowClock {
+                tip, source: self.get_selected_parent_hash(tip).map_err(std::io::Error::other)?,
+                tip_daa: point.daa_score, blue, daa, close, slot, claim, original: draw.original_block,
+                panel: draw.certificate, approval: state.qf1_panel_approval_block(claim), edge,
+            })
+        }))
+    }
+
     fn palw_tb1_candidate_clock(&self, tip: BlockHash) -> std::io::Result<(u64, u64)> {
         self.with_gc2_candidate_clock(tip, |blue, daa| Ok((blue, daa)))
     }

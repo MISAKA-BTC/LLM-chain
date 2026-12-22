@@ -1871,6 +1871,8 @@ async fn prepare_with_tip(
             disclosure.extend_from_slice(&token.to_le_bytes());
         }
         let marker = review_final(params, state, point.block, intake_daa, source, &close, &original, &disclosure[TAG.len()..])?;
+        original_window::require_follow(state, online, source.reference,
+            clock.earliest_blue.ok_or("missing Final candidate Blue")?, intake_daa, true).await?;
         let terms = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(state, source.reference, intake_daa, marker)?;
         let txs = [
             fund(&config, a, FINAL_TAG.to_vec())?,
@@ -2266,6 +2268,10 @@ async fn prepare_with_tip(
                 }
             }
             if let Some(clock) = timing.as_deref_mut() { clock.execution_finished(); }
+            // A mismatch must be actionable even before the approval slot.
+            // Retain the matching replay before rechecking the signing clock.
+            original_window::require_follow(state, online, reference,
+                clock.earliest_blue.ok_or("missing G14 candidate Blue")?, intake_daa, false).await?;
             let fast_journal = if registration.fast_final.is_some() {
                 let responsibility_pin=responsibility.as_ref().map(|(liability,owner,fee)|
                     -> Result<serde_json::Value,Box<dyn std::error::Error>> {

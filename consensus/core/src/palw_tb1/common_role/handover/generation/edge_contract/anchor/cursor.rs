@@ -312,3 +312,31 @@ fn missing_observer_history_is_not_a_missed_slot() {
     ).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
 }
+
+#[cfg(test)]
+#[test]
+fn replay_receipts_through_final_across_flat_daa_and_a_jumping_blue_clock() {
+    use super::super::{book::Slot, follow::{self, Error, Limits, Point, Receipt, Seen, Stage}};
+    let prior = || Prior { carrier: [1; 64], child: Some([2; 64]), base: 100 };
+    let read = |id: Id| {
+        let n = id[0];
+        let daa = match n { 0..=11 => 107, 12..=20 => 108, 21..=24 => 109, _ => 114 };
+        Ok(Step { parent: [n-1; 64], blue: 150 * u64::from(n), daa })
+    };
+    let slots = [(110,112), (121,123), (124,127)].map(|(start,end)| Slot { start, end, load:[1;9] });
+    let point = |(edge, daa)| Point { edge, daa };
+    let receipt = |[a,b]: [self::Point;2]| Receipt { included:point(a), observed:point(b) };
+    let limits = Limits { exec:(101,108), panel:(109,117), original_end:109, draw_end:111,
+        hard_end:Some(110), last_final:114, final_end:120 };
+    let (rows, tip) = witnesses(prior(), [22;64], [10,13,21].map(|n|[n;64]), 123, read).unwrap();
+    let [exec, original, panel] = rows.map(receipt);
+    let seen = Seen { exec_certificate:exec, original:Some(original), panel_certificate:Some(panel),
+        g14:None, final_receipt:None };
+    assert_eq!(follow::check(&slots, Stage::G14, point(tip), 109, false, &seen, &limits), Ok(121));
+    assert_eq!(follow::check(&slots, Stage::G14, point(tip), 110, false, &seen, &limits), Err(Error::ApprovalWindow));
+    let (later, tip) = witnesses(prior(), [25;64], [10,13,21,23].map(|n|[n;64]), 127, read).unwrap();
+    assert_eq!(&later[..3], &rows);
+    let seen = Seen { g14:Some(receipt(later[3])), ..seen };
+    assert_eq!(follow::check(&slots, Stage::Final, point(tip), 114, false, &seen, &limits), Ok(124));
+    assert_eq!(follow::check(&slots, Stage::Final, point(tip), 115, false, &seen, &limits), Err(Error::FinalWindow));
+}
