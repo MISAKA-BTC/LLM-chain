@@ -111,3 +111,66 @@ pub struct ExecEdge {
     pub daa: u64,
     pub due: bool,
 }
+
+/// Only the booked PostFinal path may replace the legacy PANEL Blue cut.
+/// Rebuild both receipt points from the literal parent. Missing native
+/// history must reach the caller separately from a missed reservation.
+pub(in crate::palw_tb1) fn original(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    close: Hash64,
+    blue: u64,
+    daa: u64,
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+) -> io::Result<u64> {
+    use super::super::follow::{self, Limits, Point, Receipt, Seen, Stage};
+    let parent = state.last_point().ok_or_else(invalid)?;
+    let accepted = state.tb1_exec_close_receipt(close).ok_or_else(invalid)?;
+    let certificate = state.tb1_exec_certificate(close).ok_or_else(invalid)?.certificate();
+    let joint = state.tb1_common_joint_ready(epoch.assignment)?.ok_or_else(invalid)?;
+    if !epoch.has_selected_joint() || !joint.matches_common(epoch)
+        || joint.block != accepted.preparation
+        || params.palw_tb1_generation.and_then(|r| r.follow_plan).is_none()
+    {
+        return Err(invalid());
+    }
+    receipt::check_edge_origin(params, state, epoch, blue, daa)?;
+    let (ids, base, book, terms, _) = state.tb1_edge_replay_input(epoch.assignment)?;
+    let (owner, exec, panel) = terms.paid.ok_or_else(invalid)?;
+    let (slots, _) = book.funded_follow_on(epoch.assignment.as_bytes(), base, terms, owner)?;
+    let post = registration.post_final.ok_or_else(invalid)?;
+    let quote = registration.quote.ok_or_else(invalid)?;
+    let clock = registration.court_policy.ok_or_else(invalid)?;
+    let end = registration.deadline_exclusive_daa;
+    if registration.gc2_terms.is_some() || registration.fast_final.is_some()
+        || registration.deferred_award.is_some() || !registration.ticket_qualified_panel
+        || registration.open_daa < quote.valid_from || !(registration.open_daa..end).contains(&daa)
+        || !post.fits(registration.open_daa, end, quote.deadline, clock)
+    {
+        return Err(invalid());
+    }
+    let [included, observed, tip] = cursor::observed_at(
+        cursor::Prior { carrier: ids[2].as_bytes(), child: Some(ids[3].as_bytes()), base },
+        parent.block.as_bytes(), certificate.as_bytes(), slots[0].end,
+        |bytes| selected_step(native, ids[2], bytes),
+    )?;
+    if included.1 < registration.open_daa || tip.1 != parent.daa_score {
+        return Err(invalid());
+    }
+    let point = |(edge, daa)| Point { edge, daa };
+    let seen = Seen {
+        exec_certificate: Receipt { included: point(included), observed: point(observed) },
+        original: None, panel_certificate: None, g14: None, final_receipt: None,
+    };
+    let window = |i: usize, service: super::super::Service| {
+        let round = &epoch.plan.rounds[i];
+        (round.release_from_daa.max(service.lane.release_daa), round.deadline_exclusive_daa.min(service.lane.end_daa))
+    };
+    let limits = Limits {
+        exec: window(0, exec), panel: window(1, panel),
+        original_end: end, draw_end: end, hard_end: None, last_final: post.last_final_daa, final_end: end,
+    }.registered(post.last_final_daa, end, quote.deadline).map_err(|_| invalid())?;
+    follow::check(&slots, Stage::Original, point(tip), daa, false, &seen, &limits).map_err(|_| invalid())
+}

@@ -22,6 +22,7 @@ use sha3::{Digest, Sha3_512};
 
 pub mod template_packet;
 mod owned;
+pub mod clock;
 mod horizons;
 pub use horizons::check_winner_horizons;
 use crate::palw_gc2::original::{OriginalAnnex, VerifiedOriginalInput, VerifiedOriginalPacket};
@@ -221,6 +222,12 @@ impl Qf1OriginalAdmission {
     pub fn check_certified_slot_open(
         parent: &PalwChainStateV2, close: Hash64, slot: u64, candidate_blue: u64,
     ) -> Result<(), &'static str> {
+        Self::slot_open(parent, close, slot, candidate_blue, None)
+    }
+
+    fn slot_open(
+        parent: &PalwChainStateV2, close: Hash64, slot: u64, candidate_blue: u64, edge: Option<clock::Checked>,
+    ) -> Result<(), &'static str> {
         if let Some(receipt)=parent.fast_exec_close(close).map_err(|_|"invalid native EXEC close")? {
             let certificate=parent.fast_exec_certificate(close).map_err(|_|"invalid native EXEC certificate")?
                 .ok_or("native EXEC certificate is not accepted")?;
@@ -232,7 +239,10 @@ impl Qf1OriginalAdmission {
         let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
         let pair = parent.tb1_prepared_mining_pair(close_receipt.preparation, selected_parent)
             .map_err(|_| "invalid QF1 Original preparation")?.ok_or("missing QF1 Original PANEL preparation")?;
-        if candidate_blue >= pair.panel().close_blue_score {
+        if parent.tb1_common_prepared_epoch(close_receipt.preparation)
+            .map_err(|_| "invalid Original epoch")?.is_some_and(|e| e.has_selected_joint()) {
+            edge.ok_or("selected Original requires a verified reservation")?;
+        } else if candidate_blue >= pair.panel().close_blue_score {
             return Err("QF1 Original arrived at or after PANEL close");
         }
         if parent.qf1_panel_slot_admitted(close, slot) {
@@ -259,7 +269,7 @@ impl Qf1OriginalAdmission {
         close: &Block,
         block: &Block,
     ) -> Result<Self, &'static str> {
-        Self::prepare_certified_inner(chain, parent, source, close, block, None).map_err(owned::PreparationError::compatibility)
+        Self::prepare_certified_inner(chain, parent, source, close, block, None, None).map_err(owned::PreparationError::compatibility)
     }
 
     pub fn prepare_certified_gc2(
@@ -267,7 +277,7 @@ impl Qf1OriginalAdmission {
         block: &Block, verified: &VerifiedOriginalInput,
     ) -> Result<Self, &'static str> {
         if verified.original_block() != block.hash() { return Err("GC2 Original input belongs to another block"); }
-        Self::prepare_certified_inner(chain, parent, source, close, block, Some(verified)).map_err(owned::PreparationError::compatibility)
+        Self::prepare_certified_inner(chain, parent, source, close, block, Some(verified), None).map_err(owned::PreparationError::compatibility)
     }
 
     /// Native validation keeps local capacity refusal distinct from an invalid
@@ -275,7 +285,7 @@ impl Qf1OriginalAdmission {
     pub fn prepare_certified_native_v1(
         chain:&[u8;64], parent:&PalwChainStateV2, source:Moe2AwardSource<'_>, close:&Block, block:&Block,
     )->Result<Self,crate::palw_native_resource_v1::NativeDecodeErrorV1<&'static str>> {
-        Self::prepare_certified_inner(chain,parent,source,close,block,None).map_err(owned::PreparationError::native)
+        Self::prepare_certified_inner(chain,parent,source,close,block,None, None).map_err(owned::PreparationError::native)
     }
     pub fn prepare_certified_gc2_native_v1(
         chain:&[u8;64], parent:&PalwChainStateV2, source:Moe2AwardSource<'_>, close:&Block, block:&Block,
@@ -284,15 +294,16 @@ impl Qf1OriginalAdmission {
         if verified.original_block()!=block.hash() {
             return Err(crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode("GC2 Original input belongs to another block"));
         }
-        Self::prepare_certified_inner(chain,parent,source,close,block,Some(verified)).map_err(owned::PreparationError::native)
+        Self::prepare_certified_inner(chain,parent,source,close,block,Some(verified), None).map_err(owned::PreparationError::native)
     }
 
     fn prepare_certified_inner(
         chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block,
         block: &Block, verified_gc2: Option<&VerifiedOriginalInput>,
+        edge: Option<clock::Checked>,
     ) -> Result<Self, owned::PreparationError> {
         let reference = source.reference;
-        Self::check_certified_slot_open(parent, reference.close, reference.slot, block.header.blue_score)?;
+        Self::slot_open(parent, reference.close, reference.slot, block.header.blue_score, edge)?;
         let (original, registration, funding_ref, _) = authenticate_certified_original_inner(chain, parent, source, close, block, verified_gc2)?;
         if registration.gc2_terms.is_some() != verified_gc2.is_some() {
             return Err("a new GC2 Original requires its sealed full-input admission".into());
@@ -633,19 +644,19 @@ pub fn check_original_submission(
     params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
     txs: &[crate::tx::Transaction], blue: u64, daa: u64,
 ) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
-    check_original_submission_with_packet(params, parent, close, txs, blue, daa, None)
+    check_original_submission_with_packet(params, parent, close, txs, blue, daa, None, None)
 }
 
 pub fn check_original_submission_gc2(
     params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
     txs: &[crate::tx::Transaction], blue: u64, daa: u64, packet: &VerifiedOriginalPacket,
 ) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
-    check_original_submission_with_packet(params, parent, close, txs, blue, daa, Some(packet))
+    check_original_submission_with_packet(params, parent, close, txs, blue, daa, Some(packet), None)
 }
 
 fn check_original_submission_with_packet(
     params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
-    txs: &[crate::tx::Transaction], blue: u64, daa: u64, packet: Option<&VerifiedOriginalPacket>,
+    txs: &[crate::tx::Transaction], blue: u64, daa: u64, packet: Option<&VerifiedOriginalPacket>, edge: Option<clock::Checked>,
 ) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
     let source = Moe2AwardSource::from_transactions(txs).map_err(|e| e.reason())?;
     let reference = source.reference;
@@ -667,7 +678,7 @@ fn check_original_submission_with_packet(
         || !(registration.open_daa..registration.deadline_exclusive_daa).contains(&daa) {
         return Err("signed Original differs from its claim or intake window");
     }
-    Qf1OriginalAdmission::check_certified_slot_open(parent, reference.close, reference.slot, blue)?;
+    Qf1OriginalAdmission::slot_open(parent, reference.close, reference.slot, blue, edge)?;
     let mut funded_local = None;
     let mut supplier_owner = None;
     let mut producer_owner = None;

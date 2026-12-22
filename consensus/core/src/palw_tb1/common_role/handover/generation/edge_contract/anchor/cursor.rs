@@ -202,3 +202,51 @@ mod tests {
         }
     }
 }
+/// Resolve a receipt and its direct observer in the same bounded walk as
+/// the candidate parent. The accepting child occupies base, not base + 1.
+pub(super) fn observed_at(
+    prior: Prior, tip: Id, carrier: Id, end: u64, mut read: impl FnMut(Id) -> io::Result<Step>,
+) -> io::Result<[(u64, u64); 3]> {
+    let child = prior.child.ok_or_else(invalid)?;
+    let mut left = end.checked_sub(prior.base).ok_or_else(invalid)?;
+    if left > 1_000_000 || carrier == prior.carrier || carrier == child || carrier == tip {
+        return Err(invalid());
+    }
+    let mut tip_daa = None;
+    let mut previous = None;
+    let mut observed = None;
+    let base = prior.base;
+    let (distance, _) = advance(Prior { base: 0, ..prior }, tip, |id| {
+        left = left.checked_sub(1).ok_or_else(invalid)?;
+        let step = read(id)?;
+        tip_daa.get_or_insert(step.daa);
+        if id == carrier {
+            observed = Some((step.daa, previous.ok_or_else(invalid)?));
+        }
+        previous = Some((step.daa, left));
+        Ok(step)
+    })?;
+    let parent = base.checked_add(distance - 1).ok_or_else(invalid)?;
+    let (included, (observer, index)) = observed.ok_or_else(invalid)?;
+    let at = index.checked_sub(left).and_then(|n| n.checked_sub(2))
+        .and_then(|n| base.checked_add(n)).ok_or_else(invalid)?;
+    Ok([(at, included), (at + 1, observer), (parent, tip_daa.ok_or_else(invalid)?)])
+}
+
+#[cfg(test)]
+mod observed_tests {
+    use super::*;
+    #[test]
+    fn receipt_and_observer_use_absolute_selected_edges() {
+        let walk = |child, receipt, end| observed_at(
+            Prior { carrier: [1; 64], child: Some([child; 64]), base: 90 },
+            [6; 64], [receipt; 64], end,
+            |id| Ok(Step { parent: [id[0] - 1; 64], blue: u64::from(id[0]) * 51, daa: u64::from(id[0]) / 2 }),
+        );
+        assert_eq!(walk(2, 3, 96).unwrap(), [(91, 1), (92, 2), (94, 3)]);
+        assert_eq!(walk(2, 5, 96).unwrap(), [(93, 2), (94, 3), (94, 3)]);
+        for (child, receipt, end) in [(2, 5, 95), (2, 6, 96), (2, 7, 96), (7, 3, 96), (2, 2, 96)] {
+            assert!(walk(child, receipt, end).is_err());
+        }
+    }
+}

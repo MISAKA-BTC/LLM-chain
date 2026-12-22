@@ -3297,7 +3297,11 @@ impl VirtualStateProcessor {
                         Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable)),
                     }
                 } else {
-                    match Qf1OriginalAdmission::prepare_certified_native_v1(&chain, state, source, &close, &candidate) {
+                    match self.with_carrier_history(state, |native|
+                        kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock::admission(
+                            &self.native_redemption_params_v33, &chain, state, native, source, &close, &candidate,
+                        )
+                    ).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                         Ok(receipt) => Ok(receipt),
                         Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why)) => Err(why),
                         Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why)) =>

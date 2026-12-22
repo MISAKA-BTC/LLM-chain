@@ -717,7 +717,7 @@ impl VirtualStateProcessor {
         if &tag == kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG {
             use kaspa_consensus_core::{
                 palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-                palw_tb1::qf1_original_carrier::check_original_submission,
+                palw_tb1::qf1_original_carrier::clock::submission,
             };
             if self.private_moe2_registration_from.is_none_or(|from| daa < from) && !self.palw_common_admission_active_at(daa) {
                 return Ok(());
@@ -753,7 +753,10 @@ impl VirtualStateProcessor {
                     Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
                 };
                 check_original_submission_gc2(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa, &packet)
-            } else { check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa) };
+            } else {
+                submission(&self.native_redemption_params_v33, &state, &history, &close, txs, template.block.header.blue_score, daa)
+                    .map_err(|_| unavailable())?
+            };
             let Ok(contract) = contract else { return Ok(()) };
             if let Some((terms, funding, local)) = contract {
                 use crate::model::stores::virtual_state::VirtualStateStoreReader;
