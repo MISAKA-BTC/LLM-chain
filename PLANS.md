@@ -6307,3 +6307,7 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - c4f01011d5。隔離用普通世代規則の有効時に限りTB1EBK01を候補本体で認識。ROLE単独または有償併用の署名対象を復元し、選択親・merge後UTXOの一致、候補内支出との排他、支払者同意を検査。検査済みの行をtransition extrasで運び、ordered prefixの親状態からkernel rowの差分を作成する経路を接続。edge83/pin・resultsは29クレートの型検査成功。公開発効なし。
 - edge84/resultは既存依存で抽出した76件成功。予約フレームの再符号化、別親、件数、途中切れ、余剰データを検査。フレーム試験の署名はダミー、支払者の実署名試験は別。edge84/metaでは旧fixtureの2件に予約欄が不足、Noneを明示しedge85/meta/check.logでcore試験構成型検査成功。edge82の旧検査用rmetaのみ未使用照合後削除、空き13290921984→13461061632 B、ハッシュはedge82/verified.sha256。
 - 未実証。実際のmempool・template選択と署名済み送出、収録後の受理・差分保存と復元、費用UTXOの限定支出、支払済み義務の扱い、競合時の再試行、未生成の後続役務の予約を検証する。現状の費用見積は生成済み単入力取引に限る。実ブロック未実走、変更後の実行物なし。
+
+- e26f3e7d3b。隔離用TB1EBK01を初回選択とrefillで同一の選択親・単独lifecycle枠に限定。候補内の支出競合と見積入力をチェックし、virtual_readを解放してから親履歴と署名を再検査。不適格な行は手数料と対で候補から外す（mempoolからの削除ではない）。Holderの送出世代検査にも追加。
+- edge86/result 抽出76件、template.result 抽出16件成功。後者は既存core rlibに新TAG定数のみ現ソースから補い、common_roleとrole_releaseの候補選択を実行。edge86/pin、resultsとresumedで39クレートの型検査成功。37件後に空き容量の下限で停止、一時的に12,072,584 KiBまで低下、14,998,604 KiBに回復後に同一ソース・同一targetの残2件を実施。旧edge83の不要な検査用rmeta29件だけを未使用照合後整理（edge83/verified.sha256、edge86/space）。
+- 新規予約の実送出、mempool受理、実費用支出は未実測。現状のHolderではedge_review::observeが選択後に観測だけで戻り、funded_fee_rowsは対象世代を保留する。通常の予約生成・正規支出の接続と世代別のVSS運転が残る。
