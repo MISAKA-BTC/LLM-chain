@@ -563,6 +563,14 @@ pub(in crate::palw_tb1_holder) fn reservation(
         .ok_or_else(|| invalid("autonomous output amount overflows"))?;
     let fee = input.checked_sub(output).ok_or_else(|| invalid("autonomous output exceeds its source"))?;
     let unsigned = borsh::to_vec(prepared.unsigned_transaction())?.len() as u64;
+    priced_reservation(action, binding, coins, source_class, fee, input, unsigned, selected_tip, import_epoch, admitted_daa)
+}
+
+pub(super) fn priced_reservation(
+    action: Hash64, binding: &[u8], coins: &[(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)],
+    source_class: SourceClass, fee: u64, input: u64, unsigned: u64,
+    selected_tip: Hash64, import_epoch: u64, admitted_daa: u64,
+) -> io::Result<Reservation> {
     let signatures = (coins.len() as u64).checked_mul(3 + 4628 + 3 + 2592).ok_or_else(|| invalid("signature bytes overflow"))?;
     Ok(Reservation {
         action,

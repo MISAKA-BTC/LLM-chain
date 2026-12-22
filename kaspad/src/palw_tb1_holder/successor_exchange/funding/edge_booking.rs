@@ -9,8 +9,8 @@ use kaspa_consensus_core::{
     palw_tb1::common_role::handover::generation::edge_contract::{
         Funding,
         anchor::{
-            consent::{Challenge, Consent, DOMAIN},
-            fees::{HolderBudget, HolderQuote},
+            consent::{Challenge, Consent, DOMAIN, consistency as scoped_consent},
+            fees::{HolderBudget, HolderQuote, consistency::Duty, preflight::ConsistencyFee},
             prepare_booking,
             request::{BookingRequest, PaidRequest, ServiceTemplate},
         },
@@ -84,10 +84,52 @@ fn slots(batch: &Batch) -> Vec<Slot> {
     batch.slots.iter().map(|&(start, end, load)| Slot { start, end, load }).collect()
 }
 
+// A typed mandate, never a lifecycle packet. The descriptor commits to
+// the exact bytes and the approved plan names its separate UTXO.
+pub(super) const PREFIX: &str = "edge-consistent-";
+
+pub(super) fn role_spec(name: &str) -> io::Result<(RecoveryPurpose, u8, u8)> {
+    let raw = name.strip_prefix(PREFIX).and_then(|s| s.strip_suffix(".packet")).ok_or_else(bad)?;
+    let [p, b'-', dealer, b'-', seat] = raw.as_bytes() else { return Err(bad()) };
+    let purpose = *RecoveryPurpose::ORDERED.get(p.checked_sub(b'0').ok_or_else(bad)? as usize).ok_or_else(bad)?;
+    let digit = |n: u8| n.checked_sub(b'0').filter(|v| *v < 4).ok_or_else(bad);
+    Ok((purpose, digit(*dealer)?, digit(*seat)?))
+}
+
+trait Approval {
+    fn digest(&self) -> Hash64;
+    fn domain(&self) -> &'static [u8];
+    fn verify_one(&self, approval: Consent<'_>) -> io::Result<()>;
+}
+
+impl Approval for Challenge {
+    fn digest(&self) -> Hash64 {
+        self.digest
+    }
+    fn domain(&self) -> &'static [u8] {
+        DOMAIN
+    }
+    fn verify_one(&self, approval: Consent<'_>) -> io::Result<()> {
+        self.verify(&[approval])
+    }
+}
+
+impl Approval for scoped_consent::Challenge {
+    fn digest(&self) -> Hash64 {
+        self.digest
+    }
+    fn domain(&self) -> &'static [u8] {
+        scoped_consent::DOMAIN
+    }
+    fn verify_one(&self, approval: Consent<'_>) -> io::Result<()> {
+        self.verify(&[approval])
+    }
+}
+
 fn sign_once(
     root: &Path,
     action: Hash64,
-    challenge: &Challenge,
+    challenge: &dyn Approval,
     payer: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
     may_create: bool,
     check: impl Fn() -> io::Result<()>,
@@ -96,21 +138,177 @@ fn sign_once(
     let signed = format!("edge-consent-{action}.signed");
     let saved = bounded_packet(&root.join(&signed), MLDSA87_SIGNATURE_LEN)?;
     let bytes = match bounded_packet(&root.join(&intent), 64)? {
-        Some(digest) if digest == challenge.digest.as_byte_slice() => saved.ok_or_else(bad)?.try_into().map_err(|_| bad())?,
+        Some(digest) if digest == challenge.digest().as_byte_slice() => saved.ok_or_else(bad)?.try_into().map_err(|_| bad())?,
         None if may_create && saved.is_none() => {
             check()?;
-            super::super::retain_once(root, &intent, challenge.digest.as_byte_slice())?;
+            super::super::retain_once(root, &intent, challenge.digest().as_byte_slice())?;
             check()?;
-            let sig = libcrux_ml_dsa::ml_dsa_87::sign(&payer.signing_key, challenge.digest.as_byte_slice(), DOMAIN, [0; 32])
-                .map_err(|_| bad())?;
+            let sig =
+                libcrux_ml_dsa::ml_dsa_87::sign(&payer.signing_key, challenge.digest().as_byte_slice(), challenge.domain(), [0; 32])
+                    .map_err(|_| bad())?;
             super::super::retain_once(root, &signed, sig.as_slice())?;
             sig.as_slice().try_into().map_err(|_| bad())?
         }
         _ => return Err(invalid("SigningStateUncertain: TB1 consent cannot be replaced")),
     };
-    challenge.verify(&[Consent { key: payer.verification_key.as_slice().try_into().map_err(|_| bad())?, signature: &bytes }])?;
+    challenge.verify_one(Consent { key: payer.verification_key.as_slice().try_into().map_err(|_| bad())?, signature: &bytes })?;
     check()?;
     Ok(bytes)
+}
+
+pub(super) fn scoped_binding(
+    config: &Config,
+    assignment: Hash64,
+    owner: Hash64,
+    name: &str,
+    fee: &ConsistencyFee,
+    entry: &kaspa_consensus_core::tx::UtxoEntry,
+    round: Hash64,
+) -> io::Result<Vec<u8>> {
+    if (fee.purpose, fee.dealer, fee.sender) != role_spec(name)? {
+        return Err(bad());
+    }
+    let scope = Duty::new(round, fee.dealer.into(), fee.sender.into())
+        .and_then(|d| d.commitment(fee.point, fee.payer, fee.change, fee.mass))
+        .ok_or_else(bad)?;
+    borsh::to_vec(&(
+        b"MISAKA/TB1/selected-consistent-reservation/v1".as_slice(),
+        config.params.genesis.hash,
+        config.params.consensus_params_id(),
+        config.params.consensus_schedule_id(),
+        assignment,
+        owner,
+        name,
+        scope,
+        fee.cap,
+        fee.fee,
+        fee.point,
+        entry,
+    ))
+}
+
+// The approval token is never a spendable packet. A separate payer may
+// only consume a published, duty-signed frame from its approved inbox.
+pub(super) fn pay_consistency(
+    fees: &mut Fees,
+    root: &Path,
+    config: &Config,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import: u64,
+    owner: Hash64,
+    token: &str,
+    point: TransactionOutpoint,
+    projection: &kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection,
+    epoch: &CommonVssEpoch,
+    spent: &impl Fn(TransactionOutpoint) -> bool,
+) -> io::Result<Option<Transaction>> {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::generation::{
+        edge_contract::anchor::fees::consistency::PACKET_BYTES, selected_edges::Status,
+    };
+    let (purpose, dealer, sender) = role_spec(token)?;
+    let i = purpose.ordinal() as usize;
+    let daa = native.get_virtual_daa_score();
+    if !carrier::enabled(&config.params, daa)
+        || spent(point)
+        || fees.original_v7_inputs.contains_key(&point)
+        || (purpose == RecoveryPurpose::Role) != (owner == epoch.assignment)
+    {
+        return Ok(None);
+    }
+    let action = action_id(config.params.genesis.hash, owner, token)?;
+    let Some(policy) = fees.policy.as_mut().filter(|policy| policy.has_reservation(action)) else { return Ok(None) };
+    let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
+    let lane = if purpose == RecoveryPurpose::Role {
+        &projection.progress().role
+    } else if let Ok(Some(pair)) = &projection.progress().paid {
+        &pair[i]
+    } else {
+        return Ok(None);
+    };
+    let Some((2, header, _)) = lane.publication() else { return Ok(None) };
+    let round = projection.round(purpose)?;
+    let duty = Duty::new(round, dealer.into(), sender.into()).ok_or_else(bad)?;
+    let name = duty.name();
+    let Some(packet) = submitted_packet(root, owner, &name, PACKET_BYTES)? else { return Ok(None) };
+    let cut = Hash64::from_bytes(header.block);
+    if !duty.verifies(cut, &epoch.keys[sender as usize], &packet) {
+        return Err(bad());
+    }
+    let clock = CandidateGuard::for_packet(&packet, native.palw_producer_read_generation_v1())?;
+    let key = &fees.payer.verification_key;
+    let (prepared, cost) = price(config, key, point, &entry, packet, fees.cap).map_err(io::Error::other)?;
+    check_group_mass(std::slice::from_ref(&cost), config.params.max_block_mass)?;
+    let fee = ConsistencyFee {
+        purpose,
+        dealer,
+        sender,
+        point,
+        payer: kaspa_hashes::blake2b_512_address_payload(key.as_slice()),
+        fee: cost.fee_sompi,
+        change: cost.change_sompi,
+        mass: cost.storage_mass,
+        cap: fees.cap,
+    };
+    let scope = scoped_binding(config, epoch.assignment, owner, token, &fee, &entry, round)?;
+    // reserve() compares all costs and the original scope. Never allocate
+    // a fresh action after the group was committed.
+    let record =
+        reservation(action, &scope, &[(point, entry.clone())], SourceClass::NativeTb1Reservation, &prepared, tip, import, daa)?;
+    policy.reserve(root, config, record)?;
+    let binding = named_binding(config, owner, token, fees.cap, point, &entry, prepared.unsigned_transaction())?;
+    let check = |tx: &Transaction, signed: bool| -> io::Result<()> {
+        clock.check(native)?;
+        handover_votes::current(native, tip, import)?;
+        let Some((_, candidate, statuses)) = projection.next_service_clock(native)? else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        if statuses[i] != Some(Status::Pending)
+            || native.get_virtual_daa_score() != daa
+            || native.is_consensus_in_transitional_ibd_state()
+            || spent(point)
+            || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+            || native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
+            || !native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
+            || submitted_packet(root, owner, &name, PACKET_BYTES)?.as_deref() != Some(tx.payload.as_slice())
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut checked = false;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if checked || state.state_root() != projection.receipt().selected.state_root {
+                return Err(bad());
+            }
+            let grants = state.tb1_fee_grants_at_parent(&config.params, native, candidate)?;
+            checked = if signed { grants.permits(tx) } else { grants.permits_unsigned(tx) };
+            if !checked {
+                return Err(bad());
+            }
+            Ok(())
+        })?;
+        if !checked {
+            return Err(bad());
+        }
+        projection.check_view(native)?;
+        handover_votes::current(native, tip, import)?;
+        clock.check(native)
+    };
+    let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
+    let legacy = format!("{lock}.borsh");
+    let reserved = bounded_packet(&root.join(&lock), 64)?.is_some();
+    let current = || check(prepared.unsigned_transaction(), false);
+    let tx = action_journal::sign_checked(root, action, &binding, &legacy, reserved, &prepared, &fees.payer, current, || {
+        current()?;
+        super::super::retain_once(root, &lock, blake2b_simd::blake2b(&prepared.unsigned_transaction().payload).as_bytes())?;
+        clock.check(native)
+    })?;
+    check(&tx, true)?;
+    policy.note_signed_change(root, action, &tx)?;
+    if !common_publication_ready(config, native, tip, &name, &tx)? {
+        return Ok(None);
+    }
+    handover_votes::current(native, tip, import)?;
+    Ok(Some(tx))
 }
 
 pub(super) fn prepare(
@@ -146,6 +344,9 @@ pub(super) fn prepare(
     }
     let mut inputs = vec![(point, entry.clone())];
     let mut seen = HashSet::from([point]);
+    let scoped = plan.funding.packets[0].0.starts_with(PREFIX);
+    let mut future = Vec::new();
+    let mut widths = Vec::new();
     let mut priced = Vec::new();
     let mut records = Vec::new();
     let mut remaining = config.params.max_block_mass as usize;
@@ -166,6 +367,37 @@ pub(super) fn prepare(
             remaining = remaining.checked_sub(packet.len()).ok_or_else(bad)?;
             if blake2b_simd::blake2b(&packet).as_bytes() != expected.as_byte_slice() {
                 return Err(bad());
+            }
+            if packet_name.starts_with(PREFIX) != scoped {
+                return Err(bad());
+            }
+            if scoped {
+                let (purpose, dealer, sender) = role_spec(packet_name)?;
+                if (purpose == RecoveryPurpose::Role) != (index == 0)
+                    || packet != [b"TB1CFQ01".as_slice(), &[purpose.ordinal() as u8, dealer, sender]].concat()
+                {
+                    return Err(bad());
+                }
+                let Some(coin) = native.get_virtual_utxo_entry(src) else { return Ok(None) };
+                let key = &fees.payer.verification_key;
+                let (cost, width) = kaspa_pq_validator_core::palw_carrier::quote_consistency_fee(config, key, src, &coin, fees.cap)
+                    .map_err(io::Error::other)?;
+                check_group_mass(std::slice::from_ref(&cost), config.params.max_block_mass)?;
+                future.push(ConsistencyFee {
+                    purpose,
+                    dealer,
+                    sender,
+                    point: src,
+                    payer: kaspa_hashes::blake2b_512_address_payload(key.as_slice()),
+                    fee: cost.fee_sompi,
+                    change: cost.change_sompi,
+                    mass: cost.storage_mass,
+                    cap: fees.cap,
+                });
+                widths.push((batch.owner, packet_name, width));
+                inputs.push((src, coin));
+                coins[index].push((src.transaction_id.as_bytes(), src.index));
+                continue;
             }
             if let Some(seat) = (0..4u8).find(|s| *packet_name == format!("duty-key-{s}.packet")) {
                 if index != 0 || !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)? {
@@ -246,12 +478,41 @@ pub(super) fn prepare(
         })
         .collect::<Vec<_>>();
     let budget = HolderBudget { quotes: &quotes, total_cap: plan.total_cap };
-    let challenge = projection.reservation_challenge(native, &budget)?;
-    if challenge.payers != [payer_address] {
-        return Err(bad());
-    }
+    let challenge: Box<dyn Approval> = if scoped {
+        let approval = projection.consistency_reservation_challenge(&config.params, native, &future, plan.total_cap)?;
+        if approval.payers != [payer_address] || widths.len() != future.len() || inputs.len() != future.len() + 1 {
+            return Err(bad());
+        }
+        for ((fee, (owner, token, width)), (src, coin)) in future.iter().zip(widths).zip(inputs.iter().skip(1)) {
+            let binding = scoped_binding(config, assignment, owner, token, fee, coin, projection.round(fee.purpose)?)?;
+            records.push(autonomy_policy::priced_reservation(
+                action_id(config.params.genesis.hash, owner, token)?,
+                &binding,
+                &[(*src, coin.clone())],
+                SourceClass::NativeTb1Reservation,
+                fee.fee,
+                coin.amount,
+                width,
+                tip,
+                import,
+                daa,
+            )?);
+        }
+        Box::new(approval)
+    } else {
+        let approval = projection.reservation_challenge(native, &budget)?;
+        if approval.payers != [payer_address] {
+            return Err(bad());
+        }
+        Box::new(approval)
+    };
     let encode = |signature: &[u8; MLDSA87_SIGNATURE_LEN]| {
-        carrier::encode(tip, &request(), &budget, &[Consent { key: key.as_slice().try_into().map_err(|_| bad())?, signature }])
+        let consent = [Consent { key: key.as_slice().try_into().map_err(|_| bad())?, signature }];
+        if scoped {
+            carrier::encode_consistency(tip, &request(), &future, plan.total_cap, &consent)
+        } else {
+            carrier::encode(tip, &request(), &budget, &consent)
+        }
     };
     let booking = |packet| {
         let (prepared, quote) = price(config, key, point, entry, packet, fees.cap).map_err(io::Error::other)?;
@@ -266,7 +527,7 @@ pub(super) fn prepare(
         policy.check_booking_group(config, &records)?;
         records.remove(0);
     }
-    let signature = sign_once(root, action, &challenge, &fees.payer, !retained, check)?;
+    let signature = sign_once(root, action, challenge.as_ref(), &fees.payer, !retained, check)?;
     let wire = encode(&signature)?;
     records.insert(0, booking(wire.clone())?);
     check()?;
@@ -278,6 +539,25 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_tokens_and_signature_domains_cannot_be_substituted() {
+        assert!(role_spec("edge-consistent-2-1-3.packet").unwrap() == (RecoveryPurpose::Role, 1, 3));
+        for token in ["0-1-4", "3-0-1", "02-1-1", "2-0-2-1", "1-4-3", "1-A-0"] {
+            assert!(role_spec(&format!("{PREFIX}{token}.packet")).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([65; 32]);
+        let action = Hash64::from_u64_word(7);
+        let scoped = scoped_consent::Challenge {
+            digest: Hash64::from_u64_word(9),
+            payers: vec![kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice())],
+        };
+        let first = sign_once(dir.path(), action, &scoped, &key, true, || Ok(())).unwrap();
+        let legacy = Challenge { digest: scoped.digest, payers: scoped.payers.clone() };
+        assert!(sign_once(dir.path(), action, &legacy, &key, true, || Ok(())).is_err());
+        assert_eq!(first, sign_once(dir.path(), action, &scoped, &key, false, || Ok(())).unwrap());
+    }
 
     #[test]
     fn descriptor_is_bound_to_owner_bytes_and_unique_names() {

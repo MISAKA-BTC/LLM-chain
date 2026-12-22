@@ -2,7 +2,7 @@ import unittest
 from hashlib import blake2b
 from struct import pack
 
-from testnet12_tb1_edge_booking import draft, digest, service_commitment
+from testnet12_tb1_edge_booking import draft, digest, service_commitment, consistency
 
 
 def fixture():
@@ -53,6 +53,25 @@ class Booking(unittest.TestCase):
         self.assertEqual(plan['entries'][0]['packet'], 'edge-booking-'+digest(next(iter(files.values())))+'.packet')
         self.assertEqual(fee_id, '51577f4db7c8d8687b6da75599a010affa119c8ca08e1b56b6653ee10db1aacd3bd8d6722b9370e658ffe9c560a456433ef7e7d80ec1ebbac33e8d47aacc2e7b')
         self.assertNotIn('fee_plan', args['policy'])
+
+    def test_consistency_mandate(self):
+        args = fixture()
+        role = args['funding'][1]
+        paid = args['paid'][2][1]
+        role[0] = consistency(2, 1, 3)
+        with self.assertRaises(ValueError):
+            draft(**args)
+        paid[0] = consistency(0, 3, 1)
+        files, plan, _ = draft(**args)
+        self.assertEqual(list(files.values())[1:], [b'TB1CFQ01\x02\x01\x03', b'TB1CFQ01\x00\x03\x01'])
+        self.assertEqual(plan['entries'][1]['packet'], 'edge-consistent-2-1-3.packet')
+        for invalid in (consistency(2, 0, 1), (paid[0][0], role[0][1]), ('edge-consistent-0-3-1.packet', b'bad')):
+            paid[0] = invalid
+            with self.assertRaises(ValueError):
+                draft(**args)
+        for spec in ((3, 1, 2), (0, 4, 1), (0, 0, True), (-1, 0, 2)):
+            with self.assertRaises(ValueError):
+                consistency(*spec)
 
     def test_denied(self):
         for change in (lambda a:a['occupied'].append(a['coins'][2]['outpoint']),

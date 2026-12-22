@@ -75,6 +75,14 @@ def verified_edge(spec, preview):
     return dict(edge_commitments=ids, follow_plan=spec['follow_plan'])
 
 
+def consistency(purpose, dealer, sender):
+    """Non-executable isolated fee mandate. No future cut or signature."""
+    check(type(purpose) is int and 0 <= purpose < 3
+          and all(type(n) is int and 0 <= n < 4 for n in (dealer, sender)))
+    return (f'edge-consistent-{purpose}-{dealer}-{sender}.packet',
+            b'TB1CFQ01' + bytes([purpose, dealer, sender]))
+
+
 def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None):
     """Each batch is (owner, [(file name, payload)], [(start,end,load)]).
 
@@ -105,6 +113,7 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
               and (paid is None or list(paid[:2]) == spec['services'][:2]))
     files = {}
     owners = set()
+    modes = set()
 
     def batch(owner, packets, slots):
         ident(owner)
@@ -118,6 +127,12 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
             check(name.isascii() and len(name) <= 255 and name.endswith('.packet')
                   and all(c.isalnum() or c in '.-' for c in name) and not name.startswith('edge-booking-')
                   and type(raw) is bytes and raw and (owner, name) not in files and len(files) < 31)
+            scoped = name.startswith('edge-consistent-')
+            modes.add(scoped)
+            check(len(modes) == 1)
+            if scoped:
+                check(len(raw) == 11 and (name, raw) == consistency(*raw[-3:])
+                      and (raw[-3] == 2) == (owner == funding[0]))
             files[owner, name] = raw
             rows.append([name, blake2b(raw).hexdigest()])
         return dict(owner=owner, packets=rows, slots=slots)

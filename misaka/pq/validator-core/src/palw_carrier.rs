@@ -90,6 +90,23 @@ pub fn quote_holder_carrier(
     Ok(quote)
 }
 
+/// Price the fixed-width common Consistent envelope before a cut exists.
+/// Only costs leave this function. The sizing buffer cannot be signed or
+/// forwarded and the real packet must be priced again at payment.
+pub fn quote_consistency_fee(
+    config: &Config, public_key: &ml_dsa_87::MLDSA87VerificationKey,
+    point: TransactionOutpoint, entry: &UtxoEntry, cap: u64,
+) -> Result<(CarrierFeeQuote, u64), String> {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::fees::consistency::PACKET_BYTES;
+    if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
+        != Some(blake2b_512_address_payload(public_key.as_slice())) {
+        return Err("Consistent fee input belongs to another payer".into());
+    }
+    let (shape, quote) = price_holder_carrier(config, point, entry, vec![0; PACKET_BYTES], cap, 0)?;
+    let width = borsh::to_vec(&shape.tx).map_err(|e| e.to_string())?.len() as u64;
+    Ok((quote, width))
+}
+
 /// Price a candidate without signing. Only a fee above the cap or an input
 /// unable to pay the fee and leave positive change permits trying another coin.
 pub fn try_quote_holder_carrier(
@@ -464,6 +481,31 @@ fn unsigned_carrier(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consistency_quote_matches_actual_signed_phase_and_rejects_wrong_owner() {
+        use kaspa_consensus_core::palw_tb1::vss_public::{COMMON_PUBLIC_CONTEXT, VssBroadcast, common_broadcast_message};
+        let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        let key = ml_dsa_87::generate_key_pair([42; 32]);
+        let holder = ml_dsa_87::generate_key_pair([51; 32]);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &blake2b_512_address_payload(key.verification_key.as_slice()).as_bytes());
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(12), 1);
+        let entry = UtxoEntry::new(2_000_000, script, 1, false);
+        let quote = |pk, cap| quote_consistency_fee(&config, pk, point, &entry, cap);
+        let (expected, width) = quote(&key.verification_key, u64::MAX).unwrap();
+        assert!(quote(&holder.verification_key, u64::MAX).is_err());
+        assert!(quote(&key.verification_key, expected.fee_sompi - 1).is_err());
+        for cut in [1, 2] {
+            let mut packet = common_broadcast_message(&[7;64], 1, 3, Hash64::from_u64_word(cut), VssBroadcast::Consistent);
+            let sig = ml_dsa_87::sign(&holder.signing_key, &packet, COMMON_PUBLIC_CONTEXT, [0;32]).unwrap();
+            packet.extend_from_slice(sig.as_slice());
+            let (prepared, actual) = prepare_holder_carrier_with_quote(&config, &key.verification_key, point, &entry, packet, expected.fee_sompi).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(borsh::to_vec(prepared.unsigned_transaction()).unwrap().len() as u64, width);
+            assert_eq!(borsh::to_vec(&prepared.sign(&key).unwrap()).unwrap().len() as u64, width + 3 + 4628 + 3 + 2592);
+        }
+    }
 
     #[test]
     fn gc2_sponsor_prices_actual_two_input_subset_and_rejects_insufficient_cap() {

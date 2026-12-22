@@ -1468,6 +1468,18 @@ impl Exchange {
             let (assignment, name, point) = &fees.rows[index];
             // Never fall back to the old round clock for a selected booking.
             // Only an explicit named input with a live policy can enter here.
+            if name.starts_with(edge_booking::PREFIX) {
+                let (Some(projection), Some(RoleSource::Common(current)), Some(point)) = (edge.as_ref(), &epoch, *point)
+                    else { continue };
+                if fees.income_rows.contains(&index) || close_row.is_some() { continue; }
+                let (owner, token) = (*assignment, name.clone());
+                let protected = |p| spent(p) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(p));
+                if let Some(tx) = edge_booking::pay_consistency(fees, &self.root, config, native, tip, import,
+                    owner, &token, point, projection, current, &protected)? {
+                    return Ok(Some((tip, import, tx)));
+                }
+                continue;
+            }
             let booking = edge_booking::descriptor_id(name);
             if booking.is_some() && (blocked != Some(*assignment) || edge.is_some()
                 || !read_error.as_ref().is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
