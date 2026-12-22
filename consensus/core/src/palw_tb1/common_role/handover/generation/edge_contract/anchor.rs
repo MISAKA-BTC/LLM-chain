@@ -708,29 +708,7 @@ impl Projection {
     /// whether paid work was attempted or what its outcomes were.
     pub fn round(&self, purpose: RecoveryPurpose) -> io::Result<Hash64> {
         use sha3::Digest;
-        let a = self.receipt;
-        let s = a.selected;
-        let mut hash = sha3::Sha3_512::new();
-        hash.update(b"MISAKA/TB1/observed-handover/round/v1");
-        for id in [
-            s.genesis,
-            s.assignment,
-            s.predecessor,
-            s.authority,
-            s.rules_id,
-            s.opening,
-            s.reservation,
-            s.handover_parent,
-            s.handover_block,
-            a.transaction_id,
-            a.signed_hash,
-            a.accepting_child,
-            a.handover_committed_root,
-        ] {
-            hash.update(id.as_byte_slice());
-        }
-        hash.update(s.generation.to_le_bytes());
-        hash.update(purpose.ordinal().to_le_bytes());
+        let mut hash = self.receipt.round_prefix(purpose);
         if purpose == RecoveryPurpose::Role {
             schedule_key(&mut hash, self.terms[2].ok_or_else(invalid)?);
         } else {
@@ -899,6 +877,35 @@ impl Projection {
     }
 }
 pub mod initial;
+
+impl AcceptedHandover {
+    fn round_prefix(&self, purpose: RecoveryPurpose) -> sha3::Sha3_512 {
+        use sha3::Digest;
+        let s = self.selected;
+        let mut hash = sha3::Sha3_512::new();
+        hash.update(b"MISAKA/TB1/observed-handover/round/v1");
+        for id in [
+            s.genesis,
+            s.assignment,
+            s.predecessor,
+            s.authority,
+            s.rules_id,
+            s.opening,
+            s.reservation,
+            s.handover_parent,
+            s.handover_block,
+            self.transaction_id,
+            self.signed_hash,
+            self.accepting_child,
+            self.handover_committed_root,
+        ] {
+            hash.update(id.as_byte_slice());
+        }
+        hash.update(s.generation.to_le_bytes());
+        hash.update(purpose.ordinal().to_le_bytes());
+        hash
+    }
+}
 
 impl super::Service {
     /// Bind the invariant part of a service to its profile. The absolute

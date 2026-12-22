@@ -230,7 +230,38 @@ fn release_views<'a>(
 
 /// Reconstruct the independent ROLE seed with the same signature and polynomial checks as EXEC/PANEL.
 /// The native caller verifies the selected ancestry and stability of the candidate freeze.
+pub fn verified_role_seed_at_parent(
+    params:&crate::config::params::Params, native:&dyn crate::api::ConsensusApi,
+    state:&crate::palw_state_v2::PalwChainStateV2,
+    batch: &Block, source: &super::common_role::RoleSource,
+    freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
+    certificate: &crate::header::Header, max_mass: usize,
+) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+    use super::common_role::handover::generation::edge_contract::anchor::role_lock;
+    if role_lock::applies(params,state,source)? {
+        let opened=role_lock::reopen(params,state,native,source,freeze)?;
+        return verify_role_batch(batch,source,&opened.0,freeze,closed,stable,certificate,max_mass);
+    }
+    let scores=source.schedule().vss_and_freeze_blue;
+    let span=scores[4].checked_sub(scores[0]).ok_or(std::io::ErrorKind::InvalidData)?;
+    let ready=source.read_ready(native, freeze.parent, freeze.ready_cut, span)?;
+    verified_role_seed(batch,source,&ready,freeze,closed,stable,certificate,max_mass)
+}
+
 pub fn verified_role_seed(
+    batch: &Block, source: &super::common_role::RoleSource, ready: &super::vss_public::successor_ready::SuccessorReadyCut,
+    freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
+    certificate: &crate::header::Header, max_mass: usize,
+) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+    if ready.round != source.round() || closed.blue_score != source.schedule().vss_and_freeze_blue[5] {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    verify_role_batch(batch,source,ready,freeze,closed,stable,certificate,max_mass)
+}
+
+// Release signatures and exposure remain assignment-scoped. The qualified
+// transcript digest inside every release binds its original VSS round.
+fn verify_role_batch(
     batch: &Block, source: &super::common_role::RoleSource, ready: &super::vss_public::successor_ready::SuccessorReadyCut,
     freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
     certificate: &crate::header::Header, max_mass: usize,
@@ -239,16 +270,16 @@ pub fn verified_role_seed(
     use std::io;
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     let schedule = source.schedule();
-    if ready.round != source.round() || ready.cut != freeze.ready_cut || ready.round != freeze.round
+    if source.round() != freeze.round || ready.cut != freeze.ready_cut
         || super::common_role::qualification_root(ready).map_err(invalid)? != freeze.qual_root
-        || closed.hash != freeze.block || closed.blue_score != schedule.vss_and_freeze_blue[5]
+        || closed.hash != freeze.block
     {
         return Err(invalid("ROLE release does not open the frozen qualification"));
     }
     let closed_at = position(closed.daa_score, closed.blue_score, 0)?;
     let stable_at = position(stable.daa_score, stable.blue_score, 1)?;
     let cut = Tb1ReleaseCut {
-        context: Tb1ReleaseContext { round_ref: ready.round.as_byte_slice(), qual_root: freeze.qual_root.as_bytes(), freeze_id: freeze.id().as_bytes() },
+        context: Tb1ReleaseContext { round_ref: freeze.round.as_byte_slice(), qual_root: freeze.qual_root.as_bytes(), freeze_id: freeze.id().as_bytes() },
         closed_at, stable_at,
         release_from: daa_start(schedule.release_from_daa)?.max(stable_at.checked_add(1).ok_or_else(|| invalid("ROLE position overflow"))?),
         deadline_exclusive: daa_start(schedule.deadline_exclusive_daa)?,

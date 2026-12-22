@@ -130,6 +130,64 @@ fn provision(
     check()
 }
 
+// Vote and exposure locks belong to the assignment, not to a fork.
+// Create the common manifest before any edge polynomial, with no legacy
+// coefficients. A lost manifest must never reset signing authority.
+fn prepare_locks(
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    seat: usize,
+    short: bool,
+    first: Option<Hash64>,
+    current: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = directory(root, epoch);
+    provision_journal(root, &dir, epoch.assignment, first, current, |tmp| release::provision(tmp, epoch, seat, short))
+}
+
+fn provision_journal(
+    root: &Path,
+    dir: &Path,
+    assignment: Hash64,
+    first: Option<Hash64>,
+    current: impl Fn() -> io::Result<()>,
+    initialize: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let marker = dir.with_extension("provisioned");
+    let guard = lock_directory(root, true)?;
+    match std::fs::symlink_metadata(&dir) {
+        Ok(info) if info.is_dir() && info.mode() & 0o077 == 0 => {
+            let manifest = std::fs::symlink_metadata(dir.join("role-journal"))?;
+            if !manifest.is_file() || manifest.len() == 0 {
+                return Err(invalid("missing selected release manifest"));
+            }
+            verify_marker(&dir.join("edge-journal"), &assignment.as_bytes())?;
+            return finish_publication(&guard, &dir, &marker, &assignment.as_bytes());
+        }
+        Ok(_) => return Err(invalid("invalid selected journal directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let round = first.ok_or_else(|| invalid("missing selected journal after exchange"))?;
+    let prior = root.join(format!("edge-vss-{round}"));
+    for path in [marker.clone(), prior.with_extension("provisioned"), prior] {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid("selected journal disappeared")),
+        }
+    }
+    current()?;
+    let tmp = tempfile::tempdir_in(root)?;
+    std::fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    initialize(tmp.path())?;
+    retain_once(tmp.path(), "edge-journal", &assignment.as_bytes())?;
+    retain_once(tmp.path(), PENDING_MARKER, &assignment.as_bytes())?;
+    current()?;
+    std::fs::rename(tmp.path(), &dir)?;
+    finish_publication(&guard, &dir, &marker, &assignment.as_bytes())
+}
+
 impl<'a> Exchange<'a> {
     pub fn open(
         root: &Path,
@@ -138,11 +196,20 @@ impl<'a> Exchange<'a> {
         projection: &'a Projection,
         seat: usize,
         storage: &[u8; 32],
+        short_policy: Option<Hash64>,
     ) -> io::Result<Self> {
         if seat >= 4 {
             return Err(invalid("unknown selected-edge seat"));
         }
         let windows = projection.exchange_windows(native, epoch)?;
+        prepare_locks(
+            root,
+            epoch,
+            seat,
+            short_policy.is_some() && short_policy == epoch.capacity_policy,
+            windows[2].map(|w| w.0),
+            || projection.check_view(native),
+        )?;
         let (lanes, failures) = open_windows(windows, |(round, cut, release)| {
             let dir = root.join(format!("edge-vss-{round}"));
             provision(root, &dir, round, seat, storage, || projection.check_view(native))?;
@@ -336,6 +403,26 @@ impl<'a> Exchange<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assignment_journal_survives_round_change_and_never_recreates_exposure_rights() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("assignment");
+        let id = Hash64::from_u64_word;
+        let attempt = |owner, first| {
+            provision_journal(root.path(), &dir, owner, first, || Ok(()), |tmp| retain_once(tmp, "role-journal", b"original"))
+        };
+        assert!(attempt(id(1), None).is_err());
+        attempt(id(1), Some(id(2))).unwrap();
+        let reopen = |owner| provision_journal(root.path(), &dir, owner, Some(id(3)), || Ok(()), |_| panic!("journal reset"));
+        reopen(id(1)).unwrap();
+        assert!(reopen(id(4)).is_err());
+        std::fs::remove_file(dir.join("role-journal")).unwrap();
+        assert!(reopen(id(1)).is_err());
+        std::fs::rename(&dir, root.path().join("saved")).unwrap();
+        assert!(reopen(id(1)).is_err());
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn lost_paid_custody_never_disables_an_independent_role_or_replaces_missing_keys() {

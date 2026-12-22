@@ -1201,7 +1201,7 @@ impl VirtualStateProcessor {
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_tb1::{
             common_role::{CommonRoleFreeze, CommonRoleTerms, RoleSource},
-            release_batch_carrier::verified_role_seed,
+            release_batch_carrier::verified_role_seed_at_parent,
         };
         let params = &self.native_redemption_params_v33;
         if !params.palw_tb1_common_roles_active_at(candidate.header.daa_score) { return Ok(None); }
@@ -1265,8 +1265,8 @@ impl VirtualStateProcessor {
                 let stable = history.get_header(pre_batch).map_err(unavailable)?;
                 let closed = history.get_header(freeze.block).map_err(unavailable)?;
                 let block = history.get_block(batch).map_err(unavailable)?;
-                let Some(ready) = private_tb1_evidence_result(recovery.read_ready(&history, freeze.parent, cut, span))? else { return Ok(None) };
-                let Some(seed) = private_tb1_evidence_result(verified_role_seed(&block, &recovery, &ready, &freeze, &closed, &stable,
+                let Some(seed) = private_tb1_evidence_result(verified_role_seed_at_parent(params, &history, state,
+                    &block, &recovery, &freeze, &closed, &stable,
                     &candidate.header, params.max_block_mass as usize))? else { return Ok(None) };
                 let Ok(assignment) = freeze.assignment(round, freeze.id(), &seed, candidate.hash(), parent) else { return Ok(None) };
                 for seat in &assignment.seats {

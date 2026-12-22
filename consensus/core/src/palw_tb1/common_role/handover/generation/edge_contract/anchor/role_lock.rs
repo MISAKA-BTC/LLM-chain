@@ -207,3 +207,120 @@ impl Preview {
         Ok(bytes)
     }
 }
+
+fn check_frozen(
+    native: &dyn ConsensusApi,
+    epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+    freeze: &CommonRoleFreeze,
+    round: Hash64,
+    lane: super::super::Lane,
+    positions: [super::super::Header; 6],
+) -> io::Result<SuccessorReadyCut> {
+    let [a, b, c, d, e, f] = positions;
+    if f.block != freeze.block.as_bytes()
+        || f.parent != freeze.parent.as_bytes()
+        || e.block != freeze.ready_cut.as_bytes()
+        || freeze.round != epoch.round_ref(RecoveryPurpose::Role)
+        || round == freeze.round
+        || freeze.terms.policy_root() != epoch.plan.rounds[2].freeze_policy
+    {
+        return Err(invalid());
+    }
+    let span = lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
+    let ready = review_edge_ready(native, epoch, RecoveryPurpose::Role, round, [a, b, c, d, e], span)?;
+    if crate::palw_tb1::common_role::qualification_root(&ready).map_err(|_| invalid())? != freeze.qual_root
+        || ready.qualified_dealers().fold(0u8, |m, d| m | (1 << d)) != freeze.qualified_dealer_mask
+    {
+        return Err(invalid());
+    }
+    Ok(ready)
+}
+
+impl Projection {
+    /// Release signing needs both the historic qualification and a current
+    /// selected view. The live projection already checked marker acceptance.
+    pub fn frozen_role_ready(
+        &self,
+        native: &dyn ConsensusApi,
+        epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        freeze: &CommonRoleFreeze,
+    ) -> io::Result<SuccessorReadyCut> {
+        self.check_view(native)?;
+        let selected = self.receipt.selected;
+        if self.admission_generation.is_some()
+            || selected.assignment != epoch.assignment
+            || selected.authority != epoch.authority_id.ok_or_else(invalid)?
+            || selected.handover_block != epoch.activated_at
+            || selected.generation != epoch.epoch_number
+        {
+            return Err(invalid());
+        }
+        let ready = check_frozen(
+            native,
+            epoch,
+            freeze,
+            self.round(RecoveryPurpose::Role)?,
+            self.terms[2].ok_or_else(invalid)?.lane,
+            self.progress.role.positions().ok_or_else(invalid)?,
+        )?;
+        self.check_view(native)?;
+        Ok(ready)
+    }
+}
+
+/// This value cannot be built by substituting a timing preview for a frozen
+/// ledger entry. The caller must still verify the release batch and authority.
+pub(crate) struct Reopened(pub(crate) SuccessorReadyCut);
+
+pub(crate) fn reopen(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    source: &RoleSource,
+    freeze: &CommonRoleFreeze,
+) -> io::Result<Reopened> {
+    use super::super::{Cuts, Header, Status};
+    use sha3::Digest;
+    let RoleSource::Common(epoch) = source else { return Err(invalid()) };
+    let tip = state.last_point().ok_or_else(invalid)?.block;
+    let purpose = RecoveryPurpose::Role;
+    if !applies(params, state, source)?
+        || state.tb1_common_role_freeze(source.round())?.is_none_or(|r| r.id() != freeze.id() || r.block != freeze.block)
+        || state.tb1_common_role_assignment(source.round())?.is_some()
+        || (tip != freeze.block && !native.is_chain_ancestor_of(freeze.block, tip).map_err(io::Error::other)?)
+    {
+        return Err(invalid());
+    }
+    let (fields, _, _, terms, _) = state
+        .tb1_edge_replay_input(epoch.assignment)
+        .map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { invalid() } else { e })?;
+    let service = terms.role;
+    let ids = params.palw_tb1_generation.and_then(|p| p.edge_commitments).ok_or_else(invalid)?;
+    service.matches_opening(purpose, source.schedule(), ids[2])?;
+    let bound = service.lane.max_edges;
+    if bound == 0 || bound > 1_000_000 || fields[2] != epoch.activated_at {
+        return Err(invalid());
+    }
+    let (first, path) =
+        cursor::admission_path(fields[2].as_bytes(), freeze.block.as_bytes(), bound, |bytes| selected_step(native, fields[2], bytes))?;
+    if first != fields[3].as_bytes() {
+        return Err(invalid());
+    }
+    let (receipt, _, _) = accepted_with_opening(View::Parent(state), params, native, tip, epoch.assignment, fields[3], |_, _| Ok(()))?;
+    let mut hash = receipt.round_prefix(purpose);
+    schedule_key(&mut hash, service);
+    if Hash64::from_bytes(hash.finalize().into()) != fields[7] {
+        return Err(invalid());
+    }
+    let origin = Header { block: first, parent: fields[2].as_bytes(), blue: receipt.accepting_blue, daa: receipt.accepting_daa };
+    let mut cuts = Cuts::with_floor(origin, service.lane, service.rates, service.first_freeze).map_err(|_| invalid())?;
+    for id in path {
+        let step = selected_step(native, fields[2], id)?;
+        let status =
+            cuts.advance(Header { block: id, parent: step.parent, blue: step.blue, daa: step.daa }, false).map_err(|_| invalid())?;
+        if status != if id == freeze.block.as_bytes() { Status::TimingOnly } else { Status::Pending } {
+            return Err(invalid());
+        }
+    }
+    Ok(Reopened(check_frozen(native, epoch, freeze, fields[7], service.lane, cuts.positions().ok_or_else(invalid)?)?))
+}

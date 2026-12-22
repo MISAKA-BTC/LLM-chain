@@ -375,6 +375,7 @@ impl CommonRoleJournals {
         {
             return Ok(None);
         }
+        let mut custody_round = round;
         let (mut freeze, ends, limit) = if matches!(purpose, RecoveryPurpose::Role) {
             let Some((selected, limit)) = native.palw_tb1_open_role_freeze(tip, round)? else { return Ok(None) };
             if selected.block != close {
@@ -387,11 +388,17 @@ impl CommonRoleJournals {
             {
                 return Ok(None);
             }
-            let scores = schedule.vss_and_freeze_blue;
-            let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid ROLE Ready range"))?;
-            let ready = resolve_common_ready_cut(native, tip, selected.ready_cut, RecoveryPurpose::Role, span, &epoch)?;
+            let ready = if let Some(view) = native.palw_tb1_edge_projection(tip, expected)? {
+                let verified = view.frozen_role_ready(native, &epoch, &selected)?;
+                custody_round = view.round(purpose)?;
+                verified
+            } else {
+                let scores = schedule.vss_and_freeze_blue;
+                let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid ROLE Ready range"))?;
+                resolve_common_ready_cut(native, tip, selected.ready_cut, RecoveryPurpose::Role, span, &epoch)?
+            };
             let mask = ready.qualified_dealers().fold(0u8, |m, d| m | (1 << d));
-            if ready.round != round
+            if ready.round != custody_round
                 || mask != selected.qualified_dealer_mask
                 || qualification_root(&ready).map_err(invalid)? != selected.qual_root
             {
@@ -490,9 +497,18 @@ impl CommonRoleJournals {
             }
         }
         if !service_allowed(Service::Release)? { return Ok(None); }
+        let custody_dir = if custody_round == round {
+            dir.clone()
+        } else {
+            let path = root.join(format!("edge-vss-{custody_round}"));
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !meta.is_dir() || meta.mode() & 0o077 != 0 {return Err(invalid("invalid release custody"));}
+            verify_marker(&path.with_extension("provisioned"), &custody_round.as_bytes())?;
+            path
+        };
         let mut shares = Vec::new();
         for (dealer, end) in ends {
-            let [value] = ready_output(&dir, round, dealer, seat, end).read::<1>(storage)?;
+            let [value] = ready_output(&custody_dir, custody_round, dealer, seat, end).read::<1>(storage)?;
             shares.push((dealer, value));
         }
         let context = Tb1ReleaseContext { round_ref: round.as_byte_slice(), qual_root: freeze.qual_root, freeze_id: freeze.freeze_id };

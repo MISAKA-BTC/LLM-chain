@@ -292,7 +292,23 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
-        if let Some(projection) = super::super::edge_review::selected(native, tip, import, &epoch)? {
+        let edge = super::super::edge_review::selected(native, tip, import, &epoch)?;
+        let publication_generation = native.palw_producer_read_generation_v1();
+        let daa = native.get_virtual_daa_score();
+        if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
+            let name = "epoch-start.packet";
+            let resident = if ordinary {
+                fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
+            } else {
+                !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
+            };
+            if !resident { return Ok(None); }
+            let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
+            if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
+            return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                epoch.assignment, name, packet, publication_generation, None, ordinary);
+        }
+        if let Some(projection) = edge {
             if self.current_assignment.is_none_or(|s|
                 !s.matches(epoch.assignment,epoch.activated_at,import)) { return Ok(None); }
             let Some(seat) = self.selected_seat else { return Ok(None) };
@@ -302,7 +318,8 @@ impl Exchange {
             }
             let publication_generation = native.palw_producer_read_generation_v1();
             projection.exchange_windows(native,&epoch)?;
-            let Some((_,_,next)) = projection.next_service_clock(native)? else {return Ok(None)};
+            if worker.uses_v7_fee_pools() && !fees.v7_role_sources.contains_key(&(worker_policy, generation)) {return Ok(None);}
+            let next = projection.next_service_clock(native)?.map(|(_,_,next)|next).unwrap_or([None;3]);
             // A ROLE freeze is due after the Ready outbox has closed. It
             // owns the lifecycle slot, even if a paid packet is also queued.
             if next[RecoveryPurpose::Role.ordinal() as usize] == Some(
@@ -321,6 +338,27 @@ impl Exchange {
                 projection.check_view(native)?;
                 return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
                     epoch.assignment, name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary);
+            }
+            if projection.progress().role.positions().is_some() {
+                let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
+                let round = epoch.round_ref(RecoveryPurpose::Role);
+                let mut controls = vec![format!("freeze-certificate-{round}.packet"), format!("release-batch-{round}.packet"),
+                    format!("certificate-reference-{round}.packet")];
+                if let Some(ballot) = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import)) {
+                    controls.push(format!("{}.packet", ballot.statement.parent_authority));
+                }
+                for name in controls {
+                    if ordinary {
+                        if fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,&name)? != Lane::Resident {continue;}
+                    } else if fees.named_packets.contains(&(epoch.assignment,name.clone())) {continue;}
+                    let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, &name, continued)?
+                        else {continue};
+                    projection.check_view(native)?;
+                    if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                        epoch.assignment, &name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary)? {
+                        return Ok(Some(tx));
+                    }
+                }
             }
             let len = self.edge_outbox.len();
             if len == 0 { return Ok(None); }
@@ -347,21 +385,6 @@ impl Exchange {
                 }
             }
             return Ok(None);
-        }
-        let publication_generation = native.palw_producer_read_generation_v1();
-        let daa = native.get_virtual_daa_score();
-        if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
-            let name = "epoch-start.packet";
-            let resident = if ordinary {
-                fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
-            } else {
-                !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
-            };
-            if !resident { return Ok(None); }
-            let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
-            if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
-            return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
-                epoch.assignment, name, packet, publication_generation, None, ordinary);
         }
         let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
         let v7 = worker.uses_v7_fee_pools();
