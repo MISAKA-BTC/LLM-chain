@@ -26,6 +26,7 @@ use serde::Deserialize;
 use misaka_palw_remote::registered_artifact::{self, FetchStage};
 use kaspa_consensus_core::palw_artifact_identity_v1::palw_registered_inventory_root_v1;
 mod award_clock;
+pub mod template_mass;
 pub mod p2_opening;
 use p2_opening::{Phase, SignedOpening};
 use std::path::PathBuf;
@@ -282,7 +283,16 @@ pub async fn prepare_online(
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("EXEC close window changed during model acquisition".into()); }
     }
     let opening = p2_opening::selected(client, params, rounds, request.p2_opening.as_deref()).await?;
-    prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()))
+    if params.net.to_string() == "testnet-12" {
+        let block = crate::paid_hex64::reviewed_candidate_block(client, params, tip, &request.close_funding, false).await?;
+        prepare_reserved(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()),
+            None, |report, _, _| {
+                template_mass::registration(params, &block, report, &[])?;
+                Ok(None)
+            })
+    } else {
+        prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()))
+    }
 }
 
 /// Initial authority fixes the assignment at the CLI and preserves all economic limits.

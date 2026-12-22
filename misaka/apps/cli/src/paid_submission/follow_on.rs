@@ -946,6 +946,17 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
     match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref()) {
         Ok(mut quote)=>{
             let extra=panel_fee_quotes(node,view,inputs.signers.as_deref())?;check_quote_group_mass(&node.params,&quote,&extra)?;
+            if !inputs.route.shared() && node.params.net.to_string() == "testnet-12" {
+                let observed = super::worker_view(node).await?;
+                let (_, block) = super::exec_template(node, head, inputs.intent.close_fee(), &observed).await?
+                    .ok_or_else(|| error("paid template changed during unsigned admission review"))?;
+                if let Err(why) = misaka_cli::paid_registration::template_mass::registration(&node.params, &block, &quote, &extra) {
+                    if !why.is::<misaka_cli::paid_registration::template_mass::Occupied>() { return Err(error(why)); }
+                    return Ok(json!({"status":"awaiting-exec-template-room","reason":why.to_string(),
+                        "candidateBlue":blue,"candidateDaa":daa,"stateParent":view.parent,"freezeParent":head.hash,
+                        "privateKeyReads":0,"signatures":0,"fundsCommitted":false,"freshSignatureAllowed":false}));
+                }
+            }
             quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)
         }
         Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() =>

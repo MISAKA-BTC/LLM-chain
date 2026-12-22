@@ -526,17 +526,35 @@ impl Row {
     // A transient miss on the current template does not expire the parent.
     async fn due_review(
         &self, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, head: &RpcHeader,
-        observed: &View, close: Hash64, blue: u64, release: u64, signed: Option<&[u8]>,
+        observed: &View, close: Hash64, blue: u64, release: u64, signed: Option<&[u8]>, check_room: bool,
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake>, CliError> {
         let bytes = unchanged_fee(&self.funding, self.funding_digest)?;
         let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
-        let header = fee_template(node, &fee).await?;
+        let block = fee_template(node, &fee).await?;
+        let header = &block.header;
         let selected = (head.hash, head.blue_score, head.daa_score);
-        if !panel_window(observed, selected, &header, blue, release, self.until)? {
+        if !panel_window(observed, selected, header, blue, release, self.until)? {
             return Ok(None);
         }
         let review = selected_panel_intake(node, &view.state, head, close, header.daa_score, signed).await?;
-        review.check_close_template(&header).map_err(error)?;
+        review.check_close_template(header).map_err(error)?;
+        if check_room && node.params.net.to_string() == "testnet-12" {
+            // The same carrier encoder and fixed-width signatures give
+            // the exact payload length. Only the signed bytes may be funded.
+            let placeholder;
+            let payload = match signed {
+                Some(bytes) => bytes,
+                None => {
+                    let policy = kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy_by_id(&node.params, review.policy)
+                        .map_err(error)?;
+                    let signature = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new([0; 4627]);
+                    placeholder = policy.carrier(close, &vec![(Hash64::default(), &signature); review.rows.len()]);
+                    placeholder.as_slice()
+                }
+            };
+            misaka_cli::paid_registration::template_mass::carrier(&node.params, &block, &fee, payload, &[], &[])
+                .map_err(error)?;
+        }
         if worker_view(node).await? != *observed {
             return Err(error("PANEL virtual parents or clock changed during intake review"));
         }
@@ -576,7 +594,7 @@ impl Row {
                         Window::Expired(deadline) => return Ok(Progress::DeadlineExpired { deadline }),
                         Window::Before | Window::Due => (),
                     }
-                    if self.due_review(node, view, head, observed, binding.exec_close, binding.panel_blue, binding.release_daa, Some(signed)).await?.is_none() {
+                    if self.due_review(node, view, head, observed, binding.exec_close, binding.panel_blue, binding.release_daa, Some(signed), false).await?.is_none() {
                         return Ok(Progress::AwaitingPanelWindow { close_blue: binding.panel_blue });
                     }
                     if worker_sink(node).await? != head.hash {
@@ -688,7 +706,7 @@ impl Row {
             supplied.push(material);
         }
         if missing != 0 { return Ok(Progress::MaterialIncomplete { missing_archives: missing }); }
-        let Some(candidate) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, None).await? else {
+        let Some(candidate) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, None, !already_signed && self.binding.is_none()).await? else {
             return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
         };
         if candidate.policy != review.policy || candidate.rows != review.rows || candidate.committed_root != review.committed_root {
@@ -742,7 +760,7 @@ impl Row {
         }
         let signed = sealed(&signed_path, 128 << 10)?.ok_or_else(|| error("missing prepared PANEL assignments"))?;
         if sealed(&packet_path, 512 << 10)?.is_none() {
-            let Some(funding_review) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, Some(&signed)).await? else {
+            let Some(funding_review) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, Some(&signed), true).await? else {
                 return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
             };
             if funding_review.review_daa != candidate.review_daa || funding_review.committed_root != candidate.committed_root

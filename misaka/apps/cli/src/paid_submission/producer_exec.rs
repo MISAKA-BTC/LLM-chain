@@ -119,7 +119,8 @@ async fn assemble_stages(
     if view.state.bond(&PalwBondKeyV2(fee.point)).is_some() || view.state.qf1_supplier_input_reserved(fee.point) {
         return Err(error("shared EXEC requires a dedicated producer fee output"));
     }
-    let reviewed = if super::first_exec::configured(&node.params) {
+    let fresh_t12 = node.params.net.to_string() == "testnet-12" && !grant.is_some_and(|g| g.resuming());
+    let reviewed = if fresh_t12 || super::first_exec::configured(&node.params) {
         let observed = super::worker_view(node).await?;
         let candidate = super::exec_candidate(node, &head, &fee, &observed).await?
             .ok_or_else(|| error("shared EXEC requires a synchronized candidate at the selected parent"))?;
@@ -248,16 +249,24 @@ async fn assemble_stages(
     }
 
     let slots: Vec<_> = verified.keys().copied().collect();
-    if let Some((observed, candidate)) = reviewed
-        && super::exec_candidate(node, &head, &fee, &observed).await? != Some(candidate)
-    {
-        return Err(error("paid EXEC candidate changed during the group budget review"));
-    }
     let mut points = vec![fee.point];
     let mut grants = Vec::with_capacity(signers.len());
     for signer in &mut signers {
         grants.push(signer.reserve_funding()?);
         points.push(signer.read_funding()?.0.point);
+    }
+    if let Some((observed, candidate)) = reviewed {
+        let (_, block) = super::exec_template(node, &head, &fee, &observed).await?
+            .filter(|(fresh, _)| *fresh == candidate)
+            .ok_or_else(|| error("paid EXEC candidate changed during the group budget review"))?;
+        if fresh_t12 {
+            // Only the merged close and one retained program per descriptor
+            // travel. The individual draft close and draft directions do not.
+            let extra = super::follow_on::panel_fee_quotes(node, &view, Some(&signers))?;
+            let selected: Vec<_> = programs.values().copied().collect();
+            misaka_cli::paid_registration::template_mass::carrier(&node.params, &block, &fee, &payload, &extra, &selected)
+                .map_err(error)?;
+        }
     }
     let prepared_grants = super::grant_inventory::prepare(node.params.genesis.hash, output, epoch.assignment, None,
         (tip, view.parent, view.committed_root, blue, daa, signing_journal::digest(&payload)?,

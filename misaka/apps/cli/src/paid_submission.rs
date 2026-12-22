@@ -2050,24 +2050,32 @@ async fn worker_view(node: &wallet::NodeView) -> Result<candidate_view::View, Cl
 
 async fn fee_template(
     node: &wallet::NodeView, fee: &misaka_cli::paid_hex64::Funding,
-) -> Result<std::sync::Arc<kaspa_consensus_core::header::Header>, CliError> {
+) -> Result<kaspa_consensus_core::block::Block, CliError> {
     let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, node.params.prefix()).map_err(error)?;
     let template = read_with_transport_retry(|| node.client.get_block_template(address.clone(), Vec::new())).await.map_err(error)?;
     if !template.is_synced { return Err(error("paid close requires a synchronized template")); }
-    Ok(kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?.header)
+    kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)
 }
 
 async fn exec_candidate(
     node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, fee: &misaka_cli::paid_hex64::Funding,
     observed: &candidate_view::View,
 ) -> Result<Option<candidate_view::Exec>, CliError> {
-    let header = match fee_template(node, fee).await {
-        Ok(header) => header,
+    Ok(exec_template(node, head, fee, observed).await?.map(|(candidate, _)| candidate))
+}
+
+async fn exec_template(
+    node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, fee: &misaka_cli::paid_hex64::Funding,
+    observed: &candidate_view::View,
+) -> Result<Option<(candidate_view::Exec, kaspa_consensus_core::block::Block)>, CliError> {
+    let block = match fee_template(node, fee).await {
+        Ok(block) => block,
         Err(_) if worker_view(node).await? != *observed => return Ok(None),
         Err(e) => return Err(e),
     };
     let current = worker_view(node).await?;
-    Ok(observed.exec((head.hash, head.blue_score, head.daa_score), &header, &current))
+    Ok(observed.exec((head.hash, head.blue_score, head.daa_score), &block.header, &current)
+        .map(|candidate| (candidate, block)))
 }
 
 /// A selected state opening authenticated against the operator's checkpoint hash.
@@ -2393,11 +2401,12 @@ async fn mine_authorized_assignment(
             "slot":intent.slot(), "opening":signing_journal::digest(&opening)?});
         // Opening lookup and follow-on review can span a merge. Do not
         // consume a reservation for a candidate that already disappeared.
-        if exec_candidate(&node, &head, intent.close_fee(), &observed).await? != Some(candidate) {
+        let Some((_, template)) = exec_template(&node, &head, intent.close_fee(), &observed).await?
+            .filter(|(fresh, _)| *fresh == candidate) else {
             last_view = None;
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
-        }
+        };
         let grants = signers.iter_mut().flatten().map(panel_directions::Signer::reserve_funding)
             .collect::<Result<Vec<_>, _>>()?;
         miner_signing::Registration::bind_panel(journal, &mut pin, &grants, reserved_parent.is_some())?;
@@ -2410,6 +2419,9 @@ async fn mine_authorized_assignment(
                     if !shared_exec {
                         let extra = follow_on::panel_fee_quotes(&node, &view, signers.as_deref()).map_err(|e| e.msg)?;
                         follow_on::check_quote_group_mass(&node.params, report, &extra).map_err(|e| e.msg)?;
+                        if node.params.net.to_string() == "testnet-12" {
+                            misaka_cli::paid_registration::template_mass::registration(&node.params, &template, report, &extra)?;
+                        }
                         if node.params.isolated_gc2_profile_at(daa).is_none()
                             && report["requiresPanelPayees"].as_bool() == Some(true)
                         {
@@ -2431,6 +2443,15 @@ async fn mine_authorized_assignment(
                 Ok(saved)
             }) {
             Ok(packet) => packet,
+            Err(e) if e.is::<misaka_cli::paid_registration::template_mass::Occupied>() => {
+                // No signing reservation was opened. A mempool change can
+                // free this same candidate, even without a DAG change.
+                println!("{}", serde_json::json!({"outcome":"exec_template_occupied","reason":e.to_string(),
+                    "assignment":assignment,"sink":tip,"candidateBlue":blue,"candidateDaa":daa,"newSignatures":0}));
+                last_view = None;
+                tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+                continue;
+            }
             Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
                 eprintln!("{e}");
                 continue;

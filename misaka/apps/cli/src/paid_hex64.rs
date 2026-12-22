@@ -872,6 +872,14 @@ async fn reviewed_candidate_clock(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
     claim_group: bool,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    let block = reviewed_candidate_block(client, params, header, fee, claim_group).await?;
+    Ok((block.header.blue_score, block.header.daa_score))
+}
+
+pub(crate) async fn reviewed_candidate_block(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
+    claim_group: bool,
+) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
     let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
     let mut attempt = 0;
@@ -894,7 +902,7 @@ async fn reviewed_candidate_clock(
     {
         return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
     }
-    Ok((block.header.blue_score, block.header.daa_score))
+    Ok(block)
 }
 
 async fn read_supplier_inputs(
