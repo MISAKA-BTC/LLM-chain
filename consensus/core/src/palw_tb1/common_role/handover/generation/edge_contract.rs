@@ -150,7 +150,7 @@ fn begin(
 /// Begin at the observed handover child, never at an arbitrary later tip.
 /// Existing Court and retained duties must already be in this branch's book.
 /// This projects successor terms without changing the accepted contract.
-pub fn project(
+fn project(
     book: &mut Book,
     accepted: &anchor::AcceptedHandover,
     base: u64,

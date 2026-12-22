@@ -89,13 +89,35 @@ fn encode_with(fields: [Hash64; 8], base: u64, book: &Book, terms: Option<Terms>
     raw
 }
 
-fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
-    let Some(data) = route.aux.get(&(TABLE, KEY.to_vec())) else { return Ok(None) };
+fn unframe(data: &[u8]) -> io::Result<&[u8]> {
     let (size, row) = data.split_first_chunk::<4>().ok_or_else(invalid)?;
     if row.len() != u32::from_le_bytes(*size) as usize || row.len() > MAX_ROW {
         return Err(invalid());
     }
-    Ok(Some(row))
+    Ok(row)
+}
+
+// Check the two before/after images in their original order even on undo.
+// A retained booking must be the exact prior, not merely another valid book.
+// No release/rollover is authorized by this row format alone.
+fn check_replacement(old: &[u8], new: &[u8]) -> io::Result<()> {
+    let (old_ids, previous, old_book, old_terms) = frame(unframe(old)?)?;
+    let (ids, base, book, terms) = frame(unframe(new)?)?;
+    let Some(terms) = terms else {
+        return if old_terms.is_none() { Ok(()) } else { Err(invalid()) };
+    };
+    if old_terms.is_none() || old_ids[0] != ids[0] || old_ids[1] == ids[1]
+        || old_ids[2] == ids[2] || old_ids[3] == ids[3] || previous >= base
+    {
+        return Err(invalid());
+    }
+    let (prior, _, _) = book.replay_inputs(ids[1].as_bytes(), terms)?;
+    if prior != old_book { return Err(invalid()); }
+    Ok(())
+}
+
+fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
+    route.aux.get(&(TABLE, KEY.to_vec())).map(|data| unframe(data)).transpose()
 }
 
 fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
@@ -131,6 +153,27 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
 }
 
 impl PalwChainStateV2 {
+    /// Inspect the book committed at the CHO carrier, before the next
+    /// booking. The replay input cannot silently discard a retained duty,
+    /// replace the capacity or treat a missing prior row as a fresh start.
+    pub(crate) fn tb1_edge_predecessor(
+        &self, predecessor: Hash64, prior: &Book,
+    ) -> io::Result<(Hash64, Option<Hash64>, u64)> {
+        let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
+        let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        let previous = current(route)?;
+        if predecessor == origin.terms.assignment() {
+            if previous.is_some() { return Err(invalid()); }
+            return Ok((origin.block, None, 0));
+        }
+        let raw = previous.ok_or(io::ErrorKind::WouldBlock)?;
+        let (ids, base, _, terms) = frame(raw)?;
+        if ids[1] != predecessor || terms.is_none() || &binding(route, raw)? != prior {
+            return Err(invalid());
+        }
+        Ok((ids[2], Some(ids[3]), base))
+    }
+
     /// Snapshot the fixed replay input under the native reader. Never call
     /// ConsensusApi recursively while the history guard is held.
     pub(crate) fn tb1_edge_replay_input(&self, assignment: Hash64) -> io::Result<([Hash64; 8], u64, Book, Terms)> {
@@ -196,6 +239,10 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
         }
         if changed || new.is_none() || old == new {
             return Err(PalwStateV2Error::DeltaMismatch("duplicate or removed TB1 booking"));
+        }
+        if let (Some(old), Some(new)) = (old, new) {
+            check_replacement(old, new)
+                .map_err(|_| PalwStateV2Error::DeltaMismatch("discontinuous TB1 booking history"))?;
         }
         changed = true;
     }
@@ -323,6 +370,48 @@ mod tests {
         let mut wrong = terms;
         wrong.role.rates[0] = 0;
         assert!(decode(&encoded(500, wrong)).is_err());
+    }
+
+    #[test]
+    fn replay_cannot_drop_prior_funding_or_restore_a_stale_owner() {
+        use crate::palw_tb1::common_role::handover::generation::edge_contract::Service;
+        use crate::palw_tb1::common_role::handover::generation::selected_edges::Lane;
+        let (ids, _) = fixture(1);
+        let mut next = ids;
+        next[1..4].copy_from_slice(&[21, 22, 23].map(Hash64::from_u64_word));
+        let mut cap = [9; 9];
+        cap[0] = 1;
+        let empty = Book::new(cap).unwrap();
+        let append = |mut b: Book, fields: [Hash64; 8], base: u64, coin: u32| {
+            let a = fields[1].as_bytes();
+            let mut demand = [[0, 1, 1, 1, 1, 1, 1, 1, 1]; 5];
+            demand[4][0] = 1;
+            let lane = Lane {
+                start_edges: 1, phase_edges: [48, 16, 16, 16], min_blue: [1; 6],
+                freeze_from_daa: 11, release_daa: 65, end_daa: 66, max_edges: 102,
+            };
+            let terms = Terms { role: Service { lane, rates: [1; 4], first_freeze: 101, demand }, paid: None };
+            let offsets = [(2, 50), (50, 66), (66, 82), (82, 98), (101, 103), (1, 120)];
+            let slots: Vec<_> = offsets.into_iter().enumerate().map(|(i, (lo, hi))| Slot {
+                start: base + lo, end: base + hi, load: demand[i % 5],
+            }).collect();
+            b.reserve(a, &slots, &[(a, coin)]).unwrap();
+            let bytes = borsh::to_vec(&encode_with(fields, base, &b, Some(terms))).unwrap();
+            assert!(frame(unframe(&bytes).unwrap()).is_ok());
+            (b, bytes)
+        };
+        let (prior, old) = append(empty.clone(), ids, 500, 0);
+        let (_, good) = append(prior.clone(), next, 700, 1);
+        assert!(check_replacement(&old, &good).is_ok());
+        let (_, lost) = append(empty.clone(), next, 700, 1);
+        assert!(check_replacement(&old, &lost).is_err());
+        let (other, _) = append(empty, ids, 500, 9);
+        let (_, substituted) = append(other, next, 700, 1);
+        assert!(check_replacement(&old, &substituted).is_err());
+        let (_, backwards) = append(prior, next, 250, 1);
+        assert!(check_replacement(&old, &backwards).is_err());
+        assert!(check_replacement(&old, &good[..good.len() - 1]).is_err());
+        assert!(check_replacement(&good, &old).is_err());
     }
 
     #[test]

@@ -18,6 +18,8 @@ use crate::{
 };
 use std::io;
 
+mod cursor;
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 handover provenance")
 }
@@ -191,18 +193,19 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedHandover> {
-    accepted_with_opening(params, native, tip, assignment, child).map(|(receipt, _)| receipt)
+    accepted_with_opening(params, native, tip, assignment, child, |_, _| Ok(())).map(|(receipt, _, _)| receipt)
 }
 
 // Keep the checked preimage from the CHO body. A second lookup can cross
 // a state import or return a different branch while the tip is unchanged.
-fn accepted_with_opening(
+fn accepted_with_opening<T>(
     params: &Params,
     native: &dyn ConsensusApi,
     tip: Hash64,
     assignment: Hash64,
     child: Hash64,
-) -> io::Result<(AcceptedHandover, handover::ScheduleOpening)> {
+    read: impl Fn(&PalwChainStateV2, Hash64) -> io::Result<T>,
+) -> io::Result<(AcceptedHandover, handover::ScheduleOpening, T)> {
     let check_tip = || -> io::Result<()> {
         if native.get_checked_sink_v1().map_err(io::Error::other)? != tip {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -257,10 +260,10 @@ fn accepted_with_opening(
         let mut bytes = handover::TAG.to_vec();
         bytes.extend_from_slice(receipt.source_round.as_byte_slice());
         bytes.extend_from_slice(&borsh::to_vec(&receipt.opening)?);
-        payload = Some((bytes, receipt.opening));
+        payload = Some((bytes, receipt.opening, read(state, anchor.predecessor)?));
         Ok(())
     })?;
-    let (payload, opening) = payload.ok_or_else(invalid)?;
+    let (payload, opening, previous) = payload.ok_or_else(invalid)?;
     if opening.commitment() != anchor.opening {
         return Err(invalid());
     }
@@ -298,7 +301,7 @@ fn accepted_with_opening(
         accepting_daa: header.daa_score,
         handover_committed_root: header.palw_state_root,
     };
-    Ok((receipt, opening))
+    Ok((receipt, opening, previous))
 }
 
 #[cfg(test)]
@@ -358,6 +361,37 @@ pub struct Projection {
     import_epoch: u64,
 }
 
+/// Called outside the state reader. Use the same selected-parent
+/// semantics as the receipt. A local header-store index can reset at
+/// a pruning point and must never determine the reservation axis.
+fn ordinal(
+    native: &dyn ConsensusApi,
+    previous: (Hash64, Option<Hash64>, u64),
+    source: Hash64,
+) -> io::Result<u64> {
+    let (carrier, child, base) = previous;
+    if !native.is_chain_ancestor_of(carrier, source).map_err(io::Error::other)? {
+        return Err(invalid());
+    }
+    let prior = cursor::Prior { carrier: carrier.as_bytes(), child: child.map(|h| h.as_bytes()), base };
+    cursor::advance(prior, source.as_bytes(), |bytes| {
+        let id = Hash64::from_bytes(bytes);
+        let h = native.get_header(id).map_err(io::Error::other)?;
+        if h.hash != id || crate::hashing::header::hash(&h) != id {
+            return Err(invalid());
+        }
+        // Never require history behind the retained predecessor.
+        let parent = if id == carrier {
+            Hash64::default()
+        } else {
+            let parent = native.get_selected_parent_hash(id).map_err(io::Error::other)?;
+            if !h.direct_parents().contains(&parent) { return Err(invalid()); }
+            parent
+        };
+        Ok(cursor::Step { parent: parent.as_bytes(), blue: h.blue_score, daa: h.daa_score })
+    })
+}
+
 /// Rebuild the projection after a restart or reorg. The supplied base book
 /// must already be reconstructed at the named handover's original prefix.
 /// Never mutate it on a changed tip, an unverified body, or missing history.
@@ -378,7 +412,12 @@ pub fn replay(
     let child = Hash64::from_bytes(prefix.accepting_child);
     let base = prefix.base_edge;
     let ids = params.palw_tb1_generation.and_then(|rules| rules.edge_commitments).ok_or_else(invalid)?;
-    let (receipt, opening) = accepted_with_opening(params, native, tip, assignment, child)?;
+    let (receipt, opening, previous) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
+        state.tb1_edge_predecessor(pred, checkpoint.book())
+    })?;
+    if ordinal(native, previous, receipt.selected.handover_block)? != base {
+        return Err(invalid());
+    }
     let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;
     let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
