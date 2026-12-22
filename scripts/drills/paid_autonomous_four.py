@@ -1,9 +1,11 @@
 """Check or start isolated paid nodes and review four pinned observers (see docs/devnet/palw-autonomous-four.md)."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -345,7 +347,56 @@ def observation_indices(manifest, count):
     return indices
 
 
-def prepare(manifest, *, authority_inspections=None):
+def _remaining(deadline):
+    if deadline is None:
+        return math.inf
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError('paid preflight preparation deadline reached')
+    return left
+
+
+def _preflight_output(command, limit, deadline, **options):
+    if deadline is None:
+        return subprocess.check_output(command, timeout=limit, **options)
+    # check_output kills and reaps the child on timeout. Do not expose the
+    # authority paths, the command line or native output on failure.
+    timeout = min(limit, _remaining(deadline))
+    try:
+        result = subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         timeout=timeout, **options)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError('paid preflight inspection timed out') from None
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError('paid preflight inspection failed') from None
+    _remaining(deadline)
+    return result
+
+
+def _authority_reports(commands, deadline, width):
+    def inspect(command):
+        return json.loads(_preflight_output([*command, '--inspect-authority'], 60, deadline))
+
+    if width == 1:
+        yield from map(inspect, commands)
+        return
+    # Only native read-only inspections overlap. Join each bounded batch
+    # before validation, including on failure, and preserve manifest order.
+    for index in range(0, len(commands), width):
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            batch = list(pool.map(inspect, commands[index:index + width]))
+        yield from batch
+
+
+def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, inspection_workers=1):
+    """Optionally share the caller's original absolute monotonic setup deadline."""
+    require(type(inspection_workers) is int and inspection_workers in (1, 2)
+            and (inspection_workers == 1 or preparation_deadline is not None),
+            'parallel inspection requires a deadline and at most two workers')
+    if preparation_deadline is not None:
+        require(type(preparation_deadline) in (float, int) and math.isfinite(preparation_deadline),
+                'invalid monotonic preparation deadline')
+        _remaining(preparation_deadline)
     # Output only: never accept cached authority or skip native validation.
     if authority_inspections is not None:
         require(type(authority_inspections) is list and not authority_inspections,
@@ -367,7 +418,9 @@ def prepare(manifest, *, authority_inspections=None):
         check_falcon_argv(node['argv'], falcon_args)
         check_role_release_argv(node['argv'], role_args)
         check_generation_argv(node['argv'], generation_args)
-    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *falcon_args, *role_args, *generation_args], timeout=60))
+    pin = json.loads(_preflight_output(
+        [exe, '--print-paid-devnet-genesis', *profile, *falcon_args, *role_args, *generation_args],
+        60, preparation_deadline))
     require(pin.get('falconTrial') == falcon_metadata, 'native Falcon metadata differs')
     check_role_release_metadata(pin, role_metadata)
     check_generation_metadata(pin, generation_metadata)
@@ -430,9 +483,9 @@ def prepare(manifest, *, authority_inspections=None):
             local_env['MISAKA_MOE3_SOURCE_REQUEST'] = str(directory)
         specs.append(([exe, *argv], local_env, store))
     cli = checked_file(manifest['workerBinary'])
-    version = subprocess.check_output([cli, '--version'], text=True, timeout=30).split()
+    version = _preflight_output([cli, '--version'], 30, preparation_deadline, text=True).split()
     require(manifest['sourceCommit'] in version, 'worker build commit differs')
-    help_text = subprocess.check_output([cli, '--help'], text=True, timeout=30)
+    help_text = _preflight_output([cli, '--help'], 30, preparation_deadline, text=True)
     require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text)
             and (not falcon_args or FALCON_FLAG in help_text) and (not generation_args or GENERATION_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
@@ -551,8 +604,8 @@ def prepare(manifest, *, authority_inspections=None):
     grants = {job: {stage: [] for stage in ('mine', 'replay', 'final', 'award')} for job in miner_jobs}
     eligible = {}
     openings = {}
-    for worker, command, expected in zip(manifest['workers'], workers, worker_jobs):
-        inspected = json.loads(subprocess.check_output([*command, '--inspect-authority'], timeout=60))
+    reports = _authority_reports(workers, preparation_deadline, inspection_workers)
+    for worker, inspected, expected in zip(manifest['workers'], reports, worker_jobs, strict=True):
         inspected_authorities.append(inspected)
         if worker['command'] == 'mine-paid-series':
             require(inspected['genesis'] == pin['genesis'], 'inspected miner genesis differs')
@@ -619,6 +672,7 @@ def prepare(manifest, *, authority_inspections=None):
         required_pairs(pin)
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
+    _remaining(preparation_deadline)
     if authority_inspections is not None:
         authority_inspections.extend(inspected_authorities)
     return pin, nodes, specs, workers, set(award_jobs), review
