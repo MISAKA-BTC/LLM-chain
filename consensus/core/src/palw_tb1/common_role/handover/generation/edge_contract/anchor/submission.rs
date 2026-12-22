@@ -74,7 +74,19 @@ impl Projection {
         limits: &follow::Limits,
         registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     ) -> io::Result<u64> {
-        self.check_view(native)?;
+        // A parent can remain selected while its virtual DAA advances. A
+        // caller's previous clock must not authorize a later submission.
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        let current = || -> io::Result<()> {
+            self.check_view(native)?;
+            if !native.palw_producer_view_current_v1(self.receipt.selected.state_block, candidate_daa, self.import_epoch)
+                || native.palw_producer_read_generation_v1() != Some(generation)
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        };
+        current()?;
         // The caller authenticates the registration against this same Job.
         // This path covers ordinary, ticket-qualified PostFinal only.
         let terms = registration.post_final.ok_or_else(invalid)?;
@@ -107,7 +119,7 @@ impl Projection {
             daa: self.receipt.selected.state_daa,
         };
         let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, &limits).map_err(|_| invalid())?;
-        self.check_view(native)?;
+        current()?;
         Ok(edge)
     }
 }

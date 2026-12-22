@@ -6104,3 +6104,7 @@ edge34/replay.pyとgrid.logでG5/G6の実ヘッダ上に仮の提出を置き、
 edge35/check.py・results（40577fb144のROLE履歴）。旧freezeを保ったままEXEC/PANEL公開窓を2 DAA早めると、G1〜3はfreezeが新開始と同時、G4は1 DAA遅く不適格。旧窓の時間判定はこの4世代で各42/42。逆にfreezeも4辺早めればG5/G6が各6/42に戻る。一括変更を既存署名に適用しない。
 
 G5/G6専用の新規日程案で別途、各32組の公開遅延と後続予約位置を実ヘッダに照合。Original位置がEXEC遅延より早いかG14位置がPANEL遅延より早い14組は観測子不足で全拒否。残る各18組はFinal余裕最小1 DAA、照合した提出位置にdrive.logのcarriedなし。全搬送枠の空き、資金、実受理の保証には使わない。公開規則の採択・起動には使用不可。
+
+### 有償提出の候補DAAの再照合
+
+新規予約のcheck_follow_on_clockで計算の前後に親・virtual DAA・import epochと読取世代を照合。同じ親でDAAだけ進むケースを含め不一致はWouldBlock。edge36/meta/check.logでcoreテスト構成の型検査成功。edge36/check.rsは実装から照合部分を抽出し、固定、古い／未来の候補、途中の親・DAA・epoch・世代変更、読取不能を模擬した9件成功。通常workerへの接続・送信・公開実証を含まない。
