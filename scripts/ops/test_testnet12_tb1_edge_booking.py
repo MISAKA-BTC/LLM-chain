@@ -2,7 +2,7 @@ import unittest
 from hashlib import blake2b
 from struct import pack
 
-from testnet12_tb1_edge_booking import draft, digest
+from testnet12_tb1_edge_booking import draft, digest, service_commitment
 
 
 def fixture():
@@ -20,6 +20,29 @@ def fixture():
     return dict(installed=installed, policy=policy, coins=coins, occupied=[], role=lane, total_cap=40,
                 funding=(owner,[('duty-key-1.packet',b'role')],[[5,6,[1]*9]]),
                 paid=(lane,lane,(paid,[('paid.packet',b'paid')],[[6,7,[2]*9]])))
+
+
+class NativeQuotation(unittest.TestCase):
+    def test_private_node_commitments(self):
+        # misaka-rfc12-private-node d6eb328e6d, ordinary eight-bond devnet.
+        phases = [
+            [0, 12399, 23109, 49596, 49596, 128, 1048576, 65536, 0],
+            [0, 12531, 23241, 50124, 50124, 128, 1048576, 65536, 0],
+            [0, 12263, 22973, 49052, 49052, 128, 1048576, 65536, 0],
+            [0, 12330, 23040, 49320, 49320, 128, 1048576, 65536, 0],
+        ]
+        vectors = [
+            (1, 112, 122, [1, 7563, 18273, 30252, 30252, 8192, 67108864, 65536, 0],
+             "db280ca3c0b2f4b154f63412620ef6725beb628f4fc33ddb7a1e14e2d0eb43b24687e63be8a5f9b539fa92958278c4ef144743f0eb68ab17bd370e34cbc82620"),
+            (4, 150, 160, [1, 0, 0, 0, 0, 128, 1048576, 65536, 0],
+             "2b90e2ab8cf7267e942feaf936845e3562ed7ef5a91e30074004952f9c0cdf171dfeab9ebaee6bc3c08320037eea07870cc73e507c4e5ef90feafc1df807db05"),
+            (170, 280, 310, [1, 7727, 18437, 30908, 30908, 4096, 33554432, 65536, 0],
+             "90a380b329a263733422252a1054ca6cab630ad0aa5ffcfaaf7b7a215c717517d97537014ce118adff751bc1150949f115cb0601f6c0a4e3db2e4fccc6543a80"),
+        ]
+        for index, (start, freeze, limit, last, expected) in enumerate(vectors):
+            lane = dict(start_edges=start, phase_edges=[48, 16, 16, 16], rates=[1]*4,
+                        first_freeze=freeze, max_edges=limit, freeze_lead_daa=4)
+            self.assertEqual(service_commitment(index, lane, phases + [last]), expected)
 
 
 class Booking(unittest.TestCase):

@@ -6370,3 +6370,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 184a5ed55fcd2dfa27020fefc5e5492c223d2db9。tb1-follow-clock を追加し、G14の完全再実行後・承認署名前、Finalの資金署名前、保存グループの再送審査で、親、元のClaim・スロット・PANEL・承認・候補BlueとDAAを照合。各送信直前にも選択先端・時計を再確認。RPC結果を合意証拠にせず、不一致申立・Court・受賞には承認枠を適用しない。
 - edge110/pin、results はrustcメタデータ型検査44対象成功。edge110/extract は既存抽出95件、edge110/cursor.log は子の欠落・別枝・同一DAA・Blue飛越・G14排他的終端・Final等号など20件成功。両抽出は重複あり。Cargo全体、実RPC往復、実際の選択枝における新規受付・繰越・再送の合格を意味しない。
 - 次は隔離設定。scripts/ops/testnet12_tb1_isolated_rules.py --edge と testnet12_tb1_edge_booking.py の draft を同じ実契約から生成し、起動・再開経路と照合する。palw_candidate_v3.rs の extras.tb1_booking → palw_state_v2/ordered_prefix.rs の booking.apply → edge_booking.rs の台帳行は静的に確認。実台帳差分、費用・容量競合、実RPCと署名原本、DB互換・再編・IBD、隔離8台6交代とBFT停止時有償4台Finalは未実証。Mac実空き約13.45 GiB、下限12 GiB。新規会期なし、公開操作なし。
+
+### 2026-12-23 JST 隔離候補のビルドと署名前の照合
+
+- d6eb328e6d20510e4b13eed1c291ce87f8498d8f で隔離用の世代規則を見積もり、起動・Holder・再開の照合まで接続した。edge111/node.log の単体型検査と同 full.log の Python 82 件が合格。古い型検査中間物の整理は edge111/reclaim.log に記録。
+- 作業ツリーの隣の build-edge111/build.json に固定条件、resources.jsonl に容量監視、build.log に実行記録。既存キャッシュを再利用し dev ビルドは 17分03秒、終了コード0。両バイナリの埋め込みコミット一致。misaka-rfc12-private-node SHA256 848d88d856aa353b43c0111f4966662d9910e01d143427eaf4a5cd70be7fc6bf、misaka SHA256 0ab56eecfa846ee3c304da1b9d412e8e5d52b0af71a24804f494990e657ecc48。
+- run12 の genesis と経済設定を読み取り、署名なしで検査。PANEL の開始を20とした試算は共同ReadyからEXECまでの余裕が足りず NoObservationRoom。開始4で先へ進み、模擬試験では見逃した Python の max_edges の符号化順序違いを検出。Rust の service_bytes に合わせて Python のみ修正し、実行物の3用途の出力を固定検査に追加。build-edge111/check.log の新旧記述子照合と regression.log の83件が合格。Rustバイナリは同一。
+- preview.py の後続負荷は診断専用で署名・実走不可。実際の搬送量、費用とUTXO、台帳予約、復元、8台6交代、BFT停止での有償推論から4台Final、公開条件の整理は未完。公開操作なし。

@@ -57,8 +57,8 @@ def service_commitment(index, lane, demand):
     for phase, row in enumerate(demand):
         check(len(row) == 9 and any(row) and row[0] == int(phase == 4)
               and all(type(n) is int and 0 <= n < 2**64 for n in row))
-    words = [lane['start_edges'], lane['first_freeze'], lane['max_edges'], lane['freeze_lead_daa'],
-             0, 0, *lane['phase_edges'], *([0]*6), *lane['rates'], *(n for row in demand for n in row)]
+    words = [lane['start_edges'], lane['first_freeze'], lane['freeze_lead_daa'],
+             0, 0, lane['max_edges'], *lane['phase_edges'], *([0]*6), *lane['rates'], *(n for row in demand for n in row)]
     return sha3_512(b'MISAKA/TB1/selected-edge-service/v1' + pack('<66Q', index, *words)).hexdigest()
 
 
