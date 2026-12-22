@@ -6071,3 +6071,8 @@ next06/edge26/meta/check.log はcoreテスト構成型検査成功、all.logは�
 
 新契約のClockで候補の親・Blue・DAA・占有を読み取り専用で判定し、実観測でも同じ判定を使用する。Projectionでは親と予約者、確認済み選択辺、台帳世代、ネイティブ候補時計を確認。Holderの署名前観測に追加。候補の空きを仮定した時計判定のみで、署名や発効を許可しない。
 next06/edge27 のmeta/check.logはcoreテスト構成の型検査、all.logは抽出試験67件。compare.logは同じ合成G5/G6の160入力で全辺について有償2用途とROLEの予測・観測を比較。Holderの結合ビルドと実走は未実施。旧契約の完全一致を変更していない。新規受付にはprivate_tb1_close、CommonRoleFreeze::from_parent、qf1_terminal_courtの遷移、role_projection、template、CLI、資金予約と署名の同一契約への接続が必要。
+
+### 12月22日 22:11 JST　有償登録のFinal上限と事前見積もりの区別
+
+run12 40577fb144のROLE専用G5でBlue 3075の実際の選択親と収録時計を再生。ここで通常EXECなら開設1537、最終1553。旧日程の最遅開設からの見積1556とは3 DAA差。edge30/actual.jsonの仮想遅延42通り中、旧316日程で時刻条件内6、見積を上限に誤用すると8通りの超過を見逃す。実際の有償JobやFinalは発生していない。
+新規契約のcheck_follow_on_clockは同じJobの認証済み登録を呼出元に要求し、PostFinal期限、見積原資、Courtと各提出期限を照合する。独立に登録の真正性を認証しない。通常の非繰延のみ。edge30/all.logで抽出68件成功、meta/check.logでcoreテスト構成型検査成功。通常workerの実送信への接続と新規則の実走は未検証。

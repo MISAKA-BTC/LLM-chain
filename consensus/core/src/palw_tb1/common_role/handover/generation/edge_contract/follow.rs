@@ -57,6 +57,23 @@ pub struct Limits {
     pub final_end: u64,
 }
 
+impl Limits {
+    /// Compare supplied packet constraints to the actual registered terms.
+    /// An earlier packet expiry may narrow a window. A budget projection
+    /// must never replace the signed inclusive last Final.
+    pub(super) fn registered(&self, last: u64, end: u64, funded: u64) -> Result<Self, Error> {
+        if last >= end || end > funded || self.last_final != last {
+            return Err(Error::InvalidLimits);
+        }
+        Ok(Self {
+            original_end: self.original_end.min(end),
+            draw_end: self.draw_end.min(end),
+            final_end: self.final_end.min(plus(funded, 1)?),
+            ..*self
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Overflow,
@@ -260,6 +277,23 @@ mod tests {
             final_end: 120,
         };
         (seen, limits)
+    }
+
+    #[test]
+    fn budget_ceiling_does_not_extend_a_registered_final() {
+        let l = Limits {
+            exec: (1541, 1548), panel: (1549, 1557), original_end: 14000,
+            draw_end: 14001, hard_end: None, last_final: 1556, final_end: 17000,
+        };
+        assert_eq!(l.registered(1553, 13796, 16797), Err(Error::InvalidLimits));
+        let signed = Limits { last_final: 1553, ..l };
+        let checked = signed.registered(1553, 13796, 16797).unwrap();
+        assert_eq!((checked.original_end, checked.draw_end, checked.final_end), (13796, 13796, 16798));
+        assert_eq!(signed.registered(1553, 1553, 16797), Err(Error::InvalidLimits));
+        assert_eq!(signed.registered(1553, 13796, 13795), Err(Error::InvalidLimits));
+        assert_eq!(signed.registered(1553, 13796, u64::MAX), Err(Error::Overflow));
+        let early = Limits { final_end: 1551, ..signed };
+        assert_eq!(early.registered(1553, 13796, 16797).unwrap().final_end, 1551);
     }
 
     #[test]

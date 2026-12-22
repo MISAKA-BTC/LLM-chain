@@ -72,8 +72,24 @@ impl Projection {
         occupied: bool,
         seen: &follow::Seen,
         limits: &follow::Limits,
+        registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     ) -> io::Result<u64> {
         self.check_view(native)?;
+        // The caller authenticates the registration against this same Job.
+        // This path covers ordinary, ticket-qualified PostFinal only.
+        let terms = registration.post_final.ok_or_else(invalid)?;
+        let quote = registration.quote.ok_or_else(invalid)?;
+        let clock = registration.court_policy.ok_or_else(invalid)?;
+        let end = registration.deadline_exclusive_daa;
+        if registration.gc2_terms.is_some() || registration.fast_final.is_some()
+            || registration.deferred_award.is_some() || !registration.ticket_qualified_panel
+            || registration.open_daa < quote.valid_from
+            || registration.open_daa > seen.exec_certificate.included.daa
+            || !terms.fits(registration.open_daa, end, quote.deadline, clock)
+        {
+            return Err(invalid());
+        }
+        let limits = limits.registered(terms.last_final_daa, end, quote.deadline).map_err(|_| invalid())?;
         let (slots, _) = self.paid_inputs()?;
         for (i, (start, end)) in [limits.exec, limits.panel].into_iter().enumerate() {
             let lane = self.terms[i].ok_or_else(invalid)?.lane;
@@ -90,7 +106,7 @@ impl Projection {
             )?,
             daa: self.receipt.selected.state_daa,
         };
-        let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, limits).map_err(|_| invalid())?;
+        let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, &limits).map_err(|_| invalid())?;
         self.check_view(native)?;
         Ok(edge)
     }
