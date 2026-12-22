@@ -1,5 +1,5 @@
 //! Last solved child for a local operator packet or historical permit.
-//! The native block store determines retries except for a single-use private ROLE choice.
+//! The native block store determines retries except for a single-use private ROLE choice or Ready batch.
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
@@ -72,7 +72,7 @@ pub(super) fn write(permit: &Path, parent: [u8; 64], child: [u8; 64]) -> io::Res
 }
 
 #[cfg(feature = "private-integration-clock")]
-pub(super) fn write_role_once(permit: &Path, parent: [u8; 64], child: [u8; 64]) -> io::Result<()> {
+pub(super) fn write_once(permit: &Path, parent: [u8; 64], child: [u8; 64]) -> io::Result<()> {
     write_pointer(permit, parent, child, true)
 }
 
@@ -81,7 +81,7 @@ fn write_pointer(permit: &Path, parent: [u8; 64], child: [u8; 64], single_use: b
     let temporary = permit.with_extension("submitted-child.tmp");
     let previous = read_pointer(&destination)?;
     if single_use && previous.as_ref().is_some_and(|bytes| bytes[..64] == parent) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "ROLE child already recorded for parent"));
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "private child already recorded for parent"));
     }
     let mut bytes = [0; 128];
     bytes[..64].copy_from_slice(&parent);
@@ -155,12 +155,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let permit = dir.path().join("permit.json");
         write(&permit, [1; 64], [2; 64]).unwrap();
-        write_role_once(&permit, [2; 64], [3; 64]).unwrap();
+        write_once(&permit, [2; 64], [3; 64]).unwrap();
         for child in [[3; 64], [4; 64]] {
-            assert_eq!(write_role_once(&permit, [2; 64], child).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(write_once(&permit, [2; 64], child).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
             assert_eq!(read(&permit, [2; 64]).unwrap(), Some([3; 64]));
         }
-        write_role_once(&permit, [3; 64], [4; 64]).unwrap();
+        write_once(&permit, [3; 64], [4; 64]).unwrap();
         assert_eq!(read(&permit, [3; 64]).unwrap(), Some([4; 64]));
     }
 

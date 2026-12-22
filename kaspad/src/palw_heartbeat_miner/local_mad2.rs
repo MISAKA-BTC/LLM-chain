@@ -748,7 +748,7 @@ impl super::PalwHeartbeatMinerService {
         Ok(Some((candidate, earliest)))
     }
 
-    async fn checked_local_template(
+    pub(super) async fn checked_local_template(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &BlockTemplate,

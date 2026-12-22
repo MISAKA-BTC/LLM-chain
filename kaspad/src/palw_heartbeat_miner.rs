@@ -84,12 +84,15 @@ fn poll_historical_heartbeat_permit(path: &std::path::Path) -> Result<Option<His
         Err(err) => return Err(err.to_string()),
     };
     let mut bytes = Vec::new();
-    file.take(2049).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
-    if bytes.len() > 2048 {
+    // Sixteen pairs of 128-character hashes plus the parent and anchor.
+    const READY_LIMIT: usize = 6144;
+    file.take(READY_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+    if bytes.len() > READY_LIMIT {
         return Err("oversized historical heartbeat permit".into());
     }
     let permit: HistoricalHeartbeatPermit = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-    if bytes.len() > 1024 && !permit.role_key_choice() {
+    let limit = if permit.ready_batch() { READY_LIMIT } else if permit.role_key_choice() { 2048 } else { 1024 };
+    if bytes.len() > limit {
         return Err("oversized historical heartbeat permit".into());
     }
     Ok(Some(permit))
@@ -642,13 +645,16 @@ impl PalwHeartbeatMinerService {
                     if permit.role_key_choice() && !self.flow_context.config.params.is_paid_devnet() {
                         return Err("ROLE key heartbeat permit requires isolated paid Devnet".into());
                     }
+                    if permit.ready_batch() && !self.flow_context.config.params.is_paid_devnet() {
+                        return Err("Ready batch heartbeat permit requires isolated paid Devnet".into());
+                    }
                     if permit.coinbase_only && !self.flow_context.config.params.is_paid_devnet() {
                         return Err("coinbase-only heartbeat permit requires isolated paid Devnet".into());
                     }
                     if let Some(child) = submitted_child::read(path, permit.sink.as_bytes()).map_err(|err| err.to_string())? {
-                        // A private ROLE choice authorizes one child. The journal precedes
+                        // A private ROLE choice or Ready batch authorizes one child. The journal precedes
                         // insertion, so even an unknown or rejected child must be reconciled.
-                        if permit.role_key_choice() {
+                        if permit.single_use() {
                             self.wait_for_slot(MIN_WAIT_MS).await;
                             return Ok(PassOutcomeV1::Waited);
                         }
@@ -715,15 +721,16 @@ impl PalwHeartbeatMinerService {
                 self.wait_for_slot(MIN_WAIT_MS).await;
                 return Ok(PassOutcomeV1::Waited);
             }
-            if let Some(txid) = permit.transaction_id {
-                if !template.block.transactions.iter().any(|tx| tx.id() == txid) {
-                    self.say_hold(Some(format!(
-                        "private heartbeat waiting for transaction {txid} in its DAA {} template",
-                        permit.daa
-                    )));
-                    self.wait_for_slot(MIN_WAIT_MS).await;
-                    return Ok(PassOutcomeV1::Waited);
-                }
+            if !permit.ready_batch()
+                && let Some(txid) = permit.transaction_id
+                && !template.block.transactions.iter().any(|tx| tx.id() == txid)
+            {
+                self.say_hold(Some(format!(
+                    "private heartbeat waiting for transaction {txid} in its DAA {} template",
+                    permit.daa
+                )));
+                self.wait_for_slot(MIN_WAIT_MS).await;
+                return Ok(PassOutcomeV1::Waited);
             }
         }
         #[cfg(feature = "private-integration-clock")]
@@ -762,6 +769,25 @@ impl PalwHeartbeatMinerService {
             self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
         } else {
             None
+        };
+        #[cfg(feature = "private-integration-clock")]
+        let local_candidate = if let Some(permit) = permit.as_ref()
+            && permit.ready_batch()
+            && !permit.allows_template(
+                self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
+                template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
+            )
+        {
+            // The ordinary selector may have seen later arrivals or displaced the
+            // anchor. Construct a fresh native template before starting any PoW.
+            let Some((candidate, earliest)) = self.rebuild_ready_heartbeat(session, &template, miner_data.clone(), permit).await? else {
+                self.say_hold(Some("private heartbeat waiting for permitted signed Ready rows".into()));
+                self.wait_for_slot(MIN_WAIT_MS).await;
+                return Ok(PassOutcomeV1::Waited);
+            };
+            Some((candidate, earliest, None))
+        } else {
+            local_candidate
         };
         #[cfg(feature = "private-integration-clock")]
         if permit.as_ref().is_some_and(|permit| permit.require_local_paid_packet)
@@ -1208,7 +1234,7 @@ impl PalwHeartbeatMinerService {
         if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref()) {
             // Recheck the final immutable block after all adaptation, mining and native preflight.
             // A withdrawn permit or mismatched body must never consume the submitted-child journal.
-            if (permit.coinbase_only || permit.role_key_choice())
+            if (permit.coinbase_only || permit.single_use())
                 && (session.async_get_sink().await != permit.sink
                     || session.get_virtual_daa_score() != permit.daa
                     || read_historical_heartbeat_permit(path).ok().as_ref() != Some(permit)
@@ -1222,8 +1248,8 @@ impl PalwHeartbeatMinerService {
             if !permit.claim_empty_child(path, hash.as_bytes()).map_err(|err| err.to_string())? {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            if permit.role_key_choice() {
-                submitted_child::write_role_once(path, permit.sink.as_bytes(), hash.as_bytes())
+            if permit.single_use() {
+                submitted_child::write_once(path, permit.sink.as_bytes(), hash.as_bytes())
             } else {
                 submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes())
             }
@@ -1236,7 +1262,7 @@ impl PalwHeartbeatMinerService {
         #[cfg(feature = "private-integration-clock")]
         let current_t12 = |ready: &kaspa_consensus_core::block::Block| {
             if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref())
-                && permit.role_key_choice()
+                && permit.single_use()
             {
                 // Recheck after the journal write and transaction ID refresh.
                 // A changed permit leaves the pointer for the next reconciliation.
