@@ -28,7 +28,7 @@ pub(super) fn advance(
     prior: Prior,
     current: Id,
     mut read: impl FnMut(Id) -> io::Result<Step>,
-) -> io::Result<u64> {
+) -> io::Result<(u64, Id)> {
     if prior.carrier == [0; 64] || current == prior.carrier || current == [0; 64]
         || prior.child.is_none() && prior.base != 0
         || prior.child.is_some_and(|id| id == [0; 64] || id == prior.carrier)
@@ -38,19 +38,23 @@ pub(super) fn advance(
     let mut at = current;
     let mut high = None;
     let mut base = prior.base;
+    let mut first = None;
     loop {
         let step = read(at)?;
         if high.is_some_and(|(blue, daa)| step.blue >= blue || step.daa > daa) {
             return Err(invalid());
         }
         if at == prior.carrier {
-            return Ok(base);
+            return Ok((base, first.ok_or_else(invalid)?));
         }
         if step.parent == at || step.parent == [0; 64] {
             return Err(invalid());
         }
-        if step.parent == prior.carrier && prior.child.is_some_and(|child| child != at) {
-            return Err(invalid());
+        if step.parent == prior.carrier {
+            if prior.child.is_some_and(|child| child != at) {
+                return Err(invalid());
+            }
+            first = Some(at);
         }
         base = base.checked_add(1).ok_or_else(invalid)?;
         high = Some((step.blue, step.daa));
@@ -74,7 +78,7 @@ pub(super) fn submission_parent(
     if tip == anchor {
         return Ok(edge);
     }
-    let relative = advance(Prior { carrier: anchor, child: None, base: 0 }, tip, |id| {
+    let (relative, _) = advance(Prior { carrier: anchor, child: None, base: 0 }, tip, |id| {
         budget = budget.checked_sub(1).ok_or_else(invalid)?;
         read(id)
     })?;
@@ -120,10 +124,23 @@ mod tests {
     #[test]
     fn blue_jumps_and_flat_daa_do_not_move_or_compress_slots() {
         let initial = Prior { child: None, base: 0, ..prior() };
-        assert_eq!(advance(initial, [4; 64], step).unwrap(), 3);
-        assert_eq!(advance(prior(), [4; 64], step).unwrap(), 503);
+        assert_eq!(advance(initial, [4; 64], step).unwrap(), (3, [2; 64]));
+        assert_eq!(advance(prior(), [4; 64], step).unwrap(), (503, [2; 64]));
         assert!(advance(Prior { child: None, ..prior() }, [4; 64], step).is_err());
         assert!(advance(Prior { base: u64::MAX - 2, ..prior() }, [4; 64], step).is_err());
+    }
+
+    #[test]
+    fn initial_child_is_the_actual_direct_descendant_even_after_a_branch_change() {
+        let initial = || Prior { child: None, base: 0, ..prior() };
+        assert_eq!(advance(initial(), [2; 64], step).unwrap(), (1, [2; 64]));
+        let alternate = |id| match id {
+            x if x == [3; 64] => Ok(Step { parent: [8; 64], ..step(x)? }),
+            x if x == [8; 64] => step([2; 64]),
+            x => step(x),
+        };
+        assert_eq!(advance(initial(), [4; 64], alternate).unwrap(), (3, [8; 64]));
+        assert!(advance(prior(), [4; 64], alternate).is_err());
     }
 
     #[test]

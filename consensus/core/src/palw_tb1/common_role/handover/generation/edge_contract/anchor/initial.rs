@@ -231,8 +231,36 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedInitial> {
+    accepted_at(params, native, tip, assignment, child, tip)
+}
+
+/// Once G2 is selected the live tip no longer describes a G1-only state.
+/// Reopen G1 at its actual first child under the current tip's history guard.
+pub(super) fn check_origin(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    source: Hash64,
+    child: Hash64,
+) -> io::Result<()> {
+    let initial = accepted_at(params, native, tip, assignment, child, child)?;
+    if initial.selected.recovery_block != source {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn accepted_at(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
+    observation: Hash64,
+) -> io::Result<AcceptedInitial> {
     let import_epoch = stable(native, tip)?;
-    let (anchor, terms, certificate) = at(native, tip, tip, |state| read(params, state, assignment))?;
+    let (anchor, terms, certificate) = at(native, tip, observation, |state| read(params, state, assignment))?;
     let source = anchor.recovery_block;
     let parent = anchor.recovery_parent;
     let header = native.get_header(child).map_err(io::Error::other)?;
@@ -247,7 +275,7 @@ pub fn accepted(
             (anchor.recovery_blue, anchor.recovery_daa),
             (header.blue_score, header.daa_score),
             (anchor.state_blue, anchor.state_daa),
-            child == tip,
+            child == observation,
         )
         || !native.palw_tb1_batch_parent_stable(tip, parent, anchor.stable_anchor, RecoveryPurpose::Role)?
     {

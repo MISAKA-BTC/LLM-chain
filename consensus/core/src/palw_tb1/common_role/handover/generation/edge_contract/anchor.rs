@@ -378,7 +378,10 @@ pub struct Projection {
 /// semantics as the receipt. A local header-store index can reset at
 /// a pruning point and must never determine the reservation axis.
 fn ordinal(
+    params: &Params,
     native: &dyn ConsensusApi,
+    tip: Hash64,
+    predecessor: Hash64,
     previous: (Hash64, Option<Hash64>, u64),
     source: Hash64,
 ) -> io::Result<u64> {
@@ -387,7 +390,13 @@ fn ordinal(
         return Err(invalid());
     }
     let prior = cursor::Prior { carrier: carrier.as_bytes(), child: child.map(|h| h.as_bytes()), base };
-    cursor::advance(prior, source.as_bytes(), |bytes| selected_step(native, carrier, bytes))
+    let (ordinal, first) = cursor::advance(prior, source.as_bytes(), |bytes| selected_step(native, carrier, bytes))?;
+    if child.is_none() {
+        // Only the initial predecessor lacks a stored accepting child.
+        // Ancestry alone does not prove that its transaction was accepted.
+        initial::check_origin(params, native, tip, predecessor, carrier, Hash64::from_bytes(first))?;
+    }
+    Ok(ordinal)
 }
 
 fn selected_step(native: &dyn ConsensusApi, carrier: Hash64, bytes: [u8; 64]) -> io::Result<cursor::Step> {
@@ -447,7 +456,7 @@ fn replay_lanes(
     let (receipt, opening, previous) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
         state.tb1_edge_predecessor(pred, checkpoint.book())
     })?;
-    if ordinal(native, previous, receipt.selected.handover_block)? != base {
+    if ordinal(params, native, tip, receipt.selected.predecessor, previous, receipt.selected.handover_block)? != base {
         return Err(invalid());
     }
     let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;

@@ -6208,3 +6208,11 @@ edge56/harness.pyで変更した予約方針・保存処理と署名journalを�
 edge57でrustc 1.93.0 --emit=metadata。40577fb144の既存Cargo依存情報・生成済みprotocol/SDK入力を使い、変更したconsensus/core、consensus、kaspad、misaka/apps/cliは9eee31be92から読み込んだ。既存core単体の流用ではfeesとnext_service_clockが未収録。coreに依存する39ライブラリ（kaspad_lib含む）を依存順に型検査。wRPCのハッシュなしファイル名による旧RPC混入をfingerprintで解消。misaka-rfc12-private-nodeのbin終了0。CLI側の追加依存3件・misaka_cli・misakaも含めて44対象の終了を確認。テスト構成はtest-lattice-windowsを追加した別ツリーで43ライブラリを型検査し、kaspad_lib --test --emit=metadata終了0。実際のfunded_resident_groupと役務試験の呼出を含む。未使用警告あり。テスト実行・リンク・配布ビルド・公開設定での稼働は未確認。
 
 edge57/check.py、retry.log、entry.log先頭bin 0、cli.py、cli.log、verified.sha256、dev/cli.py、dev/run.log、dev/tests.py、dev/result、dev/verified.sha256。中間の失敗ログも保全。edge57/spaceに不要な検査実行物edge55/probe、edge56/probe、旧型情報edge47/metaの削除前後を記録（13,471,160→13,761,812 KiB）。テスト専用43個の一時rmetaも利用終了・参照なし・SHA256確認後に整理（13,295,392→13,524,452 KiB）。通常の隔離構成の型情報は保持。会期開始、署名、公開操作なし。
+
+### 12月23日 03:02 JST　初回復旧の受理と後継予約の再照合
+
+09c7fa6e72上の隔離候補。後継予約の再構成で、初回の搬送ブロックから最初の選択子を導出し、現在のtipの読取り保護下でその子の状態と元のTB1RCV03受理を照合する。搬送ブロックの祖先関係だけで初回受理を認めない。通常の初回検査は引き続きtip時点の条件を適用する。
+
+edge59/resultの抽出試験6件、edge59/meta/check.logのcore試験構成の型検査成功。edge59/history.py 6で40577fb144の隔離run12のG2〜G7間の選択履歴（Blue 916〜4076、5区間、延べ3,165箇所）を再生し、各区間の最初の子、受付・期限切れ、子の不一致と履歴欠落の拒否を確認（edge59/replay）。この再生は時計部分のみ。新規則でのG1実受理、全資源予約、署名、実台帳での有償Finalは未実証。edge58/space記載の使用終了済み検査実行物のみ整理、空き13,521,424→13,647,580 KiB。
+
+公開RC3の読取り専用観測。DAA 34,236では通常枠492,978,489,027 sompi、必要額444,562,014,000 sompi。34,239で4台がepochRollPending。旧期の表示額495,042,599,937 sompiは利用可能と判定せず、次期試算にも加算しない（edge60/log、edge60/roll.py）。未採択の公開G1、Fence、QF1の状態に変更なし。
