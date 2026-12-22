@@ -265,6 +265,7 @@ impl Projection {
         extras: &PalwTransitionExtrasV1,
     ) -> io::Result<Hash64> {
         self.check_view(native)?;
+        self.check_new_funding(native)?;
         let point = *parent.last_point().ok_or_else(invalid)?;
         let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
         let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;

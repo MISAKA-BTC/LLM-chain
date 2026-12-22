@@ -19,6 +19,7 @@ use crate::{
 use std::io;
 
 mod cursor;
+mod submission;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 handover provenance")
@@ -45,6 +46,7 @@ pub struct SelectedHandover {
     pub handover_parent: Hash64,
     pub handover_blue: u64,
     pub handover_daa: u64,
+    pub service_from: u64,
     pub state_block: Hash64,
     pub state_blue: u64,
     pub state_daa: u64,
@@ -148,6 +150,7 @@ pub fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -
         handover_parent: hand.parent,
         handover_blue: row.accepted_blue,
         handover_daa: row.accepted_daa,
+        service_from: freeze.terms.service_from_daa,
         state_block: point.block,
         state_blue: point.blue_score,
         state_daa: point.daa_score,
@@ -359,6 +362,9 @@ pub struct Projection {
     terms: [Option<super::Service>; 3],
     paid_owner: Option<super::book::Id>,
     import_epoch: u64,
+    follow_plan: Option<super::super::FollowPlan>,
+    // Unavailable if all clocks terminated before the selected tip.
+    tip_edge: Option<u64>,
 }
 
 /// Called outside the state reader. Use the same selected-parent
@@ -411,7 +417,8 @@ pub fn replay(
     let prefix = checkpoint.prefix();
     let child = Hash64::from_bytes(prefix.accepting_child);
     let base = prefix.base_edge;
-    let ids = params.palw_tb1_generation.and_then(|rules| rules.edge_commitments).ok_or_else(invalid)?;
+    let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
+    let ids = rules.edge_commitments.ok_or_else(invalid)?;
     let (receipt, opening, previous) = accepted_with_opening(params, native, tip, assignment, child, |state, pred| {
         state.tb1_edge_predecessor(pred, checkpoint.book())
     })?;
@@ -419,6 +426,12 @@ pub fn replay(
         return Err(invalid());
     }
     let (paid, rejected) = checked_services(ids, &opening.rounds, role, paid)?;
+    // Only a new opt-in contract has deterministic follow-on windows.
+    // A submitted or restored batch must already contain the exact slots.
+    let (paid, rejected) = match (rules.follow_plan, paid) {
+        (Some(plan), Some(p)) if !submission::matches_plan(plan, &receipt, base, &p) => (None, true),
+        (_, paid) => (paid, rejected),
+    };
     let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
     if prefix.genesis != receipt.selected.genesis.as_bytes() || prefix.handover_root != receipt.handover_committed_root.as_bytes() {
@@ -430,6 +443,7 @@ pub fn replay(
         progress.paid = Err(super::Error::Invalid);
     }
     let mut parent = child;
+    let mut edge = base;
     // Read bounded pages, stopping as soon as no cut can still be filled.
     // In particular there is no history scan from genesis on restart.
     while parent != tip && progress.pending() {
@@ -453,6 +467,7 @@ pub fn replay(
                 daa: block.header.daa_score,
             };
             progress.observe(header, occupied(&block)?).map_err(|_| invalid())?;
+            edge = edge.checked_add(1).ok_or_else(invalid)?;
             parent = id;
             if parent == tip || !progress.pending() {
                 break;
@@ -462,7 +477,10 @@ pub fn replay(
     if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Projection { before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch })
+    Ok(Projection {
+        before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
+        follow_plan: rules.follow_plan, tip_edge: (parent == tip).then_some(edge),
+    })
 }
 
 /// Commit to the rules before reading any VSS outcome. A future Blue score

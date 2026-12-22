@@ -1,0 +1,92 @@
+//! Offline checks for the opt-in paid booking. Neither a signature authority
+//! nor a replacement for the selected ledger's input and duty checks.
+use super::{AcceptedHandover, ConsensusApi, Hash64, Projection, invalid};
+use super::super::{Paid, book::{Id, Slot}, follow, plan::Timing};
+use super::super::super::FollowPlan;
+use std::io;
+
+pub(super) fn matches_plan(plan: FollowPlan, receipt: &AcceptedHandover, base: u64, paid: &Paid<'_>) -> bool {
+    let at = Timing {
+        base,
+        service_from: receipt.selected.service_from,
+        cho_daa: receipt.selected.handover_daa,
+        accepting_daa: receipt.accepting_daa,
+    };
+    plan.terms().is_ok_and(|rule| rule.derive(at, &paid.exec, &paid.panel) == Ok(paid.follow_on))
+}
+
+impl Projection {
+    fn paid_inputs(&self) -> io::Result<([Slot; 3], &[(Id, u32)])> {
+        self.follow_plan.ok_or_else(invalid)?;
+        self.book.funded_follow_on(
+            self.receipt.selected.assignment.as_bytes(),
+            self.before.prefix().base_edge,
+            self.stored_terms()?,
+            self.paid_owner.ok_or_else(invalid)?,
+        )
+    }
+
+    /// New reservations only. Retained duties can have already spent inputs.
+    pub(crate) fn check_new_funding(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        if self.follow_plan.is_none() || !matches!(self.progress.paid, Ok(Some(_))) {
+            return Ok(());
+        }
+        let (_, coins) = self.paid_inputs()?;
+        if coins.is_empty() {
+            return Err(invalid());
+        }
+        let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+        self.check_view(native)?;
+        let (tip, daa, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(|_| invalid())?;
+        let check = || -> io::Result<()> {
+            if tip != self.receipt.selected.state_block || daa < self.receipt.selected.state_daa
+                || !native.palw_producer_view_current_v1(tip, daa, self.import_epoch)
+                || native.palw_producer_read_generation_v1() != Some(generation)
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        };
+        check()?;
+        let locked: std::collections::HashSet<_> = locks.into_iter().collect();
+        for &(id, index) in coins {
+            let out = crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index);
+            if locked.contains(&out)
+                || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
+                || native.get_virtual_utxo_entry(out).is_none_or(|entry| entry.amount == 0)
+            {
+                return Err(invalid());
+            }
+        }
+        self.check_view(native)?;
+        check()
+    }
+
+    /// Timing only. The caller authenticates receipts, limits and occupancy
+    /// against this same view. Never extrapolate past the last verified edge.
+    pub fn check_follow_on_clock(
+        &self,
+        native: &dyn ConsensusApi,
+        stage: follow::Stage,
+        candidate_daa: u64,
+        occupied: bool,
+        seen: &follow::Seen,
+        limits: &follow::Limits,
+    ) -> io::Result<u64> {
+        self.check_view(native)?;
+        let (slots, _) = self.paid_inputs()?;
+        for (i, (start, end)) in [limits.exec, limits.panel].into_iter().enumerate() {
+            let lane = self.terms[i].ok_or_else(invalid)?.lane;
+            if start < lane.release_daa || end > lane.end_daa {
+                return Err(invalid());
+            }
+        }
+        let parent = follow::Point {
+            edge: self.tip_edge.ok_or_else(invalid)?,
+            daa: self.receipt.selected.state_daa,
+        };
+        let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, limits).map_err(|_| invalid())?;
+        self.check_view(native)?;
+        Ok(edge)
+    }
+}

@@ -654,6 +654,7 @@ mod tests {
             genesis: profile.genesis.hash,
             activation_daa: 500,
             edge_commitments: None,
+            follow_plan: None,
             receipt_calendar: true,
             restart: Some(windows),
             max_shift: 3,

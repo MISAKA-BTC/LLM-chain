@@ -6,6 +6,7 @@
 //! Bounds below limit this in-memory trial, not network policy.
 
 pub mod branch;
+mod funded;
 pub mod persist;
 pub(crate) mod reopen;
 pub(crate) mod rollover;

@@ -3,6 +3,8 @@
 pub mod anchor;
 pub mod book;
 pub mod cuts;
+pub mod follow;
+pub mod plan;
 
 use super::selected_edges::{Header, Lane, Status};
 use book::{Book, Id, Slot};
@@ -96,9 +98,15 @@ fn commit(book: &mut Book, base: u64, funding: Funding<'_>, mut slots: Vec<Slot>
 }
 
 fn check_paid_windows(base: u64, paid: &Paid<'_>, exec_ready: u64, panel_ready: u64) -> Result<(), Error> {
-    let [original, reply, final_slot] = paid.follow_on;
-    let exec_last = plus(base, paid.exec.lane.max_edges)?;
-    let panel_last = plus(base, paid.panel.lane.max_edges)?;
+    check_service_windows(base, &paid.exec, &paid.panel, paid.follow_on, exec_ready, panel_ready)
+}
+
+fn check_service_windows(
+    base: u64, exec: &Service, panel: &Service, follow_on: [Slot; 3], exec_ready: u64, panel_ready: u64,
+) -> Result<(), Error> {
+    let [original, reply, final_slot] = follow_on;
+    let exec_last = plus(base, exec.lane.max_edges)?;
+    let panel_last = plus(base, panel.lane.max_edges)?;
     // Joint, its observation and EXEC close must be distinct. For the
     // ordinary three-edge stability contract, require eight edges before
     // Original, its observation, then PANEL. Windows are half open.
@@ -106,13 +114,13 @@ fn check_paid_windows(base: u64, paid: &Paid<'_>, exec_ready: u64, panel_ready: 
     // certificate (+1), its observing child (+1), then G14 (+1). Even the
     // last G14 edge (end - 1) needs an observing child before Final.
     const CLOSE_TO_SUBMISSION: u64 = 4 + 1 + 1 + 1 + 1;
-    if plus(exec_ready.max(panel_ready), 3)? > paid.exec.first_freeze
+    if plus(exec_ready.max(panel_ready), 3)? > exec.first_freeze
         || plus(exec_last, CLOSE_TO_SUBMISSION)? > original.start
-        || plus(original.end, 1)? > plus(base, paid.panel.first_freeze)?
+        || plus(original.end, 1)? > plus(base, panel.first_freeze)?
         || plus(panel_last, CLOSE_TO_SUBMISSION)? > reply.start
         || plus(reply.end, 1)? > final_slot.start
-        || paid.exec.lane.end_daa > paid.panel.lane.release_daa
-        || paid.follow_on.iter().any(|s| s.load[0] != 1)
+        || exec.lane.end_daa > panel.lane.release_daa
+        || follow_on.iter().any(|s| s.load[0] != 1)
     {
         return Err(Error::NoObservationRoom);
     }

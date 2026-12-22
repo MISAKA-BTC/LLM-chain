@@ -105,6 +105,7 @@ mod tests {
             daa_after_start: [[0; 2]; 3],
             max_shift: 0,
             edge_commitments: None,
+            follow_plan: None,
             receipt_calendar: false,
             restart: None,
         };

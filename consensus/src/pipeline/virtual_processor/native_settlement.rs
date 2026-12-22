@@ -1214,6 +1214,7 @@ mod tests {
                     activation_daa: cut,
                     max_shift: 3,
                     edge_commitments: None,
+                    follow_plan: None,
                     receipt_calendar: false,
                     restart: None,
                     blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],

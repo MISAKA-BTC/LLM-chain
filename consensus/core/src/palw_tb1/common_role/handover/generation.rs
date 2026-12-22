@@ -16,6 +16,8 @@ mod fresh_intake;
 pub mod receipt;
 pub mod selected_edges;
 pub mod edge_contract;
+mod plan_wire;
+pub use plan_wire::FollowPlan;
 
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
 pub(crate) const BYTES: usize = 3 * 64 + 1 + super::authorization::OPENING_BYTES;
@@ -44,6 +46,10 @@ pub struct Rules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub edge_commitments: Option<[Hash64; 3]>,
+    /// Isolated opt-in only. No positional policy is inferred for historical jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[borsh(skip)]
+    pub follow_plan: Option<FollowPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub restart: Option<super::restart::RestartWindows>,
@@ -87,11 +93,12 @@ impl Rules {
             b"MISAKA/TB1/selected-generation/rules/v1"
         };
         let original = digest(domain, &borsh::to_vec(self).expect("fixed generation rules"));
-        match self.edge_commitments {
+        let edges = match self.edge_commitments {
             None => original,
             Some(terms) => digest(b"MISAKA/TB1/selected-generation/edges/v1",
                 &borsh::to_vec(&(original, terms)).expect("fixed service commitments")),
-        }
+        };
+        self.follow_plan.map_or(edges, |plan| plan.commit(edges))
     }
 
     /// A future profile must not reinterpret a commitment made before its Fence.
@@ -167,7 +174,8 @@ impl Rules {
         let [exec, panel, role] = self.blue_after_result;
         let [e, p, r] = self.daa_after_start;
         let before_close = if self.receipt_calendar { 3 } else { 2 };
-        self.edge_commitments.is_none_or(|ids| {
+        (self.follow_plan.is_none() || self.edge_commitments.is_some())
+            && self.edge_commitments.is_none_or(|ids| {
             self.receipt_calendar && self.restart.is_some() && !ids.contains(&Hash64::default())
                 && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
         })
@@ -380,6 +388,7 @@ mod tests {
             genesis: id(9),
             activation_daa: 500,
             edge_commitments: None,
+            follow_plan: None,
             receipt_calendar: false,
             restart: None,
             blue_after_result: [[110, 130, 150, 170, 190, 210], [60, 80, 100, 120, 140, 230], [240, 260, 280, 300, 320, 340]],
