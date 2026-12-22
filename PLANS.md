@@ -6276,3 +6276,6 @@ edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのS
 
 ### 2026-12-23 03:52 JST — 初回予約の入力と再読込
 11c6ef06bb 差分。edge70/meta の3エラーは replay の引数変更漏れ。旧予約は保存値を再検証し、新規 prepare_booking は受理済み opening から各用途の絶対日程、容量 policy から9軸需要、署名済み follow plan と実受理子から有償3区間を導出する。edge71/meta/check.log core test 型検査成功、edge71/result 抽出17件成功（PANEL 2世代の日程、短い段階、過大な率、早過ぎる凍結、期限差分不正等）。運用者の入力を合意上の支出権限にはしない。実台帳反映、実送信、公開採択は未達。
+
+### 2026-12-23 03:54 JST — 予約の保存量
+e2edbcf579 差分。aux の値は Borsh Vec の中に型付き Vec を格納するため、外側の値長に加え内側の4 Bが必要。見積と書込みの共通計算を導入。26区間2所有者2入力の例は4,848 B、旧ID10個で5,578 B、11個で5,651 Bとなり5,634 Bを超える。edge72/result Borsh 抽出1件、py.log BookingCapacityTests 2件、meta/check.log core test 型検査成功。書式と旧台帳は変更なし。

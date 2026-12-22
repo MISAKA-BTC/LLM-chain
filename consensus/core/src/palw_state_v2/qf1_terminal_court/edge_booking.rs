@@ -54,6 +54,14 @@ fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
     Ok((fields, base, book, terms))
 }
 
+// The aux map stores (table, Vec<key>) -> Vec<encoded row>. The typed
+// writer also Borsh-encodes the inner Vec<u8> before inserting that value.
+// Both lengths occupy space even though MAX_ROW bounds only the inner body.
+fn stored_charge(raw_len: usize) -> Option<u64> {
+    if raw_len > MAX_ROW { return None; }
+    raw_len.checked_add(1 + 4 + KEY.len() + 4 + 4)?.try_into().ok()
+}
+
 fn row(projection: &Projection) -> io::Result<Vec<u8>> {
     let a = projection.receipt();
     let s = a.selected;
@@ -69,9 +77,8 @@ fn row(projection: &Projection) -> io::Result<Vec<u8>> {
         projection.round(crate::palw_tb1::rebootstrap::RecoveryPurpose::Role)?,
     ];
     let raw = encode_with(fields, prefix.base_edge, projection.book(), Some(projection.stored_terms()?));
-    // Same table id and length prefixes as generation and restart records.
-    let charge = raw.len().checked_add(1 + 4 + KEY.len() + 4).ok_or_else(invalid)?;
-    if !projection.booking_fits(charge.try_into().map_err(|_| invalid())?) {
+    let charge = stored_charge(raw.len()).ok_or_else(invalid)?;
+    if !projection.booking_fits(charge) {
         return Err(io::Error::other("TB1 booking exceeds reserved ROLE evidence storage"));
     }
     Ok(raw)
@@ -372,7 +379,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
 
 impl Projection {
     pub(crate) fn projected_charge(body: usize) -> Option<u64> {
-        body.checked_add(HEADER + 1 + 4 + KEY.len() + 4)?.try_into().ok()
+        stored_charge(body.checked_add(HEADER)?)
     }
 
     /// Offline integration check against a pinned parent. Exercise the real
@@ -429,6 +436,20 @@ mod tests {
         let a = fields[1].as_bytes();
         book.reserve(a, &[Slot { start: 501, end: 522, load: [1; 9] }], &[(a, 0)]).unwrap();
         (fields, book)
+    }
+
+    #[test]
+    fn booking_charge_includes_both_value_lengths() {
+        for body in [0, 4287, MAX_ROW - HEADER] {
+            let raw = vec![0u8; HEADER + body];
+            let encoded = borsh::to_vec(&raw).unwrap();
+            let stored = borsh::to_vec(&((TABLE, KEY.to_vec()), encoded)).unwrap();
+            assert_eq!(stored_charge(raw.len()), Some(stored.len() as u64));
+            assert_eq!(Projection::projected_charge(body), stored_charge(raw.len()));
+        }
+        assert_eq!(Projection::projected_charge(4287), Some(4848));
+        assert_eq!(Projection::projected_charge(MAX_ROW - HEADER + 1), None);
+        assert_eq!(Projection::projected_charge(usize::MAX), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ tb = cal.tb
 
 class BookingCapacityTests(unittest.TestCase):
     def test_retired_ids_and_exact_boundary(self):
-        for peak, ceiling in [(5634, 3300), (5635, 3299), (4844 + 11 * 73, 3299),
+        for peak, ceiling in [(5634, 3300), (5635, 3299), (4848 + 10 * 73, 3300), (4848 + 11 * 73, 3299),
                               (13412, 3241), (1 << 20, None)]:
             result = cand.booking_capacity(peak)
             self.assertEqual(result["freeAtConfiguredLimit"], 5634 - peak)
