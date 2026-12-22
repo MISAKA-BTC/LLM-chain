@@ -6202,3 +6202,9 @@ edge55/verify.py、log2。実際の journal、retain_once、通常見積部分�
 87db0be366の resident group は全体の費用検査後、入力の再確認前に1件ずつ予約を永続化していた。全入力の再確認を保存前にも追加。Original 4件とFinal 3件は同一の支払方針の新規分を1ファイルで排他的に保存。旧単一行は読み取りを維持し、既存分は金額・入力・拘束内容を照合して一度だけ計上。新規分が1件なら従来形式。2〜4件ならTB1FEE01で方針ID、先頭索引、全体の検査値を照合。継続用の単一action権限を一括支出に転用しない。旧実行物は新形式を読めず停止するため、新規記録後に旧版で同じ役務を再開しない。署名記録を巻き戻さず対応する読取版を維持する。公開適用前に復帰用バイナリでも確認すること。
 
 edge56/harness.pyで変更した予約方針・保存処理と署名journalを抽出、既存依存で24件成功（edge56/tests.log）。同じ残高から二つのスレッドが異なるFinalを同時予約し、片方だけが3件とも保存され再読できること、旧1件＋残2件、重複索引拒否、2〜4件の各切断位置と各バイト変異拒否を確認。共通ディレクトリ・同一方針に限定。別ホストの同一UTXO競合、合意への書込、実ノードでの停止復旧、公開Finalとは別。funded_resident_group全体の型検査と実走は未了。
+
+### 12月23日 02:53 JST　9eee31be92の隔離構成の型検査
+
+edge57でrustc 1.93.0 --emit=metadata。40577fb144の既存Cargo依存情報・生成済みprotocol/SDK入力を使い、変更したconsensus/core、consensus、kaspad、misaka/apps/cliは9eee31be92から読み込んだ。既存core単体の流用ではfeesとnext_service_clockが未収録。coreに依存する39ライブラリ（kaspad_lib含む）を依存順に型検査。wRPCのハッシュなしファイル名による旧RPC混入をfingerprintで解消。misaka-rfc12-private-nodeのbin終了0。CLI側の追加依存3件・misaka_cli・misakaも含めて44対象の終了を確認。テスト構成はtest-lattice-windowsを追加した別ツリーで43ライブラリを型検査し、kaspad_lib --test --emit=metadata終了0。実際のfunded_resident_groupと役務試験の呼出を含む。未使用警告あり。テスト実行・リンク・配布ビルド・公開設定での稼働は未確認。
+
+edge57/check.py、retry.log、entry.log先頭bin 0、cli.py、cli.log、verified.sha256、dev/cli.py、dev/run.log、dev/tests.py、dev/result、dev/verified.sha256。中間の失敗ログも保全。edge57/spaceに不要な検査実行物edge55/probe、edge56/probe、旧型情報edge47/metaの削除前後を記録（13,471,160→13,761,812 KiB）。テスト専用43個の一時rmetaも利用終了・参照なし・SHA256確認後に整理（13,295,392→13,524,452 KiB）。通常の隔離構成の型情報は保持。会期開始、署名、公開操作なし。
