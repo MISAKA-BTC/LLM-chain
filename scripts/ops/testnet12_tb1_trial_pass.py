@@ -43,7 +43,12 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     intent = directory / f'request-{parent}.json'
     replacement = directory / f'replacement-{parent}.json'
     arrivals = directory / f'arrivals-{parent}.json'
-    blocked = (intent, replacement, arrivals, directory / f"request-{before['blue']}.json",
+
+    def role_files(sink):
+        # One to four original keys, hence at most three later arrivals.
+        return tuple(directory / f'role-arrival-{sink}-{i}.json' for i in range(3))
+
+    blocked = (*role_files(parent), intent, replacement, arrivals, directory / f"request-{before['blue']}.json",
                directory / f'carry-{parent}.json', path, empty.record)
     require(not any(os.path.lexists(p) for p in blocked), 'prior permit or request requires reconciliation')
     require(digest64(before['parent']), 'expected prior selected heartbeat')
@@ -72,7 +77,27 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         if ready:
             return dict(deepcopy(batch), readyBatchPermit=ready)
         choice = role_key_choice(before, batch['transactions'])
+        require(choice is not None or not all(row['tag'] == 'TB1KEY02' for row in batch['transactions']),
+                'invalid ROLE key count')
         return dict(deepcopy(batch), roleKeyChoice=choice) if choice else batch
+
+    role_arrivals = {}
+
+    def pin_role_arrivals(batch, rows):
+        # The permit, anchor and request are immutable. Retain additional
+        # signed originals separately, never as authorization for this child.
+        keys = {row['transactionId']: row for row in batch['transactions']}
+        for row in rows:
+            txid = row['transactionId']
+            if row['tag'] != 'TB1KEY02' or txid in keys:
+                continue
+            if txid in role_arrivals:
+                require(role_arrivals[txid] == row, 'changed late ROLE key')
+                continue
+            require(len(keys) + len(role_arrivals) < 4, 'invalid ROLE key count')
+            persist(role_files(parent)[len(role_arrivals)],
+                    dict(before=before, roleKeyChoice=batch['roleKeyChoice'], transaction=row))
+            role_arrivals[txid] = row
 
     def fresh_proposal(point):
         guard()
@@ -103,6 +128,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             return active() or active(required=fleet.fleet(synced=True) != before)
 
         remember(batch['transactions'])
+        approved = dict(expected)
         anchor = batch['transactionId']
         require(digest64(anchor) and anchor in expected, error)
         while True:
@@ -118,6 +144,8 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             try:
                 if active and 'readyBatchPermit' in batch:
                     current = fleet.pending(before, anchor=anchor, frozen_ready=expected)
+                elif active and 'roleKeyChoice' in batch:
+                    current = fleet.pending(before, anchor=anchor, frozen_role=approved)
                 else:
                     current = fleet.pending(before, anchor=anchor)
             except PendingPropagation:
@@ -126,12 +154,16 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 if active and active():
                     return None
                 remember(list(seen.values()))
+                if active and 'roleKeyChoice' in batch:
+                    pin_role_arrivals(batch, seen.values())
                 time.sleep(.05)
                 continue
             except ValueError as exc:
                 if native_won(exc):
                     return None
                 raise
+            if active and 'roleKeyChoice' in batch:
+                pin_role_arrivals(batch, current['transactions'])
             if active and active():
                 return None
             remember(current['transactions'])
@@ -220,6 +252,22 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         included = fleet.inclusion(*previous)['included']
         deferred_rows = {r['transactionId']: r for r in previous[2]['transactions']
                          if r['transactionId'] not in included}
+        if 'roleKeyChoice' in previous[2]:
+            # Restart uses the same parent-specific side records. The next
+            # proposal must recheck all originals, sources and fee budgets.
+            for index, file in enumerate(role_files(before['parent'])):
+                if not os.path.lexists(file):
+                    continue
+                data = prog.document(file)
+                row = data['transaction']
+                txid = row['transactionId']
+                expected = dict(before=previous[0], roleKeyChoice=previous[2]['roleKeyChoice'], transaction=row)
+                require(prog.canonical(data) == prog.canonical(expected)
+                        and row['tag'] == 'TB1KEY02' and txid not in deferred_rows and txid not in included
+                        and len(deferred_rows) + 1 == len(previous[2]['transactions']) + index
+                        and len(deferred_rows) < 3, 'invalid retained late ROLE key')
+                retained[file] = prog.canonical(data)
+                deferred_rows[txid] = row
     cut = getattr(fleet, "role_freeze_cut", None)
     freeze = cut is not None and before["blue"] + 1 == cut[0]
     if freeze:
@@ -398,9 +446,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             if 'readyBatchPermit' in req:
                 wire = prog.check_ready_permit(before, req, req['transactions'])
             else:
-                wire = prog.canonical(req['roleKeyChoice'])
-                choice = role_key_choice(before, req['transactions'])
-                require(choice is not None and wire == prog.canonical(choice), 'changed ROLE key intent')
+                wire = prog.check_role_key_choice(before, req, req['transactions'])
             require(all(prog.read(file, private=True) == data for file, data in retained.items()),
                     'changed frozen permit intent')
             grant = prog.linked_permit(path, wire)

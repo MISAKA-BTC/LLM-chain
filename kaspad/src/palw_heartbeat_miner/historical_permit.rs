@@ -3,6 +3,7 @@
 
 use kaspa_consensus_core::{
     BlockHash, TransactionHash, TransactionId, evm::EvmExecutionPayload, hashing::tx::hash,
+    coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     palw_tb1::{common_keys, ready_carrier::{COMMON_READY_PACKET_BYTES, COMMON_READY_TAG}},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction,
 };
@@ -83,8 +84,8 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
                 permit
             }
             PermitWire::RoleKeyChoice { role_key_choice_sink, daa, role_keys } => {
-                if !(2..=4).contains(&role_keys.len()) {
-                    return Err("expected two to four signed ROLE keys");
+                if !(1..=4).contains(&role_keys.len()) {
+                    return Err("expected one to four signed ROLE keys");
                 }
                 let mut permit = empty(role_key_choice_sink, daa);
                 permit.role_keys = signed_rows(role_keys)?;
@@ -159,6 +160,28 @@ impl HistoricalHeartbeatPermit {
         Some(selected)
     }
 
+    fn exact_key(&self, key: &Transaction) -> bool {
+        key.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && key.payload.len() == common_keys::PAYLOAD_LEN && key.payload.starts_with(common_keys::TAG)
+            && key.id_is_current() && self.role_keys.contains(&(key.id(), hash(key)))
+            && !key.inputs.is_empty() && key.inputs.iter().all(|i| !i.signature_script.is_empty())
+    }
+
+    // A late key can win the ordinary singleton slot on every retry. A
+    // frozen permit cannot grow. Pick one exact original in permit order,
+    // keeping all remaining keys in the pool for a new parent. Never skip
+    // a changed witness or accept two versions of a reviewed ID.
+    fn role_candidates<'a>(&self, rows: impl Iterator<Item = &'a Transaction>) -> Option<impl Iterator<Item = &'a Transaction>> {
+        let mut available = [None; 4];
+        for row in rows {
+            let Some(i) = self.role_keys.iter().position(|(id, _)| *id == row.id()) else { continue };
+            if !self.exact_key(row) || available.get_mut(i)?.replace(row).is_some() {
+                return None;
+            }
+        }
+        Some(available.into_iter().flatten())
+    }
+
     pub(super) fn role_key_choice(&self) -> bool {
         !self.role_keys.is_empty()
     }
@@ -184,9 +207,9 @@ impl HistoricalHeartbeatPermit {
             return self.allows_ready_rows(rows);
         }
         let [key] = rows else { return false };
-        key.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && key.payload.len() == common_keys::PAYLOAD_LEN && key.payload.starts_with(common_keys::TAG)
-            && key.id_is_current() && self.role_keys.contains(&(key.id(), hash(key)))
+        // A marker can dispatch an unrelated transition instead of
+        // CommonDutyKeys. Do not mine a key that cannot be applied.
+        coinbase_payload_extra_data(&coinbase.payload).and_then(palw_coinbase_marker).is_none() && self.exact_key(key)
     }
 
     /// The sole writer that creates this parent-specific record wins. An empty
@@ -230,7 +253,7 @@ impl super::PalwHeartbeatMinerService {
     /// Reuse the uncached native builder and its full Mass and body checks.
     /// The returned template is adapted and must pass allows_template before
     /// mining, before journaling and after the final transaction ID refresh.
-    pub(super) async fn rebuild_ready_heartbeat(
+    pub(super) async fn rebuild_permitted_heartbeat(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &kaspa_consensus_core::block::BlockTemplate,
@@ -238,7 +261,6 @@ impl super::PalwHeartbeatMinerService {
         permit: &HistoricalHeartbeatPermit,
     ) -> Result<Option<(kaspa_consensus_core::block::BlockTemplate, u64)>, String> {
         use kaspa_mining::model::tx_query::TransactionQuery;
-        let Some(anchor) = permit.transaction_id else { return Ok(None) };
         let Some((coinbase, rows)) = ordinary.block.transactions.split_first() else { return Ok(None) };
         if !self.flow_context.config.params.is_paid_devnet()
             || ordinary.selected_parent_hash != permit.sink || ordinary.block.header.daa_score != permit.daa
@@ -248,6 +270,47 @@ impl super::PalwHeartbeatMinerService {
         {
             return Ok(None);
         }
+        if permit.role_key_choice() {
+            if coinbase_payload_extra_data(&coinbase.payload).and_then(palw_coinbase_marker).is_some() {
+                return Ok(None);
+            }
+            // This isolated trial has no ordinary traffic. Do not displace
+            // any unrelated obligation, in particular a Court or Ready row.
+            if rows.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                || tx.payload.len() != common_keys::PAYLOAD_LEN || !tx.payload.starts_with(common_keys::TAG))
+            {
+                return Ok(None);
+            }
+            let mut displaced = Vec::with_capacity(permit.role_keys.len());
+            for &(id, _) in &permit.role_keys {
+                if !rows.iter().any(|tx| tx.id() == id)
+                    && let Some(row) = self.mining_manager.clone().get_transaction(id, TransactionQuery::TransactionsOnly).await
+                {
+                    if row.tx.id() != id { return Ok(None); }
+                    displaced.push(row.tx);
+                }
+            }
+            let Some(candidates) = permit.role_candidates(rows.iter().chain(displaced.iter().map(|tx| tx.as_ref()))) else {
+                return Ok(None);
+            };
+            for key in candidates {
+                // The native builder may omit an ineligible singleton.
+                // Only try the next reviewed original on this same parent.
+                if session.async_get_sink().await != permit.sink || session.get_virtual_daa_score() != permit.daa {
+                    return Ok(None);
+                }
+                kaspa_core::debug!(
+                    "[palw-heartbeat-miner] rebuilding isolated ROLE parent={} daa={} ordinary={:?} permitted={} pooled={} candidate={}",
+                    permit.sink, permit.daa, rows.iter().map(|tx| tx.id()).collect::<Vec<_>>(),
+                    permit.role_keys.len(), displaced.len(), key.id(),
+                );
+                if let Some(candidate) = self.checked_local_template(session, ordinary, miner_data.clone(), vec![key.clone()], None).await? {
+                    return Ok(Some(candidate));
+                }
+            }
+            return Ok(None);
+        }
+        let Some(anchor) = permit.transaction_id else { return Ok(None) };
         let displaced = if rows.iter().any(|tx| tx.id() == anchor) {
             None
         } else {
@@ -457,11 +520,11 @@ mod tests {
     }
 
     #[test]
-    fn role_key_choices_require_two_to_four_distinct_sorted_exact_records() {
+    fn role_key_choices_require_one_to_four_distinct_sorted_exact_records() {
         let keys: Vec<_> = (0..5).map(key_tx).collect();
         let parse = serde_json::from_value::<HistoricalHeartbeatPermit>;
         for count in 0..=5 {
-            assert_eq!(parse(choice_wire(&keys[..count])).is_ok(), (2..=4).contains(&count));
+            assert_eq!(parse(choice_wire(&keys[..count])).is_ok(), (1..=4).contains(&count));
         }
         let wire = choice_wire(&keys[..2]);
         for field in ["sink", "coinbaseOnlySink", "revocableCoinbaseOnlySink", "transactionId", "requireLocalPaidPacket", "extra"] {
@@ -498,6 +561,42 @@ mod tests {
     }
 
     #[test]
+    fn late_role_winner_cannot_starve_a_frozen_permit_or_become_its_child() {
+        let keys = [key_tx(1), key_tx(2), key_tx(3), key_tx(4)];
+        for count in 1..=4 {
+            let permit: HistoricalHeartbeatPermit = serde_json::from_value(choice_wire(&keys[..count])).unwrap();
+            let expected = permit.role_keys[0].0;
+            assert!(permit.role_candidates(keys[count..].iter()).unwrap().next().is_none());
+            for shift in 0..4 {
+                let mut observed = keys.clone();
+                observed.rotate_left(shift);
+                let mut candidates = permit.role_candidates(observed.iter()).unwrap();
+                let chosen = candidates.next().unwrap();
+                assert!(candidates.map(|tx| tx.id()).eq(permit.role_keys.iter().skip(1).map(|row| row.0)));
+                assert_eq!(chosen.id(), expected);
+                assert!(permit.exact_key(chosen));
+                assert_eq!(permit.role_candidates(observed.iter().rev()).unwrap().next().unwrap().id(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn no_role_fallback_across_signed_hash_changes_duplicates_or_missing_signatures() {
+        let keys = [key_tx(1), key_tx(2)];
+        let permit: HistoricalHeartbeatPermit = serde_json::from_value(choice_wire(&keys)).unwrap();
+        assert!(permit.role_candidates(keys.iter().chain([&keys[0]])).is_none());
+        let mut changed = keys.clone();
+        changed[1].inputs[0].signature_script[0] ^= 1;
+        changed[1].finalize();
+        assert_eq!(changed[1].id(), keys[1].id());
+        assert!(permit.role_candidates(changed.iter()).is_none());
+        changed[1].inputs[0].signature_script.clear();
+        changed[1].finalize();
+        let empty: HistoricalHeartbeatPermit = serde_json::from_value(choice_wire(&changed)).unwrap();
+        assert!(empty.role_candidates(changed.iter()).is_none());
+    }
+
+    #[test]
     fn choice_rechecks_parent_clock_full_transaction_and_exclusive_body() {
         let keys = [key_tx(1), key_tx(2), key_tx(3), key_tx(4)];
         let permit: HistoricalHeartbeatPermit = serde_json::from_value(choice_wire(&keys)).unwrap();
@@ -509,6 +608,10 @@ mod tests {
         for key in &keys {
             assert!(check(&permit, &[coinbase.clone(), key.clone()]));
         }
+        let mut marked = coinbase.clone();
+        marked.payload = vec![0; kaspa_consensus_core::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN + 64];
+        marked.finalize();
+        assert!(!check(&permit, &[marked, keys[0].clone()]));
         let body = [coinbase.clone(), keys[0].clone()];
         assert!(!permit.allows_template(false, sink, 17, &[sink], &body, &evm));
         assert!(!permit.allows_template(true, other, 17, &[sink], &body, &evm));

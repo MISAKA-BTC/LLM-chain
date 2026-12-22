@@ -39,6 +39,27 @@ def document(path):
     return decode(read(path, private=True))
 
 
+def role_key_choice(before, rows):
+    """Only a fully reviewed, ordered batch of 1–4 ROLE keys admits one-of selection."""
+    if not 1 <= len(rows) <= 4 or not all(row['tag'] == 'TB1KEY02' for row in rows):
+        return None
+    keys = [{k: row[k] for k in ('transactionId', 'signedHash')} for row in rows]
+    ids = [item['transactionId'] for item in keys]
+    require(digest64(before['sink']) and uint(before['virtual'])
+            and all(digest64(value) for item in keys for value in item.values())
+            and ids == sorted(set(ids)) and len({item['signedHash'] for item in keys}) == len(keys),
+            'ambiguous ROLE key choice')
+    return dict(roleKeyChoiceSink=before['sink'], daa=before['virtual'], roleKeys=keys)
+
+
+def check_role_key_choice(before, request, rows):
+    expected = role_key_choice(before, rows)
+    wire = canonical(expected)
+    require(expected is not None and canonical(request.get('roleKeyChoice')) == wire,
+            'different ROLE key choice')
+    return wire
+
+
 def ready_batch_permit(before, rows, anchor):
     """Bind every reviewed Ready original, even when the template includes only the anchor."""
     require(rows, 'empty Ready batch')
@@ -224,6 +245,18 @@ def non_orphan(entry):
     return entry.get('is_orphan') is False and 'isOrphan' not in entry
 
 
+def is_role_key(tx):
+    if tx['subnetworkId'] != LIFECYCLE:
+        return False
+    payload = carrier.raw(tx['payload'])
+    if not payload.startswith(b'TB1KEY02'):
+        return False
+    # common_keys::{BODY_LEN, PAYLOAD_LEN}, for the original ROLE binding.
+    body = 64 * 3 + 68 + 1 + 2592 + 3 * 64
+    require(len(payload) == 8 + body + 2 * 4627 + 3 * (2592 + 4627), 'invalid common ROLE key packet')
+    return True
+
+
 def is_ready(tx):
     if tx['subnetworkId'] != LIFECYCLE:
         return False
@@ -270,6 +303,9 @@ def pending(peers, parent, txid):
     if is_ready(tx):
         require(all(entry['signatureScript'] for entry in tx['inputs']), 'unsigned Ready transaction')
         row['tag'] = 'TB1RDY03'
+    elif is_role_key(tx):
+        require(all(entry['signatureScript'] for entry in tx['inputs']), 'unsigned ROLE key transaction')
+        row['tag'] = 'TB1KEY02'
     return row
 
 
@@ -288,6 +324,11 @@ def inclusion(peer, before, child, request):
     if 'readyBatchPermit' in request or request.get('tag') == 'TB1RDY03':
         require('readyBatchPermit' in request and is_ready(txs[1]), 'missing Ready permit or carrier')
         check_ready_permit(before, request, [request])
+    # A pre-choice carry journal has neither field. Its exact signed body
+    # remains readable, but no new ROLE submission uses the txid-only wire.
+    if 'roleKeyChoice' in request or request.get('tag') == 'TB1KEY02':
+        require(request.get('tag') == 'TB1KEY02' and is_role_key(txs[1]), 'missing ROLE key carrier')
+        check_role_key_choice(before, request, [request])
 
 
 class Progress:
@@ -361,8 +402,11 @@ class Progress:
 
     def beat(self, before, steps, request=None):
         txid = request['transactionId'] if request else None
-        ready = request and request.get('tag') == 'TB1RDY03'
-        wire = check_ready_permit(before, request, [request]) if ready else None
+        wire = None
+        if request and request.get('tag') == 'TB1RDY03':
+            wire = check_ready_permit(before, request, [request])
+        elif request and request.get('tag') == 'TB1KEY02':
+            wire = check_role_key_choice(before, request, [request])
         attempt = self.directory/f"carry-{before['sink']}.json"
         journal = self.path.with_suffix('.submitted-child')
 
@@ -380,7 +424,7 @@ class Progress:
             self.check()
         else:
             require(not os.path.lexists(attempt), 'transaction attempt on this parent requires reconciliation')
-        grant = linked_permit(self.path, wire) if ready else permit(self.path, before, txid)
+        grant = linked_permit(self.path, wire) if wire is not None else permit(self.path, before, txid)
         with grant:
             for step in range(steps):
                 target = self.stamp + HEARTBEAT_INTERVAL_MS
@@ -416,9 +460,9 @@ class Progress:
                     break
             else:
                 raise TimeoutError('clock step limit reached without a selected child')
-            # Native rechecks the frozen Ready permit after journaling.
-            while ready and current == before:
-                require(read(self.path, private=True) == wire and submitted(), 'changed Ready permit or journal')
+            # Native rechecks the frozen Ready or ROLE permit after journaling.
+            while wire is not None and current == before:
+                require(read(self.path, private=True) == wire and submitted(), 'changed frozen permit or journal')
                 current = self.fleet()
                 if current == before:
                     time.sleep(.1)
@@ -462,6 +506,8 @@ class Progress:
             request = dict(scope, **pending(self.peers, parent, txid))
             if request.get('tag') == 'TB1RDY03':
                 request['readyBatchPermit'] = ready_batch_permit(before, [request], txid)
+            elif request.get('tag') == 'TB1KEY02':
+                request['roleKeyChoice'] = role_key_choice(before, [request])
             require(signed_hash is None or request['signedHash'] == signed_hash, 'different expected signed hash')
             require(self.fleet(synced=True) == point, 'parent changed during pool inspection')
             child = self.beat(point, steps, request)

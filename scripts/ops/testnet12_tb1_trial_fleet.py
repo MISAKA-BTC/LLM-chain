@@ -15,6 +15,7 @@ from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_isolated_holders import tb
 
 carrier = progress.carrier
+role_key_choice = progress.role_key_choice
 NODES = 8
 COINBASE = '01' + '00'*19
 LIFECYCLE = progress.LIFECYCLE
@@ -57,25 +58,14 @@ def check_generation_clock(point, committee):
         require(selected >= max(start, deadline), 'premature successor start review')
 
 
-def role_key_choice(before, rows):
-    """Only a fully reviewed, ordered batch of 2–4 ROLE keys admits one-of selection."""
-    if not 2 <= len(rows) <= 4 or not all(row['tag'] == 'TB1KEY02' for row in rows):
-        return None
-    keys = [{k: row[k] for k in ('transactionId', 'signedHash')} for row in rows]
-    ids = [item['transactionId'] for item in keys]
-    require(digest64(before['sink']) and uint(before['virtual'])
-            and all(digest64(value) for item in keys for value in item.values())
-            and ids == sorted(set(ids)) and len({item['signedHash'] for item in keys}) == len(keys),
-            'ambiguous ROLE key choice')
-    return dict(roleKeyChoiceSink=before['sink'], daa=before['virtual'], roleKeys=keys)
-
-
 def _transaction(tx):
     txid = carrier.transaction_hash(tx, identifier=True)
     signed = carrier.transaction_hash(tx)
     meta = tx['verboseData']
     require(txid == meta['transactionId'] and signed == meta['hash'], 'different transaction ID or signed hash')
     tag = carrier.raw(tx['payload'])[:8].decode('ascii')
+    if tag == 'TB1KEY02':
+        require(progress.is_role_key(tx), 'expected common ROLE key carrier')
     if tag == 'TB1RDY03':
         require(progress.is_ready(tx), 'expected common Ready carrier')
     keys = progress.inputs(tx)
@@ -241,11 +231,25 @@ class Fleet:
         require(all(key.split(':')[0] not in seen for key in spent), 'dependent batch inputs')
         return seen, spent, set(pools[0])
 
-    def pending(self, before, expected=None, *, anchor=None, frozen_ready=None):
-        """Return the hub batch in ID order, or None when all eight pools are empty."""
+    def pending(self, before, expected=None, *, anchor=None, frozen_ready=None, frozen_role=None):
+        """Return the reviewed rows in ID order. A live ROLE poll additionally
+        reports late leaf keys for retention only. It cannot grant them.
+        """
         require(self.fleet(synced=True) == before, 'different parent before batch')
         seen, spent, hub = self._observed()
-        if frozen_ready is not None:
+        if frozen_role is not None:
+            # Probe only an already issued choice. All permitted originals must
+            # still be at the hub. A late key is a future candidate, never an
+            # alternative under this permit. Inspect the full union for input
+            # conflicts, changed witnesses and parent spends even in this case.
+            require(frozen_ready is None and expected is None and anchor in frozen_role
+                    and role_key_choice(before, list(frozen_role.values())) is not None, 'invalid frozen ROLE keys')
+            require(all(txid not in seen or seen[txid] == row for txid, row in frozen_role.items()),
+                    'changed permitted ROLE key')
+            require(frozen_role.keys() <= hub, 'missing requested heartbeat transaction')
+            if any(seen[k]['tag'] != 'TB1KEY02' for k in seen.keys() - hub):
+                raise PendingPropagation('TB1 transaction not yet at hub')
+        elif frozen_ready is not None:
             # Keep cross-peer conflict and witness checks above. A late leaf
             # must not hold up a permit that cannot include it.
             require(all(txid not in seen or seen[txid] == row for txid, row in frozen_ready.items()),
@@ -279,9 +283,7 @@ class Fleet:
         require(len(planned) == len(request['transactions']) and request['transactionId'] in planned, 'invalid batch journal')
         choice = 'roleKeyChoice' in request
         if choice:
-            wire = role_key_choice(before, request['transactions'])
-            require(wire is not None and progress.canonical(request['roleKeyChoice']) == progress.canonical(wire),
-                    'different ROLE key choice')
+            progress.check_role_key_choice(before, request, request['transactions'])
         if 'readyBatchPermit' in request or all(row['tag'] == 'TB1RDY03' for row in planned.values()):
             progress.check_ready_permit(before, request, request['transactions'])
 

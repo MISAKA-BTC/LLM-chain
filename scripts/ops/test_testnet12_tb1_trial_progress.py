@@ -12,6 +12,7 @@ import testnet12_tb1_trial_progress as trial
 GENESIS = '1'*128
 ORIGIN = 1_000_000
 IDS = ['hub', 'leaf1', 'leaf2', 'leaf3']
+ROLE_PAYLOAD = (b'TB1KEY02' + bytes(64 * 3 + 68 + 1 + 2592 + 3 * 64 + 2 * 4627 + 3 * (2592 + 4627))).hex()
 READY_PAYLOAD = (b'TB1RDY03' + (64).to_bytes(4, 'big') + bytes(200 + 4627)).hex()
 
 
@@ -132,6 +133,10 @@ class ProgressTests(unittest.TestCase):
             row = dict(transactionId=self.txid, signedHash=self.pending_tx['verboseData']['hash'])
             self.assertEqual(trial.document(self.permit), dict(readyBatchSink=self.sink, daa=self.virtual,
                                                               transactionId=self.txid, readyBatch=[row]))
+        elif self.pending_tx and trial.is_role_key(self.pending_tx):
+            row = dict(transactionId=self.txid, signedHash=self.pending_tx['verboseData']['hash'])
+            self.assertEqual(trial.document(self.permit), dict(roleKeyChoiceSink=self.sink, daa=self.virtual,
+                                                              roleKeys=[row]))
         elif self.pending_tx:
             self.assertEqual(trial.document(self.permit), dict(sink=self.sink, daa=self.virtual, transactionId=self.txid))
         else:
@@ -240,6 +245,34 @@ class ProgressTests(unittest.TestCase):
         req['readyBatchPermit']['readyBatch'][0]['signedHash'] = 'a'*128
         save(attempt, req)
         with self.assertRaisesRegex(ValueError, 'different Ready batch permit'):
+            self.carry(receipt=True)
+
+    def test_single_role_key_requires_choice_and_legacy_signed_receipt_remains_readable(self):
+        self.submitted()
+        tx = self.pending_tx
+        tx.update(subnetworkId=trial.LIFECYCLE, payload=ROLE_PAYLOAD)
+        self.txid = trial.carrier.transaction_hash(tx, identifier=True)
+        tx['verboseData'] = dict(transactionId=self.txid, hash=trial.carrier.transaction_hash(tx))
+        for peer in self.peers:
+            peer.pool[0]['transaction'] = deepcopy(tx)
+        self.assertEqual(self.carry()['state'], 'IncludedAcceptanceUnconfirmed')
+        self.advance(target=3)
+        self.assertEqual(self.carry(receipt=True)['state'], 'Accepted')
+        attempt = self.directory / f'carry-{self.origin_parent}.json'
+        req = trial.document(attempt)
+        req['roleKeyChoice']['roleKeys'][0]['signedHash'] = 'a'*128
+        save(attempt, req)
+        with self.assertRaisesRegex(ValueError, 'different ROLE key choice'):
+            self.carry(receipt=True)
+        del req['roleKeyChoice']
+        save(attempt, req)
+        with self.assertRaisesRegex(ValueError, 'different ROLE key choice'):
+            self.carry(receipt=True)
+        del req['tag']
+        save(attempt, req)
+        self.assertEqual(self.carry(receipt=True)['state'], 'Accepted')
+        save(attempt, dict(req, signedHash='b'*128))
+        with self.assertRaisesRegex(ValueError, 'signed carrier'):
             self.carry(receipt=True)
 
     def test_wrong_signed_body_even_with_expected_txid(self):

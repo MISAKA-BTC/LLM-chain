@@ -15,7 +15,7 @@ trial = batch.progress
 
 def transaction(index, witness='1234', tag='TB1VSP03'):
     tx = fixtures.transaction(sequence=index, witness=witness)
-    payload = fixtures.READY_PAYLOAD if tag == 'TB1RDY03' else tag.encode().hex()+'01'
+    payload = {'TB1RDY03': fixtures.READY_PAYLOAD, 'TB1KEY02': fixtures.ROLE_PAYLOAD}.get(tag, tag.encode().hex()+'01')
     tx.update(subnetworkId=batch.LIFECYCLE, payload=payload, mass=25)
     tx['inputs'][0]['previousOutpoint']['index'] = index
     tx['verboseData'] = dict(transactionId=batch.carrier.transaction_hash(tx, identifier=True),
@@ -159,7 +159,8 @@ class TrialFleet(TestCase):
                         [first, dict(second, signedHash='00'*64)]):
             with self.assertRaisesRegex(ValueError, 'ambiguous ROLE key'):
                 batch.role_key_choice(self.before, invalid)
-        for other in (rows[:1], rows * 3, [first, dict(second, tag='TB1RDY03')]):
+        self.assertEqual(batch.role_key_choice(self.before, rows[:1]), dict(wire, roleKeys=wire['roleKeys'][:1]))
+        for other in ([], rows * 3, [first, dict(second, tag='TB1RDY03')]):
             self.assertIsNone(batch.role_key_choice(self.before, other))
         chosen = next(e['transaction'] for e in self.nodes[0].pool
                       if e['transaction']['verboseData']['transactionId'] == second['transactionId'])
@@ -171,6 +172,43 @@ class TrialFleet(TestCase):
                         dict(wire, roleKeys=wire['roleKeys'][::-1]), dict(wire, transactionId=second['transactionId'])):
             with self.assertRaisesRegex(ValueError, 'different ROLE key'):
                 self.fleet.inclusion(self.before, child, dict(req, roleKeyChoice=changed))
+
+    def test_frozen_role_poll_checks_all_inputs_and_witnesses_before_defer(self):
+        self.empty_session()
+        self.nodes[0].pool = [entry(3, tag='TB1KEY02')]
+        req = self.fleet.pending(self.before)
+        anchor = req['transactionId']
+        approved = {anchor: req['transactions'][0]}
+        def poll():
+            return self.fleet.pending(self.before, anchor=anchor, frozen_role=approved)
+        self.nodes[-1].pool = [entry(3, tag='TB1KEY02', witness='abcd')]
+        with self.assertRaisesRegex(ValueError, 'different signed'):
+            poll()
+        self.nodes[-1].pool = [entry(3)]
+        with self.assertRaisesRegex(ValueError, 'conflicting batch inputs'):
+            poll()
+        self.nodes[-1].pool = [entry(4)]
+        with self.assertRaises(batch.PendingPropagation):
+            poll()
+        self.nodes[-1].pool = [entry(4, tag='TB1KEY02')]
+        self.assertEqual(len(poll()['transactions']), 2)
+        with self.assertRaises(batch.PendingPropagation):
+            self.fleet.pending(self.before)
+
+    def test_single_role_key_checks_signed_hash_payload_and_legacy_anchor(self):
+        self.empty_session()
+        self.nodes[0].pool = [entry(3, tag='TB1KEY02')]
+        req = self.fleet.pending(self.before)
+        tx = self.nodes[0].pool[0]['transaction']
+        with self.assertRaisesRegex(ValueError, 'ROLE key packet'):
+            trial.is_role_key(dict(tx, payload=tx['payload'][:-2]))
+        wire = batch.role_key_choice(self.before, req['transactions'])
+        child = self.child([tx])
+        for journal in (req, dict(req, roleKeyChoice=wire)):
+            self.assertEqual(self.fleet.inclusion(self.before, child, journal)['included'], [req['transactionId']])
+            changed = dict(journal, transactions=[dict(req['transactions'][0], signedHash='a'*128)])
+            with self.assertRaises(ValueError):
+                self.fleet.inclusion(self.before, child, changed)
 
     def test_ready_wire_requires_ordered_unique_originals_and_anchor(self):
         malformed_tx = transaction(3, tag='TB1RDY03')

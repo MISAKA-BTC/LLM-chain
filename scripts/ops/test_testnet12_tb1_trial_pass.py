@@ -260,13 +260,10 @@ class PassTest(TestCase):
                                for tx in keys], key=lambda row: row['transactionId'])
             wire = prog.document(self.path)
             stored = prog.document(self.directory / f"request-{self.row['sink']}.json")['request']
+            self.assertEqual(wire, dict(roleKeyChoiceSink=self.row['sink'], daa=self.row['virtual'], roleKeys=expected))
+            self.assertEqual(wire, stored['roleKeyChoice'])
             if len(keys) > 1:
-                self.assertEqual(wire, dict(roleKeyChoiceSink=self.row['sink'], daa=self.row['virtual'], roleKeys=expected))
-                self.assertEqual(wire, stored['roleKeyChoice'])
                 self.assertNotEqual(stored['transactionId'], expected[-1]['transactionId'])
-            else:
-                self.assertEqual(wire, dict(sink=self.row['sink'], daa=self.row['virtual'],
-                                            transactionId=expected[0]['transactionId']))
             self.assertFalse(stop())
             chosen = next(t for t in keys if t['verboseData']['transactionId'] == expected[-1]['transactionId'])
             self.submit([chosen])
@@ -288,6 +285,111 @@ class PassTest(TestCase):
             self.assertEqual([r['state'] for r in report['transactions']], ['NotIncluded']*(3-i) + ['Accepted'])
             self.assertEqual(report['included'], [req['transactions'][-1]['transactionId']])
             self.assertFalse(report['resendAuthorized'])
+
+    def test_frozen_two_role_keys_survive_late_third_and_fourth_then_recheck_all_remainders(self):
+        anchor, chosen = self.keys(3, 4)
+        start = self.row
+        selected = chosen['verboseData']['transactionId']
+        def tick(stop):
+            wire = self.path.read_bytes()
+            self.assertEqual(len(prog.document(self.path)['roleKeys']), 2)
+            with patch.object(passes.time, 'sleep', side_effect=AssertionError('waited for a late key')):
+                self.fx.nodes[-1].pool = [fixtures.entry(5, tag='TB1KEY02')]
+                self.assertFalse(stop())
+                self.keys(5, 4, 3)
+                self.fx.nodes[-2].pool = [fixtures.entry(6, tag='TB1KEY02')]
+                self.assertFalse(stop())
+                self.keys(6, 3, 5, 4)
+                self.assertFalse(stop())
+            self.assertEqual(self.path.read_bytes(), wire)
+            self.assertEqual(self.calls, [start['sink']])
+            # Model the native rebuild choosing the permitted non-anchor.
+            self.submit([chosen])
+
+        self.row, req = self.advance(tick, lambda point: self.fleet.pending(point, anchor=anchor['verboseData']['transactionId']))
+        self.assertEqual(req['transactionId'], anchor['verboseData']['transactionId'])
+        self.assertEqual(len(req['transactions']), 2)
+        self.assertFalse(list(self.directory.glob('expanded-*')))
+        self.assertEqual(len(list(self.directory.glob('role-arrival-*'))), 2)
+        self.assertEqual(self.fleet.inclusion(start, self.row, req)['included'], [selected])
+        self.fx.nodes[-1].pool = self.fx.nodes[-2].pool = []
+        history = [(start, self.row, req)]
+        for indices in ((6, 3, 5), (3, 5), (5,)):
+            pool = self.keys(*indices)
+            before = self.row
+            self.row, req = self.advance(lambda stop: self.submit(pool[:1]))
+            self.assertEqual(req['roleKeyChoice']['roleKeyChoiceSink'], before['sink'])
+            self.assertEqual(req['roleKeyChoice']['daa'], before['virtual'])
+            self.assertEqual(req['roleKeyChoice']['roleKeys'],
+                             sorted([dict(transactionId=tx['verboseData']['transactionId'], signedHash=tx['verboseData']['hash'])
+                                     for tx in pool], key=lambda row: row['transactionId']))
+            history.append((before, self.row, req))
+        self.assertEqual(self.calls, [point['sink'] for point, _, _ in history])
+        accepted = self.fx.child([])
+        for before, child, req in history:
+            report = self.fleet.receipts(before, child, req, accepted)
+            self.assertEqual(report['matchingSyncedPeers'], 8)
+            self.assertEqual([item['state'] for item in report['transactions']].count('Accepted'), 1)
+            self.assertFalse(report['resendAuthorized'])
+
+    def test_single_role_key_keeps_signed_permit_when_second_arrives(self):
+        first, = self.keys(3)
+        def tick(stop):
+            wire = prog.document(self.path)
+            self.assertEqual(wire, dict(roleKeyChoiceSink=self.row['sink'], daa=self.row['virtual'],
+                                        roleKeys=[dict(transactionId=first['verboseData']['transactionId'],
+                                                       signedHash=first['verboseData']['hash'])]))
+            self.keys(4, 3)
+            self.assertFalse(stop())
+            self.assertEqual(prog.document(self.path), wire)
+            self.submit([first])
+        self.row, _ = self.advance(tick)
+        second, = self.keys(4)
+        child, req = self.advance(lambda stop: self.submit([second]))
+        self.assertEqual(req['roleKeyChoice']['roleKeys'][0]['transactionId'], second['verboseData']['transactionId'])
+        self.assertEqual(child['parent'], self.row['sink'])
+
+    def test_late_role_key_witness_is_pinned_across_passes(self):
+        first, = self.keys(3)
+        def tick(stop):
+            self.keys(3, 4)
+            self.assertFalse(stop())
+            self.submit([first])
+        self.row, _ = self.advance(tick)
+        self.fx.nodes[0].pool = [fixtures.entry(4, tag='TB1KEY02', witness='abcd')]
+        with self.assertRaisesRegex(ValueError, 'missing or changed deferred ROLE key'):
+            self.advance(lambda stop: self.fail('replaced late original'))
+        self.assertFalse((self.directory / f"request-{self.row['sink']}.json").exists())
+        self.assertFalse(self.path.exists())
+
+    def test_late_role_key_cannot_change_when_leaving_leaf(self):
+        self.keys(3, 4)
+        def tick(stop):
+            self.fx.nodes[-1].pool = [fixtures.entry(5, tag='TB1KEY02')]
+            self.assertFalse(stop())
+            self.fx.nodes[-1].pool.clear()
+            self.fx.nodes[0].pool.append(fixtures.entry(5, tag='TB1KEY02', witness='abcd'))
+            stop()
+        with self.assertRaisesRegex(ValueError, 'changed late ROLE key'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+
+    def test_frozen_role_poll_still_requires_every_signed_hub_original(self):
+        self.keys(3, 4)
+        def tick(stop):
+            self.fx.nodes[-1].pool = [fixtures.entry(4, tag='TB1KEY02')]
+            self.keys(3, 5)
+            stop()
+        with self.assertRaisesRegex(ValueError, 'missing requested heartbeat'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+
+    def test_oversize_role_never_falls_back_to_txid(self):
+        self.keys(3, 4, 5, 6, 7)
+        with self.assertRaisesRegex(ValueError, 'invalid ROLE key count'):
+            self.advance(lambda stop: self.fail('issued a txid permit'))
+        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.directory.glob('request-*')))
 
     def test_live_arrival_does_not_expand_the_choice_or_reissue_it(self):
         self.keys(3, 4)
@@ -355,7 +457,7 @@ class PassTest(TestCase):
         self.row, _ = self.advance(lambda stop: self.submit(keys[:1]))
         self.keys(4)
         self.row, single = self.advance(lambda stop: self.submit(keys[1:]))
-        self.assertNotIn('roleKeyChoice', single)
+        self.assertEqual(len(single['roleKeyChoice']['roleKeys']), 1)
         self.fx.nodes[0].pool = [fixtures.entry(5, tag='TB1HCR01')]
         receipt = prog.carrier.receipt
         def missing(reads, start, sink, txid, signed):
@@ -363,7 +465,7 @@ class PassTest(TestCase):
                 return None
             return receipt(reads, start, sink, txid, signed)
         with patch.object(prog.carrier, 'receipt', missing):
-            with self.assertRaisesRegex(ValueError, 'direct ROLE handover acceptance'):
+            with self.assertRaisesRegex(ValueError, 'missing selected ROLE key acceptance'):
                 self.advance(lambda stop: self.submit([fixtures.transaction(5, tag='TB1HCR01')]))
 
     def test_single_role_receipts_checked_before_progress_after_interruption(self):

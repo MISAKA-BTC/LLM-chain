@@ -713,14 +713,6 @@ impl PalwHeartbeatMinerService {
             if template.selected_parent_hash != permit.sink || template.block.header.daa_score != permit.daa {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            if permit.role_key_choice() && !permit.allows_template(
-                self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
-                template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
-            ) {
-                self.say_hold(Some("private heartbeat waiting for one exact signed ROLE key".into()));
-                self.wait_for_slot(MIN_WAIT_MS).await;
-                return Ok(PassOutcomeV1::Waited);
-            }
             if !permit.ready_batch()
                 && let Some(txid) = permit.transaction_id
                 && !template.block.transactions.iter().any(|tx| tx.id() == txid)
@@ -772,7 +764,7 @@ impl PalwHeartbeatMinerService {
         };
         #[cfg(feature = "private-integration-clock")]
         let local_candidate = if let Some(permit) = permit.as_ref()
-            && permit.ready_batch()
+            && permit.single_use()
             && !permit.allows_template(
                 self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
                 template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
@@ -780,8 +772,13 @@ impl PalwHeartbeatMinerService {
         {
             // The ordinary selector may have seen later arrivals or displaced the
             // anchor. Construct a fresh native template before starting any PoW.
-            let Some((candidate, earliest)) = self.rebuild_ready_heartbeat(session, &template, miner_data.clone(), permit).await? else {
-                self.say_hold(Some("private heartbeat waiting for permitted signed Ready rows".into()));
+            let Some((candidate, earliest)) = self.rebuild_permitted_heartbeat(session, &template, miner_data.clone(), permit).await? else {
+                let reason = if permit.role_key_choice() {
+                    "private heartbeat waiting for one exact signed ROLE key"
+                } else {
+                    "private heartbeat waiting for permitted signed Ready rows"
+                };
+                self.say_hold(Some(reason.into()));
                 self.wait_for_slot(MIN_WAIT_MS).await;
                 return Ok(PassOutcomeV1::Waited);
             };
