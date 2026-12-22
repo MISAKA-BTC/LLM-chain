@@ -338,6 +338,7 @@ pub struct Projection {
     book: super::Book,
     progress: super::Progress,
     terms: [Option<super::Service>; 3],
+    paid_owner: Option<super::book::Id>,
     import_epoch: u64,
 }
 
@@ -361,6 +362,7 @@ pub fn replay(
     let child = Hash64::from_bytes(prefix.accepting_child);
     let base = prefix.base_edge;
     let receipt = accepted(params, native, tip, assignment, child)?;
+    let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
     if prefix.genesis != receipt.selected.genesis.as_bytes() || prefix.handover_root != receipt.handover_committed_root.as_bytes() {
         return Err(invalid());
@@ -400,23 +402,14 @@ pub fn replay(
     if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Projection { before: checkpoint, receipt, book, progress, terms, import_epoch: epoch })
+    Ok(Projection { before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch })
 }
 
 /// Commit to the rules before reading any VSS outcome. A future Blue score
 /// and an operator-selected replacement freeze never enter this identity.
 fn schedule_key(hash: &mut sha3::Sha3_512, terms: super::Service) {
     use sha3::Digest;
-    let lane = terms.lane;
-    for n in [lane.start_edges, terms.first_freeze, lane.freeze_from_daa, lane.release_daa, lane.end_daa, lane.max_edges]
-        .into_iter()
-        .chain(lane.phase_edges)
-        .chain(lane.min_blue)
-        .chain(terms.rates)
-        .chain(terms.demand.into_iter().flatten())
-    {
-        hash.update(n.to_le_bytes());
-    }
+    hash.update(terms.service_bytes());
 }
 
 impl Projection {
@@ -534,7 +527,16 @@ impl Projection {
         &self.before
     }
 
-    pub(crate) fn check_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+    pub(crate) fn stored_terms(&self) -> io::Result<super::book::reopen::Terms> {
+        use super::book::reopen::Terms;
+        let role = self.terms[2].ok_or_else(invalid)?;
+        let paid = if matches!(self.progress.paid, Ok(Some(_))) {
+            Some((self.paid_owner.ok_or_else(invalid)?, self.terms[0].ok_or_else(invalid)?, self.terms[1].ok_or_else(invalid)?))
+        } else { None };
+        Ok(Terms { role, paid })
+    }
+
+    pub fn check_view(&self, native: &dyn ConsensusApi) -> io::Result<()> {
         if stable(native, self.receipt.selected.state_block)? != self.import_epoch {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -542,3 +544,99 @@ impl Projection {
     }
 }
 pub mod initial;
+
+impl super::Service {
+    /// Bind the invariant part of a service to its profile. The absolute
+    /// floors and DAA deadlines come from the already signed opening. Bind
+    /// the lead before release rather than a particular generation's date.
+    pub fn edge_commitment(self, purpose: RecoveryPurpose) -> io::Result<Hash64> {
+        use sha3::{Digest, Sha3_512};
+        let mut template = self;
+        let lane = &mut template.lane;
+        lane.freeze_from_daa = lane.release_daa.checked_sub(lane.freeze_from_daa)
+            .filter(|lead| *lead > 0).ok_or_else(invalid)?;
+        lane.release_daa = 0;
+        lane.end_daa = 0;
+        lane.min_blue = [0; 6];
+        let mut hash = Sha3_512::new();
+        hash.update(b"MISAKA/TB1/selected-edge-service/v1");
+        hash.update(purpose.ordinal().to_le_bytes());
+        schedule_key(&mut hash, template);
+        Ok(Hash64::from_bytes(hash.finalize().into()))
+    }
+
+    fn matches_opening(
+        self, purpose: RecoveryPurpose, round: &crate::palw_tb1::rebootstrap::RecoveryRound, required: Hash64,
+    ) -> io::Result<()> {
+        if self.lane.min_blue != round.vss_and_freeze_blue || self.lane.release_daa != round.release_from_daa
+            || self.lane.end_daa != round.deadline_exclusive_daa || self.edge_commitment(purpose)? != required {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+/// Load from one selected view, then release its history guard before
+/// consulting ancestry or VSS. None denotes an original contract only.
+/// An unmaterialized or stale booking cannot authorize legacy signing.
+pub fn from_selected(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+) -> io::Result<Option<Projection>> {
+    use super::book::branch::{Branch, Prefix};
+    let Some(rules) = params.palw_tb1_generation else { return Ok(None) };
+    let Some(ids) = rules.edge_commitments else { return Ok(None) };
+    let epoch = stable(native, tip)?;
+    let mut snapshot = None;
+    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+        if snapshot.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
+            return Err(invalid());
+        }
+        let round = common_round_ref(assignment, RecoveryPurpose::Role);
+        let decision = state.tb1_generation_decision(assignment)?;
+        // G1 predates successor decisions. Retained legacy successors may
+        // also lack a decision, but need a receipt and pre-Fence reservation.
+        if decision.is_none() && state.tb1_common_initial_recovery()?.is_some_and(|r| r.terms.assignment() == assignment) {
+            snapshot = Some(None);
+            return Ok(());
+        }
+        let Some(decision) = decision.filter(|d| d.rules == rules.id()) else {
+            let hand = state.tb1_common_handover(round)?.ok_or_else(invalid)?;
+            let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(invalid)?;
+            if hand.assignment != assignment || reservation.accepted_daa >= rules.activation_daa {
+                return Err(invalid());
+            }
+            snapshot = Some(None);
+            return Ok(());
+        };
+        let (fields, base, saved, terms) = state.tb1_edge_replay_input(assignment)?;
+        let opening = decision.opening()?;
+        terms.role.matches_opening(RecoveryPurpose::Role, &opening.rounds[2], ids[2])?;
+        if let Some((_, exec, panel)) = terms.paid {
+            exec.matches_opening(RecoveryPurpose::Exec, &opening.rounds[0], ids[0])?;
+            panel.matches_opening(RecoveryPurpose::Panel, &opening.rounds[1], ids[1])?;
+        }
+        snapshot = Some(Some((fields, base, saved, terms)));
+        Ok(())
+    })?;
+    if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+    let Some((fields, base_edge, saved, terms)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
+    let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
+    let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
+        handover_root: fields[4].as_bytes(), base_edge };
+    let before = Branch::from_prefix(prefix, prior)?;
+    let projection = replay(params, native, tip, assignment, before.snapshot(), terms.role, funding, paid, |block| {
+        // Exclusive close. No inspection here confers validity on a marker.
+        Ok(block.transactions.iter().skip(1).any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE))
+    })?;
+    if projection.import_epoch != epoch || projection.book != saved
+        || projection.receipt.selected.handover_block != fields[2]
+        || projection.receipt.selected.rules_id != fields[5]
+        || projection.receipt.selected.reservation != fields[6]
+        || projection.round(RecoveryPurpose::Role)? != fields[7]
+        || matches!(projection.progress.paid, Err(_))
+    {
+        return Err(invalid());
+    }
+    projection.check_view(native)?;
+    Ok(Some(projection))
+}

@@ -7,6 +7,8 @@
 
 pub mod branch;
 pub mod persist;
+pub(crate) mod reopen;
+pub(crate) mod rollover;
 
 use std::collections::{BTreeMap, BTreeSet};
 

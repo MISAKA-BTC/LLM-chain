@@ -132,3 +132,43 @@ fn extra_marker_capacity_cannot_override_an_exclusive_court_or_role_edge() {
     assert_eq!(generation(&mut b, Some(paid())).unwrap_err(), Error::Invalid);
     assert_eq!(b, before);
 }
+
+#[test]
+fn reopen_replays_only_current_services_and_preserves_prior_duties() {
+    use book::reopen::{Terms, MAX_BYTES};
+    let mut prior = empty();
+    prior.reserve(id(88), &DUTY, &[(id(87), 1)]).unwrap();
+    for with_paid in [false, true] {
+        let mut saved = prior.clone();
+        generation(&mut saved, with_paid.then(paid)).unwrap().paid.unwrap();
+        let terms = Terms {
+            role: service(40, 140, 142, 90),
+            paid: with_paid.then(|| (PAID, paid().exec, paid().panel)),
+        };
+        let mut bytes = Vec::new();
+        terms.append(&mut bytes);
+        assert!(bytes.len() <= MAX_BYTES);
+        for n in 0..bytes.len() {
+            assert!(Terms::read(&mut &bytes[..n]).is_err());
+        }
+        let mut input = bytes.as_slice();
+        let decoded = Terms::read(&mut input).unwrap();
+        assert!(input.is_empty());
+        let (mut scratch, funding, job) = saved.replay_inputs(ROLE, decoded).unwrap();
+        assert_eq!(scratch, prior);
+        begin(&mut scratch, header(0), 0, decoded.role, funding, job).unwrap().paid.unwrap();
+        assert_eq!(scratch, saved);
+        assert!(saved.replay_inputs(id(88), decoded).is_err());
+        if with_paid {
+            let mut duplicate = decoded;
+            duplicate.paid.as_mut().unwrap().0 = ROLE;
+            assert!(saved.replay_inputs(ROLE, duplicate).is_err());
+            duplicate.paid.as_mut().unwrap().0 = [0; 64];
+            let mut malformed = Vec::new();
+            duplicate.append(&mut malformed);
+            assert!(Terms::read(&mut malformed.as_slice()).is_err());
+        }
+        bytes[0] = 2;
+        assert!(Terms::read(&mut bytes.as_slice()).is_err());
+    }
+}

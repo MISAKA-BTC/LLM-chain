@@ -39,6 +39,11 @@ pub struct Rules {
     #[serde(default, skip_serializing_if = "disabled")]
     #[borsh(skip)]
     pub receipt_calendar: bool,
+    /// New contracts only. Never infer edge semantics from receipt_calendar.
+    /// EXEC, PANEL, ROLE are separately bound so a paid refusal cannot stall ROLE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[borsh(skip)]
+    pub edge_commitments: Option<[Hash64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub restart: Option<super::restart::RestartWindows>,
@@ -81,7 +86,12 @@ impl Rules {
         } else {
             b"MISAKA/TB1/selected-generation/rules/v1"
         };
-        digest(domain, &borsh::to_vec(self).expect("fixed generation rules"))
+        let original = digest(domain, &borsh::to_vec(self).expect("fixed generation rules"));
+        match self.edge_commitments {
+            None => original,
+            Some(terms) => digest(b"MISAKA/TB1/selected-generation/edges/v1",
+                &borsh::to_vec(&(original, terms)).expect("fixed service commitments")),
+        }
     }
 
     /// A future profile must not reinterpret a commitment made before its Fence.
@@ -110,7 +120,10 @@ impl Rules {
         let network = public || self.isolated_predecessor(prior);
         #[cfg(not(feature = "private-integration-config"))]
         let network = public;
+        // Until the signed first-recovery contract and all native writers are
+        // adopted, no public node may install a diagnostic edge profile.
         network
+            && (self.edge_commitments.is_none() || !public)
             && prior.genesis.hash == self.genesis
             && prior.palw_public_gc2.is_none()
             && prior.palw_public_court.is_none()
@@ -154,7 +167,11 @@ impl Rules {
         let [exec, panel, role] = self.blue_after_result;
         let [e, p, r] = self.daa_after_start;
         let before_close = if self.receipt_calendar { 3 } else { 2 };
-        self.max_shift <= MAX_SHIFT
+        self.edge_commitments.is_none_or(|ids| {
+            self.receipt_calendar && self.restart.is_some() && !ids.contains(&Hash64::default())
+                && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
+        })
+            && self.max_shift <= MAX_SHIFT
             && self.restart.is_none_or(|w| w.valid() && w.until_offset <= e[0])
             && self.blue_after_result.iter().all(|v| v[0] >= 8 && v.windows(2).all(|w| w[0] < w[1]))
             && exec[5].saturating_sub(panel[4].max(exec[4])) >= before_close
@@ -362,6 +379,7 @@ mod tests {
             prior_schedule: Hash::default(),
             genesis: id(9),
             activation_daa: 500,
+            edge_commitments: None,
             receipt_calendar: false,
             restart: None,
             blue_after_result: [[110, 130, 150, 170, 190, 210], [60, 80, 100, 120, 140, 230], [240, 260, 280, 300, 320, 340]],
@@ -388,6 +406,11 @@ mod tests {
         assert_ne!(combined.id(), v2.id());
         assert_eq!(combined.calendar_id(), v2.id());
         assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(combined).unwrap()).unwrap(), combined);
+        let edge = Rules { edge_commitments: Some([id(1), id(2), id(3)]), ..combined };
+        assert_ne!(edge.id(), combined.id());
+        assert_ne!(edge.id(), Rules { edge_commitments: Some([id(2), id(1), id(3)]), ..edge }.id());
+        assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(edge).unwrap()).unwrap(), edge);
+        assert_eq!(borsh::to_vec(&edge).unwrap(), bytes);
         let late = super::super::restart::RestartWindows { until_offset: 101, ..restart };
         assert!(!Rules { restart: Some(late), ..combined }.fits(&terms()));
         let mut narrow = r;

@@ -845,6 +845,13 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
     }
 
+    /// A present edge contract must never fall back to Blue-based signing.
+    /// Implementations unable to read the selected state must return an error.
+    fn palw_tb1_edge_projection(&self, _tip: BlockHash, _assignment: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Inspect an exact selected PALW state in this consensus instance. Worker signatures
     /// use the accepted freeze state and the current reservation on the same branch.
     fn palw_tb1_read_schedule_state(&self, _tip: BlockHash, _block: BlockHash,

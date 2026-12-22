@@ -9,6 +9,8 @@ pub mod common_role;
 pub mod candidate_carriage;
 pub mod common_keys;
 pub mod common_rebootstrap;
+#[cfg(test)]
+pub mod g1_policy_review;
 pub mod winner_capacity;
 pub mod winner_clock;
 pub mod material_supplier;

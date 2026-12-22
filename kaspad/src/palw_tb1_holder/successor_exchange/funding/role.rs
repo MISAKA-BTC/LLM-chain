@@ -292,6 +292,9 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
+        if super::super::edge_review::selected(native, tip, import, &epoch)?.is_some() {
+            return Ok(None);
+        }
         let publication_generation = native.palw_producer_read_generation_v1();
         let daa = native.get_virtual_daa_score();
         if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {

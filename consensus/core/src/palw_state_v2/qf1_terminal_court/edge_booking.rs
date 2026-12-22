@@ -7,24 +7,30 @@ use crate::{
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     palw_tb1::common_role::handover::generation::edge_contract::{
         anchor::Projection,
-        book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES},
+        book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES, reopen::{Terms, MAX_BYTES}},
     },
 };
 use std::io;
 
 pub(super) const KEY: &[u8] = b"TB1/selected-book/v1";
 const TAG: &[u8; 8] = b"TB1EBL01";
+const REPLAY_TAG: &[u8; 8] = b"TB1EBL02";
 // Only the current booking is kept. Prior versions are old values in native
 // deltas. The application must independently reconstruct the obligations.
 const HEADER: usize = 8 + 8 * 64 + 8;
-pub(super) const MAX_ROW: usize = HEADER + MAX_ENCODED_BYTES;
+pub(super) const MAX_ROW: usize = HEADER + MAX_BYTES + MAX_ENCODED_BYTES;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid selected TB1 booking")
 }
 
 fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
-    if !(HEADER..=MAX_ROW).contains(&raw.len()) || !raw.starts_with(TAG) {
+    let (ids, base, book, _) = frame(raw)?;
+    Ok((ids, base, book))
+}
+
+fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
+    if !(HEADER..=MAX_ROW).contains(&raw.len()) || !(raw.starts_with(TAG) || raw.starts_with(REPLAY_TAG)) {
         return Err(invalid());
     }
     let mut fields = [Hash64::default(); 8];
@@ -32,7 +38,9 @@ fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
         *id = Hash64::from_bytes(bytes.try_into().map_err(|_| invalid())?);
     }
     let base = u64::from_le_bytes(raw[HEADER - 8..HEADER].try_into().map_err(|_| invalid())?);
-    let book = Book::decode(&raw[HEADER..])?;
+    let mut body = &raw[HEADER..];
+    let terms = if raw.starts_with(REPLAY_TAG) { Some(Terms::read(&mut body)?) } else { None };
+    let book = Book::decode(body)?;
     if fields.contains(&Hash64::default())
         || fields[2] == fields[3]
         || !book.contains(fields[1].as_bytes())
@@ -40,7 +48,10 @@ fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
     {
         return Err(invalid());
     }
-    Ok((fields, base, book))
+    if let Some(terms) = terms {
+        book.replay_inputs(fields[1].as_bytes(), terms)?;
+    }
+    Ok((fields, base, book, terms))
 }
 
 fn row(projection: &Projection) -> io::Result<Vec<u8>> {
@@ -57,17 +68,23 @@ fn row(projection: &Projection) -> io::Result<Vec<u8>> {
         s.reservation,
         projection.round(crate::palw_tb1::rebootstrap::RecoveryPurpose::Role)?,
     ];
-    Ok(encode(fields, prefix.base_edge, projection.book()))
+    Ok(encode_with(fields, prefix.base_edge, projection.book(), Some(projection.stored_terms()?)))
 }
 
+#[cfg(test)]
 fn encode(fields: [Hash64; 8], base: u64, book: &Book) -> Vec<u8> {
+    encode_with(fields, base, book, None)
+}
+
+fn encode_with(fields: [Hash64; 8], base: u64, book: &Book, terms: Option<Terms>) -> Vec<u8> {
     let encoded = book.encode();
-    let mut raw = Vec::with_capacity(HEADER + encoded.len());
-    raw.extend_from_slice(TAG);
+    let mut raw = Vec::with_capacity(HEADER + MAX_BYTES + encoded.len());
+    raw.extend_from_slice(if terms.is_some() { REPLAY_TAG } else { TAG });
     for id in fields {
         raw.extend_from_slice(id.as_byte_slice());
     }
     raw.extend_from_slice(&base.to_le_bytes());
+    if let Some(terms) = terms { terms.append(&mut raw); }
     raw.extend_from_slice(&encoded);
     raw
 }
@@ -114,6 +131,18 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
 }
 
 impl PalwChainStateV2 {
+    /// Snapshot the fixed replay input under the native reader. Never call
+    /// ConsensusApi recursively while the history guard is held.
+    pub(crate) fn tb1_edge_replay_input(&self, assignment: Hash64) -> io::Result<([Hash64; 8], u64, Book, Terms)> {
+        let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
+        let raw = current(route)?.ok_or(io::ErrorKind::WouldBlock)?;
+        let (ids, base, book, terms) = frame(raw)?;
+        if ids[1] != assignment {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok((ids, base, book, terms.ok_or_else(invalid)?))
+    }
+
     /// A fresh, independently replayed projection is mandatory on every
     /// reload. Never hydrate new signing authority from an imported row.
     pub fn tb1_reopen_edge_booking(&self, projection: &Projection) -> io::Result<Branch> {

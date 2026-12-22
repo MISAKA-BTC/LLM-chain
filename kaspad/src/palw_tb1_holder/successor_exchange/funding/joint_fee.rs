@@ -104,6 +104,7 @@ mod tests {
             blue_after_result: [[0; 6]; 3],
             daa_after_start: [[0; 2]; 3],
             max_shift: 0,
+            edge_commitments: None,
             receipt_calendar: false,
             restart: None,
         };

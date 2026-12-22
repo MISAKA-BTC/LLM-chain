@@ -1405,6 +1405,20 @@ impl Exchange {
             return Ok(None);
         }
         let epoch = if common_active { native.palw_tb1_role_source(tip)? } else { None };
+        // Funding runs independently of tick. A missing read cannot enable
+        // this assignment, but unrelated retained fees keep their turn.
+        let mut blocked = None;
+        let mut read_error = None;
+        if let Some(RoleSource::Common(current)) = &epoch {
+            match super::edge_review::selected(native, tip, import, current) {
+                Ok(None) => (),
+                Ok(Some(_)) => blocked = Some(current.assignment),
+                Err(error) => {
+                    blocked = Some(current.assignment);
+                    read_error = Some(error);
+                }
+            }
+        }
         let count = fees.rows.len();
         let (start, attempts) = close_row.map_or((fees.next, count), |index| (index, 1));
         for offset in 0..attempts {
@@ -1423,6 +1437,7 @@ impl Exchange {
                 }
             }
             let (assignment, name, point) = &fees.rows[index];
+            if blocked == Some(*assignment) { continue; }
             let assignment = *assignment;
             let point = *point;
             let name = name.clone();
@@ -1594,6 +1609,7 @@ impl Exchange {
                     Some(RoleSource::Common(current)) if current.assignment == assignment => (current, true),
                     _ => {
                         let Some(original) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else { continue };
+                        if !super::edge_review::legacy(native, tip, assignment)? { continue; }
                         historical = original;
                         (&historical, false)
                     }
@@ -1767,6 +1783,7 @@ impl Exchange {
             }
             return Ok(Some((tip, import, tx)));
         }
+        if let Some(error) = read_error { return Err(error); }
         Ok(None)
     }
 }

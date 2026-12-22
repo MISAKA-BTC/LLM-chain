@@ -1,6 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod edge_review;
 mod ready_pairs;
 pub(super) use dealer_routes::after_transfer;
 mod freeze_votes;
@@ -503,6 +504,11 @@ impl Exchange {
         let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor)
             else { return Ok(()) };
         self.mining_cursor = Some(assignment);
+        // Check the original assignment, not the current cohort. Neither a
+        // cached close nor a local release-request can change its contract.
+        if !edge_review::legacy(native, native.get_sink(), assignment)? {
+            return Ok(());
+        }
         let directory = self.root.join(format!("common-tb1-{assignment}"));
         let mut result = Ok(());
         for (purpose, round) in [RecoveryPurpose::Exec, RecoveryPurpose::Panel].into_iter().zip(rounds) {
@@ -770,6 +776,20 @@ impl Exchange {
         }
         PollTiming::mark(timing, "selected-common-duty");
         let Some(RoleSource::Common(ref epoch)) = active else { return Ok(()) };
+        // This dispatch precedes the operational key, custody preparation,
+        // signed VSS, handover ballot and release paths for this assignment.
+        match edge_review::selected(native, tip, status.epoch, epoch) {
+            Ok(None) => (),
+            Ok(Some(projection)) => {
+                self.standby();
+                PollTiming::mark(timing, "selected-edge-review");
+                return edge_review::observe(native, &projection, status.epoch);
+            }
+            Err(error) => {
+                self.standby();
+                return Err(error);
+            }
+        }
         let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
             epoch.authenticated_at(native, tip)?
         } else {

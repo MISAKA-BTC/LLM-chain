@@ -1,0 +1,28 @@
+{
+  "activationAllowed": false,
+  "nativeAdmissionConfirmed": false,
+  "policyAdopted": false,
+  "predecessor": {
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c",
+    "schedule": "dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd"
+  },
+  "reviewSha256": "25ada7878f1e383d67974844c86aa519af2dce916d0039f6321217256ba0203d",
+  "reviewedSource": "95fd3b44bd9518dec533a4a520d6f3b0792111df",
+  "scope": "Testnet12/RC3/new-common-recovery-and-same-lineage-successors",
+  "signingAuthorized": false,
+  "status": "UNADOPTED_CONFORMANCE_ONLY",
+  "submissionAuthorized": false,
+  "vectors": {
+    "EXEC": {
+      "length": 1886,
+      "sha256": "ed604f9865c5fe6b43c259ace4e2607cd4d03f7832f5e72b8272f85945838e63",
+      "sha3_512": "f16ba1a13c3d90169fa650d999e49bd74cdca9350874b10062af0d932844d2c91dcd71880eb4bad18c4245b53a524609463fdacc94cc194cac2d30b7739f6df1"
+    },
+    "suite": {
+      "length": 1762,
+      "sha256": "d4018a80c2f5e5c478ca18cc493f4a8031517004149b3854507242797aed31e1",
+      "sha3_512": "a0aee0b39d88ec2a2841ae1c06612e4e2ffd98a07b8f2b06e05e617406351ff05c7388ca55f9a054b8e61eb8cea4cf84d6bfe1b4859a91a17f3b0f88dc127fe3"
+    }
+  }
+}

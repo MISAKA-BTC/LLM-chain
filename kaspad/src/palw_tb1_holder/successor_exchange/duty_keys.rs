@@ -469,6 +469,13 @@ impl Worker {
         })?;
         handover_votes::current(native, tip, import)?;
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
+        // Both resident and separate-owner signing start with this read.
+        // Do not issue a legacy key intent from an observed edge candidate.
+        if let Some(intent) = &found
+            && !super::edge_review::legacy(native, tip, intent.parent_assignment)?
+        {
+            return Ok(None);
+        }
         if found.is_some() && end.is_some() {
             let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
             Self::binding_open(end, native.get_virtual_daa_score(), candidate)?;
