@@ -234,7 +234,7 @@ fn checked_material_assignments(
 }
 
 /// Check a provider's entire signed packet against the selected common G14 intake
-/// before funding or relay. The actual block must still land on the exact close score.
+/// before funding or relay. Edge contracts additionally require parent replay.
 pub fn review_common_panel_close(
     state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], policy_id: Hash64,
     packet: &[u8], tip_blue: u64, daa: u64,
@@ -246,6 +246,14 @@ pub fn review_common_panel_close(
     Ok((close, target, materials))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PanelEdge {
+    pub floor: u64,
+    pub blue: u64,
+    pub daa: u64,
+    pub due: bool,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SelectedPanelIntake {
     pub tip: Hash64,
@@ -255,14 +263,29 @@ pub struct SelectedPanelIntake {
     pub close: Hash64,
     pub policy: Hash64,
     pub target_blue: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<PanelEdge>,
     pub assignments: Option<Vec<(Hash64, Hash64)>>,
     pub rows: Vec<(u64, Hash64, Qf1PanelOriginal)>,
 }
 
 impl SelectedPanelIntake {
+    pub fn require_due(&self) -> io::Result<()> {
+        if let Some(edge) = self.edge && (!edge.due || edge.blue < edge.floor
+            || edge.blue != self.target_blue || edge.daa < self.tip_daa) {
+            return Err(invalid("PANEL first selected close is not due"));
+        }
+        Ok(())
+    }
+
+
     /// Direct-parent membership alone is ambiguous for a multi-parent template.
     /// The PALW state commitment includes the selected state's last block.
     pub fn check_close_template(&self, header: &crate::header::Header) -> io::Result<()> {
+        self.require_due()?;
+        if self.edge.is_some_and(|e| e.daa != header.daa_score) {
+            return Err(invalid("PANEL candidate DAA changed after selected-edge review"));
+        }
         if !header.direct_parents().contains(&self.tip) || header.palw_state_root != self.committed_root {
             return Err(invalid("PANEL template does not commit the reviewed selected parent state"));
         }
@@ -301,7 +324,7 @@ fn common_panel_window(
     let panel = pair.panel();
     if panel.chain_id != chain || policy.seats != 1 || replay_policy_id(1) != epoch.plan.rounds[1].freeze_policy
         || state.tb1_exec_certificate(close).is_none() || state.tb1_pending_exec_roots(close).is_none()
-        || tip_blue >= panel.close_blue_score || daa >= panel.release_from_daa
+        || (!epoch.has_selected_joint() && tip_blue >= panel.close_blue_score) || daa >= panel.release_from_daa
         || policy.candidates.iter().any(|(id, _)| *id == actor_id(&MLDSA87VerificationKey::new(policy.material_provider)))
     {
         return Err(invalid("common G14 policy, selected EXEC or remaining close window differs"));
@@ -580,7 +603,7 @@ mod selected_intake_tests {
         let id = Hash64::from_u64_word;
         let review = SelectedPanelIntake {
             tip: id(1), tip_daa: 10, review_daa: 11, committed_root: id(3), close: id(4),
-            policy: id(5), target_blue: 20, rows: vec![], assignments: Some(vec![]),
+            policy: id(5), target_blue: 20, edge: None, rows: vec![], assignments: Some(vec![]),
         };
         let mut header = crate::header::Header::from_precomputed_hash(id(6), vec![id(2), review.tip]);
         header.daa_score = review.review_daa;
@@ -590,6 +613,14 @@ mod selected_intake_tests {
         header.palw_state_root = review.committed_root;
         assert!(review.check_close_template(&header).is_ok());
         header.blue_score += 1;
+        assert!(review.check_close_template(&header).is_err());
+        let mut review = review;
+        review.edge = Some(PanelEdge { floor: 20, blue: 21, daa: 11, due: false });
+        review.target_blue = 21;
+        assert!(review.check_close_template(&header).is_err());
+        review.edge.as_mut().unwrap().due = true;
+        assert!(review.check_close_template(&header).is_ok());
+        review.edge.as_mut().unwrap().daa += 1;
         assert!(review.check_close_template(&header).is_err());
     }
 }

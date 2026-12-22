@@ -168,6 +168,14 @@ fn panel_window(
 
 // Only expiration is final here. Parent + 1 is a sorting hint, never
 // authority to sign or submit. The template can advance by more than one.
+fn opening_hint(selected: bool, blue: u64, daa: u64, floor: u64, release: u64, until: u64) -> Window {
+    if !selected { return window_hint(blue, daa, floor, release, until); }
+    if daa >= release { Window::Expired(Deadline::PanelRelease) }
+    else if daa >= until { Window::Expired(Deadline::LocalWatch) }
+    else if blue.saturating_add(1) >= floor { Window::Due }
+    else { Window::Before }
+}
+
 fn window_hint(blue: u64, daa: u64, close_blue: u64, release_daa: u64, until: u64) -> Window {
     // The contract takes precedence even if an operator gives a later watch limit.
     if daa >= release_daa {
@@ -468,9 +476,9 @@ impl Worker {
                         Some(window_hint(head.blue_score, head.daa_score, binding.panel_blue, binding.release_daa, row.until))
                     } else {
                         assignment.and_then(|id| view.state.tb1_common_joint_ready(id).ok().flatten())
-                            .and_then(|ready| view.state.tb1_prepared_mining_pair(ready.block, view.parent).ok().flatten())
-                            .map(|pair| window_hint(head.blue_score, head.daa_score, pair.panel().close_blue_score,
-                                pair.panel().release_from_daa, row.until))
+                            .and_then(|ready| view.state.tb1_common_prepared_epoch(ready.block).ok().flatten())
+                            .map(|epoch| opening_hint(epoch.has_selected_joint(), head.blue_score, head.daa_score,
+                                epoch.plan.rounds[1].vss_and_freeze_blue[5], epoch.plan.rounds[1].release_from_daa, row.until))
                     };
                     priority(*assignment, row.binding.as_ref(), tip, timing)
                 });
@@ -635,7 +643,9 @@ impl Row {
         let rounds = view.state.tb1_prepared_mining_pair(receipt.preparation, view.parent).map_err(error)?
             .ok_or_else(|| error("missing provider PREPARED mining pair"))?;
         let panel = rounds.panel();
-        if let Window::Expired(deadline) = window_hint(head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until) {
+        let selected = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
+            .is_some_and(|epoch| epoch.has_selected_joint());
+        if let Window::Expired(deadline) = opening_hint(selected, head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until) {
             self.verified.clear();
             return Ok(Progress::DeadlineExpired { deadline });
         }
@@ -644,7 +654,7 @@ impl Row {
             return Ok(Progress::AwaitingCertificate);
         }
         let review = selected_panel_intake(node, &view.state, head, close, head.daa_score, None).await?;
-        if review.target_blue != panel.close_blue_score { return Err(error("provider close differs from selected PREPARED")); }
+        if review.edge.map_or(review.target_blue, |e| e.floor) != panel.close_blue_score { return Err(error("provider close differs from selected PREPARED")); }
         if review.rows.len() > kaspa_consensus_core::palw_tb1::panel_policy::MAX_ORIGINALS {
             return Err(error("PANEL provider intake exceeds archive verification capacity"));
         }
@@ -706,10 +716,14 @@ impl Row {
             supplied.push(material);
         }
         if missing != 0 { return Ok(Progress::MaterialIncomplete { missing_archives: missing }); }
-        let Some(candidate) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, None, !already_signed && self.binding.is_none()).await? else {
+        if review.edge.is_some_and(|e| !e.due) {
+            return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
+        }
+        let target = review.target_blue;
+        let Some(candidate) = self.due_review(node, view, head, observed, close, target, panel.release_from_daa, None, !already_signed && self.binding.is_none()).await? else {
             return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
         };
-        if candidate.policy != review.policy || candidate.rows != review.rows || candidate.committed_root != review.committed_root {
+        if candidate.edge != review.edge || candidate.policy != review.policy || candidate.rows != review.rows || candidate.committed_root != review.committed_root {
             return Err(error("PANEL candidate differs from the archived intake"));
         }
 
@@ -730,7 +744,7 @@ impl Row {
         }
         let expected = Binding {
             genesis: node.params.genesis.hash, assignment, pinned_block: head.hash, source_parent: view.parent,
-            exec_close: close, panel_blue: panel.close_blue_score, release_daa: panel.release_from_daa,
+            exec_close: close, panel_blue: target, release_daa: panel.release_from_daa,
             watch_until_daa: self.until, funding_digest: self.funding_digest, fee_point: self.fee_point,
         };
         let policy = kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
@@ -760,10 +774,10 @@ impl Row {
         }
         let signed = sealed(&signed_path, 128 << 10)?.ok_or_else(|| error("missing prepared PANEL assignments"))?;
         if sealed(&packet_path, 512 << 10)?.is_none() {
-            let Some(funding_review) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, Some(&signed), true).await? else {
+            let Some(funding_review) = self.due_review(node, view, head, observed, close, target, panel.release_from_daa, Some(&signed), true).await? else {
                 return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
             };
-            if funding_review.review_daa != candidate.review_daa || funding_review.committed_root != candidate.committed_root
+            if funding_review.edge != candidate.edge || funding_review.review_daa != candidate.review_daa || funding_review.committed_root != candidate.committed_root
                 || funding_review.policy != candidate.policy || funding_review.rows != candidate.rows || worker_sink(node).await? != head.hash {
                 return Err(error("PANEL candidate changed before funding"));
             }
@@ -1084,6 +1098,10 @@ mod tests {
 
     #[test]
     fn operator_watch_limit_never_extends_the_selected_panel_contract() {
+        assert_eq!(opening_hint(true, 30, 10, 20, 15, 30), Window::Due);
+        assert_eq!(opening_hint(false, 30, 10, 20, 15, 30), Window::Expired(Deadline::PanelClose));
+        assert_eq!(opening_hint(true, 30, 15, 20, 15, 30), Window::Expired(Deadline::PanelRelease));
+        assert_eq!(opening_hint(true, 30, 10, 20, 15, 10), Window::Expired(Deadline::LocalWatch));
         assert_eq!(window_hint(18, 10, 20, 15, 30), Window::Before);
         assert_eq!(window_hint(19, 10, 20, 15, 30), Window::Due);
         assert_eq!(window_hint(20, 10, 20, 15, u64::MAX), Window::Expired(Deadline::PanelClose));

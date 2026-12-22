@@ -1182,8 +1182,20 @@ async fn selected_panel_intake(
         return Err(error("selected PANEL intake unavailable"));
     }
     let review: SelectedPanelIntake = serde_json::from_str(&response.view_json).map_err(error)?;
+    let prep = state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close))
+        .ok_or_else(|| error("missing local PANEL preparation"))?;
+    let epoch = state.tb1_common_prepared_epoch(prep).map_err(error)?
+        .ok_or_else(|| error("missing local PANEL epoch"))?;
+    let panel = &epoch.plan.rounds[1];
+    if epoch.has_selected_joint() != review.edge.is_some()
+        || review.edge.is_some_and(|e| e.floor != panel.vss_and_freeze_blue[5] || e.blue <= head.blue_score
+            || e.daa < head.daa_score || e.daa >= panel.release_from_daa || (daa != head.daa_score && daa != e.daa)
+            || (e.due && e.blue < e.floor) || review.target_blue != if e.due {e.blue} else {e.floor})
+        || (review.edge.is_none() && (review.target_blue <= head.blue_score || review.target_blue != panel.vss_and_freeze_blue[5])) {
+        return Err(error("PANEL response differs from original prepared calendar"));
+    }
     if review.tip != head.hash || review.tip_daa != head.daa_score || review.close != close
-        || review.policy != policy || review.review_daa != daa || review.target_blue <= head.blue_score
+        || review.policy != policy || review.review_daa != daa
         || review.assignments.is_some() != packet.is_some() {
         return Err(error("PANEL intake review differs from the selected header or requested policy"));
     }
@@ -1326,6 +1338,14 @@ async fn sign_panel_assignments(
     let pinned = head.hash;
     let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
     let policy = public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
+    review.require_due().map_err(error)?;
+    if let Some(edge) = review.edge {
+        let fresh = selected_panel_intake(node, &view.state, head, close, edge.daa, None).await?;
+        if fresh.edge != Some(edge) || fresh.rows != review.rows || fresh.committed_root != review.committed_root
+            || fresh.policy != review.policy {
+            return Err(error("selected PANEL candidate changed before signing"));
+        }
+    }
     let intake = review.rows;
     if supplied.len() != intake.len()
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
@@ -1347,7 +1367,10 @@ async fn sign_panel_assignments(
     }
     let rows: Vec<_> = signatures.iter().map(|(material, sig)| (*material, sig)).collect();
     let packet = policy.carrier(close, &rows);
-    let target = selected_panel_intake(node, &view.state, head, close, head.daa_score, Some(&packet)).await?.target_blue;
+    let checked = selected_panel_intake(node, &view.state, head, close, head.daa_score, Some(&packet)).await?;
+    checked.require_due().map_err(error)?;
+    if checked.edge != review.edge { return Err(error("PANEL clock changed while signing")); }
+    let target = checked.target_blue;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
@@ -1369,11 +1392,18 @@ pub async fn fund_panel_close(ctx: &Ctx, pinned: Hash64, signed: &Path, funding:
         .ok_or_else(|| error("invalid signed common PANEL close"))?;
     let close = Hash64::from_bytes(*id);
     let review = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, Some(&payload)).await?;
+    review.require_due().map_err(error)?;
     let target = review.target_blue;
     let assignments = review.assignments.ok_or_else(|| error("missing signed PANEL assignments"))?;
     let input = spendable_fee_input(&node, funding).await?;
     paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
+    if let Some(edge) = review.edge {
+        let fresh = selected_panel_intake(&node, &view.state, &head, close, edge.daa, Some(&payload)).await?;
+        if fresh.edge != Some(edge) || fresh.committed_root != review.committed_root || fresh.assignments.as_ref() != Some(&assignments) {
+            return Err(error("PANEL selected clock or intake changed before fee signing"));
+        }
+    }
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
     let packet = serde_json::json!({"point":view.parent,"commonPanelExecClose":close,"assignments":assignments,
         "closeBlueScore":target,"transactions":[tx]});

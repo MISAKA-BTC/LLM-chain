@@ -15,6 +15,26 @@ pub(in crate::palw_tb1) fn check(
     daa: u64,
     accepted_exec: Option<Hash64>,
 ) -> io::Result<()> {
+    if !review(params, state, native, epoch, preparation, parent, blue, daa, accepted_exec)? {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Returns false only when this lane has not reached its first eligible
+/// edge yet. A missed edge, invalid parent or missing receipt is an error.
+#[allow(clippy::too_many_arguments)]
+pub fn review(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    preparation: Hash64,
+    parent: Hash64,
+    blue: u64,
+    daa: u64,
+    accepted_exec: Option<Hash64>,
+) -> io::Result<bool> {
     let joint = state.tb1_common_joint_ready(epoch.assignment)?.ok_or_else(invalid)?;
     let schedule = &epoch.plan.rounds[usize::from(accepted_exec.is_some())];
     if !epoch.has_selected_joint()
@@ -22,7 +42,6 @@ pub(in crate::palw_tb1) fn check(
         || joint.block != preparation
         || preparation == parent
         || state.last_point().is_none_or(|p| p.block != parent)
-        || blue < schedule.vss_and_freeze_blue[5]
         || daa >= schedule.release_from_daa
         || schedule.release_from_daa >= schedule.deadline_exclusive_daa
         || !native.is_chain_ancestor_of(preparation, parent).map_err(io::Error::other)?
@@ -62,10 +81,19 @@ pub(in crate::palw_tb1) fn check(
         }
     }
     let edges = p.service_cursor.1.checked_sub(p.before.prefix().base_edge).ok_or_else(invalid)?;
+    let lane = usize::from(accepted_exec.is_some());
+    let next = p.progress.preview(edges, parent.as_bytes(), blue, daa).map_err(|_| invalid())?;
+    if next[lane] == Some(super::super::Status::Pending) {
+        return Ok(false);
+    }
+    if blue < schedule.vss_and_freeze_blue[5] {
+        return Err(invalid());
+    }
     let ready = joint.rounds.each_ref().map(|c| c.cut.as_bytes());
     match accepted_exec {
         None => p.progress.exec_slot(edges, parent.as_bytes(), blue, daa, ready),
         Some(close) => p.progress.panel_slot(edges, parent.as_bytes(), blue, daa, ready, close.as_bytes()),
     }
-    .map_err(|_| invalid())
+    .map_err(|_| invalid())?;
+    Ok(true)
 }

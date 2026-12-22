@@ -2291,7 +2291,18 @@ impl ConsensusApi for Consensus {
             };
             let committed_root = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing selected PANEL state opening"))?.committed_root();
-            Ok(SelectedPanelIntake { tip, committed_root, tip_daa: point.daa_score, review_daa: daa, close, policy, target_blue, rows, assignments })
+            let prep = state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close))
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData,"missing original EXEC"))?;
+            let edge = if let Some(epoch) = state.tb1_common_prepared_epoch(prep)?.filter(|e| e.has_selected_joint()) {
+                use kaspa_consensus_core::palw_tb1::{common_role::handover::generation::edge_contract::anchor::paid_close, panel_policy::PanelEdge};
+                Some(self.with_gc2_candidate_clock(tip, |blue, next_daa| {
+                    if daa != point.daa_score && daa != next_daa {return Err(ErrorKind::WouldBlock.into());}
+                    let due = paid_close::review(params, state, self, &epoch, prep, tip, blue, next_daa, Some(close))?;
+                    Ok(PanelEdge { floor: target_blue, blue, daa: next_daa, due })
+                })?)
+            } else { None };
+            let target_blue = edge.filter(|e| e.due).map_or(target_blue, |e| e.blue);
+            Ok(SelectedPanelIntake { tip, committed_root, tip_daa: point.daa_score, review_daa: daa, close, policy, target_blue, edge, rows, assignments })
         })
     }
 

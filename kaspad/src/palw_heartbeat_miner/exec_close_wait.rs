@@ -95,6 +95,27 @@ pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa
     let RoleSource::Common(epoch) = api.palw_tb1_role_source(tip).ok()?? else { return None };
     let role = RecoveryPurpose::Role;
     let schedule = &epoch.plan.rounds[role.ordinal() as usize];
+    if let Some(projection) = api.palw_tb1_edge_projection(tip, epoch.assignment).ok()? {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status;
+        let (candidate_blue, candidate_daa, next) = projection.next_service_clock(api).ok()??;
+        if (candidate_blue, candidate_daa) != (blue, daa) {return None;}
+        if next[2] == Some(Status::TimingOnly) {
+            return projection.ready_dealers(api, role).ok().filter(|dealers| dealers.len() >= 3).map(|_| role);
+        }
+        if !epoch.has_selected_joint() {return None;}
+        let ready = api.palw_tb1_joint_ready(tip).ok()??;
+        if !ready.matches_common(&epoch) {return None;}
+        match next {
+            [Some(Status::TimingOnly), Some(Status::Pending), _] => return Some(RecoveryPurpose::Exec),
+            [None, Some(Status::TimingOnly), _] => {
+                let [_, close, _] = api.palw_tb1_short_freeze(tip, epoch.round_ref(RecoveryPurpose::Exec)).ok()??;
+                let intake = api.palw_tb1_common_panel_intake(tip, close, daa, &[]).ok()?;
+                return (intake.tip == tip && intake.close == close && intake.target_blue == blue
+                    && intake.edge.is_some_and(|e| e.due && e.daa == daa && e.blue == blue)).then_some(RecoveryPurpose::Panel);
+            }
+            _ => return None,
+        }
+    }
     if at_close(schedule, blue, daa) {
         let parent_blue = api.get_header_blue_score(tip).ok()?;
         let span = role_ready_span(schedule, parent_blue, blue, daa)?;

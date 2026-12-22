@@ -276,7 +276,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     "deadlineExclusive":schedule.exec().deadline_exclusive_daa,"sink":tip,"stateRoot":view.committed_root}));
                 return Ok(());
             }
-            if point.blue_score >= schedule.panel().close_blue_score
+            let selected = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
+                .is_some_and(|e| e.has_selected_joint());
+            if ((selected && point.daa_score >= schedule.panel().release_from_daa)
+                || (!selected && point.blue_score >= schedule.panel().close_blue_score))
                 && view.state.qf1_panel_intake(close, point.block).is_some()
             {
                 if worker_sink(&node).await? != tip { continue; }
