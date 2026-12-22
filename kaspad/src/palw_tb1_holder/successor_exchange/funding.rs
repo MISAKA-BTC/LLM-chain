@@ -1411,12 +1411,16 @@ impl Exchange {
         let epoch = if common_active { native.palw_tb1_role_source(tip)? } else { None };
         // Funding runs independently of tick. A missing read cannot enable
         // this assignment, but unrelated retained fees keep their turn.
+        let mut edge = None;
         let mut blocked = None;
         let mut read_error = None;
         if let Some(RoleSource::Common(current)) = &epoch {
             match super::edge_review::selected(native, tip, import, current) {
                 Ok(None) => (),
-                Ok(Some(_)) => blocked = Some(current.assignment),
+                Ok(Some(projection)) => {
+                    blocked = Some(current.assignment);
+                    edge = Some(projection);
+                }
                 Err(error) => {
                     blocked = Some(current.assignment);
                     read_error = Some(error);
@@ -1441,7 +1445,16 @@ impl Exchange {
                 }
             }
             let (assignment, name, point) = &fees.rows[index];
-            if blocked == Some(*assignment) { continue; }
+            // Never fall back to the old round clock for a selected booking.
+            // Only an explicit named input with a live policy can enter here.
+            let edge_key = if blocked == Some(*assignment) {
+                let Some(projection) = edge.as_ref() else { continue };
+                let Some(seat) = (0..4u8).find(|s| *name == format!("duty-key-{s}.packet")) else { continue };
+                if point.is_none() || fees.income_rows.contains(&index) || fees.policy.is_none() { continue; }
+                Some((projection, seat))
+            } else {
+                None
+            };
             let assignment = *assignment;
             let point = *point;
             let name = name.clone();
@@ -1697,7 +1710,9 @@ impl Exchange {
             }
             // Ordinary fee authority cannot spend protected principal or an immature
             // award. A GC2-specific quote alone may authorize its own reserved source.
-            if gc2_funding.is_none() && native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) {
+            if gc2_funding.is_none()
+                && native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) != edge_key.is_some()
+            {
                 continue;
             }
             handover_votes::current(native, tip, import)?;
@@ -1751,11 +1766,32 @@ impl Exchange {
             ))?;
             let legacy = format!("common-fee-{}-{}.borsh", point.transaction_id, point.index);
             let is_original_named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, &name)?;
+            if edge_key.is_some() && (is_original_named_fee || !ordinary) { continue; }
+            let check_edge = |tx: &kaspa_consensus_core::tx::Transaction, signed: bool| -> io::Result<()> {
+                let Some((projection, seat)) = edge_key else { return Ok(()) };
+                clock.check(native)?;
+                handover_votes::current(native, tip, import)?;
+                if native.is_consensus_in_transitional_ibd_state() || spent(point)
+                    || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+                    || native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some()
+                    || !native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
+                    || !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &tx.payload)?
+                    || tx.mass() != quote.storage_mass
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                projection.check_role_fee_grant(native, tx, signed)?;
+                clock.check(native)?;
+                handover_votes::current(native, tip, import)
+            };
+            check_edge(prepared.unsigned_transaction(), false)?;
             if is_original_named_fee { check_role_source(native, point, &entry, spent)?; }
             let mut fee_policy = fees.policy.as_mut().filter(|_| !is_original_named_fee);
             if let Some(policy) = fee_policy.as_deref_mut() {
                 policy.authorize_change_sources(&self.root, native, config, tip, import, &[(point, entry.clone())])?;
-                let class = if earned_income {
+                let class = if edge_key.is_some() {
+                    autonomy_policy::SourceClass::NativeTb1Reservation
+                } else if earned_income {
                     autonomy_policy::SourceClass::EarnedServiceIncome
                 } else if gc2_funding.is_some() {
                     autonomy_policy::SourceClass::NativeGc2Reservation
@@ -1781,7 +1817,9 @@ impl Exchange {
             // to GC2's explicitly reserved sponsor input.
             let current = || -> io::Result<()> {
                 handover_votes::current(native, tip, import)?;
-                if ordinary || is_original_named_fee {
+                if edge_key.is_some() {
+                    check_edge(prepared.unsigned_transaction(), false)?;
+                } else if ordinary || is_original_named_fee {
                     check_role_source(native, point, &entry, spent)?;
                     if native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some() {
                         return Err(io::ErrorKind::WouldBlock.into());
@@ -1798,6 +1836,7 @@ impl Exchange {
                     handover_votes::current(native, tip, import)
                 },
             )?;
+            check_edge(&tx, true)?;
             if let Some(quote) = gc2_funding {
                 let carrier = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, vec![entry]);
                 quote.verify_transaction(&config.params, &carrier)?;

@@ -378,7 +378,19 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
     check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
     let raw = granted_row(parent, &projection, &budget)?;
     let challenge = Challenge::derive(selected.state_block, selected.state_root, &raw, &budget)?;
-    projection.check_funding_at(context.daa_score, budget, available)?;
+    // Reprice storage against the same native inputs used for funding.
+    // Transaction IDs alone do not commit to storage mass.
+    let calculator = crate::mass::MassCalculator::new_with_consensus_params(params);
+    let mut quotes = budget.quotes.iter();
+    let mut available = available;
+    projection.check_funding_at(context.daa_score, budget, |point| {
+        let entry = available(point)?;
+        let quote = quotes.next().ok_or_else(invalid)?;
+        let tx = crate::tx::MutableTransaction::with_entries(quote.unsigned.clone(), vec![entry.clone()]);
+        let mass = calculator.calc_contextual_masses(&tx.as_verifiable()).ok_or_else(invalid)?;
+        if quote.unsigned.mass() != mass.storage_mass { return Err(invalid()); }
+        Ok(entry)
+    })?;
     challenge.verify(consents)?;
     let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
     if binding(route, &raw)? != *projection.book() { return Err(invalid()); }
@@ -493,6 +505,40 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, entries: 
 impl Projection {
     pub(crate) fn projected_charge(body: usize) -> Option<u64> {
         stored_charge(body.checked_add(HEADER)?)
+    }
+
+    /// Authorize only this generation's ROLE input. A retained grant for
+    /// an older generation or an EXEC/PANEL booking cannot fund this lane.
+    pub fn check_role_fee_grant(
+        &self, native: &dyn ConsensusApi, tx: &crate::tx::Transaction, signed: bool,
+    ) -> io::Result<()> {
+        self.check_view(native)?;
+        let selected = self.receipt().selected;
+        let [input] = tx.inputs.as_slice() else { return Err(invalid()) };
+        let point = input.previous_outpoint;
+        let mut seen = false;
+        self.book().check_new_inputs(
+            selected.assignment.as_bytes(), self.prior().prefix().base_edge, self.stored_terms()?,
+            |owner, id, index| {
+                if id == point.transaction_id.as_bytes() && index == point.index {
+                    if seen || owner != selected.assignment.as_bytes() { return Err(invalid()); }
+                    seen = true;
+                }
+                Ok(())
+            },
+        )?;
+        if !seen { return Err(invalid()); }
+        let mut checked = false;
+        native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
+            if checked || parent.state_root() != selected.state_root { return Err(invalid()); }
+            parent.tb1_reopen_edge_booking(self)?;
+            let grants = parent.tb1_fee_grants()?;
+            checked = if signed { grants.permits(tx) } else { grants.permits_unsigned(tx) };
+            if !checked { return Err(invalid()); }
+            Ok(())
+        })?;
+        if !checked { return Err(invalid()); }
+        self.check_view(native)
     }
 
     /// Compute this from the actual new admission, never a restored row.

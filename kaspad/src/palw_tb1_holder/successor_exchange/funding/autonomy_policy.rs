@@ -38,6 +38,8 @@ pub(in crate::palw_tb1_holder) enum SourceClass {
     EarnedServiceIncome,
     /// Actual v2 Job fee lock plus an explicit new resident-group fee-plan token.
     NativeOriginalReservation,
+    /// Bound by the selected ROLE fee grant and the local named source policy.
+    NativeTb1Reservation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

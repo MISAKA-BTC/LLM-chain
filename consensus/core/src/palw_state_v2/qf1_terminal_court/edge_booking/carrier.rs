@@ -105,7 +105,10 @@ pub fn encode(
     out.extend(parent.as_bytes());
     borsh::to_writer(&mut out, &request.role)?;
     put_batch(&mut out, &request.funding)?;
-    out.push(u8::from(request.paid.is_some()));
+    // Bit 0 denotes a paid batch. Bit 1 adds a storage mass per quote.
+    // Keep the original representation canonical for all-zero batches.
+    let with_mass = budget.quotes.iter().any(|q| q.unsigned.mass() != 0);
+    out.push(u8::from(request.paid.is_some()) | (u8::from(with_mass) << 1));
     if let Some(paid) = &request.paid {
         borsh::to_writer(&mut out, &(paid.exec, paid.panel))?;
         put_batch(&mut out, &paid.funding)?;
@@ -120,11 +123,14 @@ pub fn encode(
         let point = TransactionOutpoint::new(Hash64::from_bytes(id), index);
         if owner != q.reservation.as_bytes()
             || q.packet.is_empty()
-            || *q.unsigned != unsigned(point, q.payer_address, q.change, q.packet)
+            || *q.unsigned != unsigned(point, q.payer_address, q.change, q.packet).with_mass(q.unsigned.mass())
         {
             return Err(invalid());
         }
         out.extend(q.payer_address.as_bytes());
+        if with_mass {
+            out.extend(q.unsigned.mass().to_le_bytes());
+        }
         borsh::to_writer(&mut out, &(q.fee, q.change, q.cap, q.packet))?;
     }
     if quotes.next().is_some() || budget.quotes.is_empty() || consent.is_empty() {
@@ -154,10 +160,14 @@ fn unsigned(point: TransactionOutpoint, payer: Hash64, change: u64, packet: &[u8
 /// independently reconstruct the same input list from the signed payload.
 pub fn fee_inputs(payload: &[u8], parent: Hash64) -> io::Result<Vec<TransactionOutpoint>> {
     decode(payload, parent, |_, budget, _| {
-        budget.quotes.iter().map(|q| {
-            let [input] = q.unsigned.inputs.as_slice() else { return Err(invalid()) };
-            Ok(input.previous_outpoint)
-        }).collect()
+        budget
+            .quotes
+            .iter()
+            .map(|q| {
+                let [input] = q.unsigned.inputs.as_slice() else { return Err(invalid()) };
+                Ok(input.previous_outpoint)
+            })
+            .collect()
     })
 }
 
@@ -203,9 +213,11 @@ fn decode<T>(
     }
     let role = ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?;
     let batch = Batch::read(&mut bytes)?;
-    let paid = match *take::<1>(&mut bytes)? {
-        [0] => None,
-        [1] => Some((
+    let [flags] = *take::<1>(&mut bytes)?;
+    let with_mass = flags & 2 != 0;
+    let paid = match flags & !2 {
+        0 => None,
+        1 => Some((
             ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?,
             ServiceTemplate::deserialize(&mut bytes).map_err(|_| invalid())?,
             Batch::read(&mut bytes)?,
@@ -220,6 +232,7 @@ fn decode<T>(
                 return Err(invalid());
             }
             let payer = Hash64::from_bytes(*take(&mut bytes)?);
+            let mass = if with_mass { u64::from_le_bytes(*take(&mut bytes)?) } else { 0 };
             let (fee, change, cap, len): (u64, u64, u64, u32) = BorshDeserialize::deserialize(&mut bytes).map_err(|_| invalid())?;
             let (packet, rest) = bytes.split_at_checked(len as usize).ok_or_else(invalid)?;
             if packet.is_empty() {
@@ -227,8 +240,18 @@ fn decode<T>(
             }
             bytes = rest;
             let point = TransactionOutpoint::new(Hash64::from_bytes(id), index);
-            packets.push((Hash64::from_bytes(batch.owner), payer, fee, change, cap, unsigned(point, payer, change, packet)));
+            packets.push((
+                Hash64::from_bytes(batch.owner),
+                payer,
+                fee,
+                change,
+                cap,
+                unsigned(point, payer, change, packet).with_mass(mass),
+            ));
         }
+    }
+    if with_mass && packets.iter().all(|row| row.5.mass() == 0) {
+        return Err(invalid());
     }
     let n = count(
         &mut bytes,
@@ -284,59 +307,71 @@ mod tests {
         let slots = [Slot { start: 40, end: 42, load: [6; 9] }];
         let coins = [([3; 64], 4), ([3; 64], 5)];
         let txs = coins.map(|(id, index)| unsigned(TransactionOutpoint::new(Hash64::from_bytes(id), index), payer, 90, &[7, 8, 9]));
-        let quotes = [0usize, 1].map(|i| HolderQuote {
-            reservation: Hash64::from_bytes([10 + i as u8; 64]),
-            payer_address: payer,
-            packet: &txs[i].payload,
-            unsigned: &txs[i],
-            fee: 10,
-            change: 90,
-            cap: 11,
-        });
-        // Dummy signatures exercise only the framing. Admission verifies them independently.
-        let consent = [Consent {
-            key: &[1; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
-            signature: &[2; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
-        }];
-        for paid in [false, true] {
-            let request = BookingRequest {
-                role: service,
-                funding: Funding { owner: [10; 64], coins: &coins[..1], duties: &slots },
-                paid: paid.then_some(PaidRequest {
-                    exec: service,
-                    panel: service,
-                    funding: Funding { owner: [11; 64], coins: &coins[1..], duties: &[] },
-                }),
-            };
-            let budget = HolderBudget { quotes: &quotes[..1 + usize::from(paid)], total_cap: 22 };
-            let wire = encode(parent, &request, &budget, &consent).unwrap();
-            assert_eq!(fee_inputs(&wire, parent).unwrap(),
-                budget.quotes.iter().map(|q| q.unsigned.inputs[0].previous_outpoint).collect::<Vec<_>>());
-            assert!(fee_inputs(&wire, payer).is_err());
-            let restored = decode(&wire, parent, |req, fees, sigs| {
-                assert_eq!(req.paid.is_some(), paid);
-                assert_eq!(req.funding.duties, slots);
-                assert_eq!(fees.quotes.len(), budget.quotes.len());
-                for (a, b) in fees.quotes.iter().zip(budget.quotes) {
-                    assert_eq!(a.unsigned, b.unsigned);
+        for mass in [0, 0x1234_5678_abcd_9876u64] {
+            txs[0].set_mass(mass);
+            let quotes = [0usize, 1].map(|i| HolderQuote {
+                reservation: Hash64::from_bytes([10 + i as u8; 64]),
+                payer_address: payer,
+                packet: &txs[i].payload,
+                unsigned: &txs[i],
+                fee: 10,
+                change: 90,
+                cap: 11,
+            });
+            // Dummy signatures exercise only the framing. Admission verifies them independently.
+            let consent = [Consent {
+                key: &[1; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
+                signature: &[2; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
+            }];
+            for paid in [false, true] {
+                let request = BookingRequest {
+                    role: service,
+                    funding: Funding { owner: [10; 64], coins: &coins[..1], duties: &slots },
+                    paid: paid.then_some(PaidRequest {
+                        exec: service,
+                        panel: service,
+                        funding: Funding { owner: [11; 64], coins: &coins[1..], duties: &[] },
+                    }),
+                };
+                let budget = HolderBudget { quotes: &quotes[..1 + usize::from(paid)], total_cap: 22 };
+                let wire = encode(parent, &request, &budget, &consent).unwrap();
+                assert_eq!(
+                    fee_inputs(&wire, parent).unwrap(),
+                    budget.quotes.iter().map(|q| q.unsigned.inputs[0].previous_outpoint).collect::<Vec<_>>()
+                );
+                assert!(fee_inputs(&wire, payer).is_err());
+                let restored = decode(&wire, parent, |req, fees, sigs| {
+                    assert_eq!(req.paid.is_some(), paid);
+                    assert_eq!(req.funding.duties, slots);
+                    assert_eq!(fees.quotes.len(), budget.quotes.len());
+                    for (a, b) in fees.quotes.iter().zip(budget.quotes) {
+                        assert_eq!(a.unsigned.mass(), b.unsigned.mass());
+                        assert_eq!(a.unsigned, b.unsigned);
+                    }
+                    encode(parent, &req, &fees, sigs)
+                })
+                .unwrap();
+                assert_eq!(restored, wire);
+                let reject =
+                    |data: &[u8], tip| assert!(decode::<()>(data, tip, |_, _, _| panic!("invalid frame reached admission")).is_err());
+                reject(&wire, payer);
+                if mass != 0 {
+                    let mut zero = wire.clone();
+                    let offset = zero.windows(8).position(|w| w == mass.to_le_bytes()).unwrap();
+                    zero[offset..offset + 8].fill(0);
+                    reject(&zero, parent);
                 }
-                encode(parent, &req, &fees, sigs)
-            })
-            .unwrap();
-            assert_eq!(restored, wire);
-            let reject =
-                |data: &[u8], tip| assert!(decode::<()>(data, tip, |_, _, _| panic!("invalid frame reached admission")).is_err());
-            reject(&wire, payer);
-            for n in [0, 8, 72, wire.len() / 2, wire.len() - 1] {
-                reject(&wire[..n], parent);
+                for n in [0, 8, 72, wire.len() / 2, wire.len() - 1] {
+                    reject(&wire[..n], parent);
+                }
+                let mut bad = wire.clone();
+                let count = TAG.len() + 64 + borsh::to_vec(&service).unwrap().len() + 64;
+                bad[count..count + 2].fill(255);
+                reject(&bad, parent);
+                let mut extra = wire;
+                extra.push(0);
+                reject(&extra, parent);
             }
-            let mut bad = wire.clone();
-            let count = TAG.len() + 64 + borsh::to_vec(&service).unwrap().len() + 64;
-            bad[count..count + 2].fill(255);
-            reject(&bad, parent);
-            let mut extra = wire;
-            extra.push(0);
-            reject(&extra, parent);
         }
     }
 }

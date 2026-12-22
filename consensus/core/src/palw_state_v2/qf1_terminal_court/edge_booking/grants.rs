@@ -93,13 +93,20 @@ impl Tb1FeeGrants {
             self.0.remove(&(p.transaction_id.as_bytes(), p.index));
         }
     }
+    /// Pre-signing check only. Never use this to admit a spend.
+    pub fn permits_unsigned(&self, tx: &Transaction) -> bool {
+        self.matches(tx, false)
+    }
     pub fn permits(&self, tx: &Transaction) -> bool {
+        self.matches(tx, true)
+    }
+    fn matches(&self, tx: &Transaction, signed: bool) -> bool {
         let [input] = tx.inputs.as_slice() else { return false };
         let p = input.previous_outpoint;
         self.0.get(&(p.transaction_id.as_bytes(), p.index)) == Some(&tx.id())
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && input.sig_op_count == 1
-            && !input.signature_script.is_empty()
+            && input.signature_script.is_empty() != signed
             && tx.id_is_current()
     }
 }
@@ -160,9 +167,11 @@ mod tests {
         assert!(Tb1FeeGrants::read(&new[..new.len() - 1], &next).is_err());
         let mut grants = Tb1FeeGrants::read(&new, &next).unwrap();
         assert!(!grants.permits(&first));
+        assert!(grants.permits_unsigned(&first) && grants.permits_unsigned(&second));
         first.inputs[0].signature_script = vec![1];
         second.inputs[0].signature_script = vec![2];
         assert!(grants.permits(&first) && grants.permits(&second));
+        assert!(!grants.permits_unsigned(&first));
         for change in 0..5 {
             let mut tx = first.clone();
             match change {
@@ -173,7 +182,11 @@ mod tests {
                 _ => tx.inputs.push(tx.inputs[0].clone()),
             }
             assert!(!grants.permits(&tx));
+            tx.inputs[0].signature_script.clear();
+            assert!(!grants.permits_unsigned(&tx));
             tx.finalize();
+            assert!(!grants.permits_unsigned(&tx));
+            tx.inputs[0].signature_script = vec![1];
             assert!(!grants.permits(&tx));
         }
         grants.exclude(&[point(9)].into_iter().collect());
