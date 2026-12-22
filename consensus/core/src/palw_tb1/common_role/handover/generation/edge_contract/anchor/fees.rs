@@ -33,6 +33,16 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "TB1 ordinary fee reservation differs from selected input or quote")
 }
 
+impl HolderQuote<'_> {
+    /// One ordinary holder action. Aggregate and continuation limits remain
+    /// the responsibility of the resident policy or the full booking.
+    pub fn check_action(self, owner: Hash64, point: TransactionOutpoint, entry: &UtxoEntry, daa: u64, maturity: u64) -> io::Result<()> {
+        let mut budget = HolderBudget { total_cap: self.cap, quotes: std::slice::from_ref(&self) };
+        budget.consume(owner, point, entry, daa, maturity)?;
+        budget.finish()
+    }
+}
+
 impl HolderBudget<'_> {
     pub(super) fn consume(
         &mut self,

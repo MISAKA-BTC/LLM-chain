@@ -100,7 +100,7 @@ pub(in crate::palw_tb1_holder) fn sign_reserved(
     sign_checked(root, action, binding, legacy_name, false, prepared, payer, check_view, || Ok(()))
 }
 
-fn sign_checked(
+pub(super) fn sign_checked(
     root: &Path,
     action: Hash64,
     binding: &[u8],
@@ -394,6 +394,24 @@ mod tests {
         assert!(sign_reserved(root, action, b"other", "role.borsh", &prepared, &key, || panic!()).is_err());
         std::fs::remove_file(signed).unwrap();
         assert!(submit(true).unwrap_err().to_string().contains("SigningStateUncertain"));
+    }
+
+    #[test]
+    fn stale_ordinary_fee_never_creates_intent_or_locks_a_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(17);
+        let submit = |live: bool| {
+            sign_checked(dir.path(), action, b"binding", "role.borsh", false, &prepared, &key,
+                || if live { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) },
+                || super::super::super::retain_once(dir.path(), "source", b"lock"))
+        };
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        let tx = submit(true).unwrap();
+        assert!(dir.path().join("source").is_file());
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(borsh::to_vec(&tx).unwrap(), borsh::to_vec(&submit(true).unwrap()).unwrap());
     }
 
     #[test]

@@ -1705,7 +1705,7 @@ impl Exchange {
             let fees = self.fees.as_mut().unwrap();
             let cap = gc2_funding.as_ref().map_or(fees.cap, |funding| fees.cap.min(funding.maximum_fee()));
             // All fee pricing and owner checks happen without a signing key.
-            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
                 config,
                 &fees.payer.verification_key,
                 point,
@@ -1715,6 +1715,25 @@ impl Exchange {
             )
             .map_err(io::Error::other)?;
             let action = action_id(config.params.genesis.hash, assignment, &name)?;
+            let ordinary = gc2_funding.is_none();
+            if ordinary {
+                use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::fees::HolderQuote;
+                let unsigned = prepared.unsigned_transaction();
+                // packet was moved into pricing. Compare its independently
+                // captured digest before borrowing the prepared payload.
+                if blake2b_simd::blake2b(&unsigned.payload) != packet_digest {
+                    return Err(invalid("TB1 fee preparation changed the requested packet"));
+                }
+                HolderQuote {
+                    reservation: action,
+                    payer_address: kaspa_hashes::blake2b_512_address_payload(fees.payer.verification_key.as_slice()),
+                    packet: &unsigned.payload,
+                    unsigned,
+                    fee: quote.fee_sompi,
+                    change: quote.change_sompi,
+                    cap,
+                }.check_action(action, point, &entry, native.get_virtual_daa_score(), config.params.coinbase_spend_maturity())?;
+            }
             let binding = borsh::to_vec(&(
                 config.params.genesis.hash,
                 config.params.consensus_params_id(),
@@ -1753,14 +1772,28 @@ impl Exchange {
                 policy.reserve(&self.root, config, record)?;
             }
             clock.check(native)?;
-            let tx = action_journal::sign_once(&self.root, action, &binding, &legacy, reserved, &prepared, &fees.payer, || {
+            // A stale observation before Intent must not create an
+            // uncertain signing record. Never apply ordinary spend rules
+            // to GC2's explicitly reserved sponsor input.
+            let current = || -> io::Result<()> {
                 handover_votes::current(native, tip, import)?;
-                if is_original_named_fee { check_role_source(native, point, &entry, spent)?; }
-                clock.check(native)?;
-                super::retain_once(&self.root, &lock, packet_digest.as_bytes())?;
+                if ordinary || is_original_named_fee {
+                    check_role_source(native, point, &entry, spent)?;
+                    if native.palw_bond_payout_payload_v2(PalwBondKeyV2(point)).is_some() {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                }
                 clock.check(native)?;
                 handover_votes::current(native, tip, import)
-            })?;
+            };
+            let tx = action_journal::sign_checked(
+                &self.root, action, &binding, &legacy, reserved, &prepared, &fees.payer, current, || {
+                    current()?;
+                    super::retain_once(&self.root, &lock, packet_digest.as_bytes())?;
+                    clock.check(native)?;
+                    handover_votes::current(native, tip, import)
+                },
+            )?;
             if let Some(quote) = gc2_funding {
                 let carrier = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, vec![entry]);
                 quote.verify_transaction(&config.params, &carrier)?;
