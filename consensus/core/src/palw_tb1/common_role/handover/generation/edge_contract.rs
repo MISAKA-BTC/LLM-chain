@@ -271,6 +271,19 @@ impl Progress {
         Ok(statuses)
     }
 
+    // Never retime a missed, occupied or already consumed freeze. Both
+    // phase transcripts must still lead to the cuts retained by Joint.
+    fn exec_slot(&self, edges: u64, parent: Id, blue: u64, daa: u64, ready: [Id; 2]) -> Result<(), Error> {
+        let [Some(Status::TimingOnly), Some(Status::Pending), role] = self.preview(edges, parent, blue, daa)?
+            else { return Err(Error::Invalid) };
+        if role == Some(Status::TimingOnly) { return Err(Error::Invalid); }
+        let lanes = self.paid.as_ref().map_err(|_| Error::Invalid)?.as_ref().ok_or(Error::Invalid)?;
+        for (lane, expected) in lanes.iter().zip(ready) {
+            if lane.phase_positions()[4].is_none_or(|h| h.block != expected) { return Err(Error::Invalid); }
+        }
+        Ok(())
+    }
+
     fn pending(&self) -> bool {
         self.role.status() == Status::Pending
             || matches!(&self.paid,Ok(Some(rows)) if rows.iter().any(|c| c.status()==Status::Pending))

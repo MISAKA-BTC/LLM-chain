@@ -191,8 +191,12 @@ pub fn select_paid_exec_packet<'a>(
         // This local cap is the selected policy's maximum number of paid
         // Originals; it does not replace the canonical admission limits.
         let Ok(close) = ExecCloseCarrier::decode(&close_tx.payload, usize::from(policy.max_originals), params.max_block_mass as usize) else { continue };
-        if !close.closure.round.accepts_exec_close_at(blue, daa) || close.records.is_empty()
-            || state.tb1_common_prepared_epoch(close.preparation).ok().flatten().is_none() { continue; }
+        let r = &close.closure.round;
+        if close.records.is_empty() || blue < r.close_blue_score || daa >= r.release_from_daa
+            || r.release_from_daa >= r.deadline_exclusive_daa { continue; }
+        let Ok(Some(epoch)) = state.tb1_common_prepared_epoch(close.preparation) else { continue };
+        // A floor only admits a candidate for full selected-parent replay.
+        if !epoch.has_selected_joint() && !r.accepts_exec_close_at(blue, daa) { continue; }
         let Some(rounds) = state.tb1_prepared_mining_pair(close.preparation, parent).ok().flatten() else { continue };
         if close.qualified_rounds.as_bytes() != rounds.commitment() || close.closure.round.id() != rounds.exec().id() { continue; }
         let mut descriptors = BTreeSet::new();

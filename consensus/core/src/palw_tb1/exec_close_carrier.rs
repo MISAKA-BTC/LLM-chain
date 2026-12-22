@@ -201,6 +201,23 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok((carrier.preparation, carrier.closure.commitment(selected_parent)))
     }
 
+    /// Prefix filter only. The selected parent's PREPARED row and the
+    /// original authenticated calendar are mandatory in full verification.
+    pub fn candidate_hint(block: &'a Block, selected_parent: Hash64, max_bytes: usize, params: &crate::config::params::Params)
+        -> Result<(Hash64, [u8; 64]), ExecCloseCarrierError> {
+        let h = &block.header;
+        if !params.palw_tb1_generation.is_some_and(|r| r.edge_commitments.is_some() && h.daa_score >= r.activation_daa) {
+            return Self::candidate_freeze(block, selected_parent, max_bytes);
+        }
+        let carrier = Self::header_from_block(block, max_bytes)?;
+        let round = &carrier.closure.round;
+        if h.blue_score < round.close_blue_score || h.daa_score >= round.release_from_daa
+            || round.release_from_daa >= round.deadline_exclusive_daa {
+            return Err(ExecCloseCarrierError::Position);
+        }
+        Ok((carrier.preparation, carrier.closure.commitment(selected_parent)))
+    }
+
     fn header_from_block(block: &'a Block, max_bytes: usize) -> Result<Self, ExecCloseCarrierError> {
         let payload = carrier_transaction(&block.transactions)?.payload.as_slice();
         if payload.len() > max_bytes {
@@ -633,6 +650,14 @@ impl<'a> ExecCloseCarrier<'a> {
         if !round.accepts_exec_close_at(blue_score, daa_score) {
             return Err(Position);
         }
+        self.verify_records(parent, freeze_marker, funder_at_preparation)
+    }
+
+    pub(super) fn verify_records<'state>(
+        &self, parent: Hash64, freeze_marker: [u8; 64],
+        funder_at_preparation: impl FnMut(&Moe2PreDrawQuote) -> Option<&'state [u8]>,
+    ) -> Result<BTreeMap<u64, ExecRegistration<'_>>, ExecCloseCarrierError> {
+        use ExecCloseCarrierError::*;
         if self.closure.commitment(parent) != freeze_marker {
             return Err(Freeze);
         }

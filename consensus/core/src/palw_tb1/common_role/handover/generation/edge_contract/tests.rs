@@ -411,3 +411,23 @@ fn selected_supply_rechecks_live_tails_but_preserves_expired_history() {
     assert!(book.contains(id(1)));
     assert_eq!(Book::decode(&book.encode()).unwrap(), book);
 }
+
+#[test]
+fn selected_exec_needs_both_cuts_and_first_eligible_edge() {
+    let mut g = generation(&mut empty(), Some(paid())).unwrap();
+    for n in 1..=99 { g.observe_lanes(header(n), [false; 3]).unwrap(); }
+    let cuts = g.paid.as_ref().unwrap().as_ref().unwrap().each_ref().map(|lane| lane.phase_positions()[4].unwrap().block);
+    let child = header(101);
+    assert!(g.exec_slot(99, header(99).block, child.blue, child.daa, cuts).is_err());
+    g.observe_lanes(header(100), [false; 3]).unwrap();
+    assert!(g.exec_slot(100, child.parent, child.blue + 500, child.daa, cuts).is_ok());
+    assert!(g.exec_slot(100, header(99).block, child.blue, child.daa, cuts).is_err());
+    assert!(g.exec_slot(100, child.parent, child.blue, 65, cuts).is_err());
+    for i in 0..2 {
+        let mut other = cuts;
+        other[i] = id(999);
+        assert!(g.exec_slot(100, child.parent, child.blue, child.daa, other).is_err());
+    }
+    g.observe_lanes(child, [true; 3]).unwrap();
+    assert!(g.exec_slot(101, child.block, header(102).blue, header(102).daa, cuts).is_err());
+}

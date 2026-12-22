@@ -57,9 +57,14 @@ pub fn edge_active(params:&Params,state:&PalwChainStateV2,id:Hash64)->io::Result
 }
 
 pub(super) fn check_joint_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {
+    if state.tb1_common_joint_ready(epoch.assignment)?.is_some() {return Err(invalid());}
+    check_edge_origin(params,state,epoch,blue,daa)
+}
+
+pub(super) fn check_edge_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {
     let (_,row,parent)=selected(params,state,epoch.assignment)?.ok_or_else(invalid)?;
     if !edge_active(params,state,epoch.assignment)? || epoch.capacity_policy!=Some(row.policy)
-        || !(Point {blue,daa}).follows(parent) || state.tb1_common_joint_ready(epoch.assignment)?.is_some() {
+        || !(Point {blue,daa}).follows(parent) {
         return Err(invalid());
     }
     for (seat,block) in epoch.key_blocks.iter().enumerate(){
@@ -102,6 +107,11 @@ pub fn check_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEp
     {
         return Err(invalid());
     }
+    check_service_room(params, &row, epoch, blue, daa)
+}
+
+pub(super) fn check_service_room(params: &Params, row: &Reservation, epoch: &CommonVssEpoch, blue: u64, daa: u64) -> io::Result<()> {
+    let [exec, panel, _] = &epoch.plan.rounds;
     if !row.event_linked() {
         let step = params.mergeset_size_limit_history().upper_bound();
         let close = exec.vss_and_freeze_blue[5];

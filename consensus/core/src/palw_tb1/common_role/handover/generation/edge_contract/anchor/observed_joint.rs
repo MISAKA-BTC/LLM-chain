@@ -279,7 +279,7 @@ pub fn at_parent(
     }
     let epoch = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
     receipt::check_joint_origin(params, state, &epoch, blue, daa)?;
-    let projection = super::role_lock::replay_parent(params, state, native, epoch.assignment, true)?;
+    let projection = super::role_lock::replay_parent(params, state, native, epoch.assignment, super::role_lock::Target::Joint)?;
     projection.check_joint_child(blue, daa)?;
     let epoch = projection.joint_epoch(state)?;
     projection.resolve_joint(native, &epoch, daa)

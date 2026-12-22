@@ -20,6 +20,7 @@ use std::io;
 
 mod cursor;
 pub mod role_lock;
+pub mod paid_close;
 mod submission;
 pub mod request;
 pub mod fees;

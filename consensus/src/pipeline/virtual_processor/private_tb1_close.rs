@@ -993,7 +993,7 @@ impl VirtualStateProcessor {
         let candidate = preview.into_immutable_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         // Reject a malformed or mistimed EXEC carrier before restoring native state.
         let exec_marker = if tag == kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG {
-            let Ok((_, marker)) = ExecCloseCarrier::candidate_freeze(&candidate, parent, rules.max_block_mass as usize) else {
+            let Ok((_, marker)) = ExecCloseCarrier::candidate_hint(&candidate, parent, rules.max_block_mass as usize, &self.native_redemption_params_v33) else {
                 return Ok(());
             };
             Some(marker)
@@ -1920,7 +1920,7 @@ impl VirtualStateProcessor {
             let candidate_point = PalwBlockContextV2 {
                 block: candidate.hash(), daa_score: point.daa_score, blue_score: point.blue_score, subsidy: point.subsidy,
             };
-            let (_, marker) = ExecCloseCarrier::candidate_freeze(&candidate, selected_parent, rules.max_block_mass as usize).ok()?;
+            let (_, marker) = ExecCloseCarrier::candidate_hint(&candidate, selected_parent, rules.max_block_mass as usize, &self.native_redemption_params_v33).ok()?;
             self.verify_private_exec_close(&candidate_point, &candidate, selected_parent, state, rules, Some(marker))
                 .ok()??.into_mining_reservation().ok()?;
             Some(())
@@ -1968,7 +1968,7 @@ impl VirtualStateProcessor {
         marker: Option<[u8; 64]>,
     ) -> Result<Option<VerifiedMoe2ExecClose>, PalwLocalTransitionFaultV1> {
         let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
-        let Ok((preparation, expected_marker)) = ExecCloseCarrier::candidate_freeze(candidate, selected_parent, rules.max_block_mass as usize) else {
+        let Ok((preparation, expected_marker)) = ExecCloseCarrier::candidate_hint(candidate, selected_parent, rules.max_block_mass as usize, &self.native_redemption_params_v33) else {
             return Ok(None);
         };
         if marker != Some(expected_marker) {
