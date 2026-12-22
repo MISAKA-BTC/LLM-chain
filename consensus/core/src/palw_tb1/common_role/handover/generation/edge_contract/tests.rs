@@ -335,3 +335,34 @@ fn candidate_preview_uses_one_parent_and_skips_completed_lanes() {
     g.paid = Err(Error::Invalid);
     assert_eq!(g.preview(0, header(0).block, 104, 10).unwrap(), [None, None, Some(Status::Pending)]);
 }
+
+#[test]
+fn simultaneous_lanes_cannot_borrow_scheduled_capacity() {
+    let role = service(40, 140, 142, 90);
+    let mut p = paid();
+    for s in [&mut p.exec, &mut p.panel] {
+        for d in &mut s.demand { d[8] = 1; }
+    }
+    assert_eq!(service_partition(12, [3; 6], 3, &role, Some(&p)), Ok(true));
+    for axis in 0..6 {
+        let mut cap = [3; 6];
+        cap[axis] = if axis == 5 { 1 } else { 2 };
+        assert_eq!(service_partition(12, cap, 3, &role, Some(&p)), Ok(false));
+        assert_eq!(service_partition(12, cap, 3, &role, None), Ok(true));
+    }
+    assert_eq!(service_partition(12, [3; 6], 2, &role, Some(&p)), Ok(false));
+    assert!(service_partition(12, [0; 6], 3, &role, None).is_err());
+    assert!(service_partition(u64::MAX, [3; 6], 3, &role, None).is_err());
+}
+
+#[test]
+fn scheduled_slice_is_reusable_at_the_exact_release_edge() {
+    let mut role = service(113, 214, 216, 120);
+    let p = paid();
+    // Both paid lanes overlap, but the last PANEL slot ends at edge 114
+    // exclusive. ROLE starts at 114 and can use the full partition.
+    role.demand[0][2] = 2;
+    assert_eq!(service_partition(0, [2; 6], 2, &role, Some(&p)), Ok(true));
+    role.lane.start_edges -= 1;
+    assert_eq!(service_partition(0, [2; 6], 2, &role, Some(&p)), Ok(false));
+}

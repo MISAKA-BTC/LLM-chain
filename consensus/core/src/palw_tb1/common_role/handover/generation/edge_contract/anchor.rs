@@ -467,6 +467,13 @@ fn replay_lanes(
         (_, paid) => (paid, rejected),
     };
     let capacity = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
+    let partition = match params.palw_winner_schedule_policy() {
+        Some(schedule) => capacity.partition.subtract(schedule.schedule_partition).ok_or_else(invalid)?,
+        None => capacity.partition,
+    };
+    let admitted = super::service_partition(base, partition.0, params.max_block_mass, &role, paid.as_ref())
+        .map_err(|_| invalid())?;
+    let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
     let release_index = params.palw_common_role_release_v2.is_some();
     let restart = rules.restart.is_some();
     let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), |body| {

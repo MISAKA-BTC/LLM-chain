@@ -77,6 +77,31 @@ fn service_slots(base: u64, service: &Service, slots: &mut Vec<Slot>) -> Result<
     Ok(ready)
 }
 
+// The branch book also contains non-TB1 work. Its aggregate ceiling cannot
+// authorize borrowing the schedule partition for a new set of VSS lanes.
+// Check the new service intervals together, without charging the branch twice.
+fn service_partition(
+    base: u64,
+    partition: [u64; 6],
+    max_mass: u64,
+    role: &Service,
+    paid: Option<&Paid<'_>>,
+) -> Result<bool, Error> {
+    let [compute, transient, verify, io, transport, stock] = partition;
+    // Raw byte limits remain enforced by the enclosing nine-axis book.
+    let cap = [1, u64::MAX, compute.min(max_mass), transient.min(max_mass), max_mass, verify, io, transport, stock];
+    let mut trial = Book::new(cap).map_err(Error::Booking)?;
+    let mut slots = Vec::with_capacity(10);
+    service_slots(base, role, &mut slots)?;
+    trial.reserve([1; 64], &slots, &[]).map_err(Error::Booking)?;
+    let Some(p) = paid else { return Ok(true) };
+    slots.clear();
+    // Scratch owner labels never enter a snapshot or authorize a payment.
+    Ok(service_slots(base, &p.exec, &mut slots).is_ok()
+        && service_slots(base, &p.panel, &mut slots).is_ok()
+        && trial.reserve([2; 64], &slots, &[]).is_ok())
+}
+
 fn check_funding(base: u64, funding: &Funding<'_>, fixed: usize) -> Result<(), Error> {
     if funding.owner == [0; 64]
         || funding.coins.is_empty()
