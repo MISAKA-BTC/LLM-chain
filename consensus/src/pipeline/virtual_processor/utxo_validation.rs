@@ -162,6 +162,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub fast_job_debits: Vec<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalDebit>,
     pub review_fee_debits: Vec<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewFeeDebitV1>,
     pub gc2_observed_frames: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
+    pub tb1_fees: kaspa_consensus_core::palw_state_v2::Tb1FeeGrants,
     pub gc2_declared_principal: std::collections::HashSet<TransactionOutpoint>,
     pub positive_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
     /// Disposable reward calculation only. Never forwarded to the accepted fold.
@@ -600,6 +601,7 @@ impl<'a> UtxoProcessingContext<'a> {
             fast_job_debits: Vec::new(),
             review_fee_debits: Vec::new(),
             gc2_observed_frames: Vec::new(),
+            tb1_fees: Default::default(),
             gc2_declared_principal: Default::default(),
             positive_accepting_point: None,
             positive_relay_preview_point: None,
@@ -786,6 +788,7 @@ pub(crate) struct BondSpendFilter<'a> {
     >,
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
+    tb1_fees: Option<&'a kaspa_consensus_core::palw_state_v2::Tb1FeeGrants>,
     review_fees: &'a [review_fee::Admission],
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
@@ -801,7 +804,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -1597,7 +1600,7 @@ impl VirtualStateProcessor {
                     worker_spends: Some(&worker_spends),
                     gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
                     fast_job: fast_job.as_ref().map(fast_job::Admission::transfer),
-                    review_fees: &review_fees, case_spends: Some(&case_spends),
+                    tb1_fees: Some(&ctx.tb1_fees), review_fees: &review_fees, case_spends: Some(&case_spends),
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
@@ -1873,7 +1876,7 @@ impl VirtualStateProcessor {
                             palw_locked: &ctx.palw_v2_locked_bonds,
                             palw_burns: &ctx.palw_v2_bond_burns,
                             worker_spends: Some(&worker_spends),
-                            gc2_stage: None, fast_job: None, review_fees: &[], case_spends: Some(&case_spends),
+                            gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: Some(&case_spends),
                             escrow: locked.then_some(&ctx.palw_escrow_locks),
                         });
                     ctx.positive_native_carriers.capture(
@@ -4508,7 +4511,8 @@ impl VirtualStateProcessor {
                 // Rooted PALW principal and every fresh declaration are rejected
                 // by the stage verifier. DNS retains its own independent gate.
                 filter.locks(point) && (filter.dns_locks(point)
-                    || !(gc2.is_some_and(|proof|proof.permits_input(*point))
+                    || !(filter.tb1_fees.is_some_and(|grants| grants.permits(transaction))
+                        || gc2.is_some_and(|proof|proof.permits_input(*point))
                         || fast.is_some_and(|proof|proof.permits_input(*point))
                         || review.is_some_and(|proof|proof.permits_input(*point))))
             })
@@ -6169,7 +6173,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6201,7 +6205,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -6216,7 +6220,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -6229,7 +6233,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -6257,7 +6261,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6290,7 +6294,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6328,7 +6332,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6393,7 +6397,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6409,7 +6413,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6430,7 +6434,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6443,7 +6447,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6521,7 +6525,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6584,7 +6588,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

@@ -314,12 +314,12 @@ fn storage_admission_matches_encoded_batches_and_does_not_spend_role_room() {
         generation(&mut copy, p).unwrap().paid.unwrap();
         let mut raw = copy.encode();
         terms.append(&mut raw);
-        raw.len()
+        raw.len() + 10 + 64 * copy.locked_inputs().len()
     };
     let before = prior.encode();
     let role_only = bytes(None);
     let both = bytes(Some(paid()));
-    let check = |limit| storage_room(&prior, &role(), Some(&paid()), |size| size <= limit);
+    let check = |limit| storage_room(&prior, &role(), Some(&paid()), true, |size| size <= limit);
     assert_eq!(check(role_only - 1), Err(Error::Invalid));
     assert_eq!(check(role_only), Ok(false));
     assert_eq!(check(both - 1), Ok(false));

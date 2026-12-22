@@ -580,6 +580,7 @@ impl VirtualStateProcessor {
         let assignment_prover = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_prover_funding_locks_v2(&state);
         let assignment_invalid = assignment.is_err() || positive_case.is_err() || assignment_prover.is_err();
         let gate = Arc::new(PalwMempoolBondGate {
+            tb1_fees: (tip, self.tb1_fee_grants_at(&state, now_daa)?),
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
@@ -5157,7 +5158,18 @@ impl VirtualStateProcessor {
 
     // The GC2, fast job and review fee exceptions must never spend a TB1
     // reservation. Keep these points in the principal exclusion set as
-    // well as the ordinary spend gate. Decode the book once per parent.
+    // well as the ordinary spend gate. Reuse grants across transactions.
+    pub(in crate::pipeline::virtual_processor) fn tb1_fee_grants_at(
+        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, daa: u64,
+    ) -> Result<kaspa_consensus_core::palw_state_v2::Tb1FeeGrants, PalwLocalTransitionFaultV1> {
+        if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
+            return Ok(Default::default());
+        }
+        state.tb1_fee_grants().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))
+    }
+
     pub(in crate::pipeline::virtual_processor) fn palw_v2_locks_and_tb1_inputs(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,

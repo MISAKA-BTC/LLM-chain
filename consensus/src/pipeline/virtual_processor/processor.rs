@@ -4287,8 +4287,11 @@ impl VirtualStateProcessor {
         // validation compute the same set" — is false in the direction that hurts: a template built
         // from the smaller set includes a spend every validating node refuses, so the block this
         // node mines is invalid on arrival and the work is thrown away.
-        if virtual_palw_state.is_some() {
+        if let Some(state) = virtual_palw_state.as_ref() {
             let declared = self.palw_v2_bonds_declared_in_mergeset(&ctx);
+            ctx.tb1_fees = self.tb1_fee_grants_at(state, virtual_daa_window.daa_score)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+            ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}
         }
@@ -6296,6 +6299,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::{errors::tx::TxRuleError,palw_state_v2::gc2_dealer_publication as publication,tx::PopulatedTransaction};
         let Some(outpoint)=first_locked_input(tx,&gate.locked) else{return Ok(())};
         let refused=||TxRuleError::SpendsNonReleasableBond(outpoint);
+        if gate.tb1_fees.0 == parent && gate.tb1_fees.1.permits(tx) { return Ok(()); }
         if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
             let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
             let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
@@ -8571,6 +8575,7 @@ pub(super) fn deposit_lock_record(entry: &UtxoEntry) -> Option<kaspa_consensus_c
 /// admitted and relayed, then dropped by every template and skipped at every merge (the PROC-A
 /// review's probe); the burn half closes that the way the lock half closed the locked spend.
 pub(super) struct PalwMempoolBondGate {
+    pub(super) tb1_fees: (BlockHash, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants),
     pub(super) locked: std::collections::HashSet<TransactionOutpoint>,
     pub(super) burns: std::collections::HashMap<TransactionOutpoint, u64>,
     /// **G14 lane escrow-rfc08 round 2: the funded-escrow locks at the tip** (rooted rows only — a mempool has no mergeset, so no

@@ -12046,7 +12046,7 @@ pub mod gc2_dealer_lifecycle;
 pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
-pub use qf1_terminal_court::edge_booking::{CheckedBooking, carrier as tb1_booking_carrier};
+pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;

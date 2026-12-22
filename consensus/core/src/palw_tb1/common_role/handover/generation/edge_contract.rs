@@ -168,14 +168,19 @@ fn storage_room(
     book: &Book,
     role: &Funding<'_>,
     paid: Option<&Paid<'_>>,
+    with_grants: bool,
     fits: impl Fn(usize) -> bool,
 ) -> Result<bool, Error> {
     let slots = role.duties.len().checked_add(5).ok_or(Error::Invalid)?;
     let coins = role.coins.len();
     let sized = |owners, slots, coins| {
+        // TB1EBL03 outer tag, u16 count and one exact transaction ID for
+        // every new or retained outpoint, including prior generations.
+        let Some(grant_bytes) = book.locked_inputs().len().checked_add(coins)
+            .and_then(|n| n.checked_mul(64)).and_then(|n| n.checked_add(10)) else { return false; };
         book.projected_len(owners, slots, coins)
             .and_then(|n| n.checked_add(book::reopen::Terms::encoded_len(owners == 2)))
-            .is_some_and(&fits)
+            .and_then(|n| n.checked_add(if with_grants { grant_bytes } else { 0 })).is_some_and(&fits)
     };
     if !sized(1, slots, coins) {
         return Err(Error::Invalid);

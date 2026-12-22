@@ -2,6 +2,8 @@
 //! verified projection can be staged. Neither a cached book nor a digest can
 //! create a live reservation. No old contract dispatches this writer.
 pub mod carrier;
+mod grants;
+pub use grants::Tb1FeeGrants;
 use super::*;
 use crate::{
     api::ConsensusApi,
@@ -31,6 +33,8 @@ fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
 }
 
 fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
+    if raw.len() > MAX_ROW { return Err(invalid()); }
+    let (raw, grants) = grants::split(raw)?;
     if !(HEADER..=MAX_ROW).contains(&raw.len()) || !(raw.starts_with(TAG) || raw.starts_with(REPLAY_TAG)) {
         return Err(invalid());
     }
@@ -42,6 +46,7 @@ fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
     let mut body = &raw[HEADER..];
     let terms = if raw.starts_with(REPLAY_TAG) { Some(Terms::read(&mut body)?) } else { None };
     let book = Book::decode(body)?;
+    if grants.is_some_and(|ids| ids.len() != book.locked_inputs().len() * 64) { return Err(invalid()); }
     if fields.contains(&Hash64::default())
         || fields[2] == fields[3]
         || !book.contains(fields[1].as_bytes())
@@ -127,6 +132,7 @@ fn check_replacement(old: &[u8], new: &[u8]) -> io::Result<()> {
     }
     let (prior, _, _) = book.replay_inputs(ids[1].as_bytes(), terms)?;
     if prior != old_book { return Err(invalid()); }
+    grants::preserves(unframe(old)?, &old_book, unframe(new)?, &book)?;
     Ok(())
 }
 
@@ -213,6 +219,20 @@ impl PalwChainStateV2 {
         }).collect())
     }
 
+    /// A legacy row has locks but never grants. An unrelated obligation
+    /// cannot be overridden merely by the presence of an approved fee ID.
+    pub fn tb1_fee_grants(&self) -> io::Result<Tb1FeeGrants> {
+        let Some(route) = self.kernel_route_state_v1() else { return Ok(Default::default()) };
+        let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::TAG)) else { return Ok(Default::default()) };
+        let book = binding(route, raw)?;
+        let points = book.locked_inputs().map(|(id, index)| {
+            crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)
+        }).collect();
+        let mut approved = Tb1FeeGrants::read(raw, &book)?;
+        approved.exclude(&conflicting_inputs(self, &points)?);
+        Ok(approved)
+    }
+
     /// Inspect the book committed at the CHO carrier, before the next
     /// booking. The replay input cannot silently discard a retained duty,
     /// replace the capacity or treat a missing prior row as a fresh start.
@@ -247,14 +267,14 @@ impl PalwChainStateV2 {
 
     /// Snapshot the fixed replay input under the native reader. Never call
     /// ConsensusApi recursively while the history guard is held.
-    pub(crate) fn tb1_edge_replay_input(&self, assignment: Hash64) -> io::Result<([Hash64; 8], u64, Book, Terms)> {
+    pub(crate) fn tb1_edge_replay_input(&self, assignment: Hash64) -> io::Result<([Hash64; 8], u64, Book, Terms, u64)> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
         let raw = current(route)?.ok_or(io::ErrorKind::WouldBlock)?;
         let (ids, base, book, terms) = frame(raw)?;
         if ids[1] != assignment {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok((ids, base, book, terms.ok_or_else(invalid)?))
+        Ok((ids, base, book, terms.ok_or_else(invalid)?, stored_charge(raw.len()).ok_or_else(invalid)?))
     }
 
     /// A fresh, independently replayed projection is mandatory on every
@@ -262,7 +282,7 @@ impl PalwChainStateV2 {
     pub fn tb1_reopen_edge_booking(&self, projection: &Projection) -> io::Result<Branch> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
         let raw = current(route)?.ok_or_else(invalid)?;
-        if raw != row(projection)?
+        if grants::split(raw)?.0 != row(projection)?
             || self.tb1_current_common_handover()?
                 != Some(crate::palw_tb1::vss_public::successor_ready::common_round_ref(
                     projection.receipt().selected.assignment,
@@ -294,8 +314,17 @@ fn check_selected_inputs(
 fn check_obligations(
     state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
 ) -> io::Result<()> {
+    if points.is_empty() || !conflicting_inputs(state, points)?.is_empty() { return Err(invalid()); }
+    Ok(())
+}
+
+// A later competing obligation suppresses that grant alone. Failure to read
+// the obligation index is still a history error, never an empty index.
+fn conflicting_inputs(
+    state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+) -> io::Result<std::collections::HashSet<crate::tx::TransactionOutpoint>> {
     let route = state.kernel_route_state_v1().ok_or_else(invalid)?;
-    if points.is_empty() { return Err(invalid()); }
+    let mut conflicts = std::collections::HashSet::new();
     for &point in points {
         let key = crate::palw_state_v2::moe3_award::funding_owner_key(point);
         if state.qf1_supplier_input_reserved(point)
@@ -303,18 +332,15 @@ fn check_obligations(
             || state.external_payout_reserved(&point)?
             || route.aux.contains_key(&(TABLE, key))
         {
-            return Err(invalid());
+            conflicts.insert(point);
         }
     }
-    // Scan each existing obligation index once, independent of batch size.
-    if state.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && points.contains(&e.funding_outpoint))
-        || state.gc2_native_locked_fee_outpoints()?.iter().any(|p| points.contains(p))
-        || state.fast_job_locked_fee_outpoints()?.iter().any(|p| points.contains(p))
-        || state.minimal_review_fee_locked_outpoints()?.iter().any(|p| points.contains(p))
-    {
-        return Err(invalid());
-    }
-    Ok(())
+    let escrow = state.funded_escrows_v1().values().filter(|e| e.settled_by.is_none()).map(|e| e.funding_outpoint);
+    conflicts.extend(escrow.chain(state.gc2_native_locked_fee_outpoints()?)
+        .chain(state.fast_job_locked_fee_outpoints()?)
+        .chain(state.minimal_review_fee_locked_outpoints()?)
+        .filter(|p| points.contains(p)));
+    Ok(conflicts)
 }
 
 /// Private result of checking the funding and signed parent. No wire
@@ -350,7 +376,7 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
     if terms.paid.is_some() != paid { return Err(invalid()); }
     let selected = projection.receipt().selected;
     check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
-    let raw = row(&projection)?;
+    let raw = granted_row(parent, &projection, &budget)?;
     let challenge = Challenge::derive(selected.state_block, selected.state_root, &raw, &budget)?;
     projection.check_funding_at(context.daa_score, budget, available)?;
     challenge.verify(consents)?;
@@ -379,7 +405,15 @@ impl CheckedBooking {
     }
 }
 
-fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result<(), PalwStateV2Error> {
+fn granted_row(parent: &PalwChainStateV2, projection: &Projection, budget: &HolderBudget<'_>) -> io::Result<Vec<u8>> {
+    let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
+    let prior = current(route)?.map(|old| (old, projection.prior().book()));
+    let bytes = grants::encode(&row(projection)?, projection.book(), prior, budget)?;
+    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) { return Err(invalid()); }
+    Ok(bytes)
+}
+
+fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection, budget: &HolderBudget<'_>) -> Result<(), PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("stale selected TB1 booking");
     let selected = projection.receipt().selected;
     if builder.state.last_point().map(|point| point.block) != Some(selected.state_block)
@@ -393,7 +427,7 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result
         &builder.state, projection.book(), selected.assignment, projection.prior().prefix().base_edge,
         projection.stored_terms().map_err(|_| bad())?,
     ).map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
-    let raw = row(projection).map_err(|_| bad())?;
+    let raw = granted_row(&builder.state, projection, budget).map_err(|_| bad())?;
     if let Some(old) = current(route).map_err(|_| bad())? {
         let (ids, base, old_book) = decode(old).map_err(|_| bad())?;
         if ids[0] != selected.genesis
@@ -420,7 +454,7 @@ pub(in crate::palw_state_v2) fn check_successor(
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) } = entry else { continue };
         if key != KEY { continue; }
         let raw = unframe(new).map_err(|_| bad())?;
-        if !raw.starts_with(REPLAY_TAG) { continue; }
+        if !raw.starts_with(REPLAY_TAG) && !raw.starts_with(grants::TAG) { continue; }
         let (ids, base, book, terms) = frame(raw).map_err(|_| bad())?;
         check_selected_inputs(state, &book, ids[1], base, terms.ok_or_else(bad)?)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
@@ -467,7 +501,13 @@ impl Projection {
         self.check_admission_view(native)?;
         self.check_new_funding(native, HolderBudget { quotes: budget.quotes, total_cap: budget.total_cap })?;
         let selected = self.receipt().selected;
-        let challenge = Challenge::derive(selected.state_block, selected.state_root, &row(self)?, budget)?;
+        let mut raw = None;
+        native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
+            if raw.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
+            raw = Some(granted_row(parent, self, budget)?);
+            Ok(())
+        })?;
+        let challenge = Challenge::derive(selected.state_block, selected.state_root, &raw.ok_or_else(invalid)?, budget)?;
         self.check_admission_view(native)?;
         Ok(challenge)
     }
@@ -490,7 +530,7 @@ impl Projection {
         let err = |e: PalwStateV2Error| io::Error::other(format!("TB1 native booking rehearsal: {e:?}"));
         let mut builder = TransitionBuilder::try_new(parent, params, false, false, false, false, extras).map_err(err)?;
         self.check_admission_view(native)?;
-        stage(&mut builder, self).map_err(err)?;
+        stage(&mut builder, self, &budget).map_err(err)?;
         let after = builder.state.state_root();
         let delta = PalwStateDeltaV2 { point, entries: builder.entries };
         if delta.entries.len() != 1 || after == parent.state_root() {

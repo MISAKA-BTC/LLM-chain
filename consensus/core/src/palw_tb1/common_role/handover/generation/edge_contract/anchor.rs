@@ -601,7 +601,7 @@ fn replay_lanes<'a>(
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
     let release_index = params.palw_common_role_release_v2.is_some();
     let restart = rules.restart.is_some();
-    let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), |body| {
+    let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), admission_path.is_some(), |body| {
         Projection::projected_charge(body).is_some_and(|bytes|
             capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
     }).map_err(|_| invalid())?;
@@ -979,19 +979,19 @@ pub fn from_selected(
             snapshot = Some(None);
             return Ok(());
         };
-        let (fields, base, saved, terms) = state.tb1_edge_replay_input(assignment)?;
+        let (fields, base, saved, terms, charge) = state.tb1_edge_replay_input(assignment)?;
         // replay authenticates the signed opening and checks all three
         // commitments. Its rejected paid result invalidates a stored row.
         let freeze = state.tb1_common_role_freeze(round)?;
         if freeze.as_ref().is_some_and(|f| f.round != round) { return Err(invalid()); }
-        snapshot = Some(Some((fields, base, saved, terms, freeze)));
+        snapshot = Some(Some((fields, base, saved, terms, freeze, charge)));
         Ok(())
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
     if let Some(source) = live_initial {
         initial::verify_live(params, native, tip, assignment, source, epoch)?;
     }
-    let Some((fields, base_edge, saved, terms, freeze)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
+    let Some((fields, base_edge, saved, terms, freeze, charge)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
     let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
         handover_root: fields[4].as_bytes(), base_edge };
@@ -1000,7 +1000,7 @@ pub fn from_selected(
         |_, _, _| Ok((terms.role, funding, paid, false)), |block| {
         role_occupancy(native, block, freeze.as_ref())
     })?;
-    if projection.import_epoch != Some(epoch) || projection.book != saved
+    if projection.import_epoch != Some(epoch) || !projection.booking_fits(charge) || projection.book != saved
         || projection.receipt.selected.handover_block != fields[2]
         || projection.receipt.selected.rules_id != fields[5]
         || projection.receipt.selected.reservation != fields[6]

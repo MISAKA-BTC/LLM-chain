@@ -407,8 +407,10 @@ impl VirtualStateProcessor {
             PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
         let (locked, tb1_inputs) = state.map(|s| self.palw_v2_locks_and_tb1_inputs(s, daa)).transpose()?.unwrap_or_default();
         ctx.palw_v2_locked_bonds = locked;
-        if state.is_some() {
+        if let Some(parent_state) = state {
             let declared = self.palw_v2_bonds_declared_in_mergeset(ctx);
+            ctx.tb1_fees = self.tb1_fee_grants_at(parent_state, daa)?;
+            ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             let fast=self.native_redemption_params_v33.palw_fast_final600
                 .is_some_and(|profile|daa>=profile.activation_daa);
