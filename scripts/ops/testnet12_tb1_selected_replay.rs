@@ -85,6 +85,13 @@ fn run() -> Result<()> {
             max_edges: max,
         };
         let mut clock = Clock::new(hash(id)?, anchor, lane, [a, b, c, d]).map_err(|_| "invalid anchor or lane")?;
+        // An older trace has no extra signed wait after Ready. Bind
+        // the minimum permitted floor before observing the first edge.
+        if clock.status() == Status::Pending {
+            let first = lane.phase_edges.iter().try_fold(lane.start_edges, |s, n| s.checked_add(*n))
+                .and_then(|s| s.checked_add(1)).ok_or("floor overflow")?;
+            clock.bind_floor(first).map_err(|_| "invalid freeze floor")?;
+        }
         for &(h, occupied) in headers[idx + 1..].iter().take(max as usize) {
             if clock.status() != Status::Pending {
                 break;

@@ -1,4 +1,4 @@
-//! Offline RFC-0006 §9.2 selected-edge experiment. No existing exact-Blue
+//! RFC-0006 §9.2 new-contract selected-edge clock. No existing exact-Blue
 //! contract, profile, authorization or signature may use this clock.
 //!
 //! The caller supplies the first selected header observing acceptance, each
@@ -63,6 +63,7 @@ const LOADS: [u64; 4] = [48, 16, 16, 16];
 pub struct Clock {
     lane: Lane,
     cuts: [u64; 5],
+    earliest: u64,
     status: Status,
     path: Vec<Hash64>,
     // Keep one observation per distinct block in the offline trace, including
@@ -102,7 +103,17 @@ impl Clock {
         } else {
             Status::Pending
         };
-        Ok(Self { lane, cuts, status, path: vec![accepted], observed: BTreeMap::from([(accepted, (anchor, false))]) })
+        Ok(Self { lane, cuts, earliest: 0, status, path: vec![accepted], observed: BTreeMap::from([(accepted, (anchor, false))]) })
+    }
+
+    /// A signed edge floor may separate Ready from freeze. It cannot be
+    /// increased after even one header has been observed, including undo.
+    pub(super) fn bind_floor(&mut self, edge: u64) -> Result<(), Error> {
+        if self.earliest != 0 || self.observed.len() != 1 || edge <= self.cuts[4] || edge > self.lane.max_edges {
+            return Err(Error::InvalidLane);
+        }
+        self.earliest = edge;
+        Ok(())
     }
 
     pub fn status(&self) -> Status {
@@ -151,7 +162,11 @@ impl Clock {
         }
         // The last phase must already be visible in the parent. Test the
         // first eligible child, including the last allowed edge, exactly once.
-        if edge > self.cuts[4] && child.daa >= self.lane.freeze_from_daa && child.blue >= self.lane.min_blue[5] {
+        if edge >= self.earliest
+            && edge > self.cuts[4]
+            && child.daa >= self.lane.freeze_from_daa
+            && child.blue >= self.lane.min_blue[5]
+        {
             return if occupied { Status::OccupiedFreeze } else { Status::TimingOnly };
         }
         if edge == self.lane.max_edges {

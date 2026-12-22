@@ -1,0 +1,176 @@
+//! RFC-0006 §9.2 / RFC-0014. Branch-local projection for a new contract.
+//! No marker, signature or spend is authorized by a successful projection.
+pub mod anchor;
+pub mod book;
+pub mod cuts;
+
+use super::selected_edges::{Header, Lane, Status};
+use book::{Book, Id, Slot};
+use cuts::Cuts;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Clock(super::selected_edges::Error),
+    Booking(book::Error),
+    NoObservationRoom,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Service {
+    pub lane: Lane,
+    pub rates: [u64; 4],
+    /// Fixed before any VSS data. Ready and earliest freeze are distinct.
+    pub first_freeze: u64,
+    /// Simultaneous demand for each exchange stage, then exclusive close.
+    pub demand: [[u64; 9]; 5],
+}
+
+pub struct Funding<'a> {
+    pub owner: Id,
+    pub coins: &'a [(Id, u32)],
+    /// Other obligations at absolute edges (not offsets from the current tip).
+    pub duties: &'a [Slot],
+}
+
+pub struct Paid<'a> {
+    pub exec: Service,
+    pub panel: Service,
+    pub funding: Funding<'a>,
+    /// Separate protected carriers for Original, G14 and Final.
+    pub follow_on: [Slot; 3],
+}
+
+#[derive(Debug)]
+pub struct Progress {
+    pub role: Cuts,
+    pub paid: Result<Option<[Cuts; 2]>, Error>,
+}
+
+fn plus(n: u64, value: u64) -> Result<u64, Error> {
+    n.checked_add(value).ok_or(Error::Invalid)
+}
+
+fn prepare(origin: Header, base: u64, service: &Service, slots: &mut Vec<Slot>) -> Result<(Cuts, u64), Error> {
+    let lane = service.lane;
+    let cuts = Cuts::with_floor(origin, lane, service.rates, service.first_freeze).map_err(Error::Clock)?;
+    if cuts.status() != Status::Pending || service.demand[4][0] != 1 {
+        return Err(Error::Invalid);
+    }
+    let mut ready = lane.start_edges;
+    for (i, len) in lane.phase_edges.into_iter().enumerate() {
+        // (previous, end] expressed as [previous + 1, end + 1).
+        let start = plus(base, plus(ready, 1)?)?;
+        ready = plus(ready, len)?;
+        slots.push(Slot { start, end: plus(start, len)?, load: service.demand[i] });
+    }
+    // No forecast of the Blue/DAA ratio. Protect every possible freeze.
+    slots.push(Slot { start: plus(base, service.first_freeze)?, end: plus(base, plus(lane.max_edges, 1)?)?, load: service.demand[4] });
+    Ok((cuts, ready))
+}
+
+fn commit(book: &mut Book, base: u64, funding: Funding<'_>, mut slots: Vec<Slot>) -> Result<(), Error> {
+    if funding.owner == [0; 64]
+        || funding.coins.is_empty()
+        || funding.coins.len() > book::MAX_COINS
+        || funding.coins.iter().any(|(id, _)| *id == [0; 64])
+        || funding.duties.is_empty()
+        || funding.duties.len() > book::MAX_SLOTS - slots.len()
+        || funding.duties.iter().any(|s| s.start <= base)
+    {
+        return Err(Error::Invalid);
+    }
+    slots.extend_from_slice(funding.duties);
+    book.reserve(funding.owner, &slots, funding.coins).map_err(Error::Booking)
+}
+
+fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> Result<[Cuts; 2], Error> {
+    let mut slots = Vec::new();
+    let (exec, exec_ready) = prepare(origin, base, &paid.exec, &mut slots)?;
+    let (panel, panel_ready) = prepare(origin, base, &paid.panel, &mut slots)?;
+    let [original, reply, final_slot] = paid.follow_on;
+    let exec_last = plus(base, paid.exec.lane.max_edges)?;
+    let panel_last = plus(base, paid.panel.lane.max_edges)?;
+    // Joint, its observation and EXEC close must be distinct. For the
+    // ordinary three-edge stability contract, require eight edges before
+    // Original, its observation, then PANEL. Windows are half open.
+    if plus(exec_ready.max(panel_ready), 3)? > paid.exec.first_freeze
+        || plus(exec_last, 8)? > original.start
+        || plus(original.end, 1)? > plus(base, paid.panel.first_freeze)?
+        || reply.start <= panel_last
+        || final_slot.start < reply.end
+        || paid.exec.lane.end_daa > paid.panel.lane.release_daa
+        || paid.follow_on.iter().any(|s| s.load[0] != 1)
+    {
+        return Err(Error::NoObservationRoom);
+    }
+    slots.extend(paid.follow_on);
+    commit(book, base, paid.funding, slots)?;
+    Ok([exec, panel])
+}
+
+fn begin(
+    book: &mut Book,
+    origin: Header,
+    base: u64,
+    role: Service,
+    funding: Funding<'_>,
+    paid: Option<Paid<'_>>,
+) -> Result<Progress, Error> {
+    let mut slots = Vec::new();
+    let (role, _) = prepare(origin, base, &role, &mut slots)?;
+    commit(book, base, funding, slots)?;
+    let paid = paid.map(|p| reserve_paid(book, origin, base, p)).transpose();
+    Ok(Progress { role, paid })
+}
+
+/// Begin at the observed handover child, never at an arbitrary later tip.
+/// Existing Court and retained duties must already be in this branch's book.
+/// This projects successor terms without changing the accepted contract.
+pub fn project(
+    book: &mut Book,
+    accepted: &anchor::AcceptedHandover,
+    base: u64,
+    role: Service,
+    funding: Funding<'_>,
+    paid: Option<Paid<'_>>,
+) -> Result<Progress, Error> {
+    if funding.owner != accepted.selected.assignment.as_bytes() {
+        return Err(Error::Invalid);
+    }
+    let origin = Header {
+        block: accepted.accepting_child.as_bytes(),
+        parent: accepted.selected.handover_block.as_bytes(),
+        blue: accepted.accepting_blue,
+        daa: accepted.accepting_daa,
+    };
+    begin(book, origin, base, role, funding, paid)
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Progress {
+    fn pending(&self) -> bool {
+        self.role.status() == Status::Pending
+            || matches!(&self.paid,Ok(Some(rows)) if rows.iter().any(|c| c.status()==Status::Pending))
+    }
+
+    /// A missed paid boundary is terminal only for that attempt. A malformed
+    /// branch is an error and the caller must discard the entire projection.
+    fn observe(&mut self, child: Header, occupied: bool) -> Result<(), Error> {
+        let advance = |lane: &mut Cuts| -> Result<(), Error> {
+            if lane.status() == Status::Pending {
+                lane.advance(child, occupied).map_err(Error::Clock)?;
+            }
+            Ok(())
+        };
+        advance(&mut self.role)?;
+        if let Ok(Some(rows)) = &mut self.paid {
+            for lane in rows {
+                advance(lane)?;
+            }
+        }
+        Ok(())
+    }
+}

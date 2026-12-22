@@ -14,6 +14,8 @@ use std::io;
 mod clock;
 mod fresh_intake;
 pub mod receipt;
+pub mod selected_edges;
+pub mod edge_contract;
 
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
 pub(crate) const BYTES: usize = 3 * 64 + 1 + super::authorization::OPENING_BYTES;
