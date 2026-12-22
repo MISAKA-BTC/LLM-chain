@@ -40,7 +40,7 @@ fn paid() -> Paid<'static> {
         exec: service(1, 101, 102, 65),
         panel: service(1, 112, 113, 70),
         funding: Funding { owner: PAID, coins: &[(PAID, 1), (PAID, 2)], duties: &DUTY },
-        follow_on: [slot(110), slot(116), slot(120)],
+        follow_on: [slot(110), slot(121), slot(123)],
     }
 }
 fn empty() -> Book {
@@ -135,16 +135,13 @@ fn extra_marker_capacity_cannot_override_an_exclusive_court_or_role_edge() {
 
 #[test]
 fn reopen_replays_only_current_services_and_preserves_prior_duties() {
-    use book::reopen::{Terms, MAX_BYTES};
+    use book::reopen::{MAX_BYTES, Terms};
     let mut prior = empty();
     prior.reserve(id(88), &DUTY, &[(id(87), 1)]).unwrap();
     for with_paid in [false, true] {
         let mut saved = prior.clone();
         generation(&mut saved, with_paid.then(paid)).unwrap().paid.unwrap();
-        let terms = Terms {
-            role: service(40, 140, 142, 90),
-            paid: with_paid.then(|| (PAID, paid().exec, paid().panel)),
-        };
+        let terms = Terms { role: service(40, 140, 142, 90), paid: with_paid.then(|| (PAID, paid().exec, paid().panel)) };
         let mut bytes = Vec::new();
         terms.append(&mut bytes);
         assert!(bytes.len() <= MAX_BYTES);
@@ -171,4 +168,85 @@ fn reopen_replays_only_current_services_and_preserves_prior_duties() {
         bytes[0] = 2;
         assert!(Terms::read(&mut bytes.as_slice()).is_err());
     }
+}
+
+#[test]
+fn last_panel_and_last_g14_must_each_leave_room_to_observe_acceptance() {
+    let mut role_only = empty();
+    generation(&mut role_only, None).unwrap();
+    for (g14, end, final_edge) in [(120, 121, 123), (121, 122, 122), (121, 124, 124)] {
+        let mut p = paid();
+        p.follow_on[1] = Slot { end, ..slot(g14) };
+        p.follow_on[2] = slot(final_edge);
+        let mut b = empty();
+        assert_eq!(generation(&mut b, Some(p)).unwrap().paid.unwrap_err(), Error::NoObservationRoom);
+        assert_eq!(b, role_only);
+    }
+    let mut p = paid();
+    p.follow_on[1].end = 124;
+    p.follow_on[2] = slot(125);
+    assert!(generation(&mut empty(), Some(p)).unwrap().paid.unwrap().is_some());
+}
+
+#[test]
+fn g14_observation_overflow_is_not_free_capacity() {
+    let mut p = paid();
+    p.follow_on[1].end = u64::MAX;
+    let mut b = empty();
+    assert_eq!(generation(&mut b, Some(p)).unwrap().paid.unwrap_err(), Error::Invalid);
+    assert!(b.contains(ROLE) && !b.contains(PAID));
+}
+
+#[test]
+fn occupied_g14_preserves_prior_and_role_and_can_retry_on_another_branch() {
+    let mut fork = empty();
+    let mut busy = fork.clone();
+    busy.reserve(id(701), &[slot(121)], &[]).unwrap();
+    let mut expected = busy.clone();
+    generation(&mut expected, None).unwrap();
+    let err = generation(&mut busy, Some(paid())).unwrap().paid.unwrap_err();
+    assert_eq!(err, Error::Booking(book::Error::Capacity { edge: 121, axis: 0 }));
+    assert_eq!(busy, expected);
+    assert!(generation(&mut fork, Some(paid())).unwrap().paid.unwrap().is_some());
+}
+
+#[test]
+fn paid_observation_windows_are_absolute_on_nonzero_branch_base() {
+    let base = 500;
+    let duties = [Slot { start: base + 1, end: base + 300, ..DUTY[0] }];
+    for early in [0, 1] {
+        let mut p = paid();
+        p.funding.duties = &duties;
+        p.follow_on = [slot(base + 110), slot(base + 121 - early), slot(base + 123)];
+        let funding = Funding { duties: &duties, ..role() };
+        let mut b = empty();
+        let result = begin(&mut b, header(0), base, service(40, 140, 142, 90), funding, Some(p)).unwrap().paid;
+        if early == 0 {
+            assert!(result.unwrap().is_some());
+        } else {
+            assert_eq!(result.unwrap_err(), Error::NoObservationRoom);
+        }
+        assert!(b.contains(ROLE));
+        assert_eq!(b.contains(PAID), early == 0);
+    }
+}
+
+#[test]
+fn replay_must_recheck_stored_paid_windows_after_reconstructing_the_prior_book() {
+    // A well-formed capacity record can still describe an impossible receipt order.
+    let mut saved = empty();
+    generation(&mut saved, None).unwrap();
+    let role_only = saved.clone();
+    let p = paid();
+    let terms = book::reopen::Terms { role: service(40, 140, 142, 90), paid: Some((PAID, p.exec, p.panel)) };
+    let mut slots = Vec::new();
+    prepare(header(0), 0, &p.exec, &mut slots).unwrap();
+    prepare(header(0), 0, &p.panel, &mut slots).unwrap();
+    slots.extend([slot(110), slot(121), slot(122)]);
+    commit(&mut saved, 0, p.funding, slots).unwrap();
+    let (mut scratch, funding, job) = saved.replay_inputs(ROLE, terms).unwrap();
+    let replayed = begin(&mut scratch, header(0), 0, terms.role, funding, job).unwrap();
+    assert_eq!(replayed.paid.unwrap_err(), Error::NoObservationRoom);
+    assert_eq!(scratch, role_only);
+    assert!(saved.contains(PAID));
 }

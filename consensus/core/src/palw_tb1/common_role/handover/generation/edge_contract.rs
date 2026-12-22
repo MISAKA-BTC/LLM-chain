@@ -94,11 +94,15 @@ fn reserve_paid(book: &mut Book, origin: Header, base: u64, paid: Paid<'_>) -> R
     // Joint, its observation and EXEC close must be distinct. For the
     // ordinary three-edge stability contract, require eight edges before
     // Original, its observation, then PANEL. Windows are half open.
+    // From the latest PANEL close allow short freeze (+4), release (+1),
+    // certificate (+1), its observing child (+1), then G14 (+1). Even the
+    // last G14 edge (end - 1) needs an observing child before Final.
+    const CLOSE_TO_SUBMISSION: u64 = 4 + 1 + 1 + 1 + 1;
     if plus(exec_ready.max(panel_ready), 3)? > paid.exec.first_freeze
-        || plus(exec_last, 8)? > original.start
+        || plus(exec_last, CLOSE_TO_SUBMISSION)? > original.start
         || plus(original.end, 1)? > plus(base, paid.panel.first_freeze)?
-        || reply.start <= panel_last
-        || final_slot.start < reply.end
+        || plus(panel_last, CLOSE_TO_SUBMISSION)? > reply.start
+        || plus(reply.end, 1)? > final_slot.start
         || paid.exec.lane.end_daa > paid.panel.lane.release_daa
         || paid.follow_on.iter().any(|s| s.load[0] != 1)
     {
