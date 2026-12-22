@@ -6154,3 +6154,7 @@ RC3 4台の11観測でモデル残額を整数再計算。10区間の総加算�
 ### TB1役務の次候補の時刻判定
 
 新規契約のHolder観測でEXEC、PANEL、ROLEの次候補を同一の親・Blue・DAAから算出し、参照後に選択親・DAA・取込世代を照合。未決の用途だけ現在の選択辺位置に拘束。終了した用途は進めず、有償予約なし・予約拒否時もROLEの判定を維持。edge46/all.logで抽出70件成功（140辺で観測と候補判定を比較）、meta/check.logでcoreテスト構成の型検査成功。占有前の時刻判定のみ。Holder全体のビルド、実予約の書込・署名・送信・公開運転は未実証。
+
+### 89936686b8の役務時計モジュール型検査
+
+edge47/meta/mixed.logでキャッシュの異なるchallenge型が混在。edge46で使った依存構成に統一し、rustc 1.93.0でcoreを非テストライブラリとしてmetadata生成成功。edge47/worker.pyで実際のedge_review.rs全体とhandover_votes::currentを取り出し、このcoreとkaspa_coreのfingerprintから解決したlogを使いlib・test両構成で型検査成功。worker.log・deps.jsonに記録。kaspad全体の結合、実行および署名の検証は含まない。
