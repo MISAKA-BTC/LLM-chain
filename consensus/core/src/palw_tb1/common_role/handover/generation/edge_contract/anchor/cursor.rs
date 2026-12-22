@@ -58,6 +58,29 @@ pub(super) fn advance(
     }
 }
 
+/// Service clocks can finish before the paid transaction. Count only the
+/// remaining selected edges, with one read for the already pinned anchor.
+/// The next candidate must precede the exclusive Final end.
+pub(super) fn submission_parent(
+    (anchor, edge): (Id, u64),
+    tip: Id,
+    end: u64,
+    mut read: impl FnMut(Id) -> io::Result<Step>,
+) -> io::Result<u64> {
+    let mut budget = end.checked_sub(edge).and_then(|n| n.checked_sub(1)).ok_or_else(invalid)?;
+    if budget == 0 || anchor == [0; 64] {
+        return Err(invalid());
+    }
+    if tip == anchor {
+        return Ok(edge);
+    }
+    let relative = advance(Prior { carrier: anchor, child: None, base: 0 }, tip, |id| {
+        budget = budget.checked_sub(1).ok_or_else(invalid)?;
+        read(id)
+    })?;
+    edge.checked_add(relative).ok_or_else(invalid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +94,23 @@ mod tests {
             _ => return Err(io::ErrorKind::NotFound.into()),
         };
         Ok(Step { parent: [id[0] - 1; 64], blue, daa })
+    }
+
+    #[test]
+    fn paid_parent_after_service_cuts_uses_only_remaining_selected_headers() {
+        let at = ([1; 64], 500);
+        assert_eq!(submission_parent(at, [1; 64], 502, |_| panic!()).unwrap(), 500);
+        assert_eq!(submission_parent(at, [4; 64], 505, step).unwrap(), 503);
+        let mut reads = 0;
+        assert!(submission_parent(at, [4; 64], 504, |id| { reads += 1; step(id) }).is_err());
+        assert_eq!(reads, 3);
+        assert!(submission_parent(at, [5; 64], 509, step).is_err());
+        assert!(submission_parent(([1; 64], u64::MAX), [1; 64], u64::MAX, step).is_err());
+        assert!(submission_parent(([2; 64], 500), [4; 64], 509, |id| {
+            let mut h = step(id)?;
+            if id == [3; 64] { h.parent = [1; 64]; }
+            Ok(h)
+        }).is_err());
     }
 
     fn prior() -> Prior {

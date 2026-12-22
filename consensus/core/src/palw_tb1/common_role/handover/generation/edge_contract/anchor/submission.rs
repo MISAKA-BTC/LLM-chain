@@ -82,7 +82,12 @@ impl Projection {
             }
         }
         let parent = follow::Point {
-            edge: self.tip_edge.ok_or_else(invalid)?,
+            edge: super::cursor::submission_parent(
+                (self.service_cursor.0.as_bytes(), self.service_cursor.1),
+                self.receipt.selected.state_block.as_bytes(),
+                slots[2].end,
+                |bytes| super::selected_step(native, self.service_cursor.0, bytes),
+            )?,
             daa: self.receipt.selected.state_daa,
         };
         let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, limits).map_err(|_| invalid())?;

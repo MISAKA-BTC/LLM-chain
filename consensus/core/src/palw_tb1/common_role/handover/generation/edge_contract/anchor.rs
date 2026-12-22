@@ -363,8 +363,8 @@ pub struct Projection {
     paid_owner: Option<super::book::Id>,
     import_epoch: u64,
     follow_plan: Option<super::super::FollowPlan>,
-    // Unavailable if all clocks terminated before the selected tip.
-    tip_edge: Option<u64>,
+    // Last authenticated service edge, possibly before the paid submission.
+    service_cursor: (Hash64, u64),
 }
 
 /// Called outside the state reader. Use the same selected-parent
@@ -380,22 +380,24 @@ fn ordinal(
         return Err(invalid());
     }
     let prior = cursor::Prior { carrier: carrier.as_bytes(), child: child.map(|h| h.as_bytes()), base };
-    cursor::advance(prior, source.as_bytes(), |bytes| {
-        let id = Hash64::from_bytes(bytes);
-        let h = native.get_header(id).map_err(io::Error::other)?;
-        if h.hash != id || crate::hashing::header::hash(&h) != id {
-            return Err(invalid());
-        }
-        // Never require history behind the retained predecessor.
-        let parent = if id == carrier {
-            Hash64::default()
-        } else {
-            let parent = native.get_selected_parent_hash(id).map_err(io::Error::other)?;
-            if !h.direct_parents().contains(&parent) { return Err(invalid()); }
-            parent
-        };
-        Ok(cursor::Step { parent: parent.as_bytes(), blue: h.blue_score, daa: h.daa_score })
-    })
+    cursor::advance(prior, source.as_bytes(), |bytes| selected_step(native, carrier, bytes))
+}
+
+fn selected_step(native: &dyn ConsensusApi, carrier: Hash64, bytes: [u8; 64]) -> io::Result<cursor::Step> {
+    let id = Hash64::from_bytes(bytes);
+    let h = native.get_header(id).map_err(io::Error::other)?;
+    if h.hash != id || crate::hashing::header::hash(&h) != id {
+        return Err(invalid());
+    }
+    // Never require history behind the retained predecessor.
+    let parent = if id == carrier {
+        Hash64::default()
+    } else {
+        let parent = native.get_selected_parent_hash(id).map_err(io::Error::other)?;
+        if !h.direct_parents().contains(&parent) { return Err(invalid()); }
+        parent
+    };
+    Ok(cursor::Step { parent: parent.as_bytes(), blue: h.blue_score, daa: h.daa_score })
 }
 
 /// Rebuild the projection after a restart or reorg. The supplied base book
@@ -479,7 +481,7 @@ pub fn replay(
     }
     Ok(Projection {
         before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch,
-        follow_plan: rules.follow_plan, tip_edge: (parent == tip).then_some(edge),
+        follow_plan: rules.follow_plan, service_cursor: (parent, edge),
     })
 }
 
