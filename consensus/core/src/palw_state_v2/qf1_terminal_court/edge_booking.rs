@@ -550,6 +550,10 @@ impl Projection {
         let mut raw = None;
         native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
             if raw.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
+            // Recheck the same ledger-only obligations as native admission.
+            // The UTXO lock list alone does not cover supplier and award funds.
+            parent.tb1_edge_admission_open(selected.predecessor)?;
+            check_selected_inputs(parent, self.book(), selected.assignment, self.prior().prefix().base_edge, self.stored_terms()?)?;
             raw = Some(granted_row(parent, self, budget)?);
             Ok(())
         })?;

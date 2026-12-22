@@ -89,6 +89,7 @@ fn sign_once(
     action: Hash64,
     challenge: &Challenge,
     payer: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
+    may_create: bool,
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<[u8; MLDSA87_SIGNATURE_LEN]> {
     let intent = format!("edge-consent-{action}.intent");
@@ -96,7 +97,7 @@ fn sign_once(
     let saved = bounded_packet(&root.join(&signed), MLDSA87_SIGNATURE_LEN)?;
     let bytes = match bounded_packet(&root.join(&intent), 64)? {
         Some(digest) if digest == challenge.digest.as_byte_slice() => saved.ok_or_else(bad)?.try_into().map_err(|_| bad())?,
-        None if saved.is_none() => {
+        None if may_create && saved.is_none() => {
             check()?;
             super::super::retain_once(root, &intent, challenge.digest.as_byte_slice())?;
             check()?;
@@ -124,6 +125,7 @@ pub(super) fn prepare(
     id: Hash64,
     point: TransactionOutpoint,
     entry: &kaspa_consensus_core::tx::UtxoEntry,
+    new_payload_admission: bool,
     spent: &impl Fn(TransactionOutpoint) -> bool,
 ) -> io::Result<Option<Vec<u8>>> {
     if !carrier::enabled(&config.params, native.get_virtual_daa_score()) {
@@ -138,6 +140,10 @@ pub(super) fn prepare(
     }
     let clock = CandidateGuard::for_packet(carrier::TAG, native.palw_producer_read_generation_v1())?;
     let action = action_id(config.params.genesis.hash, assignment, name)?;
+    let retained = policy.has_reservation(action);
+    if !retained && !new_payload_admission {
+        return Ok(None);
+    }
     let mut inputs = vec![(point, entry.clone())];
     let mut seen = HashSet::from([point]);
     let mut priced = Vec::new();
@@ -189,9 +195,21 @@ pub(super) fn prepare(
     let check = || {
         clock.check(native)?;
         handover_votes::current(native, tip, import)?;
-        for (out, coin) in &inputs {
-            check_role_source(native, *out, coin, spent)?;
+        if native.is_consensus_in_transitional_ibd_state() || native.get_virtual_daa_score() != daa {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        // Snapshot the global lock list once per check, not once per input.
+        let locks = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
+        if locks.iter().any(|out| seen.contains(out))
+            || inputs.iter().any(|(out, coin)| {
+                spent(*out)
+                    || native.get_virtual_utxo_entry(*out).as_ref() != Some(coin)
+                    || native.palw_bond_payout_payload_v2(PalwBondKeyV2(*out)).is_some()
+            })
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        handover_votes::current(native, tip, import)?;
         clock.check(native)
     };
     check()?;
@@ -243,12 +261,12 @@ pub(super) fn prepare(
     };
     // Size the envelope without exposing a signature. On replay only the
     // exact durable signed packet can match the committed binding.
-    if !policy.has_reservation(action) {
+    if !retained {
         records.insert(0, booking(encode(&[0; MLDSA87_SIGNATURE_LEN])?)?);
         policy.check_booking_group(config, &records)?;
         records.remove(0);
     }
-    let signature = sign_once(root, action, &challenge, &fees.payer, check)?;
+    let signature = sign_once(root, action, &challenge, &fees.payer, !retained, check)?;
     let wire = encode(&signature)?;
     records.insert(0, booking(wire.clone())?);
     check()?;
@@ -289,8 +307,12 @@ mod tests {
             digest: Hash64::from_u64_word(2),
             payers: vec![kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice())],
         };
-        let run = |c: &Challenge| sign_once(dir.path(), action, c, &key, || Ok(()));
+        let run = |c: &Challenge| sign_once(dir.path(), action, c, &key, true, || Ok(()));
+        // Neither a drained policy nor loss of both journals permits signing.
+        let restore = || sign_once(dir.path(), action, &challenge, &key, false, || Ok(()));
+        assert!(restore().is_err());
         let first = run(&challenge).unwrap();
+        assert_eq!(restore().unwrap(), first);
         assert_eq!(run(&challenge).unwrap(), first);
         challenge.digest = Hash64::from_u64_word(3);
         assert!(run(&challenge).is_err());

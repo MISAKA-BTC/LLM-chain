@@ -1537,7 +1537,7 @@ impl Exchange {
             let packet = if let Some(id) = booking {
                 let protected = |p| spent(p) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(p));
                 let Some(wire) = edge_booking::prepare(fees, &self.root, config, native, tip, import,
-                    assignment, &name, id, point, &entry, &protected)? else { continue };
+                    assignment, &name, id, point, &entry, self.new_payload_admission, &protected)? else { continue };
                 wire
             } else if name == super::gc2::c1::FEE_NAME {
                 let Some(profile) = config.params.isolated_gc2_profile_at(head.daa_score).filter(|p| p.manifest().version == 2) else {
