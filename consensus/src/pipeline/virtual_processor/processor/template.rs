@@ -1282,7 +1282,7 @@ impl VirtualStateProcessor {
             work_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
-                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, marker_daa, kind, source, wire),
+                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, batch_point.blue_score, marker_daa, kind, source, wire),
             )?;
         }
 
@@ -1308,6 +1308,11 @@ impl VirtualStateProcessor {
                         || draw.check_reply_group(body, marker_daa).is_err()
                         || (has_consent && palw_bmr1_consent::verify(state, &draw, body).is_err())
                     {
+                        return Ok(false);
+                    }
+                    if !self.paid_follow_due(state, reference, batch_point.blue_score, marker_daa,
+                        kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14, None)
+                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))? {
                         return Ok(false);
                     }
                     if !state.gc2_known_conditional_slots() { return Ok(true); }

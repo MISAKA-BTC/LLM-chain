@@ -823,3 +823,12 @@ mod tests {
         assert!(super::super::scan_row(KEY, &mut wire).is_err());
     }
 }
+
+impl PalwChainStateV2 {
+    pub(crate) fn tb1_require_retained_batches(&self, prior: &Book, owners: [[u8; 64]; 2]) -> io::Result<()> {
+        let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
+        let raw = current(route)?.ok_or_else(invalid)?;
+        if !binding(route, raw)?.retains_batches(prior, owners) { return Err(invalid()); }
+        Ok(())
+    }
+}

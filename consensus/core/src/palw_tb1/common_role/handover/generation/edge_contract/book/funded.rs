@@ -118,6 +118,25 @@ mod tests {
     }
 
     #[test]
+    fn successor_must_preserve_both_batches_and_every_locked_input() {
+        let (prior, _, _) = fixture();
+        let mut live = prior.clone();
+        let owners = [ROLE, PAID];
+        assert!(live.retains_batches(&prior, owners));
+        assert!(!live.retains_batches(&prior, [ROLE, ROLE]));
+        for owner in owners {
+            let mut released = prior.clone();
+            released.release(owner).unwrap();
+            assert!(!released.retains_batches(&prior, owners));
+        }
+        live.owners.get_mut(&PAID).unwrap().as_mut().unwrap().slots[10].load[1] += 1;
+        assert!(!live.retains_batches(&prior, owners));
+        live = prior.clone();
+        live.coins.remove(&COINS[0]);
+        assert!(!live.retains_batches(&prior, owners));
+    }
+
+    #[test]
     fn retained_inputs_remain_exclusive_across_reload_and_undo() {
         let (mut book, _, _) = fixture();
         let before = book.encode();
@@ -220,5 +239,15 @@ mod tests {
         let mut unindexed = book;
         assert!(unindexed.coins.remove(&COINS[1]));
         assert!(unindexed.funded_follow_on(ROLE, BASE, terms, PAID).is_err());
+    }
+}
+
+impl Book {
+    pub(crate) fn retains_batches(&self, prior: &Book, owners: [Id; 2]) -> bool {
+        owners[0] != owners[1] && self.exclusive_marker_limit() && owners.into_iter().all(|owner| {
+            let Some(Some(batch)) = prior.owners.get(&owner) else { return false };
+            self.owners.get(&owner).and_then(Option::as_ref) == Some(batch)
+                && batch.coins.iter().all(|coin| self.coins.contains(coin))
+        })
     }
 }

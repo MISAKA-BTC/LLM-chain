@@ -3242,6 +3242,11 @@ impl VirtualStateProcessor {
             return Ok(Some(Qf1TerminalUpdate::PanelMismatch(notice)));
         }
         if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, &candidate) {
+            if !self.paid_follow_due(state, source.reference, candidate.header.blue_score, candidate.header.daa_score,
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14, None)
+                .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+                return Ok(None);
+            }
             return Ok(Some(Qf1TerminalUpdate::PanelApproval(approval)));
         }
         let case = Qf1TerminalCarrier::filing_from_block(&candidate);
@@ -3409,6 +3414,11 @@ impl VirtualStateProcessor {
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
         use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::qf1_work_carrier::{final_from_disclosure, WorkError}};
+        if !self.paid_follow_due(state, source.reference, candidate.header.blue_score, daa,
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::Final, Some(&close))
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+            return Ok(None);
+        }
         match final_from_disclosure(&self.palw_network_domain_v2().as_bytes(), state, parent, point, source, &close, &original, wire, self.native_redemption_params_v33.palw_current_protocol_cut()) {
             Ok(update) => Ok(update),
             Err(NativeDecodeErrorV1::Resource(why)) => Err(PalwLocalTransitionFaultV1::Resource(why)),

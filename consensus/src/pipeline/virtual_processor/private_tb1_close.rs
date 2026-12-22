@@ -407,6 +407,37 @@ impl VirtualStateProcessor {
         result
     }
 
+    /// Applies only to claims backed by a selected-edge Joint. Never use
+    /// an untrusted replacement close to switch out of a booked duty.
+    pub(crate) fn paid_follow_due(
+        &self, state: &PalwChainStateV2,
+        job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        blue: u64, daa: u64,
+        stage: kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage,
+        body: Option<&Block>,
+    ) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close;
+        let id = state.qf1_source_close(job.claim).unwrap_or(job.close);
+        let Some(row) = state.tb1_exec_close_receipt(id) else { return Ok(true) };
+        if !state.tb1_common_prepared_epoch(row.preparation)?.is_some_and(|e| e.has_selected_joint()) {
+            return Ok(true);
+        }
+        if id != job.close { return Ok(false); }
+        let retained;
+        let close = if let Some(block) = body { block } else {
+            retained = self.qf1_source_block_at(state, id).map_err(std::io::Error::other)?;
+            &retained
+        };
+        if close.hash() != id { return Ok(false); }
+        match paid_close::scheduled(&self.native_redemption_params_v33, state, &CloseHistory(self, Some(state)),
+            close, job.claim, job.slot, blue, daa, stage) {
+            Ok(paid_close::Timing::Due(_)) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) fn with_carrier_history<T>(&self, state: &PalwChainStateV2, read: impl FnOnce(&dyn ConsensusApi) -> T) -> T {
         read(&CloseHistory(self, Some(state)))
     }

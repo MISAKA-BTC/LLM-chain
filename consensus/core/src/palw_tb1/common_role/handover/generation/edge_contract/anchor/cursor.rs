@@ -202,35 +202,83 @@ mod tests {
         }
     }
 }
-/// Resolve a receipt and its direct observer in the same bounded walk as
-/// the candidate parent. The accepting child occupies base, not base + 1.
-pub(super) fn observed_at(
-    prior: Prior, tip: Id, carrier: Id, end: u64, mut read: impl FnMut(Id) -> io::Result<Step>,
-) -> io::Result<[(u64, u64); 3]> {
+/// Resolve up to four receipts and their immediate observers in a single
+/// bounded reverse walk. No allocation proportional to the history length.
+/// The accepting child occupies base. Blue never determines distance.
+type Point = (u64, u64);
+pub(super) fn witnesses<const N: usize>(
+    prior: Prior, tip: Id, carriers: [Id; N], end: u64, mut read: impl FnMut(Id) -> io::Result<Step>,
+) -> io::Result<([[Point; 2]; N], Point)> {
     let child = prior.child.ok_or_else(invalid)?;
     let mut left = end.checked_sub(prior.base).ok_or_else(invalid)?;
-    if left > 1_000_000 || carrier == prior.carrier || carrier == child || carrier == tip {
+    if !(1..=4).contains(&N) || left > 1_000_000 || carriers.iter().enumerate().any(|(i, id)| {
+        [prior.carrier, child, tip, [0; 64]].contains(id) || carriers[..i].contains(id)
+    }) {
         return Err(invalid());
     }
     let mut tip_daa = None;
     let mut previous = None;
-    let mut observed = None;
+    let mut observed = [None; N];
+    let mut depth = 0;
     let base = prior.base;
     let (distance, _) = advance(Prior { base: 0, ..prior }, tip, |id| {
         left = left.checked_sub(1).ok_or_else(invalid)?;
         let step = read(id)?;
         tip_daa.get_or_insert(step.daa);
-        if id == carrier {
-            observed = Some((step.daa, previous.ok_or_else(invalid)?));
+        if let Some(i) = carriers.iter().position(|carrier| *carrier == id) {
+            observed[i] = Some((step.daa, previous.ok_or_else(invalid)?, depth));
         }
-        previous = Some((step.daa, left));
+        previous = Some(step.daa);
+        depth += 1;
         Ok(step)
     })?;
     let parent = base.checked_add(distance - 1).ok_or_else(invalid)?;
-    let (included, (observer, index)) = observed.ok_or_else(invalid)?;
-    let at = index.checked_sub(left).and_then(|n| n.checked_sub(2))
-        .and_then(|n| base.checked_add(n)).ok_or_else(invalid)?;
-    Ok([(at, included), (at + 1, observer), (parent, tip_daa.ok_or_else(invalid)?)])
+    let mut receipts = [[(0, 0); 2]; N];
+    let mut last = base;
+    for (pair, entry) in receipts.iter_mut().zip(observed) {
+        let (included, observer, depth) = entry.ok_or_else(invalid)?;
+        let at = parent.checked_sub(depth).ok_or_else(invalid)?;
+        if at <= last || at >= parent { return Err(invalid()); }
+        *pair = [(at, included), (at + 1, observer)];
+        last = at;
+    }
+    Ok((receipts, (parent, tip_daa.ok_or_else(invalid)?)))
+}
+
+pub(super) fn observed_at(
+    prior: Prior, tip: Id, carrier: Id, end: u64, read: impl FnMut(Id) -> io::Result<Step>,
+) -> io::Result<[Point; 3]> {
+    let ([[included, observed]], parent) = witnesses(prior, tip, [carrier], end, read)?;
+    Ok([included, observed, parent])
+}
+
+#[cfg(test)]
+#[test]
+fn final_reads_all_receipts_once_and_rejects_an_orphan_or_reordering() {
+    let walk = |ids: [u8; 4], alternate| {
+        let mut reads = 0;
+        let result = witnesses(
+            Prior { carrier: [1; 64], child: Some([2; 64]), base: 400 },
+            [12; 64], ids.map(|id| [id; 64]), 412,
+            |id| {
+                reads += 1;
+                let n = id[0];
+                let previous = if alternate && n == 8 { 6 } else { n - 1 };
+                Ok(Step { parent: [previous; 64], blue: 500 * u64::from(n), daa: u64::from(n / 3) })
+            },
+        );
+        (reads, result)
+    };
+    let (count, result) = walk([3, 5, 7, 11], false);
+    assert_eq!(count, 12);
+    assert_eq!(result.unwrap(), ([
+        [(401, 1), (402, 1)], [(403, 1), (404, 2)],
+        [(405, 2), (406, 2)], [(409, 3), (410, 4)],
+    ], (410, 4)));
+    for ids in [[3, 5, 7, 12], [3, 5, 5, 9], [3, 7, 5, 9], [3, 5, 7, 13]] {
+        assert!(walk(ids, false).1.is_err());
+    }
+    assert!(walk([3, 5, 7, 11], true).1.is_err());
 }
 
 #[cfg(test)]

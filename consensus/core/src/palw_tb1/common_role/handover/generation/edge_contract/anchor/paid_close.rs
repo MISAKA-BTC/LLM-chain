@@ -125,7 +125,75 @@ pub(in crate::palw_tb1) fn original(
     daa: u64,
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
 ) -> io::Result<u64> {
-    use super::super::follow::{self, Limits, Point, Receipt, Seen, Stage};
+    review_stage(params, state, native, epoch, close, blue, daa, registration, None)?
+        .ok_or_else(|| io::ErrorKind::WouldBlock.into())
+}
+
+use super::super::follow::{self, Limits, Point, Receipt, Seen, Stage};
+use crate::palw_tb1::panel_reply_carrier::PanelReplayDuty;
+
+struct Later {
+    draw: PanelReplayDuty,
+    approval: Option<Hash64>,
+    hard_end: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timing {
+    Legacy,
+    BeforeSlot,
+    Due(u64),
+}
+
+/// The first accepted approval and Final alone use their respective slots.
+/// Timing never discharges an existing duty or
+/// replaces the signed G14 reply, work, challenge and settlement checks.
+#[allow(clippy::too_many_arguments)]
+pub fn scheduled(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    close: &crate::block::Block,
+    claim: Hash64,
+    slot: u64,
+    blue: u64,
+    daa: u64,
+    stage: Stage,
+) -> io::Result<Timing> {
+    let id = close.hash();
+    let Some(row) = state.tb1_exec_close_receipt(id) else { return Ok(Timing::Legacy) };
+    let Some(epoch) = state.tb1_common_prepared_epoch(row.preparation)?.filter(|e| e.has_selected_joint()) else {
+        return Ok(Timing::Legacy);
+    };
+    let parent = state.last_point().ok_or_else(invalid)?;
+    let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let draw = state.qf1_bound_panel_draw(chain.as_bytes(), claim, parent.block).ok_or_else(invalid)?;
+    let approval = state.qf1_panel_approval_block(claim);
+    if stage == Stage::Original || (stage == Stage::Final) != approval.is_some()
+        || state.qf1_original_receipt(claim) != Some((draw.original_block, draw.deadline))
+        || !state.qf1_panel_intake_slot_matches(id, slot, claim, draw.original_block)
+        || state.qf1_source_close(claim).is_some_and(|c| c != id)
+    {
+        return Err(invalid());
+    }
+    let (_, registration, _) = state.execution_registration(close, slot)?;
+    let later = Later { draw, approval, hard_end: state.qf1_hard_end(claim).ok_or_else(invalid)? };
+    review_stage(params, state, native, &epoch, id, blue, daa, &registration, Some(later))
+        .map(|edge| edge.map_or(Timing::BeforeSlot, Timing::Due))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn review_stage(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    close: Hash64,
+    blue: u64,
+    daa: u64,
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    later: Option<Later>,
+) -> io::Result<Option<u64>> {
     let parent = state.last_point().ok_or_else(invalid)?;
     let accepted = state.tb1_exec_close_receipt(close).ok_or_else(invalid)?;
     let certificate = state.tb1_exec_certificate(close).ok_or_else(invalid)?.certificate();
@@ -137,8 +205,22 @@ pub(in crate::palw_tb1) fn original(
         return Err(invalid());
     }
     receipt::check_edge_origin(params, state, epoch, blue, daa)?;
-    let (ids, base, book, terms, _) = state.tb1_edge_replay_input(epoch.assignment)
-        .map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { invalid() } else { e })?;
+    let assignment = epoch.assignment;
+    let (ids, base, book, terms, _) = match state.tb1_edge_replay_input(assignment) {
+        Ok(row) => row,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            // A later ROLE may have become current. Read the exact booking
+            // that authorized Original, then check both batches are still
+            // present unchanged in the current cumulative book.
+            let original = later.as_ref().ok_or_else(invalid)?.draw.original_block;
+            let at = native.get_selected_parent_hash(original).map_err(io::Error::other)?;
+            let row = super::initial::at(native, parent.block, at, |prior| prior.tb1_edge_replay_input(assignment))?;
+            let owner = row.3.paid.ok_or_else(invalid)?.0;
+            state.tb1_require_retained_batches(&row.2, [assignment.as_bytes(), owner])?;
+            row
+        }
+        Err(e) => return Err(e),
+    };
     let (owner, exec, panel) = terms.paid.ok_or_else(invalid)?;
     let (slots, _) = book.funded_follow_on(epoch.assignment.as_bytes(), base, terms, owner)?;
     let post = registration.post_final.ok_or_else(invalid)?;
@@ -152,29 +234,52 @@ pub(in crate::palw_tb1) fn original(
     {
         return Err(invalid());
     }
-    let [included, observed, tip] = cursor::observed_at(
-        cursor::Prior { carrier: ids[2].as_bytes(), child: Some(ids[3].as_bytes()), base },
-        parent.block.as_bytes(), certificate.as_bytes(), slots[0].end,
-        |bytes| selected_step(native, ids[2], bytes),
-    )?;
-    if included.1 < registration.open_daa || tip.1 != parent.daa_score {
+    let prior = cursor::Prior { carrier: ids[2].as_bytes(), child: Some(ids[3].as_bytes()), base };
+    let tip = parent.block.as_bytes();
+    let read = |bytes| selected_step(native, ids[2], bytes);
+    let point = |(edge, daa)| Point { edge, daa };
+    let receipt = |[included, observed]| Receipt { included: point(included), observed: point(observed) };
+    let exec_id = certificate.as_bytes();
+    let (stage, tip, seen, draw_end, hard_end) = if let Some(later) = later {
+        let original = later.draw.original_block.as_bytes();
+        let panel = later.draw.certificate.as_bytes();
+        let (stage, tip, [exec, source, publication], g14) = match later.approval {
+            Some(id) => {
+                let ([a, b, c, d], tip) = cursor::witnesses(prior, tip, [exec_id, original, panel, id.as_bytes()], slots[2].end, read)?;
+                (Stage::Final, tip, [a, b, c], Some(receipt(d)))
+            }
+            None => {
+                let (rows, tip) = cursor::witnesses(prior, tip, [exec_id, original, panel], slots[1].end, read)?;
+                (Stage::G14, tip, rows, None)
+            }
+        };
+        let seen = Seen {
+            exec_certificate: receipt(exec), original: Some(receipt(source)),
+            panel_certificate: Some(receipt(publication)), g14, final_receipt: None,
+        };
+        (stage, tip, seen, later.draw.deadline, Some(later.hard_end))
+    } else {
+        let [included, observed, tip] = cursor::observed_at(prior, tip, exec_id, slots[0].end, read)?;
+        let seen = Seen {
+            exec_certificate: receipt([included, observed]),
+            original: None, panel_certificate: None, g14: None, final_receipt: None,
+        };
+        (Stage::Original, tip, seen, end, None)
+    };
+    if seen.exec_certificate.included.daa < registration.open_daa || tip.1 != parent.daa_score {
         return Err(invalid());
     }
-    let point = |(edge, daa)| Point { edge, daa };
-    let seen = Seen {
-        exec_certificate: Receipt { included: point(included), observed: point(observed) },
-        original: None, panel_certificate: None, g14: None, final_receipt: None,
-    };
     let window = |i: usize, service: super::super::Service| {
         let round = &epoch.plan.rounds[i];
         (round.release_from_daa.max(service.lane.release_daa), round.deadline_exclusive_daa.min(service.lane.end_daa))
     };
     let limits = Limits {
         exec: window(0, exec), panel: window(1, panel),
-        original_end: end, draw_end: end, hard_end: None, last_final: post.last_final_daa, final_end: end,
+        original_end: end, draw_end, hard_end, last_final: post.last_final_daa, final_end: end,
     }.registered(post.last_final_daa, end, quote.deadline).map_err(|_| invalid())?;
-    follow::check(&slots, Stage::Original, point(tip), daa, false, &seen, &limits).map_err(|e| match e {
-        follow::Error::BeforeSlot => io::ErrorKind::WouldBlock.into(),
-        _ => invalid(),
-    })
+    match follow::check(&slots, stage, point(tip), daa, false, &seen, &limits) {
+        Ok(edge) => Ok(Some(edge)),
+        Err(follow::Error::BeforeSlot) => Ok(None),
+        Err(_) => Err(invalid()),
+    }
 }
