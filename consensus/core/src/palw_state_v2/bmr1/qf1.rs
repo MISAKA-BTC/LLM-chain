@@ -1192,7 +1192,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::FastCyclePublication(_)
         | Qf1TerminalUpdate::FastExecClose(_)
         | Qf1TerminalUpdate::CommonHandover(..) | Qf1TerminalUpdate::CommonReleaseConflict(_)
-        | Qf1TerminalUpdate::CommonRoleAssignment(..) | Qf1TerminalUpdate::CommonJointReady(..)
+        | Qf1TerminalUpdate::CommonRoleAssignment(..) | Qf1TerminalUpdate::CommonJointReady(..) | Qf1TerminalUpdate::SelectedJoint(_)
         | Qf1TerminalUpdate::HolderLeaseOpen(_) | Qf1TerminalUpdate::HolderLeaseExpire(_))
 }
 

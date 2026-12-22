@@ -1,6 +1,5 @@
-//! Read-only Joint candidate for the inactive selected-edge contract.
-//! The accepted child below observes CHO. This cannot create or replace a
-//! Joint transaction, its acceptance receipt, a signature or a paid grant.
+//! Joint candidates are reconstructed from both signed VSS transcripts.
+//! A live preview alone never creates an accepted receipt.
 
 use super::super::{Header, Service, Status, book::Book, cuts::Cuts};
 use super::{Projection, stable};
@@ -127,40 +126,50 @@ impl Projection {
         if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        let epoch = super::initial::at(native, tip, tip, |state| self.joint_epoch(state))?;
+        let joint = self.resolve_joint(native, &epoch, s.state_daa)?;
+        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(joint)
+    }
+
+    fn joint_epoch(&self, state: &crate::palw_state_v2::PalwChainStateV2) -> io::Result<CommonVssEpoch> {
+        let s = self.receipt.selected;
+        let tip = s.state_block;
+        if state.last_point().is_none_or(|p| (p.block, p.blue_score, p.daa_score) != (tip, s.state_blue, s.state_daa))
+            || state.state_root() != s.state_root
+            || state.tb1_common_joint_ready(s.assignment)?.is_some()
+        {
+            return Err(invalid());
+        }
+        let row = state.tb1_stage_reservation(s.assignment)?.ok_or_else(invalid)?;
+        let current = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+        if current.assignment != s.assignment
+            || current.epoch_number != s.generation
+            || current.activated_at != s.handover_block
+            || current.authority_id != Some(s.authority)
+            || current.capacity_policy != Some(row.policy)
+            || row.assignment != s.assignment
+            || row.id() != s.reservation
+        {
+            return Err(invalid());
+        }
+        state.tb1_reopen_edge_booking(self)?;
+        Ok(current)
+    }
+
+    fn resolve_joint(&self, native: &dyn ConsensusApi, epoch: &CommonVssEpoch, daa: u64) -> io::Result<ObservedJoint> {
+        let s = self.receipt.selected;
         let cuts = self.progress.paid.as_ref().map_err(|_| invalid())?.as_ref().ok_or_else(invalid)?;
         let [Some(exec), Some(panel), Some(_)] = self.terms else { return Err(invalid()) };
-        check_room(cuts, exec, s.state_daa)?;
+        check_room(cuts, exec, daa)?;
         let headers = [phases(&cuts[0])?, phases(&cuts[1])?];
-        let mut epoch = None;
-        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-            if epoch.is_some()
-                || state.last_point().is_none_or(|p| (p.block, p.blue_score, p.daa_score) != (tip, s.state_blue, s.state_daa))
-                || state.state_root() != s.state_root
-                || state.tb1_common_joint_ready(s.assignment)?.is_some()
-            {
-                return Err(invalid());
-            }
-            let row = state.tb1_stage_reservation(s.assignment)?.ok_or_else(invalid)?;
-            let current = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
-            if current.assignment != s.assignment
-                || current.epoch_number != s.generation
-                || current.activated_at != s.handover_block
-                || current.authority_id != Some(s.authority)
-                || current.capacity_policy != Some(row.policy)
-                || row.assignment != s.assignment
-                || row.id() != s.reservation
-            {
-                return Err(invalid());
-            }
-            epoch = Some(current);
-            Ok(())
-        })?;
-        let epoch = epoch.ok_or_else(invalid)?;
         let resolve = |purpose: RecoveryPurpose, service: Service| {
             let round = self.round(purpose)?;
             let positions = headers[purpose.ordinal() as usize];
             let span = service.lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-            let ready = review_edge_ready(native, &epoch, purpose, round, positions, span)?;
+            let ready = review_edge_ready(native, epoch, purpose, round, positions, span)?;
             retain(round, positions, ready)
         };
         let joint = ObservedJoint {
@@ -171,9 +180,6 @@ impl Projection {
             booking: booking(&self.book),
             rounds: [resolve(RecoveryPurpose::Exec, exec)?, resolve(RecoveryPurpose::Panel, panel)?],
         };
-        if stable(native, tip)? != self.import_epoch.ok_or_else(invalid)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         Ok(joint)
     }
 
@@ -182,6 +188,146 @@ impl Projection {
             return Err(invalid());
         }
         Ok(())
+    }
+}
+
+use crate::{
+    config::params::Params,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::{
+        common_role::handover::generation::receipt,
+        qualification::QualifiedExecPanel,
+        vss_public::successor_ready::{JointReadyReceipt, RetainedReadyCut},
+    },
+};
+
+/// Same 72-byte carrier budget as JRD02; never accept its assignment-only signature.
+pub const TAG: &[u8; 8] = b"TB1JRD03";
+
+impl ObservedJoint {
+    pub fn payload(&self) -> Vec<u8> {
+        [TAG.as_slice(), self.commitment().as_byte_slice()].concat()
+    }
+    pub fn ready_blue(&self) -> u64 {
+        self.rounds[0].phases[4].blue.max(self.rounds[1].phases[4].blue)
+    }
+    fn retained(&self, block: Hash64, parent: Hash64) -> JointReadyReceipt {
+        let rounds = self.rounds.each_ref().map(|r| RetainedReadyCut {
+            round: r.round,
+            cut: Hash64::from_bytes(r.phases[4].block),
+            ends: r.ends.map(|end| end.map(|e| (Hash64::from_bytes(e.transcript_root), Hash64::from_bytes(e.end_anchor)))),
+            holder_masks: r.masks,
+        });
+        JointReadyReceipt { block, parent, plan: self.assignment, rounds }
+    }
+}
+
+impl Projection {
+    fn check_joint_child(&self, blue: u64, daa: u64) -> io::Result<()> {
+        let s = self.receipt.selected;
+        let edges = self.service_cursor.1.checked_sub(self.before.prefix().base_edge).ok_or_else(invalid)?;
+        if self.service_cursor.0 != s.state_block
+            || self.admission_generation.is_some()
+            || !self.book.contains(s.assignment.as_bytes())
+        {
+            return Err(invalid());
+        }
+        let next = self.progress.preview(edges, s.state_block.as_bytes(), blue, daa).map_err(|_| invalid())?;
+        joint_slot(next)
+    }
+
+    /// Bind the fee decision to the same parent, candidate clocks and import.
+    pub fn joint_for_signing(&self, native: &dyn ConsensusApi, params: &Params, blue: u64, daa: u64) -> io::Result<ObservedJoint> {
+        self.check_view(native)?;
+        self.check_joint_child(blue, daa)?;
+        let tip = self.receipt.selected.state_block;
+        let epoch = super::initial::at(native, tip, tip, |state| {
+            let epoch = self.joint_epoch(state)?;
+            receipt::check_joint_origin(params, state, &epoch, blue, daa)?;
+            Ok(epoch)
+        })?;
+        let joint = self.resolve_joint(native, &epoch, daa)?;
+        self.check_view(native)?;
+        if native.palw_tb1_candidate_clock(tip)? != (blue, daa)
+            || !native.palw_producer_view_current_v1(tip, daa, self.import_epoch.ok_or_else(invalid)?)
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(joint)
+    }
+}
+
+fn joint_slot(next: [Option<Status>; 3]) -> io::Result<()> {
+    if next[0] != Some(Status::Pending) || next[1] != Some(Status::Pending) || next[2] == Some(Status::TimingOnly) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Recomputed on a literal parent for both template and acceptance. This
+/// reader never consults the local producer's preferred tip or import epoch.
+pub fn at_parent(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    blue: u64,
+    daa: u64,
+) -> io::Result<ObservedJoint> {
+    if state.last_point().is_none_or(|p| p.block != parent) {
+        return Err(invalid());
+    }
+    let epoch = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+    receipt::check_joint_origin(params, state, &epoch, blue, daa)?;
+    let projection = super::role_lock::replay_parent(params, state, native, epoch.assignment, true)?;
+    projection.check_joint_child(blue, daa)?;
+    let epoch = projection.joint_epoch(state)?;
+    projection.resolve_joint(native, &epoch, daa)
+}
+
+#[derive(Clone)]
+pub struct CheckedJoint {
+    ready: JointReadyReceipt,
+    marker: Hash64,
+    root: Hash64,
+    blue: u64,
+    daa: u64,
+}
+
+impl CheckedJoint {
+    pub fn verify(
+        params: &Params,
+        state: &PalwChainStateV2,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        candidate: &crate::header::Header,
+        payload: &[u8],
+    ) -> io::Result<Self> {
+        let observed = at_parent(params, state, native, parent, candidate.blue_score, candidate.daa_score)?;
+        if payload != observed.payload() {
+            return Err(invalid());
+        }
+        let ready = observed.retained(candidate.hash, parent);
+        let mut epoch = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+        epoch.bind_paid_cuts(&ready)?;
+        let marker = Hash64::from_bytes(QualifiedExecPanel::from_common_ready(state, &epoch, &ready)?.commitment());
+        Ok(Self { ready, marker, root: state.state_root(), blue: candidate.blue_score, daa: candidate.daa_score })
+    }
+    pub fn marker(&self) -> Hash64 {
+        self.marker
+    }
+    pub(crate) fn check_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        if self.root != state.state_root() || state.last_point().map(|p| p.block) != Some(self.ready.parent) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    pub(crate) fn take(self, epoch: &mut CommonVssEpoch, blue: u64, daa: u64) -> io::Result<(Box<JointReadyReceipt>, Hash64)> {
+        if (blue, daa) != (self.blue, self.daa) {
+            return Err(invalid());
+        }
+        epoch.bind_paid_cuts(&self.ready)?;
+        Ok((Box::new(self.ready), self.marker))
     }
 }
 
@@ -266,6 +412,18 @@ mod tests {
     }
 
     #[test]
+    fn joint_never_uses_an_exclusive_freeze_or_a_lost_paid_lane() {
+        let p = Some(Status::Pending);
+        let f = Some(Status::TimingOnly);
+        assert!(joint_slot([p, p, None]).is_ok());
+        assert!(joint_slot([p, p, p]).is_ok());
+        assert!(joint_slot([p, p, f]).is_err());
+        assert!(joint_slot([f, p, None]).is_err());
+        assert!(joint_slot([p, None, None]).is_err());
+        assert!(joint_slot([p, Some(Status::Expired), None]).is_err());
+    }
+
+    #[test]
     fn commitment_binds_both_observations_and_the_funded_book() {
         let id = Hash64::from_u64_word;
         let cut = |i| retain(id(i), [1, 2, 3, 4, 5].map(h), fixture(id(i))).unwrap();
@@ -280,9 +438,19 @@ mod tests {
             booking: booking(&book),
             rounds: [cut(10), cut(11)],
         };
+        let wire = joint.payload();
+        assert_eq!(wire.len(), 72);
+        assert_eq!(wire.get(..8), Some(TAG.as_slice()));
+        let stored = joint.retained(id(100), id(99));
+        assert_eq!(stored.rounds[0].round, id(10));
+        assert_eq!(stored.rounds[1].round, id(11));
+        assert_eq!(stored.rounds[0].cut, Hash64::from_bytes(h(5).block));
+        assert_eq!(stored.rounds[0].holder_masks, joint.rounds[0].masks);
+        assert_eq!(stored.rounds[1].qualified_ends().count(), joint.rounds[1].masks.iter().filter(|m| m.count_ones() >= 3).count());
         let changed = |f: fn(&mut ObservedJoint)| {
             let mut other = joint.clone();
             f(&mut other);
+            assert_ne!(wire, other.payload());
             assert_ne!(joint.commitment(), other.commitment());
         };
         changed(|j| j.rounds.swap(0, 1));

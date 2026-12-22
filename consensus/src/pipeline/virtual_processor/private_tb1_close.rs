@@ -1,5 +1,6 @@
 //! Branch-owned TB1 preparation, close and certificate admission. Private publications without a native
 //! preparation remain readable by the legacy off-chain observer.
+use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint;
 use super::{VirtualStateProcessor, processor::PalwLocalTransitionFaultV1};
 use crate::{
     errors::RuleError,
@@ -626,7 +627,20 @@ impl VirtualStateProcessor {
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa) {
             let mut controls = template.block.transactions.iter()
                 .filter(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE);
-            if let Some(id) = controls.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG)) {
+            let control = controls.next();
+            if let Some(tx)=control.filter(|t|t.payload.starts_with(observed_joint::TAG)) {
+                if controls.next().is_some() {return Ok(());}
+                let parent=template.selected_parent_hash;
+                let state=self.tb1_template_parent_state(parent)?;
+                match observed_joint::CheckedJoint::verify(&self.native_redemption_params_v33,&state,&CloseHistory(self,Some(&state)),
+                    parent,&template.block.header,&tx.payload) {
+                    Ok(row)=>template.miner_data.extra_data.extend_from_slice(row.marker().as_byte_slice()),
+                    Err(e) if matches!(e.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::TimedOut)=>(),
+                    Err(_)=>return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+                }
+                return Ok(());
+            }
+            if let Some(id) = control.and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG)) {
                 if controls.next().is_some() { return Ok(()); }
                 let parent = template.selected_parent_hash;
                 let state = self.tb1_template_parent_state(parent)?;
@@ -1447,7 +1461,18 @@ impl VirtualStateProcessor {
                 }), Box::new(allocation), authorization)));
             }
             let mut lifecycle = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
-            if let Some(assignment) = lifecycle.next().and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG))
+            let first = lifecycle.next();
+            if let Some(tx)=first.filter(|t|t.payload.starts_with(observed_joint::TAG)) {
+                if lifecycle.next().is_some() || tx.inputs.is_empty() || tx.payload.len()!=72 { return Ok(None); }
+                let Some(marker)=candidate.transactions.first().filter(|tx|tx.is_coinbase())
+                    .and_then(|tx|coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker) else {return Ok(None)};
+                let Some(checked)=private_tb1_evidence_result(observed_joint::CheckedJoint::verify(
+                    &self.native_redemption_params_v33,state,&CloseHistory(self,Some(state)),parent,&candidate.header,&tx.payload))?
+                    else {return Ok(None)};
+                if marker!=checked.marker().as_bytes(){return Ok(None);}
+                return Ok(Some(Qf1TerminalUpdate::SelectedJoint(Box::new(checked))));
+            }
+            if let Some(assignment) = first.and_then(|tx| tx.payload.strip_prefix(COMMON_JOINT_TAG))
                 && lifecycle.next().is_none()
             {
                 let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);

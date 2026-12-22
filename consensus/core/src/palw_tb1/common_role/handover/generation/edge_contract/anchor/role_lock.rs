@@ -16,11 +16,22 @@ pub fn applies(params: &Params, state: &PalwChainStateV2, source: &RoleSource) -
     Ok(state.tb1_generation_decision(source.plan_id())?.is_some_and(|d| d.rules == rules.id()))
 }
 
-fn pinned(params: &Params, state: &PalwChainStateV2, native: &dyn ConsensusApi, assignment: Hash64) -> io::Result<Projection> {
+pub(super) fn replay_parent(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    assignment: Hash64,
+    paid_joint: bool,
+) -> io::Result<Projection> {
     let tip = state.last_point().ok_or_else(invalid)?.block;
     let (fields, base_edge, saved, terms, charge) =
         state.tb1_edge_replay_input(assignment).map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { invalid() } else { e })?;
-    let bound = terms.role.lane.max_edges;
+    let bound = if paid_joint {
+        let (_, exec, _) = terms.paid.ok_or_else(invalid)?;
+        exec.first_freeze.checked_sub(2).ok_or_else(invalid)?
+    } else {
+        terms.role.lane.max_edges
+    };
     if bound == 0 || bound > 1_000_000 {
         return Err(invalid());
     }
@@ -100,7 +111,7 @@ pub fn template_cut(
     {
         return Err(invalid());
     }
-    let projection = pinned(params, state, native, source.plan_id())?;
+    let projection = replay_parent(params, state, native, source.plan_id(), false)?;
     let ready = ready_at(&projection, native, &source, blue, daa)?;
     if ready.qualified_dealers().count() < 3 {
         return Err(invalid());
@@ -136,7 +147,7 @@ impl Checked {
         {
             return Err(invalid());
         }
-        let projection = pinned(params, state, native, source.plan_id())?;
+        let projection = replay_parent(params, state, native, source.plan_id(), false)?;
         let ready = ready_at(&projection, native, &source, blue, daa)?;
         if expected_cut != ready.cut {
             return Err(invalid());

@@ -541,10 +541,18 @@ fn check_funded_ready(root: &Path, duty: Option<(Hash64, usize)>, packet: &[u8])
 fn common_control_required(name: &str, payload: &[u8]) -> bool {
     name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !payload.starts_with(b"TB1CRA01"))
 }
-fn common_publication_ready(native: &dyn ConsensusApi, tip: Hash64, name: &str, tx: &Transaction) -> io::Result<bool> {
+fn common_publication_ready(config:&Config, native: &dyn ConsensusApi, tip: Hash64, name: &str, tx: &Transaction) -> io::Result<bool> {
     if name == "joint-ready.packet" {
         use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(false); };
+        if let Some(view)=native.palw_tb1_edge_projection(tip,epoch.assignment)? {
+            let (blue,daa)=native.palw_tb1_candidate_clock(tip)?;
+            let joint=view.joint_for_signing(native,&config.params,blue,daa)?;
+            if tx.payload!=joint.payload() || !joint_fee::edge_unpaid(native,tip,joint.commitment(),joint.ready_blue())? {
+                return Ok(false);
+            }
+            return misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native,tip,tx);
+        }
         let [exec, panel, _] = &epoch.plan.rounds;
         let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
         if tx.payload.strip_prefix(COMMON_JOINT_TAG) != Some(epoch.assignment.as_byte_slice())
@@ -1862,7 +1870,7 @@ impl Exchange {
             if name == "epoch-start.packet" {
                 clock.recheck_start(native, &prepared.unsigned_transaction().payload, &tx.payload)?;
             }
-            if !common_publication_ready(native, tip, &name, &tx)? {
+            if !common_publication_ready(config, native, tip, &name, &tx)? {
                 continue;
             }
             handover_votes::current(native, tip, import)?;
@@ -1890,6 +1898,7 @@ impl CandidateGuard {
             b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
             common_keys::TAG, common_keys::SPLIT_TAG, common_keys::EVENT_TAG, common_keys::SCHEDULE_TAG,
             ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG,
+            handover::generation::edge_contract::anchor::observed_joint::TAG,
             kaspa_consensus_core::palw_minimal_review_v1::APPROVAL_TAG]
             .iter().any(|tag| packet.starts_with(*tag));
         if !clock_bound { return Ok(Self(None)); }
@@ -1996,7 +2005,7 @@ mod tests {
     #[test]
     fn clock_bound_fee_needs_publication_generation() {
         for tag in [b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
-            b"TB1EBK01", b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03",
+            b"TB1EBK01", b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1JRD03", b"TB1RDY03", b"TB1VSP03",
             b"TB1KEY02", b"TB1KEY03", b"TB1KEY05", b"TB1KEY06"] {
             assert!(CandidateGuard::for_packet(tag, None).is_err());
             assert_eq!(CandidateGuard::for_packet(tag, Some(3)).unwrap().0, Some(3));

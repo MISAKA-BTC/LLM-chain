@@ -544,6 +544,23 @@ impl VirtualStateProcessor {
                 common_role::FreezeWindow::selected(&self.native_redemption_params_v33, state, *tip, warm_virtual.ghostdag_data.blue_score, daa, history)
             })
         });
+        let selected_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip,state)| {
+            use kaspa_consensus_core::palw_tb1::{common_role::handover::generation::edge_contract::anchor::observed_joint,
+                vss_public::joint_fee};
+            let params=&self.native_redemption_params_v33;
+            let daa=warm_virtual.daa_score;
+            if params.palw_tb1_generation?.edge_commitments.is_none() || !params.palw_tb1_common_roles_active_at(daa)
+                || warm_virtual.parents.as_slice()!=[*tip] {return None;}
+            let joint=self.with_carrier_history(state, |history|observed_joint::at_parent(params,state,history,*tip,
+                warm_virtual.ghostdag_data.blue_score,daa)).ok()?;
+            let digest=joint.commitment();
+            joint_fee::edge_unpaid(*tip,digest,joint.ready_blue(),
+                |id| self.headers_store.get_blue_score(id).map_err(std::io::Error::other),
+                |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
+                |id| self.acceptance_data_store.get(id).map_err(std::io::Error::other),
+                |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
+            ).ok()?.then_some(digest)
+        });
         let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             use kaspa_consensus_core::palw_tb1::vss_public::{joint_fee, successor_ready::CommonVssEpoch};
             let daa = warm_virtual.daa_score;
@@ -754,7 +771,7 @@ impl VirtualStateProcessor {
             .then_some(virtual_state.ghostdag_data.selected_parent);
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent);
+        ).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()

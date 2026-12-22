@@ -423,6 +423,7 @@ impl CommonRoleJournals {
             let joint = mining_joint.ok_or_else(|| invalid("missing original common joint Ready"))?;
             let r = selected.prepared.round();
             let cut = &joint.rounds[purpose.ordinal() as usize];
+            custody_round = epoch.paid_round(purpose);
             if selected.close != close
                 || !joint.matches_common(&epoch)
                 || r.purpose != mining
@@ -433,7 +434,7 @@ impl CommonRoleJournals {
                 || r.close_blue_score != schedule.vss_and_freeze_blue[5]
                 || r.release_from_daa != schedule.release_from_daa
                 || r.deadline_exclusive_daa != schedule.deadline_exclusive_daa
-                || cut.round != round
+                || cut.round != custody_round
                 || !native.is_chain_ancestor_of(joint.block, close).map_err(io::Error::other)?
                 || !cut.qualified_ends().map(|(d, _)| d).eq(selected.prepared.dealers().iter().copied())
             {

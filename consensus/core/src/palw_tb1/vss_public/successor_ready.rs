@@ -21,6 +21,7 @@ pub struct CommonVssEpoch {
     pub authority_id: Option<Hash64>,
     authority_block: Option<Hash64>,
     event_service: bool,
+    paid_cuts: Option<[Hash64; 2]>,
 }
 
 impl CommonVssEpoch {
@@ -148,7 +149,8 @@ impl CommonVssEpoch {
             Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
         };
         let event_service = state.tb1_event_service(assignment)?;
-        Ok(Some(Self {
+        let mut epoch = Self {
+            paid_cuts: None,
             event_service,
             epoch_number,
             assignment,
@@ -160,7 +162,36 @@ impl CommonVssEpoch {
             authority_id,
             authority_block,
             activated_at: opening.map_or(activated_at, |h| h.block),
-        }))
+        };
+        if opening.is_some() && let Some(ready) = state.tb1_common_joint_ready(assignment)?
+            && !ready.matches_common(&epoch) {
+            if state.tb1_generation_decision(assignment)?.is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "missing Joint generation"));
+            }
+            epoch.bind_paid_cuts(&ready)?;
+            let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(state,&epoch,&ready)?;
+            if state.common_prepared_row(ready.block)? != Some([assignment, epoch.round_ref(RecoveryPurpose::Role), Hash64::from_bytes(pair.commitment())]) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData,"unbound retained edge Joint"));
+            }
+        }
+        Ok(Some(epoch))
+    }
+
+    // VSS keys are bound to the acceptance child. Exposure, release and
+    // handover journals keep their original assignment-wide identities.
+    pub(in crate::palw_tb1) fn bind_paid_cuts(&mut self,ready:&JointReadyReceipt)->io::Result<()> {
+        let rounds=ready.rounds.each_ref().map(|r|r.round);
+        if self.paid_cuts.is_some() || rounds[0]==rounds[1] || rounds.iter().any(|id|
+            *id==Hash64::default() || RecoveryPurpose::ORDERED.iter().any(|p|*id==self.round_ref(*p)))
+            || !ready.matches_rounds(self.assignment,|p|rounds[p.ordinal() as usize]) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid edge VSS bindings"));
+        }
+        self.paid_cuts=Some(rounds);
+        Ok(())
+    }
+
+    pub fn paid_round(&self,purpose:RecoveryPurpose)->Hash64 {
+        self.paid_cuts.and_then(|ids| ids.get(purpose.ordinal() as usize).copied()).unwrap_or_else(||self.round_ref(purpose))
     }
 
     fn verify_authority(
@@ -566,7 +597,7 @@ impl JointReadyReceipt {
     }
 
     pub fn matches_common(&self, epoch: &CommonVssEpoch) -> bool {
-        self.matches_rounds(epoch.assignment, |p| epoch.round_ref(p))
+        self.matches_rounds(epoch.assignment, |p| epoch.paid_round(p))
     }
 
     fn matches_rounds(&self, plan: Hash64, round: impl Fn(RecoveryPurpose) -> Hash64) -> bool {
@@ -740,6 +771,7 @@ mod common_ready_tests {
         let policy = h(80);
         let mut epoch = CommonVssEpoch {
             event_service: false,
+            paid_cuts: None,
             epoch_number: 2,
             assignment: h(90),
             capacity_policy: Some(policy),

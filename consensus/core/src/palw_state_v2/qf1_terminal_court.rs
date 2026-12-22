@@ -1760,6 +1760,7 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
     CommonJointReady(Box<JointReadyReceipt>, Hash64),
+    SelectedJoint(Box<handover::generation::edge_contract::anchor::observed_joint::CheckedJoint>),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
     SelectedRoleFreeze(Box<handover::generation::edge_contract::anchor::role_lock::Checked>),
@@ -2260,7 +2261,7 @@ impl PalwChainStateV2 {
         Ok(None)
     }
 
-    fn common_prepared_row(&self, block: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
+    pub(crate) fn common_prepared_row(&self, block: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
         let key = [COMMON_PREPARED, block.as_byte_slice()].concat();
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
             .map(|bytes| borsh::from_slice(bytes)).transpose()
@@ -4134,7 +4135,7 @@ impl Qf1TerminalUpdate {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
-            | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
+            | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
@@ -4656,16 +4657,24 @@ pub(super) fn fold_terminal_court(
                 freeze.terms.service_until_exclusive, freeze.terms.evidence_until_exclusive, freeze.terms.exposure_sompi)?;
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_ASSIGNMENT, assignment.round), Some(assignment.as_ref()));
         }
-        Qf1TerminalUpdate::CommonJointReady(ready, marker) => {
-            let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
+        control @ (Qf1TerminalUpdate::CommonJointReady(..) | Qf1TerminalUpdate::SelectedJoint(_)) => {
+            let mut epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
                 .map_err(|_| mismatch("invalid common epoch"))?.ok_or(mismatch("missing common epoch keys"))?;
+            let (ready,marker,selected) = match control {
+                Qf1TerminalUpdate::CommonJointReady(r,m) => (r,m,false),
+                Qf1TerminalUpdate::SelectedJoint(row) => {
+                    let (r,m)=row.take(&mut epoch,point.blue_score,point.daa_score).map_err(|_|mismatch("selected Joint changed"))?;
+                    (r,m,true)
+                }
+                _=>return Err(mismatch("invalid Joint update")),
+            };
             if ready.block != point.block || selected_parent != Some(ready.parent) || !ready.matches_common(&epoch)
                 || builder.state.tb1_common_joint_ready(epoch.assignment).map_err(|_| mismatch("invalid common Ready"))?.is_some()
             { return Err(mismatch("invalid or duplicate common joint Ready")); }
             let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(&builder.state, &epoch, &ready)
                 .map_err(|_| mismatch("invalid common mining qualification"))?;
             if pair.commitment() != marker.as_bytes()
-                || point.blue_score >= pair.exec().close_blue_score || point.daa_score >= pair.exec().release_from_daa {
+                || (!selected && point.blue_score >= pair.exec().close_blue_score) || point.daa_score >= pair.exec().release_from_daa {
                 return Err(mismatch("common PREPARED differs from coinbase commitment or freeze window"));
             }
             let k = [COMMON_PREPARED, point.block.as_byte_slice()].concat();

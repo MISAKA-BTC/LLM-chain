@@ -13,9 +13,7 @@ pub(super) fn calendar_refusal(
     assignment: Hash64,
     (blue, daa): (u64, u64),
 ) -> io::Result<Option<io::Error>> {
-    use kaspa_consensus_core::palw_tb1::{
-        common_role::handover::generation::receipt, vss_public::successor_ready::CommonVssEpoch,
-    };
+    use kaspa_consensus_core::palw_tb1::{common_role::handover::generation::receipt, vss_public::successor_ready::CommonVssEpoch};
     if params.palw_tb1_generation.is_none_or(|rules| !rules.receipt_calendar) {
         return Ok(None);
     }
@@ -29,9 +27,7 @@ pub(super) fn calendar_refusal(
             result = Some(None);
             return Ok(());
         }
-        let epoch = CommonVssEpoch::from_state(state)?
-            .filter(|e| e.assignment == assignment)
-            .ok_or(io::ErrorKind::WouldBlock)?;
+        let epoch = CommonVssEpoch::from_state(state)?.filter(|e| e.assignment == assignment).ok_or(io::ErrorKind::WouldBlock)?;
         if state.tb1_common_joint_ready(assignment)?.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -39,6 +35,27 @@ pub(super) fn calendar_refusal(
         Ok(())
     })?;
     result.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+}
+
+pub(super) fn edge_unpaid(native: &dyn ConsensusApi, tip: Hash64, commitment: Hash64, ready: u64) -> io::Result<bool> {
+    let stable = || {
+        let parents = native.get_virtual_parents();
+        parents.len() == 1 && parents.contains(&tip)
+    };
+    // A second virtual parent may still contribute an unrecorded payment.
+    if !stable() {
+        return Ok(false);
+    }
+    let clear = kaspa_consensus_core::palw_tb1::vss_public::joint_fee::edge_unpaid(
+        tip,
+        commitment,
+        ready,
+        |id| native.get_header_blue_score(id).map_err(io::Error::other),
+        |id| native.get_selected_parent_hash(id).map_err(io::Error::other),
+        |id| native.get_block_acceptance_data(id).map_err(io::Error::other),
+        |id| native.get_block_body(id).map_err(io::Error::other),
+    )?;
+    Ok(clear && stable())
 }
 
 pub(super) fn unpaid(native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, ready: u64) -> io::Result<bool> {
@@ -86,7 +103,10 @@ mod tests {
         struct MissingState(bool);
         impl ConsensusApi for MissingState {
             fn palw_tb1_read_schedule_state(
-                &self, tip: Hash64, block: Hash64, read: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+                &self,
+                tip: Hash64,
+                block: Hash64,
+                read: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
             ) -> io::Result<()> {
                 assert_eq!((tip, block), (h(630), h(630)));
                 if self.0 {

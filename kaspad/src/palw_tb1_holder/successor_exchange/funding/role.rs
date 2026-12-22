@@ -360,6 +360,32 @@ impl Exchange {
                     }
                 }
             }
+            // A single seat sponsors this assignment's Joint. Neither a
+            // Blue jump nor a reorg selects a different fee input.
+            if let Ok(Some(pair)) = &projection.progress().paid
+                && pair.iter().all(|lane|lane.phase_positions().iter().all(Option::is_some))
+                && joint_payer::continued("joint-ready.packet",epoch.epoch_number,seat)
+                && native.palw_tb1_joint_ready(tip)?.is_none()
+            {
+                let name="joint-ready.packet";
+                let resident=if ordinary {
+                    fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,name)?==Lane::Resident
+                }else{!fees.named_packets.contains(&(epoch.assignment,name.to_owned()))};
+                if resident {
+                    let (blue,daa)=native.palw_tb1_candidate_clock(tip)?;
+                    match projection.joint_for_signing(native,&config.params,blue,daa) {
+                        Ok(joint) if joint_fee::edge_unpaid(native,tip,joint.commitment(),joint.ready_blue())? => {
+                            projection.check_view(native)?;
+                            if let Some(tx)=self.fund_role_packet(fees,native,config,tip,import,spent,&protected,
+                                worker_policy,epoch.assignment,name,joint.payload(),publication_generation,
+                                worker.uses_v7_fee_pools().then_some(generation),ordinary)? {return Ok(Some(tx));}
+                        }
+                        Ok(_)=>(),
+                        Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
+                        Err(e)=>return Err(e),
+                    }
+                }
+            }
             let len = self.edge_outbox.len();
             if len == 0 { return Ok(None); }
             let cursor = worker.role_cursor % len;
@@ -480,7 +506,7 @@ impl Exchange {
         if name == "epoch-start.packet" {
             clock.recheck_start(native, &packet, &tx.payload)?;
         }
-        if !common_publication_ready(native, tip, name, &tx)? { return Ok(None); }
+        if !common_publication_ready(config, native, tip, name, &tx)? { return Ok(None); }
         handover_votes::current(native, tip, import)?;
         self.dispatchable_role(tx)
     }

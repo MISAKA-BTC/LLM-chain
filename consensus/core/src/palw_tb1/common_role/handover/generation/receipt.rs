@@ -50,9 +50,31 @@ fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io
     Ok(Some((decision, row, Point { blue: point.blue_score, daa: point.daa_score })))
 }
 
+/// The successor's signed profile chooses the calendar. Never authorize
+/// an old Joint packet for a new profile, even at a coinciding Blue score.
+pub fn edge_active(params:&Params,state:&PalwChainStateV2,id:Hash64)->io::Result<bool>{
+    Ok(params.palw_tb1_generation.is_some_and(|r|r.edge_commitments.is_some()) && active(params,state,id)?)
+}
+
+pub(super) fn check_joint_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {
+    let (_,row,parent)=selected(params,state,epoch.assignment)?.ok_or_else(invalid)?;
+    if !edge_active(params,state,epoch.assignment)? || epoch.capacity_policy!=Some(row.policy)
+        || !(Point {blue,daa}).follows(parent) || state.tb1_common_joint_ready(epoch.assignment)?.is_some() {
+        return Err(invalid());
+    }
+    for (seat,block) in epoch.key_blocks.iter().enumerate(){
+        let (actual,score)=state.tb1_common_key_point(epoch.assignment,seat as u8)?.ok_or_else(invalid)?;
+        if *block!=actual || score>row.accepted_blue {return Err(invalid());}
+    }
+    Ok(())
+}
+
 /// Both the PREPARED carrier and the exact EXEC close run the same check.
 /// Native Ready reconstruction verifies both complete, exact selected cuts.
 pub fn check_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEpoch, blue: u64, daa: u64) -> io::Result<()> {
+    if edge_active(params,state,epoch.assignment)? && state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
+        return Err(invalid());
+    }
     epoch.check_paid_window(params, blue, daa)?;
     let Some((decision, row, parent)) = selected(params, state, epoch.assignment)? else { return Ok(()) };
     let [exec, panel, _] = &decision.opening()?.rounds;

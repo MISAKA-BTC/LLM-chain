@@ -64,6 +64,7 @@ pub(super) struct RoleSelection {
     exclusive: bool,
     booking_parent: Option<Hash64>,
     freeze: Option<FreezeWindow>,
+    selected_joint: Option<Hash64>,
     release: Option<super::role_release::Window>,
 }
 
@@ -139,6 +140,11 @@ impl RoleSelection {
         self.exclusive
     }
 
+    pub(super) fn with_selected_joint(mut self, digest:Option<Hash64>) -> Self {
+        self.selected_joint=digest;
+        self
+    }
+
     pub(super) fn with_booking(mut self, parent: Option<Hash64>) -> Self {
         self.booking_parent = parent;
         self
@@ -154,6 +160,7 @@ impl RoleSelection {
                 handover::TAG,
                 short_freeze::TAG,
                 COMMON_JOINT_TAG,
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG,
                 FREEZE_TAG,
                 b"TB1CRA01",
                 // successor_batch_template_marker accepts exactly one
@@ -207,6 +214,9 @@ impl RoleSelection {
         }
         if let Some(body) = payload.strip_prefix(FREEZE_TAG) {
             return !self.freeze.is_some_and(|window| window.matches(body));
+        }
+        if let Some(id) = payload.strip_prefix(kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG) {
+            return !self.selected_joint.is_some_and(|digest|id==digest.as_byte_slice());
         }
         if let Some(id) = payload.strip_prefix(COMMON_JOINT_TAG) {
             let Ok(id) = id.try_into() else { return true };
