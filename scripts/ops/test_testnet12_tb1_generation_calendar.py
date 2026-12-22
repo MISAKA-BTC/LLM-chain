@@ -11,6 +11,22 @@ g = cal.g
 tb = cal.tb
 
 
+class BookingCapacityTests(unittest.TestCase):
+    def test_retired_ids_and_exact_boundary(self):
+        for peak, ceiling in [(5634, 3300), (5635, 3299), (4844 + 11 * 73, 3299),
+                              (13412, 3241), (1 << 20, None)]:
+            result = cand.booking_capacity(peak)
+            self.assertEqual(result["freeAtConfiguredLimit"], 5634 - peak)
+            self.assertEqual(result["storageCeiling"], ceiling)
+            self.assertFalse(result["admissionVerified"])
+        self.assertEqual(cand.MAXIMUM, 3300)
+
+    def test_reject_unmeasured_or_invalid(self):
+        for peak in (True, None, 0, -1, 1 << 64):
+            with self.assertRaises(ValueError):
+                cand.booking_capacity(peak)
+
+
 class CandidateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

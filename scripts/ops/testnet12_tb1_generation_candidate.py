@@ -22,6 +22,24 @@ def storage(maximum):
                 roleBytes=total, free=limit-total, indexedBytes=total+207, indexedFree=limit-total-207)
 
 
+def booking_capacity(peak):
+    """Unsigned sizing only. Include the entire framed row and prior obligations."""
+    gen.require(type(peak) is int and 0 < peak < 1 << 64, "invalid peak booking bytes")
+    def free(n):
+        return storage(n)["indexedFree"] - gen.RESTART_BYTES - peak
+
+    # Search only within the existing candidate ceiling. No changes to signed terms.
+    lo, hi = 0, MAXIMUM + 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if free(mid) >= 0:
+            lo = mid
+        else:
+            hi = mid
+    return dict(peakBytes=peak, restartBytes=gen.RESTART_BYTES, freeAtConfiguredLimit=free(MAXIMUM),
+                storageCeiling=lo or None, configuredLimit=MAXIMUM, admissionVerified=False)
+
+
 def binding_plan(assignment, bindings):
     """Commit each KEY02 body separately from the keyset fixed before recovery."""
     from testnet12_mad2_first_preflight import network_domain
@@ -198,6 +216,8 @@ def main(argv=None):
     parser.add_argument("--opening", type=Path, help="compare a 400-byte candidate after ROLE result, without admission")
     parser.add_argument("--role-result-blue", type=int)
     parser.add_argument("--shift", type=int)
+    parser.add_argument("--peak-booking-bytes", type=int,
+                        help="diagnostic total including row framing and retained bookings, excluding restart and index")
     args = parser.parse_args(argv)
     opening = None
     if any(x is not None for x in (args.opening, args.role_result_blue, args.shift)):
@@ -210,7 +230,10 @@ def main(argv=None):
     trial = document(args.trial.read_bytes())
     gen.require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
-    raw = canonical(preflight(identity, trial, indexed=indexed, opening=opening))
+    report = preflight(identity, trial, indexed=indexed, opening=opening)
+    if args.peak_booking_bytes is not None:
+        report["bookingCapacityEstimate"] = booking_capacity(args.peak_booking_bytes)
+    raw = canonical(report)
     if args.out:
         path = args.out.absolute()
         private_directory(path.parent)
