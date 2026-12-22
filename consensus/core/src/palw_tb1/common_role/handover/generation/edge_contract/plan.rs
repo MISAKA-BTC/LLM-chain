@@ -143,6 +143,33 @@ impl Plan {
         Ok(())
     }
 
+    /// Necessary static check only. Live admission still deducts selected
+    /// obligations, loans, retention and the payer's actual duty slots.
+    pub fn check_capacity(
+        &self, services: &[Service; 3], partition: [u64; 6], max_mass: u64, ceiling: [u64; 9],
+    ) -> Result<(), Error> {
+        let [exec, panel, role] = services;
+        self.validate(exec, panel)?;
+        let mut slots = Vec::with_capacity(15);
+        for service in [role, exec, panel] {
+            super::service_slots(0, service, &mut slots)?;
+        }
+        let mut dedicated = super::partition_book(partition, max_mass)?;
+        dedicated.reserve([1; 64], &slots, &[]).map_err(Error::Booking)?;
+        let mut shared = super::Book::new(ceiling).map_err(Error::Booking)?;
+        shared.reserve([1; 64], &slots, &[]).map_err(Error::Booking)?;
+        let [late, early] = self.endpoints()?;
+        // Each window moves one edge per phase until it reaches its floor.
+        // Test its union against fixed services, including interior collisions.
+        // The three unions can overlap despite the actual slots being disjoint
+        // at every phase. Never charge two different phases simultaneously.
+        for (first, last) in early.into_iter().zip(late) {
+            let envelope = Slot { end: last.end, ..first };
+            shared.clone().reserve([2; 64], &[envelope], &[]).map_err(Error::Booking)?;
+        }
+        Ok(())
+    }
+
     /// Produce the only candidate for Paid::follow_on. Recompute and compare
     /// all three slots on restoration. This deliberately has no occupancy,
     /// fee availability, retries, moving tip or signature as an input.

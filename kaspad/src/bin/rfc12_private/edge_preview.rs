@@ -40,8 +40,16 @@ pub(super) fn preview(params: &Params, input: &str) -> Result<serde_json::Value,
         ids.push(service.edge_commitment(purpose).map_err(|e| e.to_string())?);
         services.push(service);
     }
-    plan.terms().map_err(|e| e.to_string())?.validate(&services[0], &services[1]).map_err(|e| format!("TB1 follow windows: {e:?}"))?;
+    let partition = match params.palw_winner_schedule_policy() {
+        Some(schedule) => policy.partition.subtract(schedule.schedule_partition).ok_or("TB1 partition exhausted")?,
+        None => policy.partition,
+    };
+    let ceiling = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::tb1_preview_ceiling(params, rules.activation_daa)
+        .map_err(|e| e.to_string())?;
+    let lanes = services.try_into().map_err(|_| "expected three TB1 services")?;
+    plan.terms().map_err(|e| e.to_string())?.check_capacity(&lanes, partition.0, params.max_block_mass, ceiling)
+        .map_err(|e| format!("TB1 service and follow windows: {e:?}"))?;
     Ok(
-        serde_json::json!({"edge_commitments": ids, "follow_plan": plan, "demand": services.iter().map(|s| s.demand).collect::<Vec<_>>()}),
+        serde_json::json!({"edge_commitments": ids, "follow_plan": plan, "demand": lanes.iter().map(|s| s.demand).collect::<Vec<_>>()}),
     )
 }

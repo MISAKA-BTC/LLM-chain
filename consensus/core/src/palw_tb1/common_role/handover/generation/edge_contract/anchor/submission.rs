@@ -5,6 +5,23 @@ use super::super::{Paid, book::{Id, Slot}, follow, plan::Timing};
 use super::super::super::FollowPlan;
 use std::io;
 
+/// The same recorded load is used for an unsigned check and at the
+/// literal candidate parent, including a retained earlier generation.
+pub(super) fn follow_room(
+    state: &crate::palw_state_v2::PalwChainStateV2, slots: &[Slot; 3], stage: follow::Stage,
+    blue: u64, daa: u64, background: [u64; 2],
+) -> io::Result<bool> {
+    let slot = match stage {
+        follow::Stage::Original => slots[0],
+        follow::Stage::G14 => slots[1],
+        follow::Stage::Final => slots[2],
+    };
+    let [marker, bytes, compute, transient, storage, verify, io, transport, _] = slot.load;
+    state.tb1_conditional_packet_room(
+        blue, daa, [marker, bytes, compute, transient, storage, verify], io, transport, background,
+    )
+}
+
 pub(super) fn matches_plan(plan: FollowPlan, receipt: &AcceptedHandover, base: u64, paid: &Paid<'_>) -> bool {
     derive_plan(plan, receipt, base, &paid.exec, &paid.panel).is_ok_and(|slots| slots == paid.follow_on)
 }
@@ -141,21 +158,13 @@ impl Projection {
             daa: self.receipt.selected.state_daa,
         };
         let edge = follow::check(&slots, stage, parent, candidate_daa, occupied, seen, &limits).map_err(|_| invalid())?;
-        let slot = match stage {
-            follow::Stage::Original => slots[0],
-            follow::Stage::G14 => slots[1],
-            follow::Stage::Final => slots[2],
-        };
         let tip = self.receipt.selected.state_block;
         let free = super::initial::at(native, tip, tip, |state| {
             if state.state_root() != self.receipt.selected.state_root {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             state.tb1_reopen_edge_booking(self)?;
-            let [marker, bytes, compute, transient, storage, verify, io, transport, _] = slot.load;
-            state.tb1_conditional_packet_room(
-                candidate_blue, candidate_daa, [marker, bytes, compute, transient, storage, verify], io, transport, background,
-            )
+            follow_room(state, &slots, stage, candidate_blue, candidate_daa, background)
         })?;
         current()?;
         if !free { return Err(io::ErrorKind::WouldBlock.into()); }

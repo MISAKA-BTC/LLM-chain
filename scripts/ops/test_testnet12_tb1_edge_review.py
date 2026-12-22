@@ -1,7 +1,7 @@
 from dataclasses import replace
 import unittest
 
-from testnet12_tb1_edge_review import Lane, compare_openings, project
+from testnet12_tb1_edge_review import Lane, compare_openings, project, successor_trace
 
 
 class Review(unittest.TestCase):
@@ -18,6 +18,28 @@ class Review(unittest.TestCase):
         self.assertEqual(self.run_lane()["phaseEdges"], [2,50,66,82,98])
         self.assertEqual(self.run_lane()["freezeEdge"], 100)
         self.assertFalse(self.run_lane()["signingAuthorized"])
+
+    def test_selected_cut_and_freeze_floors_are_independent(self):
+        floors = (2, 50, 66, 82, 98, 102)
+        self.assertEqual(self.run_lane(first_freeze=101, min_blue=floors)["freezeEdge"], 102)
+        self.assertEqual(self.run_lane(first_freeze=104, min_blue=floors)["freezeEdge"], 104)
+        self.assertEqual(self.run_lane(min_blue=(3, *floors[1:]))["failedEdge"], 2)
+        self.assertEqual(self.run_lane(min_blue=(*floors[:5], 106))["status"], "expired")
+        with self.assertRaises(ValueError):
+            self.run_lane(first_freeze=98)
+
+    def test_shift_can_make_an_earlier_cut_impossible(self):
+        rows = [(i, b+10, d, t, p) for i,b,d,t,p in self.rows]
+        rules = dict(max_shift=15, daa_after_start=[[53,60]]*3, blue_after_result=[[3,51,67,83,99,102]]*3)
+        services = [dict(start_edges=2, phase_edges=[48,16,16,16], first_freeze=100, max_edges=110,
+                         freeze_lead_daa=3, rates=[1]*4)]*3
+        def review(shift, busy=()):
+            return successor_trace(rows, 1, rules, services, 9, 100, shift, busy=busy)
+        self.assertEqual(review(0)["ROLE"]["freezeEdge"], 101)
+        self.assertEqual(review(0, {101})["PANEL"]["status"], "occupiedFreeze")
+        self.assertEqual(review(1)["EXEC"]["status"], "blueFloor")
+        with self.assertRaises(ValueError):
+            review(16)
 
     def test_stalls_and_half_open_expiry(self):
         self.assertEqual(self.run_lane(self.rows[:100])["status"], "pending")

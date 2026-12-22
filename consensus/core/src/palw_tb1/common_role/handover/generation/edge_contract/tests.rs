@@ -456,3 +456,25 @@ fn selected_panel_replays_the_same_exec_and_never_substitutes_occupancy() {
         assert!(g.panel_slot(112, child.block, header(113).blue, header(113).daa, cuts, exec).is_err());
     }
 }
+
+#[test]
+fn preview_checks_interior_marker_collisions_without_adding_alternative_phases() {
+    let window = |start| plan::Window { earliest: start, latest: start + 6, width: 1, load: [1; 9] };
+    let schedule = plan::Plan { max_phase: 6, windows: [window(110), window(133), window(135)] };
+    let exec = service(1, 101, 102, 65);
+    let panel = service(1, 120, 121, 70);
+    let mut limit = [500_000; 9];
+    limit[0] = 1;
+    let check = |role, partition| schedule.check_capacity(&[exec, panel, role], partition, 500_000, limit);
+    let room = [500_000; 6];
+    // At phase 0 Original occupies 116 and at phase 6 it occupies 110.
+    // Neither endpoint collides with ROLE at 113, but phase 3 does.
+    assert!(matches!(check(service(1, 113, 113, 90), room),
+        Err(Error::Booking(book::Error::Capacity { edge: 113, axis: 0 }))));
+    // Adjacent intervals are allowed. The G14 and Final envelopes overlap.
+    assert_eq!(check(service(1, 117, 117, 90), room), Ok(()));
+    let mut tight = room;
+    tight[0] = 2;
+    assert!(matches!(check(service(1, 117, 117, 90), tight),
+        Err(Error::Booking(book::Error::Capacity { axis: 2, .. }))));
+}

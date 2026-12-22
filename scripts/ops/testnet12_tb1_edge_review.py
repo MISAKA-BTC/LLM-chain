@@ -20,6 +20,8 @@ class Lane:
     release_daa: int
     end_daa: int
     max_edges: int
+    first_freeze: int | None = None
+    min_blue: tuple[int, ...] = (0,)*6
 
 
 def project(rows, accepted, lane, rates, *, busy=()):
@@ -51,16 +53,40 @@ def project(rows, accepted, lane, rates, *, busy=()):
     # The freeze decision can first observe the last phase on a later edge.
     if positions[-1] >= lane.max_edges:
         return result("edgeLimit")
-    for i in range(positions[-1]+1, len(span)):
+    first = lane.first_freeze if lane.first_freeze is not None else positions[-1]+1
+    require(type(first) is int and positions[-1] < first <= lane.max_edges
+            and len(lane.min_blue) == 6 and all(type(b) is int and 0 <= b < 2**64 for b in lane.min_blue),
+            "invalid freeze edge or Blue floors")
+    floors = dict(zip(positions, lane.min_blue[:5], strict=True))
+    if span[0][2] >= lane.release_daa:
+        return result("expired")
+    for i in range(1, len(span)):
         if span[i][2] >= lane.release_daa:
             return result("expired")
-        if span[i][2] >= lane.freeze_from_daa:
+        if span[i][1] < floors.get(i, 0):
+            return result("blueFloor", failedEdge=i)
+        if i >= first and span[i][2] >= lane.freeze_from_daa and span[i][1] >= lane.min_blue[5]:
             if i in busy:
                 return result("occupiedFreeze")
             return result("timingOnly", phaseEdges=positions, freezeEdge=i)
-    if span[-1][2] >= lane.release_daa:
-        return result("expired")
     return result("edgeLimit" if len(span) > lane.max_edges else "pending")
+
+
+def successor_trace(rows, accepted, rules, services, result_blue, service_from, shift, *, busy):
+    """Review one fixed hypothetical shift. A planner must never pick a shift from this result."""
+    require(len(services) == 3 and type(shift) is int and 0 <= shift <= rules["max_shift"] <= 15
+            and type(result_blue) is int and type(service_from) is int
+            and 0 < result_blue < rows[0][1] and 0 < service_from <= rows[0][2], "invalid successor origin")
+    lanes = {}
+    for i, name in enumerate(("EXEC", "PANEL", "ROLE")):
+        s = services[i]
+        start, end = rules["daa_after_start"][i]
+        release = service_from + start
+        lane = Lane(s["start_edges"], tuple(s["phase_edges"]), release - s["freeze_lead_daa"],
+                    release, service_from + end, s["max_edges"], s["first_freeze"],
+                    tuple(result_blue + shift + n for n in rules["blue_after_result"][i]))
+        lanes[name] = project(rows, accepted, lane, s["rates"], busy=busy)
+    return lanes
 
 
 def compare_openings(trace, rates, origins, *, respect_busy, occupied_indices=None):

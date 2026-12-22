@@ -315,6 +315,16 @@ fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
 /// Physical ceiling for every booking on the selected-edge trial, including
 /// the first one. The caller supplies no capacity or retention estimate.
 impl PalwChainStateV2 {
+    /// Static ceiling for the private genesis inspector. This has no
+    /// selected view and must never be used for live admission.
+    #[cfg(feature = "private-integration-config")]
+    pub fn tb1_preview_ceiling(params: &Params, daa: u64) -> io::Result<[u64; 9]> {
+        if !params.is_paid_devnet() {
+            return Err(invalid("expected a paid devnet preview"));
+        }
+        edge_supply(crate::palw_gc2::shared_court_schedule::supply_for_params_at(params, daa), params.max_block_mass, 0, 0, 0)
+    }
+
     pub(crate) fn tb1_edge_supply(&self, params: &Params) -> io::Result<([u64; 9], [u64; 9])> {
         use crate::palw_gc2::shared_court_schedule as shared;
         let daa = self.last_point().ok_or_else(|| invalid("missing TB1 supply point"))?.daa_score;
@@ -1128,6 +1138,14 @@ mod conditional_capacity_tests {
         assert_eq!(room.0[3], 400_000);
         assert!(actual_room(&state, 102, 35).unwrap().is_none());
         assert_eq!(actual_room(&state, 103, 40).unwrap().unwrap(), room);
+        let fits = |blue, daa, background| {
+            state.tb1_conditional_packet_room(blue, daa, room.0, room.1, room.2, background).unwrap()
+        };
+        assert!(fits(101, 0, [0, 0]));
+        assert!(!fits(102, 35, [0, 0]));
+        assert!(fits(103, 40, [0, 0]));
+        assert!(!fits(103, 40, [1, 0]));
+        assert!(!fits(103, 40, [0, 1]));
         assert!(actual_room(&state, 100, 0).unwrap().is_none());
     }
 

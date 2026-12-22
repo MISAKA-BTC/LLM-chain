@@ -77,6 +77,13 @@ fn service_slots(base: u64, service: &Service, slots: &mut Vec<Slot>) -> Result<
     Ok(ready)
 }
 
+fn partition_book(partition: [u64; 6], max_mass: u64) -> Result<Book, Error> {
+    let [compute, transient, verify, io, transport, stock] = partition;
+    // Raw byte limits remain enforced by the enclosing nine-axis book.
+    let cap = [1, u64::MAX, compute.min(max_mass), transient.min(max_mass), max_mass, verify, io, transport, stock];
+    Book::new(cap).map_err(Error::Booking)
+}
+
 // The branch book also contains non-TB1 work. Its aggregate ceiling cannot
 // authorize borrowing the schedule partition for a new set of VSS lanes.
 // Check the new service intervals together, without charging the branch twice.
@@ -87,10 +94,7 @@ fn service_partition(
     role: &Service,
     paid: Option<&Paid<'_>>,
 ) -> Result<bool, Error> {
-    let [compute, transient, verify, io, transport, stock] = partition;
-    // Raw byte limits remain enforced by the enclosing nine-axis book.
-    let cap = [1, u64::MAX, compute.min(max_mass), transient.min(max_mass), max_mass, verify, io, transport, stock];
-    let mut trial = Book::new(cap).map_err(Error::Booking)?;
+    let mut trial = partition_book(partition, max_mass)?;
     let mut slots = Vec::with_capacity(10);
     service_slots(base, role, &mut slots)?;
     trial.reserve([1; 64], &slots, &[]).map_err(Error::Booking)?;

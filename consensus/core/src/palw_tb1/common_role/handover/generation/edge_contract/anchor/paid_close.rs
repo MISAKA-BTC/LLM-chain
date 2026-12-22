@@ -278,7 +278,11 @@ fn review_stage(
         original_end: end, draw_end, hard_end, last_final: post.last_final_daa, final_end: end,
     }.registered(post.last_final_daa, end, quote.deadline).map_err(|_| invalid())?;
     match follow::check(&slots, stage, point(tip), daa, false, &seen, &limits) {
-        Ok(edge) => Ok(Some(edge)),
+        // Reject an occupied candidate even if its clock is inside the
+        // signed slot. No shift of the end edge or original DAA deadlines.
+        // This checks obligations already on the parent. The full candidate
+        // must independently pass actual transaction and background limits.
+        Ok(edge) => Ok(submission::follow_room(state, &slots, stage, blue, daa, [0; 2])?.then_some(edge)),
         Err(follow::Error::BeforeSlot) => Ok(None),
         Err(_) => Err(invalid()),
     }
