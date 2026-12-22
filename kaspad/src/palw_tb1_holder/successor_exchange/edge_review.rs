@@ -39,6 +39,72 @@ pub(super) fn legacy(native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64)
     Ok(native.palw_tb1_edge_projection(tip, assignment)?.is_none())
 }
 
+/// Timing alone cannot authorize a successor. The original round indexes
+/// the result, while the replayed booking owns the Ready transcript.
+pub(super) fn successor_binding(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import: u64,
+    parent: Hash64,
+    authority: Hash64,
+    assignment: Hash64,
+    isolated_rules: Option<Hash64>,
+) -> io::Result<bool> {
+    let Some(projection) = native.palw_tb1_edge_projection(tip, parent)? else {
+        // A decision read independently at this tip must not lose its
+        // reservation and silently fall back to the original contract.
+        return if isolated_rules.is_none() { Ok(true) } else { Err(io::ErrorKind::WouldBlock.into()) };
+    };
+    let Some(rules) = isolated_rules else { return Ok(false) };
+    let selected = projection.receipt().selected;
+    projection.check_view(native)?;
+    handover_votes::current(native, tip, import)?;
+    if selected.state_block != tip || selected.rules_id != rules || selected.assignment != parent
+        || selected.authority != authority || native.is_consensus_in_transitional_ibd_state()
+    {
+        return Err(invalid());
+    }
+    let mut snapshot = None;
+    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+        if snapshot.is_some() || state.last_point().is_none_or(|p| p.block != tip)
+            || state.state_root() != selected.state_root
+        {
+            return Err(invalid());
+        }
+        state.tb1_reopen_edge_booking(&projection)?;
+        let epoch = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
+        let round = epoch.round_ref(RecoveryPurpose::Role);
+        let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(invalid)?;
+        let result = state.tb1_common_role_assignment(round)?.ok_or_else(invalid)?;
+        check_result(round, assignment, freeze.round, freeze.id(), result.round, result.freeze)?;
+        snapshot = Some((epoch, freeze, result.block));
+        Ok(())
+    })?;
+    // Do not walk ancestry or open historic Ready data under a state read guard.
+    let (epoch, freeze, result) = snapshot.ok_or_else(invalid)?;
+    if result == freeze.block || !native.is_chain_ancestor_of(freeze.block, result).map_err(io::Error::other)?
+        || (result != tip && !native.is_chain_ancestor_of(result, tip).map_err(io::Error::other)?)
+    {
+        return Err(invalid());
+    }
+    projection.exchange_windows(native, &epoch)?;
+    projection.frozen_role_ready(native, &epoch, &freeze)?;
+    projection.check_view(native)?;
+    handover_votes::current(native, tip, import)?;
+    Ok(true)
+}
+
+fn check_result(
+    round: Hash64, assignment: Hash64, frozen_round: Hash64, freeze_id: Hash64, result_round: Hash64, elected: Hash64,
+) -> io::Result<()> {
+    if round == Hash64::default() || assignment == Hash64::default() || frozen_round != round
+        || result_round != round || freeze_id != assignment || elected != assignment
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn ready(cuts: &Cuts) -> bool {
     cuts.phase_positions().iter().all(Option::is_some)
 }
@@ -116,8 +182,27 @@ mod tests {
         }
         let h = Hash64::from_u64_word;
         assert!(legacy(&Read, h(31), h(4)).unwrap());
+        assert!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), None).unwrap());
+        assert_eq!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), Some(h(9))).unwrap_err().kind(),
+                   io::ErrorKind::WouldBlock);
+        assert_eq!(successor_binding(&Read, h(31), 0, h(5), h(7), h(8), Some(h(9))).unwrap_err().kind(),
+                   io::ErrorKind::WouldBlock);
         assert_eq!(legacy(&Read, h(31), h(5)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(legacy(&Read, h(32), h(4)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn successor_needs_the_same_frozen_result_and_round() {
+        let h = Hash64::from_u64_word;
+        let check = |[a, b, c, d, e, f]: [Hash64; 6]| check_result(a, b, c, d, e, f);
+        let expected = [h(1), h(2), h(1), h(2), h(1), h(2)];
+        assert!(check(expected).is_ok());
+        for i in 0..6 {
+            let mut mixed = expected;
+            mixed[i] = h(3);
+            assert!(check(mixed).is_err());
+        }
+        assert!(check([Hash64::default(); 6]).is_err());
     }
 
     fn cuts(edges: u8, occupied: bool) -> Cuts {

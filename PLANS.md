@@ -6377,3 +6377,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 作業ツリーの隣の build-edge111/build.json に固定条件、resources.jsonl に容量監視、build.log に実行記録。既存キャッシュを再利用し dev ビルドは 17分03秒、終了コード0。両バイナリの埋め込みコミット一致。misaka-rfc12-private-node SHA256 848d88d856aa353b43c0111f4966662d9910e01d143427eaf4a5cd70be7fc6bf、misaka SHA256 0ab56eecfa846ee3c304da1b9d412e8e5d52b0af71a24804f494990e657ecc48。
 - run12 の genesis と経済設定を読み取り、署名なしで検査。PANEL の開始を20とした試算は共同ReadyからEXECまでの余裕が足りず NoObservationRoom。開始4で先へ進み、模擬試験では見逃した Python の max_edges の符号化順序違いを検出。Rust の service_bytes に合わせて Python のみ修正し、実行物の3用途の出力を固定検査に追加。build-edge111/check.log の新旧記述子照合と regression.log の83件が合格。Rustバイナリは同一。
 - preview.py の後続負荷は診断専用で署名・実走不可。実際の搬送量、費用とUTXO、台帳予約、復元、8台6交代、BFT停止での有償推論から4台Final、公開条件の整理は未完。公開操作なし。
+
+### 隔離後継鍵の再開条件（edge112）
+
+- Holder の next_intent は実予約がある世代でも legacy 判定で常に停止していた。運転員と別保管の所有者が通る入口で、元契約と選択ブロック基準の世代を role_lock::applies で識別する。後者は既存の隔離 v4 委任だけに限定。世代決定と投影の不一致、予約欠落、枝変更、旧予約の代用を拒否する。
+- 予約台帳を開き直し、親の権限、ROLE の凍結と選出、当該枝の祖先関係、適格 Ready を再検査する。旧期限、所有者・運転員署名、担保、費用審査を維持。発効規則や公開条件の変更なし。
+- edge112/type.log で隔離機能付き kaspad_lib の rustc メタデータ検査成功。edge112/test.log で実モジュール抽出5件成功。実台帳の成功例、無人交代の実証は未完。build-edge111 は修正前のため次の一括ビルドで更新する。
+- 分割ROLE委任は common-fees の単独行を要求する。世代ごとの予約費用は別の認可済み支払元・未使用入力と正規の搬送本文を用意する必要がある。既存委任への追記は禁止。

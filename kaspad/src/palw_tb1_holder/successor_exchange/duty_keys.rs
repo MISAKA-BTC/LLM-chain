@@ -380,6 +380,7 @@ impl Worker {
         handover_votes::current(native, tip, import)?;
         let mut found = None;
         let mut end = None;
+        let mut edge_rules = None;
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if called { return Err(invalid("duplicate duty key source")); } called = true;
@@ -416,6 +417,12 @@ impl Worker {
                 return Err(invalid("certified ROLE successor lacks its expected key binding"));
             }
             end = self.binding_end(state, &epoch)?;
+            use kaspa_consensus_core::palw_tb1::common_role::{RoleSource, handover::generation::edge_contract::anchor::role_lock};
+            let source = RoleSource::Common(epoch);
+            if role_lock::applies(&self.params, state, &source)? {
+                edge_rules = Some(self.params.palw_tb1_generation.ok_or(io::ErrorKind::WouldBlock)?.id());
+            }
+            let RoleSource::Common(epoch) = source else { return Err(io::ErrorKind::InvalidData.into()) };
             if let Some((index, old)) = self.intents.iter().enumerate().find(|(_, i)| i.parent_authority == parent_authority) {
                 if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment
                     || old.generation != generation + 1 {
@@ -469,12 +476,17 @@ impl Worker {
         })?;
         handover_votes::current(native, tip, import)?;
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
-        // Both resident and separate-owner signing start with this read.
-        // Do not issue a legacy key intent from an observed edge candidate.
-        if let Some(intent) = &found
-            && !super::edge_review::legacy(native, tip, intent.parent_assignment)?
-        {
-            return Ok(None);
+        // Both the operator and separate owner must reopen the same selected
+        // booking before creating or replaying a KEY02 intent. No new authority
+        // is inferred from the presence of a timing projection.
+        if let Some(intent) = &found {
+            if edge_rules.is_some() && !(self.isolated_generation() && self.staged_scope(native.get_virtual_daa_score())) {
+                return Ok(None);
+            }
+            if !super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,
+                intent.parent_authority, intent.assignment, edge_rules)? {
+                return Ok(None);
+            }
         }
         if found.is_some() && end.is_some() {
             let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
