@@ -122,6 +122,18 @@ fn check_replacement(old: &[u8], new: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+// A missing old row is legal only for the first successor of TB1RCV03.
+// Retaining the same inputs does not prove descent from a particular duty.
+fn check_lineage(initial: Hash64, predecessor: Hash64, successor: Hash64, old: Option<Hash64>) -> io::Result<()> {
+    if [initial, predecessor, successor].contains(&Hash64::default())
+        || successor == initial || predecessor == successor
+        || old != (predecessor != initial).then_some(predecessor)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
     route.aux.get(&(TABLE, KEY.to_vec())).map(|data| unframe(data)).transpose()
 }
@@ -138,6 +150,7 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
     let initial: crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt =
         route.aux_row(TABLE, COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
     if initial.terms.genesis != genesis
+        || hand.source_round != common_round_ref(decision.predecessor, RecoveryPurpose::Role)
         || hand.block != source
         || hand.assignment != assignment
         || hand.round() != round
@@ -236,6 +249,27 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result
     builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&raw))
 }
 
+// Read the generation decision on the side of the delta that still
+// contains the successor. Undo may remove that decision in the same delta.
+pub(in crate::palw_state_v2) fn check_successor(
+    state: &PalwChainStateV2, delta: &PalwStateDeltaV2,
+) -> Result<(), PalwStateV2Error> {
+    let bad = || PalwStateV2Error::DeltaMismatch("unbound TB1 booking predecessor");
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) } = entry else { continue };
+        if key != KEY { continue; }
+        let raw = unframe(new).map_err(|_| bad())?;
+        if !raw.starts_with(REPLAY_TAG) { continue; }
+        let (ids, _, _) = decode(raw).map_err(|_| bad())?;
+        let initial = state.tb1_common_initial_recovery().map_err(|_| bad())?.ok_or_else(bad)?;
+        let decision = state.tb1_generation_decision(ids[1]).map_err(|_| bad())?.ok_or_else(bad)?;
+        let previous = old.as_ref().map(|bytes| unframe(bytes).and_then(decode).map(|(ids, _, _)| ids[1]))
+            .transpose().map_err(|_| bad())?;
+        check_lineage(initial.terms.assignment(), decision.predecessor, ids[1], previous).map_err(|_| bad())?;
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
     let mut changed = false;
     for entry in &delta.entries {
@@ -317,6 +351,19 @@ mod tests {
         let a = fields[1].as_bytes();
         book.reserve(a, &[Slot { start: 501, end: 522, load: [1; 9] }], &[(a, 0)]).unwrap();
         (fields, book)
+    }
+
+    #[test]
+    fn booking_chain_cannot_restart_or_borrow_another_predecessor() {
+        let [initial, a, b, other] = [1, 2, 3, 4].map(|n| Hash64::from_bytes([n; 64]));
+        assert!(check_lineage(initial, initial, a, None).is_ok());
+        assert!(check_lineage(initial, a, b, Some(a)).is_ok());
+        assert!(check_lineage(initial, a, b, None).is_err());
+        assert!(check_lineage(initial, a, b, Some(other)).is_err());
+        assert!(check_lineage(initial, initial, b, Some(initial)).is_err());
+        assert!(check_lineage(initial, a, initial, Some(a)).is_err());
+        assert!(check_lineage(initial, a, a, Some(a)).is_err());
+        assert!(check_lineage(initial, Hash64::default(), b, None).is_err());
     }
 
     #[test]

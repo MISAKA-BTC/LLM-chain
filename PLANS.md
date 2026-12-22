@@ -6158,3 +6158,7 @@ RC3 4台の11観測でモデル残額を整数再計算。10区間の総加算�
 ### 89936686b8の役務時計モジュール型検査
 
 edge47/meta/mixed.logでキャッシュの異なるchallenge型が混在。edge46で使った依存構成に統一し、rustc 1.93.0でcoreを非テストライブラリとしてmetadata生成成功。edge47/worker.pyで実際のedge_review.rs全体とhandover_votes::currentを取り出し、このcoreとkaspa_coreのfingerprintから解決したlogを使いlib・test両構成で型検査成功。worker.log・deps.jsonに記録。kaspad全体の結合、実行および署名の検証は含まない。
+
+### TB1後継予約と台帳上の前任の一致
+
+再生可能な新規予約（TB1EBL02）の適用後・巻き戻し前に後継の世代決定を参照し、前任IDが旧予約の所有者と一致することを要求。旧予約なしは初回復旧の直接の後継に限定。復元時は役務引継ぎのsource_roundと前任のROLE roundも照合。edge48/all.logの抽出71件（前任欠落、別世代流用、初回・自己への循環、ゼロIDを含む）とmeta/check.logのcoreテスト型検査に成功。実DBでの再編・予約の終端解放・公開運転は未確認。予約の書込は引き続きリハーサル限定。
