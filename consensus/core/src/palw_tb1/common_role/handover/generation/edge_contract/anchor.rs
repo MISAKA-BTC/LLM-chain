@@ -331,9 +331,11 @@ fn stable(native: &dyn ConsensusApi, tip: Hash64) -> io::Result<u64> {
 
 #[derive(Debug)]
 pub struct Projection {
-    pub receipt: AcceptedHandover,
-    pub book: super::Book,
-    pub progress: super::Progress,
+    receipt: AcceptedHandover,
+    book: super::Book,
+    progress: super::Progress,
+    terms: [Option<super::Service>; 3],
+    import_epoch: u64,
 }
 
 /// Rebuild the projection after a restart or reorg. The supplied base book
@@ -354,6 +356,7 @@ pub fn replay(
     let epoch = stable(native, tip)?;
     let (child, prior, base) = checkpoint;
     let receipt = accepted(params, native, tip, assignment, child)?;
+    let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
     let mut book = prior.clone();
     let mut progress = super::project(&mut book, &receipt, base, role, funding, paid).map_err(|_| invalid())?;
     let mut parent = child;
@@ -389,5 +392,115 @@ pub fn replay(
     if (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) || stable(native, tip)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(Projection { receipt, book, progress })
+    Ok(Projection { receipt, book, progress, terms, import_epoch: epoch })
+}
+
+/// Commit to the rules before reading any VSS outcome. A future Blue score
+/// and an operator-selected replacement freeze never enter this identity.
+fn schedule_key(hash: &mut sha3::Sha3_512, terms: super::Service) {
+    use sha3::Digest;
+    let lane = terms.lane;
+    for n in [lane.start_edges, terms.first_freeze, lane.freeze_from_daa, lane.release_daa, lane.end_daa, lane.max_edges]
+        .into_iter()
+        .chain(lane.phase_edges)
+        .chain(lane.min_blue)
+        .chain(terms.rates)
+        .chain(terms.demand.into_iter().flatten())
+    {
+        hash.update(n.to_le_bytes());
+    }
+}
+
+impl Projection {
+    pub fn progress(&self) -> &super::Progress {
+        &self.progress
+    }
+    pub fn book(&self) -> &super::Book {
+        &self.book
+    }
+    pub fn receipt(&self) -> &AcceptedHandover {
+        &self.receipt
+    }
+
+    /// A rejected paid reservation has no round. ROLE never depends on
+    /// whether paid work was attempted or what its outcomes were.
+    pub fn round(&self, purpose: RecoveryPurpose) -> io::Result<Hash64> {
+        use sha3::Digest;
+        let a = self.receipt;
+        let s = a.selected;
+        let mut hash = sha3::Sha3_512::new();
+        hash.update(b"MISAKA/TB1/observed-handover/round/v1");
+        for id in [
+            s.genesis,
+            s.assignment,
+            s.predecessor,
+            s.authority,
+            s.rules_id,
+            s.opening,
+            s.reservation,
+            s.handover_parent,
+            s.handover_block,
+            a.transaction_id,
+            a.signed_hash,
+            a.accepting_child,
+            a.handover_committed_root,
+        ] {
+            hash.update(id.as_byte_slice());
+        }
+        hash.update(s.generation.to_le_bytes());
+        hash.update(purpose.ordinal().to_le_bytes());
+        if purpose == RecoveryPurpose::Role {
+            schedule_key(&mut hash, self.terms[2].ok_or_else(invalid)?);
+        } else {
+            if !matches!(self.progress.paid, Ok(Some(_))) {
+                return Err(invalid());
+            }
+            for term in &self.terms {
+                schedule_key(&mut hash, term.ok_or_else(invalid)?);
+            }
+        }
+        Ok(Hash64::from_bytes(hash.finalize().into()))
+    }
+
+    /// Reconstruct the dealer set from the actual five phase headers.
+    /// No historical Joint receipt or credit can be produced by this read.
+    pub fn ready_dealers(&self, native: &dyn ConsensusApi, purpose: RecoveryPurpose) -> io::Result<Vec<usize>> {
+        use crate::palw_tb1::vss_public::successor_ready::{CommonVssEpoch, review_edge_ready};
+        let selected = self.receipt.selected;
+        let tip = selected.state_block;
+        let index = purpose.ordinal() as usize;
+        let lane = self.terms[index].ok_or_else(invalid)?.lane;
+        let cuts = if purpose == RecoveryPurpose::Role {
+            &self.progress.role
+        } else {
+            &self.progress.paid.as_ref().map_err(|_| invalid())?.as_ref().ok_or_else(invalid)?[index]
+        };
+        let phases = cuts.phase_positions().map(|h| h.ok_or(io::ErrorKind::WouldBlock));
+        let [a, b, c, d, e] = phases;
+        let headers = [a?, b?, c?, d?, e?];
+        if stable(native, tip)? != self.import_epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut epoch = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if epoch.is_some() || state.state_root() != selected.state_root {
+                return Err(invalid());
+            }
+            epoch = Some(CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?);
+            Ok(())
+        })?;
+        let epoch = epoch.ok_or_else(invalid)?;
+        if epoch.assignment != selected.assignment
+            || epoch.epoch_number != selected.generation
+            || epoch.activated_at != selected.handover_block
+        {
+            return Err(invalid());
+        }
+        let span = lane.phase_edges.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
+        let proof = review_edge_ready(native, &epoch, purpose, self.round(purpose)?, headers, span)?;
+        if stable(native, tip)? != self.import_epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(proof.qualified_dealers().collect())
+    }
 }
