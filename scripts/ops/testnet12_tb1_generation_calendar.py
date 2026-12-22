@@ -17,6 +17,10 @@ CASE = b"TB1/common-service-case/v1/"
 
 
 def decode(profile, rows, parent):
+    return list(decode_indexed(profile, rows, parent).values())
+
+
+def decode_indexed(profile, rows, parent):
     """Accept only ordinary RC3 windows. Never interpret split/event rows as ordinary."""
     tb.reviewed_stage_policy(profile, tb.ADOPTED_STAGE_POLICY_ID, 3300)
     raw = rows.get(ACTIVE, bytes(4))
@@ -25,7 +29,7 @@ def decode(profile, rows, parent):
     require(count <= profile["maxOpenAssignments"] and len(raw) == 4 + 64*count, "bad reservation count")
     ids = [raw[i:i+64] for i in range(4, len(raw), 64)]
     require(ids == sorted(set(ids)), "invalid reservation order")
-    result = []
+    result = {}
     for key in ids:
         record = rows.get(RECORD+key, b"")
         require(len(record) == 144+27*64 and record[:64] == key
@@ -43,8 +47,24 @@ def decode(profile, rows, parent):
         require(windows == [(lo, hi, *resources) for lo, hi, resources in expected], "noncanonical RC3 windows")
         if any(k.startswith(CASE+key) for k in rows):
             axes[1][:] = [(lo, 2**64 if i % 3 == 2 else hi, res) for i, (lo, hi, res) in enumerate(axes[1])]
-        result.append(axes)
+        result[key] = axes
     return result
+
+
+def active_resources(indexed, blue, daa):
+    """Read the simultaneous slices at this point, retaining all ROLE and open-case stock."""
+    phases = ("exchange", "complaint", "reveal", "consistency", "ready", "freeze",
+              "release", "certificate", "retention")
+    total = [0]*6
+    active = []
+    for key, (blue_windows, daa_windows) in indexed.items():
+        for i, purpose in enumerate(g.PURPOSES):
+            windows = blue_windows[6*i:6*i+6] + daa_windows[3*i:3*i+3]
+            for stage, (lo, hi, vector) in zip(phases, windows, strict=True):
+                if lo <= (blue if stage in phases[:6] else daa) < hi:
+                    total = [x+y for x, y in zip(total, vector, strict=True)]
+                    active.append(dict(assignment=key.hex(), purpose=purpose, stage=stage, resources=vector))
+    return total, active
 
 
 @lru_cache(maxsize=4096)

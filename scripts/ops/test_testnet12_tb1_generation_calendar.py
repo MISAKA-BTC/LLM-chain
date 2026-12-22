@@ -185,9 +185,13 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             proj.choose(rounds, 1, (1,1), 16)
 
-    def reservation(self):
+    def reservation(self, blue_offset=0, daa_offset=0):
         key = bytes([1])*64
-        plan = dict(rounds=g.preview.window_rounds(), evidenceUntilExclusive=512)
+        plan = dict(rounds=g.preview.window_rounds(), evidenceUntilExclusive=512+daa_offset)
+        for p in plan["rounds"].values():
+            p["vssAndFreezeBlue"] = [b+blue_offset for b in p["vssAndFreezeBlue"]]
+            p["releaseFromDaa"] += daa_offset
+            p["deadlineExclusiveDaa"] += daa_offset
         blue, daa = tb.assignment_windows(self.profile, plan, 10, 8)
         windows = [w for i in range(3) for w in blue[6*i:6*i+6]+daa[3*i:3*i+3]]
         raw = key+bytes.fromhex(tb.ADOPTED_STAGE_POLICY_ID)+struct.pack("<QQ",10,8)
@@ -341,3 +345,132 @@ class CandidateTests(unittest.TestCase):
                         dict(role_result_lag=[0]*5+[-1]), dict(origins=[0, 0]), dict(origins=[-1])):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 cal.simulate(*args, indexed=False, generations=6, **changes)
+
+    def test_selected_exec_release_overlaps_panel_but_cannot_grant_approval(self):
+        import testnet12_tb1_paid_overlap as overlap
+        key, rows = self.reservation()
+        parent = dict(block="old", blue=398, daa=197)
+        quote = dict(point="old", candidateBlue=400, candidateDaa=197,
+                     courtBucketAtParent=dict(block="old", evaluatedAtDaa=197))
+        body = dict(existingMass=[100000, 344336, 0], paidGroupMass=[1, 2, 3])
+        review = overlap.pressure(self.profile, rows, parent, quote, body)
+        self.assertTrue(review["tb1PartitionFits"] and review["paidJobHeld"])
+        self.assertFalse(review["signingAuthorized"] or review["nativeAdmissionConfirmed"]
+                         or review["protectedMassConfirmed"])
+        self.assertEqual(review["unresolvedCourt"], ["missingNewRate"])
+        self.assertEqual(review["current"]["excess"], [0, 0])
+        self.assertEqual(review["current"]["partitionExcess"], [0, 104338])
+        panel = review["panelWithSameTraffic"][0]
+        self.assertEqual((panel["blue"], panel["daa"], panel["combinedMass"][1]), (418, 198, 543260))
+        self.assertEqual(panel["excess"], [0, 43260])
+        self.assertIn(("PANEL", "freeze"), [(a["purpose"], a["stage"]) for a in panel["active"]])
+        indexed = cal.decode_indexed(self.profile, rows, parent)
+        self.assertEqual(cal.active_resources(indexed, 418, 204)[0][1], 198924)
+        self.assertEqual(cal.active_resources(indexed, 418, 205)[0][1], 0)
+        for bad in (dict(point="other"), dict(candidateBlue=401), dict(candidateDaa=True)):
+            with self.assertRaises(ValueError):
+                overlap.pressure(self.profile, rows, parent, dict(quote, **bad), body)
+        with self.assertRaisesRegex(ValueError, "EXEC reservation"):
+            overlap.pressure(self.profile, {}, parent, quote, body)
+
+    def test_prior_court_and_new_quote_are_independent_of_tb1_partition(self):
+        import testnet12_tb1_paid_overlap as overlap
+        _, rows = self.reservation()
+        parent = dict(block="old", blue=398, daa=197)
+        rate = dict(compute_mass=100, transient_mass=1000, verification_units=2)
+        demand = dict(candidateBlue=400, candidateDaa=197, lastHard=212, service=rate, period=2, width=180)
+        quote = dict(point="old", candidateBlue=400, candidateDaa=197,
+                     courtBucketAtParent=dict(block="old", evaluatedAtDaa=197, nativeAggregateInput=demand))
+        body = dict(existingMass=[100000, 300076, 0], paidGroupMass=[1, 2, 3])
+        suffix = (220).to_bytes(8, "big") + bytes([2])*64
+        vector, owner = b"G14SVEC1"+suffix, b"G14SWIN1"+suffix
+        rows[vector] = struct.pack("<5Q", 100, 198, 7, 1, 9)
+        with self.assertRaisesRegex(ValueError, "Court rate"):
+            overlap.court(rows, 197)
+        rows[owner] = struct.pack("<QQB", 188, 198, 1)
+        result = overlap.pressure(self.profile, rows, parent, quote, body)
+        self.assertEqual(result["panelWithSameTraffic"][0]["excess"], [0, 1])
+        self.assertEqual(overlap.court(rows, 198), ([7, 1, 9], []))
+        self.assertEqual(overlap.court(rows, 199), ([0, 0, 0], []))
+        rows[owner] = struct.pack("<QQB", 188, 197, 1)
+        with self.assertRaisesRegex(ValueError, "Court window"):
+            overlap.court(rows, 197)
+        del rows[owner]
+        claim = b"x"*64
+        rows[b"G14SSLT1"+suffix] = b"\x01"+claim+b"\x01"
+        rows[b"G14CLK01"+claim] = struct.pack("<7QI", 120, 156, 198, 200, 220, 0, 0, 0)
+        with self.assertRaisesRegex(ValueError, "Claim rate"):
+            overlap.court(rows, 197)
+        rows[b"G14VCLM1"+claim] = rows[vector][16:]
+        self.assertEqual(overlap.court(rows, 199), ([7, 1, 9], ["postHardDuty"]))
+        self.assertEqual(overlap.court(rows, 197)[0], [7, 1, 9])
+        rows[b"G14TRSV5"+suffix] = struct.pack("<BBQ", 2, 1, 180)
+        self.assertEqual(overlap.court(rows, 197, [2, 10, 1]), ([7, 10, 10], ["sharedCourtTurns"]))
+        rows[b"G14TRSV5"+suffix] = struct.pack("<BBQ", 2, 2, 180)
+        with self.assertRaisesRegex(ValueError, "marker turn"):
+            overlap.court(rows, 197)
+
+    @staticmethod
+    def paid_fees():
+        def fee(index, purpose):
+            point = dict(transactionId="03"*64, index=index)
+            return dict(fundingOutpoint=point, purpose=purpose, computeMass=100, transientMass=200, storageMass=10)
+        return dict(feeQuotes=[fee(0, "exec-close"), fee(1, "program"), fee(2, "retained-panel-direction")],
+                    panelDirectionFeeQuotes=[fee(3, "panel-direction")])
+
+    def test_template_fees_conflicts_and_commitment(self):
+        import testnet12_tb1_paid_overlap as overlap
+        from test_testnet12_mad2_room import block, payment
+        fees = self.paid_fees()
+        body = block(payment())
+        load = overlap.traffic(body, fees)
+        self.assertEqual(load["existingMass"], [18201, 29964, 0])
+        self.assertEqual(load["paidGroupMass"], [400, 800, 40])
+        with self.assertRaisesRegex(ValueError, "fee input conflict"):
+            overlap.traffic(block(payment("03"*64+":3")), fees)
+        body["transactions"][1]["mass"] = 1
+        with self.assertRaisesRegex(ValueError, "template body"):
+            overlap.traffic(body, fees)
+        fees["feeQuotes"][0]["computeMass"] = True
+        with self.assertRaises(ValueError):
+            overlap.traffic(block(), fees)
+
+    def test_unsigned_fleet_rechecks_same_template_even_at_unchanged_tip(self):
+        import testnet12_tb1_paid_overlap as overlap
+        from test_testnet12_first_exec import FirstExec, PROFILE, MODEL, STATE_PARENT, BLOCK
+        from test_testnet12_mad2_room import block, payment
+        fixture = FirstExec()
+        fixture.setUp()
+        quote = dict(fixture.preview, **self.paid_fees(),
+                     courtBucketAtParent=dict(block=STATE_PARENT, evaluatedAtDaa=34240))
+        _, rows = self.reservation(132002-400, 34240-197)
+        root = "ee"*64
+
+        class Peer:
+            def __init__(self, reader):
+                self.reader = reader
+                self.calls = 0
+
+            def call(self, method, params=None):
+                if method != "getBlockTemplate":
+                    return self.reader.call(method, params)
+                self.calls += 1
+                b = block(payment(size=int(self.calls > 1 and changed)))
+                b["header"].update(blueScore=132002, daaScore=34240, parentsByLevel=[[BLOCK]], palwStateRoot=root)
+                return dict(isSynced=True, block=b)
+
+        def proof(peer, checkpoint):
+            self.assertEqual((checkpoint["block"], checkpoint["parentStateRoot"]), (BLOCK, "88"*64))
+            return rows
+
+        def run():
+            return overlap.observe_paid_overlap([Peer(r) for r in fixture.clients], [r.pin for r in fixture.clients],
+                                                PROFILE, MODEL, registration=quote)
+        with patch.object(overlap, "post_root", return_value=root), patch.object(overlap, "read_committed_court_rows", proof):
+            changed = False
+            review = run()
+            self.assertTrue(review["paidJobHeld"] and review["fundingPreviewMatched"])
+            self.assertFalse(review["signingAuthorized"])
+            changed = True
+            with self.assertRaisesRegex(ValueError, "changed template"):
+                run()
