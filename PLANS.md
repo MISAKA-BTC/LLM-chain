@@ -6350,3 +6350,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 52e78913ce。EXECの候補親から、実受理子、予約、両Ready、最初の適格辺、原期限を再検査。旧契約は予定Blue完全一致を保持。edge100/extract は89件、edge100/results は39クレートのrustcメタデータ検査成功。
 - 90557466ae。PANELのテンプレートと受理で同じ親の履歴から先行EXECの受理・証明書と両Readyを照合。自分のEXECのみ本人の占有として再生。edge101/extract は90件（前版と重複）、edge101/results は39クレート成功。抽出試験で両用途のBlue飛越し、期限、誤った予約・競合・別EXECを検査。台帳書込やCargo全体の成功を示さない。
 - 次に事前審査、CLIとRPCを接続。panel_policy::common_panel_window、paid_submission/panel_archive/follow.rs、paid_registration.rs、producer_exec.rs、follow_on.rs、selected_replay.rs、palw_heartbeat_miner/exec_close_wait.rsに予定Blueの一致または超過で終了する判定が残る。判定を緩めず同じ選択親で再計算。署名前と送信前の照合、途中再開、既存署名の照合、期限切れと費用競合、旧契約の互換を検査する。新規会期、8台無人6交代、BFT停止の有償G14・4台Final、DB再起動・再編・IBDは未実証。公開操作なし。
+
+### 共同Ready後の候補審査と署名前の再照合
+- 16e6ea6655。PANELの親台帳と実候補の時計で準備中と初回適格辺を分けた。資料収集、保存済み取引、手数料、署名、送信前のテンプレート照合を接続。隔離用Heartbeatの待機判定も更新。edge102/results は44対象、edge102/extract は92件。
+- 72f73343b1。tb1-selected-exec-clock を既存のスケジュールRPCに追加。新契約のEXECについて、ノードがtip直下の受理履歴と両用途の予約を検査。CLIでtip、1辺前のコミット済み台帳、共同Ready、資格、Blue・DAAを照合。単独・共同作成、役務支払指示、署名済み再送に接続。edge103/results はRPCサービス・ノード・CLIを含む44対象のrustcメタデータ型検査に成功。変更したRPCサービスもedge20-treeから読取。edge103/clean.log に使用終了した7版のメタデータ整理を記録。ログ、SHA256と現行のキャッシュは保全。実空き約13.40→14.87 GiB。
+- ffd8892cf7。EXEC候補の差し替え、期限とBlue下限の抽出試験を追加。edge104/extract は94件成功（既存92件を含む）。edge104/results はedge103の依存を再利用し、変更対象のmisaka_cliとmisakaの型検査成功。いずれも全体のCargo試験、実RPC、実署名、実台帳の証跡ではない。
+- 次の阻害点はOriginal。qf1_original_carrier::check_certified_slot_open、bmr1/qf1の復元判定、paid_hex64.rs、paid_submission.rsのwindow_closedとIntakeEnd、final_horizonの固定Blue算定を確認する。anchor/submission.rsのcheck_follow_on_candidateは本体からの呼び出し未確認。選択親・実受理子に基づくOriginal、G14、Finalの予約と原期限を、署名前、合意、復元で整合させる。旧契約や別の監査用プロファイルに適用しない。隔離運転は未開始。公開操作なし。
