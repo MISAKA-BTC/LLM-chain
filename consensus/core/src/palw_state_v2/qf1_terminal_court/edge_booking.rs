@@ -350,10 +350,10 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection) -> Result
 // Read the generation decision on the side of the delta that still
 // contains the successor. Undo may remove that decision in the same delta.
 pub(in crate::palw_state_v2) fn check_successor(
-    state: &PalwChainStateV2, delta: &PalwStateDeltaV2,
+    state: &PalwChainStateV2, entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("unbound TB1 booking predecessor");
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) } = entry else { continue };
         if key != KEY { continue; }
         let raw = unframe(new).map_err(|_| bad())?;
@@ -370,9 +370,9 @@ pub(in crate::palw_state_v2) fn check_successor(
     Ok(())
 }
 
-pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, entries: &[PalwDeltaEntryV2]) -> Result<(), PalwStateV2Error> {
     let mut changed = false;
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         if key != KEY {
             continue;
@@ -465,6 +465,21 @@ mod tests {
         let a = fields[1].as_bytes();
         book.reserve(a, &[Slot { start: 501, end: 522, load: [1; 9] }], &[(a, 0)]).unwrap();
         (fields, book)
+    }
+
+    #[test]
+    fn replay_prefix_validates_only_applied_booking_entries() {
+        let state = PalwChainStateV2::genesis();
+        let entries = [
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: vec![0], old: None, new: Some(vec![1]) },
+            PalwDeltaEntryV2::KernelRouteRow {
+                table: TABLE, key: KEY.to_vec(), old: None, new: Some(borsh::to_vec(REPLAY_TAG.as_slice()).unwrap()),
+            },
+        ];
+        check_successor(&state, &entries[..1]).unwrap();
+        finish_delta(&state, &entries[..1]).unwrap();
+        assert!(check_successor(&state, &entries).is_err());
+        assert!(finish_delta(&state, &entries).is_err());
     }
 
     #[test]
