@@ -73,6 +73,23 @@ pub struct Exchange<'a> {
     native: &'a dyn ConsensusApi,
     seat: usize,
     lanes: [Option<(PathBuf, Hash64, u64, u64)>; 3],
+    failures: [Option<io::Error>; 3],
+}
+
+// A failed local directory closes only its own exchange. Common authority,
+// chain view and booking checks still fail the whole session.
+fn open_windows<W, T>(windows: [Option<W>; 3], mut open: impl FnMut(W) -> io::Result<T>) -> ([Option<T>; 3], [Option<io::Error>; 3]) {
+    let mut lanes = std::array::from_fn(|_| None);
+    let mut failures = std::array::from_fn(|_| None);
+    for (i, window) in windows.into_iter().enumerate() {
+        if let Some(value) = window {
+            match open(value) {
+                Ok(lane) => lanes[i] = Some(lane),
+                Err(error) => failures[i] = Some(error),
+            }
+        }
+    }
+    (lanes, failures)
 }
 
 fn provision(
@@ -126,15 +143,13 @@ impl<'a> Exchange<'a> {
             return Err(invalid("unknown selected-edge seat"));
         }
         let windows = projection.exchange_windows(native, epoch)?;
-        let mut lanes = std::array::from_fn(|_| None);
-        for (p, window) in windows.into_iter().enumerate() {
-            let Some((round, cut, release)) = window else { continue };
+        let (lanes, failures) = open_windows(windows, |(round, cut, release)| {
             let dir = root.join(format!("edge-vss-{round}"));
             provision(root, &dir, round, seat, storage, || projection.check_view(native))?;
-            lanes[p] = Some((dir, round, cut, release));
-        }
+            Ok((dir, round, cut, release))
+        });
         projection.check_view(native)?;
-        Ok(Self { root: root.to_path_buf(), native, projection, epoch, seat, lanes })
+        Ok(Self { root: root.to_path_buf(), native, projection, epoch, seat, lanes, failures })
     }
 
     /// Prepare the phase currently open for the next selected child.
@@ -151,6 +166,9 @@ impl<'a> Exchange<'a> {
     ) -> io::Result<()> {
         use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::edge_public::Phase;
         let p = purpose.ordinal() as usize;
+        if let Some(error) = &self.failures[p] {
+            return Err(io::Error::new(error.kind(), format!("VSS custody lane {p} unavailable: {error}")));
+        }
         let progress = self.projection.progress();
         let lane = if purpose == RecoveryPurpose::Role {
             &progress.role
@@ -318,6 +336,23 @@ impl<'a> Exchange<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_paid_custody_never_disables_an_independent_role_or_replaces_missing_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word;
+        let open = |index: u64| {
+            let dir = root.path().join(index.to_string());
+            provision(root.path(), &dir, id(index), 0, &[4; 32], || Ok(()))?;
+            Ok(index)
+        };
+        open(1).unwrap();
+        std::fs::rename(root.path().join("1"), root.path().join("retained")).unwrap();
+        let (lanes, errors) = open_windows([Some(1), None, Some(3)], open);
+        assert_eq!(lanes, [None, None, Some(3)]);
+        assert_eq!(errors.map(|e| e.is_some()), [true, false, false]);
+        assert!(!root.path().join("1").exists());
+    }
 
     #[test]
     fn exchange_restart_never_replaces_a_lost_or_different_round() {
