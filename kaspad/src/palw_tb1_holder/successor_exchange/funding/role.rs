@@ -293,7 +293,22 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
-        let edge = super::super::edge_review::selected(native, tip, import, &epoch)?;
+        let isolated_sponsor = fees.split_role && worker.isolated_generation()
+            && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&config.params,native.get_virtual_daa_score());
+        let edge = match super::super::edge_review::selected(native, tip, import, &epoch) {
+            Err(e) if isolated_sponsor && e.kind() == io::ErrorKind::WouldBlock => {
+                // Until admission the exchange is on standby. Authorize this
+                // seat from the native duty, never from cached selection.
+                let Some(seat) = epoch.keys.iter().zip(&epoch.channels).position(|(k,c)| worker.matches_operational_keys(k,c))
+                    else { return Ok(None) };
+                if worker.current_generation(native,tip,import,&epoch)?.is_none() { return Ok(None); }
+                let Some(mut sponsor) = edge_booking::sponsor::open(&self.root,fees,worker_policy,config,&epoch,seat)?
+                    else { return Err(e) };
+                return edge_booking::sponsor::book(&mut sponsor,native,config,tip,import,&epoch,
+                    self.new_payload_admission,&|p| spent(p) || protected.contains(&p));
+            }
+            other => other?,
+        };
         let publication_generation = native.palw_producer_read_generation_v1();
         let daa = native.get_virtual_daa_score();
         if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
@@ -398,6 +413,9 @@ impl Exchange {
             }
             let len = self.edge_outbox.len();
             if len == 0 { return Ok(None); }
+            let mut sponsor = if isolated_sponsor {
+                edge_booking::sponsor::open(&self.root,fees,worker_policy,config,&epoch,seat)?
+            } else { None };
             let cursor = worker.role_cursor % len;
             for offset in 0..len {
                 let index = (cursor+offset)%len;
@@ -426,6 +444,28 @@ impl Exchange {
                     let token = edge_booking::token_for_frame(row.purpose(),projection.round(row.purpose())?,seat,&name)
                         .ok_or_else(|| invalid("non-canonical selected Consistent publication"))?;
                     if edge_booking::reserved_frame(fees,config.params.genesis.hash,epoch.assignment,&token)?.is_some() {
+                        continue;
+                    }
+                    if let Some(payer) = sponsor.as_mut()
+                        && let Some((owner,_,Some(point))) = payer.rows.iter().find(|(_,n,_)| n == &token).cloned()
+                    {
+                        let genesis=config.params.genesis.hash;
+                        let resident = resident_action(genesis,worker_policy,epoch.assignment,&name)?;
+                        if edge_booking::reserved_frame(payer,genesis,epoch.assignment,&token)? != Some(owner)
+                            || fees.policy.as_ref().is_none_or(|p|p.has_reservation(resident))
+                        {
+                            return Err(invalid("selected sponsor and resident payment authorities conflict"));
+                        }
+                        let journal=payer.journal.clone();
+                        if let Some(tx) = edge_booking::pay_consistency(payer,&journal,config,native,tip,import,
+                            owner,&token,point,&projection,&epoch,Some((&self.root,&self.edge_outbox)),
+                            &|p|spent(p)||protected.contains(&p))?
+                            && action_journal::group_ready(&self.root,std::slice::from_ref(&tx),kaspa_core::time::unix_now())?
+                        {
+                            return Ok(Some(tx));
+                        }
+                        // A spent, missing, or throttled dedicated input must
+                        // not cause this packet to draw from the resident pool.
                         continue;
                     }
                     projection.check_view(native)?;

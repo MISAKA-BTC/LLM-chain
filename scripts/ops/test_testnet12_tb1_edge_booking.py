@@ -89,5 +89,77 @@ class Booking(unittest.TestCase):
                 draft(**args)
 
 
+class Sponsor(unittest.TestCase):
+    def test_separate_signed_scope(self):
+        from testnet12_tb1_edge_booking import sponsor_plan
+        args = fixture()
+        args['funding'][1][0] = consistency(2, 1, 3)
+        args['paid'][2][1][0] = consistency(1, 0, 3)
+        resident = dict(genesis=args['installed']['genesis'], payer='09'*64,
+                        authorized_sources=[dict(transactionId='08'*64, index=0)])
+        files, fees, terms = sponsor_plan(3, resident, **args)
+        self.assertEqual(terms['fee_plan'], draft(**args)[-1])
+        self.assertEqual(len(files), len(fees['entries']))
+        for change in (dict(payer=terms['payer']), dict(genesis='11'*64),
+                       dict(authorized_sources=terms['authorized_sources'][:1])):
+            with self.assertRaises(ValueError):
+                sponsor_plan(3, dict(resident, **change), **args)
+        for change in (dict(fee_plan='00'*64), dict(confirmed_change={}),
+                       dict(authorized_sources=terms['authorized_sources']+resident['authorized_sources'])):
+            with self.assertRaises(ValueError):
+                sponsor_plan(3, resident, **dict(args, policy=dict(terms, **change)))
+        args['paid'][2][1][0] = consistency(0, 3, 1)
+        with self.assertRaises(ValueError):
+            sponsor_plan(3, resident, **args)
+
+    def test_staging_rechecks_signed_terms_and_preserves_resident(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock, patch
+        import testnet12_tb1_edge_booking as booking
+        from testnet12_mad2_payments import retained, canonical
+        from testnet12_tb1_continuous_setup import POLICY, FILES
+        args = fixture()
+        args['funding'][1][0] = consistency(2, 1, 3)
+        args['paid'][2][1][0] = consistency(0, 2, 3)
+        resident = dict(genesis=args['installed']['genesis'], payer='09'*64, authorized_sources=[])
+        bundle = booking.sponsor_plan(3, resident, **args)
+        files, plan, policy = bundle
+        args['edge_review'] = object()
+        signed = canonical(dict(terms=policy))
+        auth = Mock()
+        def inspect(action, kind, terms, raw):
+            self.assertEqual(action, 'inspect')
+            return dict(signaturesVerified=kind == POLICY,
+                        authorityId=policy['fee_plan'] if kind != POLICY else 'aa'*64), raw
+        auth.call.side_effect = inspect
+        with TemporaryDirectory() as td, patch.object(booking, 'sponsor_plan', return_value=bundle):
+            holder = Path(td).resolve()
+            original = canonical(dict(terms=resident))
+            retained(holder / FILES[POLICY], original)
+            root = holder / ('edge-sponsor-' + args['funding'][0])
+            root.mkdir(mode=0o700)
+            seed = root / 'ready-fee.seed'
+            seed.symlink_to(holder / FILES[POLICY])
+            with self.assertRaises(ValueError):
+                booking.stage_sponsor(holder, auth, 3, signed, **args)
+            seed.unlink()
+            retained(seed, bytes(32))
+            with self.assertRaises(ValueError):
+                booking.stage_sponsor(holder, auth, 3, original, **args)
+            auth.call.side_effect = lambda *a: (dict(authorityId=policy['fee_plan'], signaturesVerified=False), b'')
+            with self.assertRaises(ValueError):
+                booking.stage_sponsor(holder, auth, 3, signed, **args)
+            self.assertFalse((root/'common-fees.json').exists())
+            auth.call.side_effect = inspect
+            for _ in range(2):
+                report = booking.stage_sponsor(holder, auth, 3, signed, **args)
+                self.assertFalse(report['nativeAdmissionConfirmed'])
+                self.assertEqual((holder / FILES[POLICY]).read_bytes(), original)
+                self.assertEqual((root/'common-fees.json').read_bytes(), canonical(plan))
+                for (owner, name), packet in files.items():
+                    self.assertEqual((root/('approved-'+owner)/name).read_bytes(), packet)
+
+
 if __name__ == '__main__':
     unittest.main()

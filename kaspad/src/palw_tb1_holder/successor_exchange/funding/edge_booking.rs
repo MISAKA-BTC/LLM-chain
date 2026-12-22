@@ -168,6 +168,17 @@ pub(super) fn token_for_frame(purpose: RecoveryPurpose, round: Hash64, seat: usi
     role_spec(&token).ok().map(|_| token)
 }
 
+fn check_batch<'a>(batch: &Batch, role: bool, seat: usize, rows: &mut impl Iterator<Item = (Hash64, &'a str)>) -> io::Result<()> {
+    for (token, _) in &batch.packets {
+        let (purpose, _, sender) = role_spec(token)?;
+        if (purpose == RecoveryPurpose::Role) != role || sender as usize != seat || rows.next() != Some((batch.owner, token.as_str()))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn scoped_binding(
     config: &Config,
     assignment: Hash64,
@@ -198,6 +209,8 @@ pub(super) fn scoped_binding(
         entry,
     ))
 }
+
+pub(super) mod sponsor;
 
 // Paid purposes have their own owner. Resolve it only from the booked
 // descriptor of this generation, never from a matching alias in another one.
@@ -591,6 +604,21 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sponsor_must_cover_exact_sender_owner_purpose_and_order() {
+        let id = Hash64::from_u64_word;
+        let a = "edge-consistent-2-0-3.packet";
+        let b = "edge-consistent-2-1-3.packet";
+        let batch = Batch { owner: id(1), packets: vec![(a.into(), id(2)), (b.into(), id(3))], slots: vec![] };
+        let rows = [(id(1), a), (id(1), b)];
+        assert!(check_batch(&batch, true, 3, &mut rows.into_iter()).is_ok());
+        assert!(check_batch(&batch, false, 3, &mut rows.into_iter()).is_err());
+        assert!(check_batch(&batch, true, 2, &mut rows.into_iter()).is_err());
+        assert!(check_batch(&batch, true, 3, &mut rows.into_iter().rev()).is_err());
+        assert!(check_batch(&batch, true, 3, &mut rows.into_iter().take(1)).is_err());
+        assert!(check_batch(&batch, true, 3, &mut [(id(2), a), (id(1), b)].into_iter()).is_err());
+    }
 
     #[test]
     fn only_selected_consistent_names_resolve_to_the_pre_cut_token() {

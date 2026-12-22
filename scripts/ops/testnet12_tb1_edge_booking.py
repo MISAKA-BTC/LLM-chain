@@ -165,3 +165,58 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
             body += pack('<I', len(field)) + field.encode('ascii')
     check(amount <= policy['maximum_reserved_input_sompi'])
     return files, dict(genesis=genesis, maximum_fee_sompi=cap, entries=entries), digest(body)
+
+
+def sponsor_plan(seat, resident, **inputs):
+    """Resolve a single independent payer for a v4 Holder, without signing."""
+    files, plan, fee_id = draft(**inputs)
+    policy = inputs['policy']
+    check(type(seat) is int and 0 <= seat < 4 and resident['genesis'] == plan['genesis']
+          and ident(resident['payer']) != ident(policy['payer'])
+          and policy.get('confirmed_change') is None and policy.get('fee_plan', fee_id) == fee_id)
+    roots = set(map(point, policy['authorized_sources']))
+    check(roots == {row['outpoint'] for row in plan['entries']}
+          and roots.isdisjoint(map(point, resident['authorized_sources'])))
+    for (_, name), raw in list(files.items())[1:]:
+        check(name.startswith('edge-consistent-') and raw[-1] == seat)
+    return files, plan, dict(policy, fee_plan=fee_id)
+
+
+def stage_sponsor(holder, authority, seat, signed, **inputs):
+    """Install reviewed public files in a pre-provisioned private payer directory.
+
+    The seat's resident plan is never extended. Startup verifies the local
+    seed against the signed policy before it opens an intent. No test key or
+    signature is generated here. Repeat calls must supply identical bytes.
+    """
+    import stat
+    import os
+    from testnet12_tb1_continuous_setup import FILES, POLICY, decode, read
+    from testnet12_mad2_payments import canonical, private_directory, retained
+    private_directory(holder)
+    check(inputs.get('edge_review') is not None)
+    resident_raw = read(holder / FILES[POLICY], private=True)
+    resident = decode(resident_raw)['terms']
+    authority.call('inspect', POLICY, resident, resident_raw)
+    files, plan, terms = sponsor_plan(seat, resident, **inputs)
+    owner = plan['entries'][0]['assignment']
+    root = holder / ('edge-sponsor-' + owner)
+    private_directory(root)
+    key = (root / 'ready-fee.seed').lstat()
+    check(stat.S_ISREG(key.st_mode) and key.st_uid == os.geteuid() and key.st_nlink == 1
+          and not key.st_mode & 0o077 and key.st_size == 32 and not os.path.lexists(root/'common-fees-next.json'))
+    check(canonical(decode(signed)['terms']) == canonical(terms))
+    raw = canonical(plan)
+    checked, _ = authority.call('inspect', 'common-fees', plan, raw)
+    check(checked['authorityId'] == terms['fee_plan'])
+    verified, _ = authority.call('inspect', POLICY, terms, signed)
+    check(verified['signaturesVerified'] is True)
+    for (scope, name), packet in files.items():
+        target = root / ('approved-' + scope)
+        target.mkdir(mode=0o700, exist_ok=True)
+        private_directory(target)
+        retained(target / name, packet)
+    retained(root / FILES[POLICY], signed)
+    retained(root / FILES['common-fees'], raw)
+    return dict(assignment=owner, seat=seat, authority=verified['authorityId'],
+                feePlan=terms['fee_plan'], outputs=len(files), nativeAdmissionConfirmed=False)

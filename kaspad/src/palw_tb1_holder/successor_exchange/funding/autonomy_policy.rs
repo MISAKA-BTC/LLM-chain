@@ -334,6 +334,14 @@ impl Policy {
             && roots.iter().enumerate().all(|(i, p)| p.transaction_id == roots[0].transaction_id && p.index == i as u32)
     }
 
+    pub(super) fn independent_of(&self, points: &HashSet<TransactionOutpoint>) -> bool {
+        self.terms.authorized_sources.iter().all(|point| !points.contains(point))
+            && points.iter().all(|point| !self.change.contains(*point))
+            && self.reservations.values().all(|r| r.sources.iter().all(|point| !points.contains(point)))
+    }
+
+    pub(super) fn sponsor_id(&self) -> Hash64 { self.id }
+
     pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
         self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
             && self.terms.authorized_sources.len() == expected.len()
