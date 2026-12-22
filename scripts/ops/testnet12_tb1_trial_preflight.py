@@ -75,8 +75,7 @@ def assemble(template, manifest, trial, blue):
     installed_rules = installed["tb1Generation"]["rules"]
     require(holders.tb.uint(installed_rules["activation_daa"]) <= holders.tb.uint(proposal["validFromDaa"]),
             "generation rules activate after the opening")
-    rules = isolated.descriptor(before, sha256(manifest).hexdigest(), trial, installed_rules["activation_daa"])
-    isolated.compare(before, rules, installed)
+    rules = isolated.reproduce(before, sha256(manifest).hexdigest(), trial, installed)
     materials = {i: row["material"] for i, row in rows.items()}
     proposal, role, duties = holders.unsigned_seven(
         manifest, before, installed, template["predecessor"], materials, proposal, trial, blue=blue,

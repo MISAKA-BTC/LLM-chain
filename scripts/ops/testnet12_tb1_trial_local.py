@@ -97,7 +97,7 @@ def description(root, build, base, manifest, installed):
                 extra=['--tb1-generation-rules', str(root/'generation.json'), generation['inputSha256']])
 
 
-def prepare(root, build, trial_file, activation, base):
+def prepare(root, build, trial_file, activation, base, *, edge_spec=None):
     require(root.is_absolute() and root.parent.resolve(strict=True) == root.parent
             and not root.is_relative_to(build) and not os.path.lexists(root), 'need a new absolute session directory')
     space(root.parent)
@@ -138,7 +138,22 @@ def prepare(root, build, trial_file, activation, base):
     require(before['build']['sourceCommit'] == artifacts['commit'] and before['bondCount'] == 8
             and before['deferredAwardProfile'] is False and before['recoveryDaa'] == 40,
             'wrong private build or profile')
-    rules = isolated.descriptor(before, pin, trial, activation)
+    if edge_spec is None:
+        rules = isolated.descriptor(before, pin, trial, activation)
+    else:
+        import testnet12_tb1_edge_booking as booking
+        spec = decode(read(edge_spec))
+        base_rules = isolated.descriptor(before, pin, trial, activation, restart=spec['restart'])
+        data = canonical(base_rules)
+        path = root/'preview-generation.json'
+        retained(path, data)
+        inspection = inspect('--tb1-generation-rules', str(path), sha256(data).hexdigest(),
+                             '--tb1-edge-preview', canonical([spec['services'], spec['follow_plan']]).decode())
+        preview = inspection.pop('tb1EdgePreview')
+        isolated.compare(before, base_rules, inspection)
+        edge = booking.verified_edge(spec, preview)
+        rules = isolated.descriptor(before, pin, trial, activation, restart=spec['restart'], edge=edge)
+        retained(root/'edge-review.json', canonical([spec, preview]))
     raw = canonical(rules)
     retained(root/'generation.json', raw)
     after = inspect('--tb1-generation-rules', str(root/'generation.json'), sha256(raw).hexdigest())
@@ -164,9 +179,16 @@ def load_session(root, *, launch=False):
             and before['bondCount'] == 8 and before['deferredAwardProfile'] is False and trial['service'] == 316
             and sha256(read(root/'economics.json', private=True)).hexdigest() == genesis.RELEASE_PROFILE_SHA256,
             'profile or build changed')
-    rules = isolated.descriptor(before, pin, trial, after['tb1Generation']['rules']['activation_daa'])
+    rules = isolated.reproduce(before, pin, trial, after)
+    if 'edge_commitments' in rules or os.path.lexists(root/'edge-review.json'):
+        import testnet12_tb1_edge_booking as booking
+        spec, preview = doc('edge-review')
+        edge = booking.verified_edge(spec, preview)
+        require(rules == isolated.descriptor(before, pin, trial, rules['activation_daa'],
+                                            restart=spec['restart'], edge=edge), 'changed service templates')
+        require(read(root/'preview-generation.json', private=True) == canonical(isolated.descriptor(
+            before, pin, trial, rules['activation_daa'], restart=spec['restart'])), 'changed preview predecessor')
     require(read(root/'generation.json', private=True) == canonical(rules), 'generation rules changed')
-    isolated.compare(before, rules, after)
     artifacts = binaries(Path(cfg['build']['directory'])) if launch else cfg['build']
     require(canonical(cfg) == canonical(description(root, artifacts, cfg['portBase'], manifest, after)),
             'session paths, binaries or ports changed')
@@ -424,6 +446,7 @@ def main():
         create.add_argument('--'+name, type=Path, required=True)
     for name in ('activation-daa', 'port-base'):
         create.add_argument('--'+name, type=int, required=True)
+    create.add_argument('--edge-spec', type=Path, help='unsigned isolated restart, EXEC/PANEL/ROLE templates and follow_plan')
     launch = commands.add_parser('run')
     launch.add_argument('--root', type=Path, required=True)
     launch.add_argument('--heartbeat', action='store_true', help='enable permit-controlled private heartbeat on node 1')
@@ -432,7 +455,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == 'prepare':
-        report = prepare(args.root, args.build, args.trial, args.activation_daa, args.port_base)
+        report = prepare(args.root, args.build, args.trial, args.activation_daa, args.port_base, edge_spec=args.edge_spec)
     elif args.command == 'run':
         report = run(args.root, args.timeout, heartbeat=args.heartbeat)
     else:

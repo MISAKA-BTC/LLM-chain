@@ -4,6 +4,8 @@
 #![allow(warnings)]
 #[path="rfc12_private/gc2_bootstrap.rs"]
 mod gc2_bootstrap;
+#[path="rfc12_private/edge_preview.rs"]
+mod edge_preview;
 use kaspa_consensus_core::config::{
     Config,
     drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
@@ -424,7 +426,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             drop(rpc);
             core.run();
         } else {
-            if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
+            if let [flag, preimages] = options.as_slice() {
+                if flag != "--tb1-edge-preview" || network != "devnet-1" {
+                    return Err("invalid isolated TB1 inspection".into());
+                }
+                summary["tb1EdgePreview"] = edge_preview::preview(&params, preimages)?;
+            } else if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
             println!("{summary}");
         }
         return Ok(());

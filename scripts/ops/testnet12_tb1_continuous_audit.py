@@ -8,6 +8,7 @@ import struct
 
 from testnet12_public_fence_preflight import require, unique_object
 import testnet12_tb1_isolated_publication as pub
+import testnet12_tb1_isolated_rules as isolated_rules
 from testnet12_tb1_isolated_holders import (roster, inspect_reserved_float, continuation_requests,
                                             check_316_horizon, trial_316_actions, PLAN_START, PLAN_LEN, KEY_WIDTH, BOND_START)
 
@@ -353,7 +354,7 @@ def generations(manifest, installed, initial, observers):
     body = tb.body_for(initial, old_release, genesis=installed['genesis'], predecessor=installed['predecessorPlan'])
     origin = tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex()
     rules = installed['tb1Generation']
-    require(tb.generation_rule_id(rules['rules']) == rules['id'] and rules['rules']['genesis'] == installed['genesis']
+    require(isolated_rules.isolated_id(rules['rules']) == rules['id'] and rules['rules']['genesis'] == installed['genesis']
             and rules['rules']['activation_daa'] <= initial['validFromDaa'], 'wrong generation policy')
     previous, assignments, authorities, paid, trace = None, set(), set(), set(), []
     for index in range(6):

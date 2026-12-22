@@ -5,7 +5,7 @@ ordinary packet bytes and independently checked, unencumbered coins from one
 selected view. Use a dedicated payer. Keep the split ROLE mandate separate.
 Both the signed policy and the actual native ledger remain mandatory.
 """
-from hashlib import blake2b
+from hashlib import blake2b, sha3_512
 from json import dumps
 from struct import pack
 
@@ -50,7 +50,32 @@ def template(s):
     return s
 
 
-def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap):
+def service_commitment(index, lane, demand):
+    """Service::edge_commitment with dates removed and DAA lead retained."""
+    template(lane)
+    check(type(index) is int and 0 <= index < 3 and len(demand) == 5)
+    for phase, row in enumerate(demand):
+        check(len(row) == 9 and any(row) and row[0] == int(phase == 4)
+              and all(type(n) is int and 0 <= n < 2**64 for n in row))
+    words = [lane['start_edges'], lane['first_freeze'], lane['max_edges'], lane['freeze_lead_daa'],
+             0, 0, *lane['phase_edges'], *([0]*6), *lane['rates'], *(n for row in demand for n in row)]
+    return sha3_512(b'MISAKA/TB1/selected-edge-service/v1' + pack('<66Q', index, *words)).hexdigest()
+
+
+def verified_edge(spec, preview):
+    """Check a private node quotation against the exact Holder templates."""
+    from testnet12_tb1_isolated_rules import follow_bytes
+    check(set(spec) == {'services', 'follow_plan', 'restart'}
+          and set(preview) == {'demand', 'edge_commitments', 'follow_plan'}
+          and preview['follow_plan'] == spec['follow_plan'])
+    follow_bytes(spec['follow_plan'])
+    ids = [service_commitment(i, lane, demand)
+           for i, (lane, demand) in enumerate(zip(spec['services'], preview['demand'], strict=True))]
+    check(len(ids) == 3 and len(set(ids)) == 3 and ids == preview['edge_commitments'])
+    return dict(edge_commitments=ids, follow_plan=spec['follow_plan'])
+
+
+def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None):
     """Each batch is (owner, [(file name, payload)], [(start,end,load)]).
 
     Sources are ordered booking, ROLE, then paid. Return the exact approved
@@ -67,6 +92,17 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
           and policy['consensus_schedule'] == installed['consensusScheduleId']
           and policy['payer'] == policy['change_recipient'] and policy.get('service_income') is None)
     ident(policy['payer'])
+    rules = installed.get('tb1Generation', {}).get('rules', {})
+    if 'edge_commitments' in rules or 'follow_plan' in rules or edge_review is not None:
+        from testnet12_tb1_isolated_rules import isolated_id, canonical, sha256
+        check(edge_review is not None)
+        spec, preview = edge_review
+        bound = verified_edge(spec, preview)
+        check(all(rules.get(k) == v for k, v in bound.items()) and rules['restart'] == spec['restart']
+              and rules['genesis'] == genesis and installed['tb1Generation']['id'] == isolated_id(rules)
+              and installed['tb1Generation']['inputSha256'] == sha256(canonical(rules)).hexdigest()
+              and role == spec['services'][2]
+              and (paid is None or list(paid[:2]) == spec['services'][:2]))
     files = {}
     owners = set()
 

@@ -168,7 +168,7 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
     require(duty['kind'] == 'duty-keys' and duty['signaturesVerified'] is True
             and terms['version'] == 4 and any(tb.digest(duty['authorityId'], 64))
             and terms['genesis'] == installed['genesis'] == rules['rules']['genesis']
-            and rules['id'] == tb.generation_rule_id(rules['rules'])
+            and rules['id'] == isolated.isolated_id(rules['rules'])
             and terms['profile'] == installed['capacityPolicy'] == tb.ADOPTED_STAGE_POLICY_ID
             and terms['consensus_params'] == installed['consensusParamsId']
             and terms['consensus_schedule'] == installed['consensusScheduleId']
@@ -960,13 +960,13 @@ def unsigned_seven(manifest, before, after, predecessor, materials, template, tr
 def unsigned_horizon(manifest, before, after, predecessor, materials, template, trial, *, blue, successors):
     """Rebuild a fresh private opening. Never import the search identity or edit a signed packet."""
     rules = after['tb1Generation']['rules']
-    require(isolated.descriptor(before, sha256(manifest).hexdigest(), trial, rules['activation_daa']) == rules,
+    require(isolated.reproduce(before, sha256(manifest).hexdigest(), trial, after) == rules,
             'different isolated successor schedule')
     daa, service = tb.uint(template['validFromDaa']), tb.uint(trial['service'])
     require(template['deadlineExclusiveDaa'] == daa+16 and template['serviceFromDaa'] == daa+16
             and tb.uint(blue) and 6 <= tb.uint(successors, 16) < 256
             and tb.uint(daa+service*(successors+1)+144) < 2**64-1, 'invalid isolated opening')
-    role = tb.digest(template['suite'], 64) + tb.digest(isolated.gen.rule_id(rules), 64) + struct.pack(
+    role = tb.digest(template['suite'], 64) + tb.digest(isolated.isolated_id(rules), 64) + struct.pack(
         '<4QI', daa+service, daa+2*service, daa+2*service+144, template['exposureSompi'], template['maxCandidates'])
     baseline = isolated.gen.preview.window_rounds()
     for windows in (trial['windows'], trial['successor_windows']):

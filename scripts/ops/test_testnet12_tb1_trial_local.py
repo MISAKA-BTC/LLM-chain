@@ -9,6 +9,7 @@ from unittest.mock import patch
 import test_testnet12_tb1_isolated_holders as fixtures
 import testnet12_tb1_common_search as search
 import testnet12_tb1_trial_local as local
+import testnet12_tb1_edge_booking as booking
 
 
 class TrialLocal(TestCase):
@@ -63,9 +64,69 @@ class TrialLocal(TestCase):
         self.assertEqual(cmd[6], '--tb1-generation-rules')
         rules = local.decode(Path(cmd[7]).read_bytes())
         self.assertEqual(rules['activation_daa'], 141)
-        binding = dict(rules=rules, inputSha256=cmd[8], id=local.holders.tb.generation_rule_id(rules))
-        return local.canonical(dict(self.before, tb1Generation=binding,
+        if len(cmd) > 9:
+            self.assertEqual(cmd[9], '--tb1-edge-preview')
+            self.assertNotIn('edge_commitments', rules)
+            services, plan = local.decode(cmd[10])
+            demand = [[[int(i == 4), *([n+1]*8)] for i in range(5)] for n in range(3)]
+            ids = [booking.service_commitment(i, lane, demand[i]) for i, lane in enumerate(services)]
+            extra = dict(tb1EdgePreview=dict(demand=demand, edge_commitments=ids, follow_plan=plan))
+        else:
+            extra = {}
+        binding = dict(rules=rules, inputSha256=cmd[8], id=local.isolated.isolated_id(rules))
+        return local.canonical(dict(self.before, tb1Generation=binding, **extra,
                                     consensusParamsId='06'*32, consensusScheduleId='07'*32))
+
+    def test_edge_preparation_reopens_the_same_holder_templates(self):
+        import struct
+        from test_testnet12_tb1_edge_booking import fixture
+        args = fixture()
+        lane = args['role']
+        services = [lane, dict(lane, first_freeze=48, max_edges=49), dict(lane, first_freeze=70, max_edges=71)]
+        windows = [v for n in (40, 57, 61) for v in (n, n, 2, *([1]*9))]
+        spec = dict(services=services, restart=dict(normal_until_offset=4, from_offset=8, until_offset=10),
+                    follow_plan=struct.pack('<8s37Q', b'TB1FPL01', 7, *windows).hex())
+        path = self.work/'edge.json'
+        path.write_bytes(local.canonical(spec))
+        local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path)
+        _, _, installed = local.load_session(self.root)
+        self.assertEqual(self.native.call_count, 4)
+        review = self.root/'edge-review.json'
+        recorded = local.decode(review.read_bytes())
+        self.assertEqual(recorded[0], spec)
+        self.assertEqual(installed['tb1Generation']['rules']['edge_commitments'], recorded[1]['edge_commitments'])
+        from hashlib import blake2b
+        genesis = installed['genesis']
+        network = blake2b(struct.pack('<Q', 8) + b'devnet-1' + bytes.fromhex(genesis),
+                          key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
+        args['policy'].update(genesis=genesis, network=network, consensus_params=installed['consensusParamsId'],
+                              consensus_schedule=installed['consensusScheduleId'])
+        args.update(installed=installed, role=services[2], paid=(*services[:2], args['paid'][2]))
+        with self.assertRaises(ValueError):
+            booking.draft(**args)
+        files, fees, _ = booking.draft(**args, edge_review=recorded)
+        descriptor = local.decode(next(iter(files.values())))
+        self.assertEqual([*descriptor['paid'][:2], descriptor['role']], services)
+        self.assertEqual(fees['genesis'], genesis)
+        with self.assertRaises(ValueError):
+            booking.draft(**dict(args, role=services[1]), edge_review=recorded)
+        # Both the templates and the quote must survive re-read, not just
+        # generation.json. Neither may change after installation.
+        for part in ('template', 'load', 'plan', 'restart'):
+            a, b = local.decode(local.canonical(recorded))
+            if part == 'template':
+                a['services'][0]['first_freeze'] += 1
+            elif part == 'load':
+                b['demand'][2][1][2] += 1
+            elif part == 'plan':
+                a['follow_plan'] = b['follow_plan'] = a['follow_plan'].replace('07000000', '06000000', 1)
+            else:
+                a['restart']['from_offset'] += 1
+            review.write_bytes(local.canonical([a, b]))
+            with self.assertRaises(ValueError, msg=part):
+                local.load_session(self.root)
+        review.write_bytes(local.canonical(recorded))
+        self.assertEqual(local.load_session(self.root)[2], installed)
 
     def prepare(self):
         return local.prepare(self.root, self.build, self.trial, 141, 35000)

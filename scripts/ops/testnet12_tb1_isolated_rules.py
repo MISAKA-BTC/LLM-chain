@@ -93,6 +93,18 @@ def descriptor(summary, manifest_sha256, trial, activation, *, restart=None, edg
     return rules
 
 
+def reproduce(before, pin, trial, installed):
+    """Recreate the outer descriptor on every isolated consumer."""
+    rules = installed['tb1Generation']['rules']
+    edge = None
+    if 'edge_commitments' in rules or 'follow_plan' in rules:
+        require('edge_commitments' in rules and 'follow_plan' in rules, "incomplete selected calendar")
+        edge = {key: rules[key] for key in ('edge_commitments', 'follow_plan')}
+    result = descriptor(before, pin, trial, rules['activation_daa'], restart=rules.get('restart'), edge=edge)
+    compare(before, result, installed)
+    return result
+
+
 def compare(summary, rules, installed):
     if "edge_commitments" in rules:
         require(summary["network"] == "devnet-1" and summary["build"]["privateIntegrationConfig"] is True
