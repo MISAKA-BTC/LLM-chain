@@ -137,4 +137,75 @@ mod tests {
         assert!(open(1, 2).is_err());
         assert!(!dir.exists());
     }
+
+    #[test]
+    fn four_seats_exchange_all_rows_then_cross_checks_after_reopening() {
+        use std::{os::unix::net::UnixStream, time::Duration};
+        let root = tempfile::tempdir().unwrap();
+        let round = Hash64::from_u64_word(39);
+        let seats = [0usize, 1, 2, 3];
+        let dirs = seats.map(|i| root.path().join(format!("seat-{i}")));
+        let storage = seats.map(|i| [i as u8 + 17; 32]);
+        let keys = seats.map(|i| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i as u8 + 33; 32]));
+        let reopen = || {
+            for i in seats {
+                provision(root.path(), &dirs[i], round, i, &storage[i], || Ok(())).unwrap();
+            }
+        };
+        let deliver = |sender: usize, recipient: usize, cross: Option<usize>| {
+            let (mut a, mut b) = UnixStream::pair().unwrap();
+            for socket in [&a, &b] {
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            }
+            let peer = |seat: usize, stream: &mut UnixStream| {
+                let public =
+                    [sender, recipient].map(|i| MLDSA87VerificationKey::new(keys[i].verification_key.as_slice().try_into().unwrap()));
+                transfer_checked(
+                    &dirs[seat],
+                    round,
+                    round,
+                    cross,
+                    sender,
+                    recipient,
+                    seat,
+                    public,
+                    &keys[seat],
+                    &storage[seat],
+                    stream,
+                    Some(&|| Ok(())),
+                )
+            };
+            std::thread::scope(|scope| {
+                let sent = scope.spawn(|| peer(sender, &mut a));
+                peer(recipient, &mut b).unwrap();
+                sent.join().unwrap().unwrap();
+            });
+        };
+        reopen();
+        for sender in seats {
+            for recipient in seats.into_iter().filter(|s| *s != sender) {
+                deliver(sender, recipient, None);
+            }
+        }
+        reopen();
+        for dealer in seats {
+            for sender in seats {
+                assert!(cross_row_available_at(&dirs[sender], round, dealer, sender, &storage[sender]).unwrap());
+                for recipient in seats.into_iter().filter(|s| *s != sender) {
+                    deliver(sender, recipient, Some(dealer));
+                }
+            }
+        }
+        reopen();
+        for dealer in seats {
+            for holder in seats {
+                let (local, incoming) = inputs(&dirs[holder], round, dealer, holder, &storage[holder]).unwrap();
+                for peer in seats.into_iter().filter(|s| *s != holder) {
+                    let [r, c] = incoming[peer].unwrap();
+                    assert_eq!(cross_values(local, peer), [c, r]);
+                }
+            }
+        }
+    }
 }
