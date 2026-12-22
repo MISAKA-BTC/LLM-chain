@@ -6128,3 +6128,9 @@ edge40/verify.py・logでgenesis、params、scheduleをRC3定義と照合し、�
 ### RC3の採択受理記録と延長履歴の接続
 
 edge41/join.pyで保存済みapproval・eligibilityを再生成照合し、延長した4台のbinding31716の共通履歴を全フィールド比較。旧区間末尾と同じ選択ブロック、vestingStateRoot、UTXO、設定IDを確認。edge41/join.jsonでSmolLM2のコンテナ束縛31891より175 DAA前の31716から、採択32506・受理子32507を経て33830まで4230ブロック。対象Attempt・Riderの記録なし、未帰属なし、EXEC予算書込0。先の32080起点の不足189 DAAは解消。束縛の一意性、過去の再登録排除、33830後の追随、全期間の移行資格は別途。署名・発効資料に転用しない。
+
+### RC3後続観測の再生と登録の不変条件
+
+edge42/replay.py・result.jsonで33862〜34118の保存済み11時点、4台計836呼出分を再生。全時点で対象SmolLM2の有効YES・世代1・32506の同じ採択ブロック・reservedSompi=0を確認。33862→34022は160 DAA差。時点間で完結した利用や報酬ゼロのAttemptを排除できないため連続走査に代用しない。
+
+現行objects.rsのTirClassContainerBoundV1は同一rootを再記録せず異なるrootを拒否。common_admission.rsのnext_admission_generationは既存headの保留解消後にchecked_add(1)。aux_rowが読めない場合もNoneなので、現行コードと有効世代1の観測だけでは歴代版の登録・削除や全生涯未使用を認定しない。
