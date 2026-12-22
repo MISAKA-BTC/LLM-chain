@@ -6268,3 +6268,8 @@ edge67/compare.py、result2。run12のpaid-genesis-v2.borsh、economics.jsonのS
 - Policy::successor_demand が署名付き 1 入出力の native envelope と段階別枠から 9 軸を導出。anchor の新規・復元共通経路で仮の需要を拒否し、有償側のみ不適合なら ROLE は独立。PANEL 共同制御の実取引は EXEC 側に一度計上。
 - ../edge68/meta/check.log は core test metadata 終了0。../edge68/result は抽出試験8件成功。TESTNET_PARAMS + 初期 policy で 3用途各4段階1件、見積 12399/12531/12263/12330 B、0・2・u64::MAX を拒否。合意上のサイズ算式であり伝播実測ではない。
 - 未検証は実 profile の再生成・承認、予約書込みと実収録、統合リンク・有償実走、公開 Fence と同一 Claim の4台 Final。旧診断の仮需要による合格を流用しない。署名・送信なし。
+
+### 2026-12-23 03:41 JST — 予約の復元条件と公開進行
+- fcda0b02e7 差分。TB1EBL02 復元時、初回後継が別の所有者（失効済みを含む）を持ち込めないようにし、ROLE および予約済み EXEC/PANEL の Blue 下限・公開 DAA・期限と各5段階6資源を元の opening・Reservation に照合。旧形式を維持。選択枝での完全再計算は別途必須。
+- ../edge69/result 73件、calendar 9件の抽出試験成功、meta/check.log core test 型検査成功。実取引による台帳書込・実収録の実証ではない。署名・送信・配備なし。
+- ../edge69/public.log 03:39 JST 公開4台同一ブロック DAA34252 Blue135339。03:05の34240から毎時約21.4 DAA。仮に +100、隔離案1世代316、G6模擬144〜147 DAAを順次要する場合、起算後約26時間。採択・実走・配備時間を含まない参考値。公開用の日程と発効点は未確定。

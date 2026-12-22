@@ -311,6 +311,15 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    /// Check the six stored resource columns without trusting the imported
+    /// book's own limit. Native pricing and the other axes require live replay.
+    pub(crate) fn matches_successor_slices(&self, purpose: RecoveryPurpose, demand: &[[u64; 9]; 5]) -> bool {
+        let stages = &self.windows[purpose.ordinal() as usize];
+        demand.iter().zip(&stages[1..=5]).all(|(row, stage)| {
+            stage.resources == Resources([row[2], row[3], row[5], row[6], row[7], row[8]])
+        })
+    }
+
     pub fn id(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
@@ -1126,6 +1135,21 @@ mod tests {
                     rates[i] = rate;
                     assert!(policy.successor_demand(params, purpose, rates).is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_matches_each_signed_slice_in_order() {
+        let mut row = example();
+        let mut demand = [[1; 9]; 5];
+        for phase in 0..5 {
+            for (axis, column) in [2, 3, 5, 6, 7, 8].into_iter().enumerate() {
+                demand[phase][column] += 1;
+                assert!(!row.matches_successor_slices(RecoveryPurpose::Role, &demand));
+                row.windows[2][phase + 1].resources.0[axis] += 1;
+                assert!(row.matches_successor_slices(RecoveryPurpose::Role, &demand));
+                assert!(!row.matches_successor_slices(RecoveryPurpose::Exec, &demand));
             }
         }
     }

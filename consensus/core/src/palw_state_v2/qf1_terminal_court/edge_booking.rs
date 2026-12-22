@@ -140,7 +140,7 @@ fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
 
 fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
     use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
-    let ([genesis, assignment, source, _, _, rules, reservation, _], _, book) = decode(raw)?;
+    let ([genesis, assignment, source, _, _, rules, reservation, _], _, book, terms) = frame(raw)?;
     let round = common_round_ref(assignment, RecoveryPurpose::Role);
     let hand: handover::Handover = route.aux_row(TABLE, &public_key(handover::RECORD, round)).ok_or_else(invalid)?;
     let stage: stage_capacity::Reservation =
@@ -160,6 +160,23 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
         || decision.opening()?.commitment() != hand.opening.commitment()
     {
         return Err(invalid());
+    }
+    if let Some(terms) = terms {
+        if decision.predecessor == initial.terms.assignment() {
+            book.check_initial_owners(assignment.as_bytes(), terms)?;
+        }
+        let matches = |purpose: RecoveryPurpose, service: &crate::palw_tb1::common_role::handover::generation::edge_contract::Service| {
+            let signed = &hand.opening.rounds[purpose.ordinal() as usize];
+            service.lane.min_blue == signed.vss_and_freeze_blue
+                && service.lane.release_daa == signed.release_from_daa
+                && service.lane.end_daa == signed.deadline_exclusive_daa
+                && stage.matches_successor_slices(purpose, &service.demand)
+        };
+        if !matches(RecoveryPurpose::Role, &terms.role)
+            || terms.paid.is_some_and(|(_, exec, panel)| !matches(RecoveryPurpose::Exec, &exec) || !matches(RecoveryPurpose::Panel, &panel))
+        {
+            return Err(invalid());
+        }
     }
     Ok(book)
 }

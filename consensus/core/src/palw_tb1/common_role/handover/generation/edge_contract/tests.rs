@@ -152,6 +152,13 @@ fn reopen_replays_only_current_services_and_preserves_prior_duties() {
         let decoded = Terms::read(&mut input).unwrap();
         assert!(input.is_empty());
         saved.check_recorded_windows(ROLE, 0, decoded).unwrap();
+        assert!(saved.check_initial_owners(ROLE, decoded).is_err());
+        let mut retired = saved.clone();
+        retired.release(id(88)).unwrap();
+        assert!(retired.check_initial_owners(ROLE, decoded).is_err());
+        let mut first = empty();
+        generation(&mut first, with_paid.then(paid)).unwrap().paid.unwrap();
+        first.check_initial_owners(ROLE, decoded).unwrap();
         assert!(saved.check_recorded_windows(ROLE, 1, decoded).is_err());
         let (mut scratch, funding, job) = saved.replay_inputs(ROLE, decoded).unwrap();
         assert_eq!(scratch, prior);

@@ -128,6 +128,18 @@ impl Book {
         Ok(())
     }
 
+    /// A first booking cannot inherit a live duty or a retired owner.
+    /// Even a tombstone changes future admission and the storage charge.
+    pub(crate) fn check_initial_owners(&self, role: Id, terms: Terms) -> io::Result<()> {
+        if self.owners.len() != 1 + usize::from(terms.paid.is_some())
+            || !self.contains(role)
+            || terms.paid.is_some_and(|(payer, _, _)| payer == role || !self.contains(payer))
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Remove only from the temporary predecessor. Ordinary release would
     /// leave a retired ID and prevent the required exact replay.
     pub(crate) fn replay_inputs(&self, role: Id, terms: Terms) -> io::Result<(Book, Funding<'_>, Option<Paid<'_>>)> {
