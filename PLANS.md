@@ -6178,3 +6178,8 @@ testnet12_tb1_isolated_rules.pyの任意 --edge 入力でEXEC/PANEL/ROLEの3つ�
 be27057492 を基に run12/isolated-316-4057 の generation.json を funded-plan.json の入力SHA256・規則・IDと照合。edge48のG5/G6模擬160入力から Rust Service::edge_commitment を再導出すると正規化後は同じ1組。各入力で3役務のみ、続行計画付き、役務順反転の3 IDを両言語で照合し、順反転で別IDになることを確認。旧設定1、160×3、破損4（切断・大文字・タグ・幅ゼロ）、共通固定例1の486行で一致。独立486日程の実証ではない。共通固定例を両言語の回帰に追加。
 
 edge51/compare.py・vectors.py、all.log。既存依存を利用し Rules のID部分、RestartWindows、digest、plan_wire、役務処理を抜粋したRust試験69件、Python isolated_rules 6件成功。試験用のWindow importのみ抜粋側に合わせた。ノード全体のビルド、署名、実際の起動・受付・全資源予約、公開発効は未確認。試験用負荷と続行窓を公開採択値に流用しない。
+
+### 新規予約のROLE原資検査（edge52）
+
+83c823eeee では rehearse_native_booking → check_new_funding が続行計画か有償枠を欠くと全検査を省き、有償枠があってもROLEの入力を検査していなかった。現在の割当IDでROLEと成立した有償分の各予約を再照合し、同じ観測世代・tip・DAAでbond拘束、payout、UTXO欠落・残高ゼロを検査する。旧Court等の既存義務には再度未消費を要求しない。ROLE単独、同時予約、各入力拒否、索引欠損を含む抜粋70試験合格（edge52/tests.log）。coreテスト構成のrustc --emit=metadata成功（edge52/meta/check.log）。
+対象は未署名の事前検査。実台帳上の出資者照合・必要額充足・排他的な予約の合意書込、実走、公開Finalを証明しない。既存の公開規則と署名経路は変更なし。

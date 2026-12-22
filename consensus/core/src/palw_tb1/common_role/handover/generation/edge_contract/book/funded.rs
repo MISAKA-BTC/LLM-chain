@@ -1,4 +1,4 @@
-//! Read the paid carriers and outpoints of a replayed projection.
+//! Read current ROLE and paid outpoints and paid carriers of a replayed projection.
 //! The selected ledger still has to establish ownership, spendability and
 //! freedom from other obligations at the point of use.
 use super::{Book, Id, Slot, reopen::Terms};
@@ -9,6 +9,31 @@ fn invalid() -> io::Error {
 }
 
 impl Book {
+    /// Inspect exactly the newly reserved batches. Historical obligations
+    /// may already have spent their coins and must not be checked as new.
+    pub(crate) fn check_new_inputs(
+        &self,
+        role: Id,
+        base: u64,
+        terms: Terms,
+        mut inspect: impl FnMut(Id, u32) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !self.exclusive_marker_limit() {
+            return Err(invalid());
+        }
+        self.check_recorded_windows(role, base, terms)?;
+        for owner in std::iter::once(role).chain(terms.paid.map(|(owner, _, _)| owner)) {
+            let batch = self.owners.get(&owner).and_then(Option::as_ref).ok_or_else(invalid)?;
+            for &(id, index) in &batch.coins {
+                if !self.coins.contains(&(id, index)) {
+                    return Err(invalid());
+                }
+                inspect(id, index)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Supply the selected assignment, absolute base and replayed terms.
     /// Only the windows and loads can be recovered from the book itself.
     /// Preserve the committed order of Original, G14, Final and of all coins.
@@ -84,6 +109,32 @@ mod tests {
         let paid = Paid { exec, panel, funding: Funding { owner: PAID, coins: &COINS, duties: &[DUTY] }, follow_on };
         assert!(begin(&mut book, header, BASE, role, funding, Some(paid)).unwrap().paid.unwrap().is_some());
         (book, Terms { role, paid: Some((PAID, exec, panel)) }, follow_on)
+    }
+
+    #[test]
+    fn new_funding_checks_role_even_when_paid_is_absent_and_excludes_old_court() {
+        let (mut book, mut terms, _) = fixture();
+        let role_coin = (COINS[0].0, 1);
+        for denied in [role_coin, COINS[0], COINS[1]] {
+            assert!(book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+                if (id, index) == denied { Err(invalid()) } else { Ok(()) }
+            }).is_err());
+        }
+        let mut seen = Vec::new();
+        book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+            seen.push((id, index));
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, [role_coin, COINS[0], COINS[1]]);
+        book.release(PAID).unwrap();
+        terms.paid = None;
+        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _| Err(invalid())).is_err());
+        book.check_new_inputs(ROLE, BASE, terms, |id, index| {
+            assert_eq!((id, index), role_coin);
+            Ok(())
+        }).unwrap();
+        assert!(book.coins.remove(&role_coin));
+        assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _| Ok(())).is_err());
     }
 
     #[test]
