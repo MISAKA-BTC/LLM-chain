@@ -52,7 +52,7 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
 
 
 def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6, role_result_lag=0,
-           origins=None, report_origins=False, time_review=None):
+           origins=None, report_origins=False, time_review=None, explain_cuts=False):
     """Keep each origin through the requested handovers. Do not try a second edge after a missed cut."""
     rule_id(rules)
     trace, steps, _ = repeat_scores(rows, service, generations)
@@ -77,6 +77,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
     rates = {key: stage_rates(profile["phases"][key]) for key in PURPOSES}
     index = {row[1]: i for i, row in enumerate(trace)}
     failures = [Counter() for _ in range(generations)]
+    missed = [Counter() for _ in failures]
     selected = range(len(steps)) if origins is None else sorted(origins)
     require(all(type(x) is int and 0 <= x < len(steps) for x in selected) and len(set(selected)) == len(selected),
             "invalid replay origins")
@@ -90,8 +91,23 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             failures[0]["initialCapacity"] += 1
             continue
         for g, outcome in enumerate(failures):
-            positions = [index.get(blue+x) for row in plan.values() for x in row["vssAndFreezeBlue"]]
-            if any(j is None or trace[j][2]-daa > (g+1)*service for j in positions):
+            # Record one earliest failed prerequisite per origin. Shared cuts
+            # are attributed in the fixed purpose order. Never round up to a child.
+            bad = []
+            for name in PURPOSES:
+                for stage, x in enumerate(plan[name]["vssAndFreezeBlue"]):
+                    j = index.get(blue+x)
+                    if j is None:
+                        reason = "blueSkipped" if blue+x <= trace[-1][1] else "shortTrace"
+                    elif trace[j][2]-daa > (g+1)*service:
+                        reason = "pastService"
+                    else:
+                        continue
+                    bad.append((x, name, stage, reason))
+            if bad:
+                if explain_cuts:
+                    _, name, stage, reason = min(bad, key=lambda row: row[0])
+                    missed[g][f"{name}.{stage}.{reason}"] += 1
                 outcome["missingCutByServiceEnd"] += 1
                 break
             role = plan["ROLE"]
@@ -117,7 +133,8 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             stats = Counter()
             status = intake(trace, origin, {}, plan, stats, rates, width, handover=(first(next_plan)-first(plan), service),
                             generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=lags[g],
-                            incoming_release=min(r["releaseFromDaa"] for r in next_plan.values()))
+                            incoming_release=min(r["releaseFromDaa"] for r in next_plan.values()),
+                            fresh_registration=rules.get("receipt_calendar", False))
             if status != "timingOnly" or not stats["fits_independentMaxima"]:
                 outcome[status if status != "timingOnly" else "insufficientStageSlots"] += 1
                 break
@@ -139,6 +156,8 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             if header_deltas_ms is not None:
                 margins.append(min(available))
     result = dict(phases=len(steps), outcomes=[dict(row) for row in failures], firstCandidateOnly=True, accepted=False)
+    if explain_cuts:
+        result["firstMissingCut"] = [dict(row) for row in missed]
     if report_origins or origins is not None:
         result.update(testedPhases=len(selected), completedOrigins=completed)
     if role_result_lag:

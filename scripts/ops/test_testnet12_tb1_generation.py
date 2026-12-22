@@ -74,6 +74,9 @@ class GenerationTest(TestCase):
         rounds = {p:dict(vssAndFreezeBlue=[1,2,3,4,5,6], releaseFromDaa=100) for p in g.PURPOSES}
         result = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16)
         self.assertEqual(result["outcomes"], [{"missingCutByServiceEnd":2}] + [{}]*5)
+        detail = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16, explain_cuts=True)
+        self.assertEqual(detail.pop("firstMissingCut"), [{"EXEC.0.blueSkipped":2}] + [{}]*5)
+        self.assertEqual(detail, result)
         for n in (4, 7, 12):
             out = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16, generations=n)
             self.assertEqual(out["outcomes"], [{"missingCutByServiceEnd":2}] + [{}]*(n-1))

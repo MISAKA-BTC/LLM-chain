@@ -90,7 +90,7 @@ def edges(trace, blocks, checked):
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
            generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None, role_result_lag=0,
-           incoming_release=None):
+           incoming_release=None, fresh_registration=False):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -108,20 +108,26 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "tooFewChildren"
     if local_packets and a in occupied:
         return "occupiedExecClose"
-    room = original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"],
+    # The fresh provider must see the Original in the state committed by
+    # the parent of PANEL. The parent cannot also carry that Original.
+    if fresh_registration and p in occupied:
+        return "occupiedPanelClose"
+    room = original_intake_room(rows, a, p - int(fresh_registration), release, base + ex["deadlineExclusiveDaa"],
                                 occupied=occupied, local_packets=local_packets)
     if room is None:
         return "noIntakeRoom"
     if edges is not None:
         edges["intakeRoom"] = room
     ready = max(by_score[x["vssAndFreezeBlue"][4]] for x in (ex, panel))
-    if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a)):
+    # A fresh client must observe the selected child of Joint Ready before
+    # registering in the close. Even a two-Blue jump counts as just one edge.
+    if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a - int(fresh_registration))):
         return "noJointReady"
     pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows), occupied=occupied)
     if pub is None and rows[-1][2] >= base + panel["deadlineExclusiveDaa"]:
         return "noPanelPublication"
     final = earliest_paid_final(rows, pub, occupied=occupied if local_packets else ())
-    if final is None:
+    if final is None or (fresh_registration and final + 1 >= len(rows)):
         # DAA can stay flat at the inclusive limit, but never move backwards.
         if rows[-1][2] > rows[a][2] + final_width:
             return "lateFinal"
