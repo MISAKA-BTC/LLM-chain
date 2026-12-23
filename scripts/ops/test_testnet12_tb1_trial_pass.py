@@ -92,6 +92,12 @@ class PassTest(TestCase):
         self.gate.check_submitted(child['sink'])
         self.assertFalse((self.directory / f"replacement-{self.row['sink']}.json").exists())
 
+    def test_no_empty_permit_while_sponsor_signs(self):
+        self.fleet.edge_expected = dict(parent=self.row['sink'])
+        with patch.object(passes,'PROPAGATION_SECONDS',0), self.assertRaisesRegex(TimeoutError,'booking'):
+            self.advance(lambda stop:self.fail('unexpected clock movement'))
+        self.assertFalse(self.path.exists())
+
     def test_same_parent_waits_for_original_role_freeze(self):
         self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"] + 1)
         def proposal(point):

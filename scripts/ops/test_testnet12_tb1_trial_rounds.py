@@ -68,6 +68,12 @@ class Observations(TestCase):
             rounds.accepted_records(body, receipts, child)
 
     def test_generation_change_uses_the_accepted_opening_and_frozen_predecessor(self):
+        self.exercise_handover(False)
+
+    def test_only_confirmed_opening_installs_a_sponsor(self):
+        self.exercise_handover(True)
+
+    def exercise_handover(self, sponsored):
         sample = duties.SuccessorTest()
         sample.setUp()
         self.fleet.after.update(sample.installed)
@@ -78,8 +84,19 @@ class Observations(TestCase):
         prior['successor']['certificateBlock'] = cert['selectedBlock']
         first = dict(prior, keysRegistered=4, stage='AwaitingCertificate')
         base = dict(sink=cert['selectedBlock'], blue=cert['blue'], transactions=2)
+        session = None
+        installed = []
+        if sponsored:
+            self.fleet.after['tb1Generation'] = dict(rules=dict(edge_commitments=['test']))
+            def accept(point, committee, frozen, proposal):
+                self.assertEqual(frozen['currentGeneration'],prior)
+                self.assertEqual(committee['currentGeneration'],sample.generation)
+                self.assertEqual(point['parent'],start['selectedBlock'])
+                installed.append(point['sink'])
+                return dict(parent=point['sink'])
+            session = SimpleNamespace(fleet=self.fleet,manifest=sample.manifest,accepted=accept)
         capture = rounds.RoundCapture(self.fleet, self.tmp, sample.manifest, self.plan, base,
-                                      dict(currentGeneration=first, selectedTip=base['sink']))
+                                      dict(currentGeneration=first, selectedTip=base['sink']),successor_session=session)
         capture.records = records[:4]
         def push(gen, payload=None):
             old = capture.point
@@ -103,7 +120,11 @@ class Observations(TestCase):
             push(bad)
         push(sample.generation)
         self.assertFalse((self.tmp/'generation-2-start.json').exists())
+        self.assertEqual(installed,[])
         push(sample.generation, ('TB1CHO01', start))
+        if sponsored:
+            self.assertEqual(installed,[capture.point['sink']])
+            self.assertEqual(self.fleet.edge_expected,dict(parent=capture.point['sink']))
         report = rounds.document(self.tmp/'generation-2-start.json')
         self.assertEqual(report['proposal'], sample.proposal())
         self.assertEqual(report['records'], records)

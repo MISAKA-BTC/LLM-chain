@@ -79,8 +79,12 @@ def capture_ready(fleet, point, generation, proposal, purpose):
 
 
 class RoundCapture:
-    def __init__(self, fleet, directory, manifest, initial, point, committee):
+    def __init__(self, fleet, directory, manifest, initial, point, committee, *, successor_session=None):
         self.fleet, self.directory, self.manifest = fleet, directory, manifest
+        self.session = successor_session
+        if self.session is not None:
+            require(self.session.fleet is fleet and self.session.manifest == manifest
+                    and 'edge_commitments' in fleet.after['tb1Generation']['rules'], 'different successor session')
         self.proposal = initial
         self.committee = committee
         self.generation = committee['currentGeneration']
@@ -90,7 +94,8 @@ class RoundCapture:
                 'expected first isolated committee')
         self.point, self.records, self.ready = point, [], {}
         self.predecessor = self.certified = None
-        self.fleet.edge_current = self.fleet.edge_joint = None
+        self.fleet.edge_current = self.fleet.edge_joint = self.fleet.edge_expected = None
+        self.certified_view = None
         self.arm_role_freeze()
 
     def arm_role_freeze(self):
@@ -141,6 +146,7 @@ class RoundCapture:
                 and record['payload'].startswith(b'TB1HCR01'.hex()),
                 'missing accepted successor keys or certificate')
         self.certified = certified
+        self.certified_view = committee
         self.save(certified['generation'], 'certified', dict(selected=selected, committee=committee, acceptedAt=point))
 
     def observe(self, point, view, receipts):
@@ -151,6 +157,7 @@ class RoundCapture:
                 and view['nowDaa'] == point['daa'] and point['parent'] == self.point['sink']
                 and point['blue'] == self.point['blue']+1 and (self.point['transactions'] > 1) == (receipts is not None),
                 'non-contiguous observation')
+        accepted_opening = False
         if receipts is not None:
             body = document(self.directory / f"body-{self.point['blue']}.json")
             require(body['selected'] == self.point, 'receipt for different point')
@@ -161,6 +168,11 @@ class RoundCapture:
                     report = edge.snapshot(self.fleet, point, current)
                     require(report['handoverTransaction'] == self.opening_tx and report['acceptingChild'] == self.opening_child,
                             'booking on a different accepted opening')
+                    if self.session is not None:
+                        expected = self.fleet.edge_expected
+                        require(expected and self.point['parent'] == expected['parent']
+                                and record['txid'] == expected['transactionId'], 'unmatched sponsored booking')
+                        self.fleet.edge_expected = None
                     self.fleet.edge_booked = current['assignment']
                     self.save(number, 'booking', dict(selected=point, booking=report, record=record))
                 if tag in ('TB1JRD02', 'TB1JRD03'):
@@ -175,6 +187,10 @@ class RoundCapture:
                             self.manifest, self.fleet.after, current,
                             dict(predecessor=self.predecessor, records=self.records))
                         if 'edge_commitments' in self.fleet.after.get('tb1Generation', {}).get('rules', {}):
+                            require(not accepted_opening and self.certified_view is not None
+                                    and self.certified_view['currentGeneration'] == self.predecessor,
+                                    'missing certified predecessor view')
+                            accepted_opening = True
                             self.opening_tx, self.opening_child = record['txid'], point['sink']
                             self.fleet.edge_current, self.fleet.edge_joint = current, None
                             self.fleet.edge_booked = None
@@ -205,4 +221,10 @@ class RoundCapture:
                     captured = capture_ready(self.fleet, point, current, self.proposal, purpose)
                     self.save(number, purpose, dict(committee=view, **captured))
                     self.ready[purpose] = next(iter(captured['snapshot']['views'].values()))
+        if accepted_opening and self.session is not None:
+            require(not self.fleet.edge_expected and current['startBlock'] == point['parent']
+                    and number == previous['generation'], 'incomplete receipt before sponsor installation')
+            expected = self.session.accepted(point, view, self.certified_view, self.proposal)
+            self.save(number, 'sponsor', dict(selected=point, sponsor=expected))
+            self.fleet.edge_expected = expected
         self.point, self.generation, self.committee = point, current, view

@@ -70,7 +70,7 @@ def decode(tx):
     take(4627)
     require(pos == len(data) and payers == {payer} and len(tx['outputs']) == 1
             and tx['outputs'][0]['scriptPublicKey'] == '000076c440' + payer + '88a6', 'different booking payer or frame')
-    return dict(parent=parent, assignment=assignment, paidOwner=paid, payer=payer, reserved=reserved)
+    return dict(parent=parent, assignment=assignment, paidOwner=paid, payer=payer, seat=next(iter(seats)), reserved=reserved)
 
 
 def snapshot(fleet, point, current, *, joint=False):
@@ -121,10 +121,21 @@ def review(fleet, before, seen):
     if row['tag'] == 'TB1EBK01':
         require(edge['parent'] == before['sink'] and edge['assignment'] == current['assignment'],
                 'stale booking')
+        expected = getattr(fleet, 'edge_expected', None)
+        if expected is not None:
+            require(expected['assignment'] == current['assignment'] and expected['parent'] == before['sink']
+                    and expected['inputs'] == row['inputs'] + edge['reserved']
+                    and expected['payer'] == edge['payer'] and expected['seat'] == edge['seat']
+                    and bool(edge['paidOwner']) == (current['generation'] in (5,6))
+                    and expected.get('transactionId',row['transactionId']) == row['transactionId']
+                    and expected.get('signedHash',row['signedHash']) == row['signedHash'],
+                    'different sponsored booking original')
         if edge['paidOwner']:
             scope = fleet.after['genesis'] + current['assignment'] + current['authority']
             require(edge['paidOwner'] == blake2b(b'MISAKA/TB1/isolated-paid-owner/v1' + raw(scope)).hexdigest(),
                     'different paid owner')
+        if expected is not None:
+            expected.update(transactionId=row['transactionId'],signedHash=row['signedHash'])
     else:
         report = snapshot(fleet, before, current, joint=True)
         require(report['jointCandidate']['commitment'] == edge['commitment'], 'changed joint commitment')

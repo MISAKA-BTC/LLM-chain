@@ -103,3 +103,19 @@ class Edge(TestCase):
         row['edge']['commitment'] = key(31).hex()
         with self.assertRaises(ValueError):
             edge.review(self.group,self.point,{'tx':row})
+
+    def test_sponsor_binding_and_repeat_observation(self):
+        row = fleet._transaction(booked())
+        data = row['edge']
+        permit = dict(assignment=self.current['assignment'], parent=self.point['sink'],
+                      inputs=row['inputs']+data['reserved'], payer=data['payer'], seat=data['seat'])
+        for change in [dict(inputs=permit['inputs'][::-1]), dict(payer='ff'*64), dict(seat=9)]:
+            self.group.edge_expected = dict(permit, **change)
+            with self.assertRaises(ValueError):
+                edge.review(self.group, self.point, {'a':row})
+            self.assertNotIn('signedHash', self.group.edge_expected)
+        self.group.edge_expected = permit
+        edge.review(self.group, self.point, {'a':row})
+        for field in ('signedHash','transactionId'):
+            with self.assertRaises(ValueError):
+                edge.review(self.group, self.point, {'a':dict(row, **{field:'ff'*64})})

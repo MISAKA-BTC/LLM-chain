@@ -275,19 +275,30 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     if getattr(fleet, 'edge_current', None):
         from testnet12_tb1_trial_edge import freeze_required
         freeze = freeze_required(fleet, before)
+    expected = getattr(fleet, 'edge_expected', None)
+    booking = expected is not None and expected['parent'] == before['sink']
+    if expected is not None and not booking:
+        require(before['parent'] == expected['parent'] and before['transactions'] == 2
+                and 'transactionId' in expected, 'missing direct child for sponsor receipt')
     deadline = time.monotonic() + PROPAGATION_SECONDS
     req = proposal(before)
     # On a private single-parent clock a heartbeat could otherwise consume
     # the only exact Blue while the holder is still preparing its payment.
     # Never move a cut, tick the test clock, sign, or retry a sealed intent.
-    while freeze and req is None:
+    while (freeze or booking) and req is None:
         if time.monotonic() >= deadline:
+            if booking:
+                raise TimeoutError("missing initial TB1 booking at the approved parent")
             raise TimeoutError("missing ROLE freeze on the only eligible edge")
         time.sleep(.05)
         same_parent()
         req = proposal(before)
     if req is not None:
         req = seal(review_batch(req))
+        if booking:
+            require(len(req['transactions']) == 1 and req['transactions'][0]['tag'] == 'TB1EBK01'
+                    and req['transactionId'] == expected['transactionId']
+                    and req['transactions'][0]['signedHash'] == expected['signedHash'], 'unreviewed booking permit')
         if freeze:
             require(any(r["tag"] == "TB1CRF01" and r["transactionId"] == req["transactionId"]
                         for r in req["transactions"]), "template does not carry required ROLE freeze")
