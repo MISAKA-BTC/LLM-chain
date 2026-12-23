@@ -6468,3 +6468,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - paid-next/treasury/change_chain.py と paid-next/paid-funding/funding.py の検査経路を現行ツリーの edge_treasury、edge_paid_inputs に移植。旧128本限定から常駐128本＋世代用46本に変更。旧コミット固定・Blue 308/DAA 154の代わりに当該会期の実行物とmanifest、最後の分割受理点の選択枝残存を照合。prepare_paid は原本と再照合した上で49本の未署名計画を保存する。送信機能は含まない。
 - edge123/python.log は16モジュール240件成功。模擬署名・選択枝・49本の模擬受理、再送禁止、世代用出力差替え、選択枝離脱を含む。edge123/project.log はrun12の実復旧・KEY記録と新しい分割の合成例で174本の分離を確認。edge123/native.log では模擬規則と旧委任の混在が拒否された。edge123/archived.log は旧会期だけを使用。build-edge111/bin/misaka（SHA256 0ab56eecfa846ee3c304da1b9d412e8e5d52b0af71a24804f494990e657ecc48）で8席の既存署名24件のinspectと490回を指定した未署名要求16件のprepareが成功。新規の署名・送信はなし。
 - 残件は新規会期の実起動側から上記入口を呼出すこと、世代用支出を含めた連続監査、実負荷の予約表、実際の有償支払・受理の接続、統合ビルドと8台6交代・BFT停止下の同一Claim Final実証、復元互換と移行条件。公開操作なし。
+
+### edge124 世代別費用の一括予約と実支払の照合
+
+- e6be1dd135 からの変更。SuccessorSession が世代別の許可原本・担当ノードの取込世代・選択点を SponsorAudit に渡す。Rustの TB1FEE02 の5件または13件を、ポリシーID、チェックサム、原資順、用途別action、費用、原期限、取込世代で照合。hubでの許可前に署名意図と署名原本を検査し、8台で直接の子の受理が一致したものだけを支払に記録する。未消化予約と支払を分離し、世代別のお釣りの再使用を拒否。
+- 当初テストで1 sompiの見積差を上限内として見逃したため、TB1EBK01内の署名対象見積を予約の各行と比較し、後続のConsistentのラウンド・担当・質量も照合。親子の追跡はBlueの連番を仮定せず、親ハッシュ・単一親・DAAと実際の受理子を確認。旧日程契約固有のReadyやfreeze条件は維持。
+- edge124/legacy.log で旧run12のReady照合が失敗。退避済みのrun12/testnet12_tb1_trial_handover.pyにあった、joint収録時からのexecWindow更新検査を統合。旧ROLE専用監査に原本照合を追加。edge124/prefix.log は40577fb144c6b220c8f0b87da1e7eb0d3493245aの保存記録を1〜6交代の各区間で再生し、累計354支払、111,983,160 sompi。メモリ上での署名原本1バイト変更を拒否。edge124/python.log は17モジュール249件成功。新しい一括予約・世代別支払は模擬。旧会期はJRD02であり新規会期の実績に含めない。
+- 残件は起動上位driverと実負荷slotの固定、常駐・世代別・有償の全経路を通すdriver、JRD03/選択cut対応の終了時監査、統合ビルド・8台実動・BFT停止時のFinal・互換復元検査。新規署名・公開操作なし。

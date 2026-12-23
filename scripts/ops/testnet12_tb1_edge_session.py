@@ -12,6 +12,7 @@ import subprocess
 import testnet12_tb1_continuous_setup as setup
 import testnet12_tb1_edge_booking as booking
 import testnet12_tb1_edge_float as funding
+from testnet12_tb1_edge_audit import SponsorAudit
 import testnet12_tb1_trial_local as local
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_public_fence_preflight import require, digest64
@@ -100,6 +101,8 @@ class SuccessorSession:
         for n in range(2,8):
             self.slots(n)
         self.verify_files()
+        require(getattr(fleet,'sponsor_audit',None) is None, 'duplicate sponsor audit')
+        self.audit = fleet.sponsor_audit = SponsorAudit(self.inventory,self.directory)
 
     def verify_files(self):
         self.guard()
@@ -190,6 +193,8 @@ class SuccessorSession:
                         peers=list(fleet.ids),epochs=list(fleet.epochs),payer=grant['payer'])
         signed = approve_once(base,self.authority,seed,request,evidence,review)
         report = funding.publish(self.session,holder,n,self.authority,seat,signed,inputs,review)
+        _,fees,terms = booking.sponsor_plan(seat,self.policies[holder_id],**inputs)
+        self.audit.attach(n,holder,owner,report,terms,fees,signed,point,fleet.epochs[holder_id])
         retained(base/'installed.json',canonical(dict(evidence,placement=report)))
         return dict(report, payer=grant['payer'], parent=point['sink'],
                     inputs=list(map(booking.point,grant['authorized_sources'])))

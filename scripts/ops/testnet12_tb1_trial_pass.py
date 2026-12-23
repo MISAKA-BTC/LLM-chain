@@ -477,7 +477,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
 
     if child is None:
         child = wait_for_selection()
-    require(submitted() == sealed == child['sink'] and child['blue'] == before['blue'] + 1, 'different submitted child')
+    require(submitted() == sealed == child['sink'], 'different submitted child')
     prog.verify_child(before, child, transactions=child['transactions'] if req else 1)
     if req is None:
         empty.check_submitted(child['sink'])

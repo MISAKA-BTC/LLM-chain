@@ -71,10 +71,21 @@ class TrialHandover(TestCase):
             points, packets = h.selected_path(Path(root), first, end)
             self.assertEqual(points, {308:first, 309:end})
             self.assertFalse(packets)
+            jumped = dict(end, blue=6051)
+            self.assertEqual(h.selected_path(Path(root),first,jumped)[0],{308:first,6051:jumped})
             with self.assertRaisesRegex(ValueError, 'different initial'):
                 h.selected_path(Path(root), dict(first, daa=99), end)
             with self.assertRaisesRegex(ValueError, 'different parent'):
                 h.selected_path(Path(root), first, dict(end, parent=digest(3)))
+
+    def test_joint_window_binds_only_on_selection(self):
+        proposal = dict(rounds=dict(EXEC=dict(vssAndFreezeBlue=[1,2,3,4,5,6],releaseFromDaa=15)))
+        current = dict(execWindow=dict(freezeBlue=6,releaseFromDaa=15,jointReadyBlock=None))
+        self.assertEqual(h.ready_committee(current,proposal,digest(8),20,19),current)
+        self.assertEqual(h.ready_committee(current,proposal,digest(8),20,20)['execWindow']['jointReadyBlock'],digest(8))
+        current['execWindow']['jointReadyBlock']=digest(9)
+        with self.assertRaises(ValueError):
+            h.ready_committee(current,proposal,digest(8),20,18)
 
     def test_no_partial_six_generation_result(self):
         for n in (True, 0, 7):

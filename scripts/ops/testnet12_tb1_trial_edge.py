@@ -6,7 +6,7 @@ from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_selected_carrier import raw
 
 
-def decode(tx):
+def decode(tx, *, with_quotes=False):
     data = raw(tx['payload'])
     pos = 8
 
@@ -53,7 +53,7 @@ def decode(tx):
     require(len(set(reserved)) == len(reserved) <= 16384, 'duplicate or excessive fee inputs')
     cap = number(8)
     payers, duties, seats = set(), set(), set()
-    total = 0
+    total, quotes = 0, []
     for i in range(len(reserved)):
         purpose, dealer, sender = take(3)
         require(purpose < 3 and dealer < 4 and sender < 4 and (purpose == 2) == (i < role),
@@ -63,6 +63,8 @@ def decode(tx):
         payers.add(identity())
         fee, change, _mass, limit = (number(8) for _ in range(4))
         require(0 < fee <= limit and change, 'invalid consistency quote')
+        if with_quotes:
+            quotes.append((purpose,dealer,sender,fee,change,_mass,limit))
         total += fee
     require(total <= cap and len(seats) == 1 and len(duties) == len(reserved) and number(2) == 1,
             'inconsistent sponsor scope')
@@ -70,7 +72,10 @@ def decode(tx):
     take(4627)
     require(pos == len(data) and payers == {payer} and len(tx['outputs']) == 1
             and tx['outputs'][0]['scriptPublicKey'] == '000076c440' + payer + '88a6', 'different booking payer or frame')
-    return dict(parent=parent, assignment=assignment, paidOwner=paid, payer=payer, seat=next(iter(seats)), reserved=reserved)
+    result = dict(parent=parent, assignment=assignment, paidOwner=paid, payer=payer, seat=next(iter(seats)), reserved=reserved)
+    if with_quotes:
+        result.update(quotes=quotes,cap=cap)
+    return result
 
 
 def snapshot(fleet, point, current, *, joint=False):

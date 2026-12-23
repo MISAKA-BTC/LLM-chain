@@ -21,9 +21,13 @@ def _accepted(points, packets):
     """Match committed carrier bodies, deferred originals and next-child receipts."""
     require(packets and len(points) >= 3, 'missing isolated payment history')
     pending, spent, seen = {}, set(), set()
+    ordered = sorted(points)
+    adjacent = {b:(a,c) for a,b,c in zip(ordered,ordered[1:],ordered[2:])}
+    require(packets.keys() <= adjacent.keys(), 'carrier missing parent or child')
     for blue in sorted(packets):
+        prior,after = adjacent[blue]
         packet, report = packets[blue]
-        child, following = points[blue], points[blue+1]
+        child, following = points[blue], points[after]
         body, rows = packet['block'], packet['details']
         head, meta, txs = body['header'], body['verboseData'], body['transactions']
         ids = meta['transactionIds']
@@ -33,7 +37,7 @@ def _accepted(points, packets):
                 and head['powAlgoId'] == 8 and head['parentsByLevel'][0] == [child['parent']]
                 and meta['selectedParentHash'] == child['parent']
                 and len(txs) == len(rows)+1 == child['transactions'] > 1, 'different selected body')
-        fleet.progress.verify_child(points[blue-1], child, transactions=len(txs))
+        fleet.progress.verify_child(points[prior], child, transactions=len(txs))
         fleet.progress.verify_child(child, following, transactions=following['transactions'])
         included = packet['inclusion']
         require(included == {k: v for k, v in report.items() if k != 'transactions'}
@@ -55,8 +59,8 @@ def _accepted(points, packets):
         deferred = pending
         pending = {k: original[k]['signedHash'] for k in missing}
         root = carrier.chained(head['acceptedIdMerkleRoot'], ids)
-        if blue+1 in packets:
-            require(packets[blue+1][0]['block']['header']['acceptedIdMerkleRoot'] == root, 'different child root')
+        if after in packets:
+            require(packets[after][0]['block']['header']['acceptedIdMerkleRoot'] == root, 'different child root')
         for tx, row in zip(txs[1:], rows, strict=True):
             detail = fleet._transaction(tx)
             require(all(row[k] == v for k, v in detail.items()) and len(detail['inputs']) == 1

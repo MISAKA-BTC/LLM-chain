@@ -23,16 +23,18 @@ uint = audit.u
 def selected_path(drive, initial, end):
     """Read backwards from the accepting child of the final activation."""
     first, last = uint(initial['blue']), uint(end['blue'])
-    require(first < last <= 4950 and uint(end['transactions']) == 1, 'incomplete activation boundary')
+    require(first < last and uint(end['transactions']) == 1, 'incomplete activation boundary')
     points, packets = {last: end}, {}
-    for n in range(last-1, first-1, -1):
-        child = points[n+1]
+    child = end
+    while child['blue'] > first:
+        require(len(points)<=4950, 'isolated history exceeds trial limit')
         parent = audit.digest(child['parent'])
         point = document(drive/f'request-{parent}.json')['before']
-        require(uint(point['blue']) == n and point['sink'] == parent and uint(point['transactions']) > 0,
+        n = uint(point['blue'])
+        require(first <= n < child['blue'] and point['sink'] == parent and uint(point['transactions']) > 0,
                 'different parent path')
         verify_child(point, child, transactions=uint(child['transactions']))
-        points[n] = point
+        child = points[n] = point
         if n > first and point['transactions'] > 1:
             packets[n] = document(drive/f'body-{n}.json'), document(drive/f'receipts-{n}.json')
     require(same(points[first], initial) and len({p['sink'] for p in points.values()}) == len(points),
@@ -128,6 +130,19 @@ def role_controls(chain, current, proposal, ready, terms, ids, paid):
     return {tid: audit.sponsor(current, seats, stage) for stage, tid in enumerate(ids)}
 
 
+def ready_committee(current, proposal, joint_block, joint_blue, point_blue):
+    """The native selected view exposes joint Ready as soon as its block is selected."""
+    if 'execWindow' not in current:
+        return current  # Old RPC. All observations in this generation must match it.
+    execution = proposal['rounds']['EXEC']
+    window = dict(freezeBlue=execution['vssAndFreezeBlue'][5],
+                  releaseFromDaa=execution['releaseFromDaa'], jointReadyBlock=None)
+    require(same(current['execWindow'], window), 'unexpected opening EXEC window or premature joint')
+    if uint(point_blue) >= uint(joint_blue):
+        window['jointReadyBlock'] = audit.digest(joint_block)
+    return dict(current, execWindow=window)
+
+
 def review(session, through=6):
     require(1 <= uint(through) <= 6, 'expected 1 to 6 completed handovers')
     runtime = session/'runtime'
@@ -152,6 +167,7 @@ def review(session, through=6):
 
     end = capture(through+1, 'start')['selected']
     points, packets = selected_path(drive, observed['row'], end)
+    children = {v["parent"]:v for v in points.values() if v != observed["row"]}
     chain = Drive(points, packets)
     tail = document(drive/f"view-{end['blue']}.json")
     require(same(tail['row'], end) and same(tail['view'], capture(through+1, 'start')['committee']),
@@ -162,6 +178,9 @@ def review(session, through=6):
     require(all(p['genesis'] == installed['genesis'] for p in policies), 'wrong grant network')
     require(same(observed['row'], document(session/'standby/accepted-7.json')['child']), 'different standby parent')
     summary = accounting(chain, policies, observed['coins'], tail)
+    from testnet12_tb1_edge_audit import resident_originals
+    require(resident_originals(session,chain,installed['genesis'],complete=through==6)==summary['payments'],
+            'unmatched resident journal')
 
     def committee(row, number):
         view = row['committee']
@@ -181,12 +200,20 @@ def review(session, through=6):
         assignments.add(audit.digest(current['assignment']))
         authorities.add(audit.digest(current['authority']))
         seats = [s['index'] for s in proposal['seats']]
+        common = capture(n, 'joint')
+        require('reports' not in common, 'expected eight-observer joint record')
+        # _joint_observation below also checks the complete selected body,
+        # direct acceptance, identity of all eight peers and retained cuts.
+        joint_block = audit.digest(common['joint']['block'])
+        joint_blue = chain.blue(joint_block)
+        require(entry['selected']['blue'] < joint_blue, 'joint precedes selected generation')
         snapshots = {}
         for purpose in audit.pub.PURPOSES:
             snapshot = capture(n, purpose)
             snap = snapshot['snapshot']
             point = points[uint(snap['blue'])]
-            require(same(current, committee(dict(selected=point, committee=snapshot['committee']), n))
+            expected = ready_committee(current, proposal, joint_block, joint_blue, point['blue'])
+            require(same(expected, committee(dict(selected=point, committee=snapshot['committee']), n))
                     and snap['selected'] == point['sink'] and set(snap['views']) == set(peers)
                     and all(int(k) in chain.cuts and chain.cuts[int(k)] == v for k, v in snap['cuts'].items()), 'foreign Ready snapshot')
             report = ready_snapshot(current, proposal, purpose, snap)
@@ -194,8 +221,6 @@ def review(session, through=6):
             snapshots[purpose] = snap
             view = snap['views'][peers[0]]
             payers.update(audit.ready_payments(chain, proposal, view, point['sink'], paid))
-        common = capture(n, 'joint')
-        require('reports' not in common, 'expected eight-observer joint record')
         joint = _joint_observation(common, installed, current, proposal, peers, points, packets,
                                    snapshots, {}, {})
         jid = joint['transactionId']
@@ -205,15 +230,17 @@ def review(session, through=6):
 
         certified = capture(n, 'certified')
         previous = committee(certified, n)
+        expected = ready_committee(current, proposal, joint_block, joint_blue, certified['selected']['blue'])
+        require(same(previous.get('execWindow'), expected.get('execWindow')), 'different certified EXEC window')
         require(all(previous[k] == current[k] for k in ('assignment','authority','startBlock','roleRound',
                                                         'roleDeadlineExclusiveDaa')), 'changed predecessor')
         entry = capture(n+1, 'start')
         nxt = committee(entry, n+1)
         records = entry['records']
-        require(len(records) == 6 and same(certified['acceptedAt'], points[uint(records[4]['blue'])+1])
-                and certified['selected']['blue'] in (records[4]['blue'], records[4]['blue']+1)
+        require(len(records) == 6 and same(certified['acceptedAt'], children[records[4]['selectedBlock']])
+                and certified['selected']['sink'] in (records[4]['selectedBlock'], certified['acceptedAt']['sink'])
                 and previous['successor']['certificateBlock'] == records[4]['selectedBlock']
-                and same(entry['selected'], points[uint(records[5]['blue'])+1])
+                and same(entry['selected'], children[records[5]['selectedBlock']])
                 and 'refusal' not in previous['successor'] and nxt['assignment'] not in assignments and nxt['authority'] not in authorities,
                 'wrong certificate or successor activation')
         duty = previous['successor']

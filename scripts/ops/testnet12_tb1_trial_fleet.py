@@ -95,12 +95,14 @@ def verify_selected_body(body, point):
     return body
 
 
-def _pool(peer):
+def _pool(peer, sponsor=None):
     entries = peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
     result = {}
     for entry in entries:
         require(progress.non_orphan(entry), 'orphan or ambiguous mempool entry')
         row = _transaction(entry['transaction'])
+        if sponsor is not None:
+            sponsor.inspect(entry['transaction'],row)
         txid = row['transactionId']
         require(txid not in result, 'duplicate mempool entry')
         result[txid] = row
@@ -222,7 +224,11 @@ class Fleet:
         return dict(result, state='EmptyChildConfirmed', selected=child, pending=pending)
 
     def _observed(self):
-        pools = self._all(_pool)
+        sponsor = getattr(self,'sponsor_audit',None)
+        # The hub alone reads the native journal. Other observers must return
+        # the same full transaction hashes before a permit can be issued.
+        pools = self._all(_pool if sponsor is None else
+                          lambda peer: _pool(peer,sponsor if peer is self.peers[0] else None))
         seen, spent = {}, set()
         for pool in pools:
             for txid, row in pool.items():

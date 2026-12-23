@@ -276,6 +276,18 @@ class TrialFleet(TestCase):
         return points, {n: (packet, self.fleet.receipts(points[n-1], points[n], request, last))
                         for n, (packet, request) in packets.items()}
 
+    def test_selected_blue_gaps_preserve_direct_child(self):
+        points,packets = self.retained_payments()
+        for n,point in points.items():
+            point['blue'] = n*7
+            if n in packets:
+                packets[n][0]['block']['header']['blueScore'] = n*7
+        points = {n*7:p for n,p in points.items()}
+        packets = {n*7:p for n,p in packets.items()}
+        self.assertEqual([r[-1] for r in ledger._accepted(points,packets)],[False,True])
+        with patch.dict(points[21],parent=points[7]['sink']),self.assertRaises(ValueError):
+            list(ledger._accepted(points,packets))
+
     def test_retained_payments_reconcile_deferred_original(self):
         points, packets = self.retained_payments()
         self.assertEqual([row[-1] for row in ledger._accepted(points, packets)], [False, True])

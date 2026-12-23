@@ -20,7 +20,7 @@ def accepted_records(body, receipts, child):
     point = body['selected']
     block = verify_selected_body(body['block'], point)
     require(child['parent'] == receipts['includedBlock'] == point['sink']
-            and child['blue'] == point['blue'] + 1 and receipts['matchingSyncedPeers'] == 8
+            and child['blue'] > point['blue'] and receipts['matchingSyncedPeers'] == 8
             and receipts['resendAuthorized'] is False, 'unconfirmed selected parent')
     ids = block['verboseData']['transactionIds']
     # This trial has a single selected parent. The acceptance batch also
@@ -155,13 +155,16 @@ class RoundCapture:
         number = current['generation']
         require(view['selectedTip'] == point['sink'] and view['selectedTipBlueScore'] == point['blue']
                 and view['nowDaa'] == point['daa'] and point['parent'] == self.point['sink']
-                and point['blue'] == self.point['blue']+1 and (self.point['transactions'] > 1) == (receipts is not None),
+                and point['blue'] > self.point['blue'] and (self.point['transactions'] > 1) == (receipts is not None),
                 'non-contiguous observation')
         accepted_opening = False
         if receipts is not None:
             body = document(self.directory / f"body-{self.point['blue']}.json")
             require(body['selected'] == self.point, 'receipt for different point')
-            for tag, record in accepted_records(body, receipts, point):
+            records = accepted_records(body, receipts, point)
+            sponsor = getattr(self.fleet,'sponsor_audit',None)
+            for index,(tag, record) in enumerate(records,1):
+                report = None
                 if tag == 'TB1EBK01':
                     require(self.fleet.edge_current == previous and previous['assignment'] == current['assignment'],
                             'unexpected edge booking')
@@ -175,6 +178,9 @@ class RoundCapture:
                         self.fleet.edge_expected = None
                     self.fleet.edge_booked = current['assignment']
                     self.save(number, 'booking', dict(selected=point, booking=report, record=record))
+                if sponsor is not None:
+                    tx = body['block']['transactions'][index]
+                    sponsor.settle(tx,_transaction(tx),point,report)
                 if tag in ('TB1JRD02', 'TB1JRD03'):
                     require((tag == 'TB1JRD03') == bool(self.fleet.edge_current), 'wrong joint version')
                     self.joint(current, point, record['txid'], body['block'])
