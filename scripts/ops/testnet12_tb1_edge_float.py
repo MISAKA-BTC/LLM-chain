@@ -15,8 +15,8 @@ CAP = 1_000_000
 FLOAT = 155_000_000
 
 
-def partition(source, split, installed, fee_cap, actions):
-    from testnet12_tb1_isolated_holders import _split_reads, tb
+def distribution(source, split, installed, fee_cap, actions):
+    from testnet12_tb1_isolated_holders import tb
     rules = installed['tb1Generation']['rules']
     require(installed['genesis'] != tb.GENESIS and installed['build']['privateIntegrationConfig'] is True
             and installed['shortCourtProfile'] is False and installed['bondCount'] == 8
@@ -62,6 +62,12 @@ def partition(source, split, installed, fee_cap, actions):
         expected.extend(dict(value=FLOAT,scriptPublicKey=destination) for _ in range(width))
     actual = [dict(value=o['value'],scriptPublicKey=o['scriptPublicKey']) for o in tx['outputs']]
     require(actual == expected and all(uint(o['value']) for o in actual), 'different standby distribution')
+    return per, sponsors
+
+
+def partition(source, split, installed, fee_cap, actions):
+    from testnet12_tb1_isolated_holders import _split_reads
+    per, sponsors = distribution(source, split, installed, fee_cap, actions)
     roots = _split_reads(source, split)
     require(all(0 < coin['blockDaaScore'] <= split['virtualDaa'] for coin in split['reads'][0]['outpoints'][1:]),
             'standby split cannot be a genesis output')
