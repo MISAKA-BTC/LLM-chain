@@ -9,6 +9,7 @@ from testnet12_mad2_payments import canonical, retained
 from testnet12_public_fence_preflight import require
 import testnet12_tb1_isolated_publication as publication
 import testnet12_selected_carrier as carrier
+import testnet12_tb1_trial_edge as edge
 from testnet12_tb1_trial_fleet import _transaction, verify_selected_body
 from testnet12_tb1_trial_vss import ready_snapshot
 from testnet12_tb1_trial_progress import document
@@ -89,6 +90,7 @@ class RoundCapture:
                 'expected first isolated committee')
         self.point, self.records, self.ready = point, [], {}
         self.predecessor = self.certified = None
+        self.fleet.edge_current = self.fleet.edge_joint = None
         self.arm_role_freeze()
 
     def arm_role_freeze(self):
@@ -109,10 +111,19 @@ class RoundCapture:
                 and replies[0]['point'] == point['sink'] and replies[0]['jointReady'] is not None,
                 'no common joint Ready observation')
         joint = replies[0]['jointReady']
-        publication.check_joint_body(block, joint, current, self.proposal, txid)
-        for purpose in ('EXEC', 'PANEL'):
-            publication.check_retained_round(joint[purpose.lower()], self.ready[purpose])
-        self.save(current['generation'], 'joint', dict(selected=point, jointTxid=txid, joint=joint))
+        preview = self.fleet.edge_joint
+        if self.fleet.edge_current:
+            require(preview is not None, 'missing selected joint preview')
+            edge.check_joint(preview, block, joint, current, txid)
+        else:
+            publication.check_joint_body(block, joint, current, self.proposal, txid)
+            for purpose in ('EXEC', 'PANEL'):
+                publication.check_retained_round(joint[purpose.lower()], self.ready[purpose])
+        data = dict(selected=point, jointTxid=txid, joint=joint)
+        if preview:
+            data['preview'] = preview[1]
+        self.save(current['generation'], 'joint', data)
+        self.fleet.edge_joint = None
 
     def accept_certificate(self, point, view, record):
         # The committee reflects inclusion at the parent. Its direct child
@@ -144,7 +155,16 @@ class RoundCapture:
             body = document(self.directory / f"body-{self.point['blue']}.json")
             require(body['selected'] == self.point, 'receipt for different point')
             for tag, record in accepted_records(body, receipts, point):
-                if tag == 'TB1JRD02':
+                if tag == 'TB1EBK01':
+                    require(self.fleet.edge_current == previous and previous['assignment'] == current['assignment'],
+                            'unexpected edge booking')
+                    report = edge.snapshot(self.fleet, point, current)
+                    require(report['handoverTransaction'] == self.opening_tx and report['acceptingChild'] == self.opening_child,
+                            'booking on a different accepted opening')
+                    self.fleet.edge_booked = current['assignment']
+                    self.save(number, 'booking', dict(selected=point, booking=report, record=record))
+                if tag in ('TB1JRD02', 'TB1JRD03'):
+                    require((tag == 'TB1JRD03') == bool(self.fleet.edge_current), 'wrong joint version')
                     self.joint(current, point, record['txid'], body['block'])
                 if tag in ('TB1KEY02', 'TB1HCR01', 'TB1CHO01'):
                     self.records.append(record)
@@ -154,7 +174,13 @@ class RoundCapture:
                         self.proposal = publication.successor_proposal(
                             self.manifest, self.fleet.after, current,
                             dict(predecessor=self.predecessor, records=self.records))
-                        self.arm_role_freeze()
+                        if 'edge_commitments' in self.fleet.after.get('tb1Generation', {}).get('rules', {}):
+                            self.opening_tx, self.opening_child = record['txid'], point['sink']
+                            self.fleet.edge_current, self.fleet.edge_joint = current, None
+                            self.fleet.edge_booked = None
+                            self.fleet.role_freeze_cut = None
+                        else:
+                            self.arm_role_freeze()
                         self.save(number, 'start', dict(selected=point, committee=view, records=self.records,
                                                        proposal=self.proposal))
                         self.records, self.ready, self.predecessor = [], {}, None
@@ -171,7 +197,9 @@ class RoundCapture:
         else:
             require(current['assignment'] == previous['assignment'], 'assignment changed within generation')
             require(self.predecessor is None, 'missing successor start receipt')
-            for purpose in publication.PURPOSES:
+            if self.fleet.edge_current:
+                self.fleet.edge_current = current
+            for purpose in (() if self.fleet.edge_current else publication.PURPOSES):
                 scores = self.proposal['rounds'][purpose]['vssAndFreezeBlue']
                 if point['blue'] == scores[4]+1:
                     captured = capture_ready(self.fleet, point, current, self.proposal, purpose)

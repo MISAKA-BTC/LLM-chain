@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import os
 import time
 
+import testnet12_tb1_trial_edge as edge
 import testnet12_tb1_trial_progress as progress
 from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_isolated_holders import tb
@@ -21,7 +22,7 @@ COINBASE = '01' + '00'*19
 LIFECYCLE = progress.LIFECYCLE
 # Initial paid recovery and the ordinary isolated v4 Holder packets.
 TAGS = frozenset('TB1RCV03 TB1KEY02 TB1CHO01 TB1RDY03 TB1VSP03 TB1CRF01 TB1HCR01 '
-                 'TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01 TB1CRT01 TB1PCF01'.split())
+                 'TB1EBK01 TB1JRD03 TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01 TB1CRT01 TB1PCF01'.split())
 
 
 class PendingPropagation(ValueError):
@@ -71,7 +72,10 @@ def _transaction(tx):
     keys = progress.inputs(tx)
     require(tx['subnetworkId'] == LIFECYCLE and tag in TAGS and keys and len(set(keys)) == len(keys)
             and all(entry['signatureScript'] for entry in tx['inputs']), 'expected signed isolated TB1 carrier')
-    return dict(transactionId=txid, signedHash=signed, inputs=keys, tag=tag)
+    row = dict(transactionId=txid, signedHash=signed, inputs=keys, tag=tag)
+    if tag in ('TB1EBK01', 'TB1JRD03'):
+        row['edge'] = edge.decode(tx)
+    return row
 
 
 def _selected_body(peer, point):
@@ -227,6 +231,9 @@ class Fleet:
                 else:
                     require(spent.isdisjoint(row['inputs']), 'conflicting batch inputs')
                     spent.update(row['inputs'])
+                    reserved = row.get('edge', {}).get('reserved', ())
+                    require(spent.isdisjoint(reserved), 'conflicting reserved inputs')
+                    spent.update(reserved)
                     seen[txid] = row
         require(all(key.split(':')[0] not in seen for key in spent), 'dependent batch inputs')
         return seen, spent, set(pools[0])
@@ -263,6 +270,7 @@ class Fleet:
         if not seen:
             require(anchor is None and self.fleet(synced=True) == before, 'empty batch or changed parent')
             return None
+        edge.review(self, before, seen)
         if anchor is None:
             anchor = min(seen)
         require(anchor in seen, 'missing requested heartbeat transaction')

@@ -5193,6 +5193,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa: daa,
                 view_json: serde_json::json!({"point":tip, "lease":row}).to_string() });
         }
+        if matches!(request.view.as_str(), "tb1-edge-status" | "tb1-edge-joint") {
+            if request.key.len() != 257 || self.config.params.palw_tb1_generation.is_none_or(|rules| rules.edge_commitments.is_none()) {
+                return Ok(GetPalwFenceScheduleResponse::default());
+            }
+            static EDGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = EDGE.try_acquire().map_err(|_| RpcError::General("TB1 reservation reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let config = self.config.clone();
+            let joint = request.view == "tb1-edge-joint";
+            let (now_daa, view_json) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                let row = crate::tb1_committee::edge::read(api, &config.params, &request.key, joint)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                Ok(row)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available:true, found:true, now_daa, view_json });
+        }
         if request.view == "tb1-successor-joint-ready" {
             let tip = request.key.parse::<kaspa_consensus_core::Hash64>()
                 .map_err(|_| RpcError::General("expected selected block hash".into()))?;

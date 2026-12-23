@@ -6435,3 +6435,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - prepare_generation は隔離manifestに対応する異なる4台で、選択枝・virtual parents・import世代と各支払元のacceptance、索引、ロック、mempoolの一致を確認。前世代の後継証明と現世代の割当・権限、期限、署名対象の順序を照合して既存CLIで未署名要求を準備し、同じ状態を再確認する。これは初回復旧後のCHO用であり初回復旧の代替ではない。
 - edge118/check.log の39クレートrustcメタデータ型検査と追加変更後のholder.log成功。edge118/final.log は抽出98件（既存の抽出用fees/consentを再利用、Python→Rust相対値・従来形式・桁あふれ含む）。edge118/python.log は107件、4台の照合は模擬RPC。Cargo統合・実ノード・実署名の合格ではない。
 - 残件は専用支払元の独立原資と会期予算、実負荷の義務枠を確定し、証明・世代取得からprepare_generation、CLIの一回限りの承認、stage_sponsorを無人運転に接続すること。既存edge113診断値を署名条件にしない。隔離8台実証、復元・再編・IBD、公開条件整理は未完。公開操作なし。
+
+### edge119 隔離8台での予約、ROLE確定機会、共同Readyの照合
+- 6f65b3e994 からの変更。隔離規則発効時の読取専用 tb1-edge-status / tb1-edge-joint を追加。選択tipと割当、取込世代・producerの安定、現在の予約を検査する。署名や送信を許可しない。ROLEの次の機会は本体の next_role_clock で確認し、有償側の失敗は paidFailed と区別する。
+- 試験側でTB1EBK01の費用原資を他の8台の保留取引とも突合。選択子での受理後にCHOと受理子、割当、予約を照合。TB1JRD03は親での両目的の候補commitmentと受理後の本文、round、cut、anchor、定足数を照合する。旧TB1JRD02は従来の観測を維持する。
+- edge119/check-1797984366.log はRPC、wRPC、gRPC、kaspad_libのrustc metadata検査成功。edge119/python.log は trial_edge / trial_fleet / trial_rounds / trial_pass / trial_handover / trial_progress / trial_empty / edge_booking 計136件成功（新規5件は模擬）。Cargo結合・実ノード実証ではない。
+- 未完。独立支払元と会期会計、予約の承認準備から実際の提出、選択日程に対応する全経路の証跡監査、隔離再ビルドと実走が必要。現状の試験ドライバは単独の予約・共同Readyを対象とし混在バッチは保留。公開側の待機・配備を含めない。6交代、BFT停止下の実推論から同一Claimの4台Final、復元・再編・DB互換、移行条件と固定候補が全て揃うまでGoalは未達。

@@ -272,6 +272,9 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     freeze = cut is not None and before["blue"] + 1 == cut[0]
     if freeze:
         require(before["virtual"] < cut[1], "ROLE freeze outside signed release boundary")
+    if getattr(fleet, 'edge_current', None):
+        from testnet12_tb1_trial_edge import freeze_required
+        freeze = freeze_required(fleet, before)
     deadline = time.monotonic() + PROPAGATION_SECONDS
     req = proposal(before)
     # On a private single-parent clock a heartbeat could otherwise consume
