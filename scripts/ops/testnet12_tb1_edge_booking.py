@@ -189,7 +189,7 @@ def sponsor_plan(seat, resident, **inputs):
     return files, plan, dict(policy, fee_plan=fee_id)
 
 
-def stage_sponsor(holder, authority, seat, signed, **inputs):
+def stage_sponsor(holder, authority, seat, signed, *, pending=False, **inputs):
     """Install reviewed public files in a pre-provisioned private payer directory.
 
     The seat's resident plan is never extended. Startup verifies the local
@@ -207,7 +207,7 @@ def stage_sponsor(holder, authority, seat, signed, **inputs):
     authority.call('inspect', POLICY, resident, resident_raw)
     files, plan, terms = sponsor_plan(seat, resident, **inputs)
     owner = plan['entries'][0]['assignment']
-    root = holder / ('edge-sponsor-' + owner)
+    root = holder / (('.pending-edge-sponsor-' if pending else 'edge-sponsor-') + owner)
     private_directory(root)
     key = (root / 'ready-fee.seed').lstat()
     check(stat.S_ISREG(key.st_mode) and key.st_uid == os.geteuid() and key.st_nlink == 1

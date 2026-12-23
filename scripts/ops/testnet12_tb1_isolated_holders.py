@@ -196,7 +196,11 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
     if split is not None:
         if 'bindingChange' in split:
             source = before_split(source, terms, split, fee_cap)
-        roots, amount = split_sources(source, split, fee_cap)
+        if 'edgeSponsorKeys' in split:
+            from testnet12_tb1_edge_float import partition
+            roots, amount, _ = partition(source, split, installed, fee_cap, actions)
+        else:
+            roots, amount = split_sources(source, split, fee_cap)
         require(fee_cap*actions < amount, 'seat source cannot cover the original action budget')
         amount = split['transaction']['outputs'][0]['value']
         token = 'isolated-role-split-v4.packet'
@@ -278,8 +282,7 @@ def split_sources(source, split, fee_cap):
     pinned acceptance reads, including the spent input first. Check local
     reservation journals and pending spends separately before signing.
     """
-    from smol_admission_carriers import point
-    tx, reads = split['transaction'], split['reads']
+    tx = split['transaction']
     txid = tx['verboseData']['transactionId']
     outputs = tx['outputs']
     total = source['utxoEntry']['amount']
@@ -293,6 +296,13 @@ def split_sources(source, split, fee_cap):
     per, extra = divmod(total-fee, len(outputs))
     require(0 < fee <= fee_cap and per > 0 and [o['value'] for o in outputs] == [per+extra]+[per]*(len(outputs)-1),
             'unexpected split values or fee')
+    return _split_reads(source, split), per
+
+
+def _split_reads(source, split):
+    from smol_admission_carriers import point
+    tx, reads = split['transaction'], split['reads']
+    txid, outputs = tx['verboseData']['transactionId'], tx['outputs']
     roots = [dict(transactionId=txid, index=i) for i in range(len(outputs))]
     require(len(reads) == 4 and any(tb.digest(split['selected'], 64)), 'missing private split observations')
     observed = []
@@ -306,11 +316,11 @@ def split_sources(source, split, fee_cap):
             require(coin['present'] is True and coin['isCoinbase'] is False
                     and tb.uint(coin['amount']) == output['value']
                     and tb.uint(coin['blockDaaScore']) <= split['virtualDaa']
-                    and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == script,
+                    and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == output['scriptPublicKey'],
                     'unavailable or mismatched split output')
         observed.append(coins)
     require(observed.count(observed[0]) == 4, 'split outputs differ across private peers')
-    return roots, per
+    return roots
 
 
 def intact_premine(manifest, installed, rows):
@@ -698,10 +708,14 @@ def verified_fee_roots(installed, policy, selected_utxos, virtual_daa, split):
             require(source['outpoint'] == root and all(s['outpoint'] != prior['fundingOutpoint'] for s in selected_utxos),
                     'different split input or original still live')
             root = prior['fundingOutpoint']
-        expected, _ = split_sources(source, split, policy['maximum_fee_per_action_sompi'])
+        if 'edgeSponsorKeys' in split:
+            from testnet12_tb1_edge_float import partition
+            expected, _, _ = partition(source, split, installed, policy['maximum_fee_per_action_sompi'], policy['maximum_actions'])
+        else:
+            expected, _ = split_sources(source, split, policy['maximum_fee_per_action_sompi'])
         require(roots == expected and tb.uint(split['virtualDaa']) <= tb.uint(virtual_daa),
                 'different signed split roots or future split')
-        values = [o['value'] for o in tx['outputs']]
+        values = [o['value'] for o in tx['outputs'][:len(expected)]]
     require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
             'not an isolated operating float')
     return root, roots, values

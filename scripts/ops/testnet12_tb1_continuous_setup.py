@@ -170,6 +170,9 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
         if not split_ready:
             continue
         outputs = row['split']['transaction']['outputs']
+        if 'edgeSponsorKeys' in row['split']:
+            from testnet12_tb1_edge_float import RESIDENT
+            outputs = outputs[:RESIDENT]
         n = len(outputs)
         require(3 <= n <= 64, 'missing independent Holder fee lanes')
         cut = n - max(1, n//8)
@@ -211,6 +214,9 @@ def _review(phase, plan, manifest, authority):
                                         plan['proposal'], role, successors=successors)
     settings = holders.local_settings(manifest, installed, materials, {i: c['port'] for i, c in rows.items()},
                                       **plan['archive'])
+    if stage >= 1 and any('edgeSponsorKeys' in row['split'] for row in rows.values()):
+        from testnet12_tb1_edge_float import session_inventory
+        session_inventory(rows, installed, plan['payer'], successors)
     capacity = trial_capacity(plan, rows, roots, duties, split_ready=stage >= 1)
     seen, records, outputs, identities = {}, {}, {}, {}
 
