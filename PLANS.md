@@ -6475,3 +6475,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 当初テストで1 sompiの見積差を上限内として見逃したため、TB1EBK01内の署名対象見積を予約の各行と比較し、後続のConsistentのラウンド・担当・質量も照合。親子の追跡はBlueの連番を仮定せず、親ハッシュ・単一親・DAAと実際の受理子を確認。旧日程契約固有のReadyやfreeze条件は維持。
 - edge124/legacy.log で旧run12のReady照合が失敗。退避済みのrun12/testnet12_tb1_trial_handover.pyにあった、joint収録時からのexecWindow更新検査を統合。旧ROLE専用監査に原本照合を追加。edge124/prefix.log は40577fb144c6b220c8f0b87da1e7eb0d3493245aの保存記録を1〜6交代の各区間で再生し、累計354支払、111,983,160 sompi。メモリ上での署名原本1バイト変更を拒否。edge124/python.log は17モジュール249件成功。新しい一括予約・世代別支払は模擬。旧会期はJRD02であり新規会期の実績に含めない。
 - 残件は起動上位driverと実負荷slotの固定、常駐・世代別・有償の全経路を通すdriver、JRD03/選択cut対応の終了時監査、統合ビルド・8台実動・BFT停止時のFinal・互換復元検査。新規署名・公開操作なし。
+
+### 12/23 隔離候補 2da02b39d7ead123c2763d895482339625945848
+
+- 今回の到達点は隔離8台で6交代、BFT停止下の有償Job・実推論・Claim・G14完全再実行・同一Finalの4台以上一致と復元系検証、公開規則候補・残存リスクの整理。公開配備・発効・公開Final待ちは別工程。
+- build-edge125/obsolete.json に旧診断用metadata 188件の整理を記録（14305927168→15422857216 B）。初回の最終リンク付近で容量監視停止。build-edge126/obsolete.json に置換済み旧中間ライブラリ80件の整理を記録（13720150016→15195230208 B）。現行キャッシュで同条件再開。両ディレクトリはworktreeの兄弟。
+- build-edge126/build.json、probe.log（分割試験の依存確認）、build.log、resources.jsonl、output.json、driver.exit。Cargo dev --locked --offline、終了0。再ハッシュ済み。node bd33792517db25bd2b0a7b954054e0f6ce17e97d22de3df5cd3a196124422c2b、CLI 003d6f8fd6f5b47796564a08b6bde67dda2b20aa28672a87cc17e7992811eae2 は埋込commit一致。tb1-isolated-split eea58c57c0d6ee5305cd023ed7283b97df026c7955354658729fd69c018b4ea2 は同時生成、commit埋込なし。
+- 同ビルド依存を用いた分割ツールのrustc --test 2件成功（test.log）。署名なしの既存genesis読取でnative-quote.jsonとdiagnostic-demand.jsonがedge113とバイト一致。診断値の署名禁止。8台の新版実走・再編復元・有償Final・公開用採択はこの結果に含まない。
