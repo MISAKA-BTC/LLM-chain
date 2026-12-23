@@ -6461,3 +6461,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 検査対象は常駐128本と世代別46本。getPalwAcceptanceReadsの上限64本に合わせ64/64/46本で同一選択点・4台一致、残高・支払先・重複・未使用を検査してからfunded-plan.jsonを固定。Job用49本は別途照合が必要。
 - edge122/python.log 対象14モジュール219件合格。4台RPCは模擬。edge122/legacy.log はrun12保全記録の読取のみ。9受理記録、原資8件、先行64本、待機4席のKEY原本を照合。新しい46本の実受理や実署名の証跡ではない。
 - 残件は起動側で490回・helperとplanの固定、fund_standbyとその後の常駐費用許可・継続委任の呼出し、Job原資との分離と全費用監査、実負荷の予約表とSuccessorSessionの接続。最新統合ビルド・実走・公開操作は未実施。
+
+### edge123 常駐8席の費用許可と有償Job用原資の分離
+
+- 29de88c626からの変更。testnet12_tb1_edge_opening.open_after_keys はProgressを保持する呼出元から初回KEY後の分割、8席の費用許可、継続委任、CLI再検査まで進める。費用許可・継続委任を別々に永続化し、署名途中の再発行は禁止。各承認の前後で署名済み委任、停止要求、174出力、初回復旧の釣銭を再検査。490回の計画を起動時から固定する必要あり。
+- paid-next/treasury/change_chain.py と paid-next/paid-funding/funding.py の検査経路を現行ツリーの edge_treasury、edge_paid_inputs に移植。旧128本限定から常駐128本＋世代用46本に変更。旧コミット固定・Blue 308/DAA 154の代わりに当該会期の実行物とmanifest、最後の分割受理点の選択枝残存を照合。prepare_paid は原本と再照合した上で49本の未署名計画を保存する。送信機能は含まない。
+- edge123/python.log は16モジュール240件成功。模擬署名・選択枝・49本の模擬受理、再送禁止、世代用出力差替え、選択枝離脱を含む。edge123/project.log はrun12の実復旧・KEY記録と新しい分割の合成例で174本の分離を確認。edge123/native.log では模擬規則と旧委任の混在が拒否された。edge123/archived.log は旧会期だけを使用。build-edge111/bin/misaka（SHA256 0ab56eecfa846ee3c304da1b9d412e8e5d52b0af71a24804f494990e657ecc48）で8席の既存署名24件のinspectと490回を指定した未署名要求16件のprepareが成功。新規の署名・送信はなし。
+- 残件は新規会期の実起動側から上記入口を呼出すこと、世代用支出を含めた連続監査、実負荷の予約表、実際の有償支払・受理の接続、統合ビルドと8台6交代・BFT停止下の同一Claim Final実証、復元互換と移行条件。公開操作なし。

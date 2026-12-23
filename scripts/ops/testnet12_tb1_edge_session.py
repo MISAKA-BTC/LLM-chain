@@ -1,6 +1,6 @@
 """One private session, under the eight-peer driver's exclusive clock lock.
 
-Only the operation-policy is signed here. The Holder signs the actual fee
+SuccessorSession signs only operation policies. The Holder signs the actual fee
 payments after its own selected-state and resource checks. An uncertain
 signing intent never authorizes a second signature.
 """
@@ -18,11 +18,11 @@ from testnet12_public_fence_preflight import require, digest64
 from testnet12_tb1_trial_progress import document, issue_once
 
 
-def approve_once(directory, authority, seed, request, evidence, review):
+def approve_once(directory, authority, seed, request, evidence, review, *, kind=setup.POLICY):
     """A retained native approval is usable only with its original reviewed intent."""
     private_directory(directory)
     prepared = setup.decode(request)
-    kind = setup.POLICY
+    require(kind in (setup.POLICY,setup.CONTINUE), 'unsupported isolated approval')
     identity = prepared['authority_id']
     require(prepared['kind'] == kind and digest64(identity) and identity == evidence['authority']
             and prepared['terms']['genesis'] == evidence['genesis'], 'wrong isolated operation request')
@@ -32,7 +32,7 @@ def approve_once(directory, authority, seed, request, evidence, review):
     desc = dict(evidence, requestSha256=sha256(request).hexdigest())
     retained(original, request)
     if not os.path.lexists(intent):
-        require(not os.path.lexists(target) and review() is True, 'unreviewed sponsor signature')
+        require(not os.path.lexists(target) and review() is True, 'unreviewed private signature')
         issue_once(intent,desc)
         require(setup.read(original,private=True) == request and document(intent) == desc,
                 'changed original before signing')
@@ -40,7 +40,7 @@ def approve_once(directory, authority, seed, request, evidence, review):
             [*authority.prefix,'sign','--prepared',original,'--key-file',seed,'--out',target,'--json'],
             timeout=60, stdin=subprocess.DEVNULL))
         require(reply['authorityId'] == identity and reply['signaturesVerified'] is True,
-                'different signed operation policy')
+                'different signed authority')
         sync_directory(directory)
     require(document(intent) == desc and setup.read(original,private=True) == request,
             'conflicting or partial generation intent')
