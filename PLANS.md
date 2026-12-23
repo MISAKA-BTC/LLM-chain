@@ -6480,5 +6480,5 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 
 - 今回の到達点は隔離8台で6交代、BFT停止下の有償Job・実推論・Claim・G14完全再実行・同一Finalの4台以上一致と復元系検証、公開規則候補・残存リスクの整理。公開配備・発効・公開Final待ちは別工程。
 - build-edge125/obsolete.json に旧診断用metadata 188件の整理を記録（14305927168→15422857216 B）。初回の最終リンク付近で容量監視停止。build-edge126/obsolete.json に置換済み旧中間ライブラリ80件の整理を記録（13720150016→15195230208 B）。現行キャッシュで同条件再開。両ディレクトリはworktreeの兄弟。
-- build-edge126/build.json、probe.log（分割試験の依存確認）、build.log、resources.jsonl、output.json、driver.exit。Cargo dev --locked --offline、終了0。再ハッシュ済み。node bd33792517db25bd2b0a7b954054e0f6ce17e97d22de3df5cd3a196124422c2b、CLI 003d6f8fd6f5b47796564a08b6bde67dda2b20aa28672a87cc17e7992811eae2 は埋込commit一致。tb1-isolated-split eea58c57c0d6ee5305cd023ed7283b97df026c7955354658729fd69c018b4ea2 は同時生成、commit埋込なし。
+- build-edge126/build.json、split-probe.log（分割試験の依存確認）、build.log、resources.jsonl、output.json、driver.exit。Cargo dev --locked --offline、終了0。再ハッシュ済み。node bd33792517db25bd2b0a7b954054e0f6ce17e97d22de3df5cd3a196124422c2b、CLI 003d6f8fd6f5b47796564a08b6bde67dda2b20aa28672a87cc17e7992811eae2 は埋込commit一致。tb1-isolated-split eea58c57c0d6ee5305cd023ed7283b97df026c7955354658729fd69c018b4ea2 は同時生成、commit埋込なし。
 - 同ビルド依存を用いた分割ツールのrustc --test 2件成功（test.log）。署名なしの既存genesis読取でnative-quote.jsonとdiagnostic-demand.jsonがedge113とバイト一致。診断値の署名禁止。8台の新版実走・再編復元・有償Final・公開用採択はこの結果に含まない。
