@@ -1,0 +1,118 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import testnet12_tb1_edge_drive as drive
+
+
+class DriveTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = self.drive = drive.EdgeDrive.__new__(drive.EdgeDrive)
+        d.path = Path(tmp.name).resolve()
+        d.permit = d.path/'permit'
+        d.incomplete = d.failed = d.finished = False
+        d.steps = 0
+        d.guard = Mock()
+        d.fleet = Mock()
+        d.cuts = None
+        d.treasury = {'prior':1}
+        d.check_money = Mock()
+        d.attach = Mock()
+        d.prep = Mock()
+        self.old = dict(sink='a',blue=12,transactions=2)
+        self.child = dict(sink='b',parent='a',blue=14,transactions=1)
+        self.view = dict(currentGeneration=dict(generation=1))
+        d.committee = Mock(return_value=self.view)
+        d.rounds = Mock(point=self.old,committee=self.view,generation=self.view['currentGeneration'])
+        d.prep.lane.active = dict(block=self.old)
+        d.pending = ({},self.old,{'transactionId':'id'},{'new':1})
+        d.fleet.receipts.return_value = {'transactions':[]}
+        clock = patch.object(drive,'check_generation_clock')
+        clock.start()
+        self.addCleanup(clock.stop)
+        advance = patch.object(drive,'advance_pass',return_value=(self.child,None))
+        self.advance = advance.start()
+        self.addCleanup(advance.stop)
+
+    def test_setup_accepted_before_attach(self):
+        d = self.drive
+        order = []
+        d.rounds.observe.side_effect = lambda *_: order.append('round')
+        d.prep.accept.side_effect = lambda *_: order.append('setup') or True
+        d.check_money.side_effect = lambda *_: order.append(d.treasury)
+        d.attach.side_effect = lambda *_: order.append('attach')
+        d.step(None)
+        self.assertEqual(order,['round','setup',{'new':1},'attach'])
+        self.assertIsNone(d.pending)
+        self.assertEqual(drive.progress.document(d.path/'receipts-12.json'),{'transactions':[]})
+
+    def test_rejected_receipt_seals_pass(self):
+        d = self.drive
+        d.rounds.observe.side_effect = ValueError('receipt')
+        with self.assertRaisesRegex(ValueError,'receipt'):
+            d.step(None)
+        with self.assertRaisesRegex(ValueError,'closed drive'):
+            d.step(None)
+        self.advance.assert_called_once()
+        self.assertEqual(d.treasury,{'prior':1})
+        d.prep.accept.assert_not_called()
+
+    def test_wrong_child_refuses_receipt(self):
+        self.child['parent'] = 'x'
+        with self.assertRaises(ValueError):
+            self.drive.step(None)
+        self.drive.fleet.receipts.assert_not_called()
+
+    def test_paid_horizon_failure_persists(self):
+        d = self.drive
+        d.pending = (*d.pending[:3],None)
+        d.cuts,d.horizon = Mock(),Mock()
+        d.cuts.advance.return_value = self.child,None
+        d.horizon.observe.return_value = False
+        d.step(None)
+        self.assertTrue(d.incomplete)
+        d.cuts.accepted.assert_called_once_with(self.old,self.child,{'transactions':[]})
+        d.prep.accept.assert_not_called()
+
+    def test_sponsor_separate_from_resident(self):
+        d = self.drive
+        d.fleet.inclusion.return_value = {}
+        d.fleet.peers = [Mock()]
+        d.balances = Mock()
+        d.balances.inspect.return_value = dict(tag='TB1EBK01',sponsor=1)
+        with patch.object(drive.progress,'block',return_value={'transactions':[{},{}]}),patch.object(drive,'reviewed'):
+            d.record(self.old,self.child,{})
+        d.prep.originals.confirm.assert_not_called()
+
+    def test_seventh_requires_complete_receipts(self):
+        d = self.drive
+        d.rounds.generation = {'generation':7}
+        d.pending = None
+        d.seventh = False
+        d.cuts = Mock(complete=True)
+        d.balances = Mock()
+        d.finish = Mock()
+        d.horizon = Mock()
+        d.horizon.receipts_complete.return_value = False
+        d.prep.role_owners = d.balances.owners
+        prep = d.prep
+        del d.prep
+        with self.assertRaisesRegex(ValueError,'incomplete paid'):
+            d.run(prep=prep,stack=None,tick=None,pace=None,room=None,
+                  deadline=drive.time.monotonic()+30,outer_guard=None,horizon_factory=None)
+        d.finish.assert_not_called()
+
+    def test_changed_paid_clock_or_signed_original(self):
+        candidate = dict(isSynced=True,block=dict(header=dict(parentsByLevel=[['a']],blueScore=14,daaScore=8),
+                                                  transactions=[{},{}]))
+        before = dict(sink='a',blue=12,virtual=8)
+        request = [dict(transactionId='tx',signedHash='original')]
+        with patch.object(drive.progress.carrier,'transaction_hash',side_effect=['tx','original','tx','different']):
+            self.assertEqual(drive.verify_template(candidate,before,request,(14,8)),{'tx':'original'})
+            with self.assertRaisesRegex(ValueError,'candidate'):
+                drive.verify_template(candidate,before,request,(13,8))
+            with self.assertRaisesRegex(ValueError,'witness'):
+                drive.verify_template(candidate,before,request,(14,8))

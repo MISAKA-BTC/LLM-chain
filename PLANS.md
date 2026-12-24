@@ -6496,3 +6496,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - edge128/check.sh、materials.py、check.log。上記診断専用genesisに隔離鍵を生成し、CLIで8席の未署名資料と6交代のprepare-duty作成。仮の初回Blue 282、DAA 141、1席あたり最大468件に対し490件上限。未署名、未送信、役務未起動。診断値およびこのDBを有償署名に使用しない。
 - SuccessorSessionとRoundCaptureに役務128件＋世代別46件の残高管理を接続。許可前にhubの署名原本、予約、source pin、費用、保有者の釣銭、原資競合を照合。直後の選択子で全件の受理が確認できたバッチだけを費用に反映。開始時・交代時に8台で64/64/46件の原資と残高を比較。edge128/combined.log 19スイート279件合格。edge128/records.log は旧run12の354件、計111983160 sompiを新しいJournalで再読込。新版実走の件数に含めない。
 - 残件。実会期の運転入口は旧drive_paidの手動owners更新を廃し、session.balances.ownersを参照する。G1のみの固定時刻ガードと新世代の選択時計を分離。世代別追加義務を実資料で固定し、初期設定・支払・後続処理・終端監査まで通す。今回のDRY検査に有償会期の準備5400秒枠は使用していない。
+
+### 12/24 18時台　公開RC3の履歴照合と隔離有償運転の受理境界
+
+- edge129/public2.logでは旧custody06固定のpeer照合で停止。edge129/public.pyとhistory.pyで固定95fd3b44bdの読取専用RPCを再計測。read-*.json、continuity-*.json。公開4台でRC3実行物、選択DAA 35099、Blue 137062、block、UTXO・PALW commitment一致。edge69/public.logの34252も全台で同じhash・Blue・DAAかつisChainBlock。過去の固定記録からpeer欄が4台で変化、index 2のMainPIDとInvocationIDも異なる。測定中は安定。過去の起動状態の連続性を合格にせず、配備前に改めて照合する。
+- scripts/ops/testnet12_tb1_edge_drive.pyに連続運転ループを追加。署名済み原本と候補の照合、直後の選択子でRoundCapture確認後にのみ準備用釣銭を反映し、別支払元の予約を役務原本と分離。G7と有償受理時計の終端条件を区別。edge129/tests.logの一時パス別名をfixture側で解決。edge129/combined.logは20スイート286件成功。模擬検査であり無人実走の証跡ではない。
+- RFC-0006 §9.2およびgeneration.rs Rules::valid、ordinary_edge_supply_atを再読。現行のedge契約は公開では拒否、private-integration-configの隔離専用。現HEADをLinuxでビルドしてもこの予約経路は有効にならない。試験値転用・署名なし。次は実会期の入口と当該ループの接続、実資料の固定、終端監査、隔離実証、公開規則採択と公開用コードの接続、統合検証後にLinux配布版とFence。公開Final未達。
