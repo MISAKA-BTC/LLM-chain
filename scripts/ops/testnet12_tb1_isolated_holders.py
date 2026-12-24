@@ -997,12 +997,7 @@ def unsigned_horizon(manifest, before, after, predecessor, materials, template, 
             and tb.uint(daa+service*(successors+1)+144) < 2**64-1, 'invalid isolated opening')
     role = tb.digest(template['suite'], 64) + tb.digest(isolated.isolated_id(rules), 64) + struct.pack(
         '<4QI', daa+service, daa+2*service, daa+2*service+144, template['exposureSompi'], template['maxCandidates'])
-    baseline = isolated.gen.preview.window_rounds()
-    for windows in (trial['windows'], trial['successor_windows']):
-        for name, (lo, hi) in zip(isolated.gen.PURPOSES, windows, strict=True):
-            ref = baseline[name]
-            require(tb.uint(hi) <= ref['deadlineExclusiveDaa']
-                    and hi-tb.uint(lo) == ref['deadlineExclusiveDaa']-ref['releaseFromDaa'], 'changed trial windows')
+    check_trial_windows(trial, rules)
     rounds = {}
     for name, cuts, (lo, hi) in zip(isolated.gen.PURPOSES, trial['initial'], trial['windows'], strict=True):
         policy = (tb.hash_bytes('MISAKA/TB1/common-role/terms/v1', role).hex()
@@ -1012,3 +1007,20 @@ def unsigned_horizon(manifest, before, after, predecessor, materials, template, 
     proposal = dict(template, rounds=rounds, serviceUntilExclusive=daa+service, evidenceUntilExclusive=daa+service+144)
     requests = candidate_requests(manifest, before, after, predecessor, materials, proposal, role, successors=successors)
     return proposal, role, requests
+
+
+def check_trial_windows(trial, rules):
+    # The paid receipt calendar has a six-DAA successor EXEC window.
+    # Bind the complete private schedule, including Blue offsets, before using it.
+    paid = (rules.get('receipt_calendar') is True and rules.get('follow_plan')
+            and len(rules.get('edge_commitments', ())) == 3 and rules.get('activation_daa') == 141
+            and rules.get('daa_after_start') == trial['successor_windows']
+            and rules.get('blue_after_result') == trial['successor']
+            and sha256(isolated.canonical(trial)).hexdigest() ==
+            'e2a47eaf818cff4f7507ca0b4afb8248205806f64461a3566c715245b5dfcf8e')
+    baseline = isolated.gen.preview.window_rounds()
+    for index, windows in enumerate((trial['windows'], trial['successor_windows'])):
+        for name, (lo, hi) in zip(isolated.gen.PURPOSES, windows, strict=True):
+            ref = baseline[name]
+            width = 6 if paid and index == 1 and name == 'EXEC' else ref['deadlineExclusiveDaa']-ref['releaseFromDaa']
+            require(tb.uint(hi) <= ref['deadlineExclusiveDaa'] and hi-tb.uint(lo) == width, 'changed trial windows')

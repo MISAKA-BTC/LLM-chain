@@ -952,3 +952,20 @@ class ReservedFloatTest(TestCase):
         rows[0] = self.split_books()[2][-3]
         with self.assertRaisesRegex(ValueError, 'not selected'):
             check()
+
+
+class PaidCalendar(TestCase):
+    def test_successor_exec_only_for_pinned_calendar(self):
+        from pathlib import Path
+        trial = json.loads((Path(__file__).parent/'testnet12_tb1_edge_worker/trial.json').read_bytes())
+        rules = dict(receipt_calendar=True, follow_plan='fixture', edge_commitments=['a','b','c'],
+                     activation_daa=141, daa_after_start=trial['successor_windows'], blue_after_result=trial['successor'])
+        h.check_trial_windows(trial, rules)
+        for change in (dict(receipt_calendar=False), dict(follow_plan=None), dict(edge_commitments=[]),
+                       dict(activation_daa=142), dict(daa_after_start=trial['windows']), dict(blue_after_result=[])):
+            with self.assertRaises(ValueError):
+                h.check_trial_windows(trial, dict(rules, **change))
+        for modified in (dict(trial, initial=trial['successor']), dict(trial, service=315),
+                         dict(trial, windows=trial['successor_windows'])):
+            with self.assertRaises(ValueError):
+                h.check_trial_windows(modified, rules)
