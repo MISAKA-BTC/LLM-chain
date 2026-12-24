@@ -45,13 +45,15 @@ def verify_template(template, point, requested, selected_clock=None):
 def check_index(index, treasury, balances):
     """Only the eight residents and treasury use these nine addresses."""
     owners = balances.owners
+    source = {balances.source_key} if balances.source_key else set()
+    require(source.isdisjoint(owners) and source.isdisjoint(treasury),'source reused for payment')
     require(len(owners)==128 and owners.keys().isdisjoint(treasury)
-            and index.keys()==owners.keys() | treasury.keys(), 'unexpected indexed coins')
+            and index.keys()==owners.keys() | treasury.keys() | source, 'unexpected indexed coins')
     for key,coin in index.items():
         value = coin['utxoEntry']
         require(value['isCoinbase'] is False and uint(value['amount']) and value['amount']>0,
                 'invalid indexed duty or treasury output')
-        if key in owners:
+        if key in owners or key in source:
             require((value['amount'],value['scriptPublicKey'])==balances.unspent[key],
                     'different confirmed resident change')
         else:
@@ -90,7 +92,7 @@ class EdgeDrive:
         view = self.committee(start)
         require(view==observed['view'] and view['currentGeneration']['generation']==1, 'different opening')
         coins = indexed(observed['coins'])
-        self.treasury = {k:v for k,v in coins.items() if k not in self.balances.owners}
+        self.treasury = {k:v for k,v in coins.items() if k not in self.balances.owners and k != self.balances.source_key}
         check_index(coins,self.treasury,self.balances)
         self.rounds = RoundCapture(fleet,self.path,self.session.manifest,plan['proposal'],start,view,
                                    successor_session=self.session)

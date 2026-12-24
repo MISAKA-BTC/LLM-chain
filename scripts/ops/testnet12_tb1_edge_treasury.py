@@ -73,6 +73,8 @@ def change_root(manifest,plan,original,rc):
         source=original[41+i]
         require(c['bond']==i and c['source']==source,'holder origin')
         split=c['split']
+        if i==4 and 'sourceOwner' in split:
+            require(split['sourceOwner']==funding.producer_key(manifest,meta),'wrong genesis producer')
         if i>=4:
             known=rc['bond-'+str(i-4)]['receipt']
             require(split['bindingChange']['payment']['transactionId']==known['transactionId']

@@ -150,7 +150,7 @@ class ExchangePace:
             time.sleep(max(0,min(.4,target-time.monotonic())))
 
 
-def bind_nodes(root, active, extra_base, observed):
+def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
     """Match each live RPC and custody listener with its own launch record."""
     import subprocess
     cfg = eight_ports(progress.document(root/'start.json'),extra_base)
@@ -158,10 +158,20 @@ def bind_nodes(root, active, extra_base, observed):
     require(observed['origin']==original['originMs'] and original['heartbeatNode']==0
             and observed['initial']['genesis']==original['genesis']
             and original['ports']==cfg['ports'][:4],'changed original launch')
+    from testnet12_tb1_edge_source import source, settings
+    from testnet12_lifecycle_preflight import check_source_environment
+    launch = source(root,funded_sha256) if funded_sha256 is not None else None
     for i,pid in enumerate(active['pids']):
         require(type(pid) is int and pid>1,'invalid observer pid')
-        argv,_ = local.launch_settings(root,cfg,i,observed['origin'])
-        argv.append('--palw-tb1-custody-dir='+str(root/f'holder-{i}'))
+        if launch is None:
+            argv,_ = local.launch_settings(root,cfg,i,observed['origin'])
+            argv.append('--palw-tb1-custody-dir='+str(root/f'holder-{i}'))
+        else:
+            argv,_ = settings(root,cfg,i,observed['origin'],launch)
+            actual = subprocess.check_output(['ps','eww','-p',str(pid),'-o','command='],text=True,timeout=10).split()
+            check_source_environment(launch,i,actual)
+            require([a for a in actual if a.startswith('--palw-')] == [a for a in argv if a.startswith('--palw-')],
+                    'running PALW flags differ from isolated launch')
         require(progress.document(root/'runtime'/f'node-{i+1}.json')==dict(pid=pid,argv=argv),
                 'changed holder launch record')
         ports = (cfg['ports'][i][2],cfg['candidates'][i]['port'])
@@ -222,7 +232,7 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
 
     with connected(root,extra_base=extra_base,logs=logs,ids=active['peers'],origin=observed['origin'],
                    initial=observed['initial'],guard=guard,commit=commit,genesis=genesis) as control:
-        bind_nodes(root,active,extra_base,observed)
+        bind_nodes(root,active,extra_base,observed,funded_sha256=funded_sha256)
         fleet = control.fleet
         drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
                           duties_sha256=duties_sha256,observed=observed)

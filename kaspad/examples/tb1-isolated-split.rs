@@ -26,7 +26,7 @@ const OUTPUTS: usize = 16;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, input: impl Read) -> Result<()> {
-    stage_float(dir, point, entry, input, None, false)
+    stage_float(dir, point, entry, input, None, false, None)
 }
 
 // Only the accepted self-change of the original key registration may replace
@@ -38,6 +38,7 @@ fn stage_float(
     mut input: impl Read,
     prior: Option<(Transaction, u64)>,
     sponsor: bool,
+    producer: Option<[u8; 64]>,
 ) -> Result<()> {
     if dir.canonicalize()? != dir || dir.metadata()?.permissions().mode() & 0o077 != 0 || !dir.is_dir() {
         return Err("expected an absolute private session directory".into());
@@ -92,7 +93,7 @@ fn stage_float(
     let p = &DEVNET_PARAMS;
     let calc = MassCalculator::new(p.mass_per_tx_byte, p.mass_per_script_pub_key_byte, p.mass_per_sig_op, p.storage_mass_parameter);
     let mut tx = if sponsor {
-        edge::build(dir, bond, &key, point, &entry, &calc)?
+        edge::build(dir, bond, &key, point, &entry, &calc, producer)?
     } else {
         key.build_funded_split_tx(point, &entry, FEE, OUTPUTS, p.storage_mass_parameter)?
     };
@@ -145,7 +146,11 @@ fn main() -> Result<()> {
     let dir = path.parent().ok_or("missing session directory")?;
     match rest {
         [] => stage(dir, point, entry, std::io::stdin().lock()),
-        [flag, file, id, daa] if flag == "--binding-change" || flag == "--edge-binding-change" => {
+        [flag, file, id, daa]
+            if flag == "--binding-change"
+                || flag == "--edge-binding-change"
+                || (flag == "--edge-source-binding-change" && bond == 4) =>
+        {
             let payment = File::open(file)?;
             if !payment.metadata()?.is_file() || payment.metadata()?.len() > 262144 {
                 return Err("invalid binding file".into());
@@ -154,9 +159,11 @@ fn main() -> Result<()> {
             if tx.id().to_string() != *id {
                 return Err("binding transaction ID mismatch".into());
             }
-            stage_float(dir, point, entry, std::io::stdin().lock(), Some((tx, daa.parse()?)), flag == "--edge-binding-change")
+            let producer = (flag == "--edge-source-binding-change")
+                .then(|| kaspa_hashes::blake2b_512_address_payload(&profile.registry()[0].pubkey).as_bytes());
+            stage_float(dir, point, entry, std::io::stdin().lock(), Some((tx, daa.parse()?)), flag != "--binding-change", producer)
         }
-        _ => Err("expected optional --binding-change or --edge-binding-change RPC_TX_JSON TXID ACCEPTING_DAA".into()),
+        _ => Err("expected optional --binding-change or --edge[-source]-binding-change RPC_TX_JSON TXID ACCEPTING_DAA".into()),
     }
 }
 

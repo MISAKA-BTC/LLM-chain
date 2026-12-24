@@ -129,6 +129,9 @@ def open_after_keys(ctrl, *, helper_sha256, plan_sha256, guard):
     row,pin = standby.fund_standby(ctrl,helper_sha256=helper_sha256,plan_sha256=plan_sha256,guard=guard)
     report = approve_residents(ctrl,row,funded_sha256=pin,guard=guard)
     require(setup.read(path,private=True)==raw,'duties changed during funding')
+    from testnet12_tb1_edge_source import source
+    guard()
+    source(ctrl.root,pin,create=True)
     return row,pin,report,duties_pin
 
 

@@ -52,6 +52,9 @@ class Balances:
         self.owners, self.unspent, self.spent = {}, {}, set()
         self.counts, self.fees, self.widths = [0]*8, [0]*8, [0]*8
         self.actions = set()
+        self.reserve = 'sourceOwner' in rows[4]['split']
+        self.source_key = (rows[4]['split']['transaction']['verboseData']['transactionId']+':26'
+                           if self.reserve else None)
         for i in range(8):
             terms = policies[i]
             require(terms['maximum_actions'] == ACTIONS and terms['maximum_fee_per_action_sompi'] == CAP
@@ -64,7 +67,7 @@ class Balances:
             for j,out in enumerate(tx['outputs']):
                 key = f'{tid}:{j}'
                 amount, script = out['value'], out['scriptPublicKey']
-                require(key not in self.unspent and uint(amount) and (key in sponsor.origins) == (j>=16),
+                require(key not in self.unspent and uint(amount) and (key in sponsor.origins) == (j>=16 and not (self.reserve and i==4 and j==26)),
                         'overlapping isolated split')
                 if j < 16:
                     require(amount > ACTIONS*CAP and script == '000076c440'+terms['payer']+'88a6',
@@ -74,7 +77,7 @@ class Balances:
                     require(amount == FLOAT, 'wrong sponsor allocation')
                 self.unspent[key] = (amount, script)
         self.initial = sum(v for v,_ in self.unspent.values())
-        require(len(self.owners)==128 and len(self.unspent)==174 and len(sponsor.origins)==46
+        require(len(self.owners)==128 and len(self.unspent)==174+int(self.reserve) and len(sponsor.origins)==46
                 and self.initial==8*10**10-8*CAP-4*652062, 'incomplete isolated balance')
 
     def inspect(self, tx, row):
@@ -157,7 +160,7 @@ class Balances:
             del coins[source]
             coins[dest] = (value,script)
         paid = sum(fees)+sum(e['fee'] for e in self.sponsor.accepted.values())
-        require(len(owners)==128 and len(coins)==174 and self.initial==sum(v for v,_ in coins.values())+paid,
+        require(len(owners)==128 and len(coins)==174+int(self.reserve) and self.initial==sum(v for v,_ in coins.values())+paid,
                 'isolated balance mismatch')
         retained(self.directory/('balance-'+child['sink']+'.json'),canonical(dict(
             child=child,changes=changes,counts=counts,fees=fees,widths=widths,paid=paid,
@@ -171,7 +174,7 @@ class Balances:
         self.counts,self.fees,self.widths = counts,fees,widths
 
     def reconcile(self, fleet, selected):
-        """At a quiet child, verify all 174 current outputs in bounded RPC calls."""
+        """At a quiet child, verify all duty and optional source outputs in bounded RPC calls."""
         require(selected['transactions']==1 and len(set(fleet.ids))==8 and fleet.fleet(synced=True)==selected,
                 'need a quiet synchronized child')
         epochs = tuple(fleet.epochs)

@@ -15,6 +15,21 @@ CAP = 1_000_000
 FLOAT = 155_000_000
 
 
+def producer_key(manifest, installed):
+    from hashlib import sha256
+    from testnet12_tb1_isolated_holders import BOND_START, KEY_WIDTH
+    key = manifest[BOND_START:BOND_START+KEY_WIDTH]
+    require(manifest.startswith(b'MSKPDV02') and sha256(manifest).hexdigest() == installed['manifestSha256']
+            and len(key) == KEY_WIDTH and any(key), 'wrong source owner manifest')
+    return key.hex()
+
+
+def producer_script(key):
+    public = raw(key,2592)
+    require(any(public), 'empty source owner')
+    return '000076c440'+blake2b(public,key=b'kaspa-pq-v2/address/mldsa87').hexdigest()+'88a6'
+
+
 def distribution(source, split, installed, fee_cap, actions):
     from testnet12_tb1_isolated_holders import tb
     rules = installed['tb1Generation']['rules']
@@ -44,7 +59,9 @@ def distribution(source, split, installed, fee_cap, actions):
             and len(raw(tx['inputs'][0]['signatureScript'])) == 7226, 'wrong selected standby transaction')
     width = 5 if bond < 6 else 13
     count = len(generations)*width
-    per, extra = divmod(source['utxoEntry']['amount'] - CAP - count*FLOAT, RESIDENT)
+    reserve = 'sourceOwner' in split
+    require(not reserve or bond == 4, 'unexpected source reserve')
+    per, extra = divmod(source['utxoEntry']['amount'] - CAP - (count+int(reserve))*FLOAT, RESIDENT)
     require(per > actions*CAP and actions + count <= 535, 'standby fee envelope')
     script = source['utxoEntry']['scriptPublicKey']
     scripts = {script}
@@ -60,6 +77,10 @@ def distribution(source, split, installed, fee_cap, actions):
         sponsors[gen] = dict(payer=payer, authorized_sources=[
             dict(transactionId=txid,index=i) for i in range(start,start+width)])
         expected.extend(dict(value=FLOAT,scriptPublicKey=destination) for _ in range(width))
+    if reserve:
+        destination = producer_script(split['sourceOwner'])
+        require(destination not in scripts, 'shared source destination')
+        expected.append(dict(value=FLOAT, scriptPublicKey=destination))
     actual = [dict(value=o['value'],scriptPublicKey=o['scriptPublicKey']) for o in tx['outputs']]
     require(actual == expected and all(uint(o['value']) for o in actual), 'different standby distribution')
     return per, sponsors
@@ -110,9 +131,14 @@ def session_inventory(rows, installed, payer, successors):
             and payer['bytes_per_action'] == 1<<20 and payer['actions'] == ACTIONS, 'different edge session envelope')
     scripts = {row['source']['utxoEntry']['scriptPublicKey'] for row in rows.values()}
     require(len(scripts) == 8, 'overlapping duty payers')
+    if 'sourceOwner' in rows[4]['split']:
+        script = producer_script(rows[4]['split']['sourceOwner'])
+        require(script == rows[0]['source']['utxoEntry']['scriptPublicKey'], 'source must pay genesis bond 0')
+        scripts.add(script)
     inventory = {}
     for i, row in rows.items():
         split = row['split']
+        require(i == 4 or 'sourceOwner' not in split, 'wrong source split')
         require(('edgeSponsorKeys' in split) == (i in GROUPS), 'missing or unplanned edge funding')
         if i not in GROUPS:
             continue

@@ -37,6 +37,36 @@ class FeeLedger(TestCase):
                      _all=lambda read: [read(p) for p in f.ctrl.peers]*2)
         f.ctrl.fleet.return_value = self.child
 
+    def test_request_reserve_survives_reconcile_and_is_not_spendable(self):
+        f = self.fx
+        f.rows[4] = standby.fixture(4,bytes([71])*2592)
+        split = f.rows[4]['split']
+        tid = split['transaction']['verboseData']['transactionId']
+        for coin in split['reads'][0]['outpoints'][1:]:
+            f.coins[coin['outpoint']] = coin
+        self.policies[4]['authorized_sources'] = [dict(transactionId=tid,index=i) for i in range(16)]
+        sponsor = SponsorAudit(session_inventory(f.rows,f.installed,f.payer,6),self.root)
+        ledger = Balances(self.root,f.rows,self.policies,sponsor,self.root,self.journals)
+        reserve = tid+':26'
+        self.assertEqual(len(ledger.unspent),175)
+        self.assertNotIn(reserve,ledger.owners)
+        self.assertNotIn(reserve,sponsor.origins)
+        from testnet12_tb1_edge_drive import check_index
+        index = {k:dict(utxoEntry=dict(amount=v,scriptPublicKey=s,isCoinbase=False))
+                 for k,(v,s) in ledger.unspent.items() if k in ledger.owners or k==reserve}
+        check_index(index,{},ledger)
+        with self.assertRaisesRegex(ValueError,'source reused'):
+            check_index(index,{reserve:index[reserve]},ledger)
+        with self.assertRaisesRegex(ValueError,'unexpected indexed coins'):
+            check_index({k:v for k,v in index.items() if k!=reserve},{},ledger)
+        ledger.reconcile(self.fleet,self.child)
+        for tag in ('TB1VSP03','WALLET01','MODEL001'):
+            with self.assertRaises(ValueError):
+                ledger.inspect({},dict(inputs=[reserve],tag=tag))
+        f.coins[reserve]['present'] = False
+        with self.assertRaisesRegex(ValueError,'missing or different duty change'):
+            ledger.reconcile(self.fleet,self.child)
+
     def packet(self,i,source,fee):
         tid,j = source.split(':')
         value,script = self.ledger.unspent[source]

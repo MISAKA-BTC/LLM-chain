@@ -6530,3 +6530,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - ../edge134/ の native.log、prepare.log、restart.log、cold と warm の sample.json、funds.json、stopped.json、topology.log。新版実機8台で2回起動し各8 ID、DAA 0・genesis・初期資金一致、停止16/16終了0。起動引数と新版IDの照合は通過。署名・送信なし。この診断DBや鍵を有償に流用しない。
 - 未接続。node 0 の実起動はheartbeat用で --palw-produce が無く、worker_connection._check_source と worker_path.followers の要件を満たさない。nodeの起動と bind_nodes の照合を同じ設定で直す。SourceRequestsOnly（支出0）の専用未使用入力・鍵・Bond・要求ディレクトリを役務、スポンサー、49出力や既存予約と隔離して実際の選択台帳で照合する。単なるargv追記で済ませない。元の費目別上限内で親の初回委任、モデル・wallet、実worker、終了監査を一つの起点に接続する。準備5400秒の1回限りの起点は未使用。無人6交代、有償Claim、G14、Final、再編復元、公開配備・Fenceは未実証。公開署名なし。
 - ../edge134/final-reg.log Python 318件成功。別途 ../edge134/fixture.log 旧会期由来の模擬worker試験122件成功。実台帳受理・実G14判定の代替にしない。
+
+### 2026-12-24 22:03 JST — edge135 隔離有償用の専用入力と8台再起動
+- 非公開の新規会期のみ。node/CLI 2da02b39d7、../edge135/candidate/output.json。隔離補助ツールのみ再リンク（../edge135/test2.log、SHA256 a2d690f8c129cf84053e0bf191636e17dd6e8f18694121c30ed51f60ee0fdbae）。元の build-edge126 と Linux 4f8172837c は不変。
+- KEY4 の受理済み自己釣銭から同一の手数料内で #26 に 155000000 sompi を分離。既存128＋46の支出権と別で、49件の資金経路にも含めない。producer は registered_pubkey = bond_state.pubkey なので bond 0 所有者を使用。G14席1..3とは別。SourceRequestsOnly の回数・費用上限をすべて0に固定し、実行プロセスの引数と環境変数を照合する。
+- testnet12_tb1_edge_opening.open_after_keys → source → edge_restart.observers（先行4台に4台追加、停止後8台で再起動）→ edge_runtime.supervise。受理済みの最後の分割子に固定して委員会・175出力・9アドレス索引を独立照合。旧固定Blue 308/virtual 154を実走条件にしない。
+- ../edge135/reg2.log Python 327件、非公開split Rust 2件成功。../edge135/parent/ の会期・時間監視は旧外部手順から移植、../edge135/watch.log 合成31件成功。過去5系列×16位相のみ時間検査80/80、実走成功率ではない。旧会期速度で準備4651秒、G7まで6471秒の推定。監視・外部親の最終固定は未完。
+- 実走前。edge16/paid-origin.json 未作成。新規の一会期のみ準備5400秒、全体7200秒、終了余力45秒。旧親のwallet/selected capture・model・実行監督を現行の174保護入力と独立した出力#26へ接続し、全ソースと会期の版照合完了後に開始する。署名・送信・公開配備・Fence・Claim・G14・Finalなし。

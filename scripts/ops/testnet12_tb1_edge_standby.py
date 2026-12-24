@@ -15,13 +15,13 @@ from testnet12_tb1_trial_progress import document, issue_once
 from smol_admission_carriers import point
 
 
-def review_packet(packet, source, prior, keys, installed):
+def review_packet(packet, source, prior, keys, installed, *, reserve=None):
     tx, tid = packet['transaction'],packet['transactionId']
     require(packet['feeSompi'] == funding.CAP and uint(packet['mass'])
             and 0 < tx['mass'] <= packet['mass'] <= 480000, 'unexpected split fee or mass')
     signed = carrier.transaction_hash(tx)
     body = dict(tx, verboseData=dict(transactionId=tid, hash=signed))
-    funding.distribution(source,dict(transaction=body,bindingChange=prior,edgeSponsorKeys=keys),
+    funding.distribution(source,dict(transaction=body,bindingChange=prior,edgeSponsorKeys=keys,**(reserve or {})),
                          installed,funding.CAP,funding.ACTIONS)
     return signed
 
@@ -100,16 +100,24 @@ def split_one(ctrl, row, i, manifest, origin, old, pin, guard):
     source = holders.before_split(origin,terms,dict(bindingChange=before,virtualDaa=row['virtual']),funding.CAP)
     saved = directory/f'binding-{i}.json'
     retained(saved,canonical(payment['transactions'][0]))
+    reserve = {}
+    flag = '--edge-binding-change'
+    if i == 4:
+        owner0 = funding.producer_key(manifest,installed)
+        require(funding.sponsor_public(root/'node-1/keys/bond-0-owner.seed').hex() == owner0,
+                'source key differs from genesis')
+        reserve = dict(sourceOwner=owner0)
+        flag = '--edge-source-binding-change'
     helper = helper_path(cfg,pin)
     issue_once(directory/f'intent-{i}.json',dict(point=row,prior=before,fee=funding.CAP,
                generations=list(seeds),genesis=installed['genesis'],helper=pin))
     with owner.open('rb') as stream:
         subprocess.run([helper,cfg['profile'][1],installed['manifestSha256'],installed['genesis'],str(i),
-                        '--edge-binding-change',saved,tid,str(before['reads'][0]['outpoints'][1]['blockDaaScore'])],
+                        flag,saved,tid,str(before['reads'][0]['outpoints'][1]['blockDaaScore'])],
                        cwd=root,env=local.environment(root),stdin=stream,check=True,timeout=35)
     keys = {n:funding.sponsor_public(path).hex() for n,path in seeds.items()}
     packet = document(target)
-    signed = review_packet(packet,source,before,keys,installed)
+    signed = review_packet(packet,source,before,keys,installed,reserve=reserve)
     txid = packet['transactionId']
     guard()
     require(prior_change(ctrl,row,origin,terms,payment,old,plan_id) == before and document(target) == packet,
@@ -129,7 +137,7 @@ def split_one(ctrl, row, i, manifest, origin, old, pin, guard):
     tx, = [t for t in block['transactions'] if t['verboseData']['transactionId'] == txid]
     points = [tid+':0']+[f'{txid}:{k}' for k in range(len(tx['outputs']))]
     split = dict(bindingChange=before,transaction=tx,edgeSponsorKeys=keys,reads=observe(ctrl,child,points),
-                 selected=child['sink'],virtualDaa=child['virtual'])
+                 selected=child['sink'],virtualDaa=child['virtual'],**reserve)
     funding.partition(source,split,installed,funding.CAP,funding.ACTIONS)
     retained(directory/f'accepted-{i}.json',canonical(dict(split=split,proof=proof,child=child,inclusion=inc['selected'])))
     return child,split
@@ -138,6 +146,7 @@ def split_one(ctrl, row, i, manifest, origin, old, pin, guard):
 def final_inventory(ctrl, row, rows, installed, payer, successors):
     grants = funding.session_inventory(rows,installed,payer,successors)
     reserved = {point(p) for grant in grants.values() for p in grant['authorized_sources']}
+    reserve = 'sourceOwner' in rows[4]['split']
     expected = {}
     for i, item in rows.items():
         split,source = item['split'],item['source']
@@ -151,9 +160,9 @@ def final_inventory(ctrl, row, rows, installed, payer, successors):
             require(len(roots) == 16 and minimum > funding.CAP*funding.ACTIONS, 'short resident inventory')
         for j, output in enumerate(tx['outputs']):
             key = f'{tid}:{j}'
-            require(key not in expected and (key in reserved) == (j>=16), 'overlapping funding')
+            require(key not in expected and (key in reserved) == (j>=16 and not (reserve and i==4 and j==26)), 'overlapping funding')
             expected[key] = output
-    require(len(expected) == 174 and len(reserved) == 46 and
+    require(len(expected) == 174+int(reserve) and len(reserved) == 46 and
             sum(o['value'] for o in expected.values()) == 8*10**10-8*funding.CAP-4*652062,
             'incorrect isolated balance')
     observations = []

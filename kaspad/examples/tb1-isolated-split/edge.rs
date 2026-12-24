@@ -37,6 +37,7 @@ pub(super) fn build(
     point: TransactionOutpoint,
     entry: &UtxoEntry,
     calc: &MassCalculator,
+    producer: Option<[u8; 64]>,
 ) -> Result<Transaction> {
     let generations = groups(bond)?;
     if entry.amount != 10_000_000_000 - 652_062
@@ -48,7 +49,10 @@ pub(super) fn build(
         return Err("unexpected selected standby change".into());
     }
     let n = generations.len() * width(bond);
-    let net = entry.amount - FEE - n as u64 * FLOAT;
+    if producer.is_some() && bond != 4 {
+        return Err("source reserve belongs only to standby 4".into());
+    }
+    let net = entry.amount - FEE - (n as u64 + u64::from(producer.is_some())) * FLOAT;
     let per = net / OUTPUTS as u64;
     if per <= RESIDENT_ACTIONS * FEE || RESIDENT_ACTIONS + n as u64 > 535 {
         return Err("standby action envelope exceeded".into());
@@ -70,6 +74,13 @@ pub(super) fn build(
         file.sync_all()?;
         File::open(dir)?.sync_all()?;
         outputs.extend((0..width(bond)).map(|_| TransactionOutput::new(FLOAT, script.clone())));
+    }
+    if let Some(payload) = producer {
+        let script = p2pkh_mldsa87_spk(&payload);
+        if outputs.iter().any(|o| o.script_public_key == script) {
+            return Err("overlapping producer reserve".into());
+        }
+        outputs.push(TransactionOutput::new(FLOAT, script));
     }
     let input = TransactionInput::new(point, vec![], MAX_TX_IN_SEQUENCE_NUM, 1);
     let tx = Transaction::new(TX_VERSION, vec![input], outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
@@ -113,7 +124,19 @@ mod tests {
         for bond in 4..8 {
             let point = TransactionOutpoint::new(kaspa_consensus_core::Hash64::from_bytes([bond as u8; 64]), 0);
             let entry = UtxoEntry::new(9_999_347_938, p2pkh_mldsa87_spk(&key.reward_spk_payload()), 12, false);
-            let tx = build(tmp.path(), bond, &key, point, &entry, &calc)?;
+            let reserve = tempfile::tempdir()?;
+            let pay = ValidatorKey::from_seed([76; 32]).reward_spk_payload();
+            let funded = build(reserve.path(), bond, &key, point, &entry, &calc, Some(pay));
+            if bond == 4 {
+                let paid = funded?;
+                assert_eq!(paid.outputs.len(), 27);
+                assert_eq!(paid.outputs[26], TransactionOutput::new(FLOAT, p2pkh_mldsa87_spk(&pay)));
+                assert_eq!(paid.outputs.iter().map(|o| o.value).sum::<u64>() + FEE, entry.amount);
+                assert!(paid.outputs[..OUTPUTS].iter().all(|o| o.value > RESIDENT_ACTIONS * FEE));
+            } else {
+                assert!(funded.is_err());
+            }
+            let tx = build(tmp.path(), bond, &key, point, &entry, &calc, None)?;
             assert_eq!(tx.outputs.iter().map(|o| o.value).sum::<u64>() + FEE, entry.amount);
             assert_eq!(tx.outputs.len(), OUTPUTS + width(bond) * groups(bond)?.len());
             assert!(
@@ -136,7 +159,7 @@ mod tests {
                 assert!(tx.outputs[start..start + width(bond)].iter().all(|o| o.script_public_key == script && o.value == FLOAT));
                 scripts.push(script);
             }
-            assert!(build(tmp.path(), bond, &key, point, &entry, &calc).is_err());
+            assert!(build(tmp.path(), bond, &key, point, &entry, &calc, None).is_err());
         }
         assert_eq!(scripts.len(), 6);
         assert!(groups(3).is_err() && groups(8).is_err());

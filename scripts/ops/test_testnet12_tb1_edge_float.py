@@ -30,9 +30,9 @@ def wire(source, outputs, payload=''):
     return dict(transaction=tx,selected=read['sink'],virtualDaa=60,reads=[deepcopy(read) for _ in range(4)])
 
 
-def fixture(i):
+def fixture(i, reserve=None):
     src = dict(transactionId=digest(22), index=41+i)
-    owner = script(digest(100+i))
+    owner = script(digest(100+i)) if i else script(blake2b(bytes([71])*2592,key=b'kaspa-pq-v2/address/mldsa87').hexdigest())
     origin = dict(outpoint=src,utxoEntry=dict(amount=10**10,scriptPublicKey=owner))
     if i < 4:
         return dict(source=origin,split={})
@@ -43,7 +43,7 @@ def fixture(i):
     prior['payment'] = dict(fundingOutpoint=src,assignment=digest(2),feeSompi=652062,transactions=[tx],transactionId=tid)
     groups = GROUPS[i]
     width = 5 if i<6 else 13
-    per,extra = divmod(value-CAP-len(groups)*width*FLOAT,16)
+    per,extra = divmod(value-CAP-(len(groups)*width+int(reserve is not None))*FLOAT,16)
     outputs = [dict(value=per+(extra if j==0 else 0),scriptPublicKey=owner,verboseData={}) for j in range(16)]
     keys = {}
     for gen in groups:
@@ -51,7 +51,12 @@ def fixture(i):
         keys[str(gen)] = key.hex()
         recipient = script(blake2b(key,key=b'kaspa-pq-v2/address/mldsa87').hexdigest())
         outputs.extend(dict(value=FLOAT,scriptPublicKey=recipient,verboseData={}) for _ in range(width))
+    if reserve is not None:
+        pay = script(blake2b(reserve,key=b'kaspa-pq-v2/address/mldsa87').hexdigest())
+        outputs.append(dict(value=FLOAT,scriptPublicKey=pay,verboseData={}))
     split = wire(dict(transactionId=tid,index=0),outputs)
+    if reserve is not None:
+        split['sourceOwner'] = reserve.hex()
     split.update(bindingChange=prior,edgeSponsorKeys=keys)
     return dict(source=origin,split=split)
 
@@ -67,6 +72,41 @@ class SponsorFloat(TestCase):
 
     def inventory(self):
         return session_inventory(self.rows,self.installed,self.payer,6)
+
+    def test_zero_spend_source_policy(self):
+        from hashlib import sha256
+        from testnet12_tb1_edge_source import policy
+        key = bytes([71])*2592
+        manifest = b'MSKPDV02'.ljust(holders.BOND_START,b'0')+key
+        self.installed['manifestSha256'] = sha256(manifest).hexdigest()
+        self.rows[4] = fixture(4,key)
+        plan = dict(installed=self.installed,candidates=[dict(row,bond=i) for i,row in self.rows.items()],
+                    payer=self.payer,successors=6,virtualDaa=30)
+        terms = dict(payer=self.rows[0]['source']['utxoEntry']['scriptPublicKey'][10:-4],
+                     genesis=self.installed['genesis'],authorized_sources=[],not_before_daa=1,expires_daa=50)
+        result = policy(plan,manifest,terms)
+        self.assertEqual(result['original']['index'],26)
+        self.assertEqual(result['purpose'],'source_requests_only')
+        for field in ('maximum_transactions','maximum_fee_sompi','maximum_total_fee_sompi'):
+            self.assertEqual(result[field],0)
+        for changed in (dict(terms,expires_daa=30),dict(terms,authorized_sources=[result['original']]),
+                        dict(terms,payer=digest(9))):
+            with self.assertRaises(ValueError):
+                policy(plan,manifest,changed)
+        with self.assertRaises(ValueError):
+            policy(plan,manifest+b'X',terms)
+
+    def test_disjoint_source(self):
+        original = self.inventory()
+        self.rows[4] = fixture(4, bytes([71])*2592)
+        fresh = self.inventory()
+        self.assertEqual(set(fresh), set(original))
+        self.assertEqual(sum(len(g['authorized_sources']) for g in fresh.values()),46)
+        for i,value in [(4,2),(5,71),(4,0)]:
+            self.rows[i] = fixture(i,bytes([value])*2592)
+            with self.assertRaises(ValueError):
+                self.inventory()
+            self.rows[i] = fixture(i)
 
     def test_six_disjoint_and_bounded(self):
         inventory = self.inventory()
