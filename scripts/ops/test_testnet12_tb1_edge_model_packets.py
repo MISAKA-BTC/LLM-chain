@@ -198,6 +198,15 @@ class Bundles(unittest.TestCase):
         self.b.session.accepted(child,self.history,self.docs(child,i+1))
         return block
 
+    def test_preflight_vote_fee(self):
+        self.assertEqual(m.quorum_fee(3),531837)
+        self.assertEqual(m.quorum_fee(4),589725)
+        self.assertLessEqual(m.quorum_fee(3),m.CAPS['quorumCarrier'])
+        self.assertGreater(m.quorum_fee(4),m.CAPS['quorumCarrier'])
+        self.assertEqual(m.private_vote_slots(),[0,1,2])
+        with self.assertRaises(ValueError):
+            m.quorum_fee(2)
+
     def test_contextual_binding_mass(self):
         src = dict(transactionId=h(37),address=m.dev_address(payer('modelBinding')),amountSompi=10000000)
         tx = transaction('modelBinding',src['transactionId'],9588150,b'x')

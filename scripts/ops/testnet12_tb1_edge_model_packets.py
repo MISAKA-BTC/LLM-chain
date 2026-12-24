@@ -175,6 +175,23 @@ def check_terms(session, stage, terms, receipt, payloads, ids, fees, point, comm
               and number(receipt['assignedSompi']) == session.amount, 'different first assignment')
 
 
+def quorum_fee(count):
+    """Four-seat private MAD2QC03, one lifecycle input and one P2PKH change."""
+    check(type(count) is int and count in (3,4), 'invalid four-seat quorum')
+    size = 8 + 12 + 4*2592 + 65 + count*(4+4627)
+    shape = dict(inputs=[dict(signatureScript='00'*7226,sigOpCount=1)],mass=0,
+                 outputs=[dict(scriptPublicKey='00'*71)],payload='00'*size)
+    minimum = 10 * funding.mass(shape)[0]
+    return max(250000, minimum + minimum//4)
+
+
+def private_vote_slots():
+    """Fix the existing strict two-thirds quorum before any ballot is signed."""
+    slots = [0,1,2]
+    check(quorum_fee(len(slots)) <= CAPS['quorumCarrier'], 'quorum exceeds carrier fee cap')
+    return slots
+
+
 def admitted_packet(tx, source):
     """Mirror virtual_processor::utxo_validation for the checked 1-in/1-out profile.
 

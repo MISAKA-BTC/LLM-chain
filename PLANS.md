@@ -6561,3 +6561,6 @@ e76d35354c の起動処理、Mac 2da02b39d7。許可済みの今回限りの準�
 
 ### 2026-12-25 01:17 JST — edge147 モデル登録受理と親状態の参照
 b854aada8a、隔離2da02b39d7。edge146/live.log、edge147-paid/isolated-316-2da0/runtime。準備49件とbindingの実受理（Blue438、DAA218）、完全hash一致。enroll.cli/base.stdout.jsonは選択親がbinding収録ブロックでcontainer未反映、署名前に停止、8台正常終了。CLI selected_carriageが参照する親に受理結果が届くよう、各モデル段階の受理子と同じ起点では次の署名準備に進まず通常の次の選択子を処理。原期限・署名条件を維持。edge148/replay.logに実記録の再現、review.logに27件合格。委員会登録以降は未実証。
+
+### 2026-12-25 01:52 JST — edge149 委員会・提案成立と署名前の費用検査
+b9b4703856、隔離2da02b39d7。edge148/live.log、edge149-paid/isolated-316-2da0/runtime/setup-model。binding、enroll、proposalの受理票あり。4投票の原本生成後にquorum CLIが異常終了、決議送信なし、8台正常終了。stderrは保存されておらずCLIの直接原因は未確定。実要求4署名（各4627 B）のMAD2QC03はcompute 47178、589725 sompiで上限550000超過。既存の4席中3席の定足数でcompute 42547、531837 sompi。次会期は署名前に対象席と費用を固定する。上限・定足数は維持し原本は再利用しない。edge150/review.log 28件。決議・配賦以降は未実証。
