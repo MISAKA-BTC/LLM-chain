@@ -64,9 +64,15 @@ class Controller:
     def check(self):
         self.guard()
         local.space(self.root)
+        # Restart requires both predecessor fleets to have stopped cleanly.
+        # Only the runtime receipt describes the replacement eight processes.
+        require(progress.read(self.root/'stopped.json',private=True)==canonical(dict(connected=True,exits=[0]*4))
+                and progress.read(self.root/'readers/stopped.json',private=True)==canonical(dict(exits=[0]*4,issues=[])),
+                'changed predecessor shutdown')
         require(self.stamp<=self.limit() and progress.read(self.path,private=True)==self.command(self.stamp)
                 and not any(os.path.lexists(d/name) for d in (self.root,self.root/'run',self.root/'runtime')
-                            for name in ('STOP','STOP-DRIVE','stopped.json')),'stopped or changed private clock')
+                            for name in ('STOP','STOP-DRIVE'))
+                and not any(os.path.lexists(self.root/d/'stopped.json') for d in ('run','runtime')),'stopped or changed private clock')
 
     def tick(self, stop):
         self.check()

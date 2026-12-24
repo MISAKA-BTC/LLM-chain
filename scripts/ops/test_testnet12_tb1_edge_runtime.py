@@ -23,6 +23,34 @@ class RuntimeTests(unittest.TestCase):
         self.logs = self.root/'runtime'
         self.logs.mkdir(mode=0o700)
 
+    def test_restarted_clock_distinguishes_shutdown_generations(self):
+        (self.root/'readers').mkdir(mode=0o700)
+        retained(self.root/'stopped.json',canonical(dict(connected=True,exits=[0]*4)))
+        retained(self.root/'readers/stopped.json',canonical(dict(exits=[0]*4,issues=[])))
+        initial = dict(version=1,genesis='g',timestampMs=100)
+        retained(self.run/'clock',canonical(initial))
+        after = dict(genesis='g',network='devnet-1',shortCourtProfile=False,
+                     build=dict(privateIntegrationClock=True,privateIntegrationConfig=True),
+                     tb1Generation=dict(rules=dict(edge_commitments={})))
+        control = rt.Controller(self.root,after,100,initial,lambda:None)
+        for d in (self.root,self.run,self.logs):
+            for name in ('STOP','STOP-DRIVE','stopped.json'):
+                path = d/name
+                if path == self.root/'stopped.json':
+                    continue
+                retained(path,b'{}')
+                with self.assertRaisesRegex(ValueError,'stopped or changed'):
+                    control.check()
+                path.unlink()
+        for d in (self.root,self.root/'readers'):
+            path = d/'stopped.json'
+            raw = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError,'predecessor'):
+                control.check()
+            path.write_bytes(raw)
+        control.check()
+
     def test_ports(self):
         cfg = rt.local.topology(self.root,41670)
         expanded = rt.eight_ports(cfg,41770)
