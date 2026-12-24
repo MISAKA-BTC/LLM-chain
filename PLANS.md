@@ -6574,3 +6574,7 @@ edge154/pace.csv の観測ファイル時刻ではBlue909→1509の600段に1876
 0ec2fe39d2、隔離2da02b39d7。edge154/live.log、edge155-paid/isolated-316-2da0/runtime。資本受理、G1認証。G2 ROLE凍結の待ちで送信候補が来ず05:14:48停止。8台終了0。直前に履歴復元中の選択変更警告あり、遅延原因の断定は保留。期限超過停止とは区別。edge156/comparison.txtでBlue909→1309は1172秒から1067秒。
 RFC-0006/0008/0011/0012/0020。G1/G2とG5/G6で合成Claim・G14・Final搬送検査を共通化。配賦とEXEC窓の事前照合、初回有償世代の受理子からbindまでに必要な全viewの保存を追加。edge156/fast.log 114件成功。実推論・選出・G14完全再実行と実台帳のFinalは未実証。現行隔離のG5/G6と公開採択条件を維持。
 edge156/removed.jsonlは12月18日以前の未使用の旧中間物779件。空き14,002,282,496→16,678,465,536 B。履歴復元負荷の比較用に隔離ノードのみ同じ2da02b39d7のconsensus/coreとconsensusをopt-level=2でビルド。edge156/run.sh、edge135/optimized/{build.log,resources.jsonl,output.json,bin}。CLIと分割補助は検証済み同一物を再利用。完了後は埋込commit・SHA256と専用実行計画を再確認する。公開候補と公開パラメータには未反映。
+
+### 2026-12-25 05:38 JST — ROLE凍結前の受理状況
+edge156/recount.pyで受理子・signed hash・round・整合終端・資料root別の重複なし席数を確認。edge153の1407/1408は[3,3,4,4]、edge155の1406は[4,4,0,1]。後者は最大2者で凍結不能。欠けたReadyの原因は未特定。選択変更の警告だけでは因果を断定しない。新しい隔離観測とROLE伝播待ちの対象回帰はedge156/ready2.logの122件。RFC/ADR-0006の検証工程を更新。
+edge135/optimized はビルド終了0、node 2da02b39d7 / b4d8e484b5906a7a4dda17b8333b7fc9ef9c343d3d7228d512bdb0e222f34b64。CLIと補助を含めSHA256再確認。edge157は新規隔離専用、SmolLM2、8台、2 Job計3要求、5400/7200秒、終了45秒確保、専用見積5554025 sompi、既存費目上限維持。新しい署名・原資・台帳だけを使用。公開配備、QF1解除なし。

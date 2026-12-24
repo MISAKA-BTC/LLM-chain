@@ -16,7 +16,7 @@ from testnet12_tb1_edge_session import SuccessorSession
 from testnet12_tb1_isolated_holders import PLAN_START, PLAN_LEN
 from testnet12_tb1_trial_fleet import PendingPropagation, check_generation_clock, reviewed
 from testnet12_tb1_trial_pair import PaidSession
-from testnet12_tb1_trial_pass import advance_pass
+from testnet12_tb1_trial_pass import advance_pass, PROPAGATION_SECONDS
 from testnet12_tb1_trial_rounds import RoundCapture
 import testnet12_tb1_trial_progress as progress
 
@@ -69,6 +69,63 @@ def indexed(entries):
     return result
 
 
+class ReadyEvidence:
+    """Diagnostic upper bound from child receipts. Never grants a permit or signs."""
+    def __init__(self):
+        self.groups = {}
+        self.waited = set()
+        self.reported = set()
+
+    def accept(self, block, receipt):
+        require(receipt['matchingSyncedPeers'] == 8 and
+                receipt['includedBlock'] == block['header']['hash'], 'foreign Ready receipts')
+        accepted = {(r['transactionId'],r['signedHash']) for r in receipt['transactions']
+                    if r['state']=='Accepted' and r.get('receipt')}
+        for tx in block['transactions'][1:]:
+            data = progress.carrier.raw(tx['payload'])
+            if data[:8] != b'TB1RDY03':
+                continue
+            require(progress.is_ready(tx), 'invalid Ready body')
+            key = (progress.carrier.transaction_hash(tx,identifier=True),progress.carrier.transaction_hash(tx))
+            if key not in accepted:
+                continue
+            dealer, holder = (int.from_bytes(data[i:i+4],'big') for i in (76,80))
+            require(max(dealer,holder)<4,'invalid Ready slot')
+            scope = data[12:76].hex(),data[148:212].hex()
+            by_root = self.groups.setdefault(scope,[{} for _ in range(4)])[dealer]
+            root = data[84:148].hex()
+            by_root[root] = by_root.get(root,0) | (1<<holder)
+
+    def counts(self, scope):
+        return [max((mask.bit_count() for mask in row.values()),default=0)
+                for row in self.groups.get(scope,[{} for _ in range(4)])]
+
+    def inspect(self, point, observed, directory):
+        if observed is None or observed[0]!=point['sink']:
+            return False
+        _,assignment,lane = observed
+        end,cut = lane['phases'][3:5]
+        if end is None:
+            return False
+        scope = lane['round'],end['block']
+        counts = self.counts(scope)
+        possible = sum(n>=3 for n in counts)
+        if cut is not None:
+            if scope not in self.reported:
+                retained(directory/f"role-ready-{lane['round']}.json",canonical(dict(
+                    assignment=assignment,round=lane['round'],end=end,cut=cut,
+                    observedParent=point['sink'],holdersByDealer=counts,
+                    possibleDealers=possible,signingAuthorized=False)))
+                self.reported.add(scope)
+            return False
+        # Give lagging originals one bounded opportunity after a partial
+        # receipt. Never delay a pending carrier, repeat a wait or move a cut.
+        if not any(counts) or possible>=3 or scope in self.waited:
+            return False
+        self.waited.add(scope)
+        return True
+
+
 class EdgeDrive:
     def __init__(self, root, fleet, guard, *, funded_sha256, duties_sha256, observed):
         self.root,self.fleet,self.guard = root,fleet,guard
@@ -83,6 +140,7 @@ class EdgeDrive:
         self.pending = self.cuts = self.horizon = None
         self.failed = self.seventh = self.finished = False
         self.steps = 0
+        self.ready_evidence = ReadyEvidence()
         plan = progress.document(root/'funded-plan.json')
         start = observed['row']
         require(start == progress.document(root/'standby/accepted-7.json')['child']
@@ -118,6 +176,10 @@ class EdgeDrive:
 
     def proposal(self, point, *, paid=False):
         f = self.fleet
+        wait_until = None
+        observed = getattr(f,'role_observation',None)
+        if observed and observed[2]['phases'][4] is not None:
+            self.ready_evidence.inspect(point, observed, self.path)
         for _ in range(40):
             self.guard()
             try:
@@ -127,6 +189,13 @@ class EdgeDrive:
                 continue
             lane = self.prep.lane if self.cuts is None else None
             if not batch:
+                if not paid and self.pending is None and self.ready_evidence.inspect(point, observed, self.path):
+                    wait_until = time.monotonic()+PROPAGATION_SECONDS
+                if wait_until is not None and time.monotonic()<wait_until:
+                    require(not os.path.lexists(self.permit) and f.fleet(synced=True)==point,
+                            'changed parent during Ready observation')
+                    time.sleep(.35)
+                    continue
                 if lane and lane.active and lane.active['block'] is None:
                     time.sleep(.25)
                     continue
@@ -197,6 +266,9 @@ class EdgeDrive:
         receipt = None
         if previous:
             receipt = self.fleet.receipts(*previous[:3],child)
+            if any(row['tag']=='TB1RDY03' for row in previous[2].get('transactions',())):
+                body = progress.document(self.path/f"body-{old['blue']}.json")
+                self.ready_evidence.accept(body['block'],receipt)
             retained(self.path/f"receipts-{old['blue']}.json",canonical(receipt))
         view = self.committee(child)
         number = self.rounds.generation['generation']

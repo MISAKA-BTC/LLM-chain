@@ -136,3 +136,55 @@ class DriveTest(unittest.TestCase):
                 drive.verify_template(candidate,before,request,(13,8))
             with self.assertRaisesRegex(ValueError,'witness'):
                 drive.verify_template(candidate,before,request,(14,8))
+
+
+class ReadyEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.evidence = drive.ReadyEvidence()
+        self.round = 'ab'*64
+        self.anchor = 'cd'*64
+        self.scope = self.round,self.anchor
+        self.lane = dict(round=self.round,phases=[None]*3+[dict(block=self.anchor),None])
+        self.obs = ('tip','assignment',self.lane)
+
+    def add(self,dealer,holder,root=1,state='Accepted'):
+        from test_testnet12_tb1_trial_fleet import transaction
+        tx = transaction(1,tag='TB1RDY03')
+        payload = bytearray.fromhex(tx['payload'])
+        payload[12:76] = bytes.fromhex(self.round)
+        payload[76:84] = dealer.to_bytes(4,'big')+holder.to_bytes(4,'big')
+        payload[84:148] = bytes([root])*64
+        payload[148:212] = bytes.fromhex(self.anchor)
+        tx['payload'] = payload.hex()
+        row = dict(transactionId=drive.progress.carrier.transaction_hash(tx,identifier=True),
+                   signedHash=drive.progress.carrier.transaction_hash(tx),state=state,receipt={'count':1})
+        self.evidence.accept(dict(header=dict(hash='block'),transactions=[{},tx]),
+                             dict(matchingSyncedPeers=8,includedBlock='block',transactions=[row]))
+
+    def test_partial_one_wait_per_scope_and_no_wait_after_cut(self):
+        for holder in range(4):
+            for dealer in (0,1):
+                self.add(dealer,holder)
+        self.add(3,3)
+        self.add(3,3)
+        self.add(3,2,2)
+        self.add(3,1,state='NotIncluded')
+        self.assertEqual(self.evidence.counts(self.scope),[4,4,0,1])
+        self.assertFalse(self.evidence.inspect(dict(sink='other'),self.obs,None))
+        self.assertTrue(self.evidence.inspect(dict(sink='tip'),self.obs,None))
+        self.assertFalse(self.evidence.inspect(dict(sink='tip'),self.obs,None))
+        self.lane['phases'][4] = dict(block='cut')
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(2):
+                self.assertFalse(self.evidence.inspect(dict(sink='tip'),self.obs,Path(tmp).resolve()))
+            row=drive.progress.document(next(Path(tmp).resolve().glob('role-ready-*.json')))
+            self.assertEqual(row['possibleDealers'],2)
+            self.assertFalse(row['signingAuthorized'])
+
+    def test_three_dealers_and_invalid_seats(self):
+        for i in range(3):
+            for j in range(3):
+                self.add(i,j)
+        self.assertFalse(self.evidence.inspect(dict(sink='tip'),self.obs,None))
+        with self.assertRaisesRegex(ValueError,'invalid Ready slot'):
+            self.add(4,0)

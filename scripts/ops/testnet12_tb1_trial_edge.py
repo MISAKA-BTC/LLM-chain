@@ -168,6 +168,7 @@ def check_joint(preview, block, joint, current, txid):
 
 
 def freeze_required(fleet, before):
+    fleet.role_observation = None
     current = fleet.edge_current
     if fleet.edge_booked is None or current['stage'] != 'AwaitingRoleFreeze':
         return False
@@ -177,4 +178,5 @@ def freeze_required(fleet, before):
     require(next_role is not None and uint(next_role['blue']) and next_role['blue'] > before['blue']
             and uint(next_role['daa']) and next_role['daa'] == before['virtual']
             and next_role['status'] in ('Pending', 'TimingOnly'), 'unavailable ROLE opportunity')
+    fleet.role_observation = (before['sink'], row['assignment'], row['role'])
     return next_role['status'] == 'TimingOnly'
