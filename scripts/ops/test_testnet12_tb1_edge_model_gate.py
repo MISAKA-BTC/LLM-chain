@@ -25,8 +25,8 @@ AMOUNT = 1000
 PROFILE = dict(network='devnet-1', genesis=GEN, premineTxid=BOND, manifestSha256=h('manifest')[:64],
                consensusParamsId=h('params')[:64], consensusScheduleId=h('schedule')[:64],
                build=dict(sourceCommit=gate.PIN, privateIntegrationClock=True), shortCourtProfile=False,
-               tb1Generation=dict(rules=dict(genesis=GEN, receipt_calendar=True)))
-PLAN = dict(genesis=GEN, manifestSha256=PROFILE['manifestSha256'], consensusParams=PROFILE['consensusParamsId'],
+               tb1Generation=dict(rules=dict(genesis=GEN, receipt_calendar=True, activation_daa=141, daa_after_start=[[156,162],[162,170],[284,316]])))
+PLAN = dict(jobs=[dict(watchWindow=dict(latestExecCloseDaa=1560))],genesis=GEN, manifestSha256=PROFILE['manifestSha256'], consensusParams=PROFILE['consensusParamsId'],
             consensusSchedule=PROFILE['consensusScheduleId'], model=dict(classId=MODEL, capitalSompi=AMOUNT))
 
 
@@ -248,7 +248,13 @@ class ModelTests(unittest.TestCase):
                 make().pin(point(b), views(point(b), 0), stage='binding',
                            originals={'modelBinding':dict(transactionId=h('id'), signedHash=h('sig'))}, terms={})
         session, history = setup()
-        for b in (2904, 3082):
+        for b in (3082,3120):
+            append(history, b-1)
+            append(history, b)
+            session.effective(point(b), history, views(point(b), 6))
+        append(history, 3121)
+        append(history, 3122)
+        for b in (2904, 3122):
             with self.assertRaises(ValueError):
                 session.effective(point(b), history, views(point(b), 6))
         with self.assertRaises(ValueError):

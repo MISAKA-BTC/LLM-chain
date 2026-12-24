@@ -13,7 +13,7 @@ INVENTORY = ('d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685'
              'd0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81')
 CONTAINER = ('2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405'
              'aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be')
-FROM, WIDTH, CLOSE, PROMOTE, PREPARE, RELEASE = 12, 720, 732, 1452, 1454, 1541
+FROM, WIDTH, CLOSE, PROMOTE, PREPARE = 12, 720, 732, 1452, 1454
 GROUPS = {
     'binding': {'modelBinding': bytes.fromhex('0100af0100'+SMOL+CONTAINER)},
     'enroll': {'committeeEnrollment': b'MAD2AU01', 'committeeBondConsent': b'MAD2BD01'},
@@ -145,6 +145,11 @@ class EarlyModel:
               and native['consensusParamsId'] == plan['consensusParams']
               and native['consensusScheduleId'] == plan['consensusSchedule']
               and plan['model']['classId'] == SMOL and len(set(peers)) == len(peers) == 8, 'wrong paid profile')
+        rules = native['tb1Generation']['rules']
+        check(rules['activation_daa'] == 141 and rules['daa_after_start'] == [[156,162],[162,170],[284,316]],
+              'wrong paid generation calendar')
+        self.release = rules['activation_daa'] + 4 * rules['daa_after_start'][2][1] + rules['daa_after_start'][0][0]
+        check(plan['jobs'][0]['watchWindow']['latestExecCloseDaa'] == self.release - 1, 'different G5 close')
         self.sources = funded_sources(report, report_pin, native['genesis'], peers)
         self.funded_at = digest(report['confirmed']['block'])
         self.funded_blue = number(funded_point['blue'],1)
@@ -312,7 +317,7 @@ class EarlyModel:
 
     def effective(self, point, history, views):
         check(not self.failed and self.active is None and self.next_stage is None
-              and PREPARE <= number(point['daa']) and number(point['virtual']) < RELEASE, 'outside G5 preparation')
+              and PREPARE <= number(point['daa']) and number(point['virtual']) < self.release, 'outside G5 preparation')
         chain = selected(history, point)
         self._ancestry(chain)
         return self._views(point, views, 6)
