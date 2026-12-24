@@ -66,6 +66,26 @@ class DriveTest(unittest.TestCase):
             self.drive.step(None)
         self.drive.fleet.receipts.assert_not_called()
 
+    def test_empty_children_retained_until_worker_bind(self):
+        d = self.drive
+        d.pending = None
+        self.old['transactions'] = 1
+        d.cuts, d.horizon = Mock(), Mock()
+        d.cuts.first, d.cuts.pair = 5, None
+        d.steps = 1
+        for blue, generation, bound, expected in [(14,4,False,False), (17,5,False,True),
+                                                   (18,5,False,True), (21,5,True,False)]:
+            d.cuts.pair = object() if bound else None
+            self.view['currentGeneration']['generation'] = generation
+            child = dict(self.child, blue=blue, parent=d.rounds.point['sink'], sink=str(blue))
+            d.cuts.advance.return_value = child,None
+            d.step(None)
+            path = d.path/f'view-{blue}.json'
+            self.assertEqual(path.exists(),expected)
+            if expected:
+                self.assertEqual(drive.progress.document(path),dict(row=child,view=self.view))
+            d.rounds.point = child
+
     def test_paid_horizon_failure_persists(self):
         d = self.drive
         d.pending = (*d.pending[:3],None)

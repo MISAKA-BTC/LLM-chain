@@ -60,3 +60,36 @@ class WindowTests(TestCase):
                               cho_daa=502, clock=dict(notice=3799), post=dict(notice_width_daa=3783))
         self.assertEqual(result['status'], 'noFreeze')
         self.assertFalse(result['launchAuthorized'])
+
+
+class CapitalCalendarTests(TestCase):
+    geometry = dict(allocationFromDaa=12, allocationEpochDaa=720, seasoningEpochs=1)
+
+    def test_paid_pair_is_not_intrinsically_generation_five(self):
+        trial = json.loads((Path(check.__file__).parent / 'trial.json').read_bytes())
+        windows = []
+        for n in range(1, 7):
+            start = 141 + (n-1)*trial['service']
+            release = trial['windows' if n == 1 else 'successor_windows'][0][0]
+            windows.append((n, start, start+release-1))
+        for submitted, expected in [(224,5), (731,5), (732,None)]:
+            result = check.first_paid_window(self.geometry, submitted, windows, guard_daa=2)
+            self.assertEqual(result['firstPossibleGeneration'], expected)
+            self.assertFalse(result['launchAuthorized'] or result['signingAuthorized'])
+        # An independently scheduled later opening can already have active
+        # capital. Do not shorten the seasoning or the two-DAA guard.
+        later = [(1,1454,1510), (2,1760,1820)]
+        result = check.first_paid_window(self.geometry,224,later,guard_daa=2)
+        self.assertEqual((result['promotionDaa'],result['prepareFromDaa'],result['firstPossibleGeneration']),
+                         (1452,1454,1))
+
+    def test_exact_close_is_too_late_and_invalid_inputs_fail_closed(self):
+        def screen(rows, submitted=224):
+            return check.first_paid_window(self.geometry,submitted,rows,guard_daa=2)
+        self.assertIsNone(screen([(3,1410,1454)])['firstPossibleGeneration'])
+        for rows in [[(1,5,9),(1,10,11)],[(1,5,9),(2,7,12)],[(True,5,9)]]:
+            with self.assertRaises(ValueError):
+                screen(rows)
+        for daa in [11,True,2**64-1]:
+            with self.assertRaises(ValueError):
+                screen([],daa)

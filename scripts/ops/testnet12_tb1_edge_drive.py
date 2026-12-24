@@ -219,7 +219,10 @@ class EdgeDrive:
                 self.attach(child)
         if not following and (number!=current or current==7):
             self.check_money(child)
-        if previous or following or number!=current or self.steps%20==0:
+        # paid_transition.predecessor rechecks every selected child from
+        # the first paid opening through bind, including empty carriers.
+        waiting = self.cuts is not None and current == self.cuts.first and self.cuts.pair is None
+        if waiting or previous or following or number!=current or self.steps%20==0:
             retained(self.path/f"view-{child['blue']}.json",canonical(dict(row=child,view=view)))
         self.guard()
         self.steps += 1

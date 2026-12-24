@@ -6569,3 +6569,8 @@ b9b4703856、隔離2da02b39d7。edge148/live.log、edge149-paid/isolated-316-2da
 db0e951afe、Mac隔離2da02b39d7、Linux候補4f8172837c。edge151で3票QC受理後、別モデル3件の配賦ゼロを検出し資本署名前に停止。edge152/NOTES.md を参照。edge153では隔離SmolLM2に限り初回1単位の継続条件を明示。公開配賦への転用禁止。G5実額確認は別途必要。
 edge152/live.log、edge153-paid/isolated-316-2da0/runtime。8台再起動DAA153、binding 218、enroll 220、proposal 221、vote 223、capital 224 受理。G1・G2認証、G3開始。最後のrequest前Blue1983/DAA991。準備5400秒時点でG5目標1454に未到達、12プロセス起動票なしで停止。8台終了0、issuesなし。Claim、G14、Final未実施。署名済み会期の再使用禁止。
 edge154/pace.csv の観測ファイル時刻ではBlue909→1509の600段に1876秒、100倍時計換算約756秒。履歴からの4651秒見積を実測扱いしない。次回は監視対象130件の親ディレクトリ照合を同一確認内でまとめ、全件の属性、リンク、親の再照合と全期限を維持。edge154/profile.log に単体測定。公開規則未採択、Fence未実施。
+
+### 2026-12-25 05:16 JST — edge155と第5世代前の開発検査
+0ec2fe39d2、隔離2da02b39d7。edge154/live.log、edge155-paid/isolated-316-2da0/runtime。資本受理、G1認証。G2 ROLE凍結の待ちで送信候補が来ず05:14:48停止。8台終了0。直前に履歴復元中の選択変更警告あり、遅延原因の断定は保留。期限超過停止とは区別。edge156/comparison.txtでBlue909→1309は1172秒から1067秒。
+RFC-0006/0008/0011/0012/0020。G1/G2とG5/G6で合成Claim・G14・Final搬送検査を共通化。配賦とEXEC窓の事前照合、初回有償世代の受理子からbindまでに必要な全viewの保存を追加。edge156/fast.log 114件成功。実推論・選出・G14完全再実行と実台帳のFinalは未実証。現行隔離のG5/G6と公開採択条件を維持。
+edge156/removed.jsonlは12月18日以前の未使用の旧中間物779件。空き14,002,282,496→16,678,465,536 B。履歴復元負荷の比較用に隔離ノードのみ同じ2da02b39d7のconsensus/coreとconsensusをopt-level=2でビルド。edge156/run.sh、edge135/optimized/{build.log,resources.jsonl,output.json,bin}。CLIと分割補助は検証済み同一物を再利用。完了後は埋込commit・SHA256と専用実行計画を再確認する。公開候補と公開パラメータには未反映。

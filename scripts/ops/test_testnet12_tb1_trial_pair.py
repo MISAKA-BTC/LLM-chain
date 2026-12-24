@@ -39,7 +39,8 @@ class PairTest(unittest.TestCase):
         self.x=p.fx
         self.x.after['deferredAwardProfile']=False
         self.start=time.monotonic()
-        self.jobs={g:Worker(g,self.start) for g in [5,6]}
+        self.first = 1 if self._testMethodName == 'test_development_pair_without_capital_wait' else 5
+        self.jobs={g:Worker(g,self.start) for g in (self.first,self.first+1)}
         if self._testMethodName.startswith('test_lazy_'):
             self.bound=[]
             def bind(rounds,point):
@@ -54,7 +55,7 @@ class PairTest(unittest.TestCase):
         else:
             self.c=pair.PairCuts(self.x.fleet,self.jobs.values())
         self.r=SimpleNamespace(point=p.row,predecessor=None)
-        self.arm(5)
+        self.arm(self.first)
         self.x.fleet.check=self.guarded
         self.wires=[]
         self.pending=None
@@ -92,7 +93,7 @@ class PairTest(unittest.TestCase):
             extra['common_panel_close']=c.exec_close
         else:
             if kind=='Original':
-                self.refs[g]=('%02x'%g)*64+('%02x'%(g+2))*32+c.exec_close+('%016x'%(g-5))+('%02x'%(g+10))*64
+                self.refs[g]=('%02x'%g)*64+('%02x'%(g+2))*32+c.exec_close+('%016x'%(g-self.first))+('%02x'%(g+10))*64
                 txs=[self.tx('TB1ORG01'),self.tx('MOE2REF2',self.refs[g]+'ff'),self.tx('FOW1PR01'),self.tx('G14SUP02')]
             else:
                 terms=dict(claim=self.refs[g][:128],marker='e'*128,deadlineExclusive=99)
@@ -240,28 +241,38 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'key choice'):
             self.step(self.stage(5,'EXEC'),others=[self.tx('TB1KEY02')])
         self.assertFalse(self.wires)
+    def test_development_pair_without_capital_wait(self):
+        # Synthetic funded jobs only. No key, live committee or network Final.
+        self.assertEqual(tuple(self.jobs),(1,2))
+        self.exercise_pair()
+
     def test_full_pair_late_g5_and_role(self):
-        self.run_to_panel(5)
+        self.assertEqual(tuple(self.jobs),(5,6))
+        self.exercise_pair()
+
+    def exercise_pair(self):
+        first,second = self.jobs
+        self.run_to_panel(first)
         self.role()
-        self.arm(6)
-        self.run_to_panel(6)
-        self.assertNotIn('Final',self.c.cuts[5].done)
-        self.step(self.stage(6,'G14')+[self.tx('TB1VSP03')])
+        self.arm(second)
+        self.run_to_panel(second)
+        self.assertNotIn('Final',self.c.cuts[first].done)
+        self.step(self.stage(second,'G14')+[self.tx('TB1VSP03')])
         self.step()
-        self.assertEqual((len(self.jobs[5].received),len(self.jobs[6].received)),(3,4))
+        self.assertEqual((len(self.jobs[first].received),len(self.jobs[second].received)),(3,4))
         self.step([self.tx('TB1CRF01')])
-        self.step(late=lambda:self.stage(5,'G14'))
+        self.step(late=lambda:self.stage(first,'G14'))
         self.assertIn('revocableCoinbaseOnlySink',self.wires[-2])
         self.assertIn('transactionId',self.wires[-1])
         self.step()
-        self.step(self.stage(6,'Final'))
+        self.step(self.stage(second,'Final'))
         self.step()
-        self.assertTrue(self.c.cuts[6].complete and not self.c.complete)
+        self.assertTrue(self.c.cuts[second].complete and not self.c.complete)
         for tag in ('TB1SFR01','TB1REL03','TB1CRA01','TB1KEY02','TB1KEY02','TB1KEY02','TB1KEY02','TB1HCR01','TB1CHO01'):
             self.step([self.tx(tag)])
         self.step()
-        self.arm(7)
-        self.step(self.stage(5,'Final'))
+        self.arm(second+1)
+        self.step(self.stage(first,'Final'))
         self.step()
         self.assertTrue(self.c.complete)
         self.assertEqual([len(j.received) for j in self.jobs.values()],[5,5])

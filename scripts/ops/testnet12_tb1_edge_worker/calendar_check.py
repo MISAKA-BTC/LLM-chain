@@ -53,3 +53,33 @@ def timing(rows, rules, services, result_blue, service_from, shift, *, busy, cho
         return dict(result, status='lateFinal')
     return dict(result, status='timingOnly', original=original, reply=reply, final=final,
                 slackDaa=end-rows[final][2])
+
+
+def first_paid_window(geometry, submitted_daa, openings, *, guard_daa):
+    """Diagnostic only. Each window is (generation, start, latest EXEC close).
+
+    Mirrors assignment_promotion_epoch for a known submission. No assumption
+    that capital, actual service reservations or a worker are available.
+    """
+    origin, width, seasoning = (geometry[k] for k in
+        ('allocationFromDaa', 'allocationEpochDaa', 'seasoningEpochs'))
+    limit = 2**64 - 1
+    def valid(x):
+        return type(x) is int and 0 <= x <= limit
+    require(all(valid(x) for x in (origin, width, seasoning, submitted_daa, guard_daa))
+            and width > 0 and submitted_daa >= origin, 'invalid allocation calendar')
+    epoch = (submitted_daa - origin) // width
+    promotion = origin + (epoch + 1 + seasoning) * width
+    ready = promotion + guard_daa
+    require(valid(ready), 'unreachable preparation boundary')
+    chosen = None
+    previous = None
+    for generation, start, close in openings:
+        require(all(valid(x) for x in (generation, start, close)) and generation > 0 and start < close
+                and (previous is None or (generation == previous[0]+1 and start > previous[1])),
+                'invalid service window sequence')
+        previous = generation, close
+        if chosen is None and max(start, ready) < close:
+            chosen = generation
+    return dict(promotionDaa=promotion, prepareFromDaa=ready, firstPossibleGeneration=chosen,
+                launchAuthorized=False, signingAuthorized=False)
