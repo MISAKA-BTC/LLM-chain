@@ -1,6 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod route_progress;
 mod edge_review;
 mod selected_close;
 mod ready_pairs;
@@ -201,6 +202,7 @@ pub(super) struct Exchange {
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
+    route_anchor: Option<route_progress::Anchor>,
     routes: dealer_routes::Outbound,
     done: [bool; 120],
     transfer_history: [TransferHistory; 3],
@@ -318,6 +320,7 @@ impl Exchange {
             current_assignment: None,
             edge_outbox: Vec::new(),
             edge_scope: None,
+            route_anchor: None,
             selected_seat: None,
             mining_cursor: None,
             selected_cursors: Default::default(),
@@ -349,13 +352,14 @@ impl Exchange {
     }
 
     fn standby(&mut self) {
+        self.route_anchor = None;
         self.edge_outbox.clear();
         self.selected_seat = None;
         self.last_ballot_tip = None;
         self.ballot = None;
     }
 
-    fn begin_assignment(&mut self, assignment: Hash64, activation: Hash64, tip: Hash64, import_epoch: u64, seat: usize) {
+    fn begin_assignment(&mut self, assignment: Hash64, activation: Hash64, tip: Hash64, import_epoch: u64, seat: usize, keep_routes: bool) {
         if self.selected_seat == Some(seat)
             && self.current_assignment.is_some_and(|start| start.matches(assignment, activation, import_epoch)) {
             return;
@@ -365,8 +369,10 @@ impl Exchange {
         self.selected_seat = Some(seat);
         self.current_assignment = Some(AssignmentStart { assignment, activation, tip, import_epoch, observed: Instant::now() });
         self.vote_exchange = Default::default();
-        self.routes = Default::default();
-        self.done.fill(false);
+        if !keep_routes {
+            self.routes = Default::default();
+            self.done.fill(false);
+        }
         self.transfer_history = [TransferHistory { last_tip: None, interrupted }; 3];
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
@@ -809,7 +815,13 @@ impl Exchange {
         let edge = match edge_review::selected(native, tip, status.epoch, epoch) {
             Ok(value) => value,
             Err(error) => {
+                // A moving historical view revokes all authority immediately.
+                // Only the scheduler may resume after full reauthentication.
+                let previous = self.route_anchor;
                 self.standby();
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    self.route_anchor = previous;
+                }
                 return Err(error);
             }
         };
@@ -871,7 +883,20 @@ impl Exchange {
             kaspa_core::info!("[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
                 epoch.epoch_number, epoch.assignment, epoch.activated_at, status.epoch);
         }
-        self.begin_assignment(epoch.assignment, epoch.activated_at, tip, status.epoch, slot);
+        let anchor = scope.map(|rounds| route_progress::Anchor {
+            tip, import: status.epoch, assignment: epoch.assignment, activation: epoch.activated_at,
+            seat: slot, key_blocks: epoch.key_blocks, rounds,
+        });
+        let keep_routes = anchor.zip(self.route_anchor).is_some_and(|(next, prior)| {
+            next.follows(prior, |a, b| matches!(native.is_chain_ancestor_of(a, b), Ok(true)))
+        });
+        if anchor.is_some() && !keep_routes && !beginning {
+            // Same round may be visible on a different selected branch.
+            self.standby();
+        }
+        handover_votes::current(native, tip, status.epoch)?;
+        self.begin_assignment(epoch.assignment, epoch.activated_at, tip, status.epoch, slot, keep_routes);
+        self.route_anchor = anchor;
         if resumed {
             for history in &mut self.transfer_history { history.interrupted = true; }
         }
