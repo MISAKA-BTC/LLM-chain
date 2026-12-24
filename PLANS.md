@@ -6514,3 +6514,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - edge_contract.rs の service_slots と有償 follow-on で既に価格付けする枠、台帳自体のstorage_room、旧契約の保管を追加計上しない。今回の追加義務はスポンサーが当該業務で保持する承認用packet本体のバイト数（第9列）のみ。ファイルシステムの使用量、推論コスト、既存Courtの余力の実測とは異なる。選択受理子の直後の予約を条件とし、ROLEは最終辺まで、支払側は最遅Finalの観測子を含めて確保。証跡の削除許可にはしない。
 - edge_opening.open_after_keys で資金分割前にedge-duties.jsonを固定し、SHA256を第4戻り値で渡す。edge_sessionで再導出。edge_float.prepare_successorは実際のowner・費用・packetを使い、署名要求を返す前にサイズと全区間を再検査。診断で使った固定幅ラベルは実契約に入れない。
 - edge131/size.py、size.log、projected-duties.json。2da02b39d7の隔離用CLIが出した需要と設定、模擬の支払入力、4通りの担当席×6世代で未署名のシリアライズを検査。G2/3/4/7各5本1090 B、G5/6各13本2933 B（ROLE側2845 B、支払側88 B）、1経路46本。edge131/combined.logのPython 294件合格。公開・隔離署名なし。実台帳の空き、受理、実負荷、再編復元を合格としない。新会期の上位起動処理に両pinと親の費用認証、実worker、終端監査の接続が必要。
+
+### 12月24日 21:28 JST Linux候補回収・旧版復帰
+
+- 固定版 4f8172837c0345a22b5f83cb5200ef4bf6b530e6。18:48開始。seat5 kaspad (EVM) 152分08秒、node0 misaka 56分40秒。各8 vCPU、Cargo 4 jobs、Rust 1.93 locked offline release。../edge132/ の prior-1798105633506601000.json、restored0/1、after-4.log、after-all.json 参照。停止した2台は旧RC3の実行物・引数で復帰。開始前 DAA 35106 / Blue 137077、復帰同期後21:26の4台は35163 / 137194、選択ブロック・PALW・UTXO一致、照合中のプロセスと取込は安定。
+- ../edge132/linux-x86_64-candidate/ の build.json と SHA256SUMS。ELF・埋込commit照合後、回収先でも2本ともSHA256一致。kaspad 7e085b5409641cb7150c1084c3e2ffc9751d464ff4fd93aeee615db02079222b、misaka 4a6392277ec624a06fffdca5355789a5a8da1802df55187ef37f13109c8b4f68。
+- 公開未配備。generation.rs の Rules::valid は公開edgeを拒否し、ordinary_edge_supply_at も隔離限定。ordered EXEC回帰、親とworkerの接続、隔離6交代・有償Final、復元検査、公開G1条件の採択と公開用規則接続が残る。診断値で署名せず、初回復旧権とQF1 REVIEW_HOLDを保全。
