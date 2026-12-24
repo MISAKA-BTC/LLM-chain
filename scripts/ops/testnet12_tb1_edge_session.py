@@ -102,7 +102,20 @@ class SuccessorSession:
             self.slots(n)
         self.verify_files()
         require(getattr(fleet,'sponsor_audit',None) is None, 'duplicate sponsor audit')
-        self.audit = fleet.sponsor_audit = SponsorAudit(self.inventory,self.directory)
+        from testnet12_tb1_edge_balances import Balances, Journal
+        from testnet12_tb1_continuous_audit import mandate
+        journals = {}
+        for i in range(8):
+            holder = session/f'holder-{i}'
+            grant,policy,prefix = mandate(dict(continuation=document(holder/setup.FILES[setup.CONTINUE]),
+                    parent=document(holder/setup.FILES[setup.POLICY])),installed['genesis'])
+            require(policy == self.policies[i], 'different resident policy')
+            journals[i] = Journal(holder,grant,policy,prefix)
+        self.verify_files()
+        self.audit = SponsorAudit(self.inventory,self.directory)
+        self.balances = Balances(session,self.rows,self.policies,self.audit,self.directory,journals)
+        fleet.sponsor_audit = self.audit
+        fleet.duty_balances = self.balances
 
     def verify_files(self):
         self.guard()

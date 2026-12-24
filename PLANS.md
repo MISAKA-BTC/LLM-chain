@@ -6489,3 +6489,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 旧有償運転コードが差し替えていたFleetを統合。8台のpool、選択ブロック、直後の子の受理で、設定済みの原本と実取引のID、署名hash、UTXO、種別を照合する。TB1単独時は有償・セットアップ取引を許可しない。スポンサー原資と釣銭の競合検出を維持。旧実装のPairCutsを選択世代に接続し、G5/G6ではjoint受理後のtb1-selected-exec-clock、EXEC受理後のtb1-common-panel-intakeの8台一致を使用。候補Blueが飛んでも実際の親子とDAA、原期限、native dueを照合。旧契約用の固定Blue判定と分離。
 - edge127/first.logの旧fixtureでtransaction欠落を修正。edge127/full.logでPython 18スイート274件成功。署名偽装、予約原資の流用、締切・親・受理の不一致、2 Job重複の模擬試験を含む。pair.log等の途中結果とは合算しない。Rust差分なし。
 - 未実証。旧drive_paidの固定Blue/535件制限と128原資専用の更新処理、旧版のpin、立上げ後の設定、後続Original/G14/Finalの実時計、資金・実台帳の照合および終端監査を現行手順に統合する。BFT停止後の実推論・6交代・4台以上での同一Finalは未確認。
+
+### 12/24 8台起動・DB再読込と世代別の原資検査
+
+- 固定Rust 2da02b39d7、隔離devnet-1のみ。兄弟ディレクトリ edge128/restart.py で edge127/unsigned-only を起動。loopbackの8台（archival 4台・通常4台）をすべて停止後、同じ各DBで再起動。cold/warm の sample.json・funds.json・stopped.json、restart.logを参照。両回とも8個の異なるP2P IDで接続、選択genesis、DAA 0、9アドレスの初期UTXO一覧SHA256 7ae8ff5547be3d36fd3aa28a1c4e0c12c2ed8a23710fd08ae5e42e0d4bf832bb が一致。16プロセスとも終了0。空き約17 GiB。マイナーなし。旧版DBからの移行、予約後復元、再編、TB1成立、BFT停止後の機能実証には数えない。
+- edge128/check.sh、materials.py、check.log。上記診断専用genesisに隔離鍵を生成し、CLIで8席の未署名資料と6交代のprepare-duty作成。仮の初回Blue 282、DAA 141、1席あたり最大468件に対し490件上限。未署名、未送信、役務未起動。診断値およびこのDBを有償署名に使用しない。
+- SuccessorSessionとRoundCaptureに役務128件＋世代別46件の残高管理を接続。許可前にhubの署名原本、予約、source pin、費用、保有者の釣銭、原資競合を照合。直後の選択子で全件の受理が確認できたバッチだけを費用に反映。開始時・交代時に8台で64/64/46件の原資と残高を比較。edge128/combined.log 19スイート279件合格。edge128/records.log は旧run12の354件、計111983160 sompiを新しいJournalで再読込。新版実走の件数に含めない。
+- 残件。実会期の運転入口は旧drive_paidの手動owners更新を廃し、session.balances.ownersを参照する。G1のみの固定時刻ガードと新世代の選択時計を分離。世代別追加義務を実資料で固定し、初期設定・支払・後続処理・終端監査まで通す。今回のDRY検査に有償会期の準備5400秒枠は使用していない。

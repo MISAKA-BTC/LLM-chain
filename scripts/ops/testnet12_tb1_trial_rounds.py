@@ -82,6 +82,9 @@ class RoundCapture:
     def __init__(self, fleet, directory, manifest, initial, point, committee, *, successor_session=None):
         self.fleet, self.directory, self.manifest = fleet, directory, manifest
         self.session = successor_session
+        self.balances = getattr(fleet, "duty_balances", None)
+        if self.balances is not None:
+            require(self.session is not None and self.session.balances is self.balances, "unbound duty inventory")
         if self.session is not None:
             require(self.session.fleet is fleet and self.session.manifest == manifest
                     and 'edge_commitments' in fleet.after['tb1Generation']['rules'], 'different successor session')
@@ -98,6 +101,8 @@ class RoundCapture:
         self.certified_view = None
         self.joint_assignment = self.joint_block = None
         self.arm_role_freeze()
+        if self.balances is not None:
+            self.balances.reconcile(fleet, point)
 
     def arm_role_freeze(self):
         # Only an authenticated opening supplies a one-edge publication cut.
@@ -218,6 +223,9 @@ class RoundCapture:
             transaction = getattr(self.fleet, 'transaction', _transaction)
             records = accepted_records(body, receipts, point, transaction=transaction)
             sponsor = getattr(self.fleet,'sponsor_audit',None)
+            if self.balances is not None:
+                require(sponsor is self.balances.sponsor, 'changed funding monitor')
+                pending = self.balances.prepare(body['block']['transactions'][1:], transaction)
             for index,(tag, record) in enumerate(records,1):
                 report = None
                 if tag == 'TB1EBK01':
@@ -261,6 +269,10 @@ class RoundCapture:
                         self.save(number, 'start', dict(selected=point, committee=view, records=self.records,
                                                        proposal=self.proposal))
                         self.records, self.ready, self.predecessor = [], {}, None
+            if self.balances is not None:
+                self.balances.commit(pending, point)
+                if accepted_opening:
+                    self.balances.reconcile(self.fleet, point)
         if number != previous['generation']:
             # The predecessor may already be reporting RecheckSuccessorStart.
             # Retain its earlier, certified incarnation from the same history.

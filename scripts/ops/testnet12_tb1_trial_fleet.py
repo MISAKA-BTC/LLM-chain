@@ -257,7 +257,7 @@ class Fleet:
         return dict(result, state='EmptyChildConfirmed', selected=child, pending=pending)
 
     def _observed(self):
-        sponsor = getattr(self,'sponsor_audit',None)
+        sponsor = getattr(self,'duty_balances',None) or getattr(self,'sponsor_audit',None)
         # The hub alone reads the native journal. Other observers must return
         # the same full transaction hashes before a permit can be issued.
         if hasattr(self, 'refresh_paid'):
