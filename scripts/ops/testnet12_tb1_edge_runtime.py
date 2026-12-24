@@ -1,0 +1,237 @@
+"""Eight local private nodes. Preserve the original wall ceiling across restarts."""
+from contextlib import ExitStack, closing, contextmanager
+import fcntl
+import os
+import stat
+import time
+
+import testnet12_tb1_trial_local as local
+import testnet12_tb1_trial_progress as progress
+from testnet12_mad2_payments import canonical, private_directory, sync_directory
+from testnet12_public_fence_preflight import require, uint
+from testnet12_tb1_trial_fleet import Fleet
+
+
+def eight_ports(cfg, extra_base):
+    require(type(extra_base) is int and 1024 <= extra_base <= 65535-39 and len(cfg['ports'])==4,
+            'invalid second observer range')
+    ports = cfg['ports'] + [[extra_base+i*10+j for j in range(len(local.LISTENERS))] for i in range(4)]
+    flat = [port for row in ports for port in row]+[r['port'] for r in cfg['candidates']]
+    require(len(set(flat))==len(flat),'overlapping private endpoints')
+    return dict(cfg,ports=ports)
+
+
+@contextmanager
+def single_writer(directory):
+    private_directory(directory)
+    path = directory/'progress.lock'
+    fd = os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.geteuid()
+                and not info.st_mode&0o077,'unsafe writer lock')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        def check():
+            require(os.fstat(fd).st_nlink==1 and os.path.samestat(info,path.lstat()),'replaced writer lock')
+        check()
+        yield check
+    finally:
+        os.close(fd)
+
+
+class Controller:
+    def __init__(self, root, after, origin, initial, guard):
+        self.root = root
+        self.path = root/'run'/'clock'
+        self.origin = origin
+        self.stamp = initial['timestampMs']
+        self.genesis = after['genesis']
+        self.guard = guard
+        self.journal = self.path.with_name('heartbeat-permit.submitted-child')
+        require(after['network']=='devnet-1' and after['build']['privateIntegrationClock'] is True
+                and after['build']['privateIntegrationConfig'] is True and after['shortCourtProfile'] is False
+                and after['genesis']!=local.holders.tb.GENESIS and 'edge_commitments' in after['tb1Generation']['rules']
+                and uint(origin) and uint(self.stamp) and 0<origin<=self.stamp
+                and canonical(initial)==self.command(self.stamp),'wrong private clock binding')
+        self.check()
+
+    def command(self, stamp):
+        return canonical(dict(version=1,genesis=self.genesis,timestampMs=stamp))
+
+    def limit(self):
+        return self.origin+100*(time.time_ns()//1_000_000-self.origin)
+
+    def check(self):
+        self.guard()
+        local.space(self.root)
+        require(self.stamp<=self.limit() and progress.read(self.path,private=True)==self.command(self.stamp)
+                and not any(os.path.lexists(d/name) for d in (self.root,self.root/'run',self.root/'runtime')
+                            for name in ('STOP','STOP-DRIVE','stopped.json')),'stopped or changed private clock')
+
+    def tick(self, stop):
+        self.check()
+        target = self.stamp+progress.HEARTBEAT_INTERVAL_MS
+        while self.limit()<=target+1000:
+            self.check()
+            if stop():
+                return
+            time.sleep(.05)
+        pointer = self.journal.lstat() if os.path.lexists(self.journal) else None
+        if stop():
+            return
+        with progress.staged(self.path,self.command(target)) as tmp:
+            self.check()
+            if stop():
+                return
+            os.replace(tmp,self.path)
+            self.stamp = target
+            sync_directory(self.path.parent)
+        self.fleet.barrier(target)
+        until = time.monotonic()+1.1
+        while pointer is not None and time.monotonic()<until and os.path.samestat(pointer,self.journal.lstat()):
+            self.check()
+            time.sleep(.1)
+
+
+@contextmanager
+def connected(root, *, extra_base, logs, ids, origin, initial, guard, commit, genesis):
+    """The launcher owns the nodes. Take the writer lock before loading their current clock."""
+    with ExitStack() as stack:
+        exclusive = stack.enter_context(single_writer(root/'run'))
+        def checked():
+            exclusive()
+            guard()
+        checked()
+        cfg,_,after = local.load_session(root,launch=True)
+        require(cfg['build']['commit']==commit and after['genesis']==genesis and logs.parent==root
+                and not os.path.lexists(root/'run'/'heartbeat-permit.json')
+                and not os.path.lexists(root/'run'/'heartbeat-permit.submitted-child.tmp'),
+                'wrong candidate or unresolved prior submission')
+        private_directory(logs)
+        cfg = eight_ports(cfg,extra_base)
+        control = Controller(root,after,origin,initial,checked)
+        peers = [stack.enter_context(closing(local.peer(cfg,i))) for i in range(8)]
+        require([local.identity(p,after) for p in peers]==list(ids),'replaced observer')
+        streams = [progress.ClockLog(stack,logs/f'node-{i+1}.log') for i in range(8)]
+        # The logs start at the resumed stamp. Only the original wall origin limits future ticks.
+        control.fleet = Fleet(peers,after,ids,streams,control.stamp,control.check)
+        control.fleet.barrier(control.stamp)
+        yield control
+
+
+class ExchangePace:
+    """Keep the reviewed 80-second material exchange allowance on each actual opening."""
+    def __init__(self):
+        self.generation = 0
+        self.last = None
+
+    def before(self, rounds, row, pending, guard, deadline):
+        guard()
+        n = rounds.generation['generation']
+        blue = row['blue']
+        require(rounds.point==row and (self.last is None or self.last<blue),'wrong selected observer')
+        self.last = blue
+        if rounds.predecessor is not None:
+            require(self.generation+1==n,'unexpected predecessor')
+            return
+        cut = rounds.proposal['rounds']['PANEL']['vssAndFreezeBlue'][0]
+        if n!=self.generation:
+            require(1<=n<=6 and n==self.generation+1 and blue<cut,'no pre-cut period')
+            self.generation = n
+            self.active = blue,cut,time.monotonic()
+        start,expected,began = self.active
+        require(cut==expected,'changed PANEL cut')
+        if blue>=cut or pending is not None:
+            return
+        target = began+80*(blue-start+1)/(cut-start)
+        require(target<deadline,'insufficient exchange time')
+        while time.monotonic()<target:
+            guard()
+            time.sleep(max(0,min(.4,target-time.monotonic())))
+
+
+def bind_nodes(root, active, extra_base, observed):
+    """Match each live RPC and custody listener with its own launch record."""
+    import subprocess
+    cfg = eight_ports(progress.document(root/'start.json'),extra_base)
+    original = progress.document(root/'connected.json')
+    require(observed['origin']==original['originMs'] and original['heartbeatNode']==0
+            and observed['initial']['genesis']==original['genesis']
+            and original['ports']==cfg['ports'][:4],'changed original launch')
+    for i,pid in enumerate(active['pids']):
+        require(type(pid) is int and pid>1,'invalid observer pid')
+        argv,_ = local.launch_settings(root,cfg,i,observed['origin'])
+        argv.append('--palw-tb1-custody-dir='+str(root/f'holder-{i}'))
+        require(progress.document(root/'runtime'/f'node-{i+1}.json')==dict(pid=pid,argv=argv),
+                'changed holder launch record')
+        ports = (cfg['ports'][i][2],cfg['candidates'][i]['port'])
+        for port in ports:
+            proc = subprocess.run(['lsof','-nP','-a','-p',str(pid),'-iTCP:'+str(port),
+                                   '-sTCP:LISTEN','-Fp'],capture_output=True,timeout=5,check=True)
+            require(proc.stdout.splitlines()==[f'p{pid}'.encode()],'foreign local listener')
+
+
+def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256, watch,
+              worker_context, prepare, register, room, horizon_factory):
+    """Bind one existing paid authorization to the same eight live approval processes.
+
+    The worker context owns shutdown and the exit receipt. Close it before
+    exiting the paid context, which independently verifies the worker exit.
+    """
+    from hashlib import sha256
+    from math import isfinite
+    from testnet12_tb1_edge_drive import EdgeDrive
+    require(not os.path.lexists(root/'run'/'diagnostic.json'),'diagnostic session cannot sign')
+    logs = root/'runtime'
+    private_directory(logs)
+    active_path = logs/'active.json'
+    active = progress.document(active_path)
+    report = progress.read(logs/'observer-report.json',private=True)
+    observed = progress.decode(report)
+    started = watch.authority.started
+    require(__debug__ and watch.root==root and watch.guard() is True and watch.authority.check_setup()
+            and isfinite(started) and 0<started<=time.monotonic()<started+5400 and isfinite(active['end'])
+            and len(set(active['pids']))==8 and active['peers']==observed['peers']
+            and sha256(report).hexdigest()==active['verified'],'different paid approval or observer')
+    deadline = min(started+7155,active['end']-45)
+    worker = drive = None
+    roots = [root/f'holder-{i}' for i in range(8)]
+    from testnet12_tb1_continuous_setup import STOPS
+
+    def outer():
+        require(time.monotonic()<deadline and watch.authority.started==started
+                and not os.path.lexists(root/'run'/'diagnostic.json')
+                and progress.document(active_path)==active
+                and not any(os.path.lexists(p/'STOP') for p in (root.parent,root.parent.parent)),
+                'changed or expired runtime')
+        require(not any(os.path.lexists(holder/name) for holder in roots for name in STOPS),
+                'revoked holder')
+        for pid in active['pids']:
+            require(type(pid) is int and pid>1,'invalid observer PID')
+            os.kill(pid,0)
+        if worker is not None:
+            require(worker.poll() is None and os.getpgid(worker.pid)==worker.pid,'lost heartbeat process')
+        return True
+
+    def guard():
+        outer()
+        if drive is None or drive.cuts is None:
+            require(time.monotonic()<started+5400 and watch.guard() is True,'paid preparation stopped')
+        else:
+            drive.cuts.guard()
+
+    with connected(root,extra_base=extra_base,logs=logs,ids=active['peers'],origin=observed['origin'],
+                   initial=observed['initial'],guard=guard,commit=commit,genesis=genesis) as control:
+        bind_nodes(root,active,extra_base,observed)
+        fleet = control.fleet
+        drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
+                          duties_sha256=duties_sha256,observed=observed)
+        with ExitStack() as paid_stack:
+            with worker_context(drive,deadline) as worker:
+                control.check()
+                register(started=started,fleet=fleet,rounds=drive.rounds,worker=worker,guard=outer,deadline=deadline)
+                prep = prepare(fleet,drive.rounds,drive.balances.owners,watch,control.check)
+                result = drive.run(prep=prep,stack=paid_stack,tick=control.tick,pace=ExchangePace(),
+                                   room=room,deadline=deadline,outer_guard=outer,horizon_factory=horizon_factory)
+        require(drive.finished and result.get('sessionComplete') is True,'incomplete paid shutdown audit')
+        return result

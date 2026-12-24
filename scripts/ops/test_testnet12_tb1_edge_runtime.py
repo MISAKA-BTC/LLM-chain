@@ -1,0 +1,115 @@
+from contextlib import contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import testnet12_tb1_edge_runtime as rt
+from testnet12_mad2_payments import retained, canonical
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.run = self.root/'run'
+        self.run.mkdir(mode=0o700)
+        self.logs = self.root/'runtime'
+        self.logs.mkdir(mode=0o700)
+
+    def test_ports(self):
+        cfg = rt.local.topology(self.root,41670)
+        expanded = rt.eight_ports(cfg,41770)
+        self.assertEqual(len(cfg['ports']),4)
+        self.assertEqual(len(expanded['ports']),8)
+        for base in (41670,41710,65533):
+            with self.assertRaises(ValueError):
+                rt.eight_ports(cfg,base)
+
+    def test_lock(self):
+        with rt.single_writer(self.run) as check:
+            with self.assertRaises(BlockingIOError),rt.single_writer(self.run):
+                self.fail()
+            check()
+            (self.run/'progress.lock').unlink()
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_opening_cut(self):
+        pace = rt.ExchangePace()
+        row = dict(blue=527)
+        rounds = SimpleNamespace(generation=dict(generation=1),predecessor=None,point=row,
+                                 proposal=dict(rounds=dict(PANEL=dict(vssAndFreezeBlue=[540]))))
+        pace.before(rounds,row,True,Mock(),time.monotonic()+200)
+        self.assertEqual(pace.active[:2],(527,540))
+        row['blue']+=1
+        rounds.proposal['rounds']['PANEL']['vssAndFreezeBlue'][0]+=1
+        with self.assertRaisesRegex(ValueError,'changed PANEL'):
+            pace.before(rounds,row,True,Mock(),time.monotonic()+200)
+
+    def test_runtime_order(self):
+        events = []
+        observed = dict(peers=list(range(8)),origin=1,initial={})
+        raw = canonical(observed)
+        retained(self.logs/'observer-report.json',raw)
+        start = time.monotonic()
+        active = dict(peers=observed['peers'],pids=list(range(30,38)),verified=sha256(raw).hexdigest(),end=start+7300)
+        retained(self.logs/'active.json',canonical(active))
+        watch = Mock(root=self.root)
+        watch.authority.started = start
+        watch.guard.return_value = watch.authority.check_setup.return_value = True
+        result = {}
+        @contextmanager
+        def connection(*args,**kwargs):
+            kwargs['guard']()
+            yield Mock()
+        @contextmanager
+        def worker(d,deadline):
+            self.assertEqual(deadline,start+7155)
+            yield Mock()
+            events.append('stopped')
+        @contextmanager
+        def audit():
+            yield
+            self.assertEqual(events,['registered','stopped'])
+            result['sessionComplete']=True
+        def run(**kwargs):
+            kwargs['stack'].enter_context(audit())
+            return result
+        args = dict(commit='a',genesis='b',extra_base=42000,funded_sha256='c',duties_sha256='d',
+                    watch=watch,worker_context=worker,prepare=Mock(),register=lambda **kw:events.append('registered'),
+                    room=Mock(),horizon_factory=Mock())
+        with patch.object(rt,'bind_nodes'),patch.object(rt,'connected',connection),patch.object(os,'kill'),patch('testnet12_tb1_edge_drive.EdgeDrive') as driver:
+            driver.return_value.run.side_effect = run
+            driver.return_value.finished = True
+            self.assertTrue(rt.supervise(self.root,**args)['sessionComplete'])
+            watch.authority.started = start-5401
+            with self.assertRaises(ValueError):
+                rt.supervise(self.root,**args)
+            retained(self.run/'diagnostic.json',b'{}')
+            with self.assertRaisesRegex(ValueError,'diagnostic'):
+                rt.supervise(self.root,**args)
+            driver.assert_called_once()
+
+    def test_listener_identity(self):
+        cfg = rt.local.topology(self.root,41670)
+        retained(self.root/'start.json',canonical(cfg))
+        retained(self.root/'connected.json',canonical(dict(originMs=10,heartbeatNode=0,genesis='g',ports=cfg['ports'])))
+        active = dict(pids=list(range(301,309)))
+        for i,pid in enumerate(active['pids']):
+            args = ['node','--palw-tb1-custody-dir='+str(self.root/f'holder-{i}')]
+            retained(self.logs/f'node-{i+1}.json',canonical(dict(pid=pid,argv=args)))
+        obs = dict(origin=10,initial=dict(genesis='g'))
+        with patch.object(rt.local,'launch_settings',side_effect=lambda *_:(['node'],{})),patch('subprocess.run') as lsof:
+            lsof.side_effect = lambda args,**kw:SimpleNamespace(stdout=('p'+args[4]+'\n').encode())
+            rt.bind_nodes(self.root,active,41770,obs)
+            self.assertEqual(lsof.call_count,16)
+            lsof.side_effect = None
+            lsof.return_value.stdout = b'p302\n'
+            with self.assertRaisesRegex(ValueError,'foreign local listener'):
+                rt.bind_nodes(self.root,active,41770,obs)

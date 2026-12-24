@@ -6502,3 +6502,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - edge129/public2.logでは旧custody06固定のpeer照合で停止。edge129/public.pyとhistory.pyで固定95fd3b44bdの読取専用RPCを再計測。read-*.json、continuity-*.json。公開4台でRC3実行物、選択DAA 35099、Blue 137062、block、UTXO・PALW commitment一致。edge69/public.logの34252も全台で同じhash・Blue・DAAかつisChainBlock。過去の固定記録からpeer欄が4台で変化、index 2のMainPIDとInvocationIDも異なる。測定中は安定。過去の起動状態の連続性を合格にせず、配備前に改めて照合する。
 - scripts/ops/testnet12_tb1_edge_drive.pyに連続運転ループを追加。署名済み原本と候補の照合、直後の選択子でRoundCapture確認後にのみ準備用釣銭を反映し、別支払元の予約を役務原本と分離。G7と有償受理時計の終端条件を区別。edge129/tests.logの一時パス別名をfixture側で解決。edge129/combined.logは20スイート286件成功。模擬検査であり無人実走の証跡ではない。
 - RFC-0006 §9.2およびgeneration.rs Rules::valid、ordinary_edge_supply_atを再読。現行のedge契約は公開では拒否、private-integration-configの隔離専用。現HEADをLinuxでビルドしてもこの予約経路は有効にならない。試験値転用・署名なし。次は実会期の入口と当該ループの接続、実資料の固定、終端監査、隔離実証、公開規則採択と公開用コードの接続、統合検証後にLinux配布版とFence。公開Final未達。
+
+### 12/24　隔離8台の時計再開と有償親の接続
+
+- scripts/ops/testnet12_tb1_edge_runtime.py。既存の親会期の開始時刻・5400秒準備・全体7200秒（終了余力45秒）、起動記録、候補commit、genesis、独立した8台のRPCと役務待受、元の100倍時計上限、progress.lockの排他を照合する。G1のBlue 308/318固定を廃し、実際の世代開始からPANELの初回cutまでの80秒の資料交換時間を配分。停止・許可消失・再起動時に勝手に署名を再開しない。親終了判定より前にheartbeatの終了を検査する構成。
+- edge130/clock.pyとclock.log、edge127/unsigned-only/clock-{cold,warm}/clock-result.json。Rust 2da02b39d7、同じ診断専用DB、8台を2回起動。時刻1798104789763→1798104909763→1798105029763、各更新で全8台応答。中止指示時は更新なし。全16プロセス終了0、genesis・残高一致。DAA 0のまま。採掘・署名・送信なし。診断会期を有償親で拒否する。5400秒枠は未使用。
+- edge130/reg.log 290件成功。その後、16待受の照合と役務撤回検出を追加、runtime単体5件成功（PID照合は模擬）。実署名用の親の固定入力・準備処理・worker・終端監査の接続、追加義務の実負荷確定、実会期での6交代と有償Finalは未実証。旧edge23-paid/parentを現候補として実行しない。
