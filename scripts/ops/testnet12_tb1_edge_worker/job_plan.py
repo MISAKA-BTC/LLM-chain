@@ -1,0 +1,79 @@
+"""Recompute the isolated two-job budget before opening the session. No I/O."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+
+from . import paid_runtime as rt
+from testnet12_public_fence_preflight import require as need
+
+SMOL = ('f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f3538'
+        '6d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370')
+ARTIFACT = '23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f'
+w=rt.w
+provider=rt.transition.provider
+funding=provider.funding
+t=funding.treasury
+OWNERS=(6,7)
+def derive(native,source,raw):
+    need(sha256(raw).hexdigest()=='39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9','economics pin')
+    rules=native['tb1Generation']['rules']
+    cut=native['recoveryDaa']
+    need(native['network']=='devnet-1' and native['genesis']==source['genesis']==rules['genesis']
+         and source['candidate']==native['build']['sourceCommit']==provider.COMMIT and native['build']['privateIntegrationClock'] is True
+         and (native['fullDaa'],cut)==(16,40) and native['shortCourtProfile'] is native['deferredAwardProfile'] is False
+         and rules['receipt_calendar'] is True and rules['daa_after_start']==[[156,162],[162,170],[284,316]],'private rule mismatch')
+    need(rules['activation_daa']==141 and native['build']['privateIntegrationConfig'] is True
+         and len(rules['edge_commitments'])==3 and rules['follow_plan'], 'missing paid generation profile')
+    duty=json.loads(raw)['palw_common_duty']
+    clock=dict(duty['court_clock'],from_daa=cut)
+    post=dict(duty['post_final'],from_daa=cut)
+    principal=duty['bond_policy']['registrant_principal']
+    need((principal,post['miner_liability_sompi'],post['panel_liability_sompi'])==
+         (20165333013,1778248056000,1778248056000),'different principal')
+    liability=dict(minerPerJob=post['miner_liability_sompi'],selectedPanelPerJob=post['panel_liability_sompi'],
+                   supplierPerJob=principal,combinedTwoJobMaximum=7153322890026,supplierResponseFeesMaxEach=1675050000)
+    fee=dict(maxProviderCloseFeeEach=5000000,maxBootstrapCarrierFees={k:t.BOOT[k] for k in provider.FEES[:-2]},
+         maximumBootstrapAndTwoCloseFeesTotal=12848661,job36NonResponseCarrierFeePerInput=5000000,
+         jobOrdinaryFeeMaximumFor36=180000000,serviceResponseFeePerTurn=650000,serviceReferenceFeePerTurn=325000,
+         supplierTwoFeeUpperBound=3350100000,sourceProducerSpends=0)
+    money=dict(job40=sum(t.worker_amounts(OWNERS).values()),genesisModelFundingAndClose8=8*416625000,
+        additionalTwoDedicatedGenesisInputFees=dict(modelBinding=t.BINDING_CAP,initialCertificate=554025),
+        contingentTwoClaimLiability=7153322890026,sourceSpendSompi=0,externalDepositSompi=0,
+        fundingSplitFeeUpperBound=49*t.SPLIT_CAP,modelCapital=principal,committeeBond4=4*principal)
+    need(money['job40']==34998500000 and sum(t.BOOT.values())==fee['maximumBootstrapAndTwoCloseFeesTotal']
+         and source['sha256']==ARTIFACT and len(source['jobs'])==2,'fee or source changed')
+    windows={}
+    jobs=[]
+    for slot,(item,text) in enumerate(zip(source['jobs'],(b'Blue',b'Green'),strict=True)):
+        geo=item['geometry']
+        need(geo['genesis']==native['genesis'] and geo['class']==SMOL and item['sha256']==sha256(text).hexdigest()
+             and geo['jobTokenIds']==[[23390],[15420]][slot] and geo['decodeLimit']==2
+             and geo['winnerReservedBytes']==20089560 and geo['courtPolicyFromDaa']==cut
+             and (geo['allocationFromDaa'],geo['allocationEpochDaa'],geo['seasoningEpochs'])==(12,720,1),'job changed')
+        start=141+(4+slot)*316
+        (exec_lo,exec_hi),(panel_lo,panel_hi),_=rules['daa_after_start']
+        close=start+exec_lo-1
+        last,expiry,quote=w.ordinary_windows(close,clock,post)
+        # PANEL ends exclusively, PostFinalTerms::notice_until accepts last_final_daa itself.
+        need(start+exec_hi<=start+panel_lo<start+panel_hi and start+panel_hi-1<=last<expiry<=quote
+             and (slot or start<=1454<close<start+exec_lo),'incompatible EXEC/PANEL/Final')
+        window=dict(latestExecCloseDaa=close,panelReleaseDaa=start+panel_lo,latestPossibleFinalDaa=last)
+        windows['generation'+str(slot)]=window
+        jobs.append(dict(slot=slot,producer=OWNERS[slot],supplier=slot+4,inputTokens=deepcopy(geo['jobTokenIds']),
+             decodeLimit=2,eligiblePanel=[1,2,3],selectedPanelSeats=1,maximumSourceParentRequests=3,
+             supplierMaxUntilExclusive=quote+1,watchWindow=deepcopy(window)))
+    plan=dict(genesis=native['genesis'],manifestSha256=native['manifestSha256'],consensusParams=native['consensusParamsId'],
+        consensusSchedule=native['consensusScheduleId'],premineTxid=native['premineTxid'],jobs=jobs,feeLimits=fee,
+        liability=liability,money=money,roles=dict(originalWindowBounds=windows),maximumRequestsTotal=3,
+        model=dict(classId=SMOL,capitalBond=0,capitalSompi=principal,registeredCommitteeBonds=[4,5,6,7]))
+    rt.budget(plan)
+    return plan,clock,post
+
+def rows(plan,holders,wallets,treasury_address):
+    payer=w.unique(wallets,'role')['paid-workers-0']
+    need(payer['payerAddress']!=treasury_address and len(set(x['payerAddress'] for x in wallets))==len(wallets),
+         'shared payer')
+    models=[dict(label='model.'+k,stage=k,address=treasury_address if k=='committeeEnrollment' else payer['payerAddress'],
+                 allocationTargetSompi=416625000,feeCapSompi=t.BOOT[k]) for k in provider.FEES]
+    workers=w.worker_requirements(plan,[],wallets,t.worker_amounts(OWNERS),holders=holders)
+    return models,workers

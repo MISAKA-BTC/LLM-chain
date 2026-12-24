@@ -1,0 +1,62 @@
+"""Unsigned checks only. No keys or network."""
+import json
+from pathlib import Path
+from unittest import TestCase
+
+from testnet12_tb1_edge_worker import calendar_check as check
+
+
+class WindowTests(TestCase):
+    def setUp(self):
+        base = Path(check.__file__).parent
+        trial = json.loads((base / 'trial.json').read_bytes())
+        spec = json.loads((base / 'trial-spec.json').read_bytes())
+        self.rules = dict(daa_after_start=trial['successor_windows'], max_shift=15,
+                          blue_after_result=trial['successor'], follow_plan=spec['follow_plan'])
+        self.services = spec['services']
+        self.rows = [(str(i+1), 1060+i, 500+i//2, 0, str(i)) for i in range(600)]
+
+    def run_case(self, busy=(), *, width=16):
+        return check.timing(self.rows, self.rules, self.services, 1000, 500, 15,
+                            busy=busy, cho_daa=500, clock=dict(notice=3799),
+                            post=dict(notice_width_daa=3799-width))
+
+    def test_selected_path(self):
+        result = self.run_case()
+        self.assertEqual(result['status'], 'timingOnly')
+        self.assertFalse(result['signingAuthorized'] or result['launchAuthorized'])
+        self.assertGreaterEqual(result['slackDaa'], 0)
+
+    def test_original_collision(self):
+        self.assertEqual(self.run_case({315,316,317})['status'], 'noOriginal')
+
+    def test_g14_collision(self):
+        self.assertEqual(self.run_case({330,331,332})['status'], 'noG14')
+
+    def test_final_collision(self):
+        self.assertEqual(self.run_case({336,337,338})['status'], 'lateFinal')
+
+    def test_no_extension(self):
+        self.assertEqual(self.run_case(width=8)['status'], 'lateFinal')
+
+    def test_reorg(self):
+        self.rows[301] = (*self.rows[301][:4], 'another-parent')
+        with self.assertRaises(ValueError):
+            self.run_case()
+
+    def test_all_handover_phases(self):
+        for phase in range(5):
+            with self.subTest(phase=phase):
+                rows = [(str(i+1), 1060+i, 500+i//2+(phase+1)//2, 0, str(i)) for i in range(600)]
+                result = check.timing(rows, self.rules, self.services, 1000, 500, 15, busy=(),
+                                      cho_daa=500+phase//2, clock=dict(notice=3799),
+                                      post=dict(notice_width_daa=3783))
+                self.assertEqual(result['phase'], phase)
+                self.assertEqual(result['status'], 'timingOnly')
+
+    def test_fast_daa_cannot_overtake_release(self):
+        self.rows = [(str(i+1), 1060+i, 502+(i+1)//2, 0, str(i)) for i in range(600)]
+        result = check.timing(self.rows, self.rules, self.services, 1000, 500, 15, busy=(),
+                              cho_daa=502, clock=dict(notice=3799), post=dict(notice_width_daa=3783))
+        self.assertEqual(result['status'], 'noFreeze')
+        self.assertFalse(result['launchAuthorized'])

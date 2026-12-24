@@ -6520,3 +6520,13 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - 固定版 4f8172837c0345a22b5f83cb5200ef4bf6b530e6。18:48開始。seat5 kaspad (EVM) 152分08秒、node0 misaka 56分40秒。各8 vCPU、Cargo 4 jobs、Rust 1.93 locked offline release。../edge132/ の prior-1798105633506601000.json、restored0/1、after-4.log、after-all.json 参照。停止した2台は旧RC3の実行物・引数で復帰。開始前 DAA 35106 / Blue 137077、復帰同期後21:26の4台は35163 / 137194、選択ブロック・PALW・UTXO一致、照合中のプロセスと取込は安定。
 - ../edge132/linux-x86_64-candidate/ の build.json と SHA256SUMS。ELF・埋込commit照合後、回収先でも2本ともSHA256一致。kaspad 7e085b5409641cb7150c1084c3e2ffc9751d464ff4fd93aeee615db02079222b、misaka 4a6392277ec624a06fffdca5355789a5a8da1802df55187ef37f13109c8b4f68。
 - 公開未配備。generation.rs の Rules::valid は公開edgeを拒否し、ordinary_edge_supply_at も隔離限定。ordered EXEC回帰、親とworkerの接続、隔離6交代・有償Final、復元検査、公開G1条件の採択と公開用規則接続が残る。診断値で署名せず、初回復旧権とQF1 REVIEW_HOLDを保全。
+
+### 12/24 21:49 JST　有償2 Jobの隔離日程・worker接続、未署名
+
+- Linux回収版4f8172837c、隔離版2da02b39d7以降の差分は運用Python・試験資料・文書。Rust再ビルドなし。edge133/link.jsonは既存CLIと同一依存物でリンクした入力検査器。edge134/jobs.log と plan.log は新規診断genesisに対する実SmolLM2-1.7B資材とBlue、Greenの2件の入力検査。実推論・Claim発行を含まない。
+- scripts/ops/testnet12_tb1_edge_worker に旧隔離workerから、原資引継ぎ、G5開始までの履歴再検査、G14・Final観測、CLIプロセス制御を移植。49件の受理報告、モデル用7件を除く40+2件の原資、ROLE 128+後継スポンサー46の除外と継続ROLE 128を区別。旧版の完全一致Blue時計と旧ID検査が新版を拒否したため、隔離ID・選択親子・実受理・8席の選択時計照会に接続。旧会期の親スクリプトは未対応のまま起動しない。
+- 実economicsはnotice 3799 - notice_width 3783 = 16 DAA。旧試験案のEXEC解放148に対し最後のcloseは147、最後のFinalは163。PANEL解放167が既に遅い。新規隔離案のみEXEC [156,162)、PANEL [162,170)、ROLE [284,316)。edge133の最初の1辺案は受理遅延0の模擬経路でOriginalが入らない。edge134はOriginal [315,318) に修正しG14とFinalにも各3辺を設定。既存契約、Court原期限は維持。初期5段階で各1本の模擬経路を確認し、別の進行比率でPANEL解放を飛び越す場合はnoFreezeとして拒否。
+- ../edge134/replay.py、replay.log。旧run12の5経路×16 shiftについて、既存搬送を考慮した最短配置で旧案80/80 lateFinal、新案80/80 timingOnly。余裕1 DAAが48、2 DAAが32。時間、実再実行負荷、署名、選出、支払の成功を推定しない。epoch・親が異なる過去の実績を合算しない。
+- ../edge134/ の native.log、prepare.log、restart.log、cold と warm の sample.json、funds.json、stopped.json、topology.log。新版実機8台で2回起動し各8 ID、DAA 0・genesis・初期資金一致、停止16/16終了0。起動引数と新版IDの照合は通過。署名・送信なし。この診断DBや鍵を有償に流用しない。
+- 未接続。node 0 の実起動はheartbeat用で --palw-produce が無く、worker_connection._check_source と worker_path.followers の要件を満たさない。nodeの起動と bind_nodes の照合を同じ設定で直す。SourceRequestsOnly（支出0）の専用未使用入力・鍵・Bond・要求ディレクトリを役務、スポンサー、49出力や既存予約と隔離して実際の選択台帳で照合する。単なるargv追記で済ませない。元の費目別上限内で親の初回委任、モデル・wallet、実worker、終了監査を一つの起点に接続する。準備5400秒の1回限りの起点は未使用。無人6交代、有償Claim、G14、Final、再編復元、公開配備・Fenceは未実証。公開署名なし。
+- ../edge134/final-reg.log Python 318件成功。別途 ../edge134/fixture.log 旧会期由来の模擬worker試験122件成功。実台帳受理・実G14判定の代替にしない。
