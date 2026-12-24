@@ -6597,3 +6597,7 @@ edge158/{material,audit}.logでG2の配布はedge153/155/157全て12/12。相互
 edge159 (30619fffd7 + 2da02b39d7) は初回復旧・分割・8台観測DAA153の後、再起動前bindでEADDRINUSE。先行4台と追加4台は正常終了、後続起動0。直後のedge158/port-status.logに127.0.0.1:42800 TIME_WAIT、その後全ポートの排他bind成功。原エラーは番号を含まず同一原因とは断定しない。G2資料交換・Claimまで未到達。再利用不可。公開4台07:08 JST selected DAA35376、Blue137622一致。
 両停止記録照合後の隔離再起動だけ、同じ予算で最大65秒、EADDRINUSEに限って全ポートのbindを再検査。監視、元時刻、許可、プロセス確認を維持し、再利用オプションや他者の停止は使わない。edge160/restart-tests.log 32件成功（実ソケット含む）。
 新しい固定版はc688d8206e、4f850ce336に本修正を統合。Mac隔離node・CLIはedge160/run.sh一括、edge160/candidate/{build.json,probe.log,build.log,resources.jsonl,build.exit,bin,output.json}、完了後に埋込とSHA256の再照合、検査用pinの更新へ。依存グラフを再照合し、対象外の旧中間物577件を未使用確認後整理（edge158/removed.jsonl）。空き13810012160→16545759232 B。DB・鍵・現行成果物は保存。公開Fence・Final未達、公開候補への適用なし。
+
+### 2026-12-25 07:36 JST — Mac隔離版固定と再試行
+5d04e34ae39709784ba0f1f1122bf9d32f7b2bd9、edge160/candidate のnode・CLIビルド終了0、16分47秒。edge160/verified.log、両実行物の埋込40桁・サイズ・SHA256再照合。node 951350df67c394f5d3b7fc8e1b71b2e2a9c7937dd6a6f495761ecda59d48c740、CLI 0e7563fa7529b644dc0aff4de732d704669d9ec24e76634fdebf6cceb57e429c。分割補助は内容に変更なし、a2d690f8c129cf84053e0bf191636e17dd6e8f18694121c30ed51f60ee0fdbae。実行側の候補指定を更新。公開版ではない。
+edge161は新規隔離SmolLM2-1.7B、8台、2 Job合計最大3要求、準備5400秒・全体7200秒（終了余裕45秒）、専用手数料見積5554025 sompi、既存費目上限と監視を維持。目的は8台再起動、G2交換と実経過の比較、そのまま進める場合のみ有償と連続交代を測定。従来の仮想時刻試算で完走を判断しない。実時間の上限を超える場合は新規署名せず停止。
