@@ -131,6 +131,9 @@ class ExchangePace:
         self.generation = 0
         self.last = None
 
+    def opening_limit(self, generation):
+        return self.active[2]+80 if self.generation==generation and hasattr(self,'active') else 0
+
     def before(self, rounds, row, pending, guard, deadline):
         guard()
         n = rounds.generation['generation']

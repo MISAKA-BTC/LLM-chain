@@ -7,6 +7,7 @@ No signing authority or new timer is created here.
 import os
 import time
 from copy import deepcopy
+from testnet12_tb1_exchange_inventory import ExchangeObservation
 
 from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, retained
@@ -141,6 +142,8 @@ class EdgeDrive:
         self.failed = self.seventh = self.finished = False
         self.steps = 0
         self.ready_evidence = ReadyEvidence()
+        self.exchange = ExchangeObservation(root,lambda name,row: retained(self.path/name,canonical(row)))
+        self.exchange_until = 0
         plan = progress.document(root/'funded-plan.json')
         start = observed['row']
         require(start == progress.document(root/'standby/accepted-7.json')['child']
@@ -178,6 +181,17 @@ class EdgeDrive:
         f = self.fleet
         wait_until = None
         observed = getattr(f,'role_observation',None)
+        if observed and observed[0]==point['sink']:
+            def pending():
+                require(not os.path.lexists(self.permit) and f.fleet(synced=True)==point,
+                        'changed parent during material exchange')
+                try:
+                    return f.pending(point) is not None
+                except PendingPropagation:
+                    return True
+            until = self.exchange_until if self.pending is None and not paid else 0
+            self.exchange.observe(observed,point,until,clock=time.monotonic,sleep=time.sleep,
+                                  guard=self.guard,pending=pending)
         if observed and observed[2]['phases'][4] is not None:
             self.ready_evidence.inspect(point, observed, self.path)
         for _ in range(40):
@@ -341,6 +355,7 @@ class EdgeDrive:
                         empty = False
                     if empty:
                         prep.issue(point)
+            self.exchange_until = pace.opening_limit(generation) if generation<=6 else 0
             self.step(tick)
 
 
