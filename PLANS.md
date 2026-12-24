@@ -6482,3 +6482,10 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - build-edge125/obsolete.json に旧診断用metadata 188件の整理を記録（14305927168→15422857216 B）。初回の最終リンク付近で容量監視停止。build-edge126/obsolete.json に置換済み旧中間ライブラリ80件の整理を記録（13720150016→15195230208 B）。現行キャッシュで同条件再開。両ディレクトリはworktreeの兄弟。
 - build-edge126/build.json、split-probe.log（分割試験の依存確認）、build.log、resources.jsonl、output.json、driver.exit。Cargo dev --locked --offline、終了0。再ハッシュ済み。node bd33792517db25bd2b0a7b954054e0f6ce17e97d22de3df5cd3a196124422c2b、CLI 003d6f8fd6f5b47796564a08b6bde67dda2b20aa28672a87cc17e7992811eae2 は埋込commit一致。tb1-isolated-split eea58c57c0d6ee5305cd023ed7283b97df026c7955354658729fd69c018b4ea2 は同時生成、commit埋込なし。
 - 同ビルド依存を用いた分割ツールのrustc --test 2件成功（test.log）。署名なしの既存genesis読取でnative-quote.jsonとdiagnostic-demand.jsonがedge113とバイト一致。診断値の署名禁止。8台の新版実走・再編復元・有償Final・公開用採択はこの結果に含まない。
+
+### 12/24 隔離8台の有償取引と選択時計の接続
+
+- 固定Rust版2da02b39d7。ビルド後のHEAD変更はPLANS.mdのみと確認。事後にHEADを指したコミット検査は旧pinとの不一致で停止した。build-edge126の事前probe.logは分割試験時に上書きされたためsplit-probe.logへ改名。同じpinのbuild-edge125/probe.log、build-edge126のビルド成功・実行物の再ハッシュと実行時commit、edge127/result.logで別途確認。edge127/unsigned-onlyは診断用の新規genesisと再読込のみ。署名・起動には使用しない。
+- 旧有償運転コードが差し替えていたFleetを統合。8台のpool、選択ブロック、直後の子の受理で、設定済みの原本と実取引のID、署名hash、UTXO、種別を照合する。TB1単独時は有償・セットアップ取引を許可しない。スポンサー原資と釣銭の競合検出を維持。旧実装のPairCutsを選択世代に接続し、G5/G6ではjoint受理後のtb1-selected-exec-clock、EXEC受理後のtb1-common-panel-intakeの8台一致を使用。候補Blueが飛んでも実際の親子とDAA、原期限、native dueを照合。旧契約用の固定Blue判定と分離。
+- edge127/first.logの旧fixtureでtransaction欠落を修正。edge127/full.logでPython 18スイート274件成功。署名偽装、予約原資の流用、締切・親・受理の不一致、2 Job重複の模擬試験を含む。pair.log等の途中結果とは合算しない。Rust差分なし。
+- 未実証。旧drive_paidの固定Blue/535件制限と128原資専用の更新処理、旧版のpin、立上げ後の設定、後続Original/G14/Finalの実時計、資金・実台帳の照合および終端監査を現行手順に統合する。BFT停止後の実推論・6交代・4台以上での同一Finalは未確認。

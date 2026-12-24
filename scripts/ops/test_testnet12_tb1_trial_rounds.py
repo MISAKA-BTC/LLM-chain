@@ -47,6 +47,41 @@ class Observations(TestCase):
                 with self.assertRaises(ValueError):
                     inspect()
 
+    def test_reviewed_funding_model_and_paid_original_through_child(self):
+        for tag in ('WALLET01', 'MODEL001', 'FOW1FN01'):
+            with self.subTest(tag=tag):
+                fixture = batches.TrialFleet()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                fleet, module = fixture.fleet, batches.batch
+                tx = batches.transaction(3, tag='MAD2QC03' if tag == 'MODEL001' else tag)
+                if tag == 'WALLET01':
+                    tx.update(payload='', subnetworkId='00'*20, outputs=tx['outputs']*2)
+                tid = module.carrier.transaction_hash(tx, identifier=True)
+                signed = module.carrier.transaction_hash(tx)
+                tx['verboseData'] = dict(transactionId=tid, hash=signed)
+                original = dict(transactionId=tid, signedHash=signed, inputs=module.progress.inputs(tx), tag=tag)
+                for peer in fixture.nodes:
+                    peer.pool = [dict(is_orphan=False, fee=1, transaction=deepcopy(tx))]
+                with self.assertRaises(ValueError):
+                    fleet.pending(fixture.before)
+                fleet.transaction = lambda t: original.copy()
+                fleet.pool_transaction = lambda t: dict(original, signedHash='ee'*64)
+                with self.assertRaises(ValueError):
+                    fleet.pending(fixture.before)
+                fleet.pool_transaction = fleet.transaction
+                request = fleet.pending(fixture.before)
+                point = fixture.child([tx])
+                body = dict(block=fixture.blocks[point['sink']], selected=point)
+                child = fixture.child([])
+                receipts = fleet.receipts(fixture.before, point, request, child)
+                with self.assertRaises(ValueError):
+                    rounds.accepted_records(body, receipts, child)
+                records = rounds.accepted_records(body, receipts, child, transaction=fleet.transaction)
+                self.assertEqual([(k, r['txid']) for k, r in records], [(tag, tid)])
+                with self.assertRaises(ValueError):
+                    rounds.accepted_records(body, receipts, child, transaction=lambda t: dict(original, inputs=[]))
+
     def test_receipt_requires_the_specific_selected_child_and_signed_body(self):
         fixture = batches.TrialFleet()
         self.addCleanup(fixture.doCleanups)
@@ -131,6 +166,68 @@ class Observations(TestCase):
         self.assertEqual(capture.ready, {})
         self.assertEqual(capture.records, [])
 
+    def test_selected_exec_clock_requires_exact_parent_and_unanimous_due(self):
+        point = dict(sink='11'*64, parent='22'*64, blue=151, daa=70, virtual=71)
+        assignment, joint = '33'*64, '44'*64
+        self.fleet.edge_booked = assignment
+        current = self.fleet.edge_current = dict(generation=5, assignment=assignment)
+        capture = SimpleNamespace(point=point, fleet=self.fleet, generation=current, predecessor=None,
+                                  joint_assignment=assignment, joint_block=joint,
+                                  proposal=dict(rounds=dict(EXEC=dict(releaseFromDaa=72,
+                                                vssAndFreezeBlue=[1,2,3,4,5,153]))))
+        row = dict(tip=point['sink'], source=point['parent'], tip_daa=70, preparation=joint,
+                   assignment=assignment, qualification='55'*64, blue=156, daa=71, due=True)
+        rows = [row]*8
+        self.fleet.fleet = lambda synced: point
+        self.fleet._all = lambda read: [read(i) for i in range(8)]
+        def rpc(i, view, key):
+            self.assertEqual((view,key), ('tb1-selected-exec-clock',point['sink']+'/'+joint))
+            return rows[i]
+        def clock():
+            return rounds.RoundCapture.selected_exec_clock(capture,point)
+        with patch.object(rounds, 'read_view', side_effect=rpc):
+            self.assertTrue(clock()['due'])
+            with patch.dict(row, due=False):
+                self.assertFalse(clock()['due'])
+            for bad in (dict(blue=152), dict(source=joint), dict(tip_daa=71), dict(daa=72),
+                        dict(due=1), dict(preparation=point['sink']), dict(assignment=joint)):
+                with patch.dict(row,bad), self.assertRaises(ValueError):
+                    clock()
+            rows[-1] = dict(row,due=1)
+            with self.assertRaises(ValueError):
+                clock()
+            capture.joint_block = None
+            with self.assertRaises(ValueError):
+                clock()
+
+    def test_panel_selected_clock_needs_accepted_close_and_native_floor(self):
+        point = dict(sink='12'*64, parent='22'*64, blue=161, daa=76, virtual=77)
+        assignment, close = '33'*64, '55'*64
+        self.fleet.edge_booked = assignment
+        current = self.fleet.edge_current = dict(generation=6, assignment=assignment)
+        capture = SimpleNamespace(point=point, fleet=self.fleet, generation=current, predecessor=None,
+                                  joint_assignment=assignment, joint_block='44'*64,
+                                  proposal=dict(rounds=dict(PANEL=dict(releaseFromDaa=78,
+                                                vssAndFreezeBlue=[1,2,3,4,5,160]))))
+        edge = dict(blue=169, floor=160, daa=77, due=True)
+        row = dict(tip=point['sink'], tip_daa=76, close=close, committed_root='66'*64, policy='77'*64,
+                   assignments=None, review_daa=77, edge=edge, target_blue=169)
+        self.fleet.fleet = lambda synced: point
+        self.fleet._all = lambda read: [read(i) for i in range(8)]
+        def rpc(i, view, key):
+            self.assertEqual((view,key), ('tb1-common-panel-intake',point['sink']+'/'+close+'/77'))
+            return row
+        def clock():
+            return rounds.RoundCapture.selected_panel_clock(capture,point,close)
+        with patch.object(rounds, 'read_view', side_effect=rpc):
+            self.assertTrue(clock()['due'])
+            with patch.dict(edge,due=False), patch.dict(row,target_blue=160):
+                self.assertFalse(clock()['due'])
+            for bad in (dict(edge=None), dict(review_daa=76), dict(close=point['sink']),
+                        dict(target_blue=160), dict(edge=dict(edge,floor=159)), dict(assignments=[])):
+                with patch.dict(row,bad), self.assertRaises(ValueError):
+                    clock()
+
     def test_joint_binds_both_observations_and_all_eight_peers(self):
         point = dict(sink='ba'*64, blue=152)
         capture = rounds.RoundCapture(self.fleet, self.tmp, b'', self.plan, dict(sink='a0'*64),
@@ -155,6 +252,7 @@ class Observations(TestCase):
         with patch.dict(replies[-1], point='dd'*64), self.assertRaises(ValueError):
             capture.joint(self.gen, point, txid, block)
         capture.joint(self.gen, point, txid, block)
+        self.assertEqual((capture.joint_assignment,capture.joint_block),(joint['plan'],joint['block']))
         self.assertEqual(rounds.document(self.tmp/'generation-1-joint.json')['joint'], joint)
 
     def test_certificate_receipt_at_the_service_boundary_keeps_the_parent_committee(self):

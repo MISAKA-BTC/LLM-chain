@@ -10,12 +10,12 @@ from testnet12_public_fence_preflight import require
 import testnet12_tb1_isolated_publication as publication
 import testnet12_selected_carrier as carrier
 import testnet12_tb1_trial_edge as edge
-from testnet12_tb1_trial_fleet import _transaction, verify_selected_body
+from testnet12_tb1_trial_fleet import _transaction, reviewed, verify_selected_body
 from testnet12_tb1_trial_vss import ready_snapshot
 from testnet12_tb1_trial_progress import document
 
 
-def accepted_records(body, receipts, child):
+def accepted_records(body, receipts, child, transaction=_transaction):
     """Use only the actual contents accepted by the direct selected child."""
     point = body['selected']
     block = verify_selected_body(body['block'], point)
@@ -37,7 +37,7 @@ def accepted_records(body, receipts, child):
             'different transaction acceptance')
     result = []
     for tx in block['transactions'][1:]:
-        wire = _transaction(tx)
+        wire = reviewed(tx, transaction)
         tid = wire['transactionId']
         row = accepted[tid]
         claim = row['receipt']
@@ -96,6 +96,7 @@ class RoundCapture:
         self.predecessor = self.certified = None
         self.fleet.edge_current = self.fleet.edge_joint = self.fleet.edge_expected = None
         self.certified_view = None
+        self.joint_assignment = self.joint_block = None
         self.arm_role_freeze()
 
     def arm_role_freeze(self):
@@ -129,6 +130,59 @@ class RoundCapture:
             data['preview'] = preview[1]
         self.save(current['generation'], 'joint', data)
         self.fleet.edge_joint = None
+        self.joint_assignment, self.joint_block = current['assignment'], joint['block']
+
+    def selected_exec_clock(self, point):
+        """Query only after observe() confirmed the joint in its direct child."""
+        require(self.point == point and self.fleet.edge_current == self.generation
+                and self.generation['generation'] in (5, 6) and self.predecessor is None
+                and self.joint_assignment == self.generation['assignment'] == self.fleet.edge_booked
+                and self.joint_block and self.joint_block != point['sink'], 'missing paid selected joint')
+        key = point['sink'] + '/' + self.joint_block
+        epochs = tuple(self.fleet.epochs)
+        rows = self.fleet._all(lambda p: read_view(p, 'tb1-selected-exec-clock', key))
+        from testnet12_public_fence_preflight import digest64, uint
+        require(len(rows) == 8 and self.fleet.fleet(synced=True) == point
+                and epochs == tuple(self.fleet.epochs) and len(set(self.fleet.ids)) == 8
+                and all(canonical(r) == canonical(rows[0]) for r in rows), 'divergent selected EXEC clock')
+        r = rows[0]
+        window = self.proposal['rounds']['EXEC']
+        require(r['tip'] == point['sink'] and r['source'] == point['parent']
+                and r['preparation'] == self.joint_block and r['assignment'] == self.joint_assignment
+                and digest64(r['qualification']) and uint(r['tip_daa']) and r['tip_daa'] == point['daa']
+                and uint(r['blue']) and r['blue'] > point['blue'] and uint(r['daa'])
+                and r['daa'] == point['virtual'] < window['releaseFromDaa']
+                and type(r['due']) is bool and (not r['due'] or r['blue'] >= window['vssAndFreezeBlue'][5]),
+                'foreign or expired selected EXEC clock')
+        return r
+
+    def selected_panel_clock(self, point, close):
+        """Observe the native PANEL intake of this accepted EXEC. Never request a signature."""
+        from testnet12_public_fence_preflight import digest64, uint
+        require(self.point == point and self.fleet.edge_current == self.generation
+                and self.generation['generation'] in (5, 6) and self.predecessor is None
+                and self.joint_assignment == self.generation['assignment'] == self.fleet.edge_booked
+                and digest64(self.joint_block) and digest64(close)
+                and close not in (self.joint_block, point['sink']), 'missing selected EXEC receipt')
+        key = f"{point['sink']}/{close}/{point['virtual']}"
+        epochs = tuple(self.fleet.epochs)
+        rows = self.fleet._all(lambda p: read_view(p, 'tb1-common-panel-intake', key))
+        require(len(rows) == 8 and self.fleet.fleet(synced=True) == point
+                and epochs == tuple(self.fleet.epochs) and len(set(self.fleet.ids)) == 8
+                and all(canonical(r) == canonical(rows[0]) for r in rows), 'divergent selected PANEL clock')
+        r = rows[0]
+        window = self.proposal['rounds']['PANEL']
+        edge = r.get('edge')
+        require(edge and r['tip'] == point['sink'] and r['close'] == close and r['assignments'] is None
+                and digest64(r['committed_root']) and digest64(r['policy']) and uint(r['tip_daa'])
+                and r['tip_daa'] == point['daa'] and uint(r['review_daa']) and uint(edge['daa'])
+                and r['review_daa'] == edge['daa'] == point['virtual'] < window['releaseFromDaa']
+                and uint(edge['blue']) and edge['blue'] > point['blue'] and type(edge['due']) is bool
+                and uint(edge['floor']) and edge['floor'] == window['vssAndFreezeBlue'][5]
+                and (not edge['due'] or edge['blue'] >= edge['floor'])
+                and uint(r['target_blue']) and r['target_blue'] == (edge['blue'] if edge['due'] else edge['floor']),
+                'foreign or expired selected PANEL clock')
+        return edge
 
     def accept_certificate(self, point, view, record):
         # The committee reflects inclusion at the parent. Its direct child
@@ -161,7 +215,8 @@ class RoundCapture:
         if receipts is not None:
             body = document(self.directory / f"body-{self.point['blue']}.json")
             require(body['selected'] == self.point, 'receipt for different point')
-            records = accepted_records(body, receipts, point)
+            transaction = getattr(self.fleet, 'transaction', _transaction)
+            records = accepted_records(body, receipts, point, transaction=transaction)
             sponsor = getattr(self.fleet,'sponsor_audit',None)
             for index,(tag, record) in enumerate(records,1):
                 report = None
@@ -180,7 +235,7 @@ class RoundCapture:
                     self.save(number, 'booking', dict(selected=point, booking=report, record=record))
                 if sponsor is not None:
                     tx = body['block']['transactions'][index]
-                    sponsor.settle(tx,_transaction(tx),point,report)
+                    sponsor.settle(tx,reviewed(tx, transaction),point,report)
                 if tag in ('TB1JRD02', 'TB1JRD03'):
                     require((tag == 'TB1JRD03') == bool(self.fleet.edge_current), 'wrong joint version')
                     self.joint(current, point, record['txid'], body['block'])
@@ -216,6 +271,7 @@ class RoundCapture:
                     and previous['successor']['assignment'] == current['assignment']
                     and current['startBlock'] == point['sink'], 'unexpected generation change')
             self.predecessor, self.certified = self.certified, None
+            self.joint_assignment = self.joint_block = None
         else:
             require(current['assignment'] == previous['assignment'], 'assignment changed within generation')
             require(self.predecessor is None, 'missing successor start receipt')

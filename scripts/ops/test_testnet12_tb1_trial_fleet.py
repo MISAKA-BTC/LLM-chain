@@ -90,6 +90,34 @@ class TrialFleet(TestCase):
         with self.assertRaisesRegex(ValueError, 'import epoch'):
             self.fleet.fleet()
 
+    def test_paid_pool_cannot_consume_sponsor_origins_or_change(self):
+        from testnet12_tb1_edge_audit import SponsorAudit
+        packets = [entry(3, tag='TB1RPL01')]
+        tx = packets[0]['transaction']
+        source = tx['inputs'][0]['previousOutpoint']
+        inventory = {2: dict(authorized_sources=[dict(source, index=i) for i in range(46)])}
+        sponsor = self.fleet.sponsor_audit = SponsorAudit(inventory, None)
+        for node in self.nodes:
+            node.pool = deepcopy(packets)
+        archive = {}
+        def refresh():
+            row = batch._transaction(tx, tags=batch.PAID_TAGS)
+            archive[row['transactionId']] = row
+        self.fleet.refresh_paid = refresh
+        self.fleet.pool_transaction = lambda t: archive[t['verboseData']['transactionId']]
+        with self.assertRaisesRegex(ValueError, 'unapproved sponsor'):
+            self.fleet.pending(self.before)
+        self.assertEqual(len(archive), 1)
+        self.assertFalse(sponsor.accepted)
+        other = entry(47, tag='TB1RPL01')
+        tx = other['transaction']
+        for node in self.nodes:
+            node.pool = [deepcopy(other)]
+        self.assertEqual(len(self.fleet.pending(self.before)['transactions']), 1)
+        sponsor.protected.update(trial.inputs(tx))
+        with self.assertRaisesRegex(ValueError, 'unapproved sponsor'):
+            self.fleet.pending(self.before)
+
     def test_missing_hub_arrival_and_partial_leaf_propagation(self):
         self.nodes[0].pool.pop()
         with self.assertRaises(batch.PendingPropagation):

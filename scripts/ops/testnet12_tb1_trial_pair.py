@@ -1,0 +1,355 @@
+"""Two selected, consecutive independent Jobs on one guarded eight-peer trial.
+
+A worker can be ready after its generation. Never infer later authority from
+a submitted carrier or treat a permit, pool entry, or inclusion as acceptance.
+"""
+from copy import deepcopy
+import time
+
+from testnet12_tb1_trial_paid import PAID, CLOSE, PaidCuts, cut_at, packet_rows
+from testnet12_tb1_trial_fleet import _transaction, carrier
+from testnet12_tb1_trial_pass import advance_pass, PROPAGATION_SECONDS
+from testnet12_public_fence_preflight import require, digest64, uint
+
+# common_role.rs::requires_singleton for tags admitted by trial_fleet.
+SINGLETON = frozenset('TB1RCV03 TB1KEY02 TB1CHO01 TB1CRF01 TB1HCR01 TB1EBK01 TB1JRD03 TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01'.split())
+
+
+class PairCuts:
+    def __init__(self, fleet, jobs):
+        first, second = jobs
+        require(first is not second and uint(first.generation) and first.generation > 0
+                and uint(second.generation) and second.generation == first.generation+1
+                and first.started == second.started and 0 < first.started <= time.monotonic(),
+                'expected two independent consecutive workers in one session')
+        self.f = fleet
+        self.jobs = {j.generation:j for j in (first,second)}
+        self.cuts = {g:PaidCuts(fleet, g, stage_at=j.stage_at, review=j.review, attach=False)
+                     for g,j in self.jobs.items()}
+        self.end = first.started + 7200 - 45
+        self.live, self.archive, self.spent = {}, {}, set()
+        self.reserved = set()
+        self.pending, self.settled, self.failed = {}, set(), False
+        self.last_generation = 0
+        require('transaction' not in vars(fleet) and not hasattr(fleet,'refresh_paid'),
+                'fleet already has a paid dispatcher')
+        fleet.transaction, fleet.pool_transaction = self.transaction, self.pool_transaction
+
+    @property
+    def complete(self):
+        return not self.failed and not self.pending and all(c.complete for c in self.cuts.values())
+
+    def guard(self):
+        require(not self.failed and time.monotonic() < self.end, 'paid session exhausted or sealed')
+        for job in self.jobs.values():
+            job.guard()
+
+    def transaction(self, tx):
+        if carrier.raw(tx['payload'])[:8].decode('ascii') not in PAID:
+            return _transaction(tx)
+        row = _transaction(tx, tags=PAID)
+        require(self.archive.get(row['transactionId']) == row, 'unreviewed or changed paid original')
+        return row
+
+    def pool_transaction(self, tx):
+        row = self.transaction(tx)
+        require(row['tag'] in PAID or self.reserved.isdisjoint(row['inputs']), 'holder spends reserved paid input')
+        require(row['tag'] not in PAID or self.live.get(row['transactionId']) == row,
+                'paid group belongs to another parent')
+        return row
+
+    def _due(self, rounds, point):
+        g = rounds.generation['generation']
+        require(rounds.point == point and uint(g) and g >= self.last_generation, 'stale selected generation')
+        self.last_generation = g
+        active = self.cuts.get(g) if rounds.predecessor is None else None
+        exact = self.expected_clock = None
+        if active:
+            current = rounds.generation['assignment']
+            require(digest64(current) and active.assignment in (None,current)
+                    and all(other.assignment != current for other in self.cuts.values() if other is not active),
+                    'changed or repeated paid assignment')
+            active.assignment = current
+            selected = getattr(self.f, 'edge_current', None)
+            if selected:
+                require(selected == rounds.generation, 'changed selected committee')
+                purpose = None
+                if getattr(rounds,'joint_assignment',None) == current:
+                    if 'EXEC' not in active.attempted:
+                        clock = rounds.selected_exec_clock(point)
+                        if clock['due']:
+                            self.expected_clock = (clock['blue'], clock['daa'])
+                            purpose = 'EXEC'
+                    elif active.exec_close and 'PANEL' not in active.attempted:
+                        clock = rounds.selected_panel_clock(point, active.exec_close)
+                        if clock['due']:
+                            self.expected_clock = (clock['blue'], clock['daa'])
+                            purpose = 'PANEL'
+            else:
+                require('edge_commitments' not in self.f.after.get('tb1Generation',{}).get('rules',{}),
+                        'missing selected service calendar')
+                purpose = cut_at(point,rounds.proposal['rounds'])
+            if purpose:
+                require(getattr(rounds,"joint_assignment",None) == current, 'missing selected joint Ready')
+                require(purpose not in active.attempted and
+                        (purpose != 'PANEL' or (active.exec_close and 'Original' in active.done)),
+                        'repeated close or missing current Original')
+                exact = (g,purpose)
+        options = [exact] if exact else []
+        for n,c in self.cuts.items():
+            if c.assignment is None:
+                continue
+            for prior, purpose in (('EXEC','Original'),('PANEL','G14'),('G14','Final')):
+                if prior not in c.done or purpose in c.attempted:
+                    continue
+                if purpose == 'Original' and (c is not active or
+                        ('PANEL' in c.attempted or exact == (n,'PANEL') if getattr(self.f,'edge_current',None)
+                         else point['blue']+1 >= rounds.proposal['rounds']['PANEL']['vssAndFreezeBlue'][5])):
+                    continue
+                options.append((n,purpose))
+        return exact, options
+
+    def advance(self, directory, path, before, *, rounds, proposal, tick, guard):
+        try:
+            self.guard()
+            return self._advance(directory, path, before, rounds, proposal, tick, guard)
+        except Exception:
+            self.failed = True
+            raise
+        finally:
+            self.live = {}
+            if hasattr(self.f,'refresh_paid'):
+                del self.f.refresh_paid
+
+    def _advance(self, directory, path, before, rounds, proposal, tick, guard):
+        require(not self.pending or set(self.pending)=={before['sink']}, 'missing preceding paid receipt')
+        exact, options = self._due(rounds,before)
+        until = time.monotonic()+PROPAGATION_SECONDS
+        candidates = {}
+        role = getattr(self.f,'role_freeze_cut',None)
+        role_edge = role is not None and before['blue']+1 == role[0]
+        if getattr(self.f, 'edge_current', None):
+            from testnet12_tb1_trial_edge import freeze_required
+            role_edge = freeze_required(self.f,before)
+            require(not (exact and role_edge), 'competing selected paid and ROLE closes')
+        def check():
+            guard()
+            self.guard()
+
+        def refresh():
+            # Called on the main thread before Fleet reads the pools, including
+            # the late-arrival branch of an already revocable empty permit.
+            for key in options:
+                n,purpose = key
+                c = self.cuts[n]
+                stage = deepcopy(c.stage_at(purpose,deepcopy(before)))
+                if key in candidates:
+                    require(stage == candidates[key][0], 'paid stage changed or withdrawn')
+                    continue
+                if stage is None:
+                    continue
+                rows, ref = packet_rows(stage,purpose,before,self.f.after['genesis'],c.exec_close,c.job_ref)
+                if purpose == 'Original':
+                    require(all(x.job_ref is None or (ref[:64] != x.job_ref[:64] and ref[64:96] != x.job_ref[64:96]
+                                and ref[-64:] != x.job_ref[-64:]) for x in self.cuts.values()),
+                            'reused job claim, attempt or reservation')
+                inputs = {k for row in rows.values() for k in row['inputs']}
+                require(self.archive.keys().isdisjoint(rows) and self.reserved.isdisjoint(inputs)
+                        and self.spent.isdisjoint(inputs), 'reused paid member or fee source')
+                sponsor = getattr(self.f, 'sponsor_audit', None)
+                require(sponsor is None or sponsor.protected.isdisjoint(inputs), 'paid group spends sponsor funds')
+                require(c.review(purpose,deepcopy(before),deepcopy(stage)) is True, 'paid review failed')
+                self.archive.update(rows)
+                self.live.update(rows)
+                self.reserved.update(inputs)
+                candidates[key] = stage,rows,ref
+
+        self.f.refresh_paid = refresh
+
+        def covered(rows, ids):
+            # Validate full groups without changing native selection order.
+            chosen = {}
+            paid = {k for k in ids if rows[k]['tag'] in PAID}
+            require(len(ids)==1 or not any(rows[k]['tag'] in SINGLETON for k in ids),
+                    'singleton mixed with paid group')
+            for key,(_,members,_) in candidates.items():
+                if not members.keys().isdisjoint(paid):
+                    require(members.keys() <= paid and all(rows[k]==r for k,r in members.items()),
+                            'partial paid group or changed witness')
+                    chosen[key] = members
+                    paid.difference_update(members)
+            require(not paid and len(chosen) <= 1, 'unbound selection or competing paid primaries')
+            return chosen
+
+        def checked(point):
+            if point != before:
+                require(not candidates and not exact, 'parent changed during paid pass')
+                self.f.refresh_paid = lambda: None
+                return proposal(point)
+            while True:
+                check()
+                require(self.f.fleet(synced=True)==point, 'paid parent moved')
+                refresh()
+                if not exact or exact in candidates:
+                    request, selected = proposal(point,paid=True)
+                    if not request and not exact and not candidates:
+                        return None
+                    if request:
+                        rows = {r['transactionId']:r for r in request['transactions']}
+                        require(selected and all(k in rows and rows[k]['signedHash']==h for k,h in selected.items()),
+                                'native template changed')
+                        require(not (any(r['tag']=='TB1KEY02' for r in rows.values()) and
+                                     any(r['tag'] in PAID for r in rows.values())),
+                                'mixed ROLE key choice cannot be downgraded')
+                        chosen = covered(rows,selected)
+                        if role_edge and rows[request['transactionId']]['tag'] != 'TB1CRF01':
+                            # The exact singleton keeps its original bounded wait, no paid override.
+                            return None
+                        if not exact or exact in chosen:
+                            refresh()
+                            if exact:
+                                request['transactionId'] = next(k for k,r in chosen[exact].items() if r['tag']==CLOSE[exact[1]])
+                            require(request['transactionId'] in selected and self.f.fleet(synced=True)==point,
+                                    'anchor not selected or parent moved')
+                            return request
+                if time.monotonic() >= until:
+                    raise TimeoutError('missing required worker or complete native template on exact paid edge')
+                time.sleep(.05)
+
+        child, req = advance_pass(self.f,directory,path,before,proposal=checked,tick=tick,guard=check)
+        if self.expected_clock is not None:
+            require(req and child['parent'] == before['sink']
+                    and (child['blue'], child['daa']) == self.expected_clock, 'different selected paid edge')
+        if req:
+            result = self.f.inclusion(before,child,req)
+            rows = {r['transactionId']:r for r in req['transactions']}
+            chosen = covered(rows,result['included'])
+            require(not exact or exact in chosen, 'missing mandatory paid close')
+            for k in result['included']:
+                inputs = rows[k]['inputs']
+                require(self.spent.isdisjoint(inputs), 'repeated selected input')
+                self.spent.update(inputs)
+            if chosen:
+                self.pending[child['sink']] = (deepcopy(child),deepcopy(result),tuple(chosen))
+                for key,members in chosen.items():
+                    n,purpose = key
+                    c = self.cuts[n]
+                    c.attempted.add(purpose)
+                    c.edges[child['sink']] = purpose,members,deepcopy(child),candidates[key][2]
+        else:
+            require(not exact, 'empty mandatory paid edge')
+        return child,req
+
+    def accepted(self, block, child, result):
+        try:
+            self.guard()
+            self._accepted(block,child,result)
+        except Exception:
+            self.failed = True
+            raise
+
+    def _accepted(self, block, child, result):
+        sink = block['sink']
+        require(sink == result['includedBlock'] == child['parent'] and sink not in self.settled,
+                'different or repeated direct receipt')
+        if sink not in self.pending:
+            require(self.archive.keys().isdisjoint(result['included']), 'untracked paid receipt')
+            return
+        original, inclusion, keys = self.pending[sink]
+        require(block==original and all(result[k]==v for k,v in inclusion.items())
+                and child['blue']>block['blue'] and child['daa']>=block['daa'] and self.f.fleet(synced=True)==child,
+                'changed paid inclusion, child or peer count')
+        rows = {r['transactionId']:r for r in result['transactions']}
+        require(len(rows)==len(result['transactions']) and set(result['included']) <= rows.keys(),
+                'duplicate or missing receipt row')
+        isolated = {}
+        for key in keys:
+            n,purpose = key
+            members = self.cuts[n].edges[sink][1]
+            ids = [k for k in result['included'] if k in members]
+            require(set(ids)==members.keys() and all(rows[k]['state']=='Accepted'
+                    and rows[k]['signedHash']==members[k]['signedHash']==rows[k]['receipt']['signedHash']
+                    and rows[k]['receipt']['transactionId']==k and rows[k]['receipt']['parent']==sink
+                    and rows[k]['receipt']['sources']==[sink]
+                    and rows[k]['receipt']['acceptingBlock']==child['sink']
+                    and rows[k]['receipt']['acceptingDaa']==child['daa'] for k in ids), 'unconfirmed paid group')
+            isolated[key] = dict(result,included=ids,notIncluded=[],transactions=[rows[k] for k in ids])
+        # An ambiguous external reconciliation is terminal. Never retry a partial commit.
+        self.settled.add(sink)
+        for (n,purpose),receipt in isolated.items():
+            require(self.jobs[n].reconcile(deepcopy(block),deepcopy(child),deepcopy(receipt)) is True,
+                    'unreconciled paid accounting')
+            self.cuts[n].accepted(receipt,child)
+        del self.pending[sink]
+
+
+class PaidSession:
+    """Hold the original session budget while waiting for the actual first authority."""
+    def __init__(self, fleet, supervisor):
+        self.f = fleet
+        self.owner = supervisor
+        self.first = supervisor.generation
+        self.started = supervisor.started
+        require(uint(self.first) and self.first > 0 and 0 < self.started <= time.monotonic(), 'invalid paid start')
+        self.pair = None
+        self.sealed = False
+
+    @property
+    def complete(self):
+        return not self.sealed and self.pair is not None and self.pair.complete
+
+    def guard(self):
+        require(not self.sealed and self.started == self.owner.started and self.first == self.owner.generation
+                and time.monotonic() < self.started + 7200 - 45, 'expired or changed paid start')
+        require(self.owner.guard() is True, 'shared supervisor refused')
+
+    def _bind(self, rounds, point):
+        current = rounds.generation
+        require(rounds.point == point and self.f.fleet(synced=True) == point
+                and rounds.committee['currentGeneration'] == current and rounds.committee['selectedTip'] == point['sink']
+                and rounds.committee['selectedTipBlueScore'] == point['blue'] and rounds.committee['nowDaa'] == point['daa']
+                and current['keysRegistered']==4 and current['stage']=='AwaitingRoleFreeze'
+                and current['signingAuthorized'] is False and digest64(current['assignment'])
+                and digest64(current['authority']) and current['authority'] != current['assignment']
+                and digest64(current['startBlock']), 'first paid generation lacks its direct accepting child')
+        plan = rounds.proposal['rounds']['EXEC']
+        window = current['execWindow']
+        require(window['jointReadyBlock'] is None and window['freezeBlue'] == plan['vssAndFreezeBlue'][5]
+                and (getattr(self.f,'edge_current',None) == current or point['blue'] < window['freezeBlue'])
+                and point['virtual'] < window['releaseFromDaa'] == plan['releaseFromDaa'],
+                'first paid EXEC cut already missed or changed')
+        if not self.owner.at_cut(rounds,deepcopy(point)):
+            return
+        pinned = deepcopy(current)
+        observer = self.owner.bind(rounds,deepcopy(point))
+        self.guard()
+        jobs = tuple(observer.jobs)
+        require(len(jobs)==2 and jobs[0].generation == self.first and jobs[0].started == self.started
+                and self.f.fleet(synced=True)==point and rounds.generation == pinned,
+                'changed view, session budget or worker binding')
+        self.pair = PairCuts(self.f,jobs)
+        self.pair.cuts[self.first].assignment = pinned['assignment']
+
+    def advance(self, directory, path, before, *, rounds, proposal, tick, guard):
+        try:
+            self.guard()
+            if self.pair is None:
+                n = rounds.generation['generation']
+                require(n <= self.first, 'missed initial authorized generation')
+                if hasattr(self.owner,'first_child'):
+                    require(n==self.first and rounds.predecessor is None, 'lost the accepted generation')
+                if n == self.first and rounds.predecessor is None:
+                    self._bind(rounds,before)
+            def checked():
+                guard()
+                self.guard()
+            if self.pair is None:
+                return advance_pass(self.f,directory,path,before,proposal=proposal,tick=tick,guard=checked)
+            return self.pair.advance(directory,path,before,rounds=rounds,proposal=proposal,tick=tick,guard=checked)
+        except Exception:
+            self.sealed = True
+            raise
+
+    def accepted(self, block, child, result):
+        if self.pair is not None:
+            self.pair.accepted(block,child,result)

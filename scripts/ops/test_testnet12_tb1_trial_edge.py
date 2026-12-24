@@ -40,7 +40,7 @@ class Edge(TestCase):
                         handoverTransaction=key(9).hex(), rulesId=key(20).hex(), paidFailed=False, role=lane,
                         nextRole=dict(blue=23, daa=14, status='TimingOnly'), jointCandidate=None,
                         paid=dict(exec=deepcopy(lane), panel=dict(lane, round=key(21).hex())))
-        self.group = SimpleNamespace(edge_current=self.current, edge_booked=self.current['assignment'],
+        self.group = SimpleNamespace(transaction=fleet._transaction, edge_current=self.current, edge_booked=self.current['assignment'],
                                      after=dict(tb1Generation=dict(id=self.row['rulesId'])),
                                      _all=lambda read:[self.row]*8, fleet=lambda synced:self.point)
 

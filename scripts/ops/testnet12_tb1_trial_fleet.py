@@ -59,7 +59,7 @@ def check_generation_clock(point, committee):
         require(selected >= max(start, deadline), 'premature successor start review')
 
 
-def _transaction(tx):
+def _transaction(tx, *, tags=TAGS):
     txid = carrier.transaction_hash(tx, identifier=True)
     signed = carrier.transaction_hash(tx)
     meta = tx['verboseData']
@@ -70,7 +70,7 @@ def _transaction(tx):
     if tag == 'TB1RDY03':
         require(progress.is_ready(tx), 'expected common Ready carrier')
     keys = progress.inputs(tx)
-    require(tx['subnetworkId'] == LIFECYCLE and tag in TAGS and keys and len(set(keys)) == len(keys)
+    require(tx['subnetworkId'] == LIFECYCLE and tag in tags and keys and len(set(keys)) == len(keys)
             and all(entry['signatureScript'] for entry in tx['inputs']), 'expected signed isolated TB1 carrier')
     row = dict(transactionId=txid, signedHash=signed, inputs=keys, tag=tag)
     if tag in ('TB1EBK01', 'TB1JRD03'):
@@ -95,12 +95,43 @@ def verify_selected_body(body, point):
     return body
 
 
-def _pool(peer, sponsor=None):
+PAID_TAGS = frozenset(('TB1EXC01 FOW1MP01 TB1PAY01 TB1PNC01 TB1ORG01 MOE2REF1 MOE2REF2 '
+                       'FOW1PR01 G14SUP02 TB1RPL01 G14LOT01 FOW1FN01 TB1QFW01').split())
+
+
+MODEL_PREFIXES = (bytes.fromhex('0100af0100'), bytes.fromhex('01008c'), b'MAD2AU01', b'MAD2BD01',
+                  b'MAD2PR02', b'MAD2HX01', b'MAD2QC03')
+
+
+def reviewed(tx, transaction):
+    """An attached private lane authenticates originals. Recheck the wire independently."""
+    if transaction is _transaction:
+        return _transaction(tx)
+    row = transaction(tx)
+    tag = row['tag']
+    if tag in ('WALLET01', 'MODEL001'):
+        wallet = tag == 'WALLET01'
+        tid = carrier.transaction_hash(tx, identifier=True)
+        signed = carrier.transaction_hash(tx)
+        keys = progress.inputs(tx)
+        require(tx['subnetworkId'] == ('00'*20 if wallet else LIFECYCLE)
+                and len(tx['outputs']) == (2 if wallet else 1)
+                and (tx['payload'] == '' if wallet else carrier.raw(tx['payload']).startswith(MODEL_PREFIXES))
+                and len(keys) == 1 and tx['inputs'][0]['signatureScript']
+                and tx['verboseData']['transactionId'] == tid and tx['verboseData']['hash'] == signed
+                and row == dict(transactionId=tid, signedHash=signed, inputs=keys, tag=tag),
+                'different setup transaction')
+    else:
+        require(row == _transaction(tx, tags=TAGS | PAID_TAGS), 'different reviewed transaction')
+    return row
+
+
+def _pool(peer, sponsor=None, transaction=_transaction):
     entries = peer.call('getMempoolEntries', dict(includeOrphanPool=True, filterTransactionPool=False))['mempoolEntries']
     result = {}
     for entry in entries:
         require(progress.non_orphan(entry), 'orphan or ambiguous mempool entry')
-        row = _transaction(entry['transaction'])
+        row = reviewed(entry['transaction'], transaction)
         if sponsor is not None:
             sponsor.inspect(entry['transaction'],row)
         txid = row['transactionId']
@@ -127,6 +158,8 @@ class _ReceiptReads:
 
 
 class Fleet:
+    transaction = staticmethod(_transaction)
+
     def __init__(self, peers, after, ids, logs, origin, check):
         require(after['network'] == 'devnet-1' and digest64(after['genesis']) and after['genesis'] != tb.GENESIS
                 and after['build']['privateIntegrationConfig'] is True and after['build']['privateIntegrationClock'] is True
@@ -227,8 +260,10 @@ class Fleet:
         sponsor = getattr(self,'sponsor_audit',None)
         # The hub alone reads the native journal. Other observers must return
         # the same full transaction hashes before a permit can be issued.
-        pools = self._all(_pool if sponsor is None else
-                          lambda peer: _pool(peer,sponsor if peer is self.peers[0] else None))
+        if hasattr(self, 'refresh_paid'):
+            self.refresh_paid()
+        inspect = getattr(self, 'pool_transaction', self.transaction)
+        pools = self._all(lambda peer: _pool(peer, sponsor if peer is self.peers[0] else None, inspect))
         seen, spent = {}, set()
         for pool in pools:
             for txid, row in pool.items():
@@ -313,7 +348,7 @@ class Fleet:
             else:
                 require(request['transactionId'] in included, 'permit transaction absent')
             for tx in txs[1:]:
-                row = _transaction(tx)
+                row = reviewed(tx, self.transaction)
                 require(planned.get(row['transactionId']) == row, 'unexpected or changed TB1 carrier')
             result = dict(included=included, notIncluded=sorted(planned.keys()-set(included)), includedBlock=child['sink'],
                           matchingSyncedPeers=NODES, resendAuthorized=False)
