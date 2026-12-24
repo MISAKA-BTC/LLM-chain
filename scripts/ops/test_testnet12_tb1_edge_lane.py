@@ -63,6 +63,20 @@ class Test(unittest.TestCase):
         self.assertIs(self.f.transaction,lane._transaction)
         self.assertEqual(len(self.l.spent),56)
         with self.assertRaises(ValueError):self.l.detach()
+    def test_cli_review_follows_accepting_child(self):
+        self.waves()
+        self.assertTrue(self.l.review_ready(self.row))
+        for stage in lane.GROUPS:
+            self.step(self.packet(stage))
+            cut=self.row
+            self.assertFalse(self.l.review_ready(cut))
+            with self.assertRaises(ValueError):
+                self.l.review_ready(dict(cut,sink=h(5000)))
+            self.row=dict(cut,blue=cut['blue']+1,parent=cut['sink'],sink=h(cut['blue']+1))
+            with self.assertRaises(ValueError):
+                self.l.review_ready(dict(self.row,parent=h(5000)))
+            self.assertTrue(self.l.review_ready(self.row))
+
     def test_partial(self):
         self.waves()
         self.step(self.packet('binding'))

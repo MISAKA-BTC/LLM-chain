@@ -6558,3 +6558,6 @@ e76d35354c の起動処理、Mac 2da02b39d7。許可済みの今回限りの準�
 
 ### 2026-12-25 00:43 JST — edge143/145 予約競合とモデル取引の保存Mass
 4c4d5061c7、隔離2da02b39d7。資料要求専用のbond 4出力26（支出不可）を競合予約へも誤算入。edge135/retry4/selected_inputs.pyで専用出力の同一性と重複禁止を維持し、開始時の実予約から分離。edge144/source.log、wallet.log、check.log。edge145で8台再起動と初期49件の受理を確認。Blue436、DAA217でbinding後のpool照合に失敗し8台正常終了。Claim/G14未達。CLI原本のmass=0に対しvirtual_processorはstorage_massを設定する。隔離モデル取引の同一スクリプト1入1出に限り、元原本と取引IDを保全し、支払原資からMassを決定して送信前に完全hashを固定する。edge146/replay.log（実原本10,000,000→9,588,150、Mass 17,181）、model.log（19件）。実際のpoolとの一致は再試行で確認。合意変更なし。
+
+### 2026-12-25 01:17 JST — edge147 モデル登録受理と親状態の参照
+b854aada8a、隔離2da02b39d7。edge146/live.log、edge147-paid/isolated-316-2da0/runtime。準備49件とbindingの実受理（Blue438、DAA218）、完全hash一致。enroll.cli/base.stdout.jsonは選択親がbinding収録ブロックでcontainer未反映、署名前に停止、8台正常終了。CLI selected_carriageが参照する親に受理結果が届くよう、各モデル段階の受理子と同じ起点では次の署名準備に進まず通常の次の選択子を処理。原期限・署名条件を維持。edge148/replay.logに実記録の再現、review.logに27件合格。委員会登録以降は未実証。

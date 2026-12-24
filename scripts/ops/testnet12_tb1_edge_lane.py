@@ -74,6 +74,20 @@ class Lane:
                     and row['transactionId'] in self.active['ids'],'repeated setup packet')
         return row
 
+    def review_ready(self,point):
+        """The CLI reviews state committed for the selected parent of the tip."""
+        if not self.stages or self.stages[-1]['kind']!='model':
+            return True
+        cut=self.stages[-1]['accepted']
+        require(point['blue']>=cut['blue'],'rewound model acceptance')
+        if point['blue']==cut['blue']:
+            require(point['sink']==cut['sink'],'replaced model acceptance')
+            return False
+        # The driver walks every selected child, including busy TB1 steps.
+        if point['blue']==cut['blue']+1:
+            require(point['parent']==cut['sink'],'detached model acceptance')
+        return True
+
     def arm(self,point,bundle):
         require(not self.sealed and self.active is None and len(self.stages)<len(self.steps),'repeated setup')
         self.sealed=True
@@ -167,6 +181,8 @@ class Lane:
             if any(purpose in group for group in GROUPS.values()):
                 require(purpose not in self.outputs,'repeated model source')
                 self.outputs[purpose]=f'{tid}:0'
+        if a['kind']=='model':
+            a['accepted']=dict(blue=point['blue'],sink=point['sink'])
         self.stages.append(a)
         self.active=None
         self.sealed=False
