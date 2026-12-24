@@ -175,6 +175,25 @@ def check_terms(session, stage, terms, receipt, payloads, ids, fees, point, comm
               and number(receipt['assignedSompi']) == session.amount, 'different first assignment')
 
 
+def admitted_packet(tx, source):
+    """Mirror virtual_processor::utxo_validation for the checked 1-in/1-out profile.
+
+    Both scripts are the same 69-byte devnet script (95+69 bytes, plurality
+    two). calc_storage_mass uses the harmonic branch for this exact shape.
+    Keep the CLI journal intact. Never infer the mass from a returned witness.
+    """
+    before = number(source['amountSompi'],1)
+    out, = tx['outputs']
+    after = number(out['value'],1)
+    script = funding.script(source['address'])
+    check(len(tx['inputs']) == 1 and out['scriptPublicKey'] == script and len(raw(script)) == 71
+          and before > after, 'wrong contextual mass profile')
+    scale = 1_000_000_000_000 * 2 * 2
+    mass = scale // after - scale // before
+    check(number(tx['mass']) in (0,mass) and mass <= 480000, 'wrong contextual storage mass')
+    return dict(tx,mass=mass)
+
+
 def validate_tx(tx, source, role):
     check(set(tx) == {'version','inputs','outputs','lockTime','subnetworkId','gas','payload','mass','verboseData'}
           and tx['verboseData'] is None and number(tx['version']) == number(tx['lockTime']) == number(tx['gas']) == 0
@@ -194,7 +213,7 @@ def validate_tx(tx, source, role):
     fee = number(source['amountSompi'],1) - number(out['value'],1)
     check(0 < fee <= CAPS[role] and number(tx['mass']) <= 480000 and max(funding.mass(tx)) <= 480000,
           'fee outside approved ceiling or excessive transaction Mass')
-    return dict(transactionId=transaction_hash(tx, identifier=True), signedHash=transaction_hash(tx),
+    return dict(transactionId=transaction_hash(tx, identifier=True), signedHash=transaction_hash(admitted_packet(tx,source)),
                 feeSompi=fee, payloadSha256=hash_bytes(raw(tx['payload'])))
 
 
@@ -311,6 +330,7 @@ class Batches:
         rows = {k:validate_tx(t,self.coins[k],k) for k,t in zip(roles,txs,strict=True)}
         ids = [x['transactionId'] for x in rows.values()]
         check(len(set(ids)) == len(rows) and same(rows,review['rows']), 'original or exact reviewed fee changed')
+        txs = [admitted_packet(t,self.coins[k]) for k,t in zip(roles,txs,strict=True)]
         fees = [r['feeSompi'] for r in rows.values()]
         axes = [sum(axis) for axis in zip(*(funding.mass(tx) for tx in txs),strict=True)]
         check(max(axes) <= 500000, 'bundle over block Mass')

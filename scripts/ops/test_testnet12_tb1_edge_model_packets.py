@@ -143,7 +143,7 @@ class Bundles(unittest.TestCase):
             src = self.b.coins[role]
             tx = transaction(role,src['transactionId'],src['amountSompi']-100,payload)
             txs.append(tx)
-            rows[role]=dict(transactionId=m.transaction_hash(tx,identifier=True),signedHash=m.transaction_hash(tx),
+            rows[role]=dict(transactionId=m.transaction_hash(tx,identifier=True),signedHash=m.transaction_hash(dict(tx,mass=4 if role=='modelBinding' else 0)),
                             feeSompi=100,payloadSha256=m.hash_bytes(payload))
         ids = [x['transactionId'] for x in rows.values()]
         packet = f.encoded(dict(genesis=t.GEN,pinned_block=p['sink'],source_parent=p['parent'],transactions=txs))
@@ -197,6 +197,18 @@ class Bundles(unittest.TestCase):
         append(self.history,p['blue']+2)
         self.b.session.accepted(child,self.history,self.docs(child,i+1))
         return block
+
+    def test_contextual_binding_mass(self):
+        src = dict(transactionId=h(37),address=m.dev_address(payer('modelBinding')),amountSompi=10000000)
+        tx = transaction('modelBinding',src['transactionId'],9588150,b'x')
+        packet = m.admitted_packet(tx,src)
+        self.assertEqual((tx['mass'],packet['mass']),(0,17181))
+        self.assertEqual(m.admitted_packet(packet,src),packet)
+        self.assertEqual(m.transaction_hash(tx,identifier=True),m.transaction_hash(packet,identifier=True))
+        self.assertNotEqual(m.transaction_hash(tx),m.transaction_hash(packet))
+        self.assertEqual(m.validate_tx(tx,src,'modelBinding')['signedHash'],m.transaction_hash(packet))
+        with self.assertRaises(ValueError):
+            m.admitted_packet(dict(tx,mass=17182),src)
 
     def test_five_stages_seven_originals(self):
         for stage in g.GROUPS:
