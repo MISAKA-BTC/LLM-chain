@@ -6564,3 +6564,8 @@ b854aada8a、隔離2da02b39d7。edge146/live.log、edge147-paid/isolated-316-2da
 
 ### 2026-12-25 01:52 JST — edge149 委員会・提案成立と署名前の費用検査
 b9b4703856、隔離2da02b39d7。edge148/live.log、edge149-paid/isolated-316-2da0/runtime/setup-model。binding、enroll、proposalの受理票あり。4投票の原本生成後にquorum CLIが異常終了、決議送信なし、8台正常終了。stderrは保存されておらずCLIの直接原因は未確定。実要求4署名（各4627 B）のMAD2QC03はcompute 47178、589725 sompiで上限550000超過。既存の4席中3席の定足数でcompute 42547、531837 sompi。次会期は署名前に対象席と費用を固定する。上限・定足数は維持し原本は再利用しない。edge150/review.log 28件。決議・配賦以降は未実証。
+
+### 2026-12-25 04:03 JST — 有償隔離 edge151 / edge153
+db0e951afe、Mac隔離2da02b39d7、Linux候補4f8172837c。edge151で3票QC受理後、別モデル3件の配賦ゼロを検出し資本署名前に停止。edge152/NOTES.md を参照。edge153では隔離SmolLM2に限り初回1単位の継続条件を明示。公開配賦への転用禁止。G5実額確認は別途必要。
+edge152/live.log、edge153-paid/isolated-316-2da0/runtime。8台再起動DAA153、binding 218、enroll 220、proposal 221、vote 223、capital 224 受理。G1・G2認証、G3開始。最後のrequest前Blue1983/DAA991。準備5400秒時点でG5目標1454に未到達、12プロセス起動票なしで停止。8台終了0、issuesなし。Claim、G14、Final未実施。署名済み会期の再使用禁止。
+edge154/pace.csv の観測ファイル時刻ではBlue909→1509の600段に1876秒、100倍時計換算約756秒。履歴からの4651秒見積を実測扱いしない。次回は監視対象130件の親ディレクトリ照合を同一確認内でまとめ、全件の属性、リンク、親の再照合と全期限を維持。edge154/profile.log に単体測定。公開規則未採択、Fence未実施。
