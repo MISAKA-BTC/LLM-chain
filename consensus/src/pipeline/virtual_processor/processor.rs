@@ -4288,9 +4288,9 @@ impl VirtualStateProcessor {
         // from the smaller set includes a spend every validating node refuses, so the block this
         // node mines is invalid on arrival and the work is thrown away.
         if let Some(state) = virtual_palw_state.as_ref() {
-            let declared = self.palw_v2_bonds_declared_in_mergeset(&ctx);
-            ctx.tb1_fees = self.tb1_fee_grants_at(state, virtual_daa_window.daa_score)
+            let (declared, grants) = self.palw_v2_mergeset_spend_scope(&ctx, state, virtual_daa_window.daa_score)
                 .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+            ctx.tb1_fees = grants;
             ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}

@@ -333,6 +333,10 @@ class EdgeDrive:
             require(time.monotonic()<deadline,'expired session')
             point = self.rounds.point
             generation = self.rounds.generation['generation']
+            report = getattr(self, 'pace_report', None)
+            if report is not None:
+                report.sample(point, generation, self.steps, time.monotonic(),
+                              terminal=generation==7 and self.pending is None and not self.seventh)
             if generation==7 and self.pending is None:
                 if not self.seventh:
                     retained(self.path/'seventh.json',canonical(self.rounds.committee))

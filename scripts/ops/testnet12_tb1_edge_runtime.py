@@ -7,7 +7,7 @@ import time
 
 import testnet12_tb1_trial_local as local
 import testnet12_tb1_trial_progress as progress
-from testnet12_mad2_payments import canonical, private_directory, sync_directory
+from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_public_fence_preflight import require, uint
 from testnet12_tb1_trial_fleet import Fleet
 
@@ -251,6 +251,8 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
         fleet = control.fleet
         drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
                           duties_sha256=duties_sha256,observed=observed)
+        drive.pace_report = DrivePace(started, deadline,
+                                      lambda name, row: retained(drive.path/name, canonical(row)))
         with ExitStack() as paid_stack:
             with worker_context(drive,deadline) as worker:
                 control.check()
@@ -260,3 +262,45 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
                                    room=room,deadline=deadline,outer_guard=outer,horizon_factory=horizon_factory)
         require(drive.finished and result.get('sessionComplete') is True,'incomplete paid shutdown audit')
         return result
+
+
+class DrivePace:
+    """Read-only timing of this isolated profile. Never supply a clock or an admission."""
+    def __init__(self, started, deadline, emit):
+        self.started = started
+        self.deadline = deadline
+        self.emit = emit
+        self.anchor = None
+        self.last = None
+
+    def sample(self, point, generation, step, now, *, terminal=False):
+        elapsed = int((now - self.started) * 1000)
+        if self.last is not None:
+            require(elapsed >= self.last, 'regressing trial observation')
+        self.last = elapsed
+        if self.anchor is not None:
+            start, prior, count, then = self.anchor
+            if not terminal and generation == prior and step-count < 100:
+                return
+        else:
+            start, prior, count, then = point, generation, step, elapsed
+        dt = elapsed - then
+        delta = point['daa'] - start['daa']
+        def forecast(target):
+            left = target - point['daa']
+            if left <= 0:
+                return None
+            if delta <= 0 or dt <= 0:
+                return None
+            return elapsed + (dt * left + delta - 1) // delta
+        # These are reference DAA milestones, never receipts for a worker
+        # startup or a completed handover. Include all setup since genesis.
+        from testnet12_tb1_edge_model_gate import PREPARE
+        self.emit(f'pace-{step}.json', dict(
+            fromGeneration=prior, generation=generation, steps=step-count, elapsedMs=elapsed,
+            intervalMs=dt, fromTip=start['sink'], tip=point['sink'], blue=point['blue'],
+            daa=point['daa'], deltaDaa=delta, simulatedMs=point['timestamp']-start['timestamp'],
+            setupRemainingMs=5400000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
+            prepareDaa=PREPARE, projectedPrepareElapsedMs=forecast(PREPARE),
+            diagnosticOnly=True, qualification=False))
+        self.anchor = dict(point), generation, step, elapsed
