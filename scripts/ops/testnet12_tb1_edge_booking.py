@@ -83,37 +83,8 @@ def consistency(purpose, dealer, sender):
             b'TB1CFQ01' + bytes([purpose, dealer, sender]))
 
 
-def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None, slot_origin="absolute"):
-    """Each batch is (owner, [(file name, payload)], [(start,end,load)]).
-
-    Default slots remain absolute for legacy plans. accepted_handover_v1
-    fixes both endpoints relative to the authenticated accepting child.
-    The current tip, DAA and Blue score are never used as an offset.
-    Sources are ordered booking, ROLE, then paid. Return the exact approved
-    files, common-fees and policy digest. The caller must not reserialize
-    approved files. No existing signed terms are modified.
-    """
-    genesis = installed['genesis']
-    network = blake2b(pack('<Q', 8) + b'devnet-1' + ident(genesis),
-                      key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
-    check(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
-          and installed['bondCount'] == 8 and installed['shortCourtProfile'] is False
-          and policy['network'] == network and policy['genesis'] == genesis
-          and policy['consensus_params'] == installed['consensusParamsId']
-          and policy['consensus_schedule'] == installed['consensusScheduleId']
-          and policy['payer'] == policy['change_recipient'] and policy.get('service_income') is None)
-    ident(policy['payer'])
-    rules = installed.get('tb1Generation', {}).get('rules', {})
-    if 'edge_commitments' in rules or 'follow_plan' in rules or edge_review is not None:
-        from testnet12_tb1_isolated_rules import isolated_id, canonical, sha256
-        check(edge_review is not None)
-        spec, preview = edge_review
-        bound = verified_edge(spec, preview)
-        check(all(rules.get(k) == v for k, v in bound.items()) and rules['restart'] == spec['restart']
-              and rules['genesis'] == genesis and installed['tb1Generation']['id'] == isolated_id(rules)
-              and installed['tb1Generation']['inputSha256'] == sha256(canonical(rules)).hexdigest()
-              and role == spec['services'][2]
-              and (paid is None or list(paid[:2]) == spec['services'][:2]))
+def packet_files(role, funding, paid, total_cap, slot_origin):
+    """Serialize only the payloads. No fee mandate or authorization is produced."""
     files = {}
     owners = set()
     modes = set()
@@ -151,6 +122,41 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
     raw = dumps(desc, sort_keys=True, separators=(',', ':')).encode()
     check(len(raw) <= 1 << 20)
     files = {(funding[0], 'edge-booking-' + digest(raw) + '.packet'): raw, **files}
+    return files
+
+
+def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total_cap, edge_review=None, slot_origin="absolute"):
+    """Each batch is (owner, [(file name, payload)], [(start,end,load)]).
+
+    Default slots remain absolute for legacy plans. accepted_handover_v1
+    fixes both endpoints relative to the authenticated accepting child.
+    The current tip, DAA and Blue score are never used as an offset.
+    Sources are ordered booking, ROLE, then paid. Return the exact approved
+    files, common-fees and policy digest. The caller must not reserialize
+    approved files. No existing signed terms are modified.
+    """
+    genesis = installed['genesis']
+    network = blake2b(pack('<Q', 8) + b'devnet-1' + ident(genesis),
+                      key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
+    check(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
+          and installed['bondCount'] == 8 and installed['shortCourtProfile'] is False
+          and policy['network'] == network and policy['genesis'] == genesis
+          and policy['consensus_params'] == installed['consensusParamsId']
+          and policy['consensus_schedule'] == installed['consensusScheduleId']
+          and policy['payer'] == policy['change_recipient'] and policy.get('service_income') is None)
+    ident(policy['payer'])
+    rules = installed.get('tb1Generation', {}).get('rules', {})
+    if 'edge_commitments' in rules or 'follow_plan' in rules or edge_review is not None:
+        from testnet12_tb1_isolated_rules import isolated_id, canonical, sha256
+        check(edge_review is not None)
+        spec, preview = edge_review
+        bound = verified_edge(spec, preview)
+        check(all(rules.get(k) == v for k, v in bound.items()) and rules['restart'] == spec['restart']
+              and rules['genesis'] == genesis and installed['tb1Generation']['id'] == isolated_id(rules)
+              and installed['tb1Generation']['inputSha256'] == sha256(canonical(rules)).hexdigest()
+              and role == spec['services'][2]
+              and (paid is None or list(paid[:2]) == spec['services'][:2]))
+    files = packet_files(role, funding, paid, total_cap, slot_origin)
     cap = positive(policy['maximum_fee_per_action_sompi'])
     check(len(coins) == len(files) <= policy['maximum_actions']
           and total_cap <= cap * (len(files)-1) and cap + total_cap <= policy['maximum_total_fees_sompi'])

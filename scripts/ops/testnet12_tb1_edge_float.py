@@ -139,7 +139,10 @@ def prepare_successor(peers, manifest, installed, authority, resident, standby, 
     require(list(plan['role_dealers']) == list(range(4)) and (paid is not None) == (generation in (5,6))
             and (paid is None or list(map(tuple,paid[0])) == [(p,d) for p in range(2) for d in range(4)]),
             'incomplete or misplaced successor duties')
-    return prepare_generation(peers,manifest,installed,address,authority,resident,policy=policy,**plan)
+    from testnet12_tb1_edge_duties import check_actual
+    result = prepare_generation(peers,manifest,installed,address,authority,resident,policy=policy,**plan)
+    check_actual(result[0],generation)
+    return result
 
 
 def sponsor_public(path):

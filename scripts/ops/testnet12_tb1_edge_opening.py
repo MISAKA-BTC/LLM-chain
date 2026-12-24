@@ -117,9 +117,19 @@ def approve_residents(ctrl, row, *, funded_sha256, guard):
 
 def open_after_keys(ctrl, *, helper_sha256, plan_sha256, guard):
     """New isolated session only. Never regenerate or resubmit on ambiguous results."""
+    from testnet12_tb1_edge_duties import derive
+    guard()
+    require(not os.path.lexists(ctrl.root/'run'/'diagnostic.json'),'diagnostic session cannot fund')
+    _,_,installed = local.load_session(ctrl.root,launch=True)
+    require(installed==ctrl.after,'different funding session')
+    path = ctrl.root/'edge-duties.json'
+    raw = canonical(derive(installed,document(ctrl.root/'edge-review.json')))
+    retained(path,raw)
+    duties_pin = sha256(raw).hexdigest()
     row,pin = standby.fund_standby(ctrl,helper_sha256=helper_sha256,plan_sha256=plan_sha256,guard=guard)
     report = approve_residents(ctrl,row,funded_sha256=pin,guard=guard)
-    return row,pin,report
+    require(setup.read(path,private=True)==raw,'duties changed during funding')
+    return row,pin,report,duties_pin
 
 
 def prepare_paid(root, funded_sha256, peers, model_rows, worker_rows, owners):

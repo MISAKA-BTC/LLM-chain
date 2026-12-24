@@ -6508,3 +6508,9 @@ da277a9ce6 差分。新規見積で各UTXOのアドレスを出力と照合し�
 - scripts/ops/testnet12_tb1_edge_runtime.py。既存の親会期の開始時刻・5400秒準備・全体7200秒（終了余力45秒）、起動記録、候補commit、genesis、独立した8台のRPCと役務待受、元の100倍時計上限、progress.lockの排他を照合する。G1のBlue 308/318固定を廃し、実際の世代開始からPANELの初回cutまでの80秒の資料交換時間を配分。停止・許可消失・再起動時に勝手に署名を再開しない。親終了判定より前にheartbeatの終了を検査する構成。
 - edge130/clock.pyとclock.log、edge127/unsigned-only/clock-{cold,warm}/clock-result.json。Rust 2da02b39d7、同じ診断専用DB、8台を2回起動。時刻1798104789763→1798104909763→1798105029763、各更新で全8台応答。中止指示時は更新なし。全16プロセス終了0、genesis・残高一致。DAA 0のまま。採掘・署名・送信なし。診断会期を有償親で拒否する。5400秒枠は未使用。
 - edge130/reg.log 290件成功。その後、16待受の照合と役務撤回検出を追加、runtime単体5件成功（PID照合は模擬）。実署名用の親の固定入力・準備処理・worker・終端監査の接続、追加義務の実負荷確定、実会期での6交代と有償Finalは未実証。旧edge23-paid/parentを現候補として実行しない。
+
+### 12/24　世代別追加義務を実際の承認用packet形式から導出
+
+- edge_contract.rs の service_slots と有償 follow-on で既に価格付けする枠、台帳自体のstorage_room、旧契約の保管を追加計上しない。今回の追加義務はスポンサーが当該業務で保持する承認用packet本体のバイト数（第9列）のみ。ファイルシステムの使用量、推論コスト、既存Courtの余力の実測とは異なる。選択受理子の直後の予約を条件とし、ROLEは最終辺まで、支払側は最遅Finalの観測子を含めて確保。証跡の削除許可にはしない。
+- edge_opening.open_after_keys で資金分割前にedge-duties.jsonを固定し、SHA256を第4戻り値で渡す。edge_sessionで再導出。edge_float.prepare_successorは実際のowner・費用・packetを使い、署名要求を返す前にサイズと全区間を再検査。診断で使った固定幅ラベルは実契約に入れない。
+- edge131/size.py、size.log、projected-duties.json。2da02b39d7の隔離用CLIが出した需要と設定、模擬の支払入力、4通りの担当席×6世代で未署名のシリアライズを検査。G2/3/4/7各5本1090 B、G5/6各13本2933 B（ROLE側2845 B、支払側88 B）、1経路46本。edge131/combined.logのPython 294件合格。公開・隔離署名なし。実台帳の空き、受理、実負荷、再編復元を合格としない。新会期の上位起動処理に両pinと親の費用認証、実worker、終端監査の接続が必要。

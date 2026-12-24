@@ -73,6 +73,8 @@ class SuccessorSession:
                 and self.duties['rulesId'] == installed['tb1Generation']['id']
                 and set(self.duties['generations']) == set(map(str,range(2,8))), 'wrong six-generation plan')
         self.review = document(session/'edge-review.json')
+        from testnet12_tb1_edge_duties import derive
+        require(canonical(self.duties)==canonical(derive(installed,self.review)), 'unpriced sponsor duties')
         for name in ('edge-review.json','paid-genesis-v2.borsh','generation.json','economics.json'):
             path = session/name
             self.pins[path] = sha256(setup.read(path,private=True)).hexdigest()
