@@ -1,6 +1,7 @@
 """Join four readers, then restart all eight at the accepted final split. No clock advance."""
 from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
+import errno
 import os
 import subprocess
 import time
@@ -90,6 +91,27 @@ def join(root,cfg,wire,n,ref,expected,guard,previous):
         return dict(peers=ids,row=ref,view=views[0],coins=coins[0],splits=splits[0],epochs=[s[0] for s in first])
 
 
+def await_restart_ports(cfg, guard, *, clock=time.monotonic, sleep=time.sleep):
+    """After both shutdown receipts, retry only a busy port, never force reuse."""
+    until = clock() + 65
+    attempts = 0
+    while True:
+        guard()
+        try:
+            local.free_ports(cfg)  # One fresh, exclusive bind of the entire set.
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            remaining = until - clock()
+            if remaining <= 0:
+                raise
+            sleep(min(remaining, .5))
+            attempts += 1
+            continue
+        guard()
+        return attempts
+
+
 @contextmanager
 def observers(root, *, extra_base, funded_sha256, watch, restart):
     """First call while the initial four run. Second call after clean shutdown and key installation."""
@@ -126,7 +148,8 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
                         and (root/'run/heartbeat-permit.submitted-child').read_bytes().hex()==ref['parent']+ref['sink'],
                         'unconfirmed initial shutdown')
                 install(root,cfg,wire,n,ref,stamp)
-                local.free_ports(cfg)
+                retries = await_restart_ports(cfg,guard)
+                retained(logs/'port-check.json',canonical(dict(retries=retries,qualification=False)))
             else:
                 require(not os.path.lexists(root/'stopped.json'),'original fleet exited')
                 local.free_ports(dict(ports=cfg['ports'][4:],candidates=cfg['candidates']))

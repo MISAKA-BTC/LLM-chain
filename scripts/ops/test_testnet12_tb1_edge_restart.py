@@ -40,3 +40,40 @@ class Restart(TestCase):
                 self.assertEqual('--palw-produce' in args,i==0)
                 self.assertEqual('MISAKA_MOE3_SOURCE_REQUEST' in env,i==0)
                 self.assertIn('--palw-tb1-custody-dir=/private/holder-'+str(i),args)
+
+
+class PortRestart(TestCase):
+    def test_busy_port_is_rechecked_on_real_loopback(self):
+        import socket
+        from testnet12_tb1_edge_restart import await_restart_ports
+        from testnet12_tb1_trial_local import HOST
+        with socket.socket() as listener:
+            listener.bind((HOST, 0))
+            listener.listen()
+            layout = dict(ports=[[listener.getsockname()[1]]], candidates=[])
+            guards = []
+            self.assertEqual(await_restart_ports(layout, lambda: guards.append(1),
+                                                  sleep=lambda _: listener.close()), 1)
+            self.assertEqual(len(guards), 3)
+
+    def test_busy_port_has_bounded_budget(self):
+        import errno
+        from testnet12_tb1_edge_restart import await_restart_ports
+        now = [0.]
+        with patch('testnet12_tb1_trial_local.free_ports', side_effect=OSError(errno.EADDRINUSE, 'busy')):
+            with self.assertRaises(OSError):
+                await_restart_ports({}, lambda: None, clock=lambda: now[0],
+                                    sleep=lambda delta: now.__setitem__(0, now[0]+delta))
+        self.assertEqual(now[0], 65)
+
+    def test_other_error_and_expired_session_are_terminal(self):
+        import errno
+        from testnet12_tb1_edge_restart import await_restart_ports
+        with patch('testnet12_tb1_trial_local.free_ports', side_effect=OSError(errno.EACCES,'denied')):
+            with self.assertRaises(PermissionError):
+                await_restart_ports({}, lambda: None, sleep=lambda _: self.fail())
+        from unittest.mock import Mock
+        with patch('testnet12_tb1_trial_local.free_ports', side_effect=OSError(errno.EADDRINUSE, 'busy')) as bind:
+            with self.assertRaises(TimeoutError):
+                await_restart_ports({}, Mock(side_effect=[None, TimeoutError()]), sleep=lambda _: None)
+            self.assertEqual(bind.call_count, 1)
