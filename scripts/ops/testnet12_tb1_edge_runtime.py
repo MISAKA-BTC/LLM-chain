@@ -150,6 +150,14 @@ class ExchangePace:
             time.sleep(max(0,min(.4,target-time.monotonic())))
 
 
+def check_listener(pid, port):
+    """Request PID-only output. Darwin -Fp also emits file descriptors."""
+    import subprocess
+    proc = subprocess.run(['lsof','-nP','-a','-p',str(pid),'-iTCP:'+str(port),
+                           '-sTCP:LISTEN','-t'],capture_output=True,timeout=5,check=True)
+    require(proc.stdout.splitlines()==[str(pid).encode()],'foreign local listener')
+
+
 def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
     """Match each live RPC and custody listener with its own launch record."""
     import subprocess
@@ -176,9 +184,7 @@ def bind_nodes(root, active, extra_base, observed, *, funded_sha256=None):
                 'changed holder launch record')
         ports = (cfg['ports'][i][2],cfg['candidates'][i]['port'])
         for port in ports:
-            proc = subprocess.run(['lsof','-nP','-a','-p',str(pid),'-iTCP:'+str(port),
-                                   '-sTCP:LISTEN','-Fp'],capture_output=True,timeout=5,check=True)
-            require(proc.stdout.splitlines()==[f'p{pid}'.encode()],'foreign local listener')
+            check_listener(pid, port)
 
 
 def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256, watch,

@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import time
@@ -96,6 +97,14 @@ class RuntimeTests(unittest.TestCase):
                 rt.supervise(self.root,**args)
             driver.assert_called_once()
 
+    @unittest.skipUnless(shutil.which('lsof'), 'lsof required')
+    def test_loopback_listener_pid(self):
+        import socket
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0))
+            listener.listen()
+            rt.check_listener(os.getpid(),listener.getsockname()[1])
+
     def test_listener_identity(self):
         cfg = rt.local.topology(self.root,41670)
         retained(self.root/'start.json',canonical(cfg))
@@ -106,10 +115,10 @@ class RuntimeTests(unittest.TestCase):
             retained(self.logs/f'node-{i+1}.json',canonical(dict(pid=pid,argv=args)))
         obs = dict(origin=10,initial=dict(genesis='g'))
         with patch.object(rt.local,'launch_settings',side_effect=lambda *_:(['node'],{})),patch('subprocess.run') as lsof:
-            lsof.side_effect = lambda args,**kw:SimpleNamespace(stdout=('p'+args[4]+'\n').encode())
+            lsof.side_effect = lambda args,**kw:SimpleNamespace(stdout=(args[4]+'\n').encode())
             rt.bind_nodes(self.root,active,41770,obs)
             self.assertEqual(lsof.call_count,16)
             lsof.side_effect = None
-            lsof.return_value.stdout = b'p302\n'
+            lsof.return_value.stdout = b'302\n'
             with self.assertRaisesRegex(ValueError,'foreign local listener'):
                 rt.bind_nodes(self.root,active,41770,obs)
