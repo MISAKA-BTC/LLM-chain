@@ -19,6 +19,22 @@ ORDER=(11,*range(1,11),0)
 LIMIT=12<<30
 
 
+def group_gone(pgid, until):
+    """A just-reaped leader may leave live or exiting children in the group."""
+    require(type(pgid) is int and pgid > 1, 'invalid process group')
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            # Some Darwin exits briefly report EPERM. Only ESRCH proves exit.
+            pass
+        if time.monotonic() >= until:
+            return False
+        time.sleep(.05)
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
@@ -436,15 +452,13 @@ class Runtime:
                     exits[i]=child.wait(timeout=max(0,until-time.monotonic()))
                 except subprocess.TimeoutExpired:
                     issues.append((child.pid,'unconfirmed'))
+        until=min(until,time.monotonic()+3)
         for child in self.processes.values():
             try:
-                os.killpg(child.pid,0)
-            except ProcessLookupError:
-                continue
+                if not group_gone(child.pid,until):
+                    issues.append((child.pid,'group-still-present'))
             except OSError:
                 issues.append((child.pid,'group-unconfirmed'))
-            else:
-                issues.append((child.pid,'group-still-present'))
         self.state='closed'
         if self.entered:
             self._record('stopped',dict(abnormal=abnormal,exits=exits,issues=issues,

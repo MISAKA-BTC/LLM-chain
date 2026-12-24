@@ -259,3 +259,15 @@ class InventoryTests(TestCase):
                         [(h(10),0)]+roots[1:]):
             with self.assertRaises(ValueError):
                 c.protected_inventory(dict(plan,protected=changed))
+
+
+class GroupExit(TestCase):
+    def test_group_exit_must_be_confirmed(self):
+        from unittest.mock import patch
+        from testnet12_tb1_edge_worker import paid_runtime as rt
+        with patch.object(rt.os, 'killpg', side_effect=[PermissionError(), None, ProcessLookupError()]) as probe:
+            self.assertTrue(rt.group_gone(123, rt.time.monotonic()+2))
+            self.assertEqual(probe.call_count, 3)
+        for result in (PermissionError(), None):
+            with patch.object(rt.os, 'killpg', side_effect=result):
+                self.assertFalse(rt.group_gone(123, 0))
