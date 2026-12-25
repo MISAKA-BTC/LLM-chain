@@ -6753,3 +6753,11 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 2026-12-25 第5世代の同時容量超過を解消する隔離日程を設定。初回Jobの開会点と原資確定点を区別し全履歴で照合。新会期で初回の受理を実測する。 [記録](docs/maintenance/t12-autonomy-review.md#初回jobの原資と選択履歴)
 
 2026-12-25 paid04 は初回の原資再検査を通過。[CLI前後での承認済み世代の再照合](docs/maintenance/t12-autonomy-review.md#起動前と起動時の世代照合)を次の新規会期で再検査。
+
+## 2026-12-25　TB1独立ラウンドの直接検査
+
+- 起点 48f4d1ddf5、専用枝 codex/tb1-independent-rounds。[設計](docs/rfc/0006-tb1-randomness-and-release.md#independent-rounds)と[受入条件](docs/rfc/0020-devnet-release-and-migration.md#tb1-direct-round)。既存のFastFinal600部品を利用する合成試験。公開・隔離ノードの起動条件、合意コード、原期限に変更なし。
+- 完全checkoutでの再現コマンドは `cargo test --locked -p kaspa-consensus-core --example tb1-direct-round` と `cargo run --locked -p kaspa-consensus-core --example tb1-direct-round -- 1000000`。この作業ではCargo再ビルドを避け、cada652405の既存Macライブラリを使用。起点までRustとCargoの差分なし。rustc 1.93.0で例とテストのみをリンク。証跡は隣接の `../tb1-direct-evidence/{check.py,manifest.json,tests.log,bench.py,bench.log,sample.json}`。
+- テスト3件合格。通番範囲、先行回なしの直接検査、102で公開2席に制限し同じ鍵構成の103を独立に復元。EXECとPANELで各4通りの3席復元、各6通りの2席未成立、誤用途・重複・不正署名・別freezeを検査。CLI不正入力5件は終了2。
+- Mac arm64、各10プロセス、順序を混ぜて起動込みの中央値は第1回40.816 ms、第7回39.063 ms、第100万回39.023 ms。所要時間にコンパイル・実ネットワークは含まない。先行回0。実際の任期権限・公開時刻は合成試験の対象外。
+- 未実施は新profileの選択台帳への接続、先読みの容量・原資の原子受付、保存点A〜H、複数ノードの障害・再編・継続運転、独立審査、発効。稼働中の会期に差分を適用しない。
