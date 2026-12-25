@@ -18,6 +18,32 @@ STATIC = frozenset(('root', 'candidate', 'native', 'topology', 'plan', 'source',
                     'worker_wallets', 'nonces', 'panel_archive', 'clock', 'post'))
 
 
+def worker_ports(argv, ports):
+    """Map each private node's pinned listener order to the launcher's named ports."""
+    from testnet12_tb1_trial_local import LISTENERS
+    names = ('p2p', 'borsh', 'json', 'grpc', 'evm')
+    require(len(ports) == len(names) and all(type(p) is int and 1024 <= p <= 65535 for p in ports)
+            and len(set(ports)) == len(ports), 'invalid paid listener allocation')
+    for flag, port in zip(LISTENERS, ports, strict=True):
+        require([arg for arg in argv if arg.split('=', 1)[0] == '--'+flag]
+                == [f'--{flag}=127.0.0.1:{port}'], 'paid listener differs from live node')
+    return dict(zip(names, ports, strict=True))
+
+
+def launch_identity(base, native, profile, origin):
+    """Complete the private launch before hashing the approval, never at worker start."""
+    require(profile[0] == native['network'] == 'devnet-1'
+            and native['genesis'] == base['genesis']
+            and native['build']['sourceCommit'] == base['sourceCommit']
+            and native['manifestSha256'] == profile[2]
+            and type(origin) is int and origin > 0 and base['clock']['mode'] == 'accelerated'
+            and base['workers'] == [], 'unbound isolated launch')
+    pins = {k: native[k] for k in ('manifestSha256', 'consensusParamsId', 'consensusScheduleId')}
+    require(all(base.get(k, v) == v for k, v in pins.items())
+            and same(base['clock'].get('originMs', origin), origin), 'conflicting launch identity')
+    return dict(base, **pins, clock=dict(base['clock'], originMs=origin))
+
+
 def _checkpoint(p, report, pin):
     """Reconcile the already sealed allocation, including all 49 original receipts."""
     confirmed = report['confirmed']
@@ -83,6 +109,22 @@ def _check_source(static, manifest, raw, launch, p):
             and '--palw-produce' in static['topology']['node'][0]['argv'], 'wrong plan, source or private launch')
     # A new session must bind its shared ceiling and the actual split cost
     # before a Runtime can consume the one-use approval.
+    if 'firstExecV4Daa' in n['tb1Generation']:
+        # Reject incomplete manifests before the model and TB1 drive consumes
+        # the original setup window. This never replaces native launch.prepare.
+        origin = w.launch.read(Path(static['root'])/'connected.json')['originMs']
+        require(same(launch, launch_identity(launch, n, c['profile'], origin)),
+                'incomplete initial worker manifest')
+        flags, metadata = w.launch.generation_pin(launch['tb1Generation'], genesis)
+        w.launch.check_generation_metadata(n, metadata)
+        seen = set()
+        for node in static['topology']['node']:
+            w.launch.check_generation_argv(node['argv'], flags)
+            ports = node['ports']
+            values = [ports.get(k) for k in ('p2p','borsh','json','grpc','evm')]
+            require(ports == worker_ports(node['argv'], values) and seen.isdisjoint(values),
+                    'reused or altered private listeners')
+            seen.update(values)
     current = manifest.startswith(b'MSKPDV09')
     require(not current or 'maximumRequestsTotal' in plan, 'missing shared request limit')
     if current or 'fundingSplitFeeUpperBound' in plan['money']:

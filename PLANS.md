@@ -6820,3 +6820,5 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 同じ検査を初回有償Jobの通常workerに合わせ、5段階の必須carrier数、slot 0、G14の応答鍵と責任担保のactor、Claim、Original、lot・上限・期限、署名欄の有無を照合する。旧検査で取りこぼした15条件を合成履歴で再現し、修正後の関連144試験に合格。paid05のJoint Ready限定結果も不変。これは署名の暗号検証や選出・完全再実行の実証を代替しない。記録は ../evidence/resume9/{receipt-red.log,receipt-green.log,prior-joint-strict.json} 。
 
 標準G14の隔離試験を両分岐で同じ条件に揃えるため、a07414f674の試験側4ファイルを取り込み。準備3,000秒、全体7,200秒、初回と通常配賦の見積もりを分離。受理検査との組合せ49試験成功（../evidence/resume9/combined.log）。Rustの固定実行物と実走中のcheckoutには変更なし。
+
+2026-12-25　現行会期側 d2bee7d4fb の起動前検査修正を取り込み。保存記録・世代規則・ポート・権限・時間制限の組合せ114件成功（../evidence/resume9/merged-workers.log）。paid06は初回Joint Readyまで到達。起動前に停止し、保存資料で11件の権限と配信役を実行物cada652405により再検査した。独立回の採択・決済の実証は保留。
