@@ -6,6 +6,8 @@
 
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
+2026-12-26　[初回有償Jobの隔離実証](docs/maintenance/t12-first-final-20261226.md)。後続Job・世代交代を待たずに、8台で同一ClaimのG14とFinalを確認。保存点から対象工程まで独立に再照合できる。公開4台のFinalと自律運転全体は未達。
+
 公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)に従う。
 
 12月20日 [Mainnet必須機能の統合表](docs/maintenance/testnet12-mainnet-integration.md)。公開Testnet12で初回配賦DAA 33,520の両枠予約と最初の有償Finalを優先し、後続の経済・市場・認証を同じ網で実証する。両更新とも未配備。

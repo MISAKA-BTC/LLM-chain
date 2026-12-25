@@ -6907,3 +6907,7 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 - 固定版で停止済みの同一DBを複製し、新規受信・採掘・署名なしで受理子、選択親とroot、全受理群、UTXO、Final記録と決済時計を照合。その後、隔離で新規の同期中断を再試験する。独立回の有償発効、実reorg、公開運用は別判定。
 
 [同期中断の修正結果](docs/maintenance/t12-tb1-recovery-20261226.md)。1d2879f3d3の隔離実行物で旧版の停止点Blue 495からピアなしで580へ復元。別途、同一の選択点・virtual DAA 247で4台目を停止し、再接続前に同じFinalに到達。通常8台の再起動と新規3台IBD、既存受理・原資・Court行・成熟時計の一致を確認した。Python回帰177件。再検査用コードd0e0795726。公開G1未採択、全体ISOLATED_VERIFYは未完。
+
+### 2026-12-26　初回Jobの独立再検査
+
+[初回Finalの検証順序](docs/maintenance/testnet12-final-sessions.md)に変更。[検査と証跡](docs/maintenance/t12-first-final-20261226.md)の版c1a8282f72で共同ReadyからFinalの6保存点・5段階のworker・受理群を照合。PANELまでの再検査で後続参照0。実測コピーの不整合40件を拒否。Graph admission15 は ISOLATED_VERIFY → BLOCKED。旧契約での初回到達と、新規独立回の有償受付、全世代失効からの復旧、validatorの全資源原子予約、実reorgと決済、独立監査を別判定に維持する。公開G1の条件採択前に診断値で署名しない。
