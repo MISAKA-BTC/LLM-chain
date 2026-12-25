@@ -1,4 +1,4 @@
-"""Prepare the isolated MSKPDV02 archive provider. No keys, RPC, writes or launch."""
+"""Prepare the isolated MSKPDV02/09 archive provider. No keys, RPC, writes or launch."""
 from copy import deepcopy
 from hashlib import blake2b,sha256
 from ipaddress import ip_address
@@ -11,7 +11,7 @@ from testnet12_mad2_room import mass
 import testnet12_tb1_edge_paid_inputs as funding
 from testnet12_tb1_edge_treasury import BOOT,pos
 
-COMMIT='e4997c140dd5871c97d461be6ab5f6a94476a83d'
+COMMIT='41fd9636f91e2326a52f25c99c0bcb25a43595a5'
 FEES=('committeeBondConsent','committeeEnrollment','proposalCarrier1','proposalCarrier2',
       'quorumCarrier','capitalAssignmentCarrier','providerCloseBlue','providerCloseGreen')
 
@@ -21,7 +21,7 @@ require(tuple(BOOT)==FEES and CLOSE==FEES[-2:],'changed model or treasury scope'
 
 
 def estimate(script):
-    """One Original in MSKPDV02. Match ordinary fund_holder_carrier, no rent or replacement."""
+    """One Original in MSKPDV02/09. Match ordinary fund_holder_carrier, no rent or replacement."""
     payload=8+64+3*72+4+2592+1+64+4627
     lengths=dict(payload='00'*payload,inputs=[dict(signatureScript='00'*7226,sigOpCount=1)],
                  outputs=[dict(scriptPublicKey=script)],mass=0)
