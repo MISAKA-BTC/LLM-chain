@@ -67,6 +67,19 @@ class Limits(TestCase):
         import testnet12_tb1_trial_limits as limits
         self.assertEqual(limits._profile('trial.py', 'isolated-first-exec-v1'), (3000, 7200))
 
+    def test_continuity_pair_has_only_one_reviewed_native_commit(self):
+        import testnet12_tb1_trial_limits as limits
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity14/trial.py'
+        scope = 'approved-continuity14-6600-9000'
+        for path, flag in ((parent, None), (parent.with_name("other.py"), scope),
+                           (parent, "approved-edge163-6600-9000")):
+            self.assertEqual(limits._profile(path, flag), (5400, 7200))
+            self.assertEqual(limits.source_commit(path, flag), 'cada65240507aecae911cebb31ca8ae23443291b')
+        self.assertEqual(limits.source_commit(parent, scope), '19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9')
+        self.assertEqual(limits._profile(parent, scope, preflight=True), (6600, 9000))
+        with self.assertRaisesRegex(ValueError, "preflight-only"):
+            limits._profile(parent, scope)
+
     def test_duration_exception_matches_both_driver_and_scope(self):
         import testnet12_tb1_trial_limits as limits
         parent = Path(limits.__file__).resolve().parents[3] / 'edge135/retry13/trial.py'

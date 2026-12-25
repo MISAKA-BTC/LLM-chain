@@ -3,6 +3,7 @@
 No startup, authorization, RPC client or key access. The caller retains the
 existing supervisor, FeeViews, RequestCount and the independent session limits.
 """
+from testnet12_tb1_trial_limits import NATIVE_SOURCE as SOURCE
 from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
@@ -13,7 +14,7 @@ from testnet12_tb1_trial_fleet import verify_selected_body
 
 f, same, require = c.funding, c.same, c.require
 RESPONSE = 'supplierResponse'
-SOURCE = 'cada65240507aecae911cebb31ca8ae23443291b'
+
 
 
 def _token(key):

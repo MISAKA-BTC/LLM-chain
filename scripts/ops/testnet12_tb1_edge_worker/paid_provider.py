@@ -1,4 +1,5 @@
 """Prepare the isolated MSKPDV02/09 archive provider. No keys, RPC, writes or launch."""
+from testnet12_tb1_trial_limits import NATIVE_SOURCE as COMMIT
 from .scope import layout, PAIR, ONE
 from copy import deepcopy
 from hashlib import blake2b,sha256
@@ -12,7 +13,7 @@ from testnet12_mad2_room import mass
 import testnet12_tb1_edge_paid_inputs as funding
 from testnet12_tb1_edge_treasury import BOOT,pos
 
-COMMIT='cada65240507aecae911cebb31ca8ae23443291b'
+
 FEES=('committeeBondConsent','committeeEnrollment','proposalCarrier1','proposalCarrier2',
       'quorumCarrier','capitalAssignmentCarrier','providerCloseBlue','providerCloseGreen')
 
