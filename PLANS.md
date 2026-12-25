@@ -6647,3 +6647,11 @@ edge161は新規隔離SmolLM2-1.7B、8台、2 Job合計最大3要求、準備540
 - 公開RC3の4台各19読取を再生確認。custody06/allocation-1798166870674936000 は selected DAA 35480、Blue 137831。testnet12_first_exec_fence.prospective の新規上場専用案 35580 は edge169/profile.log で旧ネイティブライブラリの前後IDと設定読取を確認。現行市場の未使用を瞬間値から推定しない。mask=0 のままでは SmolLM2 は通常配賦のみ。旧市場移行には別途全履歴の照合が必要。公開直前に4台の選択親・取込世代を再取得し +100 を算出する。仮値は公開設定に使わない。G1未採択、公開署名・配備・発効なし。
 - edge169/kaspa_consensus_core.log は隔離featureの型検査。edge169/first.log は81件成功。次の一括ビルド先 edge170/candidate、実行元 edge20-tree、入力と進捗 build.json / build.log / resources.jsonl、出力 output.json。再開時は終了コード、完全な埋込IDとSHA256を確認し、新旧の隔離記述子の読込と拒否境界を検査する。
 - edge169/tb1.log のTB1回帰742件合格。Rustの新規チェックポイント単体試験は未実行。
+
+### 2026-12-25 12:23 JST　RFC-0012 §3.5 隔離の選択台帳と再起動
+
+- ネイティブ固定版 e4997c140dd5871c97d461be6ab5f6a94476a83d、edge170/candidate。終了0、埋込ID（node・CLI）、サイズ、SHA256を再照合。node 91f7b0f44c115162a861ea8a459ebd3748f03b6b2527112fea1464d0b524bd08、CLI b168bf013bdb7cb9d6e1053d501d72c5ac8f24a84e59edf833cdde86fe671b53、split a2d690f8c129cf84053e0bf191636e17dd6e8f18694121c30ed51f60ee0fdbae。edge170/check.log で旧入力と新規142の読込、異なる境界の拒否を確認。
+- 新規隔離 edge171/isolated-316-e499。専用genesis、通常の有償profile、起点12・幅720、TB1 141、初回EXEC 142。4台の選択親を挟んだ照合を edge171/observation-281..291.json と edge172/replay.log に保存。連続11点×4台。DAA 140–141はプールなし。142のBlue 285で320084650080 sompi、286で444562014000、145の291まで上限を維持。通常配賦残額と控除額の和は各点の実加算累計に一致。当該区間にモデル登録・Job署名はない。
+- edge170/run171.py は最終採取後のGPU終了情報の返却漏れで終了1。元記録を保存し、再実行用 run-reviewed.py を修正。プロセス残存なし、stopped.jsonで4台終了0。別途、発掘なしで同じDBを4台コールド再起動、edge172/cold/sample.jsonで同じ選択先と全配賦応答を照合。全4台終了0。8台の上場、共同Ready、個別利用、再編・IBDやFinalをここで合格としない。
+- 12:16 JST 公開RC3は4台の選択DAA 35491が一致。edge172/read-only.json の35591は新規開設のみの試算。未使用証明の代用にならず設定していない。edge172/pin.json の旧照合点35480の直後の子も同じDAA。発効判定には選択親子が必要。旧Linux 4f8172837c は新版に含まれる修正を欠き、配備していない。
+- 選択点の発効検査と8台採択直後のモデル別観測を運転経路に接続。edge172/tb1.log の746件合格。次の隔離会期は edge135/retry15、edge173、edge174-paid の新規領域を使用する。前会期の署名・資金・時間枠を再使用しない。

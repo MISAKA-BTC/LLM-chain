@@ -11,7 +11,7 @@ from testnet12_mad2_room import mass
 import testnet12_tb1_edge_paid_inputs as funding
 from testnet12_tb1_edge_treasury import BOOT,pos
 
-COMMIT='5d04e34ae39709784ba0f1f1122bf9d32f7b2bd9'
+COMMIT='e4997c140dd5871c97d461be6ab5f6a94476a83d'
 FEES=('committeeBondConsent','committeeEnrollment','proposalCarrier1','proposalCarrier2',
       'quorumCarrier','capitalAssignmentCarrier','providerCloseBlue','providerCloseGreen')
 

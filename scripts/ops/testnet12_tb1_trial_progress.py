@@ -474,6 +474,16 @@ class Progress:
         verify_child(before, current, transactions=2 if request else 1)
         require(read(journal, private=True).hex() == before['sink']+current['sink'],
                 'selected heartbeat differs from the native submission journal')
+        if 'firstExecV4Daa' in self.after.get('tb1Generation', {}):
+            from testnet12_tb1_first_exec import active_at, observe
+            from testnet12_paid_producer import _view
+            at = active_at(self.after)
+            if current['daa'] == at - 1 or before['daa'] < at <= current['daa']:
+                require(self.fleet(synced=True) == current, 'changed first EXEC parent')
+                replies = list(self.pool.map(lambda p: _view(p, 'model-allocation', ''), self.peers))
+                checked = observe(self.after, current, replies)
+                require(self.fleet(synced=True) == current, 'first EXEC cut moved')
+                self.record(firstExec=checked, replies=replies)
         return current
 
     def transaction(self, parent, virtual, txid, steps, *, receipt=False, signed_hash=None):

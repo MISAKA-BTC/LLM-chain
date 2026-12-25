@@ -80,6 +80,9 @@ def observe_views(fleet, point, bond):
             check(reply['available'] is True and reply['found'] is True and reply['nowDaa'] == candidate(point),
                   'unavailable or stale native view')
             result[name] = json.loads(reply['viewJson'], object_pairs_hook=unique_object)
+        if 'firstExecV4Daa' in fleet.after.get('tb1Generation', {}):
+            from testnet12_paid_producer import _view
+            result['allocation'] = _view(peer, 'model-allocation', '')
         return result
 
     def pin():
@@ -311,6 +314,10 @@ class EarlyModel:
                                    daa=point['daa'], bodyRoot=head['hashMerkleRoot'],
                                    acceptedRoot=chain.header(point['sink'])['acceptedIdMerkleRoot'])
         self._views(point, views, len(self.records))
+        if stage == 'vote' and 'firstExecV4Daa' in self.native.get('tb1Generation', {}):
+            from testnet12_tb1_first_exec import observe
+            self.records[stage]['firstExec'] = observe(
+                self.native, point, [views[p]['allocation'] for p in self.peers], model=SMOL)
         self.active = None
         self.failed = False
         return deepcopy(self.records[stage])
