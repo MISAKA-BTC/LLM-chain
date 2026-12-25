@@ -205,3 +205,21 @@ class InitialWindow(TestCase):
         self.g['generation']=2
         with self.assertRaisesRegex(ValueError,'cannot start a successor'):
             pair._due(rounds,self.p)
+
+
+class ProviderWindows(TestCase):
+    def test_provider_uses_original_panel_releases(self):
+        from testnet12_tb1_edge_worker.paid_provider import _provider_window
+        def run(initial, a, b, now=263):
+            roles = [dict(window=dict(panelReleaseDaa=t)) for t in (a,b)]
+            plan = dict(jobs=[dict(watchWindow=r['window']) for r in roles])
+            if initial:
+                plan['observation'] = first.MODE
+            entries = []
+            for i,r in enumerate(roles):
+                entries.append(dict(watch_until_daa=_provider_window(plan,r,i,now,entries)))
+        run(True,285,619)
+        run(False,1567,1883)
+        for args in [(True,285,601),(True,286,619),(True,285,619,285),(False,1567,1901)]:
+            with self.assertRaises(ValueError):
+                run(*args)

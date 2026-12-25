@@ -142,6 +142,18 @@ def launch_guard(followers,panel_argv,read_commands):
     return launched
 
 
+def _provider_window(plan, role, slot, virtual, entries):
+    from .first_window import enabled, WINDOWS
+    until = role['window']['panelReleaseDaa']
+    # G1 has a shorter initial service and its own release offset.
+    initial = enabled(plan)
+    expected = (WINDOWS[1][0], 457 + 162)[slot] if initial else (
+        entries[0]['watch_until_daa'] + 316 if slot else until)
+    require(virtual < until == expected and role['window'] == plan['jobs'][slot]['watchWindow'],
+            'wrong provider window')
+    return until
+
+
 def options(inputs,prepared,*,panel,model_rows,confirmed,views,manifest,verified_public,followers,
             inspection,cwd,selected,read_commands):
     """Use current worker_path inputs at bind and return the existing Observer keyword arguments."""
@@ -179,9 +191,7 @@ def options(inputs,prepared,*,panel,model_rows,confirmed,views,manifest,verified
                 'provider does not serve the current Individual series')
         path=root/f'provider-close-{i}.json'
         panel_files[path]=w.encode(fee)
-        until=role['window']['panelReleaseDaa']
-        require(inputs['cut']['virtual']<until and (not i or until==entries[0]['watch_until_daa']+316),
-                'wrong provider window')
+        until=_provider_window(inputs['plan'],role,i,inputs['cut']['virtual'],entries)
         entries.append(dict(assignment=job['assignment'],funding=str(path),watch_until_daa=until))
     panel_files[authority]=w.encode(dict(genesis=series['genesis'],entries=entries))
     require(all(len(b)<=64<<10 for b in panel_files.values()),'provider file too large')
