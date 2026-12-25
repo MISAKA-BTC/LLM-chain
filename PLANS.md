@@ -6818,3 +6818,5 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 初回の独立した検査として、`--joint-only` で旧paid05のBlue 525、DAA 262の受理子を再確認し、Final資料なしで5段階を確認済みとしないことを検査。合成履歴を含む関連67試験が成功。証跡は ../evidence/resume9/{receipts.log,prior-joint.json,prior-final.err} に保存。
 
 同じ検査を初回有償Jobの通常workerに合わせ、5段階の必須carrier数、slot 0、G14の応答鍵と責任担保のactor、Claim、Original、lot・上限・期限、署名欄の有無を照合する。旧検査で取りこぼした15条件を合成履歴で再現し、修正後の関連144試験に合格。paid05のJoint Ready限定結果も不変。これは署名の暗号検証や選出・完全再実行の実証を代替しない。記録は ../evidence/resume9/{receipt-red.log,receipt-green.log,prior-joint-strict.json} 。
+
+標準G14の隔離試験を両分岐で同じ条件に揃えるため、a07414f674の試験側4ファイルを取り込み。準備3,000秒、全体7,200秒、初回と通常配賦の見積もりを分離。受理検査との組合せ49試験成功（../evidence/resume9/combined.log）。Rustの固定実行物と実走中のcheckoutには変更なし。

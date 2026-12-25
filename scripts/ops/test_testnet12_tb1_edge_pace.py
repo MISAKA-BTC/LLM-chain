@@ -35,3 +35,14 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(self.rows['pace-33.json']['setupRemainingMs'], -1000)
         with self.assertRaises(ValueError):
             self.sample(34, 1455, 5400, 3)
+
+    def test_initial_forecast_is_bounded_by_initial_intake(self):
+        self.pace = DrivePace(10, 7165, self.rows.__setitem__, initial=True)
+        self.sample(0, 153, 1000)
+        self.sample(100, 203, 1200)
+        row = self.rows['pace-100.json']
+        self.assertEqual(row['prepareDaa'], 275)
+        self.assertEqual(row['projectedPrepareElapsedMs'], 1488000)
+        self.assertFalse(row['qualification'])
+        self.sample(250, 276, 1450)
+        self.assertIsNone(self.rows['pace-250.json']['projectedPrepareElapsedMs'])
