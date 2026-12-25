@@ -10,7 +10,7 @@ from testnet12_public_fence_preflight import require, unique_object
 import testnet12_tb1_isolated_publication as pub
 import testnet12_tb1_isolated_rules as isolated_rules
 from testnet12_tb1_isolated_holders import (roster, inspect_reserved_float, continuation_requests,
-                                            check_316_horizon, trial_316_actions, PLAN_START, PLAN_LEN, KEY_WIDTH, BOND_START)
+                                            check_316_horizon, trial_316_actions, trial_booking_budget, PLAN_START, PLAN_LEN, KEY_WIDTH, BOND_START)
 
 tb = pub.tb
 u = tb.uint
@@ -832,7 +832,11 @@ def review(root, index):
     trial = initial['serviceUntilExclusive'] == u(initial['validFromDaa']) + 316
     if trial:
         info = setup['isolated316']
-        require(info['splitChecked'] is True and info['rolesIndexedFreeBytes'] == 6084
+        budget = trial_booking_budget(installed, setup['successors'])
+        require(u(initial['maxCandidates']) == budget['maxCandidates']
+                and info['rolesIndexedFreeBytes'] == budget['rolesIndexedFreeBytes']
+                and info.get('bookingStorage') == budget.get('bookingStorage')
+                and info['splitChecked'] is True
                 and info['volumes'] and all(u(v['freeBytes']) >= 12*(1 << 30) for v in info['volumes']),
                 'missing 316 Holder preflight')
     need(len(index['observers']) == 8, 'need eight observers')

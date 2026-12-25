@@ -53,6 +53,36 @@ class Duties(unittest.TestCase):
                               tb1Generation=dict(rules=rules,id=iso.isolated_id(rules),
                                                  inputSha256=sha256(iso.canonical(rules)).hexdigest()))
 
+    def test_paid_booking_capacity_keeps_prior_owners_and_grants(self):
+        from testnet12_tb1_isolated_holders import trial_booking_budget
+        from testnet12_tb1_generation_candidate import storage
+        budget = trial_booking_budget(self.installed, 6)
+        self.assertEqual(budget['maxCandidates'], 3246)
+        evidence = budget['bookingStorage']
+        self.assertEqual(evidence['chargesG2ThroughG7'], [2313, 3442, 4571, 9165, 12655, 12680])
+        self.assertEqual(evidence['restartBytes'], 450)
+        self.assertEqual(evidence['remainingBytes'], 82)
+        self.assertFalse(evidence['admissionVerified'])
+        # The original frame fits ROLE alone at G5 without an index. The
+        # joint G5 frame does not. A single extra candidate fails at G7.
+        self.assertEqual(storage(3300)['free'] - 450 - 5700, 141)
+        self.assertEqual(storage(3300)['free'] - 450 - 9165, -3324)
+        self.assertEqual(storage(3247)['indexedFree'] - 450 - 12680, -50)
+        self.assertEqual(storage(3246)['indexedFree'] - 450 - 12680, 82)
+
+    def test_private_budget_refuses_other_scopes(self):
+        from testnet12_tb1_isolated_holders import trial_booking_budget
+        for n in [5, 7]:
+            with self.assertRaises(ValueError):
+                trial_booking_budget(self.installed, n)
+        for change in [dict(network='testnet-12'), dict(build=dict(privateIntegrationConfig=False))]:
+            with self.assertRaises(ValueError):
+                trial_booking_budget(dict(self.installed, **change), 6)
+        from unittest.mock import patch
+        for change in [dict(restart=None),dict(follow_plan=None),dict(edge_commitments=[])]:
+            with patch.dict(self.installed['tb1Generation']['rules'],change), self.assertRaises(ValueError):
+                trial_booking_budget(self.installed, 6)
+
     def test_all_seats_and_generations(self):
         for seat in range(4):
             for n in range(2,8):

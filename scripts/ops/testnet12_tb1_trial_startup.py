@@ -50,6 +50,12 @@ def pending_split(controller, source, packet_bytes, sent):
     return dict(parent=before['sink'], virtual=before['virtual'], txid=txid, signed_hash=signed)
 
 
+# A missing loopback link and a slow block are different observations.
+# Only repair mutually absent links early. Preserve the relay grace period.
+RECONNECT_SECONDS = 1
+RELAY_SECONDS = 5
+
+
 class Startup(progress.Progress):
     parent = None
 
@@ -90,15 +96,19 @@ class Startup(progress.Progress):
         return rows
 
     def fleet(self, *, synced=False):
-        waiting, since = None, None
+        waiting, since, checked = None, None, None
         while True:
             rows = self._rows()
             if all(stable and point == rows[0][2] and (ready or not synced) for _, ready, point, stable in rows):
                 return rows[0][2]
+            now = progress.time.monotonic()
             if rows != waiting:
-                waiting, since = rows, progress.time.monotonic()
-            elif self.parent and progress.time.monotonic() - since >= 5:
-                self._repair(rows)
+                waiting, since, checked = rows, now, now
+            elif self.parent and now - since >= RELAY_SECONDS:
+                self._repair(rows, allow_relay=True)
+            elif self.parent and now - checked >= RECONNECT_SECONDS:
+                checked = now
+                self._repair(rows, allow_relay=False)
             progress.time.sleep(.1)
 
     def _pin(self, child):
@@ -124,18 +134,20 @@ class Startup(progress.Progress):
             result.append(set(links))
         return result
 
-    def _repair(self, rows):
+    def _repair(self, rows, *, allow_relay):
         """Restore a missing permanent edge or repeat the hub's exact native block."""
         before, child = self.parent, rows[0][2]
         if any(row[2] not in (before, child) for row in rows):
             return  # Never relay across an unrelated or moving selection.
-        self._pin(child)
         links = self._links()
         ids = self.connected['peers']
+        if not allow_relay and not any(not links[i] and ids[i] not in links[0] for i in range(1, 4)):
+            return
+        self._pin(child)
         for i in range(1, 4):
             if not links[i] and ids[i] not in links[0]:
                 action = 'reconnect'
-            elif child != before and rows[i][2] == before and all(row[3] for row in rows):
+            elif allow_relay and child != before and rows[i][2] == before and all(row[3] for row in rows):
                 action = 'relay'
             else:
                 continue

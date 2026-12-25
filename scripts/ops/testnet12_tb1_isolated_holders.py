@@ -43,6 +43,52 @@ def roster(manifest, summary, materials):
     return seats, owners
 
 
+def trial_booking_budget(installed, successors):
+    """Unsigned ROLE storage envelope for the six-transition private paid run.
+
+    TB1EBK01 keeps previous owners, slots and fee inputs even after their last
+    edge. TB1EBL03 also binds one transaction ID per retained input. Only the
+    current service terms are replaced. Include the optional index and restart
+    even on peers without the index. No live admission or authority is implied.
+    """
+    from testnet12_tb1_generation_candidate import MAXIMUM, booking_capacity, storage
+    rules = installed['tb1Generation']['rules']
+    if 'follow_plan' not in rules and 'edge_commitments' not in rules:
+        return dict(maxCandidates=MAXIMUM, rolesIndexedFreeBytes=storage(MAXIMUM)['indexedFree'])
+    require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
+            and installed['genesis'] == rules['genesis'] != tb.GENESIS and tb.uint(successors) == 6
+            and rules.get('receipt_calendar') is True and rules.get('restart')
+            and len(rules.get('edge_commitments', ())) == 3 and rules.get('follow_plan'),
+            'missing six-transition private booking contract')
+    # Match edge_contract/book/{persist,reopen}, storage_room and
+    # qf1_terminal_court/edge_booking::projected_charge, before any signature.
+    header = 8 + 9*8 + 3*4
+    owner, slot, coin = 64+1+2*4, 11*8, 64+4
+    service = (6+4+6+4+5*9)*8
+    frame = (8+8*64+8) + (1+4+len(b'TB1/selected-book/v1')+4+4)
+    owners = slots = coins = 0
+    charges = []
+    for generation in range(2, 8):
+        # Four dealers per lane. Each owner has one additional stock slot.
+        paid = generation in (5, 6)
+        owners += 1 + int(paid)
+        slots += 5 + 1 + (2*5 + 3 + 1 if paid else 0)
+        coins += 4 + (8 if paid else 0)
+        book = header + owners*owner + slots*slot + coins*coin
+        terms = 1 + service + (64 + 2*service if paid else 0)
+        grants = 8 + 2 + coins*64
+        charges.append(frame + book + terms + grants)
+    estimate = booking_capacity(max(charges))
+    maximum = estimate['storageCeiling']
+    require(maximum is not None and maximum >= 8, 'booking leaves insufficient room for the isolated roster')
+    free = storage(maximum)['indexedFree']
+    remaining = free - estimate['restartBytes'] - max(charges)
+    require(remaining >= 0, 'insufficient successor booking storage')
+    return dict(maxCandidates=maximum, rolesIndexedFreeBytes=free,
+                bookingStorage=dict(chargesG2ThroughG7=charges, restartBytes=estimate['restartBytes'],
+                                    remainingBytes=remaining, admissionVerified=False))
+
+
 def prepare(manifest, before, after, predecessor, materials, proposal, role_terms, *, successors=3):
     """Return ordered unsigned requests. No file I/O or signer access."""
     seats, owners = roster(manifest, before, materials)
@@ -68,7 +114,8 @@ def prepare(manifest, before, after, predecessor, materials, proposal, role_term
             == proposal['rounds']['ROLE']['freezePolicy'], 'different ROLE commitment')
     start, end, evidence, exposure, maximum = struct.unpack('<4QI', role_terms[128:])
     require(start == proposal['serviceUntilExclusive'] and start < end < evidence
-            and exposure == proposal['exposureSompi'] and maximum == proposal['maxCandidates'] == 3300
+            and exposure == proposal['exposureSompi'] and maximum == proposal['maxCandidates']
+            and maximum == trial_booking_budget(after, successors)['maxCandidates']
             and rules['daa_after_start'][-1][-1] <= end-start
             and proposal['rounds']['ROLE']['deadlineExclusiveDaa'] <= start,
             'inconsistent service, retained evidence or exposure')

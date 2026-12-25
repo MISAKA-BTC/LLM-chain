@@ -17,6 +17,7 @@ class StartupTests(TestCase):
         original_load = s.load_session
         s.load_session = lambda root, launch=False: original_load(root)
         self.calls, self.lag = [], set()
+        self.attempt_times = []
         self.bad_body = self.no_adoption = False
         for peer in s.peers:
             peer.epoch = 0
@@ -36,6 +37,7 @@ class StartupTests(TestCase):
                 return response
             if method == 'submitBlock':
                 self.calls.append((method, i))
+                self.attempt_times.append(s.now)
                 self.assertIn(i, self.lag)
                 self.assertEqual(params, dict(block=s.blocks[s.sink], allowNonDAABlocks=False))
                 if not self.no_adoption:
@@ -43,6 +45,7 @@ class StartupTests(TestCase):
                 return dict(report=dict(type='success'))
             if method == 'addPeer':
                 self.calls.append((method, i))
+                self.attempt_times.append(s.now)
                 self.assertFalse(peer.links)
                 self.assertEqual(params, dict(peerAddress=dict(ip='127.0.0.1', port=41000), isPermanent=True))
                 peer.links = fixtures.IDS[:1]
@@ -75,6 +78,22 @@ class StartupTests(TestCase):
         with patch.object(self.s, 'sleep', drop):
             self.ctrl.advance(1, 4, 2)
         self.assertEqual(self.calls, [('addPeer', 2)])
+        self.assertGreaterEqual(self.attempt_times[0], 1)
+        self.assertLess(self.attempt_times[0], 5)
+
+    def test_early_reconnect_does_not_relay_a_slow_link(self):
+        self.lag.add(1)
+        sleep = self.s.sleep
+        def drop(sec):
+            sleep(sec)
+            if self.s.blue == 1 and not self.calls and fixtures.IDS[2] in self.s.peers[0].links:
+                self.s.peers[0].links.remove(fixtures.IDS[2])
+                self.s.peers[2].links = []
+        with patch.object(self.s, 'sleep', drop):
+            self.ctrl.advance(1, 4, 2)
+        self.assertEqual(self.calls, [('addPeer', 2), ('submitBlock', 1)])
+        self.assertLess(self.attempt_times[0], 5)
+        self.assertGreaterEqual(self.attempt_times[1], 5)
 
     def test_rpc_success_does_not_prove_selection_or_allow_another_attempt(self):
         self.lag.add(2)

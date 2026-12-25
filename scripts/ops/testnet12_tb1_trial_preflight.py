@@ -47,7 +47,8 @@ def opening(manifest, before, installed, predecessor, materials, *, seats, valid
                              initialRecoveryActivationDaa=before["recoveryDaa"],
                              commonRolesActivationDaa=before["recoveryDaa"], stagePolicyId=before["capacityPolicy"]),
                 stableAnchor=before["genesis"], validFromDaa=valid_from, deadlineExclusiveDaa=start,
-                serviceFromDaa=start, exposureSompi=exposure, maxCandidates=3300, seats=roster, suite=suite.hex(),
+                serviceFromDaa=start, exposureSompi=exposure, maxCandidates=holders.trial_booking_budget(installed, 6)['maxCandidates'],
+                seats=roster, suite=suite.hex(),
                 rounds=dict(EXEC=dict(freezePolicy=execution.hex()), PANEL=dict(freezePolicy=panel.hex())))
 
 

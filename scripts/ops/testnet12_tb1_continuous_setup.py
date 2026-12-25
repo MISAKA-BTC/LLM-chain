@@ -135,10 +135,9 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
     actions = holders.trial_316_actions(successors)
     for duty in duties.values():
         holders.check_316_horizon(origin, successors, duty)
-    from testnet12_tb1_generation_candidate import storage
-    indexed = storage(first['maxCandidates'])
-    require(first['maxCandidates'] == 3300 and indexed['indexedFree'] == 6084,
-            'different 316 ROLE index allocation')
+    budget = holders.trial_booking_budget(plan['installed'], successors)
+    require(tb.uint(first['maxCandidates']) == budget['maxCandidates'],
+            'different 316 ROLE booking allocation')
     payer, limits = plan['payer'], plan['limits']
     maximum = sum(actions.values())
     # Transaction Borsh, including one signed input, one 69-byte change
@@ -190,7 +189,7 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
             require(capacity >= actions[lane], f'bond {i}: insufficient {lane} fee float at cap')
     for volume in volumes.values():
         volume['projectedAboveFloorBytes'] = volume['freeBytes'] - volume['projectedBytes'] - 12*(1 << 30)
-    return dict(rolesIndexedFreeBytes=indexed['indexedFree'], fullLoadActionsPerHolder=actions,
+    return dict(**budget, fullLoadActionsPerHolder=actions,
                 fullLoadFeesAtCapSompi=tb.uint(maximum*payer['fee_cap']), splitChecked=split_ready,
                 volumes=list(volumes.values()), liveQuoteConfirmed=False, signingAuthorized=False)
 
