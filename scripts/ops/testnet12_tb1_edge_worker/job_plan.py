@@ -37,7 +37,7 @@ def derive(native,source,raw):
          jobOrdinaryFeeMaximumFor36=180000000,serviceResponseFeePerTurn=650000,serviceReferenceFeePerTurn=325000,
          supplierTwoFeeUpperBound=3350100000,sourceProducerSpends=0)
     money=dict(job40=sum(t.worker_amounts(OWNERS).values()),genesisModelFundingAndClose8=8*416625000,
-        additionalTwoDedicatedGenesisInputFees=dict(modelBinding=t.BINDING_CAP,initialCertificate=554025),
+        additionalTwoDedicatedGenesisInputFees=dict(modelBinding=t.BINDING_CAP,initialCertificate=t.RECOVERY_CAP),
         contingentTwoClaimLiability=7153322890026,sourceSpendSompi=0,externalDepositSompi=0,
         fundingSplitFeeUpperBound=49*t.SPLIT_CAP,modelCapital=principal,committeeBond4=4*principal)
     need(money['job40']==34998500000 and sum(t.BOOT.values())==fee['maximumBootstrapAndTwoCloseFeesTotal']

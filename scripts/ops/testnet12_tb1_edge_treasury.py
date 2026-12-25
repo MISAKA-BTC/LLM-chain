@@ -9,6 +9,7 @@ from testnet12_selected_carrier import transaction_hash
 from testnet12_public_fence_preflight import require
 from testnet12_lifecycle_preflight import QUOTE_FEES, FOLLOWER_FEES
 SPLIT_CAP=500_000
+RECOVERY_CAP=554_025
 BINDING_CAP=5_000_000
 BINDING_FLOAT=2*BINDING_CAP
 BOOT={'committeeBondConsent':721562,'committeeEnrollment':489762,'proposalCarrier1':400000,
@@ -28,7 +29,7 @@ def change_root(manifest,plan,original,rc):
     require(sorted(s['index'] for s in seats)==list(range(4)), 'wrong first seat set')
     original={r['outpoint']['index']:r for r in original} if len(original)==17 else {}
     pay=initial_payments(manifest,meta,list(original.values()),seats,[original[i]['outpoint'] for i in range(41,45)],
-                         recovery_cap=554025,binding_cap=652062)
+                         recovery_cap=RECOVERY_CAP,binding_cap=652062)
     require(len(plan['candidates'])==8,'candidate count')
     tb=h.tb
     origin=manifest[h.PLAN_START:h.PLAN_START+h.PLAN_LEN]

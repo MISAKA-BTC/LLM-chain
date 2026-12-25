@@ -30,19 +30,23 @@ def estimate(script):
     return compute,transient,max(250_000,minimum+minimum//4)
 
 
-def _grants(*,plan,model_rows,worker_wallets,confirmed,views,bindings,protected,aux,cut):
+def check_model_budget(plan):
     limits=plan['feeLimits']
+    require(same(limits['maxBootstrapCarrierFees'],{k:BOOT[k] for k in FEES[:-2]})
+            and w.integer(limits['maxProviderCloseFeeEach'],'close fee')==BOOT[CLOSE[0]]==BOOT[CLOSE[1]]
+            and sum(BOOT.values())==w.integer(limits['maximumBootstrapAndTwoCloseFeesTotal'],'model+provider')
+            and w.integer(plan['money']['genesisModelFundingAndClose8'],'model8')==8*AMOUNT,'wrong model8 budget')
+
+
+def _grants(*,plan,model_rows,worker_wallets,confirmed,views,bindings,protected,aux,cut):
+    check_model_budget(plan)
     rows=w.unique(model_rows,'stage')
     labels=w.unique(model_rows,'label')
     payer=w.unique(worker_wallets,'role')['paid-workers-0']
     address=payer['payerAddress']
     script=funding.script(address)
     key=w.absolute(payer['payerKeyFile'])
-    require(len(rows)==len(labels)==8 and set(rows)==set(FEES) and
-            same(limits['maxBootstrapCarrierFees'],{k:BOOT[k] for k in FEES[:-2]})
-            and w.integer(limits['maxProviderCloseFeeEach'],'close fee')==BOOT[CLOSE[0]]==BOOT[CLOSE[1]]
-            and sum(BOOT.values())==w.integer(limits['maximumBootstrapAndTwoCloseFeesTotal'],'model+provider')
-            and w.integer(plan['money']['genesisModelFundingAndClose8'],'model8')==8*AMOUNT,'wrong model8 budget')
+    require(len(rows)==len(labels)==8 and set(rows)==set(FEES),'wrong model8 stages')
     for stage,r in rows.items():
         require(isinstance(r['label'],str) and r['label'] and
                 w.integer(r['allocationTargetSompi'],'allocation')==AMOUNT and

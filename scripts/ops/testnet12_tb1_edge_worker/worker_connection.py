@@ -81,6 +81,13 @@ def _check_source(static, manifest, raw, launch, p):
             and launch['nodeBinary'] == c['nodeBinary'] and launch['workerBinary'] == c['cliBinary']
             and launch['tb1Generation'] == c['tb1Generation']
             and '--palw-produce' in static['topology']['node'][0]['argv'], 'wrong plan, source or private launch')
+    # A new session must bind its shared ceiling and the actual split cost
+    # before a Runtime can consume the one-use approval.
+    current = manifest.startswith(b'MSKPDV09')
+    require(not current or 'maximumRequestsTotal' in plan, 'missing shared request limit')
+    if current or 'fundingSplitFeeUpperBound' in plan['money']:
+        require(same(plan['money'].get('fundingSplitFeeUpperBound'), p['chain']['maximumSplitFeeSompi']),
+                'different split fee ceiling')
     runtime.budget(plan)
     for i in range(8):
         w.arg_prefix(c, n, static['topology'], i)

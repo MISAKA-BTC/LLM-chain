@@ -6719,3 +6719,7 @@ d172e1220fee2d3c69f172671c80bd0c177e60db は隔離4台の起動、料金送信�
 [状態遷移と依存表](docs/maintenance/t12-autonomy-contract.md)・[工程記録](docs/maintenance/t12-autonomy-journal.jsonl)・[受入表](GOAL_T12_AUTONOMY.md)。acae144925 の MSKPDV09 で無取引の4台、再起動と新規同期の計8台がBlue 83、DAA 41で一致。役務復旧の保管予約は正逆・再読で検査。追加回帰で判明したI64登録の保存値と読取の矛盾は通常の登録器・旧bindingの両方で検査し、旧契約の同一性と新版の拒否条件を再試験する。署名・公開適用なし。有償Jobは別途原資・保管余力と固定候補を事前照合する。
 
 [再検証と未達項目](docs/maintenance/t12-autonomy-review.md)。隔離用 cada65240507aecae911cebb31ca8ae23443291b、有償worker 6623e4bd63f57aa508babf03ca52775a156808ac。Rust対象1,044件、TB1 Python 753件、ドライバ103件成功。sync6 はBlue 83・DAA 41で4台と再起動・新規同期8台が一致。空ブロックのみ。実機の有償事前検査は2,245,071,344 B不足で署名前に停止。外部レビューは未取得。T07、T08、T10、T11を合格にしない。
+
+### 隔離2 Jobの費目と共通要求数の照合
+
+6d284dec9b の隔離引渡しでは、計画とダイジェストが一致しても専用費目間の振替や総要求枠の相違を検出できなかった。P0-3の入口は job_plan.derive → worker_connection.connection → paid_supervisor.budget → Runtime → provider。MSKPDV09は共通枠3件と49本の分割費用上限を照合し、2費目の個別上限とモデル費目を照合してから会期の許可を消費する。初回復旧とモデル拘束の余りを他費目に流用しない。MSKPDV02で共通枠の記載がない場合も実行時の上限は3件。公開合意、決済額、署名、保管余力に変更なし。費目の変更・欠落と正常入力を引渡し回帰で照合し、現場の上限照合と分けて記録する。

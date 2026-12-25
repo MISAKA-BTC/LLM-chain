@@ -8,6 +8,7 @@ from functools import wraps
 from hashlib import sha256
 import time
 
+from . import paid_provider as provider
 from .paid_observer import Observer, GROUPS, parse, same, fee_check, w
 from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, digest64, uint
@@ -44,20 +45,24 @@ def budget(plan):
     # Deliberately do not project the old 321-output ROLE layout onto v4.
     m,f,l=plan['money'],plan['feeLimits'],plan['liability']
     dedicated=m['additionalTwoDedicatedGenesisInputFees']
+    treasury=provider.funding.treasury
     require(set(dedicated)=={'modelBinding','initialCertificate'}
+            and positive(dedicated['modelBinding'])<=treasury.BINDING_CAP
+            and positive(dedicated['initialCertificate'])<=treasury.RECOVERY_CAP
             and sum(positive(n) for n in dedicated.values())<=5_554_025
             and all(w.integer(n,'external spending')==0 for n in
                     (m['sourceSpendSompi'],m['externalDepositSompi'],f['sourceProducerSpends'])),
             'dedicated or external spend exceeds authority')
-    bootstrap=f['maxBootstrapCarrierFees']
-    require(len(bootstrap)==6 and sum(positive(n) for n in bootstrap.values())
-            + 2*positive(f['maxProviderCloseFeeEach'])==positive(f['maximumBootstrapAndTwoCloseFeesTotal'])
-            and 36*positive(f['job36NonResponseCarrierFeePerInput'])==positive(f['jobOrdinaryFeeMaximumFor36'])
+    provider.check_model_budget(plan)
+    require(36*positive(f['job36NonResponseCarrierFeePerInput'])==positive(f['jobOrdinaryFeeMaximumFor36'])
             and 2*positive(l['supplierResponseFeesMaxEach'])==positive(f['supplierTwoFeeUpperBound'])
             and 2*sum(positive(l[k]) for k in ('minerPerJob','selectedPanelPerJob','supplierPerJob'))
             ==positive(l['combinedTwoJobMaximum'])==positive(m['contingentTwoClaimLiability']),
             'shared limits differ')
-    require(len(plan['jobs'])==2 and all(positive(job['maximumSourceParentRequests'])==3
+    # Old MSKPDV02 plans may omit the shared limit. A declared limit must
+    # always agree with the original three-slot request journal.
+    require(('maximumRequestsTotal' not in plan or same(plan['maximumRequestsTotal'],3))
+            and len(plan['jobs'])==2 and all(positive(job['maximumSourceParentRequests'])==3
             and positive(job['selectedPanelSeats'])==1 for job in plan['jobs']),'wrong request or seat limits')
     positive(m['job40'])
 

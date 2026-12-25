@@ -24,9 +24,9 @@ def address(i):
     return p.dev_address(public(i))
 
 
-def fixture(root):
+def fixture(root, version=b'MSKPDV02'):
     genesis = h(200)
-    wire = b'MSKPDV02'+bytes(p.BOND_START-8-2592)+public(20)+b''.join(public(i) for i in range(1,17))+bytes(12*2592+14002)
+    wire = version+bytes(p.BOND_START-8-2592)+public(20)+b''.join(public(i) for i in range(1,17))+bytes(12*2592+14002)
     digest = sha256(wire)
     premine = blake2b(digest.digest(), key=b'misaka/paid-devnet-1/premine').hexdigest()
     profile = ['devnet-1', str(root/'manifest'), digest.hexdigest(), str(root/'profile')]
@@ -147,6 +147,62 @@ class ConnectionTests(TestCase):
             cut=dict(sink=report['block'],daa=208))
         self.assertEqual(bindings,owner['bindings'])
         self.assertEqual(close,owner['panel'])
+
+    def test_repriced_plan_must_still_match_each_approved_limit(self):
+        # Recompute both the bytes and their digest to reach the semantic
+        # check. The downstream authority and the UTXO views stay untouched.
+        for case in ('missing', 'extra', 'float', 'binding', 'certificate', 'bootstrap', 'close', 'split'):
+            with self.subTest(case=case):
+                args = fixture(self.root, b'MSKPDV09')
+                plan = args['static']['plan']
+                plan['maximumRequestsTotal'] = 3
+                money, fees = plan['money'], plan['feeLimits']
+                money['fundingSplitFeeUpperBound'] = 49*f.treasury.SPLIT_CAP
+                dedicated = money['additionalTwoDedicatedGenesisInputFees']
+                if case == 'missing':
+                    del plan['maximumRequestsTotal']
+                elif case in ('extra', 'float'):
+                    plan['maximumRequestsTotal'] = 4 if case == 'extra' else 3.0
+                elif case in ('binding', 'certificate'):
+                    delta = 1 if case == 'binding' else -1
+                    dedicated['modelBinding'] += delta
+                    dedicated['initialCertificate'] -= delta
+                elif case == 'bootstrap':
+                    fees['maxBootstrapCarrierFees']['committeeBondConsent'] += 1
+                    fees['maxBootstrapCarrierFees']['proposalCarrier1'] -= 1
+                elif case == 'close':
+                    fees['maxProviderCloseFeeEach'] += 1
+                    fees['maximumBootstrapAndTwoCloseFeesTotal'] += 2
+                else:
+                    money['fundingSplitFeeUpperBound'] += 1
+                args['plan_bytes'] = w.encode(plan)
+                args['static']['candidate']['approvedPlanSha256'] = sha256(args['plan_bytes']).hexdigest()
+                with self.assertRaisesRegex(ValueError, 'request|dedicated|model8|split fee'):
+                    c.connection(**args)
+                args['funds'].assert_not_called()
+                args['observe'].assert_not_called()
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_current_manifest_exact_shared_limits(self):
+        args = fixture(self.root, b'MSKPDV09')
+        plan = args['static']['plan']
+        plan['maximumRequestsTotal'] = 3
+        plan['money']['fundingSplitFeeUpperBound'] = 49*f.treasury.SPLIT_CAP
+        args['plan_bytes'] = w.encode(plan)
+        args['static']['candidate']['approvedPlanSha256'] = sha256(args['plan_bytes']).hexdigest()
+        bridge, owner = c.connection(**args)
+        self.assertEqual(len(owner['bindings']), 40)
+        self.assertEqual(bridge['static']['plan']['maximumRequestsTotal'], 3)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_lower_dedicated_fee_does_not_grant_the_difference_to_another_purpose(self):
+        plan = self.args['static']['plan']
+        fees = plan['money']['additionalTwoDedicatedGenesisInputFees']
+        fees['modelBinding'] -= 1
+        c.runtime.budget(plan)
+        fees['initialCertificate'] += 1
+        with self.assertRaisesRegex(ValueError, 'dedicated'):
+            c.runtime.budget(plan)
 
     def test_wrong_funding_pin(self):
         self.args['report_pin']='f'*64

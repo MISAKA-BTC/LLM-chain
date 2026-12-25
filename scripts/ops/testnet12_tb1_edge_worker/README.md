@@ -89,3 +89,11 @@ funding and committee before starting workers. Do not reuse an old grant.
 PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest \
   $(cd scripts/ops && ls test_testnet12_tb1_edge_*.py test_testnet12_tb1_trial_*.py | sed 's/\.py$//')
 ```
+
+Before handing the funding plan to the worker, check both dedicated fee ceilings
+independently. Unused model binding fees cannot increase the certificate ceiling.
+Use the same six bootstrap caps and two close fees as the provider. An MSKPDV09
+plan must state the shared three-request limit and the exact split fee ceiling
+of its verified funding chain. Older MSKPDV02 inputs may omit those fields.
+These checks precede consumption of the session approval. The live supervisor
+still reconciles the journal, protected inputs and current UTXOs.
