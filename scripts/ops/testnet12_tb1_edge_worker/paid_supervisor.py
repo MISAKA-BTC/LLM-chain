@@ -77,6 +77,9 @@ class Supervisor:
         self.driver=None
         self.prepare,self.activate,self.funds,self.requests=prepare,activate,funds,requests
         self.plan=parse(plan_bytes)
+        from .first_window import enabled
+        if enabled(self.plan):
+            self.generation=1
         self.candidate=deepcopy(candidate)
         require(sha256(plan_bytes).hexdigest()==candidate['approvedPlanSha256']
                 and digest64(candidate['genesis']) and self.plan['genesis']==candidate['genesis']
@@ -165,6 +168,37 @@ class Supervisor:
         """Observe actual CHO child and each successor before worker preparation."""
         self.guard()
         g=rounds.generation
+        if self.generation==1:
+            from .first_window import initial
+            require(not self.bound and rounds.predecessor is None and rounds.point==point
+                    and rounds.committee['currentGeneration']==g and rounds.fleet.fleet(synced=True)==point
+                    and rounds.fleet.after['genesis']==self.candidate['genesis']
+                    and len(set(rounds.fleet.ids))==8 and list(rounds.fleet.epochs)==[0]*8,
+                    'foreign initial fleet')
+            joint=initial(rounds.fleet.after,rounds.committee,rounds.proposal,point)
+            identity=([g[k] for k in ('assignment','authority','roleRound','startBlock')],
+                      rounds.proposal,rounds.committee['initialRecovery'],list(rounds.fleet.ids))
+            if not hasattr(self,'last_cut'):
+                require(joint is None,'missed first preparation')
+                self.scope=deepcopy(identity)
+            else:
+                require(same(identity,self.scope) and point['parent']==self.last_cut['sink']
+                        and point['blue']>self.last_cut['blue'] and point['daa']>=self.last_cut['daa'],
+                        'changed initial selection')
+            self.last_cut=deepcopy(point)
+            # The carrier already appears in the committee at inclusion.
+            # The selected receipt and RoundCapture.joint arrive one child later.
+            pending=getattr(self,'joint_inclusion',None)
+            if pending is None:
+                if joint is not None:
+                    require(joint==point['sink'] and rounds.joint_block is None
+                            and rounds.joint_assignment is None,'foreign initial inclusion')
+                    self.joint_inclusion=joint
+                return False
+            require(digest64(joint) and pending==joint==point['parent']==rounds.joint_block
+                    and rounds.joint_assignment==g['assignment'],'late or different initial Joint Ready')
+            self.first_child=deepcopy(point)
+            return True
         require(not self.bound and rounds.predecessor is None and g['generation']==5
                 and rounds.fleet.fleet(synced=True)==point==rounds.point
                 and rounds.committee['currentGeneration']==g and rounds.committee['selectedTip']==point['sink']
@@ -193,7 +227,8 @@ class Supervisor:
         self.guard()
         require(not self.bound and not hasattr(self,'rounds') and rounds.predecessor is None
                 and rounds.generation['generation']==self.generation and len(set(rounds.fleet.ids))==8
-                and rounds.generation['startBlock']==getattr(self,'first_child',point)['parent']
+                and (rounds.joint_block if self.generation==1 else rounds.generation['startBlock'])
+                    ==getattr(self,'first_child',point)['parent']
                 and same(getattr(self,'last_cut',point),point)
                 and rounds.fleet.after['genesis']==self.candidate['genesis'],'wrong or repeated opening')
         self.rounds=rounds

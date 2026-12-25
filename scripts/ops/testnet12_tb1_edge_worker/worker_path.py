@@ -218,30 +218,39 @@ def ordinary_windows(close_daa,clock,post):
 def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post):
     # The G2+ start packet has only seats/rounds. Service clocks are on the prior certificate.
     current=committee['currentGeneration']
-    entry=predecessor['successor']
+    from .first_window import enabled, initial
+    first=enabled(plan)
     ass=selectors(committee,cut,proposal,aux)
-    start=integer(entry['serviceFromDaa'],'service start',1)
-    end=integer(entry['serviceUntilExclusive'],'service end',1)
     meta=native['tb1Generation']
-    require(predecessor['generation']+1==current['generation'] and predecessor['stage']=='WaitingForService'
+    if first:
+        require(predecessor is None and digest64(initial(native,committee,proposal,cut)),
+                'initial Joint Ready required')
+        start,end=157,457
+    else:
+        entry=predecessor['successor']
+        start=integer(entry['serviceFromDaa'],'service start',1)
+        end=integer(entry['serviceUntilExclusive'],'service end',1)
+        require(predecessor['generation']+1==current['generation'] and predecessor['stage']=='WaitingForService'
             and entry['assignment']==ass[0] and entry['authority']==ass[1]['successor_of']
             and digest64(entry['certificateBlock']) and entry['keysRegistered']==4 and 'refusal' not in entry
             and entry['commitment']==meta['id'] and end==start+316==current['roleDeadlineExclusiveDaa']
             and start<=cut['daa']<end and entry['evidenceUntilExclusive']==end+144,
             'current duty differs from accepted predecessor')
     windows=meta['rules']['daa_after_start']
-    for name,(lo,hi) in zip(('EXEC','PANEL','ROLE'),windows,strict=True):
+    original=((120,127),(128,136),(268,300)) if first else windows
+    for name,(lo,hi) in zip(('EXEC','PANEL','ROLE'),original,strict=True):
         r=proposal['rounds'][name]
         require((r['releaseFromDaa'],r['deadlineExclusiveDaa'])==(start+lo,start+hi),
                 'selected schedule differs from generation manifest')
     roles=[]
     for i,(job,item,sel) in enumerate(zip(plan['jobs'],source['jobs'],ass,strict=True)):
         g=item['geometry']
-        origin=start+316*i
+        origin=end if i else start
+        limits=windows if i else original
         window=plan['roles']['originalWindowBounds'][f'generation{i}']
         close=integer(window['latestExecCloseDaa'],'latest EXEC',1)
         last,expiry,quote=ordinary_windows(close,clock,post)
-        require(origin<=close<origin+windows[0][0] and window['panelReleaseDaa']==origin+windows[1][0]
+        require(origin<=close<origin+limits[0][0] and window['panelReleaseDaa']==origin+limits[1][0]
                 and window['panelReleaseDaa']<=window['latestPossibleFinalDaa']==last
                 and job['supplierMaxUntilExclusive']==quote+1,'wrong Job horizon for selected generation')
         roles.append(dict(owner=job['producer'],slot=i,supplierBond=job['supplier'],selector=sel,job=item['job'],
@@ -252,7 +261,7 @@ def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clo
 
 def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed,views,protected,aux,
              committee,cut,proposal,model,capital,keys,public_owners,panel_actors,nonces,quotes,panel_archive,
-             worker_wallets,predecessor,clock,post):
+             worker_wallets,predecessor,clock,post,first_allocations=None):
     """Return (path->bytes, miner worker, argv, bindings); no IO, key access or launching.
 
     Caller supplies authenticated objects from one selected cut and approved plan.
@@ -278,9 +287,18 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
     require(digest64(model_id) and digest64(entry['effectiveAdmissionBlock']) and entry['miningAuthorized'] is True
             and entry['effectiveAdmissionYes'] is True and entry['containerBinding']
             and model['selectedBlock']==capital['tipBlock']==cut['sink'] and capital['bondActive'] is True
-            and capital['bond']==native['premineTxid']+':0' and entry['selectedEpochAllocation'] is not None
-            and capital['effective']==[dict(model=model_id,amountSompi=integer(plan['model']['capitalSompi'],'capital',1))],
-            'funding requires effective model admission and effective capital on the same cut')
+            and capital['bond']==native['premineTxid']+':0','different approved model or funding cut')
+    from .first_window import enabled, check_budget
+    target=[dict(model=model_id,amountSompi=integer(plan['model']['capitalSompi'],'capital',1))]
+    if enabled(plan):
+        require(model_id==plan['model']['classId'] and capital['pending']==target and capital['effective']==[]
+                and capital['pendingPromotionDaa']==1452 and capital['pendingPromotionEpoch']==2
+                and capital['pendingSinceEpoch']==0 and capital['sequence']==1 and capital['assigned'] is True,
+                'changed first assignment')
+        check_budget(native,cut,first_allocations,model_id)
+    else:
+        require(first_allocations is None and entry['selectedEpochAllocation'] is not None
+                and capital['effective']==target,'funding requires effective capital on the same cut')
     holders={row['bond']['index']:row for row in keys['holders']}
     require(set(holders)==set(range(8)) and len(keys['holders'])==8
             and all(point(h['bond'])==(native['premineTxid'],i) for i,h in holders.items()),'wrong eight genesis bonds')
@@ -319,7 +337,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
                     and cut['virtual']<role['window']['latestExecCloseDaa']<proposal['rounds']['EXEC']['releaseFromDaa'],
                     'first job window differs from selected generation')
         else:
-            require(role['earliestServiceDaa']==predecessor['successor']['serviceUntilExclusive'],'second job must follow selected service')
+            require(role['earliestServiceDaa']==committee['currentGeneration']['roleDeadlineExclusiveDaa'],'second job must follow selected service')
         terms=profile_quote(quotes[slot],role)
         check_registration_amount(terms['limits']['max_reward'],post)
         p=folder/f'owner{owner}'

@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from inspect import signature
 from testnet12_tb1_trial_rounds import accepted_records
-from . import paid_provider as provider
+from . import paid_provider as provider, first_window
 from .paid_observer import parse, same, w
 from .paid_supervisor import Supervisor
 from testnet12_public_fence_preflight import require, digest64
@@ -15,19 +15,20 @@ from testnet12_tb1_trial_progress import document
 import testnet12_tb1_continuous_audit as audit
 
 funding = provider.funding
-DYNAMIC = {'cut','proposal','predecessor','committee','confirmed','views','aux','model','capital','quotes'}
+DYNAMIC = {'cut','proposal','predecessor','committee','confirmed','views','aux','model','capital','quotes','first_allocations'}
 
 
-def selected(rounds, point, peers, native):
+def selected(rounds, point, peers, native, *, first=False):
     fleet=rounds.fleet
     require(same(fleet.fleet(synced=True),point) and same(rounds.point,point)
             and list(fleet.ids)==peers and len(set(peers))==8 and same(list(fleet.epochs),[0]*8)
             and same(fleet.after,native) and rounds.predecessor is None
             and same(rounds.committee['currentGeneration'],rounds.generation)
-            and rounds.generation['generation']==5 and point['daa']>=1454
-            and rounds.generation['execWindow']['jointReadyBlock'] is None
+            and (digest64(first_window.initial(native,rounds.committee,rounds.proposal,point)) if first else
+                 rounds.generation['generation']==5 and point['daa']>=1454
+                 and rounds.generation['execWindow']['jointReadyBlock'] is None)
             and rounds.committee['selectedTip']==point['sink'] and digest64(point['sink']),
-            'changed, premature or late G5 opening')
+            'changed, premature or late paid opening')
 
 
 def predecessor(rounds, point, history):
@@ -160,24 +161,32 @@ class Prepare:
         self.used=True
         inputs=deepcopy(self.static)
         peers=self.funding_plan['peers']
+        first=first_window.enabled(inputs['plan'])
         pinned=deepcopy((rounds.committee,rounds.proposal))
 
         def guard():
             require(self.owner.guard() is True and same(pinned,(rounds.committee,rounds.proposal)),
                     'selection changed during preparation')
-            selected(rounds,point,peers,inputs['native'])
+            selected(rounds,point,peers,inputs['native'],first=first)
 
         guard()
         live=self.observe(deepcopy(point))
+        if first:
+            inputs['first_allocations']=live.pop('first_allocations')
         require(set(live)=={'history','peers','aux','model','capital','quotes'},'missing or ambiguous live inputs')
         guard()
         history=live['history']
         (confirmed,views),(provider_confirmed,provider_views)=provider.reselect(
             self.funding_plan,self.report,self.report_pin,history,live['peers'],point)
-        require(hasattr(self.owner,'first_child') and same(self.owner.last_cut,point)
-                and same(self.owner.first_child,document(rounds.directory/'generation-5-start.json')['selected']),
-                'missing original opening observation')
-        previous=predecessor(rounds,point,history)
+        require(hasattr(self.owner,'first_child') and same(self.owner.last_cut,point),'missing original cut')
+        if first:
+            require(same(self.owner.first_child,point),'missed Joint Ready child')
+            first_window.opening(rounds,point,history)
+            previous=None
+        else:
+            require(same(self.owner.first_child,document(rounds.directory/'generation-5-start.json')['selected']),
+                    'missing original opening observation')
+            previous=predecessor(rounds,point,history)
         inputs.update(cut=deepcopy(point),committee=pinned[0],proposal=pinned[1],
                       predecessor=previous,confirmed=confirmed,views=views,
                       **{k:deepcopy(live[k]) for k in ('aux','model','capital','quotes')})

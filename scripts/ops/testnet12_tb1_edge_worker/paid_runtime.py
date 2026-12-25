@@ -260,7 +260,7 @@ class Runtime:
         return raw
 
     def inspect(self,files,argv):
-        require(self.state=='claimed' and self.bridge.used and self.owner.rounds.generation['generation']==5,
+        require(self.state=='claimed' and self.bridge.used and self.owner.rounds.generation['generation']==self.owner.generation,
                 'not the original preparation')
         self.state='inspecting'
         self.point=deepcopy(self.owner.rounds.point)

@@ -159,8 +159,10 @@ class EarlyModel:
         rules = native['tb1Generation']['rules']
         check(rules['activation_daa'] == 141 and rules['daa_after_start'] == [[156,162],[162,170],[284,316]],
               'wrong paid generation calendar')
-        self.release = rules['activation_daa'] + 4 * rules['daa_after_start'][2][1] + rules['daa_after_start'][0][0]
-        check(plan['jobs'][0]['watchWindow']['latestExecCloseDaa'] == self.release - 1, 'different G5 close')
+        from testnet12_tb1_edge_worker.first_window import enabled
+        self.first_window = enabled(plan)
+        self.release = 277 if self.first_window else rules['activation_daa'] + 4 * rules['daa_after_start'][2][1] + rules['daa_after_start'][0][0]
+        check(plan['jobs'][0]['watchWindow']['latestExecCloseDaa'] == self.release - 1, 'different paid close')
         self.sources = funded_sources(report, report_pin, native['genesis'], peers)
         self.funded_at = digest(report['confirmed']['block'])
         self.funded_blue = number(funded_point['blue'],1)
@@ -339,6 +341,17 @@ class EarlyModel:
         return deepcopy(self.records[stage])
 
     def effective(self, point, history, views):
+        if getattr(self,'first_window',False):
+            from testnet12_tb1_edge_worker.first_window import check_budget
+            check(not self.failed and self.active is None and self.next_stage is None
+                  and 157 <= number(point['daa']) <= number(point['virtual']) < self.release-1,
+                  'outside original first EXEC preparation')
+            self._ancestry(selected(history,point))
+            result = self._views(point,views,5)
+            replies = [views[p]['allocation'] for p in self.peers]
+            check_budget(self.native,point,replies,SMOL)
+            result['first_allocations'] = deepcopy(replies)
+            return result
         check(not self.failed and self.active is None and self.next_stage is None
               and PREPARE <= number(point['daa']) and number(point['virtual']) < self.release, 'outside G5 preparation')
         chain = selected(history, point)

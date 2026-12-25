@@ -14,7 +14,10 @@ provider=rt.transition.provider
 funding=provider.funding
 t=funding.treasury
 OWNERS=(6,7)
-def derive(native,source,raw):
+def derive(native,source,raw,*,first_window=False):
+    from .first_window import MODE, active_at
+    need(type(first_window) is bool and (not first_window or active_at(native) is not None),
+         'initial observation requires the isolated first EXEC profile')
     need(sha256(raw).hexdigest()=='39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9','economics pin')
     rules=native['tb1Generation']['rules']
     cut=native['recoveryDaa']
@@ -50,13 +53,15 @@ def derive(native,source,raw):
              and geo['jobTokenIds']==[[23390],[15420]][slot] and geo['decodeLimit']==2
              and geo['winnerReservedBytes']==20089560 and geo['courtPolicyFromDaa']==cut
              and (geo['allocationFromDaa'],geo['allocationEpochDaa'],geo['seasoningEpochs'])==(12,720,1),'job changed')
-        start=141+(4+slot)*316
+        start=141+((0 if first_window else 4)+slot)*316
         (exec_lo,exec_hi),(panel_lo,panel_hi),_=rules['daa_after_start']
+        if first_window and slot==0:
+            (exec_lo,exec_hi),(panel_lo,panel_hi)=(136,143),(144,152)
         close=start+exec_lo-1
         last,expiry,quote=w.ordinary_windows(close,clock,post)
         # PANEL ends exclusively, PostFinalTerms::notice_until accepts last_final_daa itself.
         need(start+exec_hi<=start+panel_lo<start+panel_hi and start+panel_hi-1<=last<expiry<=quote
-             and (slot or start<=1454<close<start+exec_lo),'incompatible EXEC/PANEL/Final')
+             and (slot or start<=(157 if first_window else 1454)<close<start+exec_lo),'incompatible EXEC/PANEL/Final')
         window=dict(latestExecCloseDaa=close,panelReleaseDaa=start+panel_lo,latestPossibleFinalDaa=last)
         windows['generation'+str(slot)]=window
         jobs.append(dict(slot=slot,producer=OWNERS[slot],supplier=slot+4,inputTokens=deepcopy(geo['jobTokenIds']),
@@ -66,6 +71,8 @@ def derive(native,source,raw):
         consensusSchedule=native['consensusScheduleId'],premineTxid=native['premineTxid'],jobs=jobs,feeLimits=fee,
         liability=liability,money=money,roles=dict(originalWindowBounds=windows),maximumRequestsTotal=3,
         model=dict(classId=SMOL,capitalBond=0,capitalSompi=principal,registeredCommitteeBonds=[4,5,6,7]))
+    if first_window:
+        plan['observation']=MODE
     rt.budget(plan)
     return plan,clock,post
 

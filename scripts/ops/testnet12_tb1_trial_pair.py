@@ -64,6 +64,9 @@ class PairCuts:
         g = rounds.generation['generation']
         require(rounds.point == point and uint(g) and g >= self.last_generation, 'stale selected generation')
         self.last_generation = g
+        if getattr(self,'initial_window',False):
+            require(g==1 and rounds.predecessor is None and getattr(self.f,'edge_current',None) is None,
+                    'initial observation cannot start a successor')
         active = self.cuts.get(g) if rounds.predecessor is None else None
         exact = self.expected_clock = None
         if active:
@@ -88,9 +91,26 @@ class PairCuts:
                             self.expected_clock = (clock['blue'], clock['daa'])
                             purpose = 'PANEL'
             else:
-                require('edge_commitments' not in self.f.after.get('tb1Generation',{}).get('rules',{}),
-                        'missing selected service calendar')
+                if getattr(self,'initial_window',False):
+                    from testnet12_tb1_edge_worker.first_window import check_budget
+                    from testnet12_paid_producer import _view
+                    from testnet12_tb1_edge_model_gate import SMOL
+                    require(g == 1 and rounds.joint_assignment == current
+                            and rounds.joint_block == rounds.generation['execWindow']['jointReadyBlock']
+                            and digest64(rounds.joint_block), 'lost initial joint')
+                else:
+                    require('edge_commitments' not in self.f.after.get('tb1Generation',{}).get('rules',{}),
+                            'missing selected service calendar')
                 purpose = cut_at(point,rounds.proposal['rounds'])
+                if purpose and getattr(self,'initial_window',False):
+                    self.expected_clock = (point['blue']+1,point['virtual'])
+                if purpose=='EXEC' and getattr(self,'initial_window',False):
+                    ids = tuple(self.f.ids)
+                    require(len(set(ids))==8 and self.f.fleet(synced=True)==point,'wrong first EXEC parent')
+                    views = self.f._all(lambda peer: _view(peer,'model-allocation',''))
+                    check_budget(self.f.after,point,views,SMOL)
+                    require(self.f.fleet(synced=True)==point and tuple(self.f.ids)==ids
+                            and list(self.f.epochs)==[0]*8, 'parent changed before first EXEC')
             if purpose:
                 require(getattr(rounds,"joint_assignment",None) == current, 'missing selected joint Ready')
                 require(purpose not in active.attempted and
@@ -304,6 +324,9 @@ class PaidSession:
         self.f = fleet
         self.owner = supervisor
         self.first = supervisor.generation
+        from testnet12_tb1_edge_worker.first_window import enabled
+        self.initial_window = enabled(getattr(supervisor,'plan',{}))
+        require(not self.initial_window or self.first==1, 'initial observation moved')
         self.started = supervisor.started
         require(uint(self.first) and self.first > 0 and 0 < self.started <= time.monotonic(), 'invalid paid start')
         self.pair = None
@@ -329,7 +352,8 @@ class PaidSession:
                 and digest64(current['startBlock']), 'first paid generation lacks its direct accepting child')
         plan = rounds.proposal['rounds']['EXEC']
         window = current['execWindow']
-        require(window['jointReadyBlock'] is None and window['freezeBlue'] == plan['vssAndFreezeBlue'][5]
+        require((window['jointReadyBlock'] is None or (self.initial_window and
+                 (window['jointReadyBlock']==point['sink'] or window['jointReadyBlock']==point['parent']==rounds.joint_block))) and window['freezeBlue'] == plan['vssAndFreezeBlue'][5]
                 and (getattr(self.f,'edge_current',None) == current or point['blue'] < window['freezeBlue'])
                 and point['virtual'] < window['releaseFromDaa'] == plan['releaseFromDaa'],
                 'first paid EXEC cut already missed or changed')
@@ -344,6 +368,8 @@ class PaidSession:
                 'changed view, session budget or worker binding')
         self.pair = PairCuts(self.f,jobs)
         self.pair.cuts[self.first].assignment = pinned['assignment']
+        if self.initial_window:
+            self.pair.initial_window = True
 
     def advance(self, directory, path, before, *, rounds, proposal, tick, guard):
         try:

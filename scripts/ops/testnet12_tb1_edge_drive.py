@@ -342,6 +342,15 @@ class EdgeDrive:
             if report is not None:
                 report.sample(point, generation, self.steps, time.monotonic(),
                               terminal=generation==7 and self.pending is None and not self.seventh)
+            if self.cuts and self.cuts.initial_window is True:
+                require(generation==1 and point['daa']<=293,'initial cycle exhausted')
+                pair = self.cuts.pair
+                if pair and pair.first_final_receipt and self.pending is None:
+                    require(not self.incomplete and self.horizon.status(0).status=='receipt-clock-fits'
+                            and self.horizon.status(1).status=='unregistered','unverified first cycle')
+                    self.finish(self.cuts,point,self.rounds.committee)
+                    self.finished = True
+                    return self.result
             if generation==7 and self.pending is None:
                 if not self.seventh:
                     retained(self.path/'seventh.json',canonical(self.rounds.committee))
