@@ -2062,6 +2062,33 @@ impl VirtualStateProcessor {
         data
     }
 
+    /// The body batch persists the tips before the volatile virtual queue is drained.
+    /// After a crash the peer may announce a body we already have, so no new task
+    /// will necessarily arrive. Only the regular resolver may select or validate it.
+    /// Called once by the virtual worker after startup pruning recovery.
+    pub(crate) fn resume_stored_bodies(self: &Arc<Self>) {
+        let Ok((session, true)) = self.pruning_import_status() else { return };
+        if session.active.is_some() || session.utxos_started || session.utxos_imported
+            || !self.pruning_meta_stores.read().is_anticone_fully_synced()
+        {
+            return;
+        }
+        {
+            let Ok(state) = self.virtual_stores.read().state.get() else { return };
+            let Ok(tips) = self.body_tips_store.read().get() else { return };
+            let tips = tips.read();
+            if tips.is_empty() || state.parents.is_empty()
+                || (tips.len() == state.parents.len() && state.parents.iter().all(|parent| tips.contains(parent)))
+            {
+                return;
+            }
+        }
+        info!("Consensus startup: re-evaluating persisted body tips against virtual parents");
+        if let Err(reason) = self.resolve_virtual() {
+            warn!("Consensus startup: stored body resolution deferred: {reason}; no block is disqualified");
+        }
+    }
+
     pub fn worker(self: &Arc<Self>) {
         self.worker_with_receiver(&self.receiver);
     }

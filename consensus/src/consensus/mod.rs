@@ -189,6 +189,7 @@ pub struct Consensus {
     // Signals
     is_consensus_exiting: Arc<AtomicBool>,
     processors_started: AtomicBool,
+    db_has_history: bool,
 }
 
 impl Deref for Consensus {
@@ -645,6 +646,7 @@ impl Consensus {
             creation_timestamp,
             is_consensus_exiting,
             processors_started: AtomicBool::new(false),
+            db_has_history,
         };
 
         // Run database upgrades if any
@@ -1043,10 +1045,16 @@ impl Consensus {
             );
         }
 
+        let resume_history = self.db_has_history;
         let handles = vec![
             thread::Builder::new().name("header-processor".to_string()).spawn(move || header_processor.worker()).unwrap(),
             thread::Builder::new().name("body-processor".to_string()).spawn(move || body_processor.worker()).unwrap(),
-            thread::Builder::new().name("virtual-processor".to_string()).spawn(move || virtual_processor.worker()).unwrap(),
+            thread::Builder::new().name("virtual-processor".to_string()).spawn(move || {
+                if resume_history {
+                    virtual_processor.resume_stored_bodies();
+                }
+                virtual_processor.worker();
+            }).unwrap(),
             thread::Builder::new().name("pruning-processor".to_string()).spawn(move || pruning_processor.worker()).unwrap(),
         ];
         if kaspa_utils::shutdown_trace::enabled() {
