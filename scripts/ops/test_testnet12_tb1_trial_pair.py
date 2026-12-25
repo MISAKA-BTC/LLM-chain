@@ -221,6 +221,31 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing selected'):
             self.c._due(r,r.point)
 
+    def test_edge_receipt_requires_accepted_child_and_original_due_clock(self):
+        f, r = self.x.fleet, self.r
+        self.enterContext(patch('testnet12_tb1_trial_edge.freeze_required', return_value=False))
+        f.edge_current = r.generation
+        key = r.generation['assignment']
+        r.selected_exec_clock = lambda pt: dict(blue=pt['blue']+1, daa=pt['virtual'], due=True)
+        block = self.step(self.stage(5,'EXEC'))
+        read = self.c.verified_close
+        with self.assertRaises(ValueError):
+            read(5,'EXEC',block['sink'],key)
+        self.step()
+        self.assertEqual(read(5,'EXEC',block['sink'],key), (block['blue'],block['daa']))
+        for args in ((6,'EXEC',key),(5,'PANEL',key),(5,'EXEC','ae'*64)):
+            with self.assertRaises(ValueError):
+                read(*args[:2],block['sink'],args[2])
+        self.c.cuts[5].edges[block['sink']][2]['blue'] += 1
+        with self.assertRaisesRegex(ValueError,'changed accepted'):
+            read(5,'EXEC',block['sink'],key)
+
+    def test_fixed_blue_receipt_cannot_substitute_for_a_native_edge(self):
+        block = self.step(self.stage(5,'EXEC'))
+        self.step()
+        with self.assertRaisesRegex(ValueError, 'unverified native'):
+            self.c.verified_close(5,'EXEC',block['sink'],self.r.generation['assignment'])
+
     def test_lazy_start_after_accepted_open(self):
         self.arm(4)
         self.step([self.tx('TB1CHO01')])

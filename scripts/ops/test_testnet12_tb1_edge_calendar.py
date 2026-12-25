@@ -54,6 +54,27 @@ class WindowTests(TestCase):
                 self.assertEqual(result['phase'], phase)
                 self.assertEqual(result['status'], 'timingOnly')
 
+    def test_last_handover_with_advance_first_can_expire_panel_before_freeze(self):
+        from copy import deepcopy
+        original = deepcopy(self.rules)
+        def screen(rules):
+            result = check.paired_phase_screen(rules, self.services, clock=dict(notice=3799),
+                                               post=dict(notice_width_daa=3783))
+            self.assertFalse(result['launchAuthorized'] or result['signingAuthorized'])
+            rows = result['trials']
+            self.assertEqual(len(rows), 320)
+            return rows
+        failed = [r for r in screen(self.rules) if r['status'] != 'timingOnly']
+        self.assertEqual(len(failed), 64)
+        self.assertTrue(all(r['panel']=='expired' and r['parity']==1 and r['phase'] in (3,4)
+                            for r in failed))
+        # Sensitivity only. The pre-existing calendar and exclusive end
+        # remain untouched, including when replaying accepted transactions.
+        alternative = deepcopy(self.rules)
+        alternative['daa_after_start'][1][0] += 1
+        self.assertTrue(all(r['status']=='timingOnly' and r['slack']>=1 for r in screen(alternative)))
+        self.assertEqual(original, self.rules)
+
     def test_fast_daa_cannot_overtake_release(self):
         self.rows = [(str(i+1), 1060+i, 502+(i+1)//2, 0, str(i)) for i in range(600)]
         result = check.timing(self.rows, self.rules, self.services, 1000, 500, 15, busy=(),

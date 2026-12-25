@@ -33,6 +33,9 @@ class _SelectedCuts:
         self.pending, self.settled, self.failed = {}, set(), False
         self.last_generation = 0
         self.first_final_receipt = None
+        # Persist the selected candidate clock within this observer, across
+        # the next _due() call. Inclusion remains unusable until reconciliation.
+        self._edge_clocks = {}
         require('transaction' not in vars(fleet) and not hasattr(fleet,'refresh_paid'),
                 'fleet already has a paid dispatcher')
         fleet.transaction, fleet.pool_transaction = self.transaction, self.pool_transaction
@@ -149,6 +152,9 @@ class _SelectedCuts:
     def _advance(self, directory, path, before, rounds, proposal, tick, guard):
         require(not self.pending or set(self.pending)=={before['sink']}, 'missing preceding paid receipt')
         exact, options = self._due(rounds,before)
+        observed = None
+        if exact and getattr(self.f, 'edge_current', None):
+            observed = (self.cuts[exact[0]].assignment, before['sink'], self.expected_clock)
         until = time.monotonic()+PROPAGATION_SECONDS
         candidates = {}
         role = getattr(self.f,'role_freeze_cut',None)
@@ -274,6 +280,11 @@ class _SelectedCuts:
                 for key,members in chosen.items():
                     n,purpose = key
                     c = self.cuts[n]
+                    if key == exact and observed is not None:
+                        require(key not in self._edge_clocks and observed[0] == c.assignment
+                                and observed[1] == child['parent']
+                                and observed[2] == (child['blue'],child['daa']), 'changed selected close')
+                        self._edge_clocks[key] = (child['sink'], *observed)
                     c.attempted.add(purpose)
                     c.edges[child['sink']] = purpose,members,deepcopy(child),candidates[key][2]
         else:
@@ -338,6 +349,25 @@ class _SelectedCuts:
 
 class PairCuts(_SelectedCuts):
     """Existing two-Job contract. A truncated pair must never become a single Job."""
+    def verified_close(self, generation, purpose, block, assignment):
+        """Only for the original pair on the observed selected branch.
+
+        The native clock at the preceding parent fixes the actual edge.
+        A floor in the signed schedule cannot stand in for that clock.
+        This never authorizes a retry or substitutes for a new branch read.
+        """
+        require(not self.failed and uint(generation) and generation in self.cuts
+                and purpose in ('EXEC', 'PANEL') and digest64(block) and digest64(assignment)
+                and block in self.settled and block not in self.pending, 'missing accepted edge')
+        cut = self.cuts[generation]
+        record = self._edge_clocks.get((generation, purpose))
+        require(record and record[:2] == (block, assignment) and cut.assignment == assignment
+                and purpose in cut.done and block in cut.edges, 'unverified native close')
+        label, _, point, _ = cut.edges[block]
+        require(label == purpose and point['sink'] == block and point['parent'] == record[2]
+                and (point['blue'], point['daa']) == record[3], 'changed accepted edge')
+        return record[3]
+
     def __init__(self, fleet, jobs):
         first, second = jobs
         require(first is not second and uint(first.generation) and first.generation > 0

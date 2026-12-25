@@ -163,3 +163,30 @@ def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, s
     return dict(prepare=milestone(prepare_daa,setup_ms), terminal=milestone(terminal_daa,drive_ms),
                 lastDaa=last['daa'], savedMs=saved_ms, launchAuthorized=False, signingAuthorized=False,
                 qualification=False)
+
+
+def paired_phase_screen(rules, services, *, clock, post):
+    """Unoccupied 316 DAA isolation only. Do not choose a shift or grant admission.
+
+    Observed DAA often alternates between advancing and holding. Starting
+    with a hold alone misses the last allowed handover beside a PANEL cut.
+    The next edge can advance first, including when the handover was late.
+    """
+    require(rules['max_shift'] == 15 and unpack('<8s37Q', follow_bytes(rules['follow_plan']))[1] == 4
+            and rules['daa_after_start'][2] == [284, 316], 'unexpected isolated handover envelope')
+    check_paid_successor(rules['blue_after_result'], services, rules['max_shift'])
+    cases = []
+    for generation in (5, 6):
+        start = 141 + (generation-1)*316
+        for phase in range(5):
+            for parity in (0, 1):
+                # Synthetic selected history. Each edge adds one Blue. The
+                # handover and its direct accepting child span at most one DAA.
+                rows = [(str(i+1), 1060+i, start+(phase+1)//2+(i+parity)//2, 0, str(i)) for i in range(600)]
+                for shift in range(16):
+                    result = timing(rows, rules, services, 1000, start, shift, busy=(),
+                                    cho_daa=start+phase//2, clock=clock, post=post)
+                    cases.append(dict(generation=generation, phase=phase, parity=parity, shift=shift,
+                                      status=result['status'], slack=result.get('slackDaa'),
+                                      panel=result['lanes']['PANEL']['status']))
+    return dict(trials=cases, launchAuthorized=False, signingAuthorized=False)
