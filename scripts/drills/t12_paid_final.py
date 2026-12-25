@@ -5,6 +5,9 @@ wRPC tunnel per node and a tb1-ready-fixture built for the deployed consensus
 profile. Both Final reads must echo the supplied public profile digest and match
 the four nodes. Omit --profile for the compiled testnet-12 parameters. The output directory
 must be new. report.json is written only after all selected-chain checks pass.
+For the first public SmolLM2 run provide both independently pinned journals
+and the expected registration, reservation and slot. Otherwise the report is
+a chain observation only and carries no workerReplay result.
 """
 import argparse
 from hashlib import sha256
@@ -56,11 +59,11 @@ def verify_winner(winner, attempt):
             "Original Ticket misses the frozen EXEC target")
 
 
-def collect(peers, child, claim, marker, attempt, fixture, directory, profile=None):
-    return _collect(peers, child, claim, marker, attempt, fixture, directory, profile, None)
+def collect(peers, child, claim, marker, attempt, fixture, directory, profile=None, *, worker_evidence=None):
+    return _collect(peers, child, claim, marker, attempt, fixture, directory, profile, None, worker_evidence=worker_evidence)
 
 
-def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, isolated):
+def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, isolated, *, worker_evidence=None):
     network, genesis, extra = ("testnet-12", GENESIS, [])
     if isolated is not None:
         network, genesis, extra = "devnet-1", hash64(isolated["genesis"]), isolated["args"]
@@ -176,6 +179,12 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
     if isolated is not None:
         require(unsigned(isolated["beforeBlue"]) < blue[1], "recovery predates BFT shutdown")
 
+    replay_result = None
+    if worker_evidence is not None:
+        require(isolated is None, "public worker evidence cannot be used for an outage drill")
+        from t12_paid_replay import check_public
+        replay_result = check_public(verified, worker_evidence)
+
     def confirm():
         current = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
         require(current["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
@@ -198,6 +207,8 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
             after = confirm()
             require(tips(after) == current, "public selected tip moved again during confirmation")
     result = dict(fleet=after, carriage=carriage, final=verified)
+    if replay_result is not None:
+        result["workerReplay"] = replay_result
     if isolated is None:
         write_new(directory / "report.json", result)
     return result
@@ -212,7 +223,19 @@ if __name__ == "__main__":
     p.add_argument("--output", type=Path, required=True)
     for name in ("child", "claim", "marker", "attempt"):
         p.add_argument("--" + name, required=True)
+    p.add_argument("--producer-journal", nargs=2, metavar=("PATH", "SHA256"))
+    p.add_argument("--g14-journal", nargs=2, metavar=("PATH", "SHA256"))
+    p.add_argument("--registration")
+    p.add_argument("--reservation")
+    p.add_argument("--slot", type=int)
     args = p.parse_args()
+    evidence = dict(producer=args.producer_journal, replay=args.g14_journal,
+                    registration=args.registration, reservation=args.reservation, slot=args.slot)
+    if all(v is None for v in evidence.values()):
+        evidence = None
+    elif any(v is None for v in evidence.values()):
+        p.error("need both journals with digests and the expected registration, reservation and slot")
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
-        print(json.dumps(collect(peers, args.child, args.claim, args.marker, args.attempt, args.fixture, args.output, args.profile), indent=2))
+        print(json.dumps(collect(peers, args.child, args.claim, args.marker, args.attempt, args.fixture, args.output, args.profile,
+                                 worker_evidence=evidence), indent=2))
