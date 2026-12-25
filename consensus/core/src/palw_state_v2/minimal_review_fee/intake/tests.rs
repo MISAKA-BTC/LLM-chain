@@ -187,3 +187,18 @@ fn independent_round_review_handoff_is_one_slot_and_a_discarded_builder_has_no_e
     assert_eq!(bound_review_claim(&state, first.id()).unwrap(), None);
     check_review_slots(&state, None).unwrap();
 }
+
+#[test]
+fn independent_round_exec_replay_uses_original_lease_and_close_daa() {
+    use crate::palw_state_v2::fast_jobs::execution::check_independent_review;
+    let (mut state, duty) = fixture(CycleLeaseV1::INDEPENDENT);
+    let mut offer = pending(&mut state, &duty, 102).offer;
+    check_independent_review(&state, &offer, duty.id(), 184).unwrap();
+    assert!(check_independent_review(&state, &offer, duty.id(), 185).is_err());
+    assert!(check_independent_review(&state, &offer, duty.id(), 186).is_err());
+    offer.lease = h(9);
+    assert!(check_independent_review(&state, &offer, duty.id(), 184).is_err());
+    let (mut legacy, old) = fixture(1);
+    let prior = pending(&mut legacy, &old, 102).offer;
+    assert!(check_independent_review(&legacy, &prior, old.id(), 184).is_err());
+}

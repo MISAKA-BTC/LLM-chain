@@ -85,6 +85,18 @@ fn terms(state: &PalwChainStateV2, cycle: &CycleVssStateV1, offer: &JobOfferV1) 
         .map_err(invalid)?;
     Ok(t)
 }
+/// Use the original EXEC point on both admission and replay. A later tip
+/// can legitimately be well past the signed review deadline.
+pub(in crate::palw_state_v2) fn check_independent_review(
+    state: &PalwChainStateV2, offer: &JobOfferV1, lease_id: Hash64, close_daa: u64,
+) -> io::Result<()> {
+    let lease = state.fast_cycle_lease(lease_id)?.ok_or_else(||invalid("EXEC lost signed lease"))?;
+    if offer.lease != lease_id || !lease.lease.independent() || !lease.review_window_possible(offer, close_daa)? {
+        return Err(invalid("independent EXEC lease or signed review deadline differs"));
+    }
+    Ok(())
+}
+
 fn build(
     params: &Params, state: &PalwChainStateV2, parent: Hash64, cycle_id: Hash64, close_daa: u64,
 ) -> io::Result<(ExecCloseV2,Vec<Vec<u8>>)> {
@@ -107,10 +119,7 @@ fn build(
         }
         let offer=&accepted.offer;
         if cycle.plan.version == crate::palw_fast_final600::cycle::CyclePlanV1::INDEPENDENT {
-            let lease = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("EXEC lost signed lease"))?;
-            if !lease.review_window_possible(offer, close_daa)? {
-                return Err(invalid("independent EXEC cannot meet its signed review deadline"));
-            }
+            check_independent_review(state, offer, cycle.plan.lease, close_daa)?;
         }
         state.verify_retained_fast_job_economics(&offer.job,offer.source_anchor,accepted.accepted,&cycle.profile)?;
         let (_,opening)=state.retained_model_work(offer.job.class_id,offer.job.accepted_model,&cycle.profile)?;
@@ -422,6 +431,11 @@ fn validate_close(state:&PalwChainStateV2,r:&AcceptedExecCloseV2)->io::Result<()
     let ready=cycle.ready().ok_or_else(||invalid("EXEC receipt lost actual Ready"))?;
     let freeze=state.fast_vss_freeze(r.close.round)?.ok_or_else(||invalid("EXEC receipt lost native freeze"))?;
     let queue=state.fast_cycle_queue(r.lease,cycle.plan.cycle_sequence)?.ok_or_else(||invalid("EXEC lost frozen collection"))?;
+    let independent = cycle.plan.version == crate::palw_fast_final600::cycle::CyclePlanV1::INDEPENDENT;
+    if independent && (freeze.close.daa_score != r.accepted.daa_score || freeze.close.blue_score != r.accepted.blue_score
+        || freeze.close.clock_ms != r.clock_ms || freeze.preparation != r.ready || freeze.purpose != 0 || freeze.cycle != r.close.cycle) {
+        return Err(invalid("retained independent EXEC differs from its original freeze"));
+    }
     if !cycle.plan.is_execution()||cycle.plan.lease!=r.lease||ready.accepted.block!=r.ready
         || r.accepted.blue_score<=ready.accepted.blue_score||r.clock_ms<ready.accepted.clock_ms
         || freeze.close.block!=r.accepted.block||freeze.freeze!=r.freeze||freeze.consumer_root!=r.close.consumer_root()
@@ -435,6 +449,12 @@ fn validate_close(state:&PalwChainStateV2,r:&AcceptedExecCloseV2)->io::Result<()
     }
     for (slot,entry) in r.close.rows.iter().enumerate(){
         let accepted=state.fast_cycle_offer(entry.offer)?.ok_or_else(||invalid("retained EXEC lost original Job"))?;
+        if independent {
+            if accepted.accepted.blue_score <= ready.accepted.blue_score || accepted.accepted.blue_score >= r.accepted.blue_score {
+                return Err(invalid("retained independent Job must follow Ready and precede EXEC"));
+            }
+            check_independent_review(state, &accepted.offer, r.lease, r.accepted.daa_score)?;
+        }
         let parsed=ExecRegistration::inspect_context(&entry.context).map_err(|_|invalid("invalid retained EXEC context"))?;
         let mut projected=crate::palw_fast_final600::offer::StaticJobV1::from_registration(
             &parsed,accepted.offer.job.post_final,accepted.offer.job.earliest_open_daa,accepted.offer.job.latest_open_daa)?;
