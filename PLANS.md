@@ -23,6 +23,13 @@
 - ID29の新規PREA口座から旧EC署名・grant・session・ERC-1271旧形式とCLI署名器を削除。新しいEntryPointは専属Factoryの配備記録・runtime hashを確認し、executeRootだけを中継する。旧CREATE2アドレスと既存資産には適用しない。ML-DSAの既存F003契約はRFC-0001 §10.5.1の通常EVM用Falconとは別。旧EOA送信機能、既配備契約、登録・移行、全宛先・proxy・bridge・permitのPQ認可は未完了。
 - `../evidence/evm01` にFoundry試験と、Mac arm64でのCLI（prea・paid-devnet、core EVM）・SDKの固定版・実行ログを保存する。ForgeはF003模擬、Rustは実署名・検証器を照合。選択枝での全経路実証は別途必要。
 
+### ID21・29の検査記録と実装間交換
+
+- `35f8d023ef672a0eebf4d4a275b21fd167d6e447` でPREAとSDKの旧writerを削除。Solidity 0.8.28の33試験が合格。初回32試験の後、独立静的レビューで指摘された先行配備の競合を修正。正規Factoryの同じ設定であれば元の署名済み要求を使える。旧アドレスへ新runtimeを適用しない。
+- 初回Rust回帰では仮鍵が0644のため読取拒否、同一networkの受付情報不足を示すCLAIM_ADMISSION_PROFILE_UNKNOWNがcensus判定表に欠落。初回の失敗ログを `../evidence/evm01/rust` に保持。専用一時ファイルとSeatの外部条件不足分類を追加し、署名鍵の保護・受付・資産の判定は維持した。
+- `2cad6ad72a13fda56bf6e72ece466a4d4d61fe2b` のMac arm64対象回帰は通常umask 022でCLI本体17、CLI lib 55、SDK 208合格。実モデル必須の保持再生1件は除外。署名者から実F003検査器、CLI公開面、inner 67履歴往復と署名拒否を含む。ビルド・試験コマンド、filter、SHA256と終了コードは `../evidence/evm02/rust`、完成済み試験中間物の個別整理前後は両回の `retired.json` に保存。以前の `replay01/verify.py` は保存点の固定ソースで使う。今回の変更後の再起動は未検証。
+- OpenSSLとの相互運用は `../evidence/interop01` に別記する。Rustで生成した署名をOpenSSLが検証し、OpenSSL固有の試験鍵で生成した署名を口座検査器が個別・両方で検証する。ML-KEMはNIST公開試験鍵に対して両方が作った異なる暗号文を交差復号する。公開網の署名や合意発効は対象外。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
