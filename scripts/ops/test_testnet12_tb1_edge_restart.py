@@ -39,6 +39,7 @@ class Restart(TestCase):
                 args,env = settings(Path('/private'),{},i,1,launch)
                 self.assertEqual('--palw-produce' in args,i==0)
                 self.assertEqual('MISAKA_MOE3_SOURCE_REQUEST' in env,i==0)
+                self.assertEqual(env.get('MISAKA_PRIVATE_SOURCE_ONLY'),'1' if i==0 else None)
                 self.assertIn('--palw-tb1-custody-dir=/private/holder-'+str(i),args)
 
 

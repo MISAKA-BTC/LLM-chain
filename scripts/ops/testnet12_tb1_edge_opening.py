@@ -57,9 +57,10 @@ def approve_residents(ctrl, row, *, funded_sha256, guard):
     cli = Path(cfg['build']['directory'])/'bin/misaka'
     authority = setup.Authority(cli,plan,directory)
     paths = [root/f'holder-{i}' for i in range(8)]
+    from testnet12_tb1_isolated_rules import generation_bytes
     pins = {root/'funded-plan.json':raw, root/'paid-genesis-v2.borsh':manifest,
-            root/'generation.json':canonical(installed['tb1Generation']['rules']),
-            directory/'rules.json':canonical(installed['tb1Generation']['rules'])}
+            root/'generation.json':generation_bytes(installed['tb1Generation']),
+            directory/'rules.json':generation_bytes(installed['tb1Generation'])}
     for i,path in enumerate(paths):
         private_directory(path)
         duty = path/setup.FILES[setup.DUTY]

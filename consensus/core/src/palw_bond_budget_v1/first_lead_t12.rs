@@ -7,6 +7,8 @@ use crate::palw_state_v2::PalwChainStateV2;
 pub const FROM: u64 = 33_520;
 const ORIGIN: u64 = 18_400;
 const SPAN: u64 = 720;
+const PRIVATE_ORIGIN: u64 = 12;
+const PRIVATE_EXEC: u64 = 142;
 const FIRST: u64 = (FROM - ORIGIN) / SPAN;
 const PRICE: u64 = PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI;
 pub(crate) const EXEC_V4_MAX_PRICES: u64 = 7;
@@ -53,9 +55,48 @@ impl BorshSerialize for Testnet12Fence {
 }
 
 impl Testnet12Fence {
+    // Fresh paid devnet has no RC3 census and no legacy migration rights.
+    // Require a pinned edge calendar and commit to the actual genesis as
+    // the empty prefix. Replaying a bare legacy generation stays unchanged.
+    #[cfg(feature = "private-integration-config")]
+    pub(crate) fn isolated(prior: &Params) -> Option<Self> {
+        let tb = prior.palw_tb1_generation?;
+        if !prior.is_paid_devnet() || prior.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            || prior.genesis.daa_score != 0 || prior.palw_mad2_first.is_some()
+            || prior.palw_first_lead_t12.is_some() || prior.first_lead_genesis_policy().is_some()
+            || tb.activation_daa != PRIVATE_EXEC - 1 || tb.genesis != prior.genesis.hash
+            || tb.follow_plan.is_none() || tb.edge_commitments.is_none() || tb.restart.is_none()
+        {
+            return None;
+        }
+        let genesis = prior.genesis.hash;
+        Some(Self {
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+            genesis,
+            activation_daa: PRIVATE_EXEC,
+            openings: [None; 7],
+            exec_history: Some(ExecHistory {
+                through_daa: 0,
+                selected_block: genesis,
+                census: first_exec::census_digest(genesis, 0, &[], 0),
+                unused_mask: 0,
+            }),
+        })
+    }
+
+    fn private_exec(&self) -> bool {
+        cfg!(feature = "private-integration-config") && self.activation_daa == PRIVATE_EXEC
+            && self.genesis != crate::config::genesis::PALW_T12_GENESIS.hash && self.exec_history.is_some()
+    }
+
+    fn origin(&self) -> u64 {
+        if self.private_exec() { PRIVATE_ORIGIN } else { ORIGIN }
+    }
+
     /// V3 always required activation strictly before the first allocation.
     pub(crate) fn exec_v4(&self) -> bool {
-        self.activation_daa >= FROM
+        self.activation_daa >= FROM || self.private_exec()
     }
 
     /// The first active block journals the pool even when no market qualifies.
@@ -69,13 +110,19 @@ impl Testnet12Fence {
         }
         let Some(book) = book else { return false };
         let Some(epoch) = book.header.allocation else { return false };
-        epoch.index == (daa - ORIGIN) / SPAN
+        daa.checked_sub(self.origin()).map(|d| d / SPAN) == Some(epoch.index)
             && first_exec::pool_at_epoch(book, epoch.index)
             && first_exec::plans_match(book, epoch.index, daa)
             && first_exec::deduction(book, epoch.index) <= epoch.accrued_sompi
     }
 
     pub fn id(&self) -> Hash64 {
+        if self.private_exec() {
+            return keyed64(
+                b"MISAKA/paid-devnet/first-exec/v4",
+                &[&enc(self), &enc(&(PRIVATE_ORIGIN, SPAN, PRIVATE_EXEC, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES))],
+            );
+        }
         if self.exec_v4() {
             // The predecessor parameters already commit to the effective
             // post-Final policy. Do not commit the legacy escrow as its price.
@@ -92,7 +139,7 @@ impl Testnet12Fence {
             return (FROM - SPAN..FROM).contains(&self.activation_daa);
         }
         // The acquisition epoch and its successor must both have an end.
-        let start = self.activation_daa - (self.activation_daa - ORIGIN) % SPAN;
+        let start = self.activation_daa - (self.activation_daa - self.origin()) % SPAN;
         start.checked_add(SPAN * EXEC_V4_EPOCHS).is_some()
     }
 
@@ -130,9 +177,16 @@ impl Testnet12Fence {
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &current.palw_consensus_mode else { return false };
         let Some(mirror) = bundle.state.bond_budget() else { return false };
         let Some(card) = policy(current, mirror) else { return false };
-        prior.genesis.hash == self.genesis
+        let profile = if self.private_exec() {
+            #[cfg(feature = "private-integration-config")]
+            { Self::isolated(prior).as_ref() == Some(self) }
+            #[cfg(not(feature = "private-integration-config"))]
+            { false }
+        } else {
+            prior.palw_mad2_first.is_some_and(|f| f.activation_daa < self.activation_daa) && self.canonical()
+        };
+        profile && prior.genesis.hash == self.genesis
             && prior.palw_first_lead_t12.is_none()
-            && prior.palw_mad2_first.is_some_and(|f| f.activation_daa < self.activation_daa)
             && prior.palw_tb1_generation.is_none_or(|r| r.activation_daa < self.activation_daa)
             && self.valid_activation()
             && self.valid_history(mirror.policy.window_daa)
@@ -143,7 +197,6 @@ impl Testnet12Fence {
             // A later ROLE release cannot identify the writer immediately
             // before V4. A simultaneous generation was already stripped.
             && (!self.exec_v4() || self.prior_params == prior.consensus_params_id_at_role_cut(self.activation_daa - 1))
-            && self.canonical()
             && bundle.state.first_lead_testnet12.as_ref() == Some(self)
             && bundle.state.first_lead_policy == Some(card)
             && card.validate(mirror).is_ok()
@@ -154,9 +207,10 @@ impl Testnet12Fence {
 /// order and the EXEC quote, with expiry handled by its own allocation rule.
 pub(crate) fn policy(params: &Params, mirror: &PalwBondBudgetMirrorV1) -> Option<Policy> {
     let fence = params.palw_first_lead_t12?;
-    if !params.is_palw_testnet12_genesis()
-        || mirror.from_daa != ORIGIN
-        || mirror.allocation.as_ref() != Some(&(ORIGIN, palw_model_bond_allocation_estimate_v1()))
+    let origin = fence.origin();
+    let network = if fence.private_exec() { params.is_paid_devnet() } else { params.is_palw_testnet12_genesis() };
+    if !network || mirror.from_daa != origin
+        || mirror.allocation.as_ref() != Some(&(origin, palw_model_bond_allocation_estimate_v1()))
         || mirror.policy.digest() != crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1().digest()
     {
         return None;
@@ -174,7 +228,7 @@ pub(crate) fn policy(params: &Params, mirror: &PalwBondBudgetMirrorV1) -> Option
         (1, PRICE)
     };
     Some(Policy {
-        activation: ORIGIN,
+        activation: origin,
         epoch_daa: SPAN,
         epoch_reward_limit: SPAN * PRICE,
         dedicated_leads: leads,
@@ -374,6 +428,32 @@ mod tests {
             wrong.palw_post_final_policy = bad;
             assert!(policy(&wrong, mirror).is_none());
         }
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn private_exec_starts_at_the_real_epoch_and_cannot_relabel_t12() {
+        let p = palw_t12_shipped_params();
+        let public = exec_fence(&p, PRIVATE_EXEC);
+        assert!(!public.valid_activation());
+        assert!(Testnet12Fence::isolated(&p).is_none());
+        let f = Testnet12Fence { genesis: h(33), openings: [None; 7], ..public };
+        assert!(f.exec_v4());
+        let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+        let mut mirror = bundle.state.bond_budget().unwrap().clone();
+        mirror.from_daa = PRIVATE_ORIGIN;
+        mirror.allocation.as_mut().unwrap().0 = PRIVATE_ORIGIN;
+        let mut book = PalwBondBudgetStateV1::new(PRIVATE_ORIGIN, &mirror.policy);
+        book.roll_epoch_v3(mirror.allocation_at(PRIVATE_ORIGIN).unwrap(), 0, PRIVATE_ORIGIN,
+            |_| (0, false), &BTreeMap::new(), |_, amount| amount, &mut vec![]);
+        assert!(f.exec_checkpoint_matches(141, Some(&book)));
+        assert!(!f.exec_checkpoint_matches(142, Some(&book)));
+        book.accrue(1, &mut vec![]);
+        first_exec::tick(&mut book, &PalwChainStateV2::genesis(), &mirror, f, 1, 142, None, 1, &mut vec![]).unwrap();
+        assert!(!f.exec_checkpoint_matches(141, Some(&book)));
+        assert!(f.exec_checkpoint_matches(142, Some(&book)));
+        assert!(f.exec_checkpoint_matches(731, Some(&book)));
+        assert!(!f.exec_checkpoint_matches(732, Some(&book)));
     }
 
     #[test]

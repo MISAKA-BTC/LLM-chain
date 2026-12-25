@@ -68,12 +68,31 @@ impl Params {
             return Err("TB1 generation input requires a fresh paid devnet predecessor".into());
         }
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, 4096)?;
-        let rules: Rules = serde_json::from_slice(&bytes).map_err(|e| format!("invalid isolated TB1 generation rules: {e}"))?;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PaidV4 {
+            tb1: Rules,
+            first_exec_v4_daa: u64,
+        }
+        let (rules, exec) = match serde_json::from_slice::<Rules>(&bytes) {
+            Ok(r) => (r, None),
+            Err(_) => {
+                let input: PaidV4 = serde_json::from_slice(&bytes).map_err(|e| format!("invalid isolated TB1 generation rules: {e}"))?;
+                (input.tb1, Some(input.first_exec_v4_daa))
+            }
+        };
         if !rules.valid(self) {
             return Err("isolated TB1 generation differs from its exact predecessor or capacity contract".into());
         }
         let mut next = self.clone();
         next.palw_tb1_generation = Some(rules);
+        if let Some(at) = exec {
+            use crate::palw_bond_budget_v1::first_lead::Testnet12Fence;
+            let fence = Testnet12Fence::isolated(&next).filter(|f| f.activation_daa == at)
+                .ok_or("first EXEC requires the ordinary pinned paid devnet calendar")?;
+            next.palw_first_lead_t12 = Some(fence);
+            next.sync_palw_bond_budget_v1();
+        }
         next.validate_palw_v2().map_err(|error| error.to_string())?;
         *self = next;
         Ok(())

@@ -147,13 +147,13 @@ def draft(installed, policy, coins, occupied, role, funding, *, paid=None, total
     ident(policy['payer'])
     rules = installed.get('tb1Generation', {}).get('rules', {})
     if 'edge_commitments' in rules or 'follow_plan' in rules or edge_review is not None:
-        from testnet12_tb1_isolated_rules import isolated_id, canonical, sha256
+        from testnet12_tb1_isolated_rules import isolated_id, generation_bytes, sha256
         check(edge_review is not None)
         spec, preview = edge_review
         bound = verified_edge(spec, preview)
         check(all(rules.get(k) == v for k, v in bound.items()) and rules['restart'] == spec['restart']
               and rules['genesis'] == genesis and installed['tb1Generation']['id'] == isolated_id(rules)
-              and installed['tb1Generation']['inputSha256'] == sha256(canonical(rules)).hexdigest()
+              and installed['tb1Generation']['inputSha256'] == sha256(generation_bytes(installed['tb1Generation'])).hexdigest()
               and role == spec['services'][2]
               and (paid is None or list(paid[:2]) == spec['services'][:2]))
     files = packet_files(role, funding, paid, total_cap, slot_origin)

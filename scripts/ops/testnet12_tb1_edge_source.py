@@ -97,4 +97,5 @@ def settings(root,cfg,i,origin,launch):
     if i==0:
         args.extend(launch['argv'])
         env['MISAKA_MOE3_SOURCE_REQUEST'] = launch['sourceDirectory']
+        env['MISAKA_PRIVATE_SOURCE_ONLY'] = '1'
     return args,env

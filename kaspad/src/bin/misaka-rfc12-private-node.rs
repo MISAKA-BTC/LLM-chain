@@ -372,6 +372,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             params.install_isolated_tb1_generation_file(&path, &pin)?;
             let rules = params.palw_tb1_generation.ok_or("missing installed TB1 rules")?;
             summary["tb1Generation"] = serde_json::json!({"rules": rules, "id": rules.id(), "inputSha256": pin});
+            if let Some(fence) = params.palw_first_lead_t12 {
+                summary["tb1Generation"]["firstExecV4Daa"] = fence.activation_daa.into();
+            }
         }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;

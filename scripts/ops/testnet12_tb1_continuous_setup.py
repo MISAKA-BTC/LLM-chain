@@ -75,7 +75,8 @@ class Authority:
     def __init__(self, cli, plan, scratch):
         installed = plan['installed']
         generation = installed['tb1Generation']
-        rules = canonical(generation['rules'])
+        from testnet12_tb1_isolated_rules import generation_bytes
+        rules = generation_bytes(generation)
         require(sha256(rules).hexdigest() == generation['inputSha256'], 'wrong generation rule pin')
         rules_file = scratch / 'rules.json'
         retained(rules_file, rules)

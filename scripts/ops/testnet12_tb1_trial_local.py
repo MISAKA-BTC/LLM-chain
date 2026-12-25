@@ -97,9 +97,11 @@ def description(root, build, base, manifest, installed):
                 extra=['--tb1-generation-rules', str(root/'generation.json'), generation['inputSha256']])
 
 
-def prepare(root, build, trial_file, activation, base, *, edge_spec=None):
+def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_exec_v4=False):
     require(root.is_absolute() and root.parent.resolve(strict=True) == root.parent
             and not root.is_relative_to(build) and not os.path.lexists(root), 'need a new absolute session directory')
+    require(not first_exec_v4 or (edge_spec is not None and activation == 141),
+            'first EXEC requires the paid edge profile at DAA 141')
     space(root.parent)
     layout = topology(root, base)
     free_ports(layout)
@@ -154,9 +156,10 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None):
         edge = booking.verified_edge(spec, preview)
         rules = isolated.descriptor(before, pin, trial, activation, restart=spec['restart'], edge=edge)
         retained(root/'edge-review.json', canonical([spec, preview]))
-    raw = canonical(rules)
+    raw = isolated.generation_bytes(dict(rules=rules, firstExecV4Daa=142)) if first_exec_v4 else canonical(rules)
     retained(root/'generation.json', raw)
     after = inspect('--tb1-generation-rules', str(root/'generation.json'), sha256(raw).hexdigest())
+    require(('firstExecV4Daa' in after['tb1Generation']) == first_exec_v4, 'unexpected first EXEC mode')
     isolated.compare(before, rules, after)
     config = description(root, artifacts, base, manifest, after)
     for name, value in [('before', before), ('after', after), ('start', config)]:
@@ -188,7 +191,7 @@ def load_session(root, *, launch=False):
                                             restart=spec['restart'], edge=edge), 'changed service templates')
         require(read(root/'preview-generation.json', private=True) == canonical(isolated.descriptor(
             before, pin, trial, rules['activation_daa'], restart=spec['restart'])), 'changed preview predecessor')
-    require(read(root/'generation.json', private=True) == canonical(rules), 'generation rules changed')
+    require(read(root/'generation.json', private=True) == isolated.generation_bytes(after['tb1Generation']), 'generation rules changed')
     artifacts = binaries(Path(cfg['build']['directory'])) if launch else cfg['build']
     require(canonical(cfg) == canonical(description(root, artifacts, cfg['portBase'], manifest, after)),
             'session paths, binaries or ports changed')
@@ -446,6 +449,7 @@ def main():
         create.add_argument('--'+name, type=Path, required=True)
     for name in ('activation-daa', 'port-base'):
         create.add_argument('--'+name, type=int, required=True)
+    create.add_argument('--first-exec-v4', action='store_true', help='activate initial paid EXEC at private DAA 142')
     create.add_argument('--edge-spec', type=Path, help='unsigned isolated restart, EXEC/PANEL/ROLE templates and follow_plan')
     launch = commands.add_parser('run')
     launch.add_argument('--root', type=Path, required=True)
@@ -455,7 +459,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == 'prepare':
-        report = prepare(args.root, args.build, args.trial, args.activation_daa, args.port_base, edge_spec=args.edge_spec)
+        report = prepare(args.root, args.build, args.trial, args.activation_daa, args.port_base, edge_spec=args.edge_spec, first_exec_v4=args.first_exec_v4)
     elif args.command == 'run':
         report = run(args.root, args.timeout, heartbeat=args.heartbeat)
     else:

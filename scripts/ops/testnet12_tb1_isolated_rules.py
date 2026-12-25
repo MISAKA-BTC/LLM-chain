@@ -105,13 +105,29 @@ def reproduce(before, pin, trial, installed):
     return result
 
 
+def generation_bytes(generation):
+    """Pin both independent activations without reinterpreting old signed inputs."""
+    rules = generation['rules']
+    if 'firstExecV4Daa' not in generation:
+        return canonical(rules)
+    at = generation['firstExecV4Daa']
+    require(type(at) is int and at == 142 and rules['activation_daa'] == 141
+            and rules['genesis'] != tb.GENESIS and rules.get('receipt_calendar') is True
+            and all(rules.get(k) for k in ('edge_commitments', 'follow_plan', 'restart')),
+            'first EXEC requires fresh private TB1 edge rules')
+    return canonical(dict(tb1=rules, first_exec_v4_daa=at))
+
+
 def compare(summary, rules, installed):
     if "edge_commitments" in rules:
         require(summary["network"] == "devnet-1" and summary["build"]["privateIntegrationConfig"] is True
                 and summary["genesis"] == rules["genesis"] and summary["shortCourtProfile"] is False
                 and rules["prior_params"] == summary["consensusParamsId"]
                 and rules["prior_schedule"] == summary["consensusScheduleId"], "wrong edge predecessor")
-    binding = dict(rules=rules, id=isolated_id(rules), inputSha256=sha256(canonical(rules)).hexdigest())
+    binding = dict(rules=rules, id=isolated_id(rules))
+    if 'firstExecV4Daa' in installed['tb1Generation']:
+        binding['firstExecV4Daa'] = installed['tb1Generation']['firstExecV4Daa']
+    binding['inputSha256'] = sha256(generation_bytes(binding)).hexdigest()
     expected = dict(summary, tb1Generation=binding)
     for field in ("consensusParamsId", "consensusScheduleId"):
         tb.digest(installed[field], 32)
