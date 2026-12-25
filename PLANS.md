@@ -28,7 +28,9 @@
 - `35f8d023ef672a0eebf4d4a275b21fd167d6e447` でPREAとSDKの旧writerを削除。Solidity 0.8.28の33試験が合格。初回32試験の後、独立静的レビューで指摘された先行配備の競合を修正。正規Factoryの同じ設定であれば元の署名済み要求を使える。旧アドレスへ新runtimeを適用しない。
 - 初回Rust回帰では仮鍵が0644のため読取拒否、同一networkの受付情報不足を示すCLAIM_ADMISSION_PROFILE_UNKNOWNがcensus判定表に欠落。初回の失敗ログを `../evidence/evm01/rust` に保持。専用一時ファイルとSeatの外部条件不足分類を追加し、署名鍵の保護・受付・資産の判定は維持した。
 - `2cad6ad72a13fda56bf6e72ece466a4d4d61fe2b` のMac arm64対象回帰は通常umask 022でCLI本体17、CLI lib 55、SDK 208合格。実モデル必須の保持再生1件は除外。署名者から実F003検査器、CLI公開面、inner 67履歴往復と署名拒否を含む。ビルド・試験コマンド、filter、SHA256と終了コードは `../evidence/evm02/rust`、完成済み試験中間物の個別整理前後は両回の `retired.json` に保存。以前の `replay01/verify.py` は保存点の固定ソースで使う。今回の変更後の再起動は未検証。
-- OpenSSLとの相互運用は `../evidence/interop01` に別記する。Rustで生成した署名をOpenSSLが検証し、OpenSSL固有の試験鍵で生成した署名を口座検査器が個別・両方で検証する。ML-KEMはNIST公開試験鍵に対して両方が作った異なる暗号文を交差復号する。公開網の署名や合意発効は対象外。
+- `6e8a4d45cff3e2708851e5e4b4ae3f8eea21891c`、Mac arm64。RustとOpenSSL 3.6.3で署名2方式とML-KEM-768の直接交換に成功。関連回帰計37件合格・1件除外。[測定条件と再現手順](docs/maintenance/t13-pq.md) と `../evidence/interop01` を参照。
+- 同版でRFC-0020の `consensus/core/examples/tb1-direct-round.rs` を検証。合意コアの変更がないことを確認してevm02のライブラリを再使用し、単体3件合格。第102回の開示が2件で証明書が成立せず、第103回で新しい資料が受理され、古い資料が拒否された。CLIの0、103、1000000、30744573456181回は順に86、65、64、64 msで `prior_rounds=0`。範囲外・引数不正5件は終了2。手順、リンク入力、出力は `../evidence/round01` の `link.py`、`link.json`、`run.py`、`results.jsonl`。合成試験で `ledger_verified=false`。実ノードの独立回、自然選出、役務交代、無人継続は未実証。
+- 本worktreeから `shasum -a 256 -c ../evidence/round01/files.sha256` でevm01、evm02、interop01、round01の記録を照合できる。保存点の旧manifestは別に維持。
 
 ### 2026-12-26 保存点再検証
 

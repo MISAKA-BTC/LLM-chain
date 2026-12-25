@@ -49,3 +49,15 @@
 2026-12-26、arm64、rustc 1.93.0。候補 `2555a101d22ac6cb0ac801ee4f575252e2c59780` の `../evidence/rust-02` で17試験合格。対象外のP2SH multisig 1件は無視。ML-DSA-87は鍵生成3、署名3、検証4ベクトルを既存試験で照合。SLH-DSA-SHAKE-256sは鍵生成と口座検証器での外部署名検証、文脈違いと両署名不足の拒否を確認。ML-KEM-768は鍵生成、指定の乱数での暗号文・共有秘密の一致、復号を確認。TB1通信8試験を含む。試験時だけfips205とsha3を最適化したため、配布版の速度や最大負荷は未判定。
 
 `python3 -B scripts/verify/pq-acvp-openssl.py` は公開試験値だけを使う。OpenSSL 3.6.3でML-KEM-768の復号、SLH-DSAの承認と文脈変更時の拒否、ML-DSAの承認2・拒否2がRustの結果と一致した（`../evidence/openssl.log`）。別実装による共通ベクトルの照合まで。相互に生成した署名や暗号文の直接交換、実運用の鍵更新や独立復旧、専用Fenceの実台帳合格を意味しない。
+
+### RustとOpenSSLの直接交換
+
+固定版 `6e8a4d45cff3e2708851e5e4b4ae3f8eea21891c`、同一Mac、OpenSSL 3.6.3。実鍵・実台帳を使わず、ML-DSA-87とSLH-DSA-SHAKE-256sについてRust生成署名をOpenSSLで、OpenSSL生成署名をRustで検証した。NULを含む文脈と異なる文脈、口座の両署名条件を含む。ML-KEM-768は公開試験鍵を使い、各実装が独立に生成した暗号文を相手側で復号し共有値の一致を確認した。
+
+`../evidence/interop01` の `settings.json` と `rust/results.jsonl` が実行条件と結果。通常の対象回帰と明示実行の2件を合わせて37件合格、P2SH multisig 1件除外。直接交換のみの再現にはPython 3、対応アルゴリズムを持つOpenSSLとUnix環境が必要。
+
+```sh
+cargo --config 'profile.test.package.fips205.opt-level=3' --config 'profile.test.package.sha3.opt-level=3' test --offline --locked -p misaka-pq-auth -p misaka-palw-tb1-channel --test signature_interop --test kem_interop -- --ignored
+```
+
+`measure.py` と `timings.json` に各3回の実測を保存。KEM交換は各0.05秒、最大RSS 20,201,472 B。2方式の署名交換と両署名検査は各2.57秒、最大RSS 20,267,008 B。各試験コマンドに対する `/usr/bin/time -l` の値で、PythonとOpenSSL起動時間を含む。全プロセス合算メモリ、ノードの処理上限、実運用の鍵更新、独立復旧、専用Fence前後の資産保全は未測定。
