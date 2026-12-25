@@ -117,20 +117,21 @@ class Clock:
         return frames
 
 
-def arrange(frames, x, y):
+def arrange(frames, x, y, *, paid_spare=0):
     """Place disjoint VSS stages greedily, requiring every exact Blue cut."""
+    require(type(paid_spare) is int and 0 <= paid_spare <= 3, "invalid VSS margin")
     start = max(8, max(lower for _, _, lower, _ in frames))
     end = min(upper for _, _, _, upper in frames)
     if end > 2048 or any(anchor+x not in clock.index or anchor+y not in clock.index for clock, anchor, _, _ in frames):
         return None
 
-    def chain(at):
+    def chain(at, spare=0):
         cuts = []
         for width in STEPS:
             at += width
             while at <= end and not all(
                 anchor+at in clock.index and
-                (not width or clock.index[anchor+at]-clock.index[anchor+cuts[-1]] >= width)
+                (not width or clock.index[anchor+at]-clock.index[anchor+cuts[-1]] >= width+spare)
                 for clock, anchor, _, _ in frames
             ):
                 at += 1
@@ -139,8 +140,8 @@ def arrange(frames, x, y):
             cuts.append(at)
         return cuts
 
-    panel = chain(start)
-    ex = panel and chain(panel[-1])
+    panel = chain(start, paid_spare)
+    ex = panel and chain(panel[-1], paid_spare)
     if not ex or ex[-1] > x-2:
         return None
     if not all(any(i not in clock.busy for i in range(clock.index[anchor+ex[-1]]+1, clock.index[anchor+x]))

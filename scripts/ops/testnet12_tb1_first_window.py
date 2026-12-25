@@ -36,6 +36,14 @@ def _trial(split):
     }
 
 
+def spare_plan():
+    """Independent of the evaluation history. See common_search.arrange regression."""
+    plan = _trial(False)
+    plan["PANEL"]["vssAndFreezeBlue"][:5] = [36, 88, 108, 128, 148]
+    plan["EXEC"]["vssAndFreezeBlue"][:5] = [148, 204, 225, 244, 263]
+    return plan
+
+
 def _checked_trace(capture):
     rows = capture["trace"]
     require(capture["diagnosticOnly"] is True and isinstance(rows, list) and rows, "expected diagnostic trace")
@@ -81,7 +89,7 @@ def _opening_room(pos, plan, rates, busy, stage_blocks):
     return "headerRoomOnly"
 
 
-def _measure(rows, plan, rates, busy, counts, short, margins, opening, stage_blocks):
+def _measure(rows, plan, rates, busy, counts, short, margins, opening, stage_blocks, costs):
     pos = {r[1]-rows[0][1]: i for i, r in enumerate(rows)}
     # No rounding up to the next selected edge and no reuse of a neighboring cut.
     for lane in plan.values():
@@ -104,7 +112,8 @@ def _measure(rows, plan, rates, busy, counts, short, margins, opening, stage_blo
                     short[name+"."+stage] += 1
         return
     counts["timingAndStageSlots"] += 1
-    opening[_opening_room(pos, plan, rates, busy, stage_blocks)] += 1
+    state = _opening_room(pos, plan, rates, busy, stage_blocks)
+    opening[state] += 1
     a = pos[plan["EXEC"]["vssAndFreezeBlue"][-1]]
     panel = plan["PANEL"]
     p = pos[panel["vssAndFreezeBlue"][-1]]
@@ -120,9 +129,15 @@ def _measure(rows, plan, rates, busy, counts, short, margins, opening, stage_blo
     margins["originalRoomMs"].append(edges["intakeRoom"])
     margins["approvalRoomMs"].append(rows[approval][3]-rows[pub+1][3])
     margins["earliestFinalSpareDaa"].append(cutoff-rows[final][2])
+    if state == "headerRoomOnly" and costs:
+        if edges["intakeRoom"] < costs.producer:
+            return "shortInference"
+        if rows[approval][3]-rows[pub+1][3] < costs.inventory_and_replay:
+            return "shortReplay"
+        return "partialMeasurementsFit"
 
 
-def review(capture, *, stage_blocks=None):
+def review(capture, *, stage_blocks=None, compare_spare=False):
     trace = _checked_trace(capture)
     policy = document(POLICY.read_bytes())
     reviewed_stage_policy(policy, ADOPTED_STAGE_POLICY_ID, 3300)
@@ -148,11 +163,18 @@ def review(capture, *, stage_blocks=None):
         policies["exclusiveControlsWithStageMass"] = {
             lane: [cells | other for cells in phases] for lane, phases in stage_blocks.items()}
         policies["stageMassIncludingCommittedVss"] = stage_blocks
-    for name, split in (("common", False), ("split", True)):
-        plan = _trial(split)
+    plans = {"common": _trial(False), "split": _trial(True)}
+    costs = None
+    if compare_spare:
+        from testnet12_tb1_service_time import retained
+        costs, _ = retained()
+        # Separate, unsigned sensitivity. Never replace a fixed calendar or
+        # derive an opening from the future of the trace being measured.
+        plans["commonSpare3"] = spare_plan()
+    for name, plan in plans.items():
         trials[name] = {}
         for policy_name, exclusions in policies.items():
-            counts, short, opening = Counter(), Counter(), Counter()
+            counts, short, opening, wall = Counter(), Counter(), Counter(), Counter()
             margins = {k: [] for k in ("originalRoomMs", "approvalRoomMs", "earliestFinalSpareDaa")}
             for i, end in windows:
                 def local(indices):
@@ -161,12 +183,21 @@ def review(capture, *, stage_blocks=None):
                 stages = None
                 if exclusions is not None:
                     stages = {lane: [local(cells) for cells in phases] for lane, phases in exclusions.items()}
-                _measure([r[:4] for r in trace[i:end]], plan, rates, occupied, counts, short, margins, opening, stages)
+                sample = _measure([r[:4] for r in trace[i:end]], plan, rates, occupied, counts, short,
+                                  margins, opening, stages, costs)
+                if sample is not None:
+                    wall[sample] += 1
             require(sum(counts.values()) == len(windows), "unclassified first window")
             require(sum(opening.values()) == counts["timingAndStageSlots"], "unclassified opening")
             trials[name][policy_name] = dict(outcomes=dict(counts), shortStages=dict(short),
                                               openingAfterTiming=dict(opening),
                                               headerMargins={k: distribution(v) for k, v in margins.items()})
+            if costs:
+                require(sum(wall.values()) == opening["headerRoomOnly"], "unclassified worker gap")
+                trials[name][policy_name]["afterHeaderRoom"] = dict(
+                    observedMinerMs=costs.producer, observedReplayMs=costs.inventory_and_replay,
+                    outcomes=dict(wall), publicTimingConfirmed=False,
+                    unmeasured=["originalExtra", "approvalExtra", "finalExtra"])
     return dict(mode="G1-fixed-Blue-316-EXEC-PANEL-only", diagnosticOnly=True, signingAuthorized=False,
                 adopted=False, activationAllowed=False, roleChecked=False, reservationVerified=False,
                 traceRows=len(trace), origins=len(windows), tailDaa=TAIL, occupiedHeaders=len(busy),

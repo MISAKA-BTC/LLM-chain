@@ -50,6 +50,32 @@ class UnsignedSearch(unittest.TestCase):
         self.assertEqual(len(measured["unmeasured"]), 3)
         self.assertFalse(measured["publicTimingConfirmed"] or measured["signingAuthorized"])
 
+    def test_unsigned_first_vss_spare_on_fixed_histories(self):
+        from testnet12_tb1_first_window import spare_plan
+        origins = dict(registration=[8], allocation=[4], joined=[307], s2=[0, 1])
+        frames = []
+        for key, history in search.histories(self.data).items():
+            clock = search.Clock(history)
+            frames.extend(clock.frames(i, 316, 284)[0] for i in origins[key])
+        initial = search.arrange(frames, 269, 286, paid_spare=3)
+        self.assertEqual(initial[:2], [spare_plan()[k]["vssAndFreezeBlue"] for k in ("EXEC", "PANEL")])
+        self.assertEqual(initial[2], [287, 341, 358, 375, 391, 564])
+        for clock, anchor, _, _ in frames:
+            for lane in initial[:2]:
+                for a, b, width in zip(lane[:4], lane[1:5], search.STEPS[1:], strict=True):
+                    self.assertGreaterEqual(clock.index[anchor+b]-clock.index[anchor+a], width+3)
+        with self.assertRaises(ValueError):
+            search.arrange(frames, 269, 286, paid_spare=True)
+        windows = [[136,143],[144,152],[284,316]]
+        candidate = dict(self.data["trials"]["early"], initial=initial, service=316,
+                         windows=windows, successor_windows=deepcopy(windows),
+                         successor=[[172,224,244,262,278,331],[71,120,139,155,172,347],[350,404,422,438,454,625]])
+        budget = dict(replays=0)
+        result = search.verify(self.data, candidate, origins, budget, timing.retained())
+        self.assertEqual(budget["replays"], 256)
+        self.assertEqual(result["minIntakeMs"], dict(registration=21944, allocation=183340, joined=151839))
+        self.assertFalse(result["timeBudget"]["signingAuthorized"] or result["timeBudget"]["publicTimingConfirmed"])
+
     def test_slower_worker_cannot_reselect_a_calendar(self):
         costs = timing.Costs(267188, 267188, 0, 0, 0)
         result = search.search(self.data, (316,), timing=(costs, dict(run="sensitivity")))

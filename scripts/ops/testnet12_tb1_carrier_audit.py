@@ -149,7 +149,7 @@ def _fixed_window(chain, masses):
              if any(mass[k] + envelope[k] > LIMIT for k in (0, 1))}
             for envelope in profile["phases"][name][1:5]
         ]
-    return fixed_review(chain, stage_blocks=blocks)
+    return fixed_review(chain, stage_blocks=blocks, compare_spare=True)
 
 
 def review(chain_raw, subnet_raw, carrier_raw, summary_raw):

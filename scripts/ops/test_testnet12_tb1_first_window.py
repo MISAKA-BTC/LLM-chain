@@ -44,6 +44,19 @@ class FirstWindowTests(unittest.TestCase):
                     self.assertEqual(occupied["outcomes"], {"timingAndStageSlots": 1})
                     self.assertEqual(occupied["openingAfterTiming"], {expected: 1})
 
+    def test_spare_only_in_separate_diagnostics_and_checks_worker_time(self):
+        data = capture()
+        self.assertNotIn("commonSpare3", window.review(data)["trials"])
+        for rate, expected in ((1, "shortInference"), (60000, "partialMeasurementsFit")):
+            for index, row in enumerate(data["trace"]):
+                row[3] = 1000 + rate*index
+            report = window.review(data, compare_spare=True)
+            for name in ("common", "commonSpare3"):
+                result = report["trials"][name]["conservativeHeader"]["afterHeaderRoom"]
+                self.assertFalse(result["publicTimingConfirmed"])
+                self.assertEqual(result["outcomes"], {expected: 1})
+        self.assertEqual(window._trial(False)["PANEL"]["vssAndFreezeBlue"][1], 85)
+
     def test_fixed_blue_is_not_an_edge(self):
         for cut, affected in ((85, {"common", "split"}), (267, {"split"}), (269, {"common"})):
             with self.subTest(cut=cut):
