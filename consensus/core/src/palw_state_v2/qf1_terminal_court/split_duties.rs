@@ -723,6 +723,13 @@ mod tests {
         put(route, row_key(auth::SUCCESSOR, s.parent_authority), &[s.freeze, s.id(), row.certified_block]);
         put(route, row_key(COHORT_CERTIFICATE, s.freeze), &cert);
         put(route, row_key(ledger::ROW, key), &row);
+        // Before the new service, the previous generation still owes evidence until 2990.
+        let prior = stage_capacity::Reservation::make(
+            &stage_capacity::TESTNET12_INITIAL_POLICY, parent.assignment, &parent.plan, 4590, 2310,
+            2990, profile.mergeset_size_limit_history().upper_bound(),
+        ).unwrap();
+        put(route, row_key(stage_capacity::RECORD, parent.assignment), &prior);
+        put(route, stage_capacity::ACTIVE.to_vec(), &vec![parent.assignment]);
         let state = roundtrip(&state);
         for (daa, allowed) in
             [(2649, false), (2650, true), (2653, true), (2654, false), (2655, false), (2656, true), (2659, true), (2660, false)]
@@ -780,13 +787,51 @@ mod tests {
             builder.write_kernel_row_encoded_v1(TABLE, &row_key(ledger::ROW, key), Some(&used)).unwrap();
             builder.write_kernel_row_encoded_v1(TABLE, &reservation_key, Some(&reservation)).unwrap();
             assert!(validate(builder.state.kernel_route().unwrap()).is_err());
-            builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&vec![s.freeze])).unwrap();
+            let mut active = vec![parent.assignment, s.freeze];
+            active.sort_unstable();
+            builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&active)).unwrap();
             builder.write_kernel_row_encoded_v1(TABLE, &row_key(handover::RECORD, receipt.round()), Some(&receipt)).unwrap();
             builder.write_kernel_row_encoded_v1(TABLE, handover::CURRENT, Some(&receipt.round())).unwrap();
             let delta = PalwStateDeltaV2 { point, entries: builder.entries.clone() };
             let restored = roundtrip(&builder.state);
             let snapshot = restored.kernel_route().unwrap();
             validate(snapshot).unwrap();
+            // A sorted index containing the new assignment is not sufficient.
+            // Neither a stale undo pointer nor a dropped / invented obligation may survive.
+            let mut lost = delta.clone();
+            let mut phantom = delta.clone();
+            let mut extra = active.clone();
+            extra.push(h(998));
+            extra.sort_unstable();
+            for (bad, ids) in [(&mut lost, vec![s.freeze]), (&mut phantom, extra.clone())] {
+                for entry in &mut bad.entries {
+                    if let PalwDeltaEntryV2::KernelRouteRow { key, new, .. } = entry {
+                        if key == stage_capacity::ACTIVE {
+                            *new = Some(borsh::to_vec(&ids).unwrap());
+                        }
+                    }
+                }
+            }
+            let mut undo = delta.clone();
+            for entry in &mut undo.entries {
+                if let PalwDeltaEntryV2::KernelRouteRow { key, old, .. } = entry {
+                    if key == handover::CURRENT {
+                        *old = Some(borsh::to_vec(&h(998)).unwrap());
+                    }
+                }
+            }
+            let mut dropped = snapshot.clone();
+            put(&mut dropped, stage_capacity::ACTIVE.to_vec(), &vec![s.freeze]);
+            let mut dangling = snapshot.clone();
+            put(&mut dangling, stage_capacity::ACTIVE.to_vec(), &extra);
+            let accepted = [
+                apply_delta_v2(&state, &lost, &params).is_ok(),
+                apply_delta_v2(&state, &phantom, &params).is_ok(),
+                revert_delta_v2(&restored, &undo, &params).is_ok(),
+                validate(&dropped).is_ok(),
+                validate(&dangling).is_ok(),
+            ];
+            assert_eq!(accepted, [false; 5], "lost, phantom, undo pointer, lost snapshot, phantom snapshot");
             let mut missing = snapshot.clone();
             missing.aux.remove(&(TABLE, reservation_key.clone()));
             assert!(validate(&missing).is_err());
