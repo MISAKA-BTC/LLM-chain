@@ -393,11 +393,20 @@ mod tests {
             step_merkle_root: step_root,
         };
         verify_tir_binding_v1(&binding, 1_000_000).unwrap();
-        // Keep a valid legacy job-context scheme deliberately: otherwise its
-        // earlier shape check would hide the missing wide step-space guard.
+        // An otherwise valid legacy context must fail the class/profile check
+        // before reaching geometry. Rebind the root for each context below.
         binding.class = wide;
         let class_id = binding.class.class_id(&artifact);
         binding.job_context.shape_profile_id = class_id;
+        binding.committed_execution_root =
+            palw_tir_execution_root_v1(&binding.job_context.context_hash(), &trace_root, &class_id, count, &step_root);
+        assert_eq!(
+            verify_tir_binding_v1(&binding, 1_000_000).err().unwrap(),
+            crate::palw_tir_step_v1::PalwTirStepError::Binding("job context shape")
+        );
+
+        // Matching the explicit scheme still cannot authorize a V1 leaf.
+        binding.job_context.trace_scheme_id = crate::palw_logits_q24_v2::scheme_id();
         binding.committed_execution_root =
             palw_tir_execution_root_v1(&binding.job_context.context_hash(), &trace_root, &class_id, count, &step_root);
         assert_width_refusal(verify_tir_binding_v1(&binding, 1_000_000).err().unwrap());

@@ -200,6 +200,22 @@ mod tests {
     }
 
     #[test]
+    fn selected_record_keeps_legacy_tile_bit_distinct_across_the_wide_fence() {
+        let artifact = Hash64::from_u64_word(97);
+        let wide = class(DType::I64);
+        assert!(palw_tir_class_record_selected_v1(&wide, &artifact, &fence(2), 99).is_err());
+        assert!(palw_tir_class_record_selected_v1(&wide, &artifact, &fence(1), 100).is_err());
+        let (row, program) = palw_tir_class_record_selected_v1(&wide, &artifact, &fence(2), 100).unwrap();
+        assert!(program.wide_logits_q24());
+        assert!(!row.facts.tiled);
+        let narrow = class(DType::I32);
+        let (old, _) = palw_tir_class_record_selected_v1(&narrow, &artifact, &fence(1), 99).unwrap();
+        let (new, _) = palw_tir_class_record_selected_v1(&narrow, &artifact, &fence(2), 100).unwrap();
+        assert!(old.facts.tiled);
+        assert_eq!(borsh::to_vec(&old).unwrap(), borsh::to_vec(&new).unwrap());
+    }
+
+    #[test]
     fn legacy_errors_and_missing_runtime_mirror_keep_old_preflight_order() {
         let mut params = palw_t12_shipped_params();
         let at = params.palw_tir_v1.unwrap().activation.daa_score();
