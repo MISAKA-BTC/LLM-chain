@@ -36,7 +36,9 @@
 
 - 基点 `201220738d`。通常holderの `fast_cycle/leases.rs` と `authority.rs` は `resident_authority.rs` の有限な署名・金額・通信上限を共有する。ノードはgenesis、profile、合意設定・日程、worker本人、隔離版の利用可否を引き続き検査する。旧契約と独立回で署名domainを区別し、両版ともBorsh寸法、交換予算、原期限を試験する。
 - `jobs.rs` で原資の事前保護と通常起動が同じJobテンプレート選択を通る。2版の混載は拒否。新規Jobと再開時は `authority.rs` で元のtemplate・ordinalから同じID、本文拘束、3署名分の予約を算出し、保存済みactionとの完全一致、再課金なし、期間外拒否を確認する。
-- 6ファイルの独立静的レビューでは指摘なし。旧digest本体と子モジュール参照は主担当が追加照合。Macのkaspadライブラリ試験は `../evidence/lease01` に固定版、条件、終了値、使用量を保存する。再開後の実台帳・役務・決済とLinux版は未確認。
+- 6ファイルの独立静的レビューでは指摘なし。旧digest本体と子モジュール参照は主担当が追加照合。Mac arm64、rustc 1.93.0。固定版 `da7e0c1a163db23634def863c4219f0a79b98e8b`、kaspad lib、EVM・private-integration-clockでビルド終了0、582.95秒。埋め込み40桁一致、試験実行物SHA256 `0305bdf3eaaa2630a7f4cb0e049061cea1726ebeddc8661e34596ed5bfd9c55c`。今回使い終えた試験実行物8個を個別照合して整理し、実空き13,985,841,152 → 14,764,720,128 B。ビルド中観測最小14,140,497,920 B。
+- `palw_tb1_holder::` は通常230件と明示実行3件の全233件合格。4席のlocalhost通信で全席がPanel各30件に到達する最長時間は通常20,160 ms、待受2,500 ms遅延で24,242 ms。3用途並行では順に28,206、31,258 ms。遅延ありは両条件ともtimeout計3、missing_rows計2を記録してから全席到達。並行する他用途すべての完走は判定対象外。模擬I/O各100回のp95は直列12,575 µs、並列6,518 µs。
+- `../evidence/lease01` に固定条件、整理対象、終了値、使用量、席別測定を保存。本worktreeから `shasum -a 256 -c ../evidence/lease01/files.sha256` と `python3 -B ../evidence/lease01/verify.py` で全件の一致を再確認できる。同一プロセス内の試験。実ノードの独立回、再開後の実台帳・役務・決済とLinux版は未確認。
 
 ### 2026-12-26 保存点再検証
 
