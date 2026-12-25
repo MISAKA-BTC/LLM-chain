@@ -11,15 +11,19 @@
 |---|---|---|
 | 基点の再読 | [first13](docs/maintenance/t12-first-final-20261226.md)の6保存点、8台、G14の98位置、Blue 580・DAA 289。atomic17の4観測者・21入力。再照合はT12側の保存済みrecheck.shとcheck-balance.shを使い、出力だけをT13の `../evidence` に保存 | 保存記録一致。16入力使用、残5入力11,249,875,000 sompi。独立回・再署名・新規実走への転用なし |
 | 03・24・25・32 | CLIとWebの単独退役・版変更を除去。line-log・署名domain・既存版の再読を維持。Gateway画像生成と専用依存3件を除去。旧POSTは404、worker・予算・Claim・traceの変更ゼロを検査 | Chromeを含むWeb試験15件合格。CLI本体15件、CLIライブラリ55件、Gateway160件合格。要モデルの再実行と一覧出力は除外 |
-| 04・07・19・20 | V3のfold・RPC読取・復元をvalidate_paid_round_v3へ集約。予約tag・aux138の拒否、直接検査、履歴の期限・原資を保持。未使用batch生成、MAS1全PASS判定、NewMiningとFinalの無作用hookを除去。旧停止証明はmas1_controlが読む | 04・19に限定した独立静的レビューで残存復号・専用検証器を発見し追加削除。追加差分と実動は再検査待ち。REVIEW_HOLD継続 |
+| 04・07・19・20 | V3のfold・RPC読取・復元をvalidate_paid_round_v3へ集約。予約tag・aux138の拒否、直接検査、履歴の期限・原資を保持。未使用batch生成、MAS1全PASS判定、NewMiningとFinalの無作用hookを除去。旧停止証明はmas1_controlが読む | 04・19に限定した独立静的レビューで残存復号・専用検証器を発見し追加削除。追加差分は静的再検査済み。署名済み投票意図の実動は未確認。REVIEW_HOLD継続 |
 | [PQ 7実装・17検証](docs/maintenance/t13-pq.md) | 登録・更新・失効・復旧から専用Fenceの前後、履歴再生、reorg、両IBDまで各認可先と選択親、nonce・鍵世代、rootと資産を照合 | アドレス比較35件・独立ベクトル7件、UTXO commitment V1/V2参照値、opsの合成試験45件合格。3方式の選定したNIST ACVP、OpenSSLでの共通ベクトル照合に合格。全認可、直接相互運用と資源実測は未完 |
 | 実動 | 承認済み隔離会期で初期採択と原資・容量を確認し、TB1の独立回からEXEC、Claim、G14・対象GC2、Final、自然受賞、拘束、Court、成熟、決済、次Jobへ。ROLE交代と役務失効、並行Job、一方の障害、再起動・枝変更・両IBD後の未決責任と残高を同じ台帳で比較 | 新規genesis、長時間運転、Linux・macOSの配布候補、総合独立監査は未実施 |
 
-試験用ソースを固定し、Mac arm64でcore・kernel・remote・CLI・Gateway・PQを一括検証する。コマンド、toolchain、lock、実行PID、資源、ログ、成果物SHA256は `../evidence/rust-01` に保存する。ビルド終了後は同一成果物の対象回帰、保存点再読へ進む。公開用の判定と区別する。
+### 2026-12-26 保存点再検証
 
-NIST ACVPの公開試験値に限る追加検証は `../evidence/rust-02` に記録。対象はFIPS 203のTB1-channelとFIPS 205のpq-auth、既存FIPS 204のtxscript。同一方式の内部実装比較と独立実装の相互運用を区別する。
-
-隔離macOSでの保存点再検証は `../evidence/replay01` に固定版と実行ログを記録する。T12の初回Final原本から別の `../db` へ検査用の複製を作成し、停止状態を確認して8台の再起動、1台と空DB3台の同期を順に比較する。時計は保存値を固定し、原本のファイル一覧とハッシュ、選択枝・Claim・Final・拘束・原資の一致、全台の終了を照合する。新規会期・独立当選・PQ発効の実績には含めない。
+- Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
+- ID04・19の追加削除を独立静的再レビューした。対象差分で旧契約・履歴復元の誤削除は検出されず。異種行混入時の拒否、QF1の署名済み投票意図から採掘拒否までの実動、残るIDの独立監査は別途必要。
+- 実動版 `63dc969a6b63b801f7a25cd81cb0f642e809a810` は上記から試験・文書・検査スクリプトのみ追加。dev profile、EVM・private-integration-clock・paid-devnet。ノード SHA256 `d0f7a795b1cade6c3d43fc502db5c185423b3bd1a32218443d67b30688a0e836`、CLI `ab1f437f5de673bf1ebde2fac93bd2c7f7d1cda8f2bd454ebf4ddc89b844e9e6`。双方に40桁のcommitを確認。共有中間キャッシュから出力先だけを分離しT12側の両実行物のハッシュ不変を確認。
+- 初回ビルドは空き13,288,341,504 Bで容量監視が中断。試験済みで再生成可能な今回のテスト実行物4個の生成元・未使用・ハッシュを確認して整理。実空き13,288,280,064 → 14,439,600,128 B。同一版・同じ設定の再開は終了0。記録は `../evidence/replay01/{native,retired.json,native2}`。
+- T12 first13の原本を読取専用の基準とし、専用設定とAPFS複製のDBを使用。原時計ファイルを複製し、heartbeatなし、署名者0、localhost限定。8台再起動と4台同期（空DB3台を含む）の12観測がBlue 580・選択DAA 289・virtual DAA 290の基準と一致。ブロック・責任・残高のsnapshot SHA256 `9ebb768d2e966591eda2508e69f4224fcc91284a5e18d719994d52c1ad3cf1a0`、Finalのopening SHA256 `9adb392340e00a1d9a0b08ae0a6f01f015c39fd6dbd5e1438385c3a70dc04985`。自然受賞は未観測、Final時決済0。この短い履歴は深いpruning後のIBDやPQ境界の試験を代替しない。
+- 追加4台で21原資入力を再読。16件使用済み、未使用5件の合計11,249,875,000 sompi。初回の集計は版の異なるsource欄も同一としたため失敗（`run.initial.sh` と `replay.log`）。相違はsourceのみ。旧版19aecb932aと候補63dc969a6bを各40桁で個別照合し、ほかの全フィールドを厳密比較するよう集計を修正。保全済みの観測を再検査して終了0。全3回で原本と時計不変、全16プロセス正常終了。
+- 証跡は `../evidence/replay01`、各台の観測は `../db/replay01`、設定は `../config/replay01`。本worktreeから `python3 -B ../evidence/replay01/verify.py` でT12の原本・atomic17と照合できる。検査用ファイルの一覧は `../evidence/replay01/files.sha256`。文書全体チェックは基点と同一の114項目117箇所で失敗、設計文書チェックは合格。新規Genesisの独立回、ROLE交代・連続Job、Courtと成熟・決済、Reorg・自律復旧、長時間運転、Linux配布版、全経路の独立レビューは未完。
 
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
