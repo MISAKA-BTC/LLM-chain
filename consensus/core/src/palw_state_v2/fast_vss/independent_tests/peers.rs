@@ -44,6 +44,8 @@ impl Seat {
         let mut links = std::array::from_fn(|_| None);
         let until = Instant::now() + Duration::from_secs(20);
         let configure = |s: &UnixStream| {
+            // Darwin can propagate the listener flag to accepted sockets.
+            s.set_nonblocking(false).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             s.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
         };
