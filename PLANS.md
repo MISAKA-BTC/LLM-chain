@@ -6717,3 +6717,5 @@ d172e1220fee2d3c69f172671c80bd0c177e60db は隔離4台の起動、料金送信�
 ### LLMarket T12 自律運転の隔離検証（2026-12-25）
 
 [状態遷移と依存表](docs/maintenance/t12-autonomy-contract.md)・[工程記録](docs/maintenance/t12-autonomy-journal.jsonl)・[受入表](GOAL_T12_AUTONOMY.md)。acae144925 の MSKPDV09 で無取引の4台、再起動と新規同期の計8台がBlue 83、DAA 41で一致。役務復旧の保管予約は正逆・再読で検査。追加回帰で判明したI64登録の保存値と読取の矛盾は通常の登録器・旧bindingの両方で検査し、旧契約の同一性と新版の拒否条件を再試験する。署名・公開適用なし。有償Jobは別途原資・保管余力と固定候補を事前照合する。
+
+[再検証と未達項目](docs/maintenance/t12-autonomy-review.md)。隔離用 cada65240507aecae911cebb31ca8ae23443291b、有償worker 6623e4bd63f57aa508babf03ca52775a156808ac。Rust対象1,044件、TB1 Python 753件、ドライバ103件成功。sync6 はBlue 83・DAA 41で4台と再起動・新規同期8台が一致。空ブロックのみ。実機の有償事前検査は2,245,071,344 B不足で署名前に停止。外部レビューは未取得。T07、T08、T10、T11を合格にしない。

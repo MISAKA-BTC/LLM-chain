@@ -2,6 +2,8 @@
 
 [LLMarket-T12-AUTONOMY-P0](GOAL_T12_AUTONOMY.md) は [Agent Graph](AGENT_GRAPH.md) の13項目で個別に判定する。以下の初回公開条件の達成だけでは自律運転を完了としない。
 
+[隔離検証結果と阻害条件](docs/maintenance/t12-autonomy-review.md)。2026-12-25の候補 cada652405 は無取引の再起動・同期まで確認。有償試行は保管余力不足。公開未配備。
+
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
 公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)に従う。
