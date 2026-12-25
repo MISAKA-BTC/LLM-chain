@@ -132,16 +132,40 @@ def _sensitivity(rows, masses):
     return dict(origins=len(starts), uniformExclusions=cases)
 
 
+def _fixed_window(chain, masses):
+    """Retain exclusivity for controls. Only VSS slots use stage-specific headroom.
+
+    Unlike single-lifecycle controls, these four stages may have residual
+    compute/transient headroom. This says nothing about joint admission,
+    coinbase mass, storage charges or whether any packet will be delivered.
+    """
+    from testnet12_tb1_first_window import review as fixed_review
+    profile = document(POLICY.read_bytes())
+    reviewed_stage_policy(profile, ADOPTED_STAGE_POLICY_ID, 3300)
+    blocks = {}
+    for name in ("EXEC", "PANEL"):
+        blocks[name] = [
+            {i for i, mass in enumerate(masses)
+             if any(mass[k] + envelope[k] > LIMIT for k in (0, 1))}
+            for envelope in profile["phases"][name][1:5]
+        ]
+    return fixed_review(chain, stage_blocks=blocks)
+
+
 def review(chain_raw, subnet_raw, carrier_raw, summary_raw):
     source = sha256(chain_raw).hexdigest()
     subnets, carriers = document(subnet_raw), document(carrier_raw)
-    rows = _bind(document(chain_raw), subnets, carriers, source)
+    chain = document(chain_raw)
+    rows = _bind(chain, subnets, carriers, source)
     observed, masses = _inventory(rows, subnets["subnets"], carriers["trace"], _funding(document(summary_raw)))
     return dict(diagnosticOnly=True, signingAuthorized=False, admissionProven=False, publicRuleSelected=False,
                 source=source, subnetSha256=sha256(subnet_raw).hexdigest(), carrierSha256=sha256(carrier_raw).hexdigest(),
+                fixedBlueTimingOnly=_fixed_window(chain, masses),
                 observed=observed, unsignedEdgeTimingOnly=_sensitivity(rows, masses),
                 limits=["Compact observations only. No body replay or current UTXO availability check.",
                         "Single-lifecycle recovery, keys, Joint Ready and short freeze still need exclusive room.",
+                        "Fixed Blue header margins describe timing before recovery, bindings and VSS interference.",
+                        "Counting committed PALW headers for VSS is hypothetical. No coinbase or storage allowance.",
                         "Timing trials do not validate real packets, funding, storage, Court capacity or Final."])
 
 

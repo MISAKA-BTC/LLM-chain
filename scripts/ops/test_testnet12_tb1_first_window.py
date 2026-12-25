@@ -30,6 +30,20 @@ class FirstWindowTests(unittest.TestCase):
             self.assertEqual(result["headerMargins"]["approvalRoomMs"]["min"], 420_000)
             self.assertEqual(result["headerMargins"]["earliestFinalSpareDaa"]["min"], 3)
 
+    def test_opening_checks_use_the_same_header_occupancy(self):
+        for blocked, expected in (([0], "occupiedRecovery"), (range(2,33), "noBindingRoom"),
+                                  (range(2,32), "headerRoomOnly"), ([85], "headerRoomOnly"),
+                                  ([86], "occupiedStage"), ([101], "occupiedStage")):
+            with self.subTest(blocked=blocked):
+                data = capture()
+                for i in blocked:
+                    data["trace"][i][5] = 2
+                for trial in window.review(data)["trials"].values():
+                    self.assertEqual(trial["ignoreOccupancy"]["openingAfterTiming"], {"headerRoomOnly": 1})
+                    occupied = trial["conservativeHeader"]
+                    self.assertEqual(occupied["outcomes"], {"timingAndStageSlots": 1})
+                    self.assertEqual(occupied["openingAfterTiming"], {expected: 1})
+
     def test_fixed_blue_is_not_an_edge(self):
         for cut, affected in ((85, {"common", "split"}), (267, {"split"}), (269, {"common"})):
             with self.subTest(cut=cut):

@@ -60,7 +60,28 @@ def _checked_trace(capture):
     return rows
 
 
-def _measure(rows, plan, rates, busy, counts, short, margins):
+def _opening_room(pos, plan, rates, busy, stage_blocks):
+    """Stricter occupancy sensitivity, only after the original timing screen.
+
+    Follow role_room's recovery/child/key order and ready_room's (start,end]
+    convention. Header occupancy is an upper bound on interference. Never
+    infer that a free header can actually fit the reservation or a signature.
+    """
+    if 0 in busy:
+        return "occupiedRecovery"
+    first = min(pos[lane["vssAndFreezeBlue"][0]] for lane in plan.values())
+    if sum(i not in busy for i in range(2, first)) < 4:
+        return "noBindingRoom"
+    for name, lane in plan.items():
+        cuts = [pos[c] for c in lane["vssAndFreezeBlue"][:5]]
+        for stage, ((lo, hi), rate, need) in enumerate(zip(pairwise(cuts), rates[name], LOADS["independentMaxima"], strict=True)):
+            blocked = busy if stage_blocks is None else stage_blocks[name][stage]
+            if sum(i not in blocked for i in range(lo + 1, hi + 1)) * rate < need:
+                return "occupiedStage"
+    return "headerRoomOnly"
+
+
+def _measure(rows, plan, rates, busy, counts, short, margins, opening, stage_blocks):
     pos = {r[1]-rows[0][1]: i for i, r in enumerate(rows)}
     # No rounding up to the next selected edge and no reuse of a neighboring cut.
     for lane in plan.values():
@@ -83,6 +104,7 @@ def _measure(rows, plan, rates, busy, counts, short, margins):
                     short[name+"."+stage] += 1
         return
     counts["timingAndStageSlots"] += 1
+    opening[_opening_room(pos, plan, rates, busy, stage_blocks)] += 1
     a = pos[plan["EXEC"]["vssAndFreezeBlue"][-1]]
     panel = plan["PANEL"]
     p = pos[panel["vssAndFreezeBlue"][-1]]
@@ -100,7 +122,7 @@ def _measure(rows, plan, rates, busy, counts, short, margins):
     margins["earliestFinalSpareDaa"].append(cutoff-rows[final][2])
 
 
-def review(capture):
+def review(capture, *, stage_blocks=None):
     trace = _checked_trace(capture)
     policy = document(POLICY.read_bytes())
     reviewed_stage_policy(policy, ADOPTED_STAGE_POLICY_ID, 3300)
@@ -112,17 +134,38 @@ def review(capture):
     require(windows, "not enough selected history for a first window")
     require(sum(end-start for start, end in windows) <= 10_000_000, "trace too large for bounded replay")
     trials = {}
+    policies = {"ignoreOccupancy": None, "conservativeHeader": None}
+    if stage_blocks is not None:
+        require(set(stage_blocks) == set(rates)
+                and all(len(lanes) == len(STAGES)
+                        and all(isinstance(cells, set) and all(type(j) is int and 0 <= j < len(trace)
+                                                              for j in cells) for cells in lanes)
+                        for lanes in stage_blocks.values()), "invalid stage occupancy")
+        # Both alternatives reserve non-Heartbeat headers for control packets.
+        # Only the VSS sensitivity changes. Do not assume committed PALW can
+        # carry any transition, or that coinbase and storage costs are zero.
+        other = {i for i, r in enumerate(trace) if r[6] != 8}
+        policies["exclusiveControlsWithStageMass"] = {
+            lane: [cells | other for cells in phases] for lane, phases in stage_blocks.items()}
+        policies["stageMassIncludingCommittedVss"] = stage_blocks
     for name, split in (("common", False), ("split", True)):
         plan = _trial(split)
         trials[name] = {}
-        for policy_name, respect in (("ignoreOccupancy", False), ("conservativeHeader", True)):
-            counts, short = Counter(), Counter()
+        for policy_name, exclusions in policies.items():
+            counts, short, opening = Counter(), Counter(), Counter()
             margins = {k: [] for k in ("originalRoomMs", "approvalRoomMs", "earliestFinalSpareDaa")}
             for i, end in windows:
-                occupied = {j-i for j in range(i, end) if j in busy} if respect else set()
-                _measure([r[:4] for r in trace[i:end]], plan, rates, occupied, counts, short, margins)
+                def local(indices):
+                    return {j-i for j in range(i, end) if j in indices}
+                occupied = local(busy) if policy_name != "ignoreOccupancy" else set()
+                stages = None
+                if exclusions is not None:
+                    stages = {lane: [local(cells) for cells in phases] for lane, phases in exclusions.items()}
+                _measure([r[:4] for r in trace[i:end]], plan, rates, occupied, counts, short, margins, opening, stages)
             require(sum(counts.values()) == len(windows), "unclassified first window")
+            require(sum(opening.values()) == counts["timingAndStageSlots"], "unclassified opening")
             trials[name][policy_name] = dict(outcomes=dict(counts), shortStages=dict(short),
+                                              openingAfterTiming=dict(opening),
                                               headerMargins={k: distribution(v) for k, v in margins.items()})
     return dict(mode="G1-fixed-Blue-316-EXEC-PANEL-only", diagnosticOnly=True, signingAuthorized=False,
                 adopted=False, activationAllowed=False, roleChecked=False, reservationVerified=False,

@@ -39,6 +39,32 @@ class CarrierAudit(unittest.TestCase):
     def check_capture(self):
         return review(*(raw(v) for v in (self.chain, self.subnets, self.carriers, self.summary)))
 
+    def test_vss_capacity_on_fixed_g1_preserves_exclusive_opening(self):
+        def evaluate():
+            return self.check_capture()["fixedBlueTimingOnly"]["trials"]["common"]
+        def move(index):
+            self.blocks[index]["tx"], self.blocks[10]["tx"] = self.txs, []
+            self.rows[10][5], self.rows[index][5] = 1, 3
+            self.subnets["subnets"][str(index)] = self.subnets["subnets"].pop("10")
+            self.carriers["source"] = sha256(raw(self.chain)).hexdigest()
+        move(87)  # PANEL correction, exactly 16 available edges.
+        self.txs[0]["mass"][1] = LIMIT - 50124 - self.txs[1]["mass"][1]
+        key = "exclusiveControlsWithStageMass"
+        result = evaluate()
+        self.assertEqual(result["conservativeHeader"]["openingAfterTiming"], {"occupiedStage": 2})
+        self.assertEqual(result[key]["openingAfterTiming"], {"headerRoomOnly": 2})
+        self.txs[0]["mass"][1] += 1
+        self.assertEqual(evaluate()[key]["openingAfterTiming"], {"occupiedStage": 2})
+
+    def test_committed_header_sensitivity_is_limited_to_vss(self):
+        self.rows[0][6] = self.rows[87][6] = 6
+        self.carriers["source"] = sha256(raw(self.chain)).hexdigest()
+        result = self.check_capture()["fixedBlueTimingOnly"]["trials"]["common"]
+        self.assertEqual(result["exclusiveControlsWithStageMass"]["openingAfterTiming"],
+                         {"occupiedRecovery": 1, "occupiedStage": 1})
+        self.assertEqual(result["stageMassIncludingCommittedVss"]["openingAfterTiming"],
+                         {"occupiedRecovery": 1, "headerRoomOnly": 1})
+
     def test_exact_mass_boundary_and_independent_trial(self):
         report = self.check_capture()
         measured = report["observed"]
