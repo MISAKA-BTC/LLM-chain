@@ -412,5 +412,6 @@ pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) ->
     let id = lease.id();
     let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
     bind(&mut b, &point(121, 121), &verified).unwrap();
-    (p, finish(b, point(121,121), 0).0, id, extras)
+    let state = finish(b, point(121, 121), 0).0;
+    (p, state, id, extras)
 }
