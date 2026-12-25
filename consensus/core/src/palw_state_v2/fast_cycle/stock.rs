@@ -39,11 +39,17 @@ fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
     let raw = route.aux.get(&(TABLE, key(STOCK, id))).ok_or_else(|| invalid("missing cycle retained-stock counter"))?;
     borsh::from_slice(raw).map_err(|_| invalid("malformed cycle retained-stock counter"))
 }
+pub(super) fn outstanding(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<u64> {
+    let court = super::protected::remaining(state, row.id())?;
+    if !row.lease.independent() { return Ok(court); }
+    court.checked_add(super::super::fast_vss::prepared_stock(state, row.id())?)
+        .ok_or_else(|| invalid("outstanding lease reservations overflow"))
+}
 pub fn retained_stock(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {
     let row = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("missing retained-stock lease"))?;
     let stock = read(state, lease)?;
     if stock.initial == 0 || stock.used < minimum(&row).map_err(io::Error::other)?
-        || stock.used.checked_add(super::protected::remaining(state,lease)?)
+        || stock.used.checked_add(outstanding(state, &row)?)
             .is_none_or(|n|n>row.lease.resources.0[5]) {
         return Err(invalid("cycle retained stock differs from exact minimum or signed ceiling"));
     }
@@ -131,7 +137,7 @@ pub(in crate::palw_state_v2) fn charge_retained_stock(
     let previous = read(&builder.state, lease).map_err(|_| INVALID)?;
     let change = |value: u64| if delta >= 0 { value.checked_add(delta as u64) } else { value.checked_sub(delta.unsigned_abs()) };
     let used = change(previous.used).ok_or(INVALID)?;
-    let protected=super::protected::remaining(&builder.state,lease).map_err(|_|INVALID)?;
+    let protected=outstanding(&builder.state, &row).map_err(|_|INVALID)?;
     if used < minimum(&row)? || used.checked_add(protected).is_none_or(|n|n>row.lease.resources.0[5])
         || (row.closed() && delta > 0) {
         return Err(INVALID);

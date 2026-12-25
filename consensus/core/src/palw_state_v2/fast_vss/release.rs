@@ -244,8 +244,11 @@ pub(super) fn freeze_reserved_panel(
         freeze: Hash64::default(),
     };
     freeze.freeze = freeze.commitment();
-    if b.state.fast_vss_freeze(round).map_err(|_| INVALID)?.is_some()
-        || review::independent_panel(&b.state, &cycle, &freeze).map_err(|_| INVALID)? != *scope { return Err(INVALID); }
+    if let Some(previous) = b.state.fast_vss_freeze(round).map_err(|_| INVALID)? {
+        if review::independent_panel(&b.state, &cycle, &previous).map_err(|_| INVALID)? != *scope { return Err(INVALID); }
+        return Ok(());
+    }
+    if review::independent_panel(&b.state, &cycle, &freeze).map_err(|_| INVALID)? != *scope { return Err(INVALID); }
     transition::write(b, scope.lease, key(FREEZE, round), Some(&freeze))?;
     transition::write(b, scope.lease, close_index(&cycle, &freeze), Some(&round))
 }

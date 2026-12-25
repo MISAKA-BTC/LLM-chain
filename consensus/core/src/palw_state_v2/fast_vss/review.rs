@@ -106,10 +106,15 @@ pub(super) fn initialize_due(
     for set in builder.state.minimal_pending_reviews_after(None, 256).map_err(|_| INVALID)? {
         let scope = derive_scope(&builder.state, set.source.claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
         let id = scope.cycle_id();
+        let lease = builder.state.fast_cycle_lease(scope.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
         if builder.state.fast_vss_cycle(id).map_err(|_| INVALID)?.is_some() {
+            // An early Original can precede the first eligible PANEL point.
+            // Revisit the same reservation only, never derive a replacement.
+            if lease.lease.independent() && !lease.closed() && point.daa_score < lease.lease.original_service_until_exclusive_daa {
+                release::freeze_reserved_panel(builder, &scope, point, lease.elapsed_clock(elapsed).map_err(|_| INVALID)?)?;
+            }
             continue;
         }
-        let lease = builder.state.fast_cycle_lease(scope.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
         let clock = lease.elapsed_clock(elapsed).map_err(|_| INVALID)?;
         if point.blue_score <= scope.frozen_at.blue_score || clock.0 < scope.frozen_clock_ms {
             return Err(INVALID);

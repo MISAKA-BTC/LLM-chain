@@ -14,7 +14,7 @@ fn point(n: u64, daa: u64) -> PalwBlockContextV2 {
 fn clock_bytes(block: Hash64, elapsed: u64) -> Vec<u8> {
     borsh::to_vec(&(2u8, block, 0u64, elapsed, true)).unwrap()
 }
-fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64) -> (PalwChainStateV2, PalwStateDeltaV2) {
+pub(crate) fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64) -> (PalwChainStateV2, PalwStateDeltaV2) {
     b.write_kernel_row(TABLE, super::super::exec_carrier::CURSOR.to_vec(), Some(clock_bytes(p.block, elapsed))).unwrap();
     b.entries.push(PalwDeltaEntryV2::LastPoint { old: b.state.last_point, new: Some(p) });
     b.state.last_point = Some(p);
@@ -349,8 +349,9 @@ fn independent_round_prepares_without_jobs_skips_missed_cycles_and_reverts() {
     let profile = verified.receipt.profile;
     let lease = &mut verified.receipt.lease;
     lease.version = CycleLeaseV1::INDEPENDENT;
-    lease.end_sequence_exclusive = 104;
-    lease.coverage_until_ms = profile.cycle_start(103).unwrap() + PAYLOAD_EXPIRE_MS;
+    lease.first_sequence = 999_999;
+    lease.end_sequence_exclusive = 1_000_001;
+    lease.coverage_until_ms = profile.cycle_start(1_000_000).unwrap() + PAYLOAD_EXPIRE_MS;
     lease.resources.0[5] = 4_000_000;
     verified.available.0[5] = 5_000_000;
     lease.seal_intents();
@@ -359,20 +360,57 @@ fn independent_round_prepares_without_jobs_skips_missed_cycles_and_reverts() {
     bind(&mut b, &point(121, 121), &verified).unwrap();
     let (prior, _) = finish(b, point(121, 121), 0);
     let mut b = TransitionBuilder::new(&prior, &p, false, false, false, false, &extras);
-    let elapsed = 101 * EXECUTION_CYCLE_MS + 10;
+    let elapsed = 999_998 * EXECUTION_CYCLE_MS + 10;
     fast_vss::advance(&mut b, &point(122, 122), elapsed).unwrap();
     let (after, delta) = finish(b, point(122, 122), elapsed);
-    assert!(after.fast_cycle_queue(id, 103).unwrap().is_none());
-    assert!(after.fast_vss_plan(id, 102).unwrap().is_none());
-    let (plan, refs) = after.fast_vss_plan(id, 103).unwrap().unwrap();
-    assert_eq!(plan.cycle_sequence, 103);
+    assert!(after.fast_cycle_queue(id, 1_000_000).unwrap().is_none());
+    assert!(after.fast_vss_plan(id, 999_999).unwrap().is_none());
+    let (plan, refs) = after.fast_vss_plan(id, 1_000_000).unwrap().unwrap();
+    assert_eq!(plan.cycle_sequence, 1_000_000);
     assert_eq!(after.fast_vss_active().unwrap().len(), 1);
     for round in refs { assert!(after.fast_vss_freeze(round.id()).unwrap().is_none()); }
-    assert!(!after.fast_job_window(&verified.receipt, 103,
-        ConsensusTimeMs(profile.cycle_start(103).unwrap() - 100_000), 123, 123).unwrap());
+    assert!(!after.fast_job_window(&verified.receipt, 1_000_000,
+        ConsensusTimeMs(profile.cycle_start(1_000_000).unwrap() - 100_000), 123, 123).unwrap());
     assert!(retained_stock(&after, id).unwrap() > retained_stock(&prior, id).unwrap());
+    let held = fast_vss::prepared_stock(&after, id).unwrap();
+    assert!(held > 0);
+    assert_eq!(available_retained_stock(&after, id).unwrap() + held + retained_stock(&after, id).unwrap(),
+        verified.receipt.lease.resources.0[5]);
     fast_vss::validate_restored_state(&after).unwrap();
     let replay = apply_delta_v2(&prior, &delta, &p).unwrap();
     assert_eq!(replay.state_root(), after.state_root());
     assert_eq!(revert_delta_v2(&replay, &delta, &p).unwrap().state_root(), prior.state_root());
+}
+
+
+/// Only the common ROLE registration and owner-authorized lots are seeded.
+/// Round initialization, phase clocks, signed Ready rows and joint closing
+/// are exercised by the native transition code in fast_vss.
+pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) ->
+    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+    let (p, mut parent, mut verified, extras) = fixture();
+    let profile = verified.receipt.profile;
+    let lease = &mut verified.receipt.lease;
+    lease.version = CycleLeaseV1::INDEPENDENT;
+    lease.first_sequence = 102;
+    lease.end_sequence_exclusive = 104;
+    lease.coverage_until_ms = profile.cycle_start(103).unwrap() + PAYLOAD_EXPIRE_MS;
+    lease.resources.0[5] = 4_000_000;
+    verified.available.0[5] = 5_000_000;
+    for (i, key) in keys.iter().enumerate() {
+        let seat = i as u8;
+        let (operator, bond) = verified.receipt.seats[i];
+        let binding = crate::palw_tb1::common_keys::CommonDutyKeyBinding {
+            network: lease.network, assignment: lease.role_assignment, operator, bond, seat,
+            signing_key: *key, channels: [h(51 + i as u64), h(61 + i as u64), h(71 + i as u64)],
+        };
+        lease.operational_keys[i] = crate::palw_fast_final600::permit::owner_key_commitment(key);
+        let k = super::super::qf1_terminal_court::common_keys_row(lease.role_assignment, seat);
+        parent.kernel_route.as_mut().unwrap().aux.insert((TABLE, k), borsh::to_vec(&binding).unwrap());
+    }
+    lease.seal_intents();
+    let id = lease.id();
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    bind(&mut b, &point(121, 121), &verified).unwrap();
+    (p, finish(b, point(121,121), 0).0, id, extras)
 }

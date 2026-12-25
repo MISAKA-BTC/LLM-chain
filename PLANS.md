@@ -6767,3 +6767,9 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 ### 2026-12-25　独立ラウンドの通常入口（隔離候補）
 
 84d12415b0 の直接検査から、RFC-0006 の隔離用対応へ移行。T01 任期の署名と先行準備は resident_authority → fast_cycle → fast_vss::advance → fast_worker、T03 受付は jobs → fast_job_window → project_offer → bind、T05 復元は fast_jobs/validation と fast_vss/validation。EXECは collection → execution、PANELは Original → review → release → minimal_review_randomness。既存の費用・Court保護、役務のサービス・証拠期限を維持。第103回への飛越、旧署名domain、境界、重複、空Job、復元とundoを含む回帰を実施。T07分散運転、T08公開、T10独立審査は別判定。証跡は隣接 evidence/independent* に固定する。
+
+#### 独立回の予約・再開の再検証
+
+967cebb00d の隔離互換確認では Blue 83 / DAA 41 で既存4台の再起動と新規4台が同一点、PALW・UTXO・配賦一致、全台終了0。証跡は ../evidence/compat-ir/restart-diagnostic。既存契約の空の会期に限定し、独立回の分散成立とは分ける。拡張回帰でFinal観測の識別子後半の取りこぼし3件を検出したため、全64バイトで観測する。
+
+次の固定版でT01は第100万回への直接遷移とundo、署名付き第102回の片側未成立と第103回の両Ready、4プロセスの局所VSS交換を検査。T03では既存Job・reviewを先に処理し、未到着packetを各用途 public 80、Ready 16 の上限まで予約、終了時は実保持量だけを課す。PANELは初回可能点で同じOriginalに一度だけ固定。残件は採択済み隔離profile・役務署名による実ノード分散検証と有償Claimから決済・後継まで。未発効。
