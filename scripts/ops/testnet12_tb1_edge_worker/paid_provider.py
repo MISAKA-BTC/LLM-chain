@@ -194,11 +194,36 @@ def options(inputs,prepared,*,panel,model_rows,confirmed,views,manifest,verified
                 cwd=cwd,selected=selected,launched=launch_guard(followers,panel_argv,read_commands))
 
 
-def reselect(p,report,report_pin,history,peers,cut):
+def funding_history(p, report, history, opening):
+    """Keep the complete eight-peer observation pinned across all stages."""
+    chain = funding.selected(history, opening)
+    route = list(chain.blocks)
+    anchor, ready, checkpoint = p['anchor'], p['cut']['sink'], report['block']
+    require(len(route) > 26 and route[10] == anchor and route[26] == ready
+            and chain.header(anchor)['acceptedIdMerkleRoot'] == p['recoveryAcceptedRoot']
+            and checkpoint in chain.blocks and chain.blue(ready) < chain.blue(checkpoint),
+            'missing original recovery or funding checkpoint')
+    previous = ready
+    for receipt in report['receipts']:
+        txid = receipt['transactionId']
+        included, accepted = receipt['includedBlock'], receipt['acceptingBlock']
+        require(txid in chain.transactions and chain.transactions[txid][0] == included
+                and chain.accepted.get(txid) == accepted and chain.blue(previous) < chain.blue(included)
+                and chain.header(accepted)['acceptedIdMerkleRoot'] == receipt['acceptedRoot']
+                and chain.daa(accepted) == receipt['acceptingDaa']
+                and funding.transaction_hash(chain.transactions[txid][1]) == receipt['signedHash'],
+                'funding receipt left selected history')
+        previous = accepted
+    require(previous == checkpoint, 'funding checkpoint moved')
+    return chain
+
+
+def reselect(p,report,report_pin,history,peers,cut,*,opening):
     """Recheck only 40 Job and 2 provider coins after the model stages.
 
     report_pin must have been retained independently at the completed 49-output
-    checkpoint. history starts at that selected checkpoint (inclusive).
+    checkpoint. Capture begins at the original isolated opening, including
+    recovery and all 49 receipts. Never repin a truncated peer observation.
     """
     require(funding.pin(report)==report_pin and report['planSha256']==funding.pin(p)
             and report['status']=='CONFIRMED' and report['block']==report['confirmed']['block']
@@ -209,7 +234,7 @@ def reselect(p,report,report_pin,history,peers,cut):
     require(len(rows)==len(report['confirmed']['outputs'])==len(report['receipts'])==49
             and [r['stage'] for r in rows[:9]]==['modelBinding',*FEES]
             and {r['stage'] for r in rows[9:]}==set(w.STAGES),'wrong original purpose inventory')
-    chain=funding.selected(history,report['block'])
+    chain=funding_history(p,report,history,opening)
     block,virtual=funding.observe(p,history,chain,peers)
     require(block==cut['sink'] and virtual==w.integer(cut['virtual'],'virtual')
             and chain.daa(block)==w.integer(cut['daa'],'selected DAA') and chain.blue(block)==w.integer(cut['blue'],'selected Blue')

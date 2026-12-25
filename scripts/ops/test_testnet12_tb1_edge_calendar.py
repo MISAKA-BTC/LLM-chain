@@ -74,6 +74,32 @@ class WindowTests(TestCase):
                 with self.subTest(lane=i, phase=j), self.assertRaises(ValueError):
                     check.check_successor_floors(cuts, self.services, 15)
 
+    def test_paid_service_partition_rejects_original_overlap(self):
+        # G5 accepted the handover at Blue 2812, DAA 1405. Its fixed
+        # predecessor result admits these floors, but not joint service.
+        old = [dict(lane, start_edges=start, phase_edges=[56,22,20,20])
+               for lane,start in zip(self.services,(181,80,391))]
+        check.check_successor_floors(self.rules['blue_after_result'], old, 15)
+        with self.assertRaisesRegex(ValueError, 'VSS overlap'):
+            check.check_paid_successor(self.rules['blue_after_result'], old, 15)
+
+    def test_paid_service_partition_counts_endpoints_once(self):
+        check.check_paid_successor(self.rules['blue_after_result'], self.services, 15)
+        execute, panel, role = self.services
+        self.assertEqual(panel['start_edges'] + sum(panel['phase_edges']), execute['start_edges'])
+        self.assertEqual(execute['start_edges'] + sum(execute['phase_edges']), 299)
+        for lane in (panel, execute):
+            for edges, load in zip(lane['phase_edges'], (48,16,16,16), strict=True):
+                self.assertGreaterEqual(edges-load, 3)
+        # Add just one overlapping public carrier at either boundary.
+        long_panel = dict(panel, phase_edges=[*panel['phase_edges'][:3], 20])
+        with self.assertRaisesRegex(ValueError, 'PANEL/EXEC VSS overlap at successor edge 190'):
+            check.check_paid_successor(self.rules['blue_after_result'], [execute,long_panel,role], 15)
+        early_role = dict(role, start_edges=298)
+        offsets = [*self.rules['blue_after_result'][:2], [280,329,348,364,380,544]]
+        with self.assertRaisesRegex(ValueError, 'EXEC/ROLE VSS overlap at successor edge 299'):
+            check.check_paid_successor(offsets, [execute,panel,early_role], 15)
+
     def test_generation_three_delay_was_not_covered_by_previous_traces(self):
         # Blue 1548 was the first child after handover. The previous result
         # arrived at 1528 instead of 1502. The suffix here is hypothetical.

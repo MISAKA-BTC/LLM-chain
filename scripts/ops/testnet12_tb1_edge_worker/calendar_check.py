@@ -29,6 +29,22 @@ def check_successor_floors(offsets, services, max_shift):
                     f'{name} Blue floor depends on early predecessor result at boundary {phase}')
 
 
+def check_paid_successor(offsets, services, max_shift):
+    """Preflight only for fresh, unsplit, paid MSKPDV09 sessions.
+
+    In the 316-DAA profile, unsplit ROLE release and certificate reserve
+    38,673 + 32,493 compute together. Of 100,000 at most 28,834 remains
+    for public VSS. Even two cheapest stages need 2 * 22,973. The native
+    book still checks actual headroom and all retained obligations.
+    """
+    check_successor_floors(offsets, services, max_shift)
+    # The accepting child is zero. Each phase occupies (previous, end].
+    spans = sorted((lane['start_edges'], lane['start_edges'] + sum(lane['phase_edges']), name)
+                   for name, lane in zip(('EXEC', 'PANEL', 'ROLE'), services, strict=True))
+    for (_, end, left), (start, _, right) in zip(spans, spans[1:]):
+        require(end <= start, f'{left}/{right} VSS overlap at successor edge {start+1}')
+
+
 def timing(rows, rules, services, result_blue, service_from, shift, *, busy, cho_daa, clock, post):
     """rows[0] is the direct accepting child, with edge zero at that child."""
     lanes = successor_trace(rows, rows[0][0], rules, services, result_blue, service_from, shift, busy=busy)

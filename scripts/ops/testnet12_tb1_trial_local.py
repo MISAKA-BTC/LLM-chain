@@ -159,9 +159,9 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
             'expected a 316 DAA trial and activation after recovery')
     spec = decode(read(edge_spec)) if edge_spec is not None else None
     if first_exec_v4:
-        from testnet12_tb1_edge_worker.calendar_check import check_successor_floors
+        from testnet12_tb1_edge_worker.calendar_check import check_paid_successor
         # The isolated descriptor fixes the complete shift range at 0..15.
-        check_successor_floors(trial['successor'], spec['services'], 15)
+        check_paid_successor(trial['successor'], spec['services'], 15)
     root.mkdir(mode=0o700)
     private_directory(root)
     for i in range(4):

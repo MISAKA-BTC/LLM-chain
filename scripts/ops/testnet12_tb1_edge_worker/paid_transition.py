@@ -177,7 +177,8 @@ class Prepare:
         guard()
         history=live['history']
         (confirmed,views),(provider_confirmed,provider_views)=provider.reselect(
-            self.funding_plan,self.report,self.report_pin,history,live['peers'],point)
+            self.funding_plan,self.report,self.report_pin,history,live['peers'],point,
+            opening=document(rounds.directory.parent.parent/'opening.json')['point']['sink'])
         require(hasattr(self.owner,'first_child') and same(self.owner.last_cut,point),'missing original cut')
         if first:
             require(same(self.owner.first_child,point),'missed Joint Ready child')

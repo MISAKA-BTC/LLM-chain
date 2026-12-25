@@ -114,6 +114,16 @@ class TrialLocal(TestCase):
         path.write_bytes((base/'trial-spec.json').read_bytes())
         return path
 
+    def test_paid_overlap_refused_before_genesis(self):
+        path = self.paid_fixture()
+        spec = local.decode(path.read_bytes())
+        spec['services'][1]['phase_edges'][-1] += 1
+        path.write_bytes(local.canonical(spec))
+        with self.assertRaisesRegex(ValueError, 'VSS overlap'):
+            local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
+        self.fresh.assert_not_called()
+        self.assertFalse(self.root.exists())
+
     def test_unsafe_floor_refused_before_genesis(self):
         path = self.paid_fixture()
         trial = local.decode(self.trial.read_bytes())

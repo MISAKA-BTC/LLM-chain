@@ -305,3 +305,50 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):a.review()
 
 if __name__=='__main__':unittest.main()
+
+
+class WorkerFundingTests(unittest.TestCase):
+    def test_full_opening_and_funded_checkpoint_are_distinct(self):
+        from testnet12_tb1_edge_worker import paid_provider as provider
+        a = Fixture()
+        for _ in range(26):
+            a.block()
+        p = a.p
+        p['identity']['sourceCommit'] = provider.COMMIT
+        p['anchor'] = h(110)
+        p['recoveryAcceptedRoot'] = a.history['blocks'][10]['header']['acceptedIdMerkleRoot']
+        p['root']['utxoEntry']['blockDaaScore'] = 164
+        p['cut'] = dict(sink=h(126), virtual=180)
+        a.pin = f.pin(p)
+        for _ in range(49):
+            a.add()
+        suffix = {k: rows[10:] for k, rows in a.history.items()}
+        views = [dict(v, prefixSha256=f.pin(suffix)) for v in a.peers()]
+        report = f.resume(p, a.pin, suffix, views, a.records, a.inventory, a.sealed)
+        self.assertEqual(report['status'], 'CONFIRMED')
+        tip = a.block()
+        cut = dict(sink=tip['hash'], parent=report['block'], blue=tip['blueScore'],
+                   daa=tip['daaScore'], virtual=a.peers()[0]['virtual'])
+        peers = a.peers()
+
+        def check(observations, receipt=report, opening=h(100)):
+            return provider.reselect(p, receipt, f.pin(receipt), a.history, observations, cut, opening=opening)
+
+        result = check(peers)
+        self.assertEqual([len(row['outputs']) for row,_ in result], [40,2])
+        for row, observations in result:
+            self.assertEqual(row['block'], cut['sink'])
+            self.assertEqual(len(observations), 4)
+        with self.assertRaisesRegex(ValueError, 'wrong start'):
+            check(peers, opening=report['block'])
+        with self.assertRaisesRegex(ValueError, 'checkpoint moved'):
+            check(peers, dict(report, block=cut['sink'], confirmed=dict(report['confirmed'], block=cut['sink'])))
+        for k in ('acceptedRoot','acceptingBlock','signedHash'):
+            moved = deepcopy(report)
+            moved['receipts'][0][k] = h(999)
+            with self.subTest(field=k), self.assertRaisesRegex(ValueError, 'receipt left'):
+                check(peers, moved)
+        with self.assertRaisesRegex(ValueError, 'partial peer'):
+            check([*peers[:-1], dict(peers[-1], prefixSha256=f.pin(suffix))])
+        with self.assertRaisesRegex(ValueError, 'pending spend'):
+            check([*peers[:-1], dict(peers[-1], pendingInputs=[a.utxos[8]['outpoint']])])
