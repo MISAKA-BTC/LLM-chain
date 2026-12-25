@@ -52,3 +52,13 @@ python3 -B scripts/ops/testnet12_tb1_first_checkpoint.py "$SESSION" --recheck "$
 ~~~sh
 PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest test_testnet12_tb1_first_checkpoint test_testnet12_tb1_first_receipt test_testnet12_tb1_trial_pair test_testnet12_tb1_initial_window test_testnet12_tb1_fee_overlap
 ~~~
+
+## 保存済みの原資をJob単位で照合
+
+隔離MSKPDV09の既存会期では、共同Readyの保存点と同じ独立ハッシュを指定する。元の配賦計画・確定記録と4観測者の出力から、初回Jobの20用途とPANEL配信用の1用途だけを照合する。
+
+~~~sh
+python3 -B scripts/ops/testnet12_tb1_job_funds.py "$SESSION" --recheck "$CHECKPOINT" --sha256 "$TRUSTED_SHA256"
+~~~
+
+別のJobの不足はそのJob内で処理する。共通の配賦資料が改変された場合や同一出力に複数の所有目的がある場合は共有範囲を停止する。元の配賦時の観測と現在の残高は異なり得る。元の4観測者は隔離会期内の観測者であり、公開4台の合格には使えない。起動時には選択親で未消費・競合・担保・役務・容量と署名済みの予約を再照合する。

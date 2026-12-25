@@ -6789,3 +6789,9 @@ a07414f674、実行物cada652405、MSKPDV09、8台。選択Blue 525、DAA 262、
 旧2件会期 d2bee7d4fb、実行物 cada652405、MSKPDV09、8台、初回Joint Readyの収録Blue 523、受理Blue 524、DAA 261。稼働中に取得した保存点 ../evidence/resume9/single/paid07.checkpoint の独立SHA256は e4799ef8120ed9075c93aa9322bdad9717462e4024d1bb5e6b70bf857c8562b0 。停止後に同じ値を再確認。全8台の終了0、worker起動0。EXEC・Claim・G14・Final未達。
 
 起動直前の全件再照合を支払グループと誤判定。保存入力42件で再現し、同一点の2回の完全な照合を消費と分離。保存入力を使った会計のみの回帰と、合成した競合・選択変更・再消費等の6試験が成功。既存ドライバは変更せず、実動での修正確認は未達。後続の会期・世代交代を待たず、以後は1件目の受理段階ごとに検証する。証跡 ../evidence/resume9/single/{replay-fees.py,red-fees.log,green-fees.log,paid07.sha256} 。
+
+#### 初回Jobのみの再検査結果
+
+f4ce3e429b の2 RFCを作業ブランチに統合。2af0e9216b の検査コードで paid07 の保存点を再照合し、1件の起動前検査を実施。6件の権限・配信役の入力を実バイナリが読取、署名・送信0。関連202件、TB1回帰808件（統合側で終了0を確認）。追加の原資照合は保存された4観測者の当初配賦21入力が一致。片方の残高不足、共有出力、観測の不一致、保護対象を含む追加4件を含め対象61件成功。試験集合は重複する。
+
+Agent Graph は単独実動の PREFLIGHT で BLOCKED。今回の検査は過去の配賦記録の検査に限定。稼働時の1件分の役務・担保・容量・資金の原子的予約とworker起動は未接続。次はこの接続を検査し、単独Jobの初回EXEC・Claim・G14完全再実行とFinal実受理を確認。後続Job・交代・受賞・決済は別枠で追跡し、公開4台・独立乱数方式の実証は未達。証跡 ../evidence/resume9/single/paid07-only/{verified.json,recheck.json,one-cli.log,provider.log,allocation.json,targeted.log,tb1-integrated.log,tb1-integrated.exit,scope.log} 。
