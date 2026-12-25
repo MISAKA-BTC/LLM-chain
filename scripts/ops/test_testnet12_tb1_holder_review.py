@@ -48,7 +48,7 @@ class InventoryTests(TestCase):
         result = holder.review(self.inventory, self.expected)
         self.assertEqual(result["routingMatches"], 4)
         self.assertEqual([r["bond"] for r in result["seats"] if r["splitOwner"]], [6])
-        self.assertTrue(all(len(r["missing"]) == 7 for r in result["seats"]))
+        self.assertTrue(all(len(r["missing"]) == (6 if r["splitOwner"] else 7) for r in result["seats"]))
         self.assertFalse(result["signingAuthorized"] or result["paymentAuthorized"] or result["nativeAdmissionConfirmed"])
 
     def test_all_missing_files_and_split_owner_are_reported_before_inspection(self):
@@ -58,24 +58,74 @@ class InventoryTests(TestCase):
 
         with patch.object(authority, "inspect", side_effect=AssertionError("inspection must wait for documents")):
             report = run()
-        self.assertEqual((report["missingConfigCount"], report["missingKeyMetadataCount"]), (20, 8))
+        self.assertEqual((report["missingConfigCount"], report["missingKeyMetadataCount"]), (20, 7))
         self.assertEqual(set(report["inventoryHeldBonds"]), set(holder.TUNNEL_BONDS))
         self.assertFalse(report["authorityDocumentsChecked"] or report["runtimeConfigurationInstalled"])
         for seat in report["seats"]:
             self.assertEqual(set(seat["missingConfigs"]), set(authority.DOCS.values()) | {"initial-role-terms.borsh"})
-            self.assertEqual(set(seat["missingKeyMetadata"]), set(local.KEYS))
+            self.assertEqual(set(seat["missingKeyMetadata"]), set(local.KEYS[1:] if seat["splitOwner"] else local.KEYS))
             snap = next(row["snapshot"] for row in self.rows if row["bond"] == seat["bond"])
             snap["configs"].update({key: terms for key in seat["missingConfigs"]})
-            snap["keys"].update({key: "metadataOnly" for key in local.KEYS})
+            snap["keys"].update({key: "metadataOnly" for key in seat["missingKeyMetadata"]})
         report = run()
         self.assertEqual(report["inventoryHeldBonds"], [6])
         split, = (s for s in report["seats"] if s["splitOwner"])
         self.assertEqual((split["seat"], split["ownerCustodian"], split["roleCustodian"]), (3, "seat7", "Host95"))
         self.assertEqual(split["initialPossessionTransfer"], "TB1KPF01")
-        self.assertIn("splitOwnerLocalDutyUnresolved", split["inventoryHolds"])
+        self.assertIn("splitCustodyPairUnverified", split["inventoryHolds"])
         self.assertFalse(report["localKeysVerified"] or report["archivePathsVerified"] or report["selectedSourcesVerified"])
         with patch.dict(self.expected[1], schedule="31"*32), self.assertRaises(ValueError):
             run()
+
+    def test_split_owner_seed_must_not_be_moved_to_worker(self):
+        self.rows[-1]["snapshot"]["keys"][local.KEYS[0]] = "metadataOnly"
+        with self.assertRaisesRegex(ValueError, "owner material at split worker"):
+            holder.review(self.inventory, self.expected)
+
+    def test_split_pair_bound_to_inspected_native_authority(self):
+        from hashlib import sha256
+
+        policy_id = "ab"*64
+        mode = sha256(bytes.fromhex(policy_id)).hexdigest()
+        raw = b'{"terms":{"version":3}}'
+        digest = sha256(raw).hexdigest()
+        for row in self.rows:
+            snap = row["snapshot"]
+            for key in local.KEYS:
+                if key != local.KEYS[0] or row["bond"] != 6:
+                    snap["keys"][key] = "metadataOnly"
+            snap["configs"].update({name: digest for name in local.CONFIGS if snap["configs"][name] == "missing"})
+        seat, = (s for s in holder.review(self.inventory, self.expected)["seats"] if s["splitOwner"])
+        sample = dict(schema=1, version=3, modeSha256=mode, exchangeSha256=mode,
+                      policySha256=digest, retainedAuthoritySha256="missing", freshExchange=True,
+                      keyMetadataOnly=True, signingAuthorized=False)
+        record = dict(ownerCustodian=seat["ownerCustodian"], roleCustodian=seat["roleCustodian"],
+                      owner=dict(sample, role="owner"), worker=dict(sample, role="worker"))
+        copies = {b: {"duty-keys":raw} for b in holder.TUNNEL_BONDS}
+
+        def inspect(cli, snapshot, documents, identity, bond, trial, daa):
+            return dict(bond=bond, dutyAuthorityId=policy_id, authorizedSources=[str(bond)+":0"])
+
+        def run(bundle):
+            with patch.object(authority, "reconcile", side_effect=inspect):
+                return authority.fleet(None, self.inventory, self.expected, copies, self.profile,
+                                       dict(roleTermsSha256=digest), 1, split_inventories=bundle)
+
+        result = run({"6":record})
+        self.assertEqual(result["inventoryHeldBonds"], [6])
+        checked, = (s for s in result["seats"] if s["splitOwner"])
+        self.assertEqual(checked["inventoryHolds"], ["splitRelayAndPossessionUnverified"])
+        self.assertTrue(checked["splitReview"]["splitCustodyLayoutVerified"])
+        self.assertFalse(checked["splitReview"]["relayVerified"] or result["localKeysVerified"]
+                         or result["signingAuthorized"] or result["paymentAuthorized"])
+        for bundle in ({}, {"5":record}, {"6":dict(record, ownerCustodian=seat["roleCustodian"])},
+                       {"6":dict(record, worker=record["owner"])},
+                       {"6":dict(record, owner=dict(record["owner"], policySha256="01"*32))}):
+            with self.assertRaises(ValueError):
+                run(bundle)
+        policy_id = "13"*64
+        with self.assertRaises(ValueError):
+            run({"6":record})
 
     def test_missing_inventory_reports_all_seats_without_cli_or_copies(self):
         from contextlib import redirect_stdout
@@ -159,13 +209,14 @@ class InventoryTests(TestCase):
             return authority.fleet(None, self.inventory, self.expected, copies, self.profile,
                                    trial, 1, clients=[object() for _ in range(4)])
         with patch.object(authority, "reconcile", side_effect=inspected), patch.object(
-                selected, "observe", return_value=dict(selectedSourcesVerified=True, point=point)) as observe:
+                selected, "observe", return_value=dict(selectedSourcesVerified=True, openingInputsVerified=True, point=point)) as observe:
             report = check()
             for changes in (dict(daa=2), dict(virtualDaa=3)):
                 with patch.dict(point, changes), self.assertRaisesRegex(ValueError, "reviewed recovery window"):
                     check()
             with patch.dict(trial, deadlineExclusiveDaa=20), patch.dict(point, virtualDaa=10), self.assertRaises(ValueError):
                 check()
+        self.assertTrue(observe.call_args.kwargs["include_opening"])
         self.assertEqual(len(observe.call_args.args[3]), 4)
         for payer, points in observe.call_args.args[3]:
             self.assertEqual(points, [payer+":0"])

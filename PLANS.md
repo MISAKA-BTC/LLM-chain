@@ -6934,3 +6934,8 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 
 - [実測・再照合方法](docs/maintenance/t12-first-final-20261226.md)に記録。基準ソース db64432280。公開4台07:04:47、DAA 35,901、Blue 138,688、認可・配賦有効、初回復旧未成立。通常EXECに必要な報酬とLead単位を分離。GPT APIの移行レビュー取得、対象Python 94件成功。履歴と読取24件の目録 public-final19/public.sha256 は 78a6827fc162904c9284cda40075f0b580d8321984026ebe5b75030df811714b。
 - 隔離first13、実行物19aecb932a。G14後の再編、再起動、2枝の既知範囲を揃えた後の4台一致。3入力差はvirtual親集合の差に対応。再編28件の目録 branch18/reorg.sha256 は 57218beb5e6a3e73dc049c1eab885101c63b33ecbbbdecd0058c5ab6419cd0c5。双方とも ../evidence/resume9/ 配下。公開用規則・日程と移行検査、初回役務復旧、公開有償Job・Claim・G14・Finalは未達。公開署名・配備・Fence設定なし。
+
+### 2026-12-26 公開TB1初代の時間条件と役務費用
+
+- 185b60e7ecを基準に[4席・原資・時間条件](docs/maintenance/t12-first-final-20261226.md)を照合。4台DAA 35,902、Blue 138,690で初回原資5件一致。分離保管の所有者鍵の誤配置防止と初回・継続原資の同一親検査を追加。対象Python 158件成功。証跡 ../evidence/resume9/public-final21/public21.sha256（30件、18fc4a6c393977c967e187add6c46a6fec9fc607a0de3e92f7b9b392afccb0e8）。
+- 初代の両日程試案とも保守的な時間・段階枠を満たすのは4/327起点。未採択の試案を公開署名に使用しない。4席20設定、継続用の資金・保管、初代規則の採択、同一系譜での継続実証が残る。公開初回復旧、Job・Claim・G14・4台Finalは未達。

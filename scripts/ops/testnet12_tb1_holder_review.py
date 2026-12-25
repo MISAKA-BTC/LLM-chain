@@ -65,12 +65,15 @@ def review(inventory, expected, *, terms_sha256=None):
             candidate.tb.digest(terms_sha256, 32)
             require(files["initial-role-terms.borsh"] in ("missing", terms_sha256), "different ROLE terms")
         split = owner["roleCustodian"] != owner["ownerCustodian"]
-        missing = sorted(k for k, value in {**keys, **files}.items() if value == "missing")
-        # TB1KPF01 can relay the initial worker proof. It does not provide
-        # the local owner key required by the v3 successor signing worker.
+        # Split KEY02 duty keeps the owner seed exclusively with the owner.
+        # Never instruct the operator to copy that seed to the worker.
+        if split:
+            require(keys[local.KEYS[0]] == "missing", "owner material at split worker")
+        missing = sorted(k for k, value in {**keys, **files}.items()
+                         if value == "missing" and not (split and k == local.KEYS[0]))
         holds = []
         if split:
-            holds.append("splitOwnerLocalDutyUnresolved")
+            holds.append("splitCustodyPairUnverified")
         if missing:
             holds.append("missingCustodyFiles")
         if terms_sha256 is None:

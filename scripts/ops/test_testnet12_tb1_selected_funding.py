@@ -45,9 +45,9 @@ class HolderFunding(TestCase):
         self.peers = [FeePeer(i, payer, self.points) for i in range(4)]
         self.pins = [dict(peer.pin) for peer in self.peers]
 
-    def observe(self, authorities=None):
+    def observe(self, authorities=None, **opts):
         with patch.object(funding, "index", side_effect=lambda peer, *a: (peer.coins, peer.pending)):
-            return funding.observe(self.peers, self.pins, PROFILE, self.groups, authorities=authorities)
+            return funding.observe(self.peers, self.pins, PROFILE, self.groups, authorities=authorities, **opts)
 
     def test_four_rechecked_distinct_imports_and_bounded_batches(self):
         result = self.observe()
@@ -121,3 +121,26 @@ class HolderFunding(TestCase):
             return call(method, params)
         with patch.object(bad, "call", side_effect=change), self.assertRaisesRegex(ValueError, "changed"):
             self.observe()
+
+    def test_same_parent_opening_plus_recurring(self):
+        plan = funding.opening_inputs()
+        for peer in self.peers:
+            for key, (payer, amount, daa) in plan.items():
+                peer.coins[key] = dict(amount=amount, blockDaaScore=daa, isCoinbase=False,
+                                       scriptPublicKey="000076c440"+payer+"88a6")
+        result = self.observe(include_opening=True)
+        self.assertTrue(result["openingInputsVerified"])
+        self.assertEqual((result["outpoints"], result["ordinaryAndNamedOutpoints"]), (70, 65))
+        self.assertFalse(result["signingAuthorized"] or result["journalReservationsVerified"])
+        key = next(iter(plan))
+        self.peers[1].pending.add(key)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.observe(include_opening=True)
+        self.peers[1].pending.clear()
+        for peer in self.peers:
+            peer.coins[key]["amount"] += 1
+        with self.assertRaisesRegex(ValueError, "changed initial funding"):
+            self.observe(include_opening=True)
+        self.groups[1][1].append(key)
+        with self.assertRaisesRegex(ValueError, "reused"):
+            self.observe(include_opening=True)

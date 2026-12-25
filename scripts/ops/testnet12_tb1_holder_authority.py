@@ -180,7 +180,33 @@ def inventory_preflight(inventory, expected, identity, trial):
     return dict(report, authorityDocumentsChecked=False, profile=identity)
 
 
-def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=None):
+def _check_split(report, snapshots, receipts, bundle):
+    """The worker and owner observations must be from authenticated custody channels.
+
+    A matching first-start layout still needs a live relay and proof of possession.
+    Never treat a local mode pin or a caller-supplied policy ID as authority.
+    """
+    import testnet12_tb1_split_preflight as split
+
+    rows = {str(s["bond"]): s for s in report["seats"] if s["splitOwner"]}
+    require(isinstance(bundle, dict) and rows and set(bundle) == set(rows), "wrong split duty roster")
+    for key, seat in rows.items():
+        record = bundle[key]
+        require(isinstance(record, dict) and set(record) == {"ownerCustodian", "roleCustodian", "owner", "worker"}
+                and all(record[n] == seat[n] for n in ("ownerCustodian", "roleCustodian")),
+                "different split custodians")
+        snapshot = snapshots[seat["bond"]]
+        require(not seat["missing"] and snapshot["keys"][split.OWNER] == "missing",
+                "incomplete split worker inventory")
+        receipt, = (r for r in receipts if r["bond"] == seat["bond"])
+        seat["splitReview"] = split.review(
+            record["worker"], record["owner"], policy_id=receipt["dutyAuthorityId"],
+            policy_sha256=snapshot["configs"][DOCS["duty-keys"]])
+        seat["inventoryHolds"].remove("splitCustodyPairUnverified")
+        seat["inventoryHolds"].append("splitRelayAndPossessionUnverified")
+
+
+def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=None, split_inventories=None):
     """Never reuse the payer of a different seat or treat a static review as admission."""
     report = inventory_preflight(inventory, expected, identity, trial)
     rows = {s["bond"]: s["snapshot"] for s in inventory["seats"]}
@@ -197,13 +223,16 @@ def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=Non
         if clients is not None:
             payer = document(copies[bond]["operation-policy"])["terms"]["payer"]
             groups.append((payer, sources))
+    if split_inventories is not None:
+        _check_split(report, rows, receipts, split_inventories)
     if clients is not None:
         from testnet12_tb1_selected_funding import observe
-        observed = observe(clients, expected, identity, groups, authorities=receipts)
+        observed = observe(clients, expected, identity, groups, authorities=receipts, include_opening=True)
         cp = observed["point"]
         # --daa is the selected header clock. The Holder checks its mandate
         # at the virtual DAA, which can advance without a change of sink.
         require(cp["daa"] == tb.uint(daa) and observed["selectedSourcesVerified"] is True
+                and observed.get("openingInputsVerified") is True
                 and tb.uint(cp["virtualDaa"]) < trial["deadlineExclusiveDaa"]
                 and all(r["admissionFrom"] <= cp["virtualDaa"] < r["admissionUntilExclusive"] for r in receipts),
                 "selected or virtual DAA differs from the reviewed recovery window")
@@ -221,6 +250,8 @@ def main(argv=None):
     for name in ("original", "profile", "release", "trial", "peers", "holders"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--inventory-only", action="store_true", help="list custody gaps without opening copies or running the CLI")
+    parser.add_argument("--split-inventories", type=Path,
+                        help="worker and owner metadata by split bond, requires native document review")
     parser.add_argument("--copies", type=Path)
     parser.add_argument("--cli", type=Path)
     parser.add_argument("--daa", type=int, required=True, help="selected admission DAA for this static review")
@@ -238,6 +269,8 @@ def main(argv=None):
     inventory = document(args.holders.read_bytes())
     peers = document(args.peers.read_bytes())["peers"]
     result = inventory_preflight(inventory, peers, identity, report)
+    if args.split_inventories and (args.inventory_only or result["missingConfigCount"]):
+        parser.error("split custody review requires complete worker documents and native verification")
     if not args.inventory_only and not result["missingConfigCount"]:
         if not args.copies or not args.cli:
             parser.error("full document review requires --copies and --cli")
@@ -252,7 +285,11 @@ def main(argv=None):
         from misaka_wrpc_json import WsRpc
         with ExitStack() as stack:
             clients = [stack.enter_context(closing(WsRpc(port=p, timeout=60))) for p in args.funding_ports] if args.funding_ports else None
-            result = fleet(args.cli, inventory, peers, copies, identity, report, args.daa, clients=clients)
+            split = document(args.split_inventories.read_bytes()) if args.split_inventories else None
+            if args.split_inventories:
+                require(isinstance(split, dict), "missing split inventories")
+            result = fleet(args.cli, inventory, peers, copies, identity, report, args.daa,
+                           clients=clients, split_inventories=split)
     result["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
     result["unsignedGeneration"] = {k: report[k] for k in (
         "status", "adopted", "initialScheduleId", "ruleId", "blueAfterResult", "daaAfterStart", "maxShift",

@@ -31,3 +31,9 @@ python3 -B scripts/ops/testnet12_tb1_duty_relay.py --worker-root /mnt/worker/exc
 ## 検証範囲
 
 `685c1738f2` で remote と kaspad_lib の既存依存を使用した型検査、鍵関連Rust抽出29件、Python中継13件に合格。Rustの試験用要求29,337バイトと応答33,964バイトでPython中継の往復と反復を照合した。試験用鍵のみ使用。実マウント、公開での署名・中継、選出から後継登録までの全工程は未検証。デバッグ用の抽出試験は標準スタックで既存試験と新規試験の双方にスタック超過があり、16 MiBと従来の隔離設定64 MiBで全29件に合格した。公開配布版での消費量は別途確認する。
+
+### 2026-12-26 分離保管の初回検査
+
+所有者と役務が異なる席では、運転側に所有者のseedやowner-modeを置かない。所有者の専用ディレクトリと運転側のHolderルートを各管理者の認証済み経路で区別する。各側で `testnet12_tb1_split_preflight.py inventory owner` または `inventory worker` に絶対パスを渡す。鍵はファイル情報だけを取得する。交換済み・中断済みの記録が残る場合は初回扱いを止め、既存の意図と署名を照合する。
+
+`testnet12_tb1_holder_authority.py --split-inventories` の入力は分離席のbond番号を文字列キーとし、各値に `ownerCustodian`、`roleCustodian` と上記の結果 `owner`、`worker` を指定する。両側の版3方針とmode・exchangeの固定値を、通常のnative検査で再計算した役務権限と照合する。配置の確認後も実鍵所持、交換中継、保管予約とnativeでの受理は未証明。初回費用と継続費用は `--funding-ports` の4台で同時に再照合し、保管検査だけでは署名しない。

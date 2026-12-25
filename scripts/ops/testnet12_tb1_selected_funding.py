@@ -69,7 +69,33 @@ def _starting_room(rows, groups, authorities):
     return result
 
 
-def observe(clients, expected, identity, groups, *, authorities=None):
+def opening_inputs():
+    """Pinned first recovery and KEY02 fee outputs. These need not be ROLE payers."""
+    from testnet12_tb1_holder_review import owner_for, TUNNEL_BONDS
+    from testnet12_tb1_initial_review import sources
+
+    _, roster, fees, owners = sources()
+    seats = {"bond-"+str(i): i for i in TUNNEL_BONDS}
+    seats["recovery"] = 0
+    plan = {}
+    for row in fees["transactions"]:
+        bond = seats.pop(row["stage"])
+        payer = owner_for(roster, owners, bond)["ownerAddressPayload"]
+        amount, cap, daa = row["amountSompi"], row["feeCapSompi"], row["confirmedDaa"]
+        require(digest64(payer) and uint(amount) and uint(cap) and uint(daa)
+                and 0 < cap < amount < 2**64 and row["outpoint"] not in plan,
+                "invalid opening fee or missing positive change")
+        plan[row["outpoint"]] = (payer, amount, daa)
+    require(not seats and len(plan) == 5, "incomplete initial funding")
+    return plan
+
+
+def verify_opening(rows, plan):
+    observed = {key: (payer, amount, daa) for key, payer, amount, daa, _ in rows if key in plan}
+    require(len(plan) == 5 and same(observed, plan), "changed initial funding at Holder parent")
+
+
+def observe(clients, expected, identity, groups, *, authorities=None, include_opening=False):
     """groups are (payer address payload, original outpoints) from the inspected policies."""
     require(len(clients) == len(expected) == len(groups) == 4 and len({p["peer"] for p in expected}) == 4,
             "need four distinct public Holder observations")
@@ -79,6 +105,13 @@ def observe(clients, expected, identity, groups, *, authorities=None):
                 "missing or repeated Holder funding")
         seen.update(points)
         payers.setdefault(payer, []).extend(points)
+
+    # Inspect opening and ordinary sources under the *same* pins. Do not
+    # count initial change as available money for future ROLE packets.
+    plan = opening_inputs() if include_opening else {}
+    require(seen.isdisjoint(plan), "initial funding reused for ordinary fees")
+    for key, (payer, _, _) in plan.items():
+        payers.setdefault(payer, []).append(key)
 
     def read(peer, pin):
         who, cp, parents = _pin(peer, identity)
@@ -93,7 +126,10 @@ def observe(clients, expected, identity, groups, *, authorities=None):
         list(pool.map(confirm, clients, expected, readings))
     require(all(same(readings[0], row) for row in readings), "different selected Holder inputs")
     cp, parents, rows = readings[0]
+    if include_opening:
+        verify_opening(rows, plan)
     return dict(point=cp, virtualParents=parents, observations=4, outpoints=len(rows),
+                openingInputsVerified=include_opening, openingOutpoints=len(plan), ordinaryAndNamedOutpoints=len(seen),
                 inputSha256=digest(rows), amountSompi=sum(row[2] for row in rows),
                 selectedSourcesVerified=True, journalReservationsVerified=False,
                 startingFeeRoom=None if authorities is None else _starting_room(rows, groups, authorities),

@@ -210,3 +210,24 @@ export B="$T/evidence/resume9/branch18" Q="$T/evidence/resume9/first13" R="$T/fi
 (cd "$T/evidence/resume9/public-final19" && shasum -a 256 -c public.sha256)
 PYTHONPATH="$T/driver/first13:$PWD/scripts/ops:$PWD/scripts/drills:$T/evidence/mad2-wheel" python3 -B "$B/compare-reorg.py" fork03 reopen01
 ```
+
+## 公開TB1の初回日程・4席・支払い元の照合（2026-12-26 07時台 JST）
+
+公開RC3の4台でselected DAA 35,902、Blue 138,690。初回復旧なし、鍵登録0/4。役務候補4件の担保と接続設定を確認。役務を読んだ各50回と、各204回の原資検査は同じ選択点、virtual親集合で、後者では前者の4台の識別情報を各々照合した。復旧と初回鍵登録の5入力は、支払人、原額、確認DAA、成熟、住所索引で一致し、担保拘束・保留支出との競合なし。見積上限の合計3,162,273 sompi。支出・将来の使用予約なし。反復役務用の委任・原資の充足は未確認。
+
+4席とも初期ROLE条件、役務委任、費用委任、費用計画、保管設定が不足（計20件）。運転側で必要な鍵のファイル情報も計7件不足。所有者が別の1席では所有者鍵を運転側に置かない。保管側、運転側の整合、実鍵所持と中継の確認は別々に必要。新しい事前検査は、通常の委任設定を検証後、初回5入力と継続原資を同一の選択点とvirtual親集合で照合し、流用・原額差・確認DAA差を拒否する。現地設定は変更していない。
+
+保存した636ブロック中、171ブロックで208件の既存取引を観測。確認した入力と初回5件の重複は0件。初代の固定Blue契約を想定した316 DAAの両試案では、327起点のうち時間・段階枠を満たす起点はいずれも占有無視で24、保守的な占有仮定で4。ROLEはこの試算の対象外。別の選択辺方式の時間試算では既存lifecycle占有を排他的とすると189、最大単一段階のMassのみで327、全予約量のMassで313。専有取引や実予約、同時義務を省いた仮定の結果は初代の受理見込みには使えない。
+
+[初回復旧の読取](../../consensus/core/src/palw_tb1/common_role/handover/generation/edge_contract/anchor/initial.rs)は元の固定日程を維持する。公開用suite、EXEC、ROLE、世代日程と復旧窓、発効点は未採択。初代を選択辺方式にする場合は新規の署名契約と規則IDが要る。隔離first13のG1有償Finalと、別会期のROLE継続は合算しない。[無人継続条件](../rfc/0020-devnet-release-and-migration.md)の同一系譜での第6世代EXEC・PANEL受理と第7世代準備は未証明。
+
+証跡は作業領域の外部保存先で以下のとおり再読できる。署名もネットワークへの送信も行わない。
+
+```sh
+export PYTHONPATH=scripts/ops:scripts/drills
+D=../evidence/resume9/public-final19
+V=../evidence/resume9/public-final21
+(cd "$V" && shasum -a 256 -c public21.sha256)
+python3 -B scripts/ops/testnet12_tb1_first_window.py "$D/chain.json" --sha256 391a7ff543bc5c86f2b824bb7b719e873d3798f8bbfb8a1bfca0e718234eef39
+python3 -B scripts/ops/testnet12_tb1_carrier_audit.py "$D/chain.json" "$D/subnets.json" "$V/carriers.json" "$V/1798236445763780000/summary.json"
+```
