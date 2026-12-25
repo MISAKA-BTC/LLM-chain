@@ -9,7 +9,7 @@ INITIAL_OBSERVATION = os.getenv('RETRY_SCOPE') in (INITIAL_SCOPE, SINGLE)
 
 
 def continuity_candidate(driver, scope):
-    # Offline review of one specific two-Job supervisor. Never accept caller
+    # Exactly one reviewed two-Job supervisor. Never accept caller
     # supplied commits, arbitrary worktrees, or a scope flag on its own.
     root = Path(__file__).resolve().parents[3]
     return (scope == 'approved-continuity14-6600-9000'
@@ -29,15 +29,15 @@ def source_commit(driver, scope):
     return 'cada65240507aecae911cebb31ca8ae23443291b'
 
 
-def _profile(driver, scope, *, preflight=False):
+def _profile(driver, scope, *, preflight=False, fresh=False):
     # Shorter initial setup. No changes to native clocks, permissions, or drive time.
     if scope in (INITIAL_SCOPE, SINGLE):
         return 3000, 7200
     if continuity_candidate(driver, scope):
-        # This candidate is for assessment only. No live duration
-        # exception is implied by selecting the new binary.
-        if not preflight:
-            raise ValueError("continuity trial is preflight-only")
+        # 2026-12-26: the pinned parent consumes its exclusive anchor
+        # before starting the single fresh session. No attach or resume.
+        if (preflight, fresh) not in ((True, False), (False, True)):
+            raise ValueError("continuity trial requires exactly one explicit mode")
         return 6600, 9000
     # Only the reviewed one-shot parent has this exception. Its supervisor
     # separately binds the nonce, original start, source pins and exclusive
@@ -51,7 +51,10 @@ def _profile(driver, scope, *, preflight=False):
 
 _DRIVER = sys.argv[0] if sys.argv else ''
 _SCOPE = os.getenv('RETRY_SCOPE')
-SETUP_SECONDS, TOTAL_SECONDS = _profile(_DRIVER, _SCOPE, preflight=sys.argv[1:] == ['--preflight'])
+SETUP_SECONDS, TOTAL_SECONDS = _profile(
+    _DRIVER, _SCOPE, preflight=sys.argv[1:] == ['--preflight'],
+    fresh=sys.argv[1:] == ['--fresh-devnet-only'],
+)
 DRIVE_SECONDS = TOTAL_SECONDS - 45
 NATIVE_SOURCE = source_commit(_DRIVER, _SCOPE)
 CONTINUITY_PAIR = continuity_candidate(_DRIVER, _SCOPE)

@@ -77,8 +77,12 @@ class Limits(TestCase):
             self.assertEqual(limits.source_commit(path, flag), 'cada65240507aecae911cebb31ca8ae23443291b')
         self.assertEqual(limits.source_commit(parent, scope), '19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9')
         self.assertEqual(limits._profile(parent, scope, preflight=True), (6600, 9000))
-        with self.assertRaisesRegex(ValueError, "preflight-only"):
-            limits._profile(parent, scope)
+        self.assertEqual(limits._profile(parent, scope, fresh=True), (6600, 9000))
+        self.assertEqual(limits._profile(parent.with_name('copy.py'), scope, fresh=True), (5400, 7200))
+        self.assertEqual(limits._profile(parent, None, fresh=True), (5400, 7200))
+        for flag in (True, False):
+            with self.assertRaisesRegex(ValueError, "exactly one explicit mode"):
+                limits._profile(parent, scope, preflight=flag, fresh=flag)
 
     def test_continuity_calendar_only_moves_successor_panel_opening(self):
         import json
