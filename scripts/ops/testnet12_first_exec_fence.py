@@ -79,3 +79,22 @@ def prepare(clients, expected, profile):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(confirm, clients, expected))
     return result, reads
+
+
+def review(reads, profile, candidate):
+    """Identify all exclusions on a fresh opening-only candidate. Never grant an old model."""
+    require(len(reads) == 4 and all(same(s, reads[0][1]) for _, s in reads),
+            'candidate review requires four identical snapshots')
+    current = reads[0][1]
+    require(prospective([p for p, _ in reads], current, profile) == candidate,
+            'different activation, prior profile, census or old-market grant')
+    rule = document(candidate)['palw_first_lead_t12']
+    checkpoint = rule['exec_history']
+    opened = sorted(current['opening'], key=lambda x: (x['blue'], x['model']))
+    return dict(scope='futureOpeningsOnly', selectedBlock=checkpoint['selected_block'],
+                selectedDaa=checkpoint['through_daa'], activationDaa=rule['activation_daa'],
+                profileSha256=sha256(candidate).hexdigest(),
+                excludedFromInitialGrant=[dict(model=r['model'], decisionBlock=r['block'],
+                                               decisionDaa=r['daa']) for r in opened],
+                lifetimeNonUseConfirmed=False, migrationAuthorized=False,
+                deploymentAuthorized=False, signingAuthorized=False)

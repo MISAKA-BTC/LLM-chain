@@ -319,6 +319,60 @@ class Bootstrap(TestCase):
         self.assertFalse(out["budgetReleasesKnown"] or replay["budgetReleasesKnown"])
         self.assertFalse(out["lifetimeNonUseConfirmed"])
 
+    def evidence(self):
+        import testnet12_offline_db_migration as db
+        pin, report = self.exec_report()
+        promoted = self.history.promoted()
+        after = self.history.fleet(promoted)
+        for key in ("block", "blue", "daa", "utxoCommitment"):
+            pin[key] = report[key] = promoted["point"][key]
+        pin["parent"] = promoted["point"]["parent"]
+        pin["parentStateRoot"] = promoted["point"]["palwCommitment"]
+        report.update(models=[], unattributedAttempts=0, unattributed=dict(missingBudget=0, attempts=0, riders=0))
+        report["execBudget"].update(writes=0, owners=[])
+        row = {k: dict(writes=0, earliest=None) for k in db._EXEC_EVENTS}
+        row.update(model=audit.CLASS, repeatedArtifact=False, reservedWrites=0, unused=None)
+        report["firstExecEvidence"] = dict(version=1, checkedBlocks=report["checkedBlocks"],
+                                           unattributedActivityWrites=0, unattributedFirstLeadWrites=0,
+                                           auxiliaryWrites=0, models=[row])
+        return report, row, lambda: audit.exec_census_preview(self.before, after, pin, report)
+
+    def test_partial_history_cannot_create_a_migration_mask(self):
+        report, row, preview = self.evidence()
+        for observed in (False, True):
+            if observed:
+                row.update(unused=False, activity=dict(writes=1, earliest=dict(block="42"*64, daa=32560,
+                           blue=131801, index=0, details=dict(origin="attempt"))))
+            result = preview()
+            self.assertEqual(result["observedActivity"], [audit.CLASS] if observed else [])
+            self.assertIsNone(result["unusedMask"])
+            self.assertIsNone(result["census"])
+            self.assertFalse(result["migrationAuthorized"] or result["lifetimeNonUseConfirmed"])
+
+    def test_mixed_incomplete_or_ambiguous_events_rejected(self):
+        for change in (lambda v, r: v.update(checkedBlocks=1), lambda v, r: v.update(version=True),
+                       lambda v, r: v["models"].append(r), lambda v, r: r.update(unused=True),
+                       lambda v, r: r.update(reservedWrites=False), lambda v, r: r["activity"].update(writes=1),
+                       lambda v, r: r.update(registration=dict(writes=1, earliest=dict(block="42"*64, daa=1,
+                                                    blue=1, index=0, details={})))):
+            report, row, preview = self.evidence()
+            change(report["firstExecEvidence"], row)
+            with self.assertRaises(ValueError):
+                preview()
+
+    def test_history_evidence_cannot_disappear_in_archive_tail(self):
+        import testnet12_offline_db_migration as db
+        part, row, _ = self.evidence()
+        row["reservedWrites"] = 1
+        full = deepcopy(part)
+        db._exec_extension(part, full)
+        full["firstExecEvidence"]["models"][0]["reservedWrites"] = 0
+        with self.assertRaises(ValueError):
+            db._exec_extension(part, full)
+        del full["firstExecEvidence"]
+        with self.assertRaises(ValueError):
+            db._exec_extension(part, full)
+
     def test_exec_census_matches_rust_and_excludes_released_jobs(self):
         self.assertEqual(audit._census_digest("11"*64, 33520, [(0, "22"*64), (1, "33"*64)], 2),
                          "d2affca366e06d1d3e6d6ebca7fac8f0524b7ef2541a08e073e8da1656cc9289b8d356aac6a3ef9ca2e6bb1c9fa5d2e9cc430b5af18201e0e1290c7056d15c36")

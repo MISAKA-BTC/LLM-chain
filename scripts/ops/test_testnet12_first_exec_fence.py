@@ -60,3 +60,20 @@ class Prospective(TestCase):
                 generation_bytes(dict(rules=r,firstExecV4Daa=wrong))
         with self.assertRaises(ValueError):
             generation_bytes(dict(rules=dict(r,genesis=fence.RC3['genesis']),firstExecV4Daa=142))
+
+    def test_rehearsal_distinguishes_openings_from_migration(self):
+        from copy import deepcopy
+        data = self.run_check()
+        reads = [(p,deepcopy(self.s)) for p in self.who]
+        report = fence.review(reads,self.profile,fence.canonical(data))
+        self.assertEqual([r['model'] for r in report['excludedFromInitialGrant']],
+                         [r['model'] for r in self.s['opening']])
+        self.assertFalse(report['migrationAuthorized'] or report['deploymentAuthorized'])
+        rule = data['palw_first_lead_t12']
+        rule['exec_history']['unused_mask'] = 1
+        with self.assertRaises(ValueError):
+            fence.review(reads,self.profile,fence.canonical(data))
+        rule['exec_history']['unused_mask'] = 0
+        reads[-1][1]['point']['daa'] += 1
+        with self.assertRaises(ValueError):
+            fence.review(reads,self.profile,fence.canonical(data))

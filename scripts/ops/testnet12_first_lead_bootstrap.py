@@ -458,6 +458,15 @@ def exec_census_preview(before, after, pin, report):
                 "incomplete or ambiguous class and budget owner")
         used.add(row["model"])
     used.update(r["model"] for r in snap["budget"]["models"] if r["reservedSompi"])
+    if "firstExecEvidence" in report:
+        # A V1 event summary is not a lifetime replay. Never hand out a
+        # migration bitmap from partial coverage or a current zero balance.
+        evidence = report["firstExecEvidence"]
+        seen = {r["model"] for r in evidence["models"] if r["activity"]["writes"]}
+        return dict(scope="firstExecIntervalObservationOnly", cohort=cohort, throughDaa=pin["daa"],
+                    selectedBlock=pin["block"], unusedMask=None, census=None,
+                    observedActivity=sorted(seen | used),
+                    lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False)
     mask = sum(1 << i for i, (_, model) in enumerate(cohort) if model not in used)
     return dict(scope="unsignedCensusComparisonOnly", cohort=cohort, throughDaa=pin["daa"],
                 selectedBlock=pin["block"], unusedMask=mask,

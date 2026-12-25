@@ -1,6 +1,9 @@
 //! Inspect retained, selected claim admissions and paid EXEC budget writes before a prospective first Lead.
 //! The balance at the tip may omit both expired claims and bootstrap activity.
 //! Never infer lifetime eligibility from a bounded historical observation.
+#[path = "first_exec_evidence.rs"]
+mod first_exec_evidence;
+
 use super::*;
 use kaspa_consensus_core::{
     hashing::header::hash,
@@ -54,6 +57,7 @@ struct ExecCounts {
 
 #[derive(Default)]
 struct History {
+    evidence: first_exec_evidence::Evidence,
     exec: BTreeMap<Option<Hash64>, ExecCounts>,
     exec_writes: u64,
     models: BTreeMap<Hash64, Counts>,
@@ -199,7 +203,8 @@ impl History {
         let mut seen = std::collections::BTreeSet::new();
         let mut budgets = BTreeMap::new();
         // Walk newest first within each block as well as across blocks.
-        for entry in delta.entries.iter().rev() {
+        for (index, entry) in delta.entries.iter().enumerate().rev() {
+            self.evidence.observe(point, index, entry)?;
             match entry {
                 PalwDeltaEntryV2::Claim { key, old: None, new: Some(c) } if matches!(c.source, PalwClaimSourceV2::Attempt) => {
                     if (c.accepted_daa, c.accepted_blue_score) != (point.daa_score, point.blue_score) {
@@ -213,6 +218,7 @@ impl History {
                 PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old, new } => {
                     let old = old.as_deref().map(borsh::from_slice).transpose()?;
                     let new = new.as_deref().map(borsh::from_slice).transpose()?;
+                    self.evidence.activity(point, index, key, old, new)?;
                     self.observe_exec(point, key, old, new)?;
                     if let (None, Some(row)) = (old, new)
                         && matches!(row.origin, Origin::Attempt | Origin::Rider)
@@ -266,6 +272,7 @@ impl Interval {
         let models: Vec<_> = history.models.iter().map(|(id, counts)| json!({"model":id, "counts":counts})).collect();
         let exec: Vec<_> = history.exec.iter().map(|(model, counts)| json!({"model":model, "counts":counts})).collect();
         Ok(json!({
+            "firstExecEvidence":history.evidence.report(n)?,
             "execBudget":{"checkedBlocks":n, "writes":history.exec_writes, "owners":exec},
             "scope":"selected_lead_history_only","activationAllowed":false,"ledgerWrites":false,
             "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
@@ -512,6 +519,9 @@ mod tests {
         let mut history = History::default();
         history.observe(&delta).unwrap();
         assert_eq!(history.exec[&None].reservations, 1);
+        let audit = history.evidence.report(1).unwrap();
+        assert_eq!(audit["unattributedActivityWrites"], 1);
+        assert_eq!(audit["models"][0]["activity"]["writes"], 1);
         assert_eq!(history.exec.len(), 1);
         assert_eq!(history.models[&h(33)].attempts, 1);
         delta.entries = vec![write(5, Some(unknown), Some(known))];
@@ -545,6 +555,17 @@ mod tests {
         assert_eq!(full["checkedBlocks"], 2);
         assert_eq!(prefix["models"][0]["counts"]["riders"], 0);
         assert_eq!(full["models"][0]["counts"]["riders"], 1);
+        assert_eq!(prefix["firstExecEvidence"]["checkedBlocks"], 1);
+        assert_eq!(prefix["firstExecEvidence"]["models"][0]["activity"]["writes"], 1);
+        assert_eq!(full["firstExecEvidence"]["models"][0]["activity"]["writes"], 2);
+        assert_eq!(full["firstExecEvidence"]["models"][0]["activity"]["earliest"]["blue"], 81);
+        assert_eq!(full["firstExecEvidence"]["models"][0]["unused"], false);
+        // Adding the observation does not change a saved v1 interval digest.
+        let mut original = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/T12/lead-history/v1").to_state();
+        borsh::to_writer(&mut original, &(h(1), "profile", "schedule", 32506u64, h(81), h(6))).unwrap();
+        borsh::to_writer(&mut original, &(a.point, h(80), h(6))).unwrap();
+        borsh::to_writer(&mut original, &a.entries).unwrap();
+        assert_eq!(prefix["historyDigest"], original.finalize().to_hex().as_str());
     }
 
     #[test]
@@ -610,6 +631,27 @@ mod tests {
         let first = count.earliest_attempt.as_ref().unwrap();
         assert_eq!(first["carryingBlock"], json!(h(81)));
         assert_eq!(first["reservedBlockUnits"], 1_000_000);
+    }
+
+    #[test]
+    fn deletion_without_an_in_range_reservation_still_excludes_nonuse() {
+        let mut delta = admission(81, 81, Origin::Attempt);
+        let mut held = exec_row(Origin::FastJobOffer { expires_at: 32560, offer: h(1), source_anchor: h(2) });
+        held.model = Some((h(33), u64::MAX));
+        delta.point.daa_score = held.reuse_not_before;
+        delta.entries = vec![write(5, Some(held), None)];
+        let mut history = History::default();
+        history.observe(&delta).unwrap();
+        let report = history.evidence.report(1).unwrap();
+        let model = &report["models"][0];
+        let details = &model["activity"]["earliest"]["details"];
+        assert_eq!(details["deleted"], true);
+        assert_eq!(details["created"], false);
+        assert_eq!(details["origin"], "fastJobOffer");
+        assert_eq!(details["dedicatedDebit"], true);
+        assert!(details["epoch"].is_null());
+        assert_eq!(model["unused"], false);
+        assert!(history.models.is_empty());
     }
 
     #[test]

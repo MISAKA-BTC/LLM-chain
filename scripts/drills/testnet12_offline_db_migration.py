@@ -733,6 +733,71 @@ def check_exec_budget(report, count):
     need(total == count(budget, "writes"), "inconsistent EXEC journal totals")
 
 
+# Diagnostic extension. An interval of first-EXEC events can disprove non-use
+# but cannot establish it, even with four matching tips.
+_EXEC_EVENTS = (
+    "registration", "proposal", "decisionYes", "decisionNo", "approval",
+    "marketOpening", "marketRemoval", "openingRank", "capitalAssignment",
+    "allocation", "allocationSnapshot", "blockReservation", "activity", "firstLead", "firstExec",
+)
+_EXEC_TOTALS = ("unattributedActivityWrites", "unattributedFirstLeadWrites", "auxiliaryWrites")
+
+
+def _exec_evidence(report, count):
+    if "firstExecEvidence" not in report:
+        return
+    evidence = report["firstExecEvidence"]
+    only_fields(evidence, ("version", "checkedBlocks", *_EXEC_TOTALS, "models"), "first EXEC evidence")
+    need(count(evidence, "version") == 1 and count(evidence, "checkedBlocks") == report["checkedBlocks"]
+         and isinstance(evidence["models"], list), "incomplete first EXEC evidence")
+    for key in _EXEC_TOTALS:
+        count(evidence, key)
+    previous = ""
+    for row in evidence["models"]:
+        only_fields(row, ("model", "repeatedArtifact", "unused", "reservedWrites", *_EXEC_EVENTS), "model history")
+        model = exact_hex(row["model"], 128, "budget model")
+        need(model > previous and type(row["repeatedArtifact"]) is bool, "duplicate or unordered model")
+        previous = model
+        count(row, "reservedWrites")
+        for key in _EXEC_EVENTS:
+            rec = row[key]
+            only_fields(rec, ("writes", "earliest"), "event summary")
+            event = rec["earliest"]
+            need((count(rec, "writes") == 0) == (event is None), "missing or spurious event")
+            if event is None:
+                continue
+            only_fields(event, ("block", "blue", "daa", "index", "details"), "earliest event")
+            block = exact_hex(event["block"], 128, "event block")
+            count(event, "index")
+            daa, blue = count(event, "daa"), count(event, "blue")
+            need(isinstance(event["details"], dict) and block != report["priorBlock"]
+                 and report["firstDaa"] <= daa <= report["daa"] and 0 < blue <= report["blue"]
+                 and (report["checkedBlocks"] > 1 or block == report["block"])
+                 and (block != report["block"] or (daa, blue) == (report["daa"], report["blue"])),
+                 "event outside first EXEC history")
+        need(row["unused"] is (False if row["activity"]["writes"] else None),
+             "first EXEC interval cannot establish non-use")
+
+
+def _exec_extension(part, report):
+    key = "firstExecEvidence"
+    need((key in part) == (key in report), "mixed first EXEC evidence versions")
+    if key not in part:
+        return
+    early, full = part[key], report[key]
+    need(all(early[k] <= full[k] for k in _EXEC_TOTALS), "decreasing first EXEC totals")
+    rows = {r["model"]: r for r in full["models"]}
+    for before in early["models"]:
+        after = rows.get(before["model"])
+        need(after and before["reservedWrites"] <= after["reservedWrites"]
+             and (not before["repeatedArtifact"] or after["repeatedArtifact"]), "lost first EXEC history")
+        for name in _EXEC_EVENTS:
+            initial, final = before[name], after[name]
+            need(initial["writes"] <= final["writes"] and (not initial["writes"] or
+                 json.dumps(initial["earliest"], sort_keys=True) == json.dumps(final["earliest"], sort_keys=True)),
+                 "inconsistent first EXEC event")
+
+
 def check_lead_history(report, pin, first_daa):
     # A selected chain can skip or repeat a DAA. Its predecessor must be
     # strictly below the requested interval, even if the first DAA is skipped.
@@ -753,6 +818,7 @@ def check_lead_history(report, pin, first_daa):
          and 0 < blocks <= pin["blue"] and prior != pin["block"] and (blocks == 1) == (prior == pin["parent"]),
          "incomplete Lead history interval")
     check_exec_budget(report, count)
+    _exec_evidence(report, count)
     unknown = report.get("unattributed")
     only_fields(unknown, ("missingBudget", "attempts", "riders"), "unattributed Lead history")
     need(sum(count(unknown, k) for k in unknown) == count(report, "unattributedAttempts"),
@@ -850,6 +916,7 @@ def check_common_history(report, pin, first, through):
          and part["execBudget"]["writes"] <= report["execBudget"]["writes"]
          and part["unattributedAttempts"] <= report["unattributedAttempts"],
          "different common interval")
+    _exec_extension(part, report)
     skipped = report["checkedBlocks"] - part["checkedBlocks"]
     if through == pin["block"]:
         need(anchor == pin and part == {k: v for k, v in report.items() if k != "commonPrefix"},
