@@ -1,0 +1,1083 @@
+[
+  {
+    "id": "23",
+    "subject": "MOE2の旧注文・直接払とwhole残高",
+    "disposition": [
+      "REMOVE",
+      "MOVE_SHARED",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0016",
+      "RFC-0015",
+      "RFC-0011",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12既存台帳",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "MOE2",
+      "whole市場からMOE3への移行"
+    ],
+    "activation_ref": "各モデルの移行開始ブロックと元の予約時点で判定。T13発効点は未設定",
+    "source_paths": [
+      "consensus/core/src/palw_state_v2.rs",
+      "consensus/core/src/palw_state_v2/moe3_migration.rs",
+      "consensus/core/src/palw_state_v2/private_moe2_settlement.rs",
+      "consensus/core/src/palw_state_v2/private_moe2_settlement/gc2.rs",
+      "consensus/core/src/palw_model_market_v1/moe2/award_reference.rs",
+      "consensus/core/src/palw_state_v2/qf1_terminal_court.rs",
+      "kaspad/src/palw_tb1_holder/ready_fees.rs",
+      "misaka/palw/remote/src/tb1_exposure/exec_input/fow1_certification.rs"
+    ],
+    "symbols": [
+      "apply_palw_transition_v7_inner",
+      "advance",
+      "converted",
+      "claim_legacy_position",
+      "Moe2AwardReference",
+      "fold_exec_close_v1",
+      "fold_exec_award_v1",
+      "check_gc2_settlement_record"
+    ],
+    "callers": [
+      "apply_palw_transition_v7_inner が advance を呼ぶ"
+    ],
+    "producers": [
+      "FOW1側が from_transactions で参照を生成。旧注文writerは全件未照合"
+    ],
+    "acceptance_entries": [
+      "fold_exec_close_v1 と fold_exec_award_v1 の親予約・消費照合を維持"
+    ],
+    "workers": [
+      "TB1保管者の ready_fees が受賞参照を復号"
+    ],
+    "transports": [
+      "PALW lifecycle取引と元のclose参照"
+    ],
+    "rpc_cli_sdk_ui": [
+      "旧市場seedは先行撤去。既存読取と全SDK注文入口の関係は未確認"
+    ],
+    "config_features": [
+      "private-integration-config の試験用変更と通常決済を区別"
+    ],
+    "dependencies": [
+      "Moe2ExecSlot と POSITION_ATOMS_PER_WHOLE"
+    ],
+    "wire_ids": [
+      "MOE2REF1、MOE2REF2を共用"
+    ],
+    "signature_domains": [
+      "登録時の署名済みcloseを保持。全署名domainの列挙は未確認"
+    ],
+    "db_tables": [
+      "aux 212 の PALW/whole-market/ 配下にpending、history、active、scheduler"
+    ],
+    "shared_owners": [
+      "Moe2AwardReference はTB1とGC2決済で共用"
+    ],
+    "historical_reason": "旧所有者の受取権、reserve、移行進捗を再現する",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "新規旧注文生成を除去。旧残高・予約の消込と再生終了までは移行処理を維持"
+    ],
+    "tests": [
+      "DEL-06/08",
+      "testnet12_existing_qwen_and_base_migration_journal",
+      "gc2_private_attempt_ignores_legacy_label_and_requires_canonical_consumption_on_restore"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "全旧writer、実残高と二重払防止のreorg試験が未確認"
+    ]
+  },
+  {
+    "id": "24",
+    "subject": "同一モデルの上書きと巻戻し",
+    "disposition": [
+      "REMOVE",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0007",
+      "RFC-0016",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12履歴",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "旧model line",
+      "不変モデル登録"
+    ],
+    "activation_ref": "model_immutable_active と元の登録ブロックで判定",
+    "source_paths": [
+      "misaka/apps/cli/src/main.rs",
+      "misaka/apps/cli/src/palw_line.rs",
+      "web/misaka-options/app.js",
+      "consensus/src/pipeline/virtual_processor/processor/palw_accept.rs",
+      "consensus/core/src/palw_state_v2.rs",
+      "consensus/core/src/palw_state_v2/objects.rs",
+      "consensus/core/src/palw_lifecycle_objects_v2.rs",
+      "consensus/core/src/palw_model_lines_v1.rs",
+      "consensus/core/src/palw_improve_fold_v1.rs",
+      "consensus/core/src/palw_state_v2/tests.rs"
+    ],
+    "symbols": [
+      "line_log",
+      "prepare_node_candidate_v2",
+      "object_preconditions_v1",
+      "palw_model_definition_update_v1",
+      "apply_object_batch_03_v1",
+      "apply_model_version_published",
+      "apply_lineage_rollback_v1"
+    ],
+    "callers": [
+      "prepare_node_candidate_v2 と object_preconditions_v1 が旧更新を分類"
+    ],
+    "producers": [
+      "0699f924d5でCLIの版公開・昇格・撤回生成器を削除"
+    ],
+    "acceptance_entries": [
+      "apply_object_batch_03_v1 は旧契約用に残存。不変化後の更新は事前拒否"
+    ],
+    "workers": [
+      "選択枝のモデル更新fold。外部発行workerの存否は未確認"
+    ],
+    "transports": [
+      "署名済みPALW lifecycle object"
+    ],
+    "rpc_cli_sdk_ui": [
+      "VersionPublish・VersionPromote・VersionWithdrawとUI案内を削除。line_logを維持"
+    ],
+    "config_features": [
+      "model_immutable_active を元の規則で評価"
+    ],
+    "dependencies": [
+      "モデル版の署名入力と旧lineageの履歴"
+    ],
+    "wire_ids": [
+      "旧int12 tag 27、28、29を保存"
+    ],
+    "signature_domains": [
+      "misaka-palw-model-version-v1"
+    ],
+    "db_tables": [
+      "PalwChainStateV2 の model_lines と model_versions"
+    ],
+    "shared_owners": [
+      "独立登録、版付きの規則変更と履歴RPC"
+    ],
+    "historical_reason": "元Claimの定義、版、所有者とundoを復元する",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "SDKを含む新規旧更新の不存在を確認し、旧版の再生が不要になるまで履歴foldを維持"
+    ],
+    "tests": [
+      "DEL-01/08/10",
+      "immutable_models_freeze_legacy_versions_and_preserve_history_and_undo",
+      "immutable_models_pin_shard_plans_to_the_registration_block_not_its_daa_score"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "独立登録と変更拒否の全入口試験、外部SDK互換は未確認"
+    ]
+  },
+  {
+    "id": "25",
+    "subject": "延期中の画像・動画採掘",
+    "disposition": [
+      "REMOVE",
+      "KEEP",
+      "HISTORY"
+    ],
+    "normative_refs": [
+      "RFC-0002",
+      "RFC-0003",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12旧区間",
+      "隔離Devnet",
+      "T13配布候補"
+    ],
+    "contract_versions": [
+      "palw_gen_v1",
+      "旧FP入力"
+    ],
+    "activation_ref": "gen_active_at と元の受付規則。画像・動画の新規発効なし",
+    "source_paths": [
+      "misaka/palw/gateway/Cargo.toml",
+      "misaka/palw/gateway/src/main.rs",
+      "misaka/palw/gateway/src/e2e.rs",
+      "misaka/palw/gateway/src/binding.rs",
+      "misaka/palw/gateway/src/tensor.rs",
+      "misaka/palw/base0/src/lib.rs",
+      "consensus/core/src/palw_state_v2.rs",
+      "consensus/core/src/palw_lifecycle_objects_v2.rs",
+      "Cargo.lock"
+    ],
+    "symbols": [
+      "serve_connection",
+      "removed_image_endpoint_has_no_worker_or_ledger_effect",
+      "image_slot_refs_v1",
+      "gen_worker",
+      "object_preconditions_v1"
+    ],
+    "callers": [
+      "serve_connection の画像専用501分岐を除去。未定義パスとして扱う"
+    ],
+    "producers": [
+      "0699f924d5でgatewayのimagegen.rsと専用試験を削除"
+    ],
+    "acceptance_entries": [
+      "object_preconditions_v1 に旧gen objectの発効条件が残る"
+    ],
+    "workers": [
+      "base0のgen_workerは残存。動画workerの網羅確認は未実施"
+    ],
+    "transports": [
+      "旧POST /v1/images/generations を通常404へ"
+    ],
+    "rpc_cli_sdk_ui": [
+      "Gatewayの専用案内を除去。VLM入力とテキストを維持"
+    ],
+    "config_features": [
+      "palw_gen_v1 とFPの入力版を区別"
+    ],
+    "dependencies": [
+      "gateway専用開発依存のsdk、tir-lower、tir-artifactを削除。misaka-palw-genは維持"
+    ],
+    "wire_ids": [
+      "ClassRegisteredGenV1 のint12 tag 68を維持"
+    ],
+    "signature_domains": [
+      "削除したHTTP分岐は署名なし。旧genの署名domainは未照合"
+    ],
+    "db_tables": [
+      "削除したHTTP分岐は台帳書込なし。旧登録の保存履歴は未照合"
+    ],
+    "shared_owners": [
+      "bindingとtensorの入力結合は共有"
+    ],
+    "historical_reason": "過去に有効だった区間のみ元の入力形式を再生するため",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "動画・報酬・配置設定の専用依存を追跡し、旧区間の参照終了後に履歴処理を判定"
+    ],
+    "tests": [
+      "DEL-01/10",
+      "removed_image_endpoint_has_no_worker_or_ledger_effect",
+      "link_1_the_users_text_and_every_turn_around_it_reach_the_prompt_hash"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "全配布物での専用生成器と報酬経路の不存在は未確認"
+    ]
+  },
+  {
+    "id": "26",
+    "subject": "延期中のモデル改善",
+    "disposition": [
+      "REMOVE",
+      "MOVE_SHARED",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0002",
+      "RFC-0009",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12旧区間",
+      "隔離Devnet",
+      "T13配布候補"
+    ],
+    "contract_versions": [
+      "palw_improvement_v1",
+      "改善epochと評価Court"
+    ],
+    "activation_ref": "元の改善Fenceと受理epoch。T13新規は延期",
+    "source_paths": [
+      "kaspad/src/args.rs",
+      "kaspad/src/daemon.rs",
+      "kaspad/src/palw_panel.rs",
+      "kaspad/src/palw_panel/improve.rs",
+      "consensus/core/src/palw_improve_fold_v1.rs",
+      "consensus/core/src/palw_improve_policy_v1.rs",
+      "consensus/core/src/palw_state_v2.rs",
+      "consensus/core/src/palw_lifecycle_objects_v2.rs",
+      "consensus/core/tests/palw_improvement_v1_fence.rs"
+    ],
+    "symbols": [
+      "worker",
+      "improve_tick_v1",
+      "improve_build_claim_tx_v1",
+      "apply_improvement_pool_funded_v1",
+      "apply_lineage_rollback_v1"
+    ],
+    "callers": [
+      "daemonが設定を組み立てPanelのworkerがimprove_tick_v1を呼ぶ"
+    ],
+    "producers": [
+      "improve_build_claim_tx_v1 が評価Claimを生成する実装が残存"
+    ],
+    "acceptance_entries": [
+      "apply_improvement_pool_funded_v1 と旧rollbackを元の状態で判定"
+    ],
+    "workers": [
+      "改善専用tick、評価、再実行は未撤去"
+    ],
+    "transports": [
+      "評価Claimとプール入金をPALW取引で搬送"
+    ],
+    "rpc_cli_sdk_ui": [
+      "--palw-improve-evaluate と --palw-improve-capture-dir が残る"
+    ],
+    "config_features": [
+      "palw_improvement_v1 に依存。--palw-root-drop-dir の既定値を分離する"
+    ],
+    "dependencies": [
+      "palw_improve_policy_v1 と評価用artifact"
+    ],
+    "wire_ids": [
+      "ImprovementPoolFunded のint12 tag 82"
+    ],
+    "signature_domains": [
+      "misaka-palw-improve-policy-v1、misaka-palw-improve-rollback-v1"
+    ],
+    "db_tables": [
+      "改善用の improvement_epochs、improvement_pools、improvement_heads"
+    ],
+    "shared_owners": [
+      "通常推論、Court、rootの資材配置を保持"
+    ],
+    "historical_reason": "既受理のプール、評価義務、元の期限を再生する",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "旧epochと資金の完結を照合し、共有資材を分離して専用workerと設定を撤去"
+    ],
+    "tests": [
+      "DEL-03/08/10",
+      "a_scheduled_fence_moves_the_ruleset_and_the_schedule_and_never_the_identity",
+      "the_panel_loop_hooks_the_improvement_loop_in_its_four_places"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "実発効区間、未決評価、共用数値部品の全呼出元は未確認"
+    ]
+  },
+  {
+    "id": "27",
+    "subject": "旧private burn-pauseの例外",
+    "disposition": [
+      "REMOVE",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0007",
+      "RFC-0017",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12既存台帳",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "旧MD2BURN",
+      "共通MAD2"
+    ],
+    "activation_ref": "private_mad2_burn_policy はgenesisのMD2BURN末尾を厳密照合",
+    "source_paths": [
+      "consensus/core/src/palw_g14_gates_v1.rs",
+      "consensus/core/src/palw_model_pause_v1.rs",
+      "consensus/core/src/palw_model_pause_v1/carrier.rs",
+      "consensus/core/src/palw_state_v2/qf1_terminal_court.rs",
+      "consensus/src/pipeline/virtual_processor/processor.rs",
+      "consensus/src/pipeline/virtual_processor/utxo_validation.rs",
+      "consensus/src/pipeline/virtual_processor/processor/palw_candidate_v3.rs"
+    ],
+    "symbols": [
+      "private_mad2_burn_policy",
+      "registered_model_v1",
+      "plan_model_pause_v1",
+      "preflight",
+      "calculate_utxo_state_with_funded_candidates_v1",
+      "fold_model_burns",
+      "model_burn_receipt"
+    ],
+    "callers": [
+      "processorからUTXO判定、preflight、plan_model_pause_v1へ接続"
+    ],
+    "producers": [
+      "旧markerでgenesis免除と登録者限定解除が残る。新規生成器は未照合"
+    ],
+    "acceptance_entries": [
+      "preflightで前回操作、期限、burn、支払者と署名を検査"
+    ],
+    "workers": [
+      "選択枝の候補にprivate_model_burnsを渡しfold_model_burnsで保存"
+    ],
+    "transports": [
+      "PALW lifecycleの資金付き制御取引"
+    ],
+    "rpc_cli_sdk_ui": [
+      "Control.payload は存在。全CLI・SDKの旧生成可否は未確認"
+    ],
+    "config_features": [
+      "MD2BURNと共通resume_assignmentを区別"
+    ],
+    "dependencies": [
+      "registrant bondとMAD2のverify_burn_resume"
+    ],
+    "wire_ids": [
+      "MBPAUS01"
+    ],
+    "signature_domains": [
+      "MISAKA/private/model-burn-resume/v1"
+    ],
+    "db_tables": [
+      "aux 212 の停止receiptと MAD2/burn-resume-quorum/"
+    ],
+    "shared_owners": [
+      "全モデル共通の停止・解除と支払元照合"
+    ],
+    "historical_reason": "旧停止状態、署名済み解除とundoの復元が必要",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "旧markerの新規選択を撤去し、旧receiptの完結と履歴再生終了後に旧分岐を再判定"
+    ],
+    "tests": [
+      "DEL-01/03/08",
+      "model_pause_v1_derives_distinct_authorization_and_blocks_stale_replay",
+      "model_pause_v1_checks_exact_scope_and_exempts_catalog_designations"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "共通条件でのgenesis・追加モデルの実停止解除、reorgは未確認"
+    ]
+  },
+  {
+    "id": "28",
+    "subject": "CourtOpenedから始まる対話二分探索",
+    "disposition": [
+      "REMOVE",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0009",
+      "RFC-0010",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12過去契約",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "旧Court V2",
+      "held context以降の直接裁定"
+    ],
+    "activation_ref": "workerはpalw_held_context_active_at、合意はheld_context_ladderで判定",
+    "source_paths": [
+      "kaspad/src/palw_panel.rs",
+      "kaspad/src/palw_panel/court_responder_coverage_pin.rs",
+      "consensus/src/pipeline/virtual_processor/processor/palw_validate/court.rs",
+      "consensus/core/src/palw_state_v2/objects.rs",
+      "consensus/core/src/palw_state_v2.rs",
+      "consensus/core/src/palw_state_v2/tests.rs",
+      "consensus/core/src/palw_court_v2.rs",
+      "consensus/core/src/palw_lifecycle_objects_v2.rs"
+    ],
+    "symbols": [
+      "worker",
+      "court_session_id_v2",
+      "palw_validate_court_object_v1",
+      "apply_object_batch_06_v1",
+      "CourtOpened",
+      "BisectionRefusedUnderHeldContext"
+    ],
+    "callers": [
+      "workerのbisection_is_playedが旧開廷の生成可否を決める"
+    ],
+    "producers": [
+      "challengerがsession_idに署名しcourt_outboxに積む実装が残存"
+    ],
+    "acceptance_entries": [
+      "palw_validate_court_object_v1 と apply_object_batch_06_v1。held_context_ladderがあれば拒否"
+    ],
+    "workers": [
+      "旧開廷と応答待ちを直接反証・数値分割から分離する"
+    ],
+    "transports": [
+      "CourtOpenedと既存事件の証拠搬送"
+    ],
+    "rpc_cli_sdk_ui": [
+      "Panelのchallenge設定を参照。全RPCでの旧生成可否は未確認"
+    ],
+    "config_features": [
+      "palw_held_context_active_at と max_step_leaf_count"
+    ],
+    "dependencies": [
+      "元Claimのtrace_root、両bond、原期限"
+    ],
+    "wire_ids": [
+      "int12 tag 7 CourtOpened、8 CourtClosed、9 CourtDisclosed、10 CourtVerdictPosted"
+    ],
+    "signature_domains": [
+      "misaka-palw/court-v2/open/mldsa87/v1"
+    ],
+    "db_tables": [
+      "PalwChainStateV2 の court_sessions"
+    ],
+    "shared_owners": [
+      "直接反証、公開資料要求、分割搬送と数値checker"
+    ],
+    "historical_reason": "旧事件の応答権、原期限、裁定と担保精算を保存",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "未決事件の完結と巻戻し時の再現を確認し、新規対話生成と専用待機を除去"
+    ],
+    "tests": [
+      "DEL-02/03/08",
+      "under_the_held_fence_the_panel_opens_no_bisection_and_accuses_with_the_carriage",
+      "a_court_session_cannot_outlive_its_claim_and_stop_the_chain"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "旧開廷箇所の存在を前提とする試験の更新、境界をまたぐ実裁定・回収は未確認"
+    ]
+  },
+  {
+    "id": "29",
+    "subject": "EVMの旧EC認可とsession",
+    "disposition": [
+      "REMOVE",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0001",
+      "RFC-0015",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12旧資産",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "旧secp256k1 session",
+      "専用PQ境界後の認可"
+    ],
+    "activation_ref": "RFC-0001 §10–11とRFC-0020 §12.7。対象台帳の専用PQ Fenceは未確認",
+    "source_paths": [
+      "misaka/evm/contracts/pq-account/src/MisakaPqSmartAccount.sol",
+      "misaka/evm/contracts/pq-account/test/MisakaPqSmartAccount.t.sol",
+      "misaka/evm/core/src/executor.rs",
+      "misaka/evm/core/src/pq_assets.rs",
+      "misaka/evm/core/src/trace.rs",
+      "misaka/evm/core/src/sim.rs"
+    ],
+    "symbols": [
+      "executeRoot",
+      "grantSession",
+      "executeSession",
+      "executeSessionWithProof",
+      "_recoverSessionKey",
+      "isValidSignature",
+      "_validateSessionEnvelope",
+      "_recoverRSV",
+      "reviewed_contracts",
+      "eligible",
+      "register_for_mode",
+      "execute_block_evm_inner_v2"
+    ],
+    "callers": [
+      "旧executeSession系は_recoverSessionKey、ERC-1271は_validateSessionEnvelopeを呼ぶ"
+    ],
+    "producers": [
+      "固定版にはgrantSessionと旧EC session実行が残る。実配備は未確認"
+    ],
+    "acceptance_entries": [
+      "execute_block_evm_inner_v2からpq_assetsのregisterへ。委任・CREATE・受取資格を検査"
+    ],
+    "workers": [
+      "EVMの永続実行とtrace・simのモードを区別"
+    ],
+    "transports": [
+      "旧session calldataとERC-1271署名envelope"
+    ],
+    "rpc_cli_sdk_ui": [
+      "旧selectorがSolidityソースに存在。relay・bridge・permitの全クライアントは未確認"
+    ],
+    "config_features": [
+      "PqExecutionAuthorityの審査済みContractPinと選択profile"
+    ],
+    "dependencies": [
+      "旧_recoverRSVがecrecoverに依存。通常PQ経路は署名と実行先hashを照合"
+    ],
+    "wire_ids": [
+      "executeSession、executeSessionWithProof、isValidSignatureの旧ABI"
+    ],
+    "signature_domains": [
+      "MISAKA_PQ_EXECUTE_SESSION_V1"
+    ],
+    "db_tables": [
+      "旧storageの sessions、sessionGrantGen、sessionNonce、sessionPolicyRoot"
+    ],
+    "shared_owners": [
+      "通常のPQ登録・資産保全と審査済みコード制限"
+    ],
+    "historical_reason": "旧block再生、未移行資産、既存権限と未決債務の照合が必要",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "新規配布から旧EC認可を除去し、境界後の全selector拒否と資産保存を確認。旧台帳を上書きしない"
+    ],
+    "tests": [
+      "DEL-09",
+      "PQ-10/11/16",
+      "protected_calls_use_runtime_hash_and_pq_asset_rules",
+      "test_session_happy_path は旧条件"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "固定版以後の差分は範囲外。実配備コード、proxy・relay・bridgeを含む専用Fence前後の動作は未確認"
+    ]
+  },
+  {
+    "id": "30",
+    "subject": "Nodeの重複TRACE予約とモデル保管",
+    "disposition": [
+      "REMOVE",
+      "KEEP",
+      "HISTORY"
+    ],
+    "normative_refs": [
+      "RFC-0008",
+      "RFC-0011",
+      "RFC-0018",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12旧契約",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "GC2の証明書時計",
+      "最小検証GC2の公開窓"
+    ],
+    "activation_ref": "元のprotocol_profileとopen_daaで選択。fast_final_contract_existsでは旧時計へ戻さない",
+    "source_paths": [
+      "consensus/src/consensus/mod.rs",
+      "consensus/core/src/palw_state_v2/gc2_certification.rs",
+      "consensus/core/src/palw_state_v2/qf1_terminal_court.rs",
+      "consensus/core/src/palw_gc2/attestation.rs",
+      "consensus/src/model/stores/palw_prefix_history_v1.rs",
+      "kaspad/src/palw_flat_public_source.rs",
+      "kaspad/src/palw_prefix_page_recovery.rs"
+    ],
+    "symbols": [
+      "palw_court_state_v1",
+      "gc2_trace_retention",
+      "gc2_trace_cache_release",
+      "shared_claim_cache_gc_candidates_v1",
+      "acknowledge_shared_claim_cache_gc_v1",
+      "gc_shared_claim_v1"
+    ],
+    "callers": [
+      "palw_court_state_v1 が選択状態と確定状態の保持・解放を照合"
+    ],
+    "producers": [
+      "GC2受理記録とClaim別leaseを保持。重複全量生成の存在は未確認"
+    ],
+    "acceptance_entries": [
+      "gc2_trace_cache_release は未決Court、lot、開示と原時計を参照"
+    ],
+    "workers": [
+      "共有cacheのGC候補選出とackを維持"
+    ],
+    "transports": [
+      "公開資料取得とGC2認可の搬送を区別"
+    ],
+    "rpc_cli_sdk_ui": [
+      "palw_court_state_v1 を観測。全RPCと運用UIの表示は未確認"
+    ],
+    "config_features": [
+      "trace_retention_policy と最小検証用の解放規則"
+    ],
+    "dependencies": [
+      "選択枝の認可receipt、元契約と資材保護"
+    ],
+    "wire_ids": [
+      "G14WTRC1 は既存TRACE記述子の識別子"
+    ],
+    "signature_domains": [
+      "MISAKA/PALW/GC2/gate-c-replay/v1"
+    ],
+    "db_tables": [
+      "aux 212 の gc2/observed-certificate/v1/、共有leaseキー c と期限索引 y"
+    ],
+    "shared_owners": [
+      "Panel再実行、公開資料、未決Courtと共通の保存管理"
+    ],
+    "historical_reason": "古い原時計と未決義務のある資料を参照可能に保つ",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "二重計上と判明した部分のみ除去。片方の終端では共有資料を残し全義務終了後に解放"
+    ],
+    "tests": [
+      "DEL-07/08",
+      "certified_trace_uses_first_threshold_block_across_repost_snapshot_and_reorg",
+      "seed_cas_deduplicates_and_full_cache_does_not_drop_paid_reorg_material"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "2 Claim間のモデル実byte・物理参照数と片側障害後の取得可否が未測定"
+    ]
+  },
+  {
+    "id": "31",
+    "subject": "旧文書・改訂コピーと現行索引",
+    "disposition": [
+      "REMOVE",
+      "KEEP",
+      "HISTORY"
+    ],
+    "normative_refs": [
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12証跡",
+      "T13設計資料"
+    ],
+    "contract_versions": [
+      "現行RFC・ADR各20本",
+      "旧番号対応表"
+    ],
+    "activation_ref": "文書上の分類のみ。ネットワーク発効なし",
+    "source_paths": [
+      "docs/maintenance/generate_indexes.py",
+      "docs/maintenance/check_design_docs.py",
+      "docs/maintenance/check_docs.py",
+      "docs/maintenance/doclib.py",
+      "docs/maintenance/test_doc_tools.py",
+      "docs/maintenance/known-link-issues.json",
+      "docs/rfc/MAPPING.md",
+      "docs/adr/MAPPING.md",
+      "docs/rfc/README.md",
+      "docs/adr/README.md"
+    ],
+    "symbols": [
+      "title",
+      "main",
+      "scan",
+      "DocTests",
+      "test_inline"
+    ],
+    "callers": [
+      "check_docs.main が doclib.scan を呼び既知の欠落と比較"
+    ],
+    "producers": [
+      "generate_indexes.py がINDEX、TOPICS、decision-catalogを生成"
+    ],
+    "acceptance_entries": [
+      "check_design_docs.mainで重複と正本対応を点検"
+    ],
+    "workers": [
+      "文書生成・検査のみ。稼働ノードのworkerなし"
+    ],
+    "transports": [
+      "ローカルMarkdownとJSON。台帳搬送なし"
+    ],
+    "rpc_cli_sdk_ui": [
+      "文書検査CLI。RPC・SDKの実装変更なし"
+    ],
+    "config_features": [
+      "既知の欠落台帳とstrict検査を区別"
+    ],
+    "dependencies": [
+      "doclib、known-link-issues.jsonと旧番号対応表"
+    ],
+    "wire_ids": [
+      "文書番号はwire tagに影響しない"
+    ],
+    "signature_domains": [
+      "署名済み原本と過去ログを改変しない"
+    ],
+    "db_tables": [
+      "文書目録のみ。合意DBへの書込なし"
+    ],
+    "shared_owners": [
+      "RFC・ADR正本とMAPPINGを設計入口として維持"
+    ],
+    "historical_reason": "過去の実測と失敗結果は監査用原本として保全",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "現行入口の旧手順と複製のみを除去。参照解決と新規欠落ゼロを照合"
+    ],
+    "tests": [
+      "DEL-11",
+      "DocTests.test_inline",
+      "check_design_docs.py と check_docs.py"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "正本は各20本。全補助資料の旧手順とリンクの最終照合は未確認"
+    ]
+  },
+  {
+    "id": "32",
+    "subject": "廃止設計専用の設定・fixture・依存",
+    "disposition": [
+      "REMOVE",
+      "KEEP",
+      "MOVE_SHARED",
+      "HISTORY"
+    ],
+    "normative_refs": [
+      "RFC-0019",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12配布構成",
+      "隔離Devnet",
+      "T13配布候補"
+    ],
+    "contract_versions": [
+      "01〜30の専用入口",
+      "旧契約互換fixture"
+    ],
+    "activation_ref": "元機能の受付境界に従う。ビルドfeatureを契約版とみなさない",
+    "source_paths": [
+      "kaspad/src/args.rs",
+      "kaspad/src/daemon.rs",
+      "kaspad/src/palw_improve_watch.rs",
+      "kaspad/src/palw_panel/improve.rs",
+      "tools/drills/improve/dm.sh",
+      "tools/drills/improve/lib-dm.sh",
+      "tools/drills/improve/rpc.py",
+      "tools/drills/combined/dc.sh",
+      "tools/drills/combined/rfc9-v4-leg.sh",
+      "scripts/ops/testnet12_release_features.py",
+      "scripts/ops/test_testnet12_release_features.py",
+      "misaka/palw/gateway/Cargo.toml"
+    ],
+    "symbols": [
+      "palw_improve_tamper_spec_v1",
+      "palw_improve_lie_fault_v1",
+      "graph",
+      "verify",
+      "test_public_graph_rejects_private_node_cli_and_worker_features"
+    ],
+    "callers": [
+      "combinedのdc.shがdm.shを使用。rfc9-v4-leg.shはlib-dm.shとrpc.pyを共用"
+    ],
+    "producers": [
+      "旧評価用のdrill設定と専用fixtureが残る。25の専用依存はGatewayから削除済み"
+    ],
+    "acceptance_entries": [
+      "daemonが評価用指定を解析。配布検査はgraphとverifyで別途実施"
+    ],
+    "workers": [
+      "Panelの評価workerを廃止対象とし、共有ドリルは利用先を先に分離"
+    ],
+    "transports": [
+      "隔離RPCとテスト設定。全P2P入口の対応は未照合"
+    ],
+    "rpc_cli_sdk_ui": [
+      "--palw-drill-tamper-eval が残る。01〜30全UIの確認は未完"
+    ],
+    "config_features": [
+      "private-integration-config、paid-devnet等をT12通常配布検査で拒否"
+    ],
+    "dependencies": [
+      "lib-dm.sh とrpc.pyは共用。Gateway専用開発依存3件は削除済み"
+    ],
+    "wire_ids": [
+      "設定自体はwireなし。個別の旧tagは各機能で保持"
+    ],
+    "signature_domains": [
+      "fixtureが扱う原契約の署名を維持。全domain対照は未確認"
+    ],
+    "db_tables": [
+      "試験用設定はDB版を変更しない。各fixtureの旧台帳参照は未照合"
+    ],
+    "shared_owners": [
+      "複合ドリルと通常検証で使うRPC処理を分離する"
+    ],
+    "historical_reason": "旧支払・履歴互換性を確かめる独立fixtureを残す",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "全機能の専用依存と共有呼出元を区別し、配布物・help・設定・依存から旧入口を除去"
+    ],
+    "tests": [
+      "DEL-10",
+      "test_public_graph_rejects_private_node_cli_and_worker_features",
+      "test_no_partial_or_malformed_graph"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "T13両OSでの全feature、環境変数、SDKと配布物の照合は未確認"
+    ]
+  },
+  {
+    "id": "33",
+    "subject": "退役済みPALW V1 credit overlay",
+    "disposition": [
+      "REMOVE",
+      "HISTORY",
+      "KEEP"
+    ],
+    "normative_refs": [
+      "RFC-0011",
+      "RFC-0015",
+      "RFC-0020"
+    ],
+    "affected_networks": [
+      "T12履歴",
+      "隔離Devnet",
+      "T13新規"
+    ],
+    "contract_versions": [
+      "旧PalwCreditParamsV1",
+      "現行の起動拒否規則"
+    ],
+    "activation_ref": "validate_palw_v1 がSomeを拒否。新genesis・schema分離は未決",
+    "source_paths": [
+      "consensus/core/src/palw_credit.rs",
+      "consensus/core/src/config/params.rs",
+      "consensus/core/src/config/params/validation.rs",
+      "consensus/core/src/config/params/pq_fence.rs",
+      "consensus/core/src/config/params/identity.rs",
+      "consensus/core/src/config/params/consensus_params_id_tests.rs",
+      "consensus/core/src/palw_registry.rs",
+      "consensus/core/src/palw_class_daa.rs"
+    ],
+    "symbols": [
+      "PalwCreditParamsV1",
+      "validated_runtime_params",
+      "validate_palw_v1",
+      "consensus_params_id",
+      "PalwClassRegistrationV1",
+      "PalwClassDaaParamsV1"
+    ],
+    "callers": [
+      "validated_runtime_params が validate_palw_v1 を呼ぶ"
+    ],
+    "producers": [
+      "palw_credit.rs は予約型のみ。旧credit生成本体は同ファイルに存在しない"
+    ],
+    "acceptance_entries": [
+      "credit、fork choice、schedule、rampの設定を起動時に拒否"
+    ],
+    "workers": [
+      "予約型に実行workerはない。外部利用は未確認"
+    ],
+    "transports": [
+      "Someの場合のみ長さ付きBorshをfingerprint入力に使用"
+    ],
+    "rpc_cli_sdk_ui": [
+      "Paramsの予約欄を保持。外部APIの露出範囲は未確認"
+    ],
+    "config_features": [
+      "出荷presetはpalw_creditがNone。旧設定の再有効化は不可"
+    ],
+    "dependencies": [
+      "PalwClassRegistrationV1 と PalwClassDaaParamsV1"
+    ],
+    "wire_ids": [
+      "Optionの予約表現と既存Borsh順序を維持"
+    ],
+    "signature_domains": [
+      "予約型に署名処理なし。既存登録型を流用"
+    ],
+    "db_tables": [
+      "既存パラメータ識別子を維持。DB互換の実再読は未確認"
+    ],
+    "shared_owners": [
+      "configのvalidate_palw_v1とconsensus_params_id"
+    ],
+    "historical_reason": "既存の符号化とfingerprintの不変性を保つ",
+    "pending_obligations_root": null,
+    "removal_conditions": [
+      "不要な外部設定を精査。予約型の除去は新genesis・schema分離と旧再生の完了後に判定"
+    ],
+    "tests": [
+      "DEL-08/10",
+      "a_palw_fence_is_validated_before_a_node_runs_it",
+      "an_absent_fork_choice_fence_does_not_move_the_fingerprint"
+    ],
+    "evidence_refs": [
+      "docs/maintenance/t13-routes-23-33.md"
+    ],
+    "source_commit": "4bcb37eecc96efa4e06bca711c460fbc85ebe7bb",
+    "candidate_digest": null,
+    "result": "STATIC_ONLY",
+    "unresolved": [
+      "外部設定と全配布物の不存在、旧DBの再読を未確認"
+    ]
+  }
+]
