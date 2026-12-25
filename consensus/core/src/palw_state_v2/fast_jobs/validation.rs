@@ -68,8 +68,8 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
         }
     }
     let fee_pending = row.original_fee_paid.is_none() && !row.original_fee_released;
-    if get_id(fee_key(offer.original_fee.input))? != fee_pending.then_some(id)
-        || get_id(key(ACTIVE, id))? != (matches!(row.phase, JobPhaseV1::Queued) || fee_pending).then_some(offer.lease)
+    super::super::minimal_review_fee::ownership::check_original(state, &row).map_err(|_| INVALID)?;
+    if get_id(key(ACTIVE, id))? != (matches!(row.phase, JobPhaseV1::Queued) || fee_pending).then_some(offer.lease)
         || row.original_fee_released && now.0 <= start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or(INVALID)?
     {
         return Err(INVALID);

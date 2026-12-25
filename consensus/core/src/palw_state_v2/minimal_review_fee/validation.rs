@@ -84,12 +84,16 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
                 ||p.accepted.blue_score<=previous_blue||p.accepted.daa_score<a.accepted.daa_score
                 ||[o.transaction,o.transaction_hash,o.entry_hash,o.source.block,p.accepted.block].contains(&Hash64::default())
             {return Err(INVALID)}
+            ownership::check_spent(state, &row, input).map_err(|_| INVALID)?;
             previous_blue=p.accepted.blue_score;input=o.change;amount=o.change_amount;service=service.checked_add(o.service_sompi).ok_or(INVALID)?;
             txfees=txfees.checked_add(o.transaction_fee_sompi).ok_or(INVALID)?;
         }
         if input!=a.head||amount!=a.remaining||service!=a.service_paid||txfees!=a.transaction_fees{return Err(INVALID)}
+        let reassigned = ownership::check_review(state, &row, a).map_err(|_| INVALID)?;
         if let Some((release,clock))=a.released.value {
-            if locks.remove(&(a.head.transaction_id,a.head.index)).is_some()||active.remove(&a.offer).is_some(){return Err(INVALID)}
+            if (!reassigned && locks.contains_key(&(a.head.transaction_id, a.head.index))) || active.remove(&a.offer).is_some() {
+                return Err(INVALID);
+            }
             let mut completed=0;
             if let Some(claim)=a.claim.value {for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC]{
                 if let Some(signed)=state.minimal_review_signed_approval(claim,role).map_err(|_|INVALID)?{

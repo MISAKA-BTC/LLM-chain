@@ -47,7 +47,7 @@ fn queue_key(lease: Hash64, sequence: u64) -> Vec<u8> {
     [QUEUE, lease.as_byte_slice(), &sequence.to_be_bytes()].concat()
 }
 fn fee_payer(key: &[u8]) -> Hash64 { kaspa_hashes::blake2b_512_address_payload(key) }
-fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
+pub(super) fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
     [FEE_LOCK, &borsh::to_vec(&input).expect("fixed outpoint")].concat()
 }
 
@@ -621,6 +621,9 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
     let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
     let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
+    if duty.lease.independent() {
+        super::minimal_review_fee::ownership::check_free(state, offer)?;
+    }
     super::minimal_review_fee::check_review_slots(state, Some(&duty))?;
     let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
     let mut total=initial_review;

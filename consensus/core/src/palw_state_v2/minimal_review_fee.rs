@@ -15,6 +15,7 @@ use std::{collections::BTreeMap,io};
 mod payment;
 mod validation;
 mod intake;
+pub(super) mod ownership;
 pub(super) use intake::{bound_review_claim,check_review_slots};
 mod slots;
 mod finalization;
