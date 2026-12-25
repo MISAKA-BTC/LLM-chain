@@ -552,6 +552,7 @@
 - [maintenance/path-map.md](path-map.md)
 - [maintenance/reorganization-summary.md](reorganization-summary.md)
 - [maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md)
+- [maintenance/t13-pq.md](t13-pq.md)
 - [maintenance/t13-routes-01-11.md](t13-routes-01-11.md)
 - [maintenance/t13-routes-12-22.md](t13-routes-12-22.md)
 - [maintenance/t13-routes-23-33.md](t13-routes-23-33.md)

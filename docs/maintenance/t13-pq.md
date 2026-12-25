@@ -1,0 +1,45 @@
+# T13 隔離Devnetの耐量子認可
+
+[原則](../PRINCIPLES.md)と[RFC-0001 §10・11](../rfc/0001-principles-and-governance.md)、[RFC-0020 §12.7](../rfc/0020-devnet-release-and-migration.md)が基準。2026-12-26時点。実装調査は `0699f924d52fe322c2cdbfa0f093fdd42b63487a`。各行は **部分確認**。テスト名・関数名は追試の起点で、全経路の合格には同じ候補で右欄の実測を要する。T12既存原本の再読、T13新規の隔離試験、公開網への発効を区別する。
+
+以下では C を `consensus/core/src`、A を `crypto/pq-auth/src`、F を `C/config/params/pq_fence.rs`、R を `C/pq_accounts/native/recovery_fee`、P を `misaka/palw` とする。
+
+## 実装
+
+| ID | ソースと照合点 | 残る確認 |
+|---|---|---|
+| PQ-I01 | A/lib.rs の verify は通常ML-DSA-87、独立SLH-DSA-SHAKE-256s、両署名を区別。C/pq_accounts.rs の LaunchRules::validate_pins とFの checked_t12_fence | 版付きcodec全消費先の未知suite拒否と旧bytes固定 |
+| PQ-I02 | A/governance_draft.rs の FrozenDecision::transcript・verify_update と EmergencyPlan::verify_freeze。モデル票は C の MAD2 と別目的 | 正規roster両鍵登録から決定の一回取込、競合journal、undo/redo |
+| PQ-I03 | C/pq_accounts/native.rs の digest・verify、A/account.rs の authorizes_spend、A/evm.rs の authorize | Miner、Panel、GC2、BFT、Court、TB1、Marketで選択親の同一policy世代を生成・受付・復元時に再検査 |
+| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
+| PQ-I05 | misaka/evm/core/src/pq_assets.rs の reviewed_contracts・eligible・register_for_mode。旧コントラクトの詳細は[ID29](t13-routes-23-33.md) | 旧session、permit、relay、bridge、proxy、EOA、強制入金と未審査コード全経路 |
+| PQ-I06 | wallet/keys/src/kaspa_pq_wasm.rs の fromMnemonic、C/pq_accounts/wallet.rs、scripts/ops/testnet12_pq_prepare.py の capture と同 follow.py の collect | SDK・Wallet・CLI・Studio・監視RPCで同一の登録、交換、失効、復旧、送金 |
+| PQ-I07 | Fの quorum_cost・relay_budget と R/transport_capacity.rs。scripts/ops/testnet12_pq_archive_probe.py | 最大実測、復旧負荷、長履歴、両OSの同一ソース、移行と独立監査 |
+
+## 検証
+
+| ID | 観測入口と部分試験 | 完了に必要な差分 |
+|---|---|---|
+| PQ-01 | Fの check_candidate_parent・prepare_step と C/pq_accounts/native.rs | RPC、mempool、P2P、block、merge-setで旧EC取引の新規拒否と境界前の再生 |
+| PQ-02 | A/account.rs の enroll・rotate。consensus/core/tests/pq_policy_lifecycle.rs | 実UTXOとEVMで別owner、nonce再利用、旧鍵、世代競合を拒否 |
+| PQ-03 | consensus/core/tests/pq_mad2_auth.rs と A/governance_draft/transport.rs の4席・7席 | モデル決定と暗号決定を分けて各定足数未満、重複・矛盾票の永続状態を確認 |
+| PQ-04 | A/governance_draft/tests.rs の same_seat_and_message_for_both_signatures_and_separate_emergency_decisions | 別chain・別rosterとモデル票を正規暗号決議へ転用できないこと |
+| PQ-05 | A/governance_draft.rs の check_indices、R の isolated_witness_rejects_partial_oversized_unknown_and_mixed_frames | 全codecの長さ上限、改変descriptor、未配布方式、代替受付なし |
+| PQ-06 | Fの pq_fence_rechecks_parent_on_each_crossing_and_rejects_foreign_receipts | 専用Fence前、当該block、直後と遅延包含、競合proposalの選択親 |
+| PQ-07 | A/freeze.rs の authorizes_mldsa_freeze、R/transport_v2/tests.rs の7席試験、A/account.rs の recover | 停止中もP/tb1-channel、Miner、G14、GC2から後継鍵の支出まで到達し旧ML単独支出は継続拒否 |
+| PQ-08 | A/account/recovery_fee/tests.rs の rejects_foreign_or_locked_funds_replays_and_invalid_fees、R/acceptance.rs | Bond、他人原資、任意call、過大feeの拒否と中断再開後の一回課金 |
+| PQ-09 | A/account.rs の emergency_recovery_requires_registered_slh_and_successor_possession | 事後登録・別停止決議・無断緩和が同一台帳で所有権を変えない |
+| PQ-10 | MisakaPqSmartAccount.sol の executeSession・isValidSignature・_validateSessionEnvelope に旧 _recover が残る | PQ専用審査済みcodeに結合し全selector・中継経路の境界を実証。旧資産解放条件を維持 |
+| PQ-11 | Fの market.rs で元支払者への返金、親EVMキューとsystem opsを照合 | CREATE、tip、bridge、market、返金、旧債務の受取資格と総額保存 |
+| PQ-12 | scripts/verify/pq-address-invariance.py で既存アドレス関連35比較、固定値7検査 | 12語の既存復元、24語新規、独立SLHのbackup・別系統復元 |
+| PQ-13 | P/remote/src/tb1_exposure の mad2_ballot・gc2_panel_vote、misaka/pq/signer の署名journal | 役務ごとに停止・更新前の旧責任完結と更新後の新規署名を分離 |
+| PQ-14 | Fの check_retained_state・check_restored_registry と A/market_cache.rs | crash、実reorg、pruned/archival IBD後にroot・資産一致、旧署名journal非巻戻し |
+| PQ-15 | R/transport_capacity.rs の four_and_seven_seat_recovery_share_the_real_block_mass_limit とFの quorum_cost | 最大同時復旧の実時間・byte・検証量・gas・保存量を採択上限と比較 |
+| PQ-16 | Fの precut/scope.rs の選択親逆差分、旧受取権の目録と署名前の照合 | 実未移行EOA、未決旧契約、境界再送、移行中断の供給保存 |
+| PQ-17 | scripts/verify/pq-utxo-commitment-reference.py の V1/V2参照値、P/tb1-channel の send_record・receive_record | EVM内部hash、LtHash、TB1合成の実装・発効範囲を区別。認可の検査だけからシステム全体の安全性は判定しない |
+
+## ベクトルの出所と再検査
+
+[公開ACVPデータ](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files)のうち、[ML-KEM鍵生成](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json)と[カプセル化](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json)は各tgId 2・tcId 26。[SLH鍵生成](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json)はtgId 10・tcId 91、[SLH署名検証](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json)はtgId 29・tcId 405。公開試験値専用で鍵運用には使わない。各入力のGit blob、連結順、長さ、SHA256を `scripts/verify/pq-acvp-fixtures.json` に固定した。
+
+`python3 -B scripts/verify/pq-acvp-fixtures.py` は収録値を検査する。対応する原本がある場合は `--json-files /path/to/ACVP-Server/gen-val/json-files` で再抽出値も比較する。ML-DSAは既存の `crypto/txscript/src/mldsa87_acvp_vectors.json` を使用する。ML-KEM-768の通常実装とportableは同じlibcruxに属する。共通の標準値との一致と、異なる実装同士の直接相互運用は分けて報告する。

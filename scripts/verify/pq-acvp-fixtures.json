@@ -1,0 +1,86 @@
+{
+  "misaka/palw/tb1-channel/tests/acvp/keygen.bin": {
+    "name": "ML-KEM-keyGen-FIPS203",
+    "fields": [
+      "d",
+      "z",
+      "ek",
+      "dk"
+    ],
+    "group": 2,
+    "tc": 26,
+    "lengths": [
+      32,
+      32,
+      1184,
+      2400
+    ],
+    "sha256": "73a933781e7faee74fd09328179833cae7f339e797c433d55650ed640f06957e",
+    "suite": "ML-KEM-768",
+    "git_blob": "e44d0d0d661b45e4feff80cea83dbd55ddc926b1"
+  },
+  "misaka/palw/tb1-channel/tests/acvp/encap.bin": {
+    "name": "ML-KEM-encapDecap-FIPS203",
+    "fields": [
+      "ek",
+      "dk",
+      "m",
+      "c",
+      "k"
+    ],
+    "group": 2,
+    "tc": 26,
+    "lengths": [
+      1184,
+      2400,
+      32,
+      1088,
+      32
+    ],
+    "sha256": "c4b37754833ceb614c199570e08dab00557d571137dcf25676574ae4199b134f",
+    "suite": "ML-KEM-768",
+    "git_blob": "95d3aef93c4e183152e93992610190d00e05efdf"
+  },
+  "crypto/pq-auth/tests/acvp/keygen.bin": {
+    "name": "SLH-DSA-keyGen-FIPS205",
+    "fields": [
+      "skSeed",
+      "skPrf",
+      "pkSeed",
+      "pk",
+      "sk"
+    ],
+    "group": 10,
+    "tc": 91,
+    "lengths": [
+      32,
+      32,
+      32,
+      64,
+      128
+    ],
+    "sha256": "feb01cb2471dbdc21a2529a523a592ce2ec2da3604002e0ad05c1a35c3f26788",
+    "suite": "SLH-DSA-SHAKE-256s",
+    "git_blob": "41b59251ce53ab2bbc2112fcd0da14ddcd77e1ae"
+  },
+  "crypto/pq-auth/tests/acvp/sigver.bin": {
+    "name": "SLH-DSA-sigVer-FIPS205",
+    "fields": [
+      "pk",
+      "context",
+      "message",
+      "signature"
+    ],
+    "group": 29,
+    "tc": 405,
+    "lengths": [
+      64,
+      183,
+      3999,
+      29792
+    ],
+    "sha256": "527370f86f6d2831e8543b168494d73d4ec57e4869b08c25cf2d263d2fcb70c6",
+    "suite": "SLH-DSA-SHAKE-256s",
+    "git_blob": "cb2d817dd92a877f9c5ab4cb9c985d1bef2427f7"
+  }
+}
