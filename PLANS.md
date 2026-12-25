@@ -6753,3 +6753,5 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 2026-12-25 第5世代の同時容量超過を解消する隔離日程を設定。初回Jobの開会点と原資確定点を区別し全履歴で照合。新会期で初回の受理を実測する。 [記録](docs/maintenance/t12-autonomy-review.md#初回jobの原資と選択履歴)
 
 2026-12-25 paid04 は初回の原資再検査を通過。[CLI前後での承認済み世代の再照合](docs/maintenance/t12-autonomy-review.md#起動前と起動時の世代照合)を次の新規会期で再検査。
+
+2026-12-25 paid05（48f4d1ddf5、実行物cada652405）初回Joint Ready Blue 525、DAA 262。provider起動前の固定間隔検査を元の承認済み期限285・619で修正。通常316維持。8台終了0、worker起動0、Claim・G14・Final未達。resume8/paid05/{paid05.log,replay.json,reg.log}。
