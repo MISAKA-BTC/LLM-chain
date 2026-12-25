@@ -3403,70 +3403,6 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
-    /// **Historical ADR-0088: publish a version (refused past the immutable-model fence).** Signed by the line's developer bond; the version number is
-    /// read off the chain (`versions_published + 1`). Without `--preview` it becomes current at
-    /// once and the previous current keeps its root in force for the grace. Re-publishing an
-    /// older root is a rollback; the current root again is refused.
-    VersionPublish {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// 128-hex line id.
-        #[arg(long)]
-        line: String,
-        /// 128-hex artifact root of the new version.
-        #[arg(long)]
-        root: String,
-        /// The version this one continues from (omit for none).
-        #[arg(long)]
-        parent: Option<u32>,
-        /// 128-hex proposal id this version adopts; the proposer is paid the contributor share.
-        #[arg(long)]
-        adopted_from: Option<String>,
-        /// Declared, recorded, never checked: 128-hex each.
-        #[arg(long)]
-        runtime_hash: Option<String>,
-        #[arg(long)]
-        dataset_commitment: Option<String>,
-        #[arg(long)]
-        training_config_hash: Option<String>,
-        #[arg(long)]
-        notes_hash: Option<String>,
-        /// Put the root in force without making it current (at most 2 previews at once).
-        #[arg(long)]
-        preview: bool,
-        /// Actually broadcast (otherwise a dry-run preview).
-        #[arg(long)]
-        yes: bool,
-    },
-    /// **Historical ADR-0088: promote a preview (refused past the immutable-model fence).**
-    VersionPromote {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// 128-hex line id.
-        #[arg(long)]
-        line: String,
-        #[arg(long)]
-        version: u32,
-        /// Actually broadcast (otherwise a dry-run preview).
-        #[arg(long)]
-        yes: bool,
-    },
-    /// **Historical ADR-0088: withdraw a version (refused past the immutable-model fence).**
-    /// (developer). A current version is succeeded, never withdrawn.
-    VersionWithdraw {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// 128-hex line id.
-        #[arg(long)]
-        line: String,
-        #[arg(long)]
-        version: u32,
-        /// Actually broadcast (otherwise a dry-run preview).
-        #[arg(long)]
-        yes: bool,
-    },
-    /// **ADR-0088: set a line's developer, maintainer and contributor share** (owner). A flag
-    /// omitted keeps the row's value; `owner` resets a role to the owner.
     /// ADR-0095 §4.1: declare what this line's positions grant their holders.
     LineBenefits {
         #[command(flatten)]
@@ -3551,18 +3487,6 @@ enum PalwCmd {
         /// `<txid>:<index>` of an Active bond.
         #[arg(long)]
         new_owner: String,
-        /// Actually broadcast (otherwise a dry-run preview).
-        #[arg(long)]
-        yes: bool,
-    },
-    /// **ADR-0088: retire a line** (owner): the market closes to buys, the roots leave force
-    /// after the grace, the history stays.
-    LineRetire {
-        #[command(flatten)]
-        key: KeyArgs,
-        /// 128-hex line id.
-        #[arg(long)]
-        line: String,
         /// Actually broadcast (otherwise a dry-run preview).
         #[arg(long)]
         yes: bool,
@@ -5728,43 +5652,6 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::LineFound { key, class, name, root, bond, yes }) => {
             Box::pin(async move { palw_line::line_found(ctx, &key.source(), &class, &name, &root, &bond, yes).await })
         }
-        Command::Palw(PalwCmd::VersionPublish {
-            key,
-            line,
-            root,
-            parent,
-            adopted_from,
-            runtime_hash,
-            dataset_commitment,
-            training_config_hash,
-            notes_hash,
-            preview,
-            yes,
-        }) => Box::pin(async move {
-            {
-                palw_line::version_publish(
-                    ctx,
-                    &key.source(),
-                    &line,
-                    &root,
-                    parent,
-                    adopted_from,
-                    runtime_hash,
-                    dataset_commitment,
-                    training_config_hash,
-                    notes_hash,
-                    preview,
-                    yes,
-                )
-                .await
-            }
-        }),
-        Command::Palw(PalwCmd::VersionPromote { key, line, version, yes }) => {
-            Box::pin(async move { palw_line::version_move(ctx, &key.source(), &line, version, true, yes).await })
-        }
-        Command::Palw(PalwCmd::VersionWithdraw { key, line, version, yes }) => {
-            Box::pin(async move { palw_line::version_move(ctx, &key.source(), &line, version, false, yes).await })
-        }
         Command::Palw(PalwCmd::LineBenefits { key, line, tiers, cadence_daa, expires_daa, yes }) => {
             Box::pin(async move { palw_line::line_benefits(ctx, &key.source(), &line, tiers, cadence_daa, expires_daa, yes).await })
         }
@@ -5784,9 +5671,6 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         Command::Palw(PalwCmd::LineTransfer { key, line, new_owner, yes }) => {
             Box::pin(async move { palw_line::line_transfer(ctx, &key.source(), &line, &new_owner, yes).await })
-        }
-        Command::Palw(PalwCmd::LineRetire { key, line, yes }) => {
-            Box::pin(async move { palw_line::line_retire(ctx, &key.source(), &line, yes).await })
         }
         Command::Palw(PalwCmd::ProposalPost { key, line, root, note_hash, bond, yes }) => {
             Box::pin(async move { palw_line::proposal_post(ctx, &key.source(), &line, &root, &note_hash, &bond, yes).await })
@@ -6295,6 +6179,20 @@ mod cli_surface_tests {
         // The sibling forwarder is deliberately untouched: `validator` forwards to a binary this
         // tree actually builds, which is the difference SA-4 turns on.
         assert!(Cli::command().find_subcommand("validator").is_some());
+    }
+
+    #[test]
+    fn immutable_lines_keep_history_without_owner_retirement_or_version_writers() {
+        let command = Cli::command();
+        let palw = command.find_subcommand("palw").unwrap();
+        for name in ["line-retire", "version-publish", "version-promote", "version-withdraw"] {
+            assert!(palw.find_subcommand(name).is_none(), "{name}");
+            let err = Cli::try_parse_from(["misaka", "palw", name, "--help"]).err().unwrap();
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand, "{name}");
+        }
+        for name in ["line-list", "line-log", "line-show", "line-roles", "line-transfer"] {
+            assert!(palw.find_subcommand(name).is_some(), "{name}");
+        }
     }
 
     #[cfg(all(unix, feature = "paid-devnet"))]

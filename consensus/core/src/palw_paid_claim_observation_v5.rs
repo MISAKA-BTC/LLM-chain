@@ -206,8 +206,7 @@ pub fn native_paid_claim_observation_v5(
                 break;
             };
             let _round_validation = temporary(&*current)?;
-            let _compact_validation = compact_overlap(route, &a, &current)?;
-            route.validate_paid_round_v4(&current, &a, &ledger).map_err(bad)?;
+            route.validate_paid_round_v3(&current, &a, &ledger).map_err(bad)?;
             if current.id() != id
                 || current.prior_transcript != prior
                 || current.accepted_daa > snapshot.daa
@@ -355,32 +354,6 @@ fn assignment_matches(a: &PalwPaidClaimAuthorityV2, lock: &PalwPaidClaimLockV2, 
         object_id(b"MISAKA/PALW/PAID-CLAIM-ASSIGNMENT/V2", &(a.enrollment.id(), lock.seed, &seats, quorum))
     };
     Ok(lock.seats == seats && lock.quorum == quorum && lock.assignment == id && seats.len() >= quorum as usize)
-}
-
-fn compact_overlap(
-    route: &PalwKernelRouteStateV1,
-    a: &PalwPaidClaimAuthorityV2,
-    current: &PalwPaidClaimRoundV3,
-) -> Result<
-    (Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>, Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>),
-    E<String>,
-> {
-    use crate::palw_claim_compact_v4::{
-        COMPACT_PROOF_BINDING_PREFIX_V4, PAID_CLAIM_COMPACT_V4, PalwPaidCompactContractV4, PalwPaidCompactProofBindingV4,
-    };
-    let mut key = [0; 65];
-    key[0] = COMPACT_PROOF_BINDING_PREFIX_V4;
-    key[1..].copy_from_slice(&current.id());
-    let binding = row::<PalwPaidCompactProofBindingV4, 65>(route, PAID_CLAIM_COMPACT_V4, &key)?;
-    let binding_overlap = binding.as_ref().map(|value| temporary(&**value)).transpose()?.flatten();
-    let contract_overlap = if let Some(plan) = a.class.interactive_plan.as_ref().filter(|plan| plan.version == 4) {
-        let contract = row::<PalwPaidCompactContractV4, 64>(route, PAID_CLAIM_COMPACT_V4, &plan.id())?
-            .ok_or_else(|| bad("paid observation compact contract absent"))?;
-        temporary(&*contract)?
-    } else {
-        None
-    };
-    Ok((binding_overlap, contract_overlap))
 }
 
 fn observe_source_fees(

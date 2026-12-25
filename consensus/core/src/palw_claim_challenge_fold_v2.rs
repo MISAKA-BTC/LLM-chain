@@ -1198,7 +1198,7 @@ fn round_message(
         transcript_root: [0; 64],
         receipts: vec![],
     };
-    r.validate_paid_round_v4(
+    r.validate_paid_round_v3(
         &row,
         &a,
         &*r.ledger_checked_v1().map_err(|why| crate::palw_kernel_route_v1::kernel_ledger_projection_state_error_v1(why, refused))?,
@@ -1349,7 +1349,7 @@ fn round_lock(
         quorum,
         source_valid: true,
     });
-    r.validate_paid_round_v4(
+    r.validate_paid_round_v3(
         &row,
         &a,
         &*r.ledger_checked_v1().map_err(|why| crate::palw_kernel_route_v1::kernel_ledger_projection_state_error_v1(why, refused))?,
@@ -1378,7 +1378,7 @@ fn round_receipt(
         return Err(refused("round receipt signer/source/lifetime mismatch"));
     }
     row.receipts.push(receipt.clone());
-    r.validate_paid_round_v4(
+    r.validate_paid_round_v3(
         &row,
         &a,
         &*r.ledger_checked_v1().map_err(|why| crate::palw_kernel_route_v1::kernel_ledger_projection_state_error_v1(why, refused))?,

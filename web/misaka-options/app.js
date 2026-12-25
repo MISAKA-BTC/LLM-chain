@@ -3327,7 +3327,7 @@ kaspad --testnet --netsuffix=11 --appdir=~/.t11 \\
 // 11b. the developer dashboard (#/dev): the owner's side of a store — OpenSea's creator page and
 // pump.fun's launch form, for a chain where a model is owned by a BOND
 // ============================================================================================
-// Every write an owner makes — found a line, publish a version, declare what members get, name a
+// Every write an owner makes — found a line, declare what members get, name a
 // developer, hand the line on — is an ML-DSA-87 signature by the owning bond's key, and no browser
 // wallet holds one (MISAKA Wallet signs EVM transactions for sites, never PALW objects). So this page
 // reads everything live from the node, opens a store in the browser (a seed is an EVM payment anyone
@@ -3342,7 +3342,7 @@ const EXTENSION_DOMAIN = 'misaka-palw/extension-manifest/v1';                   
 // proves the holding and publishes the promise; serving it is the developer's (ADR-0095 §4.10).
 const GRANT_TOOLS = {
   EARLY_VERSION: 'Serve the new version\'s artifact to members during the lead window. The chain refuses to make it current before the lead is over — that part is enforced.',
-  PRIVATE_BETA: 'Publish previews (version-publish --preview, at most two at once) and serve them to members only.',
+  PRIVATE_BETA: 'Check historical preview access for members.',
   PRIORITY_INFERENCE: 'Run a gateway that checks the membership (the member signs a challenge with their EVM key) and serves members\' jobs first.',
   EXPERIMENTAL: 'Offer the modes the line runs but has not made default: tools, thinking, longer context, a new quantisation. Say which in the tier\'s note.',
   DEVELOPER_ACCESS: 'Open the room where the next version is argued: proposals, research previews. Put its name or address in the note.',
@@ -3628,31 +3628,13 @@ async function pageDev(arg) {
   // ---- versions --------------------------------------------------------------------------------
   function versionsTab() {
     const rec = pickLine();
-    if (!rec) return h`<div class="empty">Add your bond, or watch a line, to publish its versions.</div>`;
+    if (!rec) return h`<div class="empty">Add your bond, or watch a line, to view its version history.</div>`;
     if (!rec.versions) refreshVersions(rec.lineId).then(() => { if (dev.tab === 'versions') renderBody(); }).catch(() => {});
-    const V = dev.ver || (dev.ver = { root: '', parent: rec.row && rec.row.current ? String(rec.row.current) : '', preview: false, notes: '', card: '' });
-    let notesHash = V.notes;
-    if (!notesHash && V.card.trim()) { try { notesHash = bytesToHex(blake2b(utf8(canonicalJson(JSON.parse(V.card))))); } catch (e) { notesHash = ''; } }
-    const why = !isId128(V.root) ? 'the new version\'s 128-hex artifact root' : notesHash && !isId128(notesHash) ? 'a notes hash is 128 hex' : '';
-    const cmd = why ? null : devCmd('version-publish', dev.keyFile, [['line', rec.lineId], ['root', V.root], ['parent', V.parent || null], ['notes-hash', notesHash || null], ['preview', V.preview]]);
-    const previews = (rec.versions || []).filter((v) => /preview/i.test(v.status || ''));
     return h`${lineSelect(rec)}
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>v</th><th class="l">Status</th><th class="l">Root</th><th>Published DAA</th><th>Attempt</th><th>FP</th><th class="l"></th></tr></thead><tbody>
-        ${!rec.versions ? raw('<tr><td colspan="7" class="empty">Loading versions…</td></tr>') : rec.versions.map((v) => h`<tr><td class="num">${String(v.version)}</td><td class="l">${v.status || '—'}${v.inForce ? raw(' <span class="tag ok">in force</span>') : ''}</td><td class="l">${idCell(v.root)}</td><td class="num">${v.publishedDaa != null ? fmtInt(v.publishedDaa) : '—'}</td><td class="num">${fmtInt(v.attemptClaims)}</td><td class="num">${fmtInt(v.fpClaims)}</td><td class="l">${/preview/i.test(v.status || '') ? h`<button class="btn btn-sm" data-vcmd="version-promote:${String(v.version)}">Promote…</button> <button class="btn btn-sm btn-ghost" data-vcmd="version-withdraw:${String(v.version)}">Withdraw…</button>` : ''}</td></tr>`)}
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>v</th><th class="l">Status</th><th class="l">Root</th><th>Published DAA</th><th>Attempt</th><th>FP</th></tr></thead><tbody>
+        ${!rec.versions ? raw('<tr><td colspan="6" class="empty">Loading versions…</td></tr>') : rec.versions.map((v) => h`<tr><td class="num">${String(v.version)}</td><td class="l">${v.status || '—'}${v.inForce ? raw(' <span class="tag ok">in force</span>') : ''}</td><td class="l">${idCell(v.root)}</td><td class="num">${v.publishedDaa != null ? fmtInt(v.publishedDaa) : '—'}</td><td class="num">${fmtInt(v.attemptClaims)}</td><td class="num">${fmtInt(v.fpClaims)}</td></tr>`)}
       </tbody></table></div>
-      <div id="vCmd"></div>
-      <div class="grid2" style="margin-top:12px">
-        <div><div class="panel-h">Publish a version</div>
-          <label class="small muted" for="vRoot">Artifact root (128 hex)</label><input id="vRoot" class="idinp mono" value="${V.root}" spellcheck="false">
-          <div class="row"><label class="tiny muted" for="vParent">Continues from v</label><input id="vParent" class="mono" value="${V.parent}" inputmode="numeric"><label class="tiny"><input type="checkbox" id="vPrev" ${V.preview ? 'checked' : ''}> preview (members first; ${String(previews.length)}/2 open)</label></div>
-          <label class="small muted" for="vNotes">Notes hash (128 hex) — or write the model card below and it is hashed for you</label><input id="vNotes" class="idinp mono" value="${V.notes}" spellcheck="false">
-          ${cmd ? cmdBlock(cmd, 'signed by the line\'s developer bond; without --preview it becomes current at once') : h`<div class="reason">${why}</div>`}
-        </div>
-        <div><div class="panel-h">Model card (hashed into --notes-hash)</div>
-          <textarea id="vCard" class="idinp mono" rows="10" spellcheck="false" placeholder='{"what": "…", "trained_on": "…", "evals": {…}}'>${V.card}</textarea>
-          <div class="small dim">The chain records the hash and never reads the card: publish the card next to the artifact so members can check it. ${notesHash && !V.notes ? h`BLAKE2b-512 of its canonical form: ${shortId(notesHash, 16)}` : ''}</div>
-        </div>
-      </div>`;
+      <p class="small">Version history is read-only. A new model requires separate registration and BFT approval.</p>`;
   }
 
   // ---- roles -----------------------------------------------------------------------------------
@@ -3671,7 +3653,7 @@ async function pageDev(arg) {
       <dl class="kv"><dt>Owner</dt><dd>${who(row.owner, row.ownerPayoutPayload)}</dd><dt>Developer</dt><dd>${who(row.developer, row.developerPayoutPayload)}</dd><dt>Maintainer</dt><dd>${who(row.maintainer, row.maintainerPayoutPayload)}</dd><dt>Contributor share of the owner's leg</dt><dd>${row.contributorPermilleOfLeg != null ? row.contributorPermilleOfLeg + ' ‰' : '—'}</dd></dl>
       <div class="grid2">
         <div><div class="panel-h">Name the developer and maintainer</div>
-          <p class="small">The developer publishes versions; the maintainer keeps the line running. Both default to the owner. An adopted contributor takes this share of the owner's leg while their version is current.</p>
+          <p class="small">The developer handles proposals. The maintainer keeps the line running. Both default to the owner. An adopted contributor takes this share of the owner's leg while their version is current.</p>
           <label class="small muted" for="rDev">Developer bond</label><input id="rDev" class="idinp mono" value="${R.developer}" placeholder="txid:index, or owner">
           <label class="small muted" for="rMnt">Maintainer bond</label><input id="rMnt" class="idinp mono" value="${R.maintainer}" placeholder="txid:index, or owner">
           <label class="small muted" for="rShare">Contributor share (permille of the owner's leg)</label><input id="rShare" class="idinp mono" value="${R.share}" placeholder="e.g. 250" inputmode="numeric">
@@ -3681,9 +3663,6 @@ async function pageDev(arg) {
           <p class="small">The new owner takes the leg from the next move; developer and maintainer reset to them. Memberships do not move.</p>
           <label class="small muted" for="rNew">New owner bond (an active bond)</label><input id="rNew" class="idinp mono" value="${R.newOwner}" placeholder="txid:index">
           ${moveCmd ? cmdBlock(moveCmd, 'signed by the current owner bond — this cannot be undone by you') : raw('<div class="dim small">Enter the new owner\'s bond.</div>')}
-          <div class="panel-h" style="margin-top:12px">Retire it</div>
-          <p class="small">The store closes to new members, leaves still pay, the roots leave force after the grace, and the history stays.</p>
-          ${cmdBlock(devCmd('line-retire', dev.keyFile, [['line', rec.lineId]]), 'signed by the owner bond — a retired line does not come back')}
         </div>
       </div>`;
   }
@@ -3704,7 +3683,7 @@ async function pageDev(arg) {
   const num = (v) => { const n = parseDec(String(v).trim() || '0', 0); return n == null || n < 0n ? 0n : n; };
   function wire(body) {
     $$('[data-copy]', body).forEach((b) => b.addEventListener('click', () => { copyText(b.dataset.copy); toast('Copied.', 'ok'); }));
-    const sel = $('#devLine', body); if (sel) sel.addEventListener('change', () => { dev.line = sel.value; store.set('dev:line', dev.line); dev.draft = null; dev.ver = null; dev.roles = null; loadLine(dev.line); renderBody(); });
+    const sel = $('#devLine', body); if (sel) sel.addEventListener('change', () => { dev.line = sel.value; store.set('dev:line', dev.line); dev.draft = null; dev.roles = null; loadLine(dev.line); renderBody(); });
     $$('[data-manage]', body).forEach((b) => b.addEventListener('click', () => { dev.line = b.dataset.manage; store.set('dev:line', dev.line); showTab('rights'); }));
     const w = $('#devWatchAdd', body); if (w) w.addEventListener('click', () => { const id = normId($('#devWatchIn').value.trim()); if (!id) { toast('A line id is 128 hex.', 'warn'); return; } if (!dev.watch.includes(id)) dev.watch.push(id); store.set('dev:watch', dev.watch); db.upsertLine(id, {}); loadLine(id).then(renderAll); });
     if (dev.tab === 'launch') {
@@ -3738,13 +3717,6 @@ async function pageDev(arg) {
       const k = $('#mfKind', body); if (k) k.addEventListener('change', () => { dev.manifestKind = k.value; dev.manifest = JSON.stringify(EXTENSION_TEMPLATES[k.value], null, 2); renderBody(); });
       const r = $('#mfReset', body); if (r) r.addEventListener('click', () => { dev.manifest = JSON.stringify(EXTENSION_TEMPLATES[dev.manifestKind], null, 2); renderBody(); });
       const t = $('#mfText', body); if (t) t.addEventListener('input', () => { dev.manifest = t.value; clearTimeout(dev.mt); dev.mt = setTimeout(() => { const pos = t.selectionStart; renderBody(); const x = $('#mfText'); if (x) { x.focus(); try { x.setSelectionRange(pos, pos); } catch (e) { /* */ } } }, 600); });
-    }
-    if (dev.tab === 'versions' && dev.ver) {
-      const V = dev.ver;
-      const bindV = (id, key, isBox) => { const x = $('#' + id, body); if (!x) return; x.addEventListener(isBox ? 'change' : 'input', () => { V[key] = isBox ? x.checked : x.value.trim(); clearTimeout(dev.vt); dev.vt = setTimeout(() => { const f = document.activeElement && document.activeElement.id; renderBody(); if (f && $('#' + f)) $('#' + f).focus(); }, 350); }); };
-      bindV('vRoot', 'root'); bindV('vParent', 'parent'); bindV('vNotes', 'notes'); bindV('vPrev', 'preview', true);
-      const card = $('#vCard', body); if (card) card.addEventListener('input', () => { V.card = card.value; clearTimeout(dev.vt); dev.vt = setTimeout(() => { renderBody(); const x = $('#vCard'); if (x) x.focus(); }, 600); });
-      $$('[data-vcmd]', body).forEach((b) => b.addEventListener('click', () => { const [sub, n] = b.dataset.vcmd.split(':'); $('#vCmd', body).innerHTML = cmdBlock(devCmd(sub, dev.keyFile, [['line', dev.line], ['version', n]]), sub === 'version-promote' ? 'makes the preview current (developer bond); refused inside a declared lead window' : 'takes the preview out of force (developer bond)').s; $$('#vCmd [data-copy]', body).forEach((c) => c.addEventListener('click', () => { copyText(c.dataset.copy); toast('Copied.', 'ok'); })); }));
     }
     if (dev.tab === 'roles' && dev.roles) {
       const R = dev.roles;

@@ -210,8 +210,8 @@ the fence the object is not applied and its block stands — never an isolation 
   * Receipt `GET /v1/receipts/<id>` authenticated by the chain (re-derives identities, recomputes `output_root`) —
     IMPLEMENTED_AND_TESTED (in-process chain).
   * VLM: integer stretch/letterbox preprocessing with golden vectors from an independent implementation, V5 job over canonical pixels,
-    seat judges Valid — DORMANT_NOT_INTEGRATED (`palw_fp_job_v5` unarmed; fold does not open version-8 claims). Image generation:
-    request → `PalwGenJobV1` → tiny SD3 run → payload, seat replay — library only; `/v1/images/generations` answers 501. Audio/video
+    seat judges Valid — DORMANT_NOT_INTEGRATED (`palw_fp_job_v5` unarmed; fold does not open version-8 claims). The T13 isolated gateway drops the
+    deferred image generator and its HTTP route (RFC-0020 §11, ID 25). Audio/video
     DESIGN_GAP. FP V4 G8–G10 EXTERNAL_GATE_PENDING.
   * Real path: gateway request on t12 shipped params → admission → worker → fp-submit → extraction walk → fold → claim under the
     gateway's bond → seat replay → receipt matches the node's row (in-process; also with decode rules test-armed) —

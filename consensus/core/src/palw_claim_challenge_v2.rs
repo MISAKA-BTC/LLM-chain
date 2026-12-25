@@ -580,8 +580,8 @@ impl crate::palw_state_v2::PalwChainStateV2 {
         let refuse = |s: String| PalwStateV2Error::CarriageInconsistent(format!("paid claim: {s}"));
         let native = |why| crate::palw_kernel_route_v1::kernel_ledger_projection_state_error_v1(why, refuse);
         self.assert_paid_bootstrap_source_consistency_v6(params)?;
-        self.assert_paid_compact_consistency_v4(params)?;
         let Some(route) = self.kernel_route() else { return Ok(()) };
+        route.reject_compact_rows_v4()?;
         let owned = |t: u8| matches!(t,113..=119|122..=124);
         if !route.aux.keys().any(|(t, _)| owned(*t)) {
             return Ok(());
@@ -849,7 +849,7 @@ impl crate::palw_state_v2::PalwChainStateV2 {
                     let row: crate::palw_claim_interactive_v3::PalwPaidClaimRoundV3 =
                         borsh::from_slice(bytes).map_err(|e| refuse(e.to_string()))?;
                     let a = route.paid_claim_enrollment_v3(&row.enrollment).map_err(&refuse)?;
-                    route.validate_paid_round_v4(&row, &a, &l).map_err(&refuse)?;
+                    route.validate_paid_round_v3(&row, &a, &l).map_err(&refuse)?;
                     if a.class.source_policy.interactive_mode == misaka_palw_challenge::InteractiveModeV1::StagedBeacon {
                         let index: PalwPaidClaimIndexV3 = route
                             .aux_row(PAID_CLAIM_ROUNDS_V2, &paid_claim_index_key_v3(PAID_CLAIM_ID_INDEX_PREFIX_V3, &row.context.id()))
@@ -898,7 +898,7 @@ impl crate::palw_state_v2::PalwChainStateV2 {
                                 .unwrap(),
                             )
                             .ok_or_else(|| refuse("last Final round absent".into()))?;
-                        route.validate_paid_round_v4(&last, &a, &l).map_err(&refuse)?;
+                        route.validate_paid_round_v3(&last, &a, &l).map_err(&refuse)?;
                         (
                             crate::palw_native_resource_v1::NativeRetainedV1::try_from_clone_v1(
                                 last.lock.as_ref().ok_or_else(|| refuse("Final round lock absent".into()))?,

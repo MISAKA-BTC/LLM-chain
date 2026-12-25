@@ -4,8 +4,7 @@ use super::invalid;
 use kaspa_consensus_core::{Hash64, palw_qf1 as qf1};
 use std::io;
 
-/// Both paths resolve the owner-signed registration. Only the non-paying local
-/// input exercise is available before QF1 activation and an assessed instance.
+/// Local inference, isolated trials and registered inputs retain separate admission rules.
 #[derive(Clone, Copy)]
 pub enum Qf1Use<'a> {
     LocalInference(&'a Qf1Prompt),
@@ -13,28 +12,16 @@ pub enum Qf1Use<'a> {
     PrivatePaid { prompt: &'a Qf1Prompt, accepted: Hash64 },
     /// The descriptor is opened against the registered artifact and tokenizer before signing.
     RegisteredHex64 { deferred_award: Option<kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms>, post_final: Option<kaspa_consensus_core::palw_tb1::exec_registration::PostFinalTerms>, split_filing_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::SplitFilingPolicy>, local_evidence_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::LocalEvidencePolicy>, court_policy: Option<kaspa_consensus_core::palw_tb1::winner_clock::Policy>, ticket_qualified_panel: bool, decoder: &'a qf1::decoder_spec::RegisteredDecoder, frame: &'a [u8], accepted: Hash64, source_digest: Hash64 },
-    NewMining(&'a Qf1Prompt),
     /// Request a private close to record intent against a specific native vote.
     PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },
 }
 
 impl<'a> Qf1Use<'a> {
     pub(super) fn admitted(self) -> io::Result<&'a Qf1Prompt> {
-        use kaspa_consensus_core::palw_mas1::{Assessment, new_mining_allowed};
         match self {
             Self::LocalInference(prompt) | Self::PrivatePaid { prompt, .. } => Ok(prompt),
             Self::PrivateBallotIntent { .. } => Err(invalid("QF1 mining intent remains on REVIEW_HOLD")),
             Self::RegisteredHex64 { .. } => Err(invalid("registered HEX64 requires its model-specific input frame")),
-            Self::NewMining(prompt) => {
-                // No adopted activation record, theorem/evaluation results or
-                // canonical positive claim gates exist in this private reader.
-                let evidence = Assessment::default();
-                if new_mining_allowed(false, evidence.decision(), &evidence, &[], false) {
-                    Ok(prompt)
-                } else {
-                    Err(invalid("MAS1 REVIEW_HOLD: QF1 new mining unavailable"))
-                }
-            }
         }
     }
 }
@@ -139,5 +126,27 @@ impl Qf1Prompt {
         x.extend_from_slice(&self.job);
         x.extend_from_slice(&self.suffix);
         x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ballot_intent_does_not_admit_mining() {
+        let prompt = Qf1Prompt {
+            tokenizer: Hash64::from_bytes([1; 64]),
+            instance_descriptor: Hash64::from_bytes([2; 64]),
+            source_digest: [3; 64],
+            prefix: vec![],
+            middle: vec![],
+            suffix: vec![],
+            hex: [0; 16],
+            job: vec![1],
+        };
+        let intent = Qf1Use::PrivateBallotIntent { prompt: &prompt, accepted: Hash64::from_bytes([4; 64]) };
+        assert!(intent.admitted().err().unwrap().to_string().contains("REVIEW_HOLD"));
+        assert!(Qf1Use::LocalInference(&prompt).admitted().is_ok());
     }
 }

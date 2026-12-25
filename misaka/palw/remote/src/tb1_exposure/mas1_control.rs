@@ -2,12 +2,19 @@
 //! inclusions fix the authorized roster, open the case, then accept its signatures.
 //! Roster selection, reservations and public activation are separate owning folds.
 use super::invalid;
-use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_mas1::StopReason};
+use kaspa_consensus_core::{Hash64, api::ConsensusApi};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 pub const SIGN_DOMAIN: &[u8] = b"MISAKA/private/MAS1/MODEL_STOP/v1";
+
+/// Result of reading an isolated signed stop. No wire discriminant or admission authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    BftSafetyStop,
+    RuleDisabled,
+}
 
 pub struct StopAuthority<'a> {
     pub network: [u8; 64],

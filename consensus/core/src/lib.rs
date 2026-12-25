@@ -414,7 +414,6 @@ pub mod palw_fp_admission_v3;
 /// RFC-0001 §2.6 stage 2: FP job version 11 — the prefix-state receipt; dormant behind `palw_fp_prefix_state`.
 pub mod palw_fp_answer_accounting_v1;
 pub mod palw_fp_beacon_v3;
-pub mod palw_mas1;
 pub mod palw_qf1;
 pub mod palw_tb1;
 pub mod palw_fp_constraint_job_v1;
@@ -1148,7 +1147,7 @@ pub mod palw_cell_coverage_closure_v1;
 /// `palw_cell_coverage_closure_v1` not called by consensus; past it the closure's one predicate.
 pub mod palw_cell_coverage_v1;
 pub mod palw_claim_challenge_v2;
-/// R7-RELATION round 3 (2026-10-15): the dormant ClaimV2 gate of compact relation contracts (refused: empty review registry).
+/// Direct checks, public refutation routes and the rejection reason for retired contracts.
 pub mod palw_claim_compact_v1;
 /// Codex (2026-10-15): versioned native compact admission V4 (aux 138; renumbered from 135, which is RFC-0016's telemetry).
 /// Retired under PRINCIPLES §8: kept only for wire identity; no generation, acceptance or credit path remains.

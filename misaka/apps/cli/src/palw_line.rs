@@ -1,20 +1,6 @@
-//! **`misaka palw line-… / version-… / proposal-… / evaluate` — ADR-0088's registry, read and
-//! written.**
-//!
-//! The reads are the tip's (`getPalwModelLine`, `getPalwModelVersion`, `getPalwModelLines`,
-//! `getPalwModelProposals`). The writers each build one of the registry's ten objects, signed by
-//! the bond the fold will attribute it to — the line's owner or developer for a role move, the
-//! bond named by `--bond` for a founding, a proposal or an evaluation — under
-//! `PALW_MODEL_LINE_MLDSA87_CONTEXT` over the message `palw_model_lines_v1` spells, with the
-//! network domain the node names; and they carry it exactly as `model-sell` does (one lifecycle
-//! carrier, priced from its own mass, the chain's rent on top for the three rent-priced objects).
-//!
-//! Every writer reads the line first and refuses locally what the fold would refuse: a key that
-//! is not the attributed bond's key, a version number that is not the next, a preview past the
-//! bound, a proposal the line does not hold. Consensus verifies the signature against the
-//! ATTRIBUTED bond's registered key, so a carrier signed by any other key is a fee spent on a
-//! transaction that can never apply — and the operator should learn that here, not from a dropped
-//! object. Nothing is sent without `--yes`.
+//! Read model lines and historical versions. The remaining registry writers
+//! sign under PALW_MODEL_LINE_MLDSA87_CONTEXT with the attributed bond and
+//! network domain. Sending a lifecycle carrier requires `--yes`.
 
 use crate::bond::{network_domain, parse_outpoint};
 use crate::node::Ctx;
@@ -23,27 +9,16 @@ use crate::{CliError, CliResult, OutputFormat, exit};
 use kaspa_consensus_core::Hash64;
 use kaspa_consensus_core::palw_model_lines_v1::{
     PALW_MODEL_EVALUATIONS_PER_VERSION_V1, PALW_MODEL_LINE_MLDSA87_CONTEXT, PALW_MODEL_LINE_NAME_MAX_BYTES,
-    PALW_MODEL_LINES_PER_CLASS_V1, PALW_MODEL_PREVIEWS_V1, PALW_MODEL_PROPOSALS_PER_LINE_V1, PALW_MODEL_VERSION_HISTORY_V1,
+    PALW_MODEL_LINES_PER_CLASS_V1, PALW_MODEL_PROPOSALS_PER_LINE_V1, PALW_MODEL_VERSION_HISTORY_V1,
     model_line_id_at_v1, model_proposal_id_v1, palw_model_evaluation_message_v1, palw_model_line_founded_message_v1,
-    palw_model_proposal_close_message_v1, palw_model_proposal_message_v1, palw_model_retire_message_v1, palw_model_roles_message_v1,
-    palw_model_transfer_message_v1, palw_model_version_message_v1, palw_model_version_move_message_v1,
+    palw_model_proposal_close_message_v1, palw_model_proposal_message_v1, palw_model_roles_message_v1,
+    palw_model_transfer_message_v1,
 };
 use kaspa_consensus_core::palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2};
 use kaspa_consensus_core::tx::TransactionOutpoint;
 use kaspa_pq_validator_core::ValidatorKey;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetPalwModelLineResponse, RpcPalwModelLine, RpcPalwModelVersion, RpcTransactionOutpoint};
-
-/// Refuse obsolete version writers before signing or paying a carrier on the new ruleset.
-fn require_mutable_model(nv: &NodeView) -> CliResult {
-    if nv.params.palw_model_immutable_v1_active_at(nv.virtual_daa) {
-        return Err(CliError::new(
-            exit::GENERIC,
-            "registered models are immutable: use line-found for an independent model with its own Position and AMM",
-        ));
-    }
-    Ok(())
-}
 
 // ---- parsing and printing ---------------------------------------------------------------------
 
@@ -559,166 +534,6 @@ pub async fn line_found(
     out
 }
 
-/// `misaka palw version-publish --line <id> --root <hex> [--parent n] [--adopted-from <id>] [hashes…] [--preview] --key … [--yes]`.
-/// The version number is read off the chain — `versions_published + 1` — never guessed.
-#[allow(clippy::too_many_arguments)]
-pub async fn version_publish(
-    ctx: &Ctx,
-    ks: &crate::keys::KeySource,
-    line_id: &str,
-    root: &str,
-    parent: Option<u32>,
-    adopted_from: Option<String>,
-    runtime_hash: Option<String>,
-    dataset_commitment: Option<String>,
-    training_config_hash: Option<String>,
-    notes_hash: Option<String>,
-    preview: bool,
-    yes: bool,
-) -> CliResult {
-    let line = parse_hash(line_id, "line id")?;
-    let root = parse_hash(root, "root")?;
-    let adopted_from = adopted_from.as_deref().map(|h| parse_hash(h, "proposal id")).transpose()?;
-    let runtime_hash = runtime_hash.as_deref().map(|h| parse_hash(h, "runtime hash")).transpose()?;
-    let dataset_commitment = dataset_commitment.as_deref().map(|h| parse_hash(h, "dataset commitment")).transpose()?;
-    let training_config_hash = training_config_hash.as_deref().map(|h| parse_hash(h, "training config hash")).transpose()?;
-    let notes_hash = notes_hash.as_deref().map(|h| parse_hash(h, "notes hash")).transpose()?;
-    let key = ks.load_key()?;
-    let nv = connect(ctx).await?;
-    require_mutable_model(&nv)?;
-    let (r, row) = require_line(&nv, line).await?;
-    require_active(&row)?;
-    let version = row.versions_published.saturating_add(1);
-    if let Some(p) = parent.filter(|p| *p == 0 || *p > row.versions_published) {
-        return Err(CliError::new(
-            exit::GENERIC,
-            format!("--parent V{p} does not exist; the line has published V1..V{}", row.versions_published),
-        ));
-    }
-    if r.current_root.as_deref() == Some(root.to_string().as_str()) {
-        return Err(CliError::new(
-            exit::GENERIC,
-            format!("{root} is already the current root of line {line}; a no-op version is refused on chain"),
-        ));
-    }
-    if preview && row.previews.len() >= PALW_MODEL_PREVIEWS_V1 {
-        return Err(CliError::new(
-            exit::GENERIC,
-            format!("line {line} already holds {} preview(s), the most it may; promote or withdraw one first", row.previews.len()),
-        ));
-    }
-    if let Some(proposal) = adopted_from {
-        let held = nv
-            .client
-            .get_palw_model_proposals(line.to_string())
-            .await
-            .map_err(|e| CliError::new(exit::CONNECTION, format!("getPalwModelProposals: {e}")))?;
-        if !held.proposals.iter().any(|p| p.proposal_id == proposal.to_string()) {
-            return Err(CliError::new(exit::GENERIC, format!("line {line} holds no proposal {proposal}")));
-        }
-    }
-    let developer = role_bond(&row, "developer")?;
-    let class = parse_hash(&row.class_id, "class id")?;
-    assert_key_owns_bond(&nv, &key, class, &developer, "line's developer").await?;
-    let message = palw_model_version_message_v1(
-        network_domain(&nv),
-        &line,
-        version,
-        &root,
-        parent,
-        adopted_from.as_ref(),
-        runtime_hash.as_ref(),
-        dataset_commitment.as_ref(),
-        training_config_hash.as_ref(),
-        notes_hash.as_ref(),
-        preview,
-    );
-    let object = PalwConsensusObjectV2::ModelVersionPublished {
-        line_id: line,
-        version,
-        root,
-        parent,
-        adopted_from,
-        runtime_hash,
-        dataset_commitment,
-        training_config_hash,
-        notes_hash,
-        preview,
-        signature: sign(&key, &message),
-    };
-    if ctx.output != OutputFormat::Json {
-        let effect = if preview {
-            format!("as a PREVIEW (the current stays V{})", row.current)
-        } else {
-            format!("— it becomes current, V{} superseded with a grace", row.current)
-        };
-        println!("publish V{version} of line {line} {effect}");
-        println!("  root           {root}");
-        println!("  parent         {}", parent.map(|p| format!("V{p}")).unwrap_or_else(|| "none".to_string()));
-        println!("  adopted from   {}", adopted_from.map(|h| h.to_string()).unwrap_or_else(|| "none".to_string()));
-        println!("  developer      {}", bond_text(&developer));
-        println!("  declared       the four hashes are recorded and labelled, never checked");
-    }
-    let what = format!("ModelVersionPublished V{version} of line {line}{}", if preview { " (preview)" } else { "" });
-    let out = carry(ctx, &nv, &key, &object, &what, yes).await;
-    let _ = nv.client.disconnect().await;
-    out
-}
-
-/// `misaka palw version-promote` / `version-withdraw --line <id> --version n --key … [--yes]`.
-pub async fn version_move(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str, version: u32, promote: bool, yes: bool) -> CliResult {
-    let line = parse_hash(line_id, "line id")?;
-    let key = ks.load_key()?;
-    let nv = connect(ctx).await?;
-    require_mutable_model(&nv)?;
-    let (_, row) = require_line(&nv, line).await?;
-    require_active(&row)?;
-    let v = nv
-        .client
-        .get_palw_model_version(line.to_string(), version)
-        .await
-        .map_err(|e| CliError::new(exit::CONNECTION, format!("getPalwModelVersion: {e}")))?;
-    let Some(v) = v.version.filter(|_| v.exists) else {
-        return Err(CliError::new(exit::GENERIC, format!("line {line} holds no V{version} in state")));
-    };
-    if promote && v.status != "Preview" {
-        return Err(CliError::new(exit::GENERIC, format!("V{version} is {}, not a preview; only a preview is promoted", v.status)));
-    }
-    if !promote && v.status != "Preview" && v.status != "Superseded" {
-        return Err(CliError::new(
-            exit::GENERIC,
-            format!(
-                "V{version} is {}; only a preview or a superseded version is withdrawn — a current version is succeeded, never withdrawn",
-                v.status
-            ),
-        ));
-    }
-    let developer = role_bond(&row, "developer")?;
-    let class = parse_hash(&row.class_id, "class id")?;
-    assert_key_owns_bond(&nv, &key, class, &developer, "line's developer").await?;
-    let kind: &[u8] = if promote { b"promote" } else { b"withdraw" };
-    let message = palw_model_version_move_message_v1(network_domain(&nv), &line, version, kind);
-    let signature = sign(&key, &message);
-    let object = if promote {
-        PalwConsensusObjectV2::ModelVersionPromoted { line_id: line, version, signature }
-    } else {
-        PalwConsensusObjectV2::ModelVersionWithdrawn { line_id: line, version, signature }
-    };
-    if ctx.output != OutputFormat::Json {
-        if promote {
-            println!("promote V{version} of line {line} to current (V{} becomes superseded with a grace)", row.current);
-        } else {
-            println!("withdraw V{version} of line {line} from force at once");
-        }
-        println!("  root           {}", v.root);
-        println!("  developer      {}", bond_text(&developer));
-    }
-    let what = format!("{} V{version} of line {line}", if promote { "ModelVersionPromoted" } else { "ModelVersionWithdrawn" });
-    let out = carry(ctx, &nv, &key, &object, &what, yes).await;
-    let _ = nv.client.disconnect().await;
-    out
-}
-
 /// A role flag: omitted keeps the row's value, `owner` resets it to the owner (Decision 6's
 /// `None`), anything else is an outpoint.
 fn role_arg(text: Option<&str>, current: Option<&RpcTransactionOutpoint>) -> Result<Option<PalwBondKeyV2>, CliError> {
@@ -953,31 +768,6 @@ pub async fn line_transfer(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str
         println!("  positions      unmoved — development rights transfer, positions do not (ADR-0087 Decision 5)");
     }
     let what = format!("ModelLineOwnerTransferred line {line} to {}", bond_text(&new_owner));
-    let out = carry(ctx, &nv, &key, &object, &what, yes).await;
-    let _ = nv.client.disconnect().await;
-    out
-}
-
-/// `misaka palw line-retire --line <id> --key … [--yes]`.
-pub async fn line_retire(ctx: &Ctx, ks: &crate::keys::KeySource, line_id: &str, yes: bool) -> CliResult {
-    let line = parse_hash(line_id, "line id")?;
-    let key = ks.load_key()?;
-    let nv = connect(ctx).await?;
-    let (_, row) = require_line(&nv, line).await?;
-    require_active(&row)?;
-    let owner = role_bond(&row, "owner")?;
-    let class = parse_hash(&row.class_id, "class id")?;
-    assert_key_owns_bond(&nv, &key, class, &owner, "line's owner").await?;
-    let message = palw_model_retire_message_v1(network_domain(&nv), &line);
-    let object = PalwConsensusObjectV2::ModelLineRetired { line_id: line, signature: sign(&key, &message) };
-    if ctx.output != OutputFormat::Json {
-        println!("retire line {line}");
-        println!("  owner          {}", bond_text(&owner));
-        println!(
-            "  effect         the market closes to buys (sells continue), the roots leave force after the grace, the history stays"
-        );
-    }
-    let what = format!("ModelLineRetired line {line}");
     let out = carry(ctx, &nv, &key, &object, &what, yes).await;
     let _ = nv.client.disconnect().await;
     out

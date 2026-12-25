@@ -218,19 +218,6 @@ pub const AUDIT: &[BindingRow] = &[
         test: "the_receipt_binds_the_preprocessing_the_job_and_the_output_and_refuses_each_forgery",
         bound: Bound::CheckedNotCommitted,
     },
-    // ---- image generation (RFC-0003 §II.1) ----
-    BindingRow {
-        fact: "image request: n, size, steps, guidance, prompt ids, negative ids",
-        enters: "imagegen::plan -> PalwGenJobV1.body (image_index per image, steps, guidance_q, width/height, prompt hashes), each held to the class by palw_gen_job_resolve_class_v1 before it runs",
-        test: "what_the_class_does_not_offer_is_refused_before_anything_runs",
-        bound: Bound::InClaim,
-    },
-    BindingRow {
-        fact: "generation seed R (images)",
-        enters: "PalwGenJobV1.seed — the requester's, or a pure function of the request digest; never the anchor, a nonce, the clock or a verification beacon",
-        test: "the_generation_seed_depends_on_the_request_alone_and_never_on_the_chain",
-        bound: Bound::InClaim,
-    },
     // ---- the evidence ----
     BindingRow {
         fact: "evidence / DA root",
@@ -1359,7 +1346,7 @@ mod tests {
     fn the_audit_table_names_only_tests_that_exist() {
         let source = std::include_str!("binding.rs");
         // Rows may be proven in a sibling module's tests (the vision-language path lives in `vlm`).
-        let siblings = [source, std::include_str!("vlm.rs"), std::include_str!("preprocess.rs"), std::include_str!("imagegen.rs")];
+        let siblings = [source, std::include_str!("vlm.rs"), std::include_str!("preprocess.rs")];
         for row in AUDIT {
             assert!(
                 siblings.iter().any(|s| s.contains(&format!("fn {}(", row.test))),

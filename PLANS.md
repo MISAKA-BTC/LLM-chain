@@ -1,5 +1,22 @@
 # 実装計画と進捗
 
+<a id="t13-isolated"></a>
+## T13隔離Devnet（2026-12-26）
+
+基点 `db64432280f06543350341d8f38fa55a8fe27b63`。公開T12安定化のworktreeと切り離した `codex/llmarket-t13-devnet`。T13の設定・DBは `../config`・`../db` 以下で会期ごとに新設する。初回原本への書込み、署名の再送、公開設定の流用は行わない。
+
+[旧経路01〜11](docs/maintenance/t13-routes-01-11.md)・[12〜22](docs/maintenance/t13-routes-12-22.md)・[23〜33](docs/maintenance/t13-routes-23-33.md) は基点の静的棚卸し。T13新規受付と既存契約の完結を分け、各IDの未決責任を台帳で照合するまでHISTORYを削除しない。配分についてはdocs/AGENTS.mdとPRINCIPLES §5・RFC-0012 §3の差を記録し、元契約を変更していない。
+
+| 工程 | 入力・通常入口と保存・観測 | 判定 |
+|---|---|---|
+| 基点の再読 | [first13](docs/maintenance/t12-first-final-20261226.md)の6保存点、8台、G14の98位置、Blue 580・DAA 289。atomic17の4観測者・21入力。再照合はT12側の保存済みrecheck.shとcheck-balance.shを使い、出力だけをT13の `../evidence` に保存 | 保存記録一致。16入力使用、残5入力11,249,875,000 sompi。独立回・再署名・新規実走への転用なし |
+| 03・24・25・32 | CLIとWebの単独退役・版変更を除去。line-log・署名domain・既存版の再読を維持。Gateway画像生成と専用依存3件を除去。旧POSTは404、worker・予算・Claim・traceの変更ゼロを検査 | Chromeを含むWeb試験15件合格。CLI・Gatewayは候補ビルド後に検査 |
+| 04・07・19・20 | V3のfold・RPC読取・復元をvalidate_paid_round_v3へ集約。予約tag・aux138の拒否、直接検査、履歴の期限・原資を保持。未使用batch生成、MAS1全PASS判定、NewMiningとFinalの無作用hookを除去。旧停止証明はmas1_controlが読む | 04・19に限定した独立静的レビューで残存復号・専用検証器を発見し追加削除。追加差分と実動は再検査待ち。REVIEW_HOLD継続 |
+| PQ | 登録・更新・失効・復旧から専用Fenceの前後、履歴再生、reorg、両IBDまで各認可先と選択親、nonce・鍵世代、rootと資産を照合 | アドレス比較35件・独立ベクトル7件、UTXO commitment V1/V2参照値、opsの合成試験45件合格。全認可、標準KAT、資源実測は未完 |
+| 実動 | 承認済み隔離会期で初期採択と原資・容量を確認し、TB1の独立回からEXEC、Claim、G14・対象GC2、Final、自然受賞、拘束、Court、成熟、決済、次Jobへ。ROLE交代と役務失効、並行Job、一方の障害、再起動・枝変更・両IBD後の未決責任と残高を同じ台帳で比較 | 新規genesis、長時間運転、Linux・macOSの配布候補、総合独立監査は未実施 |
+
+試験用ソースを固定し、Mac arm64でcore・kernel・remote・CLI・Gateway・PQを一括検証する。コマンド、toolchain、lock、実行PID、資源、ログ、成果物SHA256は `../evidence/rust-01` に保存する。ビルド終了後は同一成果物の対象回帰、保存点再読へ進む。公開用の判定と区別する。
+
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
 公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。 最終工程は[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)のS6。受賞・成熟・決済・後継Job・ほかのモデルの実証は公開後に追跡する。

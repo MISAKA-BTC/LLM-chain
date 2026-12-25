@@ -1,11 +1,10 @@
 //! Private MODEL_STOP readback on the same branch as a signed registration.
 use super::*;
 use crate::pipeline::virtual_processor::tests::new_miner_data;
-use kaspa_consensus_core::palw_mas1::{Admission, Assessment, StopReason, new_mining_allowed};
 use kaspa_rpc_core::RpcRawBlock;
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::mas1_control::{
-    MiningDescriptor, OpenStopCase, RiskReason, SIGN_DOMAIN, StopAuthority, StopCase, StopEnrollment, StopScope, StopSignature,
+    MiningDescriptor, OpenStopCase, RiskReason, SIGN_DOMAIN, StopAuthority, StopCase, StopEnrollment, StopReason, StopScope, StopSignature,
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -85,9 +84,6 @@ pub(super) async fn exercise(
     assert_eq!(stop, if rule_wide { StopReason::RuleDisabled } else { StopReason::BftSafetyStop });
     let unrelated = MiningDescriptor { artifact: [0; 64], ..case.descriptor };
     assert!(opened.read_stop(env.chain.ctx.consensus.as_ref(), block.hash(), &rows, class_id, &unrelated).is_err());
-    let assessment = Assessment::default();
-    assert_eq!(assessment.decision(), Admission::ReviewHold);
-    assert!(!new_mining_allowed(false, assessment.decision(), &assessment, &[stop], true));
     let genesis_class = env.bundle.state.base_class_id();
     let (_, selected) = env.chain.tip_state();
     let genesis_root = selected.class(&genesis_class).unwrap().artifact_root;

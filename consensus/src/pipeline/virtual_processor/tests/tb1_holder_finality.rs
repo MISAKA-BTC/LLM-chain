@@ -4134,12 +4134,6 @@ async fn run(stable: bool, registered: bool) {
         max_leaves: if full.is_some() { 32_000_000 } else { terms.max_leaves },
         ..terms
     });
-    if let (Some(prompt), Some(terms)) = (&qf1, &qf1_terms) {
-        let mining = misaka_palw_remote::tb1_exposure::exec_input::ExecInputTerms { qf1: Some(Qf1Use::NewMining(prompt)), ..*terms };
-        assert!(
-            mining.registration_key(parent, &rounds, &owner.verification_key, 16).unwrap_err().to_string().contains("REVIEW_HOLD")
-        );
-    }
     // A separate fresh job uses the same model and funder. Its owner and
     // funder sign a later economic horizon *before* this common close.
     let long_terms = registered_quote.map(|quote| {

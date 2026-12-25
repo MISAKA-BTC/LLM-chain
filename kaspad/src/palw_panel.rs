@@ -206,11 +206,6 @@ mod palw_audit_duty;
 #[path = "palw_cert_duty.rs"]
 mod palw_cert_duty;
 
-/// ADR-0160 lane verify V1: a seat's one window root a DAA, the collector's window pool and its batch
-/// licence (node policy; dormant below `palw_capacity_batch_licence`).
-#[allow(dead_code)]
-mod batch_licence;
-
 /// RFC-0007 Part I: a seat's verification vertex — the book of leaves a round's verdicts become, the one-signature-a-round seal that is
 /// persisted before it leaves the node, and the landing check (node policy; dormant below `palw_verification_vertex_v1`).
 mod vertex;

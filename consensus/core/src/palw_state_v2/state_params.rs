@@ -2381,12 +2381,6 @@ impl PalwStateParamsV2 {
     pub fn claim_compact_v4(&self) -> Option<&crate::palw_claim_compact_v4::PalwClaimCompactFenceV4> {
         self.palw_claim_compact_v4.as_ref()
     }
-    pub fn claim_compact_v4_at(&self, daa: u64) -> Option<&crate::palw_claim_compact_v4::PalwClaimCompactPolicyV4> {
-        self.palw_claim_compact_v4
-            .as_ref()
-            .filter(|f| f.activation.is_active(daa) && self.claim_challenge_v2_at(daa).is_some())
-            .map(|f| &f.policy)
-    }
 }
 
 impl PalwStateParamsV2 {

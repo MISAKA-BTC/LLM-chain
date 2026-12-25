@@ -168,7 +168,7 @@ impl PalwKernelRouteStateV1 {
         let round: NativeRetainedV1<PalwPaidClaimRoundV3> =
             row(self, PAID_CLAIM_ROUNDS_V2, &index.target)?.ok_or_else(|| bad("staged source index target missing"))?;
         let a = self.paid_claim_enrollment_checked_v6(&round.enrollment)?;
-        self.validate_paid_round_v4(&round, &a, &*self.ledger_checked_v1()?).map_err(bad)?;
+        self.validate_paid_round_v3(&round, &a, &*self.ledger_checked_v1()?).map_err(bad)?;
         if round.id() != index.target
             || round.context.id() != *context
             || *self.rfc07_normal_source_target_checked_v4(context)? != round.target

@@ -12,7 +12,6 @@
 //! eligibility_probation_preview_v1 / _commit_v1
 //!                              REQ-ELIG-2: a Probation class's claim admitted inside the lineage / network budgets, planned with F = 0
 //!                              (`PalwBudgetPlanV1::without_final_weight_v1`) and pinned
-//! eligibility_final_weight_v1  REQ-ELIG-2/6: a pinned probation claim's Final adds no weight; the pin retires at Final / void
 //! apply_commit_eligibility_exam_v1   inner 74 (REQ-ELIG-3/4; GAP-E3: the attempt fee burned from free collateral)
 //! apply_attest_eligibility_exam_v1   inner 75 (REQ-ELIG-3)
 //! sweep_model_eligibility_v1   anchor → draw → verdict → outcome; lapse (REQ-ELIG-5); old exams retire
@@ -265,18 +264,6 @@ pub(super) fn eligibility_probation_commit_v1(
     write_row(builder, eligibility_network_key_v1(), Some(&ticket.network))?;
     write_row(builder, eligibility_probation_claim_key_v1(&claim_id.as_bytes()), Some(&ticket.pin))?;
     Ok(())
-}
-
-/// **The Final hook** (REQ-ELIG-2/6): a pinned probation claim's Final. Its weight is already 0 through its ADR-0176 reservation
-/// (planned with F = 0, [`PalwEligibilityProbationTicketV1::weightless`]) — the number every re-derivation (`bond_budget_weight_or`,
-/// `retire_claim`, the consistency check) reads back — so this returns `contribution` unchanged (which is that 0). Its Final completes
-/// the job and settles its escrow; it adds no chain-choice weight. Below the fence there are no pins.
-///
-/// The pin outlives the Final (retired when the claim leaves the state or is voided — [`sweep_model_eligibility_v1`]). Round 5 (user
-/// decision 2026-10-15): with model review abolished no pin is ever written past `palw_model_tier_v1`.
-pub(super) fn eligibility_final_weight_v1(_builder: &mut TransitionBuilder<'_>, _claim_id: &Hash64, contribution: u128) -> u128 {
-    // The contribution is the budget's F = 0 grant already (every re-derivation reads the same number); nothing is written here.
-    contribution
 }
 
 /// **Inner 74**: commit an exam. The committer is any Active bond; the attempt is counted against the class's lineage, the

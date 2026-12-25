@@ -127,7 +127,7 @@ pub fn palw_paid_claim_read_v1(
             if row.enrollment != enrollment || row.round != round {
                 return Err("paid round key/identity mismatch".into());
             }
-            route.validate_paid_round_v4(row, &a, &ledger)?;
+            route.validate_paid_round_v3(row, &a, &ledger)?;
             validate_round_clock(row, ledger.daa)?;
             for receipt in &row.receipts {
                 let seat = row
@@ -255,7 +255,7 @@ fn validate_final(
         if last.enrollment != a.enrollment.id() || last.round != plan.rounds - 1 {
             return Err("paid Final last round identity mismatch".into());
         }
-        route.validate_paid_round_v4(&last, a, ledger)?;
+        route.validate_paid_round_v3(&last, a, ledger)?;
         validate_round_clock(&last, ledger.daa)?;
         (
             NativeRetainedV1::try_from_clone_v1(last.lock.as_ref().ok_or("paid Final last round lock absent")?)

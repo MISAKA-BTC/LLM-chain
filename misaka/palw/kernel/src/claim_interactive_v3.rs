@@ -48,7 +48,10 @@ impl CompiledClaimProofPlanV3 {
         if crate::claim_compact_v1::is_compact_relation_compiler_v1(&self.compiler) {
             return Err(crate::claim_compact_v1::COMPACT_RELATION_NOT_A_V3_PLAN_V1.into());
         }
-        if !((self.version == 3 && self.compiler == full_material_compiler_v3()) || (self.version == 4 && self.compiler != [0; 64]))
+        if self.version == 4 {
+            return Err(crate::claim_paid_v2::COMPACT_V4_RETIRED_REASON.into());
+        }
+        if self.version != 3 || self.compiler != full_material_compiler_v3()
             || self.target != target
             || self.mode != mode
             || mode == InteractiveModeV1::NonInteractive
@@ -219,65 +222,6 @@ pub fn round_subject_v3(
     s.commitment_root =
         object_id(b"MISAKA/PALW/CLAIM-PROOF-STAGED-SUBJECT/V3", &(initial.commitment_root, plan.id(), s.subject_id, prior, message));
     s
-}
-
-/// V4 retains the V3 field layout but names a registered whole-native contract.
-/// The native own fence and exact registration row authenticate this constructor.
-pub fn compact_plan_v4(
-    contract: &crate::claim_compact_v1::native_v2::NativeCompactContractV2,
-    coverage: &crate::claim_compact_v1::native_v2::NativeCompactCoverageV2,
-    adversary: crate::claim_compact_v1::native_v4::CompactAdversaryBudgetV4,
-    mode: InteractiveModeV1,
-    rounds: u32,
-    maximum_material_bytes: u64,
-    maximum_stream_blocks: u64,
-) -> Result<CompiledClaimProofPlanV3, String> {
-    let plan = CompiledClaimProofPlanV3 {
-        version: 4,
-        compiler: crate::claim_compact_v1::native_v4::compact_suite_id_v4(contract, coverage, adversary),
-        target: coverage.target,
-        mode,
-        rounds,
-        maximum_material_bytes,
-        maximum_stream_blocks,
-    };
-    plan.validate(coverage.target, mode, rounds, maximum_stream_blocks)?;
-    Ok(plan)
-}
-/// Bind previous direct-check records before drawing the next audit challenge.
-/// Hashes authenticate audit history only; no validity argument is accepted.
-/// No V3 domain or byte encoding changes.
-pub fn fs_round_seed_v4(
-    plan: &CompiledClaimProofPlanV3,
-    statement: Digest,
-    policy: Digest,
-    source: &VerifiedWorkBeaconV1,
-    round: u32,
-    prior: Digest,
-    message: Digest,
-    prior_rounds: &[(Digest, Digest, Digest)],
-) -> Result<Digest, String> {
-    if plan.version != 4
-        || plan.mode != InteractiveModeV1::TranscriptBoundFiatShamir
-        || round >= plan.rounds
-        || message == [0; 64]
-        || (round == 0) != (prior == [0; 64])
-        || prior_rounds.len() != round as usize
-    {
-        return Err("compact FS round order/statement mismatch".into());
-    }
-    let mut transcript = misaka_palw_challenge::FiatShamirTranscriptV1::new(
-        object_id(b"MISAKA/PALW/CLAIM-PROOF-FS-STATEMENT/V4", &(plan.id(), statement)),
-        policy,
-        source,
-    );
-    for (message, expected, proof) in prior_rounds {
-        if *proof == [0; 64] || transcript.absorb(plan.mode, *message).map_err(|e| e.to_string())? != *expected {
-            return Err("compact FS previous material/challenge/proof missing or substituted".into());
-        }
-        transcript.absorb(plan.mode, object_id(b"MISAKA/PALW/CLAIM-PROOF-FS-POST-PROOF/V4", proof)).map_err(|e| e.to_string())?;
-    }
-    transcript.absorb(plan.mode, message).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

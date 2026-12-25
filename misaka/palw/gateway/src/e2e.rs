@@ -488,11 +488,14 @@ fn the_receipt_route_serves_the_sealed_receipt_and_adds_the_txid_the_rail_record
 }
 
 #[test]
-fn the_image_generation_route_answers_501_by_name_not_404() {
+fn removed_image_endpoint_has_no_worker_or_ledger_effect() {
     let h = Harness::new("e2e-images");
     let raw = b"POST /v1/images/generations HTTP/1.1\r\nHost: t\r\nContent-Length: 2\r\n\r\n{}".to_vec();
     let response = h.call(&raw);
-    assert_eq!(response.status(), 501, "{}", response.head);
-    assert!(response.json()["error"]["message"].as_str().unwrap().contains("generative class"));
+    assert_eq!(response.status(), 404, "{}", response.head);
+    assert!(!response.json()["error"]["message"].as_str().unwrap().contains("/v1/images"));
+    assert_eq!(h.committed_claims(), 0);
+    assert_eq!(h.traces(), 0);
+    assert_eq!(h.budget.lock().unwrap().spent_sompi, 0);
     assert_eq!(h.worker.runs(), 0);
 }
