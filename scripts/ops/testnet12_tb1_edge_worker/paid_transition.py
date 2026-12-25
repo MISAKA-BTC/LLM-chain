@@ -18,7 +18,8 @@ funding = provider.funding
 DYNAMIC = {'cut','proposal','predecessor','committee','confirmed','views','aux','model','capital','quotes','first_allocations'}
 
 
-def selected(rounds, point, peers, native, *, first=False):
+def selected(rounds, point, peers, native, *, plan):
+    first=first_window.enabled(plan)
     fleet=rounds.fleet
     require(same(fleet.fleet(synced=True),point) and same(rounds.point,point)
             and list(fleet.ids)==peers and len(set(peers))==8 and same(list(fleet.epochs),[0]*8)
@@ -167,7 +168,7 @@ class Prepare:
         def guard():
             require(self.owner.guard() is True and same(pinned,(rounds.committee,rounds.proposal)),
                     'selection changed during preparation')
-            selected(rounds,point,peers,inputs['native'],first=first)
+            selected(rounds,point,peers,inputs['native'],plan=inputs['plan'])
 
         guard()
         live=self.observe(deepcopy(point))

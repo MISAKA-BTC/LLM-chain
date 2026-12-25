@@ -238,7 +238,7 @@ class Runtime:
         o=self.owner
         require(self.role and callable(o.driver) and not o.bound and o.guard() is True
                 and o.count==0 and o.rounds.point==self.point, 'missing driver, ROLE protection or fresh request budget')
-        transition.selected(o.rounds,self.point,self.peers,self.native)
+        transition.selected(o.rounds,self.point,self.peers,self.native,plan=self.approved_plan)
 
     def _stage(self,files):
         for path,raw in files.items():

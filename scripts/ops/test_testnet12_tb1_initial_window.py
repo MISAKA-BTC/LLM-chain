@@ -125,6 +125,32 @@ class InitialWindow(TestCase):
             advance(526)
         self.assertTrue(owner.failed)
 
+    def test_inspector_rechecks_the_approved_window_before_and_after_cli(self):
+        from unittest.mock import patch
+        from testnet12_tb1_edge_worker import paid_runtime as rt
+        q = object.__new__(rt.Runtime)
+        q.role, q.native, q.point, q.peers = True, self.native, self.p, list(fixture.PEERS)
+        self.g['execWindow']['jointReadyBlock'] = fixture.h(524)
+        fleet = NS(after=self.native, ids=q.peers, epochs=[0]*8, fleet=lambda synced:self.p)
+        rounds = NS(point=self.p, fleet=fleet, committee=self.view, proposal=self.proposal,
+                    predecessor=None, generation=self.g)
+        q.owner = NS(rounds=rounds, driver=lambda:None, bound=False, count=0, guard=lambda:True)
+        q.started, q.root, q.env = 1, None, {}
+        q.approved_plan = dict(fixture.PLAN, observation=first.MODE)
+        with patch.object(rt.w.launch, '_preflight_output', return_value=b'checked') as cli:
+            self.assertEqual(q._inspect([]), b'checked')
+            def changed(*args, **kwargs):
+                fleet.epochs[-1] += 1
+                return b'stale'
+            cli.side_effect = changed
+            with self.assertRaises(ValueError):
+                q._inspect([])
+            fleet.epochs[-1] = 0
+            q.approved_plan = fixture.PLAN
+            with self.assertRaises(ValueError):
+                q._inspect([])
+            self.assertEqual(cli.call_count, 2)
+
     def test_default_scope_stays_ordinary(self):
         self.assertFalse(first.enabled(fixture.PLAN))
         with self.assertRaises(ValueError):
