@@ -2,7 +2,10 @@
 //! Every new trial pins a native economics snapshot before any offer signature.
 use super::*;
 mod template;
-use misaka_palw_remote::tb1_exposure::resident_authority::{JobTemplateV1 as Template,SignedJobTemplateV1 as SignedTemplate,ResidentJobTrialV1 as Trial};
+use misaka_palw_remote::tb1_exposure::resident_authority::{
+    authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
+    JOB_DOMAINS_V1, JOB_DOMAINS_V2, JOB_ID_DOMAIN_V1, JOB_ID_DOMAIN_V2,
+};
 use template::{TemplateV2,LocalTemplateV2};
 use kaspa_consensus_core::{
     palw_fast_final600::{
@@ -14,9 +17,6 @@ use kaspa_consensus_core::{
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use std::collections::BTreeSet;
 
-const INPUT_POLICY: &[u8] = b"MISAKA/resident-job-template/input/v1";
-const REWARD_POLICY: &[u8] = b"MISAKA/resident-job-template/reward/v1";
-const FEE_POLICY: &[u8] = b"MISAKA/resident-job-template/original-fee/v1";
 const MAX_TEMPLATE_BYTES: usize = 1 << 20;
 const MAX_TRIALS: usize = 131072;
 
@@ -93,14 +93,21 @@ impl LocalTemplate for Template {
     }
 }
 
+// Funding preflight and the signing worker must select the same single template version.
+fn read_template(root: &Path) -> io::Result<Option<(SignedTemplate, bool)>> {
+    let old = bounded_packet(&root.join("resident-job-template-v1.borsh"), MAX_TEMPLATE_BYTES)?;
+    let new = bounded_packet(&root.join("resident-job-template-v2.borsh"), MAX_TEMPLATE_BYTES)?;
+    match (old, new) {
+        (None, None) => Ok(None),
+        (Some(raw), None) => Ok(Some((borsh::from_slice(&raw)?, false))),
+        (None, Some(raw)) => Ok(Some((borsh::from_slice(&raw)?, true))),
+        (Some(_), Some(_)) => Err(bad("choose one exact resident Job template authority")),
+    }
+}
+
 pub(super) fn planned_sources(root:&Path)->io::Result<Vec<TransactionOutpoint>> {
     let mut out=misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(root)?;
-    let old=bounded_packet(&root.join("resident-job-template-v1.borsh"),MAX_TEMPLATE_BYTES)?;
-    let new=bounded_packet(&root.join("resident-job-template-v2.borsh"),MAX_TEMPLATE_BYTES)?;
-    if old.is_some()&&new.is_some(){return Err(bad("choose one exact Job source authority"));}
-    let minimal=new.is_some();
-    if let Some(raw)=new.or(old) {
-        let signed:SignedTemplate=borsh::from_slice(&raw)?;
+    if let Some((signed, minimal)) = read_template(root)? {
         let terms:Template=if minimal {
             let t=signed.minimal()?;out.extend(t.review_fee_inputs);out.push(t.review.miner_bond.0);t.base
         }else{borsh::from_slice(&signed.body)?};
@@ -246,12 +253,7 @@ impl JobSource {
         out
     }
     pub fn open(root: &Path, params: &Params, authority: &authority::Authority) -> io::Result<Option<Self>> {
-        let old = bounded_packet(&root.join("resident-job-template-v1.borsh"), MAX_TEMPLATE_BYTES)?;
-        let new = bounded_packet(&root.join("resident-job-template-v2.borsh"), MAX_TEMPLATE_BYTES)?;
-        if old.is_some() && new.is_some() { return Err(bad("choose one exact resident Job template authority")); }
-        let minimal_version = new.is_some();
-        let Some(raw) = new.or(old) else { return Ok(None); };
-        let signed: SignedTemplate = borsh::from_slice(&raw)?;
+        let Some((signed, minimal_version)) = read_template(root)? else { return Ok(None); };
         let minimal: Option<TemplateV2> = if minimal_version { Some(borsh::from_slice(&signed.body)?) } else { None };
         let terms: Template = match &minimal { Some(m) => m.base.clone(), None => borsh::from_slice(&signed.body)? };
         let count = match &minimal {
@@ -266,7 +268,7 @@ impl JobSource {
         if signed.keys[0] != terms.job.owner || signed.keys[2] != terms.original_fee.payer_key {
             return Err(bad("job template input or fee owner differs"));
         }
-        for (index, domain) in (if minimal_version { template::DOMAINS_V2 } else { [INPUT_POLICY, REWARD_POLICY, FEE_POLICY] }).into_iter().enumerate() {
+        for (index, domain) in (if minimal_version { JOB_DOMAINS_V2 } else { JOB_DOMAINS_V1 }).into_iter().enumerate() {
             ml_dsa_87::portable::verify(
                 &MLDSA87VerificationKey::new(signed.keys[index]),
                 &signed.body,
@@ -275,8 +277,8 @@ impl JobSource {
             )
             .map_err(|_| bad("invalid job template owner signature"))?;
         }
-        let domain: &[u8] = if minimal_version { b"MISAKA/resident-job-template/v2" } else { b"MISAKA/resident-job-template/v1" };
-        let id = digest(&[domain, &signed.body].concat());
+        let domain: &[u8] = if minimal_version { JOB_ID_DOMAIN_V2 } else { JOB_ID_DOMAIN_V1 };
+        let id = authority_id(domain, &signed.body);
         retain_once(root, "resident-job-template-authority", id.as_byte_slice())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),

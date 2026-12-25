@@ -9,7 +9,10 @@ use kaspa_consensus_core::{
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
-use misaka_palw_remote::tb1_exposure::resident_authority::{CycleWorkerPolicyTermsV1 as Terms,SignedCycleWorkerPolicyV1 as Signed, SignedReviewRandomnessV2 as ReviewPermitV2};
+use misaka_palw_remote::tb1_exposure::resident_authority::{
+    authority_id, CycleWorkerPolicyTermsV1 as Terms, SignedCycleWorkerPolicyV1 as Signed,
+    SignedReviewRandomnessV2 as ReviewPermitV2, REVIEW_RANDOMNESS_DOMAIN as REVIEW_DOMAIN, WORKER_POLICY_DOMAIN as DOMAIN,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -17,9 +20,6 @@ use std::{
 };
 #[cfg(test)]
 use misaka_palw_remote::tb1_exposure::resident_authority::ReviewRandomnessTermsV2 as ReviewPermitTermsV2;
-const DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/resident-worker-policy/v1";
-const MAX_ACTIONS: usize = 131072;
-const REVIEW_DOMAIN:&[u8]=b"MISAKA/PALW/MinimalGC2/randomness-worker-policy/v2";
 fn read_review_permit(root:&Path,base:&Terms,id:Hash64,key:&MLDSA87VerificationKey)->io::Result<Vec<u8>>{
     let Some(raw)=bounded_packet(&root.join("fast-review-randomness-policy-v2.json"),16384)? else{return Ok(Vec::new())};
     let permit:ReviewPermitV2=serde_json::from_slice(&raw)?;let t=&permit.terms;
@@ -84,25 +84,11 @@ trait LocalWorkerTerms { fn validate(&self,params:&Params,key:&MLDSA87Verificati
 impl LocalWorkerTerms for Terms {
     fn validate(&self, params: &Params, key: &MLDSA87VerificationKey) -> io::Result<()> {
         self.check_finite()?;
-        if self.version != 1
-            || self.genesis != params.genesis.hash
+        if self.genesis != params.genesis.hash
             || self.consensus_params != params.consensus_params_id()
             || self.consensus_schedule != params.consensus_schedule_id()
             || params.palw_fast_final600.map(|p| p.id()) != Some(self.profile)
             || self.holder != kaspa_hashes::blake2b_512_address_payload(key.as_ref())
-            || self.not_before_daa >= self.expires_daa
-            || self.expires_daa > self.drain_until_daa
-            || self.drain_until_daa == u64::MAX
-            || self.first_sequence >= self.end_sequence_exclusive
-            || self.end_sequence_exclusive - self.first_sequence > 1120
-            || !(1..=256).contains(&self.maximum_leases)
-            || !(1..=16384).contains(&self.maximum_rounds)
-            || self.maximum_actions == 0
-            || self.maximum_actions as usize > MAX_ACTIONS
-            || self.maximum_signed_bytes == 0
-            || self.maximum_private_bytes == 0
-            || !(1..=5).contains(&self.maximum_private_attempts_per_route)
-            || !(1..=256).contains(&self.maximum_pending_packets)
         {
             return Err(bad("invalid finite resident cycle authority"));
         }
@@ -126,7 +112,7 @@ impl Authority {
         let message = borsh::to_vec(&signed.terms)?;
         ml_dsa_87::portable::verify(key, &message, DOMAIN, &MLDSA87Signature::new(hex::<4627>(&signed.signature_hex)?))
             .map_err(|_| bad("resident cycle policy signature invalid"))?;
-        let id = digest(&[DOMAIN, &message].concat());
+        let id = authority_id(DOMAIN, &message);
         retain_once(root, "fast-cycle-authority", id.as_byte_slice())?;
         let review_purposes=read_review_permit(root,&signed.terms,id,key)?;
         let mut out =
@@ -269,18 +255,26 @@ impl Authority {
     }
     // Existence alone never permits signing. A recovery reader still has
     // to match check_job_reservation against the complete frozen message.
+    fn job_id(template: Hash64, ordinal: u64) -> io::Result<Hash64> {
+        Ok(digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, ordinal))?))
+    }
+
+    // Both fresh reservations and replay must bind the same message and charge all three signatures.
+    fn job_action(template: Hash64, ordinal: u64, message: &[u8]) -> io::Result<Action> {
+        let id = Self::job_id(template, ordinal)?;
+        let signed_bytes = (message.len() as u64).checked_add(3 * 4627).ok_or_else(|| bad("job signature byte overflow"))?;
+        Ok(Action { id, binding: digest(message), signed_bytes, private_bytes: 0 })
+    }
+
     pub(super) fn has_job_action(&self, template: Hash64, ordinal: u64) -> io::Result<bool> {
-        let id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, ordinal))?);
-        Ok(self.actions.contains_key(&id))
+        Ok(self.actions.contains_key(&Self::job_id(template, ordinal)?))
     }
     pub(super) fn check_job_reservation(&self,template:Hash64,ordinal:u64,sequence:u64,message:&[u8])->io::Result<()> {
         if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
             return Err(bad("retained Job leaves original sequence authority"));
         }
-        let id=digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(),template,ordinal))?);
-        let signed_bytes=(message.len() as u64).checked_add(3*4627).ok_or_else(||bad("Job signing bytes overflow"))?;
-        let expected=Action{id,binding:digest(message),signed_bytes,private_bytes:0};
-        if self.actions.get(&id)!=Some(&expected){return Err(bad("SigningStateUncertain: retained Job lacks its exact original action reservation"));}
+        let expected = Self::job_action(template, ordinal, message)?;
+        if self.actions.get(&expected.id)!=Some(&expected){return Err(bad("SigningStateUncertain: retained Job lacks its exact original action reservation"));}
         Ok(())
     }
     pub(super) fn job(
@@ -295,9 +289,7 @@ impl Authority {
         if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
             return Err(bad("job signature leaves finite resident sequence authority"));
         }
-        let id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, ordinal))?);
-        let signed_bytes = (message.len() as u64).checked_add(3 * 4627).ok_or_else(|| bad("job signature byte overflow"))?;
-        self.reserve(root, daa, Action { id, binding: digest(message), signed_bytes, private_bytes: 0 })
+        self.reserve(root, daa, Self::job_action(template, ordinal, message)?)
     }
     pub fn packet(&mut self, root: &Path, daa: u64, round: Hash64, name: &str, message: &[u8]) -> io::Result<()> {
         if !self.rounds.iter().any(|r| r.round == round) && !self.review_rounds.iter().any(|r| r.duty.round == round) {
@@ -333,6 +325,13 @@ mod purpose_tests{
         assert!(!a.has_job_action(template, 0).unwrap());
         a.job(root.path(),5,template,0,1,message).unwrap();
         assert!(a.has_job_action(template, 0).unwrap());
+        let original_id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, 0u64)).unwrap());
+        assert_eq!(a.actions[&original_id].binding, digest(message));
+        assert_eq!(a.signed_bytes, message.len() as u64 + 3 * 4627);
+        for outside in [0, 4] {
+            assert!(a.check_job_reservation(template, 0, outside, message).is_err());
+            assert!(a.job(root.path(), 5, template, 0, outside, message).is_err());
+        }
         assert!(!a.has_job_action(template, 1).unwrap());
         let row_name=root.path().join(format!("fast-cycle-action-{}-0",a.id));let raw=std::fs::read(&row_name).unwrap();
         let keys:[ml_dsa_87::MLDSA87KeyPair;3]=std::array::from_fn(|i|ml_dsa_87::generate_key_pair([30+i as u8;32]));

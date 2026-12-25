@@ -32,6 +32,12 @@
 - 同版でRFC-0020の `consensus/core/examples/tb1-direct-round.rs` を検証。合意コアの変更がないことを確認してevm02のライブラリを再使用し、単体3件合格。第102回の開示が2件で証明書が成立せず、第103回で新しい資料が受理され、古い資料が拒否された。CLIの0、103、1000000、30744573456181回は順に86、65、64、64 msで `prior_rounds=0`。範囲外・引数不正5件は終了2。手順、リンク入力、出力は `../evidence/round01` の `link.py`、`link.json`、`run.py`、`results.jsonl`。合成試験で `ledger_verified=false`。実ノードの独立回、自然選出、役務交代、無人継続は未実証。
 - 本worktreeから `shasum -a 256 -c ../evidence/round01/files.sha256` でevm01、evm02、interop01、round01の記録を照合できる。保存点の旧manifestは別に維持。
 
+### 2026-12-26 TB1とJobの共通化
+
+- 基点 `201220738d`。通常holderの `fast_cycle/leases.rs` と `authority.rs` は `resident_authority.rs` の有限な署名・金額・通信上限を共有する。ノードはgenesis、profile、合意設定・日程、worker本人、隔離版の利用可否を引き続き検査する。旧契約と独立回で署名domainを区別し、両版ともBorsh寸法、交換予算、原期限を試験する。
+- `jobs.rs` で原資の事前保護と通常起動が同じJobテンプレート選択を通る。2版の混載は拒否。新規Jobと再開時は `authority.rs` で元のtemplate・ordinalから同じID、本文拘束、3署名分の予約を算出し、保存済みactionとの完全一致、再課金なし、期間外拒否を確認する。
+- 6ファイルの独立静的レビューでは指摘なし。旧digest本体と子モジュール参照は主担当が追加照合。Macのkaspadライブラリ試験は `../evidence/lease01` に固定版、条件、終了値、使用量を保存する。再開後の実台帳・役務・決済とLinux版は未確認。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

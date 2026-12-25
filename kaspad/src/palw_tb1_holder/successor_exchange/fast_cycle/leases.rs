@@ -2,19 +2,16 @@
 //! This is part of the ordinary holder; native ROLE and the existing eight
 //! CycleLeaseV1 signatures remain the only authority for a new lease.
 use super::*;
-use kaspa_consensus_core::{
-    palw_fast_final600::{cycle::{self, CycleLeaseV1, PreparationPhasesV1}, PREPARED_CYCLES_AHEAD},
-    palw_tb1::stage_capacity::Resources,
-};
+use kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1;
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
-use misaka_palw_remote::tb1_exposure::resident_authority::{CycleLeasePolicyTermsV1 as Terms,SignedCycleLeasePolicyV1 as SignedPolicy};
+use misaka_palw_remote::tb1_exposure::resident_authority::{
+    authority_id, CycleLeasePolicyTermsV1 as Terms, SignedCycleLeasePolicyV1 as SignedPolicy,
+    CYCLE_LEASE_ID_DOMAIN, CYCLE_LEASE_OWNER_DOMAIN as OWNER_POLICY, CYCLE_LEASE_WORKER_DOMAIN as WORKER_POLICY,
+};
 mod native;
 mod exchange;
 pub(super) const TAG: &[u8; 4] = b"FCL2";
-const OWNER_POLICY: &[u8] = b"MISAKA/resident-cycle-lease-policy/owner/v1";
-const WORKER_POLICY: &[u8] = b"MISAKA/resident-cycle-lease-policy/worker/v1";
-const MAX_LEASES: u16 = 256;
-const MAX_CONSENT: usize = CycleLeaseV1::WIRE_BYTES + 1 + 2 * 4627;
+const MAX_CONSENT: usize = Terms::CONSENT_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Attempt { lease: CycleLeaseV1, seat: u8 }
@@ -53,22 +50,9 @@ impl LocalLeaseTerms for Terms {
         if !(self.version==1 || (self.version==CycleLeaseV1::INDEPENDENT && params.is_paid_devnet())) || self.genesis!=params.genesis.hash || self.profile!=profile.id()
             || self.consensus_params!=params.consensus_params_id() || self.consensus_schedule!=params.consensus_schedule_id()
             || self.worker!=key_id(worker.as_slice())
-            || [self.owner,self.initial_assignment,self.initial_authority].contains(&Hash64::default())
-            || self.not_before_daa>=self.expires_daa || self.expires_daa>self.drain_until_daa || self.drain_until_daa==u64::MAX
-            || self.first_sequence>=self.end_sequence_exclusive || self.cycles_per_lease==0
-            || self.cycles_per_lease>cycle::MAX_LEASE_CYCLES || self.maximum_leases==0 || self.maximum_leases>MAX_LEASES
-            || self.maximum_successor_generations>=MAX_LEASES || self.per_seat_exposure_sompi==0
-            || self.maximum_exchange_attempts_per_peer==0 || self.maximum_exchange_attempts_per_peer>20
-            || u64::from(self.maximum_leases).checked_mul(3).and_then(|n|n.checked_mul(u64::from(self.maximum_exchange_attempts_per_peer)))
-                .and_then(|n|n.checked_mul(2*(MAX_CONSENT as u64+8))).is_none_or(|n|n>self.maximum_exchange_bytes)
-            || self.per_seat_exposure_sompi.checked_mul(u64::from(self.maximum_leases))
-                .is_none_or(|n|n>self.maximum_total_exposure_sompi)
-            || self.resources.0.contains(&0) || self.coverage_until_ms==0 || self.coverage_until_ms==u64::MAX
-            || self.maximum_service_until_daa==0 || self.maximum_service_until_daa>=self.maximum_evidence_until_daa
-            || self.maximum_evidence_until_daa==u64::MAX {
+        {
             return Err(bad("invalid finite owner and worker lease authority"));
         }
-        self.phases.validate().map_err(bad)?;
         Ok(())
     }
     fn time(&self,daa:u64,fresh:bool)->io::Result<()> {
@@ -100,7 +84,7 @@ impl LeaseSource {
             ml_dsa_87::portable::verify(key,&body,domain,&MLDSA87Signature::new(hex::<4627>(proof)?))
                 .map_err(|_|bad("invalid owner or worker finite lease policy signature"))?;
         }
-        let id=digest(&[b"MISAKA/resident-cycle-lease-policy/v1".as_slice(),body.as_slice()].concat());
+        let id=authority_id(CYCLE_LEASE_ID_DOMAIN, &body);
         retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
         let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-cycle-owner-87.seed"))?);
         if owner.verification_key.as_slice()!=owner_public.as_slice() {return Err(bad("lease runtime key differs from its explicit owner"));}

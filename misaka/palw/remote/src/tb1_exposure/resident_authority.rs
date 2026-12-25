@@ -18,6 +18,7 @@ pub const CYCLE_LEASE_WORKER_DOMAIN:&[u8]=b"MISAKA/resident-cycle-lease-policy/w
 pub const CYCLE_LEASE_ID_DOMAIN:&[u8]=b"MISAKA/resident-cycle-lease-policy/v1";
 pub const JOB_DOMAINS_V1:[&[u8];3]=[b"MISAKA/resident-job-template/input/v1",b"MISAKA/resident-job-template/reward/v1",b"MISAKA/resident-job-template/original-fee/v1"];
 pub const JOB_DOMAINS_V2:[&[u8];3]=[b"MISAKA/resident-job-template/input/v2",b"MISAKA/resident-job-template/reward/v2",b"MISAKA/resident-job-template/original-and-review-fees/v2"];
+pub const JOB_ID_DOMAIN_V1:&[u8]=b"MISAKA/resident-job-template/v1";
 pub const JOB_ID_DOMAIN_V2:&[u8]=b"MISAKA/resident-job-template/v2";
 pub const WORKER_POLICY_DOMAIN:&[u8]=b"MISAKA/PALW/FastFinal600/resident-worker-policy/v1";
 pub const REVIEW_RANDOMNESS_DOMAIN:&[u8]=b"MISAKA/PALW/MinimalGC2/randomness-worker-policy/v2";
@@ -219,8 +220,10 @@ pub struct SignedCycleWorkerPolicyV1 {
 }
 
 impl CycleLeasePolicyTermsV1 {
+    /// Borsh lease, seat index, owner signature and worker signature, without framing.
+    pub const CONSENT_BYTES: usize = CycleLeaseV1::WIRE_BYTES + 1 + 2 * 4627;
+
     pub fn check_finite(&self)->io::Result<()> {
-        const CONSENT:u64=CycleLeaseV1::WIRE_BYTES as u64+1+2*4627;
         if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
             ||self.not_before_daa>=self.expires_daa||self.expires_daa>self.drain_until_daa||self.drain_until_daa==u64::MAX
             ||self.first_sequence>=self.end_sequence_exclusive||self.end_sequence_exclusive==u64::MAX
@@ -228,7 +231,7 @@ impl CycleLeasePolicyTermsV1 {
             ||self.maximum_leases==0||self.maximum_leases>256||self.maximum_successor_generations>=256
             ||self.maximum_exchange_attempts_per_peer==0||self.maximum_exchange_attempts_per_peer>20
             ||u64::from(self.maximum_leases).checked_mul(3).and_then(|n|n.checked_mul(u64::from(self.maximum_exchange_attempts_per_peer)))
-                .and_then(|n|n.checked_mul(2*(CONSENT+8))).is_none_or(|n|n>self.maximum_exchange_bytes)
+                .and_then(|n|n.checked_mul(2*(Self::CONSENT_BYTES as u64+8))).is_none_or(|n|n>self.maximum_exchange_bytes)
             ||self.per_seat_exposure_sompi==0||self.per_seat_exposure_sompi.checked_mul(u64::from(self.maximum_leases)).is_none_or(|n|n>self.maximum_total_exposure_sompi)
             ||self.resources.0.contains(&0)||self.coverage_until_ms==0||self.coverage_until_ms==u64::MAX
             ||self.maximum_service_until_daa==0||self.maximum_service_until_daa>=self.maximum_evidence_until_daa||self.maximum_evidence_until_daa==u64::MAX {

@@ -1,4 +1,8 @@
 use super::*;
+use kaspa_consensus_core::{
+    palw_fast_final600::cycle::{self, PreparationPhasesV1},
+    palw_tb1::stage_capacity::Resources,
+};
 fn terms()->Terms {
     let h=Hash64::from_u64_word;
     Terms{version:1,genesis:h(1),consensus_params:Default::default(),consensus_schedule:Default::default(),
@@ -12,7 +16,7 @@ fn terms()->Terms {
 }
 fn attempt(t:&Terms,assignment:u64)->Attempt {
     let h=Hash64::from_u64_word;
-    let mut lease=CycleLeaseV1{version:1,network:h(9),profile:t.profile,source_anchor:h(10),role_assignment:h(assignment),
+    let mut lease=CycleLeaseV1{version:t.version,network:h(9),profile:t.profile,source_anchor:h(10),role_assignment:h(assignment),
         role_epoch:0,first_sequence:4,end_sequence_exclusive:8,operational_keys:[h(11),h(12),h(13),h(14)],
         funding_intent:Default::default(),capacity_reservation:Default::default(),resources:t.resources,
         per_seat_exposure_sompi:t.per_seat_exposure_sompi,phases:t.phases,original_service_until_exclusive_daa:100,
@@ -56,4 +60,53 @@ fn peer_consent_binds_both_native_keys_to_the_exact_lease_and_seat() {
     assert!(native::verify_seat(&wrong,&context).is_err());
     let mut wrong=proof;wrong.owner_signature=wrong.worker_signature;
     assert!(native::verify_seat(&wrong,&context).is_err());
+}
+
+#[test]
+fn consent_frame_and_exchange_budget_match_both_lease_versions() {
+    for version in [1, CycleLeaseV1::INDEPENDENT] {
+        let mut t = terms();
+        t.version = version;
+        let consent = Consent { attempt: attempt(&t, 50), owner_signature: [0; 4627], worker_signature: [0; 4627] };
+        let bytes = borsh::to_vec(&consent).unwrap().len();
+        assert_eq!(bytes, MAX_CONSENT);
+        let exact = 2 * 3 * 2 * 2 * (bytes as u64 + 8);
+        for budget in [exact + 1, exact] {
+            t.maximum_exchange_bytes = budget;
+            t.check_finite().unwrap();
+        }
+        t.maximum_exchange_bytes = exact - 1;
+        assert!(t.check_finite().is_err());
+        t.maximum_exchange_bytes = exact;
+        t.maximum_total_exposure_sompi -= 1;
+        assert!(t.check_finite().is_err());
+        t.maximum_total_exposure_sompi += 1;
+        t.drain_until_daa = u64::MAX;
+        assert!(t.check_finite().is_err());
+    }
+}
+
+#[test]
+fn independent_consent_requires_both_v2_domains_for_the_same_message() {
+    let owner = ml_dsa_87::generate_key_pair([41; 32]);
+    let worker = ml_dsa_87::generate_key_pair([42; 32]);
+    let context = native::Context {
+        daa: 5,
+        owners: [*owner.verification_key.as_ref(); 4],
+        workers: [*worker.verification_key.as_ref(); 4],
+    };
+    let mut t = terms();
+    t.version = CycleLeaseV1::INDEPENDENT;
+    let a = attempt(&t, 50);
+    let message = a.lease.message();
+    let signed = |owner_domain: &[u8], worker_domain: &[u8]| Consent {
+        attempt: a.clone(),
+        owner_signature: *ml_dsa_87::sign(&owner.signing_key, &message, owner_domain, [0; 32]).unwrap().as_ref(),
+        worker_signature: *ml_dsa_87::sign(&worker.signing_key, &message, worker_domain, [0; 32]).unwrap().as_ref(),
+    };
+    let owner_v2 = b"MISAKA/PALW/TB1/independent/owner/v2";
+    let worker_v2 = b"MISAKA/PALW/TB1/independent/worker/v2";
+    native::verify_seat(&signed(owner_v2, worker_v2), &context).unwrap();
+    assert!(native::verify_seat(&signed(cycle::OWNER_DOMAIN, worker_v2), &context).is_err());
+    assert!(native::verify_seat(&signed(owner_v2, cycle::WORKER_DOMAIN), &context).is_err());
 }

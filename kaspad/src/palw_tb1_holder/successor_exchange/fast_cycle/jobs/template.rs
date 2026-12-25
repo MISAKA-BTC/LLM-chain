@@ -2,11 +2,6 @@
 //! The v1 template keeps its exact lease and never gains these permissions.
 use super::*;
 pub(super) use misaka_palw_remote::tb1_exposure::resident_authority::JobTemplateV2 as TemplateV2;
-pub(super) const DOMAINS_V2: [&[u8]; 3] = [
-    b"MISAKA/resident-job-template/input/v2",
-    b"MISAKA/resident-job-template/reward/v2",
-    b"MISAKA/resident-job-template/original-and-review-fees/v2",
-];
 pub(super) trait LocalTemplateV2 {
     fn validate(&self,params:&Params,authority:&authority::Authority)->io::Result<usize>;
 }
@@ -40,11 +35,29 @@ impl LocalTemplateV2 for TemplateV2 {
 mod tests {
     use super::*;
     #[test]
+    fn funding_and_worker_choose_only_one_template() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let old = dir.join("resident-job-template-v1.borsh");
+        let new = dir.join("resident-job-template-v2.borsh");
+        assert!(read_template(dir).unwrap().is_none());
+        let packet = SignedTemplate { body: vec![1, 2], keys: [[0; 2592]; 3], signatures: [[0; 4627]; 3] };
+        std::fs::write(&old, borsh::to_vec(&packet).unwrap()).unwrap();
+        assert!(!read_template(dir).unwrap().unwrap().1);
+        std::fs::write(&new, borsh::to_vec(&packet).unwrap()).unwrap();
+        assert!(read_template(dir).is_err());
+        std::fs::remove_file(&old).unwrap();
+        assert!(read_template(dir).unwrap().unwrap().1);
+        std::fs::write(&new, [0u8; 3]).unwrap();
+        assert!(read_template(dir).is_err());
+    }
+
+    #[test]
     fn minimal_job_consent_never_reuses_the_legacy_template_domains() {
-        for (new, old) in DOMAINS_V2.iter().zip([INPUT_POLICY, REWARD_POLICY, FEE_POLICY]) {
+        for (new, old) in JOB_DOMAINS_V2.iter().zip(JOB_DOMAINS_V1) {
             assert_ne!(*new, old);
         }
-        assert_ne!(DOMAINS_V2[0], DOMAINS_V2[1]);
-        assert_ne!(DOMAINS_V2[1], DOMAINS_V2[2]);
+        assert_ne!(JOB_DOMAINS_V2[0], JOB_DOMAINS_V2[1]);
+        assert_ne!(JOB_DOMAINS_V2[1], JOB_DOMAINS_V2[2]);
     }
 }
