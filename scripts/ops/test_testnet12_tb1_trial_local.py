@@ -48,7 +48,12 @@ class TrialLocal(TestCase):
         self.enterContext(patch.object(local, 'free_ports'))
         self.enterContext(patch.object(local.shutil, 'disk_usage', return_value=SimpleNamespace(free=12 << 30)))
 
-    def generate(self, root, smollm2, short_court):
+    def generate(self, root, smollm2, short_court, *, deferred_listing=False):
+        if deferred_listing:
+            from testnet12_tb1_edge_model_gate import SMOL, INVENTORY
+            self.wire = b'MSKPDV09' + self.wire[8:]
+            self.before.update(manifestSha256=sha256(self.wire).hexdigest(),
+                               deferredListing=dict(model=SMOL,artifact=INVENTORY))
         self.assertTrue(smollm2 and not short_court)
         self.assertEqual(len(list(root.glob('node-*/keys'))), 4)
         local.retained(root/'paid-genesis-v2.borsh', self.wire)
@@ -63,6 +68,10 @@ class TrialLocal(TestCase):
             return local.canonical(self.before)
         self.assertEqual(cmd[6], '--tb1-generation-rules')
         rules = local.decode(Path(cmd[7]).read_bytes())
+        activation = {}
+        if 'tb1' in rules:
+            activation['firstExecV4Daa'] = rules['first_exec_v4_daa']
+            rules = rules['tb1']
         self.assertEqual(rules['activation_daa'], 141)
         if len(cmd) > 9:
             self.assertEqual(cmd[9], '--tb1-edge-preview')
@@ -73,11 +82,11 @@ class TrialLocal(TestCase):
             extra = dict(tb1EdgePreview=dict(demand=demand, edge_commitments=ids, follow_plan=plan))
         else:
             extra = {}
-        binding = dict(rules=rules, inputSha256=cmd[8], id=local.isolated.isolated_id(rules))
+        binding = dict(rules=rules, inputSha256=cmd[8], id=local.isolated.isolated_id(rules), **activation)
         return local.canonical(dict(self.before, tb1Generation=binding, **extra,
                                     consensusParamsId='06'*32, consensusScheduleId='07'*32))
 
-    def test_edge_preparation_reopens_the_same_holder_templates(self):
+    def edge_fixture(self):
         import struct
         from test_testnet12_tb1_edge_booking import fixture
         args = fixture()
@@ -88,6 +97,19 @@ class TrialLocal(TestCase):
                     follow_plan=struct.pack('<8s37Q', b'TB1FPL01', 7, *windows).hex())
         path = self.work/'edge.json'
         path.write_bytes(local.canonical(spec))
+        return args, services, spec, path
+
+    def test_first_exec_uses_distinct_genesis_before_market_open(self):
+        *_, path = self.edge_fixture()
+        local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
+        _, wire, installed = local.load_session(self.root)
+        self.assertEqual(wire[:8], b'MSKPDV09')
+        self.assertEqual(installed['tb1Generation']['firstExecV4Daa'], 142)
+        self.assertIn('deferredListing', installed)
+
+    def test_edge_preparation_reopens_the_same_holder_templates(self):
+        import struct
+        args, services, spec, path = self.edge_fixture()
         local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path)
         _, _, installed = local.load_session(self.root)
         self.assertEqual(self.native.call_count, 4)
