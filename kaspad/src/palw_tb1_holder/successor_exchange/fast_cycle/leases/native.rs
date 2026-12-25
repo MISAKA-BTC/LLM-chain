@@ -10,8 +10,8 @@ pub(super) fn verify_seat(proof:&Consent,context:&Context)->io::Result<()> {
     let seat=usize::from(proof.attempt.seat);
     if seat>=4 {return Err(bad("lease consent seat is out of range"));}
     let message=proof.attempt.lease.message();
-    for(key,domain,signature)in[(context.owners[seat],cycle::OWNER_DOMAIN,proof.owner_signature),
-        (context.workers[seat],cycle::WORKER_DOMAIN,proof.worker_signature)] {
+    for(key,domain,signature)in[(context.owners[seat],proof.attempt.lease.owner_domain(),proof.owner_signature),
+        (context.workers[seat],proof.attempt.lease.worker_domain(),proof.worker_signature)] {
         ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(key),&message,domain,&MLDSA87Signature::new(signature))
             .map_err(|_|bad("lease consent is not from the native owner and operational key"))?;
     }Ok(())

@@ -6837,3 +6837,64 @@ G14選出席の一時ファイル生成でENOENT。3候補とも出力ファイ�
 #### 初回Final後の再検証（2026-12-26 JST）
 
 RFC-0008・0020の初回判定は1件目の有償Jobの選出席による完全再実行と承認、同一ClaimのFinal受理で確定する。再検証では[保全済みの6保存点と同じ選択点の合意・会計記録](docs/maintenance/t12-first-final-20261226.md#post-final)から開始する。検査コードcce92f6aa6、既存隔離版cada652405。8台の停止DB複製の復元、3台のgenesis同期、4台のFinal保存行の照合に成功した。実reorg、稼働再開、継続運転の受賞・成熟・決済、後継Jobと世代交代、公開4台でのFinalは別個に判定する。
+
+## 2026-12-25　TB1独立ラウンドの直接検査
+
+- 起点 48f4d1ddf5、専用枝 codex/tb1-independent-rounds。[設計](docs/rfc/0006-tb1-randomness-and-release.md#independent-rounds)と[受入条件](docs/rfc/0020-devnet-release-and-migration.md#tb1-direct-round)。既存のFastFinal600部品を利用する合成試験。公開・隔離ノードの起動条件、合意コード、原期限に変更なし。
+- 完全checkoutでの再現コマンドは `cargo test --locked -p kaspa-consensus-core --example tb1-direct-round` と `cargo run --locked -p kaspa-consensus-core --example tb1-direct-round -- 1000000`。この作業ではCargo再ビルドを避け、cada652405の既存Macライブラリを使用。起点までRustとCargoの差分なし。rustc 1.93.0で例とテストのみをリンク。証跡は隣接の `../tb1-direct-evidence/{check.py,manifest.json,tests.log,bench.py,bench.log,sample.json}`。
+- テスト3件合格。通番範囲、先行回なしの直接検査、102で公開2席に制限し同じ鍵構成の103を独立に復元。EXECとPANELで各4通りの3席復元、各6通りの2席未成立、誤用途・重複・不正署名・別freezeを検査。CLI不正入力5件は終了2。
+- Mac arm64、各10プロセス、順序を混ぜて起動込みの中央値は第1回40.816 ms、第7回39.063 ms、第100万回39.023 ms。所要時間にコンパイル・実ネットワークは含まない。先行回0。実際の任期権限・公開時刻は合成試験の対象外。
+- 未実施は新profileの選択台帳への接続、先読みの容量・原資の原子受付、保存点A〜H、複数ノードの障害・再編・継続運転、独立審査、発効。稼働中の会期に差分を適用しない。
+
+2026-12-25 paid05（48f4d1ddf5、実行物cada652405）初回Joint Ready Blue 525、DAA 262。provider起動前の固定間隔検査を元の承認済み期限285・619で修正。通常316維持。8台終了0、worker起動0、Claim・G14・Final未達。resume8/paid05/{paid05.log,replay.json,reg.log}。
+
+### 2026-12-25　独立ラウンドの通常入口（隔離候補）
+
+84d12415b0 の直接検査から、RFC-0006 の隔離用対応へ移行。T01 任期の署名と先行準備は resident_authority → fast_cycle → fast_vss::advance → fast_worker、T03 受付は jobs → fast_job_window → project_offer → bind、T05 復元は fast_jobs/validation と fast_vss/validation。EXECは collection → execution、PANELは Original → review → release → minimal_review_randomness。既存の費用・Court保護、役務のサービス・証拠期限を維持。第103回への飛越、旧署名domain、境界、重複、空Job、復元とundoを含む回帰を実施。T07分散運転、T08公開、T10独立審査は別判定。証跡は隣接 evidence/independent* に固定する。
+
+#### 独立回の予約・再開の再検証
+
+967cebb00d の隔離互換確認では Blue 83 / DAA 41 で既存4台の再起動と新規4台が同一点、PALW・UTXO・配賦一致、全台終了0。証跡は ../evidence/compat-ir/restart-diagnostic。既存契約の空の会期に限定し、独立回の分散成立とは分ける。拡張回帰でFinal観測の識別子後半の取りこぼし3件を検出したため、全64バイトで観測する。
+
+次の固定版でT01は第100万回への直接遷移とundo、署名付き第102回の片側未成立と第103回の両Ready、4プロセスの局所VSS交換を検査。T03では既存Job・reviewを先に処理し、未到着packetを各用途 public 80、Ready 16 の上限まで予約、終了時は実保持量だけを課す。PANELは初回可能点で同じOriginalに一度だけ固定。残件は採択済み隔離profile・役務署名による実ノード分散検証と有償Claimから決済・後継まで。未発効。
+
+### 2026-12-25　独立ラウンド隔離候補の証跡
+
+固定した運転用sourceは `cd4b2796988127e2eab9d98e37d4c2734767d925`。正本はRFC-0006・ADR-0006の未発効の隔離比較とRFC-0020。PLANS記載の既存有償会期とは別。非公開のローカル証跡はこのworktreeの親から `evidence/independent-cd4b279698/` を参照。Agent Graphの継続記録は同所 `graph.jsonl`、設定・原点・SHA256・同一点・測定記録は `manifest.json`、ツールとノードの区別は `native/output.json`。履歴は `resume8/paid05/graph.jsonl` から継承した。
+
+- T01。通常の選択状態のfixtureで第100万回の直接開始とundo、102片側失敗から103両Ready、同一点・期限・重複・改変拒否。別の4プロセスで3/4公開、2/4停止、遅着拒否と各用途の一致を確認。初期役務は試験用、通信はローカル。実台帳の新契約受理、実時間の遅延・再編や連続運転は未実証。
+- T02・T03。旧版restart、原期限と保護枠、予約残量、Job受付窓を検査。失効全世代からの再授権、実有償Jobの原子受付と終了後の解放は未達。
+- T04〜T06・T09。統合703、拡張199、決済246、保存済みT12のオフライン再生6、別途genesis・移行・資源検査。フィルタ別の重複があり件数は合算しない。市場の独立負荷2件は未実施。追加249件中3件で従来の報酬検査が203行で中断。主試験モジュールで区切り、分割後のコードと難易度設定2箇所を検査する変更を試験専用版で別途確認する。ノードとCLIは上記固定版を維持。
+- 実ノードT05。devnet-1 private clock、既存MSKPDV09、無支出。4台の再起動と新規4台で選択点・PALW・UTXO・配賦を確認。停止記録は `../evidence/compat-ir2/stopped.json` と `../evidence/compat-ir2/restart-diagnostic/stopped.json`。このDBは互換診断用に保全し署名会期へ転用しない。
+- T07・T08・T10・T11。MinimalGC2の採択済み隔離descriptor、実親と一致するP2・bootstrap、4席のowner・workerによる版2の任期同意、固定版独立監査が必要。既存有償workerは別版を固定している。署名・有償運転の前に新しい専用会期で再検査。実Claim、G14、該当GC2、Final・自然受賞・成熟・決済・後継は未計測。公開発効、配布版、公開4台の照合は未実施。
+- 復帰手順。未配備なので公開側は切替不要。元の会期別DB・契約・署名journalを混ぜない。再現時は上記commitとlock・toolchain・埋込commit・digestを照合し、別の隔離genesis・専用鍵を使う。既存契約は原受付版で再生し、未発効の版2を旧DBへ持ち込まない。
+
+#### 2026-12-25　監査差戻しとOriginal手数料の契約照合
+
+3759eb5951 の追加回帰は248件成功、専用子プロセス1件除外。cd4b279698 の読み取り専用監査で、独立回で異なる任期の親と凍結キューの親をOriginal見積時に常に同一とみなす不一致を発見。この版は有償候補として保留。見積・署名準備・再読で使うfunding::quoteを登録済みの版別照合に集約し、funding indexから得るJob IDとslotを照合。T03・T05として実行版と旧版で元の親、登録集合、資金予約、役務世代、slotの取り違えを検査。支出前の照合fixtureだけで有償送信やPANEL成立を合格にしない。独立方式の実台帳・T10・公開の未達条件は継続。
+
+#### 2026-12-25 22時　独立回の修正後再検証
+
+固定した実行版は `1b111c815d4b3a9dfed477a126e7760c1cd8f570`（Mac arm64隔離用）。下記の結果記録のみの差分を実行版に数えない。ローカルの [判定表](../evidence/independent-1b111c815d/report.md)・[Graph journal](../evidence/independent-1b111c815d/graph.jsonl)・[manifest](../evidence/independent-1b111c815d/manifest.json)・[監査記録](../evidence/independent-1b111c815d/audit.md) を参照。確認コマンドは `python3 -B ../evidence/independent-1b111c815d/verify.py`。
+
+- 原因は独立回のOriginal手数料見積でキューの親を無条件に使ったこと。両契約の保存状態を入力して旧判定の拒否を再現。共通照合に置換し、同じ監査者が指摘解消を確認。実払い後のPANEL・復元は未検証。
+- 独立回の対象フィルタ6件、統合704件、拡張199件、追加248件、決済246件、保存したT12台帳の再読6件が成功。重複と除外内訳はmanifestに記載。第100万回への直接開始、片側失敗と後続Ready、4プロセスでのVSS交換は試験用の任期が前提。
+- 別途、MSKPDV09既存契約で無支出4台・再起動4台と新規4台のBlue 83、DAA 41、選択点・PALW・UTXO・配賦が一致。全台終了0。ノードSHA256 `f7459aa8eacc4210306a1972a6fd66949d50bed3487ef740fc5f933efb70d7ba`。
+- ISOLATED_VERIFY → BLOCKED。発効設定の表示検査で基底P2不在による拒否を確認。隔離genesis対応の採択済みP2・bootstrap・MinimalGC2、役務版2の各席同意が必要。新方式の実有償Jobから後継、全役務失効後の復旧、独立最終監査と公開条件は未達。新方式の公開切替なし。
+
+#### 独立回の署名前容量検査と同意回帰（隔離のみ）
+
+1b111c815dでは署名前の原資・共通資源検査に通っても、任期自身の記録で残量が初回準備の下限を割り、advanceが全回を見送る場合があった。RFC-0006に署名前の必要条件を記載。通常のholderによる提案と署名の両入口からfast_cycle::preflight_unsignedを通す。版2だけに適用し、発効・履歴再生・既存会計は維持する。固定後は符号化実量と境界（下限と1バイト不足）、undo/redo、照会内訳、選択済み役務fixtureからの新旧各8署名と元期限、既存の合意・決済回帰を確認する。実ノードの採択資料と同意は独立に必要。
+
+#### 2026-12-25 22時30分　独立ラウンドの署名前検査
+
+固定実行版 `38661d69684b95e22d64564bcb4e66db655659e0`（Mac arm64隔離用）。文書と[未署名CLI回帰](scripts/drills/tb1_independent_lease.py)の追加はバイナリを変更しない。[合否と再開条件](../evidence/independent-38661d6968/report.md)・[Graph](../evidence/independent-38661d6968/graph.jsonl)・[SHA256](../evidence/independent-38661d6968/manifest.json)・[独立監査](../evidence/independent-38661d6968/audit.md)。
+
+- P0-1　独立回を含む対象9件成功。P0-2　選択役務fixtureで所有者・稼働鍵の新旧各8署名と期限を検査。全世代失効からの実復旧は未確認。
+- P0-3　署名前の容量下限1,229,442 B（当該fixture）、1 B不足の拒否、prepare、undo/redo、内訳一致。CLI17件で4席が同じ契約を導出。統合704件、拡張202件、追加248件、決済246件、T12保存台帳6件成功。件数に重複あり。
+- ISOLATED_VERIFY → BLOCKED。採択済み基底P2・bootstrap・MinimalGC2と4席の正規同意が必要。実Job・Claim・G14・Final・決済・後継と公開発効は未達。実ノードのUTXO・SCHEDULE、署名交換、担保拘束を含む最終監査は未実施。
+- 証跡照合は `python3 -B ../evidence/independent-38661d6968/verify.py`。CLI回帰は `python3 -B scripts/drills/tb1_independent_lease.py ../evidence/independent-38661d6968/native/bin/misaka`。合成入力を使い、署名・送信しない。
+
+### 2026-12-26　独立ラウンドと初回Finalの統合確認
+
+a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合。独立回の新規契約は隔離専用。実行物38661d6968とRustソース、Cargo入力を照合して再使用し、標準G14の既存Finalに対するDB再起動と新規同期を検査する。合意上の原期限・genesis・資産・旧署名を変更せず、新方式での新規受付と旧方式の再生は別々に判定する。主記録は LLMarket の時系列を維持し、独立回分岐の旧Graphは分岐側と上記証跡に保持する。

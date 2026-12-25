@@ -260,7 +260,10 @@ impl FinalGapMonitorV1 {
             self.report.duplicate_count = self.report.duplicate_count.saturating_add(1);
             return true;
         }
-        let bytes = claim.as_bytes();
+        // Mix the entire identifier. Taking four words directly ignores the
+        // last 32 bytes and treats distinct suffixes as the same observation.
+        use sha3::{Digest, Sha3_256};
+        let bytes = Sha3_256::digest(claim.as_byte_slice());
         let positions: [usize; 4] = std::array::from_fn(|i| {
             (u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().expect("fixed digest")) % (DEDUP_WORDS as u64 * 64)) as usize
         });
@@ -567,6 +570,8 @@ mod tests {
         }
         assert!(m.recent.len() <= RECENT_CLAIMS);
         assert_eq!(m.seen.len(), DEDUP_WORDS);
+        assert_eq!(m.report().status, FinalGapStatusV1::Observing);
+        assert_eq!(m.report().observed_final_count, 128);
         let count = m.report().observed_final_count;
         m.observe(&clock(128, 128_000), &selection(128), Some(&event(128, 500)));
         assert_eq!(m.report().observed_final_count, count);

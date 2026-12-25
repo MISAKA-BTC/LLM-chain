@@ -32,16 +32,20 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
     }
     let at = state.last_point().ok_or(INVALID)?;
     let now = lease.elapsed_clock(state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?).map_err(|_| INVALID)?;
-    let start = lease.profile.cycle_start(offer.cycle_sequence).map_err(|_| INVALID)?;
-    let prep = lease.lease.phases.absolute(start).map_err(|_| INVALID)?[0];
     let route = state.kernel_route.as_ref().ok_or(INVALID)?;
+    let start = lease.profile.cycle_start(offer.cycle_sequence).map_err(|_| INVALID)?;
     let get_id = |k: Vec<u8>| route.aux.get(&(TABLE, k)).map(|raw| borsh::from_slice::<Hash64>(raw)).transpose().map_err(|_| INVALID);
     let global = collection::global_ids(state, &lease.profile, offer.cycle_sequence).map_err(|_| INVALID)?;
     let queue = state.fast_cycle_queue(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?;
     if at.daa_score < row.accepted.daa_score
         || at.blue_score < row.accepted.blue_score
         || now.0 < row.accepted_clock_ms
-        || row.accepted_clock_ms >= prep
+        || !state.fast_job_window(&lease,offer.cycle_sequence,ConsensusTimeMs(row.accepted_clock_ms),
+            row.accepted.blue_score,row.accepted.daa_score).map_err(|_| INVALID)?
+        || (lease.lease.independent() && (offer.version != 2 || global.len() != 1
+            || state.fast_vss_ready(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_none_or(|ready|
+                !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&ready.accepted.daa_score))
+            || get_id(key(ASSIGNED,offer.job.id()))? != Some(id)))
         || !lease.lease.admits_sequence(offer.cycle_sequence)
         || get_id(collection::global_offer_key(offer.profile, offer.cycle_sequence, id))? != Some(id)
         || get_id(collection::collect_key(offer.lease, offer.cycle_sequence, id))? != Some(id)
@@ -149,10 +153,13 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
             Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
         } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(|| k.strip_prefix(PUBLIC_CONTRACT)) {
             Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
-        } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
+        } else if k.starts_with(ASSIGNED) || k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
             let id: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
             let row = state.fast_cycle_offer(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
-            let expected = if k.starts_with(GLOBAL) {
+            let expected = if k.starts_with(ASSIGNED) {
+                if !state.fast_cycle_lease(row.offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?.lease.independent() { return Err(INVALID); }
+                key(ASSIGNED,row.offer.job.id())
+            } else if k.starts_with(GLOBAL) {
                 collection::global_offer_key(row.offer.profile, row.offer.cycle_sequence, id)
             } else if k.starts_with(COLLECT) {
                 collection::collect_key(row.offer.lease, row.offer.cycle_sequence, id)
@@ -261,7 +268,7 @@ pub(in crate::palw_state_v2) fn check_delta(
                 return Err(INVALID);
             }
             touched_queue = true;
-        } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) {
+        } else if k.starts_with(ASSIGNED) || k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) {
             if old.is_some() {
                 return Err(INVALID);
             }
@@ -280,7 +287,10 @@ pub(in crate::palw_state_v2) fn check_delta(
                 })
                 .ok_or(INVALID)?;
             let row: AcceptedJobOfferV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
-            let expected = if k.starts_with(GLOBAL) {
+            let expected = if k.starts_with(ASSIGNED) {
+                if !state.fast_cycle_lease(row.offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?.lease.independent() { return Err(INVALID); }
+                key(ASSIGNED,row.offer.job.id())
+            } else if k.starts_with(GLOBAL) {
                 collection::global_offer_key(row.offer.profile, row.offer.cycle_sequence, id)
             } else if k.starts_with(COLLECT) {
                 collection::collect_key(row.offer.lease, row.offer.cycle_sequence, id)
@@ -327,7 +337,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
                 touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
             } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(|| k.strip_prefix(PUBLIC_CONTRACT)) {
                 touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
-            } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
+            } else if k.starts_with(ASSIGNED) || k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
                 touched.insert(borsh::from_slice(new.as_ref().or(old.as_ref()).ok_or(INVALID)?).map_err(|_| INVALID)?);
             } else if k.starts_with(QUEUE)
                 && let Some(raw) = state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k.clone())))
@@ -364,7 +374,7 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
             state.fast_cycle_offer(id)?.ok_or_else(|| invalid("public contract lost its Job"))?.offer.lease
         } else if k.starts_with(ACTIVE) {
             borsh::from_slice(raw)?
-        } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
+        } else if k.starts_with(ASSIGNED) || k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
             let id: Hash64 = borsh::from_slice(raw)?;
             state.fast_cycle_offer(id)?.ok_or_else(|| invalid("job stock index has no owner"))?.offer.lease
         } else {

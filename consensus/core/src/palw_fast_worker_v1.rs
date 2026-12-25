@@ -1,5 +1,5 @@
 //! Bounded resident-worker views of actually accepted finite cycle duties.
-//! Plans are returned only from the native frozen job queue. Local clocks,
+//! Plans come from an accepted independent preparation or a legacy frozen queue. Local clocks,
 //! proposed offers and a previous generation's Ready cannot create a plan.
 pub mod final_gap;
 pub mod minimal_review;

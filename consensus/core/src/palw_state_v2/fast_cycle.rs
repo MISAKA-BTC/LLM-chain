@@ -277,10 +277,7 @@ impl PalwChainStateV2 {
             if row.lease.profile != lease.profile || row.lease.network != lease.network {
                 return Ok(false);
             }
-            if row.lease.role_assignment == lease.role_assignment
-                && row.lease.first_sequence < lease.end_sequence_exclusive
-                && lease.first_sequence < row.lease.end_sequence_exclusive
-            {
+            if row.lease.conflicts(lease) {
                 return Ok(false);
             }
             let Some(next) = remaining.subtract(row.lease.resources) else { return Ok(false) };
@@ -317,7 +314,17 @@ pub fn preflight_unsigned(
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<()> {
     let placeholder = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?.block;
-    project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent).map(|_| ())
+    let projected = project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent)?;
+    check_preparation_headroom(state, &projected.receipt)
+}
+
+/// Signing policy only. Existing signed obligations and historical transitions
+/// retain their admission rules. Every actual start rechecks live availability.
+fn check_preparation_headroom(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<()> {
+    if row.lease.independent() && row.lease.resources.0[5] < stock::first_preparation_stock(state, row)? {
+        return Err(invalid("independent lease cannot hold its own rows and one EXEC/PANEL preparation"));
+    }
+    Ok(())
 }
 
 fn project_admission(
@@ -331,6 +338,9 @@ fn project_admission(
     mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<VerifiedLeaseAdmission> {
     let point = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?;
+    if lease.independent() && !params.is_paid_devnet() {
+        return Err(invalid("independent lease requires isolated paid devnet"));
+    }
     let profile = params.palw_fast_final600_at(accepted_daa).ok_or_else(|| invalid("inactive native cycle profile"))?;
     let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing funded cycle carrier policy"))?;
     if !matches!(policy.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } if origin_ms == profile.origin_ms)
@@ -786,7 +796,9 @@ fn validate_live(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
     if rows.len() > usize::from(crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.max_open_assignments) {
         return Err(INVALID);
     }
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        if rows[..index].iter().any(|prior| (row.lease.independent() || prior.lease.independent())
+            && row.lease.conflicts(&prior.lease)) { return Err(INVALID); }
         for (seat, &(owner, bond)) in row.seats.iter().enumerate() {
             if row.released_seats & (1 << seat) == 0 {
                 let lot = state.gc2_held_service_lot(row.id(), bond).ok_or(INVALID)?;

@@ -39,7 +39,8 @@ pub(super) fn remaining(state:&PalwChainStateV2,lease:Hash64)->io::Result<u64>{
 pub fn available_retained_stock(state:&PalwChainStateV2,lease:Hash64)->io::Result<u64>{
     let row=state.fast_cycle_lease(lease)?.ok_or_else(||invalid("Court stock lost signed lease"))?;
     let used=stock::retained_stock(state,lease)?;
-    let available=row.lease.resources.0[5].checked_sub(used).and_then(|n|n.checked_sub(remaining(state,lease).ok()?))
+    let held = stock::outstanding(state, &row)?;
+    let available=row.lease.resources.0[5].checked_sub(used).and_then(|n| n.checked_sub(held))
         .ok_or_else(||invalid("Court stock exceeds existing lease capacity"))?;
     Ok(if row.closed(){0}else{available})
 }

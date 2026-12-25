@@ -443,10 +443,10 @@ impl JobSource {
                 };
                 let Some(lease) = lease else { continue; };
                 if lease.closed() || lease.profile != profile || !lease.lease.admits_sequence(sequence)
-                    || clock.0 >= lease.lease.phases.absolute(profile.cycle_start(sequence).map_err(bad)?).map_err(bad)?[0]
+                    || !state.fast_job_window(&lease,sequence,clock,point.blue_score,point.daa_score)?
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
-                if collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
+                if (lease.lease.independent() && !collected.is_empty()) || collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
                 // The native bound spans all leases of this profile.
                 let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(|_| bad("profile job bound overflow"))?;
                 if state.fast_cycle_profile_occupancy(&profile, sequence, limit)?.len() >= limit { continue; }
@@ -709,7 +709,7 @@ fn selected_offer_ready(
         if lease.closed()
             || !lease.lease.admits_sequence(body.cycle_sequence)
             || lease.profile != profile
-            || clock.0 >= lease.lease.phases.absolute(profile.cycle_start(body.cycle_sequence).map_err(bad)?).map_err(bad)?[0]
+            || !state.fast_job_window(&lease,body.cycle_sequence,clock,point.blue_score,point.daa_score)?
             || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
             || !native.is_chain_ancestor_of(body.source_anchor, tip).map_err(io::Error::other)?
         {

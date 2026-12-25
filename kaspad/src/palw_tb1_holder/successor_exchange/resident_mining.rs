@@ -343,7 +343,7 @@ impl Worker{
                 let mut scope=None;
                 native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
                     let Some(cycle)=state.fast_vss_cycle(subject)? else{return Ok(())};
-                    if cycle.plan.version!=1||cycle.ready().is_none()||cycle.reclaimed_at.is_some()||state.fast_exec_close_for_cycle(subject)?.is_some(){return Ok(())}
+                    if !cycle.plan.is_execution() || state.fast_cycle_queue(cycle.plan.lease,cycle.plan.cycle_sequence)?.is_none()||cycle.ready().is_none()||cycle.reclaimed_at.is_some()||state.fast_exec_close_for_cycle(subject)?.is_some(){return Ok(())}
                     let lease=state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(||invalid("resident EXEC lost original lease"))?;
                     let clock=cycle.profile.origin_ms.checked_add(state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
                         .ok_or_else(||invalid("resident EXEC clock overflow"))?;

@@ -36,7 +36,7 @@ use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::Verifi
 use crate::palw_tb1::rebootstrap::{HolderLease, RecoveryHolder, RecoveryPlan, RecoveryReceipt};
 const COMMON_DUTY_KEYS_PREFIX: &[u8] = b"TB1/common-role/keys/v1/";
 const COMMON_KEY_POINT_PREFIX: &[u8] = b"TB1/common-role/key-point/v1/";
-fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+pub(super) fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_KEY_POINT_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
 pub(crate) fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
@@ -56,7 +56,7 @@ pub(super) const COMMON_CONFLICT_FILING: &[u8] = b"TB1/common-release-filing/v1/
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
 const COHORT_CERTIFICATE: &[u8; 8] = b"TB1CCP01";
 const INITIAL_SUCCESSOR_KEYS: &[u8] = b"TB1/init-successor-keys/v3/";
-const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
+pub(super) const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 pub(super) const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
