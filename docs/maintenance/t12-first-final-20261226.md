@@ -1,0 +1,53 @@
+# 1件目の有償JobのFinal実証
+
+2026-12-26 JST。隔離会期 first13 は [RFC-0008](../rfc/0008-g14-panel-and-verification.md) と [RFC-0020の初回有償Job](../rfc/0020-devnet-release-and-migration.md#first-job-final) に基づく単独到達試験に合格した。後続Job・委員会交代なし。公開T12と継続運転の判定は保留する。
+
+## 受理点
+
+| 段階 | 受理子のBlue | 受理子のDAA |
+| --- | ---: | ---: |
+| 共同Ready | 525 | 262 |
+| EXEC | 552 | 275 |
+| Original（Claim） | 562 | 280 |
+| PANEL | 569 | 284 |
+| G14 | 578 | 288 |
+| Final | 580 | 289 |
+
+SmolLM2-1.7B、slot 0、世代1。独立した新規genesisで自然当選。G14の候補3席のうち1席が完全再実行し、他2席は未選出。生成者と選出席の担保は別。両者のjournalは位置0〜97、出力、処理件数、4ルート、Ticketが一致。G14承認の収録は577、Finalの収録は579。8台で各受理子を確認し、Final担当のstateRootと選択点のparentRootも一致。手数料はworker 4,639,310、配信322,212、合計4,961,522 sompi。報酬要求0。親の計測は1,806.178秒。8台終了コード0。
+
+| 固定対象 | 値 |
+| --- | --- |
+| 監督・検証コード | `99705debed71ae31d57528c04ffb80504a07aca5` |
+| 実行物の埋込commit | `cada65240507aecae911cebb31ca8ae23443291b` |
+| ノードSHA256 | `f83282d5fe1c8ec9a4afe6dd83f504c2288909b6b184483cd8b5bc755c9a4eca` |
+| CLI SHA256 | `9e0aef0ba59515c4199c4c81d160d84b0c345105a67dd003a22b62ac811e5dae` |
+| Claim | `ec3b68f63db4a8ed73fd0658ea6aa6e569f3e215f38f212235d28aa32c278b486e11c58d953d3d2a4b946d3d2e1eeb18bad72c001eafcf2005d14f568b409dfe` |
+| Final保存点SHA256 | `611a252127e15afdab808d341af245114d286f16781ddb03edcd923be3b8a97e` |
+| 証跡目録SHA256 | `6b8d1621a8506b43c2ec86bced2e8008041840ea8d8a5ae6cfbe12d93f82c77a` |
+
+## 8条件との対応
+
+1. 実行設定はMSKPDV09 isolated-first-final-v1、8台、1件、7プロセス。ノードとCLIはRust差分なしを確認して再利用。公開版や独立ラウンド版には適用していない。
+2. 初回復旧後の正規のJob受付、実worker、受理子を使用。通常世代との完全な同等性検査は残る。
+3. 実行物の事前検査に加え、全候補の再実行・Court用ディレクトリを個別に検査。旧会期first11の未作成エラーを解消。
+4. 他Jobの入力は不要。予備原資は保持。first12は別会期で自然落選し、同じTicketの再試行なし。結果を合算していない。
+5. 初回分の21入力と役務を起動前に照合。通常validatorで全資源を原子的に確保する全競合・crash試験は未完。
+6. 署名済み日程、選出、受理規則を保持。短期凍結・公開時とworker実行中の隔離空許可のみを制御。公開の実時間での活性は未確認。
+7. 停止後に6保存点すべてを再照合。再検査は署名・再送・稼働再開を許可しない。8台の実再起動はJob開始前。Final後の実再起動・reorg・IBDは未実証。
+8. 保存した記録から受理親変更、照合台数不足、受理DAA変更、署名ハッシュ変更、genesis変更、G14受理子変更をメモリ上で検査し、全件拒否。複数Jobの一方だけの障害からの継続運転は別途確認する。
+
+## 再検査
+
+リポジトリの親にある保全済みの `first13/isolated-316-cada` と `evidence/resume9/first13` を使用する。親の `runtime/paid-parent-result.json` で `firstObservationComplete=true`。全会期の `sessionComplete` と `qualification` はfalseのまま。保存点単独では推論を再実行しないため `replayVerified=false` を維持する。実際の再実行は選出席の記録、承認・責任lot、生成者の記録の別照合で確認した。
+
+```sh
+sh ../evidence/resume9/first13/recheck.sh
+```
+
+証跡は同ディレクトリの checked.json、proof.sha256、retain.log、supervisor-pins.json、verified.json、reorg-fixture.log。試験は first12/reg.log の833件、first13/driver-tests.log の105件、first13/preflight2.log の日程80ケース。対象に重複あり。
+
+## 残る条件
+
+03時19分の公開RC3の4台はBlue 138522・DAA 35819で親候補、委員会、資金配賦、モデル状態が一致。手前の観測では親候補が不一致だった。初回復旧未成立、203,328,230,783 sompiと620,481単位が不足。通常の先行条件を満たし得る下限DAA 36051。時刻とFinal到達の保証はない。証跡は ../evidence/resume9/public9/clock.json 。公開への署名、送金、配備、発効は実施していない。
+
+P0-1の比率変動耐性、P0-2の全世代失効後の復旧、P0-3の通常受付での原子予約は全条件合格に至っていない。受賞、Court実動、成熟、決済、後継Job、ROLE交代、公開4台Final、独立監査は本実証の対象外。APIレビュー結果はキーチェーン認証待ちのため未取得。
