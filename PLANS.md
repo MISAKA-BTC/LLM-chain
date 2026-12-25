@@ -6723,3 +6723,5 @@ d172e1220fee2d3c69f172671c80bd0c177e60db は隔離4台の起動、料金送信�
 ### 隔離2 Jobの費目と共通要求数の照合
 
 6d284dec9b の隔離引渡しでは、計画とダイジェストが一致しても専用費目間の振替や総要求枠の相違を検出できなかった。P0-3の入口は job_plan.derive → worker_connection.connection → paid_supervisor.budget → Runtime → provider。MSKPDV09は共通枠3件と49本の分割費用上限を照合し、2費目の個別上限とモデル費目を照合してから会期の許可を消費する。初回復旧とモデル拘束の余りを他費目に流用しない。MSKPDV02で共通枠の記載がない場合も実行時の上限は3件。公開合意、決済額、署名、保管余力に変更なし。費目の変更・欠落と正常入力を引渡し回帰で照合し、現場の上限照合と分けて記録する。
+
+a1dd14780ec783576917914d735122e7081cced9 で8件の拒否、TB1 Python 756件・ドライバ103件成功。[費目の照合結果](docs/maintenance/t12-autonomy-review.md) と [Graph](docs/maintenance/t12-autonomy-journal.jsonl) に記録。実機の有償事前検査は保管余力不足で停止。次は容量回復後に同一候補の全検査から再開する。
