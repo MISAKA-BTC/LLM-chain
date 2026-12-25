@@ -14,6 +14,8 @@ use borsh::{BorshDeserialize,BorshSerialize};
 use std::{collections::BTreeMap,io};
 mod payment;
 mod validation;
+mod intake;
+pub(super) use intake::{bound_review_claim,check_review_slots};
 mod slots;
 mod finalization;
 use slots::{PaidIndex,ReleaseSlot,ClaimSlot,PaymentSlot,payment_key};

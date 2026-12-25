@@ -6,6 +6,7 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
     let offer = &row.offer;
     let lease = state.fast_cycle_lease(offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
     offer.validate(&lease.profile).map_err(|_| INVALID)?;
+    if !lease.review_window_possible(offer, row.accepted.daa_score).map_err(|_| INVALID)? { return Err(INVALID); }
     if lease.profile.economics.is_some() {
         // Restore authenticates the original snapshot and BFT generation. It
         // must never reprice a retained trial using today's target/model.

@@ -166,3 +166,18 @@ fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
     state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(ALLOCATION, first.id())));
     assert!(read(&state).is_err());
 }
+
+/// A retained Work and ACTIVE pair for exercising the fee-to-Work handoff
+/// counter. As in the concurrent-winners test, this grants no approval.
+pub(in crate::palw_state_v2) fn install_slot_fixture(state: &mut PalwChainStateV2, offer: Hash64, lease: Hash64) -> Hash64 {
+    let (set, _, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let facts = CanonicalExecutionFactsV1 { version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2, generated_tokens: 2, stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1, reused_prefix: None, routes: Vec::new() };
+    let claim = set.source.claim;
+    let work = ReviewRecord { lease, offer, snapshot: h(660), frozen_clock_ms: 100, set, facts, miner_signed: Vec::new() };
+    let aux = &mut state.kernel_route.as_mut().unwrap().aux;
+    assert!(aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap()).is_none());
+    assert!(aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap()).is_none());
+    claim
+}

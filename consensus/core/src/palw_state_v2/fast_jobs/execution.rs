@@ -106,6 +106,12 @@ fn build(
             return Err(invalid("EXEC Job order conflicts with its Ready contract"));
         }
         let offer=&accepted.offer;
+        if cycle.plan.version == crate::palw_fast_final600::cycle::CyclePlanV1::INDEPENDENT {
+            let lease = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("EXEC lost signed lease"))?;
+            if !lease.review_window_possible(offer, close_daa)? {
+                return Err(invalid("independent EXEC cannot meet its signed review deadline"));
+            }
+        }
         state.verify_retained_fast_job_economics(&offer.job,offer.source_anchor,accepted.accepted,&cycle.profile)?;
         let (_,opening)=state.retained_model_work(offer.job.class_id,offer.job.accepted_model,&cycle.profile)?;
         if !state.model_mining_authorized_at_cut(offer.job.class_id,close_daa,params.palw_current_protocol_cut())

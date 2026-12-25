@@ -89,6 +89,9 @@ impl PalwChainStateV2 {
     fn minimal_work_record(&self, claim: Hash64) -> io::Result<Option<ReviewRecord>> {
         self.kernel_route.as_ref().map(|r| work_from_route(r,claim)).transpose().map(Option::flatten)
     }
+    pub(super) fn review_slot_owner(&self, claim: Hash64) -> io::Result<Option<(Hash64, Hash64)>> {
+        Ok(self.minimal_work_record(claim)?.map(|row| (row.offer, row.lease)))
+    }
     pub fn minimal_review_candidate_set(&self, claim: Hash64) -> io::Result<Option<MinimalCandidateSetV1>> {
         Ok(self.minimal_work_record(claim)?.map(|r| r.set))
     }
@@ -210,7 +213,7 @@ pub use snapshot::{derive_candidate_snapshot,verify_candidate_snapshot};
 pub(in crate::palw_state_v2) use snapshot::{retain_candidate_snapshot,candidate_snapshot_row_growth};
 mod admission;
 pub use admission::verify_admission;
-pub(in crate::palw_state_v2) use admission::{bind,advance};
+pub(in crate::palw_state_v2) use admission::{bind,advance,active_load};
 mod validation;
 use validation::{validate_work,validate_allocation};
 pub(super) use validation::{check_delta,validate_restored_state,finish_delta,restored_pointer_count};
@@ -275,4 +278,4 @@ pub fn protected_court_row_sizes()->io::Result<(u64,u64,u64)>{
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

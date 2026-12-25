@@ -469,8 +469,10 @@ impl JobSource {
                     if owner.pubkey.as_slice() != self.keys[1].verification_key.as_slice() {
                         return Err(bad("template reward owner differs from actual native Bond"));
                     }
+                    let draft = self.draft(lease.id(), tip, sequence, slot, ordinal)?;
+                    if !lease.review_window_possible(&draft.offer, point.daa_score)? { continue; }
                     self.retry_sequence = Some(sequence + 1);
-                    proposal = Some(self.draft(lease.id(), tip, sequence, slot, ordinal)?);
+                    proposal = Some(draft);
                     return Ok(());
                 }
             }
@@ -708,6 +710,7 @@ fn selected_offer_ready(
         let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
         if lease.closed()
             || !lease.lease.admits_sequence(body.cycle_sequence)
+            || !lease.review_window_possible(body, point.daa_score)?
             || lease.profile != profile
             || !state.fast_job_window(&lease,body.cycle_sequence,clock,point.blue_score,point.daa_score)?
             || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()

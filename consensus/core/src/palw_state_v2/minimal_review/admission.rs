@@ -8,14 +8,18 @@ fn context_clock(b:&TransitionBuilder<'_>,point:&PalwBlockContextV2,lease:Hash64
     lease.profile.origin_ms.checked_add(carrier.inclusion_window().rate_clock_ms).ok_or(INVALID)
 }
 pub(super) fn active_room(state:&PalwChainStateV2,proposed:u32)->io::Result<bool>{
-    let Some(route)=&state.kernel_route else{return Ok(proposed>0)};
+    let (count, limit) = active_load(state, proposed)?;
+    Ok(count < limit)
+}
+pub(in crate::palw_state_v2) fn active_load(state:&PalwChainStateV2,proposed:u32)->io::Result<(u32,u32)>{
+    let Some(route)=&state.kernel_route else{return Ok((0,proposed))};
     let mut count=0u32;let mut limit=proposed;
     for ((table,k),_) in route.aux.range((TABLE,ACTIVE.to_vec())..){
         if *table!=TABLE||!k.starts_with(ACTIVE){break;}
         let claim=Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_|invalid("invalid live review key"))?);
         let work=work_from_route(route,claim)?.ok_or_else(||invalid("active review lost source"))?;
         limit=limit.min(work.set.policy.max_active_reviews);count=count.checked_add(1).ok_or_else(||invalid("active review count overflow"))?;
-    }Ok(count<limit)
+    }Ok((count,limit))
 }
 fn review_set(
     checked:&crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,

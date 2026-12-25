@@ -109,6 +109,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
         let row:super::super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
         if row.offer.review.is_some()!=accounts.contains_key(&row.id()){return Err(INVALID)}
     }
+    check_review_slots(state, None).map_err(|_|INVALID)?;
     award::validate_state(state)?;
     Ok(())
 }

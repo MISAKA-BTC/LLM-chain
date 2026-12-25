@@ -6911,3 +6911,9 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 ### 2026-12-26　初回Jobの独立再検査
 
 [初回Finalの検証順序](docs/maintenance/testnet12-final-sessions.md)に変更。[検査と証跡](docs/maintenance/t12-first-final-20261226.md)の版c1a8282f72で共同ReadyからFinalの6保存点・5段階のworker・受理群を照合。PANELまでの再検査で後続参照0。実測コピーの不整合40件を拒否。Graph admission15 は ISOLATED_VERIFY → BLOCKED。旧契約での初回到達と、新規独立回の有償受付、全世代失効からの復旧、validatorの全資源原子予約、実reorgと決済、独立監査を別判定に維持する。公開G1の条件採択前に診断値で署名しない。
+
+### 独立回の検証枠をJob受付で確保（2026-12-26、隔離用）
+
+- 判定根拠はRFC-0006とADR-0006の隔離版2、RFC-0014・0020。署名した入力の締切後に到着するケース、候補を固定できてもPANELとGateCの期間が存在しないケース、未着手の2件が同じ空き数を参照するケースを追う。
+- 生成前のholder、署名前のpreflight_unsigned、通常のverify_admission → check_initial_stock_parts → bind、EXEC build、保存履歴check_offerを照合する。候補DAAとPANEL公開開始とGateC証明書上限を区別する。手数料口座の未結合予約とWorkの実稼働を同じ上限で扱い、受賞・Court・決済と分離する。
+- 固定版で、同時上限、引継ぎ中断、期限等号、旧契約、既存Ready・資産・保存点・IBDを検査する。実署名済み新規JobとT03全経路の実証は各前提成立時に別判定。

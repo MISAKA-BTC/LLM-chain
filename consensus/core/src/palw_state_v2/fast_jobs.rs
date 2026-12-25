@@ -333,6 +333,10 @@ pub enum ClaimCapacityHold {
     Reward { reason: PalwBudgetRefusalV1 },
     #[error("wait for the selected allocation epoch before quoting a FastJob reward")]
     AllocationRoll,
+    #[error("review slots full: pending={pending} active={active} limit={limit}")]
+    Reviews { pending: u32, active: u32, limit: u32 },
+    #[error("independent Job cannot reach both review rounds before its original deadline")]
+    ReviewWindow,
 }
 
 impl ClaimCapacityHold {
@@ -429,7 +433,8 @@ pub fn preflight_unsigned(
     // Zero is a non-authoritative sizing sentinel for the not-yet-existing
     // accepting block. validate() and bind() cannot accept this projection.
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
-    let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
+    let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)
+        .map_err(unsigned_hold)?;
     let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
     let policy=lease.profile.court;
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
@@ -442,18 +447,22 @@ pub fn preflight_unsigned(
     if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
         return Err(hold.into_error());
     }
-    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(|error| {
-        match error.get_ref().and_then(|cause| cause.downcast_ref::<ClaimCapacityHold>()).copied() {
-            Some(hold) => hold.into_error(),
-            None => error,
-        }
-    })?;
+    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(unsigned_hold)?;
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(invalid("missing FastJob consensus bundle"));
     };
     let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
     let budget = state.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
     RewardReservation::new(&row, row.id(), capital, ask).ok_or_else(|| invalid("FastJob deadline overflow"))?.preview(budget, mirror)
+}
+
+// Only unsigned callers may skip a locally unavailable Job. A validator
+// must still reject it, never interpret a signed refusal as missing history.
+fn unsigned_hold(error: io::Error) -> io::Error {
+    match error.get_ref().and_then(|cause| cause.downcast_ref::<ClaimCapacityHold>()).copied() {
+        Some(hold) => hold.into_error(),
+        None => error,
+    }
 }
 
 fn project_offer(
@@ -465,6 +474,10 @@ fn project_offer(
     let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
     let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
+    let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
+    if !lease.review_window_possible(&body, point.daa_score)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ReviewWindow));
+    }
     let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
         let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
             .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
@@ -521,7 +534,7 @@ fn project_offer(
         }
         state.check_current_fast_job_target(&profile, given.target_snapshot)?;
     }
-    let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
+
     let clock = inclusion_clock(params, native, state, &profile)?;
     let current = profile.cycle_at(clock).ok_or_else(|| invalid("job queue precedes adopted origin"))?;
     let last = current.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| invalid("job lookahead overflow"))?;
@@ -554,7 +567,7 @@ fn project_offer(
         || state.bond(&PalwBondKeyV2(input)).is_some()
         || fee.amount < body.original_fee.maximum_fee
         || p2pkh_mldsa87_payload(&fee.script_public_key) != Some(payer)
-        || fee.is_coinbase && fee.block_daa_score.checked_add(params.coinbase_maturity()).is_none_or(|m| m > point.daa_score)
+        || fee.is_coinbase && fee.block_daa_score.checked_add(lease.original_fee_maturity(params)).is_none_or(|m| m > point.daa_score)
         || funding_coin.amount < funding.collateral
         || candidate_spends(&body.job.quote.funding_bond.0)
         || params.palw_post_final_policy_at(point.daa_score) != Some(body.job.post_final)
@@ -607,6 +620,8 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     if offer.review.is_none(){return Ok(())}
     let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
     let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
+    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
+    super::minimal_review_fee::check_review_slots(state, Some(&duty))?;
     let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
     let mut total=initial_review;
     let mut add=|n:u64|->io::Result<()>{total=total.checked_add(n).ok_or_else(||invalid("Job initial stock overflow"))?;Ok(())};
@@ -619,7 +634,7 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     let id=row.id();
     add(frame(key(OFFER,id),borsh::object_length(row)?)?)?;
     let hash_bytes=borsh::object_length(&id)?;
-    if state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?.lease.independent() {
+    if duty.lease.independent() {
         add(frame(key(ASSIGNED,offer.job.id()),hash_bytes)?)?;
     }
     if public_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
@@ -672,6 +687,7 @@ pub(super) fn bind(
         || builder.state.last_point().is_none_or(|p| p.block != proof.expected_parent)
         || builder.state.fast_cycle_offer(id).map_err(|_| INVALID)?.is_some()
         || builder.state.fast_cycle_queue(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_some()
+        || !lease.review_window_possible(offer, point.daa_score).map_err(|_| INVALID)?
         || (lease.lease.independent() && (!global.is_empty() || offer.version != 2
             || !builder.state.fast_job_window(&lease,offer.cycle_sequence,ConsensusTimeMs(row.accepted_clock_ms),
                 point.blue_score,point.daa_score).map_err(|_| INVALID)?
@@ -870,6 +886,7 @@ crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;expected_par
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 
 mod collection;
+mod intake;
 pub(in crate::palw_state_v2) use collection::freeze_due;
 mod validation;
 pub use validation::retained_bytes;
