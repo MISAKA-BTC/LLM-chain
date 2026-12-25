@@ -49,7 +49,8 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
     let mut reserved = None;
     let mut started = None;
     let mut current = None;
-    let mut active = false;
+    let mut previous = None;
+    let mut previous_index = None;
     let mut wrote_capacity = false;
     let mut wrote_handover = false;
     for entry in entries {
@@ -85,15 +86,20 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
                 return Err(invalid());
             }
         } else if key == handover::CURRENT {
-            current = Some(value()?);
+            if current.replace(value()?).is_some() {
+                return Err(invalid());
+            }
+            previous = old.as_deref();
         } else if key == stage_capacity::ACTIVE {
             value()?;
-            active = true;
+            if previous_index.replace(old.as_deref()).is_some() {
+                return Err(invalid());
+            }
         }
     }
     // The sole writers append each index after the corresponding record,
     // including initial recovery (capacity only). A pointer cannot stand alone.
-    if (current.is_some() && !wrote_handover) || (active && !wrote_capacity) {
+    if (current.is_some() && !wrote_handover) || (previous_index.is_some() && !wrote_capacity) {
         return Err(invalid());
     }
     if consumed.is_none() && reserved.is_none() && started.is_none() {
@@ -108,16 +114,44 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
     let n = signed.len().checked_sub(authorization::CERTIFICATE_BYTES).ok_or_else(invalid)?;
     let statement: authorization::Statement = borsh::from_slice(&signed[..n])?;
     let index = state.tb1_open_stage_assignments()?;
+    let prior: Vec<Hash64> = borsh::from_slice(previous_index.flatten().ok_or_else(invalid)?)?;
+    // The first common recovery has no CURRENT row. Later starts undo to
+    // exactly the handover selected by the signed predecessor.
+    let parent = state.tb1_common_handover(receipt.source_round)?;
+    let prior_round = previous.map(borsh::from_slice::<Hash64>).transpose()?;
+    if prior_round != parent.as_ref().map(handover::Handover::round)
+        || parent.as_ref().is_some_and(|h| h.assignment != statement.parent_assignment)
+        || prior.len() > usize::from(u16::MAX)
+        || prior.windows(2).any(|pair| pair[0] >= pair[1])
+        || prior.binary_search(&statement.parent_assignment).is_err()
+        || prior.binary_search(&id).is_ok()
+    {
+        return Err(invalid());
+    }
     if index.len() > usize::from(u16::MAX)
         || reserved != Some(id)
         || key != &public_key(ledger::ROW, ledger::consumption_key(&statement))
         || receipt.block != point.block
         || cap.accepted_blue != point.blue_score
         || current != Some(receipt.round().as_byte_slice().as_slice())
-        || !active
         || index.windows(2).any(|pair| pair[0] >= pair[1])
         || index.binary_search(&id).is_err()
     {
+        return Err(invalid());
+    }
+    // The exclusive start does not open or close a case. Only the original
+    // index and this block's two clocks participate in replay, never wall time.
+    let mut expected = index.iter().copied().filter(|other| *other != id);
+    for other in prior {
+        let old = state.tb1_stage_reservation(other)?.ok_or_else(invalid)?;
+        if old.assignment != other
+            || (old.retained_at(point.blue_score, point.daa_score, state.tb1_stage_has_open_case(other))?
+                && expected.next() != Some(other))
+        {
+            return Err(invalid());
+        }
+    }
+    if expected.next().is_some() {
         return Err(invalid());
     }
     let selected = state.tb1_common_role_assignment(statement.role_round)?.ok_or_else(invalid)?;
@@ -233,6 +267,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let current: Hash64 = route.aux_row(TABLE, handover::CURRENT).ok_or_else(invalid)?;
         let head: handover::Handover = read(route, handover::RECORD, current)?;
         let active: Vec<Hash64> = route.aux_row(TABLE, stage_capacity::ACTIVE).ok_or_else(invalid)?;
+        let last: stage_capacity::Reservation = read(route, stage_capacity::RECORD, head.assignment)?;
         // Later handovers may already have retired historical reservations.
         // The newest allocation itself is always inserted by the writer.
         if head.round() != current
@@ -241,8 +276,31 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             || active.len() > usize::from(u16::MAX)
             || active.windows(2).any(|pair| pair[0] >= pair[1])
             || active.binary_search(&head.assignment).is_err()
+            || active.iter().any(|id| !route.aux.contains_key(&(TABLE, public_key(stage_capacity::RECORD, *id))))
         {
             return Err(invalid());
+        }
+        // The latest allocation is the last instant at which old rows could
+        // have been released. A case may have closed since that instant, so
+        // require all still-live rows but do not evict extra historical holds.
+        for ((_, key), bytes) in route
+            .aux
+            .range((TABLE, stage_capacity::RECORD.to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(stage_capacity::RECORD))
+        {
+            let cap: stage_capacity::Reservation = borsh::from_slice(bytes)?;
+            if key != &public_key(stage_capacity::RECORD, cap.assignment) {
+                return Err(invalid());
+            }
+            if active.binary_search(&cap.assignment).is_ok() {
+                continue;
+            }
+            let prefix = public_key(crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE, cap.assignment);
+            let pending =
+                route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix));
+            if cap.retained_at(last.accepted_blue, last.accepted_daa, pending)? {
+                return Err(invalid());
+            }
         }
     }
     Ok(())

@@ -832,6 +832,27 @@ mod tests {
                 validate(&dangling).is_ok(),
             ];
             assert_eq!(accepted, [false; 5], "lost, phantom, undo pointer, lost snapshot, phantom snapshot");
+            // An expired service can leave the index. Its unresolved Court
+            // evidence cannot. A later case closure need not edit the index.
+            let retired = h(996);
+            let past = stage_capacity::Reservation::make(
+                &stage_capacity::TESTNET12_INITIAL_POLICY, retired, &parent.plan, 4590, 2310,
+                2650, profile.mergeset_size_limit_history().upper_bound(),
+            ).unwrap();
+            let mut historical = snapshot.clone();
+            put(&mut historical, row_key(stage_capacity::RECORD, retired), &past);
+            validate(&historical).unwrap();
+            let case = h(997);
+            let case_key = [crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE, retired.as_byte_slice(), &[0], case.as_byte_slice()].concat();
+            put(&mut historical, case_key.clone(), &case);
+            assert!(validate(&historical).is_err());
+            let mut held_ids = active.clone();
+            held_ids.push(retired);
+            held_ids.sort_unstable();
+            put(&mut historical, stage_capacity::ACTIVE.to_vec(), &held_ids);
+            validate(&historical).unwrap();
+            historical.aux.remove(&(TABLE, case_key));
+            validate(&historical).unwrap();
             let mut missing = snapshot.clone();
             missing.aux.remove(&(TABLE, reservation_key.clone()));
             assert!(validate(&missing).is_err());

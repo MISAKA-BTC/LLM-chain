@@ -490,6 +490,16 @@ impl Reservation {
         Ok(())
     }
 
+    /// Same inclusion rule as allocation, without rebuilding the resource totals.
+    pub(crate) fn retained_at(&self, blue: u64, daa: u64, pending_case: bool) -> io::Result<bool> {
+        let mut live = false;
+        self.visit_capacity_windows(|_, phase, row, blue_axis| {
+            let min = if blue_axis { blue } else { daa };
+            live |= row.retained(phase, min, pending_case);
+        })?;
+        Ok(live)
+    }
+
     pub(crate) fn last_possible_service_daa(&self) -> u64 {
         self.windows.iter().map(|purpose| purpose[7].end.saturating_sub(1)).max().unwrap_or(0)
     }
@@ -669,6 +679,12 @@ fn peak(events: BTreeMap<u64, Delta>) -> Delta {
     peaks
 }
 
+impl Window {
+    fn retained(&self, phase: usize, minimum: u64, pending_case: bool) -> bool {
+        self.end > minimum || (phase == 8 && pending_case)
+    }
+}
+
 struct Calendar {
     blue: BTreeMap<u64, Delta>,
     daa: BTreeMap<u64, Delta>,
@@ -685,7 +701,7 @@ impl Calendar {
             let (axis, min, max) = if blue_axis { (&mut self.blue, bounds.blue_min, bounds.blue_max) }
                 else { (&mut self.daa, bounds.daa_min, bounds.daa_max) };
             let hold = phase == 8 && pending_case;
-            if row.start <= max && (row.end > min || hold) {
+            if row.start <= max && row.retained(phase, min, pending_case) {
                 add_window(axis, row, min, hold);
                 live = true;
             }
@@ -1547,6 +1563,12 @@ mod tests {
         assert_eq!(borsh::to_vec(&reservation).unwrap().len(), WIRE_BYTES);
         assert_ne!(reservation.purpose_commitment(RecoveryPurpose::Exec), reservation.purpose_commitment(RecoveryPurpose::Panel));
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        for (blue, daa) in [(0, 0), (0, 40), (40, 0), (40, 40)] {
+            for pending in [false, true] {
+                let mut probe = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+                assert_eq!(reservation.retained_at(blue, daa, pending).unwrap(), probe.add(&reservation, blue, daa, pending).unwrap());
+            }
+        }
         assert!(!calendar.add(&reservation, 40, 40, false).unwrap());
         assert!(calendar.add(&reservation, 40, 40, true).unwrap());
         assert_eq!(peak(calendar.daa), [3; DIMENSIONS]);
