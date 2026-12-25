@@ -29,6 +29,8 @@ class FirstReceipt(TestCase):
         assignment, claim = 'ab'*64, '12'*64
         number = 20
 
+        key = b'k'*2592
+
         def advance(*tags):
             nonlocal point, number
             txs = []
@@ -37,10 +39,19 @@ class FirstReceipt(TestCase):
                 number += 1
                 tx = fx.transaction(number, tag=tag)
                 if tag in ('MOE2REF1','MOE2REF2'):
-                    ref = claim + '34'*32 + self.stages['EXEC'] + '56'*8 + '78'*64
+                    ref = claim + '34'*32 + self.stages['EXEC'] + '00'*8 + '78'*64
                     tx['payload'] = tag.encode().hex()+ref+('00' if tag == 'MOE2REF2' else '')
-                    tx['verboseData'] = dict(transactionId=fleet.carrier.transaction_hash(tx, identifier=True),
-                                             hash=fleet.carrier.transaction_hash(tx))
+                elif tag == 'TB1RPL01':
+                    tx['payload'] = (tag.encode()+key+b'r'*4627).hex()
+                elif tag == 'G14LOT01':
+                    lot = bytearray(b'l'*12522)
+                    lot[:8] = tag.encode()
+                    lot[136:264] = bytes.fromhex(claim+self.stages['Original'])
+                    lot[520:584] = bytes.fromhex(check.actor(key))
+                    lot[676:3268] = key
+                    tx['payload'] = lot.hex()
+                tx['verboseData'] = dict(transactionId=fleet.carrier.transaction_hash(tx, identifier=True),
+                                         hash=fleet.carrier.transaction_hash(tx))
                 txs.append(tx)
             point = trial.child(txs)
             self.rows[drive/f"view-{point['blue']}.json"] = dict(row=point)
@@ -72,8 +83,9 @@ class FirstReceipt(TestCase):
         gen = dict(generation=1, assignment=assignment, execWindow=dict(jointReadyBlock=joint['sink']))
         self.rows[drive/f"view-{point['blue']}.json"]['view'] = dict(selectedTip=point['sink'],currentGeneration=gen)
         for stage, tags in zip(check.ORDER, [
-            ('FOW1MP01','TB1EXC01'), ('TB1ORG01','MOE2REF2','FOW1PR01'), ('TB1PNC01',),
-            ('TB1RPL01','MOE2REF1'), ('FOW1FN01','MOE2REF1','TB1QFW01'),
+            ('FOW1MP01','TB1EXC01','TB1PAY01','TB1PAY01','TB1PAY01'),
+            ('TB1ORG01','MOE2REF2','FOW1PR01','G14SUP02'), ('TB1PNC01',),
+            ('TB1RPL01','MOE2REF1','G14LOT01'), ('FOW1FN01','MOE2REF1','TB1QFW01'),
         ], strict=True):
             self.stages[stage] = advance(*tags)['sink']
             point = advance()
@@ -111,12 +123,41 @@ class FirstReceipt(TestCase):
         receipt['receipt']['acceptedRoot'] = 'bc'*64
         with self.assertRaises(ValueError):
             self.replay()
+        groups = self.groups()
+        groups['G14'][1] = groups['G14'][1][:-1]+bytes(1)
+        with self.assertRaisesRegex(ValueError, '232-byte'):
+            check.reference(groups,self.stages,self.proof['claim'])
+
+    def groups(self):
         groups = {}
         for stage,key in self.stages.items():
             txs = self.rows[self.drive/f'body-{int(key,16)}.json']['block']['transactions'][1:]
             groups[stage] = [fleet.carrier.raw(t['payload']) for t in txs]
-        groups['G14'][1] = groups['G14'][1][:-1]+b'\x00'
-        with self.assertRaisesRegex(ValueError, '232-byte'):
+        return groups
+
+    def test_no_missing_responsibility_supplier_or_exec_funding(self):
+        for stage in ('EXEC','Original','G14'):
+            groups = self.groups()
+            groups[stage].pop()
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                check.reference(groups,self.stages,self.proof['claim'])
+
+    def test_wrong_actor_claim_original_key_lot_or_missing_signature(self):
+        for packet, start, size in [(0,8,1),(0,2600,4627),(2,136,1),(2,200,1),(2,520,1),
+                                    (2,652,8),(2,660,8),(2,668,8),(2,676,1),(2,3268,4627),(2,7895,4627)]:
+            groups = self.groups()
+            raw = bytearray(groups['G14'][packet])
+            raw[start:start+size] = bytes(size) if size > 1 else bytes([raw[start]^1])
+            groups['G14'][packet] = raw
+            with self.subTest(packet=packet, start=start), self.assertRaises(ValueError):
+                check.reference(groups,self.stages,self.proof['claim'])
+
+    def test_no_successor_in_initial_receipt(self):
+        groups = self.groups()
+        for name in ('Original','G14','Final'):
+            raw = groups[name][1]
+            groups[name][1] = raw[:175]+bytes([1])+raw[176:]
+        with self.assertRaises(ValueError):
             check.reference(groups,self.stages,self.proof['claim'])
 
     def test_missing_request_between_accepted_stages(self):

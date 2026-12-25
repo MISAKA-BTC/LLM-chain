@@ -11,7 +11,7 @@ import json
 import testnet12_tb1_ready_ledger as ledger
 import testnet12_tb1_trial_fleet as fleet
 from testnet12_public_fence_preflight import digest64, require, uint
-from testnet12_tb1_trial_paid import CLOSE, EXEC
+from testnet12_tb1_edge_worker.paid_observer import GROUPS, actor
 
 ORDER = ('EXEC', 'Original', 'PANEL', 'G14', 'Final')
 
@@ -25,29 +25,27 @@ def reference(groups, stages, claim):
     for name in ORDER:
         packets = groups[name]
         tags = Counter(p[:8].decode('ascii') for p in packets)
-        require(tags[CLOSE[name]] == 1, 'missing or duplicate stage action')
-        if name == 'EXEC':
-            require(set(tags) <= EXEC and tags['FOW1MP01'] > 0, 'missing EXEC payment')
+        require(tags == Counter(GROUPS[name]), 'changed paid group')
+        if name in ('EXEC', 'PANEL'):
             continue
-        if name == 'PANEL':
-            require(len(packets) == 1, 'foreign PANEL carrier')
-            continue
-        expected = {
-            'Original': ['MOE2REF2', 'FOW1PR01'],
-            'G14': ['MOE2REF1'],
-            'Final': ['MOE2REF1', 'TB1QFW01'],
-        }[name]
-        optional = {'Original': 'G14SUP02', 'G14': 'G14LOT01'}.get(name)
-        required = Counter([CLOSE[name], *expected])
-        require(tags == required or (optional and tags == required + Counter([optional])),
-                'changed paid group')
-        raw, = (p for p in packets if p[:8] == expected[0].encode())
+        reference_tag = b'MOE2REF2' if name == 'Original' else b'MOE2REF1'
+        raw, = (p for p in packets if p[:8] == reference_tag)
         require((len(raw) > 240 if name == 'Original' else len(raw) == 240)
                 and raw[8:72].hex() == claim and raw[104:168].hex() == stages['EXEC']
-                and digest64(raw[176:240].hex()), 'claim, EXEC or reservation mismatch')
+                and raw[168:176] == bytes(8) and digest64(raw[176:240].hex()),
+                'claim, EXEC, initial slot or reservation mismatch')
         if name == 'Original':
             common = raw[8:240]
         require(common == raw[8:240], 'changed 232-byte job reference')
+    # The private first-Job contract requires the G14 responsibility carrier.
+    # These are structural checks. Acceptance and replay are separate observations.
+    reply, = (p for p in groups['G14'] if p[:8] == b'TB1RPL01')
+    lot, = (p for p in groups['G14'] if p[:8] == b'G14LOT01')
+    require(len(reply) == 7227 and any(reply[2600:]) and len(lot) == 12522
+            and lot[136:200] == common[:64] and lot[200:264].hex() == stages['Original']
+            and lot[520:584].hex() == actor(reply[8:2600]) and lot[676:3268] == reply[8:2600]
+            and all(any(lot[i:i+8]) for i in (652, 660, 668))
+            and any(lot[3268:7895]) and any(lot[7895:]), 'unbound G14 responsibility')
     return common
 
 
