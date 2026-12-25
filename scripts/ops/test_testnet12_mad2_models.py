@@ -124,6 +124,27 @@ class TestPaidMaterialReview(TestCase):
                 self.assertEqual(run.call_args.args[0][:5], ["audit", "--paid-materials", declarations, "profile", out / "data.json"])
 
 
+    def test_materials_preserve_integer_counts_and_registration_history(self):
+        path = models.REFERENCE.parents[1] / "testnet12-fence-30835-rc1/paid-model-review-560.json"
+        result = json.loads(path.read_bytes())["result"]
+        materials = result["materials"]
+        reviews = result["paidReviews"]
+        at = result["child"]["daa"]
+        genesis = next(row for row in reviews if row["registeredDaa"] == 0)
+        legacy = next(row for row in materials["legacy"] if row["registeredDaa"] == 0)
+        bound = next(row for row in reviews if row["containerBoundDaa"] is not None)
+        for row, key, value in [
+            (result, "peers", 4.0), (materials, "wrongClassDeclarationsRejected", 6.0),
+            (result["child"], "daa", float(at)), (reviews[0], "atDaa", float(at)),
+            (genesis, "registeredDaa", False), (legacy, "registeredDaa", False),
+            (bound, "containerBoundDaa", float(bound["containerBoundDaa"])),
+            (result["parent"], "daa", at + 1), (result["parent"], "daa", 1),
+        ]:
+            with self.subTest(key=key, value=value), patch.dict(row, {key: value}), self.assertRaises(ValueError):
+                models.check_paid_materials(result)
+        with patch.dict(result["parent"], daa=at):
+            models.check_paid_materials(result)
+
     def test_recorded_materials_and_substitution(self):
         path = models.REFERENCE.parents[1] / "testnet12-fence-30835-rc1/paid-model-review-560.json"
         data = path.read_bytes()
@@ -160,6 +181,10 @@ class PaidReviewAgreement(TestCase):
         self.assertEqual(self.check()["batches"], 3)
         self.reports["3"][2]["selectedParent"] = self.point["pinnedBlock"]
         self.assertRaises(ValueError, self.check)
+
+    def test_native_peer_count_must_be_an_integer(self):
+        with patch.dict(self.audit, peers=4.0), self.assertRaises(ValueError):
+            self.check()
 
     def test_no_partial_batch_mixed_pin_or_type_coercion(self):
         batch = self.reports["1"]

@@ -82,7 +82,7 @@ def check_paid_cli(snapshot, audit, requested, reports):
     """
     validate_model_ids(requested)
     peers = [item["peer"] for item in snapshot["identities"]]
-    require(len(peers) == len(set(peers)) == audit["peers"] == 4 and all(peers)
+    require(uint(audit["peers"]) and len(peers) == len(set(peers)) == audit["peers"] == 4 and all(peers)
             and isinstance(reports, dict) and set(reports) == set(peers), "wrong paid review peers")
     require(all(same(snapshot[k], audit[k]) for k in ("time", "child", "parent", "carriage")),
             "different paid review capture")
@@ -136,16 +136,25 @@ def check_paid_materials(result):
     reviews = index(result.get("paidReviews"), registry)
     old = index(materials.get("legacy"), legacy)
     registered = index(materials.get("tir"), tir)
-    require(result["peers"] == 4 and materials["wrongClassDeclarationsRejected"] == 6,
+    require(uint(result["peers"]) and result["peers"] == 4
+            and uint(materials["wrongClassDeclarationsRejected"]) and materials["wrongClassDeclarationsRejected"] == 6,
             "incomplete declaration checks")
+    # The native verifier reads the selected parent state at the child's DAA.
+    # Registration must already exist at the parent. Consecutive DAAs can be equal.
+    parent, at = result["parent"]["daa"], result["child"]["daa"]
+    require(uint(parent) and uint(at) and parent <= at, "invalid paid materials selection")
     for model, entry in registry.items():
         review = reviews[model]
-        require(review["atDaa"] == result["child"]["daa"] and review["registeredDaa"] == entry["registeredDaa"]
+        bound = review["containerBoundDaa"]
+        require(uint(review["atDaa"]) and review["atDaa"] == at
+                and uint(review["registeredDaa"]) and review["registeredDaa"] == entry["registeredDaa"] <= parent
+                and (bound is None or uint(bound))
                 and review["artifactRoot"] == entry["artifactRoot"] and review["registeredTir"] is (model in tir),
                 "different paid registration")
         if model in old:
             row, trial = old[model], legacy[model]
-            require(row["registeredDaa"] == entry["registeredDaa"] and row["artifactRoot"] == entry["artifactRoot"]
+            require(uint(row["registeredDaa"]) and row["registeredDaa"] == entry["registeredDaa"]
+                    and row["artifactRoot"] == entry["artifactRoot"]
                     and row["declarationSha256"] == declarations[model] and row["priorLogSha256"] == trial["sha256"]
                     and row["priorArithmeticStrict"] is trial["strictRegistration"]
                     and review["containerBoundDaa"] is None, "different A16 declaration or trial")
