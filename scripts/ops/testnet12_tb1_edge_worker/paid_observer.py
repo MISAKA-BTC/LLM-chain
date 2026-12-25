@@ -1,4 +1,5 @@
 """Read-only adapter for worker_path.followers and PairCuts. No launch, RPC or signing."""
+from .scope import layout, ONE
 from copy import deepcopy
 from hashlib import blake2b, sha256, sha3_512
 from pathlib import Path
@@ -120,7 +121,8 @@ class Observer:
         files,manifest,commands=deepcopy(followers)
         prepared=deepcopy(prepared)
         initial,miner,argv,bindings=prepared
-        require(len(commands)==len(manifest['workers'])==11 and len(bindings)==40 and
+        shape=layout(getattr(supervisor, 'plan', {}))
+        require(len(commands)==len(manifest['workers'])==shape.workers and len(bindings)==shape.fees and
                 manifest['workers'][0]==miner and commands[0]==argv and
                 all(files[p]==raw for p,raw in initial.items()),'inconsistent worker preparation')
         # Reuse the normal constructor rather than interpreting arbitrary command lines.
@@ -148,8 +150,9 @@ class Observer:
         rows=series['assignments']
         current=committee['currentGeneration']
         generation=w.integer(current['generation'],'generation',1)
-        require(source['genesis']==series['genesis']==self.genesis and len(source['jobs'])==2 and
-                rows[0]['assignment']==current['assignment'] and rows[1]['assignment']==dict(successor_of=current['authority'])
+        self.first_authority=current['authority']
+        require(source['genesis']==series['genesis']==self.genesis and len(source['jobs'])==len(rows)==shape.jobs and
+                rows[0]['assignment']==current['assignment'] and (shape==ONE or rows[1]['assignment']==dict(successor_of=current['authority']))
                 and all(j['shared_exec'] is False and 'producer_rpc' not in j for j in rows)
                 and commands[0]==w.arg_prefix(candidate,native,topology,0)+['mine-paid-series',
                     '--manifest',str(series_path),'--outbox',str(self.root)],'different launch or selector')
@@ -164,7 +167,7 @@ class Observer:
         authority=Path(w.absolute(flags[8]))
         provider=parse(panel_files[authority])
         require(set(provider)=={'genesis','entries'} and provider['genesis']==self.genesis
-                and len(provider['entries'])==2,'missing finite PANEL grants')
+                and len(provider['entries'])==shape.jobs,'missing finite PANEL grants')
         panel=[]
         reserved=set(bindings)
         for j,g in zip(rows,provider['entries'],strict=True):
@@ -296,7 +299,7 @@ class Job:
             require(assignment!=s.jobs[0].job['assignment'] and authority!=self.job['assignment']['successor_of'],
                     'reused assignment')
         else:
-            require(assignment==self.job['assignment'] and authority==s.jobs[1].job['assignment']['successor_of'],
+            require(assignment==self.job['assignment'] and authority==s.first_authority,
                     'changed exact selection')
         self.assignment,self.authority=assignment,authority
         journal=registration_path(path,s.genesis,assignment,s.cwd,self.job,s.files)

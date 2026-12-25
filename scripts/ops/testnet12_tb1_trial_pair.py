@@ -340,6 +340,8 @@ class PaidSession:
         self.owner = supervisor
         self.first = supervisor.generation
         from testnet12_tb1_edge_worker.first_window import enabled
+        from testnet12_tb1_edge_worker.scope import layout
+        self.shape = layout(getattr(supervisor,'plan',{}))
         self.initial_window = enabled(getattr(supervisor,'plan',{}))
         require(not self.initial_window or self.first==1, 'initial observation moved')
         self.started = supervisor.started
@@ -423,7 +425,7 @@ class SingleJobSession(PaidSession):
                 'expected a separately authorized first Job')
 
     def _attach_jobs(self, observer):
-        job = observer.job
+        job, = observer.jobs
         require(job.generation == self.first and job.started == self.started,
                 'changed single-Job generation or session budget')
         return SingleJobCuts(self.f, job)

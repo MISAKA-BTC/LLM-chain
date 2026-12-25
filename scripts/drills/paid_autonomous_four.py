@@ -420,7 +420,23 @@ def inspect_first_job(manifest, *, preparation_deadline):
     return _prepare(manifest, reports, preparation_deadline, 2, single=True)
 
 
-def _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, *, single):
+def prepare_isolated_job(manifest, plan, *, authority_inspections, preparation_deadline, inspection_workers):
+    """Compile the single Job for the private parent. This does not issue a launch grant."""
+    from testnet12_tb1_edge_worker.scope import layout, ONE
+    require(layout(plan) == ONE and plan['genesis'] == manifest['genesis']
+            and 'fleetRegistry' not in manifest and manifest['clock']['mode'] == 'accelerated'
+            and preparation_deadline is not None and type(authority_inspections) is list,
+            'wrong single Job handoff')
+    prepared = _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers,
+                        single=True, parent=True)
+    pin = prepared[0]
+    require(pin['build']['privateIntegrationClock'] is True
+            and pin['modelJobCounts'] == {plan['model']['classId']: 1}
+            and pin['awardSource']['node'] == 0, 'unexpected isolated model or source')
+    return prepared
+
+
+def _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, *, single, parent=False):
     require(type(inspection_workers) is int and inspection_workers in (1, 2)
             and (inspection_workers == 1 or preparation_deadline is not None),
             'parallel inspection requires a deadline and at most two workers')
@@ -709,10 +725,12 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                 and len(workers) == 6 and _disjoint_funding(grants, reserved),
                 'incomplete or conflicting first Job authorities')
         _remaining(preparation_deadline)
-        return dict(scope='isolated_single_job_inspection', genesis=pin['genesis'],
-                    jobCount=1, inspected=len(inspected_authorities), model=next(iter(decisions)),
-                    signingAuthorized=False, launchAuthorized=False, qualification=False)
-    require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
+        if not parent:
+            return dict(scope='isolated_single_job_inspection', genesis=pin['genesis'],
+                        jobCount=1, inspected=len(inspected_authorities), model=next(iter(decisions)),
+                        signingAuthorized=False, launchAuthorized=False, qualification=False)
+    else:
+        require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
               '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]

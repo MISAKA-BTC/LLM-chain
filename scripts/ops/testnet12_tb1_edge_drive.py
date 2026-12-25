@@ -300,6 +300,9 @@ class EdgeDrive:
                         dict(observed, genesis=self.fleet.after['genesis'])))
             if not self.horizon.observe(old,child,receipt):
                 self.incomplete = True
+            elif previous and isinstance(self.cuts, SingleJobSession) and not self.incomplete:
+                from testnet12_tb1_edge_worker.receipts import capture
+                capture(self.path,self.cuts,old,child,receipt)
         elif previous and previous[3] is not None:
             active = self.prep.lane.active
             require(active and active['block']==old and not following,'setup requires quiet acceptance')
@@ -348,7 +351,10 @@ class EdgeDrive:
             single = isinstance(self.cuts, SingleJobSession)
             if self.cuts and (single or self.cuts.initial_window is True):
                 if self.cuts.initial_window:
-                    require(generation==1 and point['daa']<=293,'initial cycle exhausted')
+                    from testnet12_tb1_edge_worker.scope import ONE
+                    last = self.cuts.owner.plan['jobs'][0]['watchWindow']['latestPossibleFinalDaa'] if (
+                        single and self.cuts.shape == ONE) else 292
+                    require(generation==1 and point['daa']<=last+1,'initial cycle exhausted')
                 pair = self.cuts.pair
                 if pair and pair.first_final_receipt and self.pending is None:
                     require(not self.incomplete and self.horizon.status(0).status=='receipt-clock-fits'

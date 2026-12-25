@@ -97,3 +97,26 @@ plan must state the shared three-request limit and the exact split fee ceiling
 of its verified funding chain. Older MSKPDV02 inputs may omit those fields.
 These checks precede consumption of the session approval. The live supervisor
 still reconciles the journal, protected inputs and current UTXOs.
+
+## Single Job on the private initial window
+
+The explicit isolated-first-final-v1 plan is derived from one source. Its
+approval binds one nonce, one quote, one miner, three eligible replayers,
+one Final worker, one award worker and one provider. Only the selected
+non-producer seat may approve. The parent checks the other six processes
+before starting the miner. The original 3,000 s setup and 7,200 s total
+limits and shared limit of three reward requests still apply.
+
+The existing setup treasury still has 49 original outputs. Only 20 worker
+outputs and one provider output are in the active set. Keep the remaining
+21 non-bootstrap outputs protected. Fees and the selected Job reservation
+are different checks. FeeGuard re-reads the active set twice at the same
+parent. Neither read releases or consumes a coin. A changed parent, an
+ambiguous owner, or a partial set seals the handoff before dispatch.
+The private supervisor does not replace atomic validator admission.
+
+SingleJobSession follows only the original assignment. Save a receipt after
+each reconciled child. Match each receipt against the original approval and
+the rechecked selected branch. Replaying the receipt does not authorize a
+restart. Inspect the independent native replay and public nodes separately.
+The existing pair plan and its approvals cannot start this session.

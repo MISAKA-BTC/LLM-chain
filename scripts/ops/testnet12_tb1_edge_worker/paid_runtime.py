@@ -1,4 +1,5 @@
 """One-shot, parent-owned isolated paid worker lifetime. No command-line entry."""
+from .scope import layout, PAIR, ONE
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -16,7 +17,7 @@ from testnet12_tb1_trial_limits import SETUP_SECONDS, TOTAL_SECONDS, DRIVE_SECON
 from testnet12_public_fence_preflight import require, digest64
 
 w=transition.w
-ORDER=(11,*range(1,11),0)
+ORDER=PAIR.order
 LIMIT=12<<30
 
 
@@ -52,7 +53,7 @@ def independent_scope(bridge,owner):
     """Expected binding. The parent supplies and consumes the independent approval."""
     static=bridge['static']
     c=static['candidate']
-    return w.encode(dict(purpose='isolated-devnet-1-paid-two-job',root=str(static['root']),
+    return w.encode(dict(purpose=('isolated-devnet-1-first-final-v1' if layout(static['plan'])==ONE else 'isolated-devnet-1-paid-two-job'),root=str(static['root']),
               sourceCommit=c['sourceCommit'],genesis=c['genesis'],candidateSha256=digest(w.encode(c)),
               approvedPlanSha256=digest(owner['plan_bytes']),reportSha256=bridge['report_pin'],
               launchSha256=digest(w.encode(bridge['launch_base'])),started=owner['started'],
@@ -92,6 +93,7 @@ def identity(path):
 
 class Runtime:
     """Use as a context around the entire drive. A failed or closed instance cannot retry."""
+    shape=PAIR
     def __init__(self,*,bridge,owner,authority):
         self.root=Path(bridge['static']['root'])
         private(self.root)
@@ -136,13 +138,18 @@ class Runtime:
         self.protected=self.owner.protect_role
         self.owner.protect_role=self.protect_role
         self.approved_plan=deepcopy(self.owner.plan)
+        self.shape=layout(self.approved_plan)
+        if self.shape == ONE:
+            require(SETUP_SECONDS==3000 and TOTAL_SECONDS==7200
+                    and os.environ.get('RETRY_SCOPE')==self.approved_plan['observation'],
+                    'missing single Final session limits')
         self.source=deepcopy(bridge['static']['source'])
         model=self.approved_plan['model']['classId']
-        require(digest64(model) and len(self.source['jobs'])==2 and self.source['genesis']==c['genesis']
+        require(digest64(model) and len(self.source['jobs'])==self.shape.jobs and self.source['genesis']==c['genesis']
                 and all(j['geometry']['class']==model for j in self.source['jobs']),
                 'unapproved model class or Job count')
         self.approved_fees=deepcopy({**owner['bindings'],**owner['panel']})
-        require(len(self.approved_fees)==42,'overlapping payment owners')
+        require(len(self.approved_fees)==self.shape.inputs,'overlapping payment owners')
         budget(self.owner.plan)
 
     def _before_claim(self):
@@ -230,7 +237,7 @@ class Runtime:
             if i not in self.finished:
                 self.finished[i]=code
                 self._record(f'exit-{i}',dict(index=i,pid=child.pid,exitCode=code))
-            require(self.owner.bound and self.ready and code==0 and i!=11,
+            require(self.owner.bound and self.ready and code==0 and i!=self.shape.workers,
                     'worker exited during activation, provider stopped or worker failed')
         return True
 
@@ -287,8 +294,8 @@ class Runtime:
         return raw
 
     def _review(self,obs,files,manifest,input_row):
-        require(obs is self.owner.observer and self.state=='inspected' and len(obs.commands)==12
-                and len(manifest['workers'])==11 and same(dict(manifest,workers=[]),self.launch)
+        require(obs is self.owner.observer and self.state=='inspected' and len(obs.commands)==len(self.shape.order)
+                and len(manifest['workers'])==self.shape.workers and same(dict(manifest,workers=[]),self.launch)
                 and set(self.payload)<=files.keys(),'changed launch authorization')
         self._selected()
         self._stage(files)
@@ -305,16 +312,21 @@ class Runtime:
                 'wrong provider scope')
         archive.mkdir(mode=0o700)
         checks=[]
-        pin,nodes,_,argv,awards,_=w.launch.prepare(manifest,authority_inspections=checks,
+        prepare = w.launch.prepare
+        args = (manifest,)
+        if self.shape == ONE:
+            prepare = w.launch.prepare_isolated_job
+            args = (manifest, self.approved_plan)
+        pin,nodes,_,argv,awards,_=prepare(*args,authority_inspections=checks,
                                                   preparation_deadline=self.started+SETUP_SECONDS,inspection_workers=2)
         self._selected()
-        require([list(map(str,c)) for c in argv]==obs.commands[:11] and len(checks)==11 and awards=={5,10}
+        require([list(map(str,c)) for c in argv]==obs.commands[:self.shape.workers] and len(checks)==self.shape.workers and awards==set(range(5,self.shape.workers,5))
                 and same(checks[0],self.miner) and same(nodes,self.topology['node'])
                 and pin['network']=='devnet-1' and pin['genesis']==obs.genesis
                 and pin['chainClockMode']=='accelerated' and pin['build']['privateIntegrationClock'] is True
                 and pin['build']['sourceCommit']==self.candidate['sourceCommit']
                 and pin['awardSource']['peer']==self.peers[0],'different native worker inspection')
-        w.life.check_award_source(pin['awardSource'])
+        w.life.check_award_source(pin['awardSource'],single_final=self.shape==ONE)
         w.life.check_supplier_fees(manifest['workers'][0],self.owner.plan,self.approved_fees)
         for worker,result in zip(manifest['workers'][1:],checks[1:],strict=True):
             w.life.check_follower_fees(worker,result,self.approved_fees)
@@ -327,18 +339,18 @@ class Runtime:
                     inputs=[dict(label=input_row['label'],path=str(close),ok=True,error=None)],
                     ok=True,signaturesCreated=0,transactionsSubmitted=0)
         require(same(reviewed,expect),'missing provider inspection or unexpected effect')
-        require(self.owner.inventory==self.approved_fees and len(self.owner.grants)==42,
+        require(self.owner.inventory==self.approved_fees and len(self.owner.grants)==self.shape.inputs,
                 'funding inventory changed')
         self.owner._coins(self.point,set(self.approved_fees))
         self._selected()
         self._record('review',dict(scope=digest(self.scope),point=self.point['sink'],
                      commands=digest(w.encode(obs.commands)),inputs=digest(w.encode(checks)),
-                     provider=digest(w.encode(reviewed)),inventory=42))
+                     provider=digest(w.encode(reviewed)),inventory=self.shape.inputs))
         self.commands=deepcopy(obs.commands)
 
     def _provider_ready(self):
         # Match the listener to the actual process, no probe connection.
-        child=self.processes[11]
+        child=self.processes[self.shape.workers]
         host,port=self.bridge.static['panel_archive'].rsplit(':',1)
         expected='n'+host+':'+port
         until=min(self.started+SETUP_SECONDS,self.clock()+10)
@@ -363,13 +375,13 @@ class Runtime:
                 remaining()
                 require([line for line in lines if line[:1] in ('p','n')]==['p'+str(child.pid),expected],
                         'wrong provider endpoint')
-                self._record('listening',dict(index=11,pid=child.pid,endpoint=self.bridge.static['panel_archive']))
+                self._record('listening',dict(index=self.shape.workers,pid=child.pid,endpoint=self.bridge.static['panel_archive']))
                 return
             time.sleep(min(.1,remaining()))
 
     def _start(self,i):
-        require(self.state=='launching' and list(self.processes)==list(ORDER[:len(self.processes)])
-                and len(self.processes)<12 and ORDER[len(self.processes)]==i,'out-of-order launch or retry')
+        require(self.state=='launching' and list(self.processes)==list(self.shape.order[:len(self.processes)])
+                and len(self.processes)<len(self.shape.order) and self.shape.order[len(self.processes)]==i,'out-of-order launch or retry')
         self._selected()
         command=self.commands[i]
         require(command[0]==self.candidate['cliBinary']['path'] and command==self.owner.observer.commands[i],
@@ -393,26 +405,26 @@ class Runtime:
         try:
             self._review(observer,files,worker_manifest,provider_input)
             self.state='launching'
-            for i in ORDER:
+            for i in self.shape.order:
                 self._start(i)
-                if i==11:
+                if i==self.shape.workers:
                     self._provider_ready()
             self._selected()
             require(self.read_commands()==observer.commands,'launch records differ')
-            self._record('started',dict(pids=[self.records[i] for i in range(12)],qualification=False))
+            self._record('started',dict(pids=[self.records[i] for i in range(len(self.shape.order))],qualification=False))
             self.state='running'
             self.ready=True
-            return tuple(self.processes[i] for i in range(12))
+            return tuple(self.processes[i] for i in range(len(self.shape.order)))
         except BaseException:
             self.state='failed'
             self.close()
             raise
 
     def read_commands(self):
-        require(not self.closed and len(self.records)==12 and len(set(self.records.values()))==12,
+        require(not self.closed and len(self.records)==len(self.shape.order) and len(set(self.records.values()))==len(self.shape.order),
                 'partial or closed worker group')
         result=[]
-        for i in range(12):
+        for i in range(len(self.shape.order)):
             name=f'launch-{i}'
             row=self.history[name]
             path=self.logs/(name+'.json')
@@ -443,7 +455,7 @@ class Runtime:
                     issues.append((child.pid,'signal'))
         for i,child in reversed(list(self.processes.items())):
             code=child.poll()
-            if code is not None and (code!=0 or i==11) and not abnormal:
+            if code is not None and (code!=0 or i==self.shape.workers) and not abnormal:
                 issues.append((child.pid,'unexpected-exit'))
                 abnormal=True
             send(child,signal.SIGTERM)

@@ -6795,3 +6795,9 @@ a07414f674、実行物cada652405、MSKPDV09、8台。選択Blue 525、DAA 262、
 f4ce3e429b の2 RFCを作業ブランチに統合。2af0e9216b の検査コードで paid07 の保存点を再照合し、1件の起動前検査を実施。6件の権限・配信役の入力を実バイナリが読取、署名・送信0。関連202件、TB1回帰808件（統合側で終了0を確認）。追加の原資照合は保存された4観測者の当初配賦21入力が一致。片方の残高不足、共有出力、観測の不一致、保護対象を含む追加4件を含め対象61件成功。試験集合は重複する。
 
 Agent Graph は単独実動の PREFLIGHT で BLOCKED。今回の検査は過去の配賦記録の検査に限定。稼働時の1件分の役務・担保・容量・資金の原子的予約とworker起動は未接続。次はこの接続を検査し、単独Jobの初回EXEC・Claim・G14完全再実行とFinal実受理を確認。後続Job・交代・受賞・決済は別枠で追跡し、公開4台・独立乱数方式の実証は未達。証跡 ../evidence/resume9/single/paid07-only/{verified.json,recheck.json,one-cli.log,provider.log,allocation.json,targeted.log,tb1-integrated.log,tb1-integrated.exit,scope.log} 。
+
+#### 単独会期の起動処理（RFC-0020 初回Final）
+
+新規の隔離専用 isolated-first-final-v1 を設け、元の上限内のSmolLM2-1.7B 1件だけを試験する。準備3,000秒、全体7,200秒、8台、要求最大3件、専用費目見積5,554,025 sompi、通常署名・元の全期限を維持。入力、見積、nonceは1件。既存の初期配賦49出力のうち20用途と配信1用途だけを起動時に再照合し、予備21出力は保護する。別のJobは作成しない。旧会期の権限は再使用しない。
+
+[監督と停止](scripts/ops/testnet12_tb1_edge_worker/README.md) に従い配信役・候補3席・Final・受賞担当を先に検査し、生成者を最後に起動する。補助役の検査と原資の一括引渡しは通常validatorの予約実証と別判定。原資競合、起動中断、受理子の切替、5段階の受理保存を検査。単独Jobの完了で連続運転や公開合格を認めない。

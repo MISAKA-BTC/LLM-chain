@@ -1,4 +1,5 @@
 """Prepare normal Individual paid-series inputs in memory. No secret, subprocess or RPC access."""
+from .scope import layout, SETUP_PAYERS, PAIR
 from hashlib import blake2b, sha256, sha3_512
 from ipaddress import ip_address
 import json
@@ -29,8 +30,8 @@ def unique(rows,field):
 
 
 def labels(jobs):
-    require(len(jobs)==2 and [integer(j['slot'],'slot') for j in jobs]==[0,1]
-            and len({integer(j['producer'],'producer') for j in jobs})==2, 'two independent owners in slot order required')
+    require(len(jobs) in (1,2) and [integer(j['slot'],'slot') for j in jobs]==list(range(len(jobs)))
+            and len({integer(j['producer'],'producer') for j in jobs})==len(jobs), 'independent owners in slot order required')
     for job in jobs:
         owner=job['producer']
         require(owner<8 and integer(job['supplier'],'supplier')<8 and owner!=job['supplier'], 'invalid supplier pairing')
@@ -40,7 +41,22 @@ def labels(jobs):
 
 
 def worker_requirements(plan,owner_wallets,worker_wallets,allocation_by_label,*,holders=()):
-    """Old requirements-v2.requirements, using the actual two approved jobs and amounts."""
+    """Match each active slot to its approved funding requirements."""
+    shape = layout(plan)
+    require(len(plan['jobs']) == shape.jobs, 'active assignment count differs from plan')
+    require([integer(j['slot'],'slot') for j in plan['jobs']]==list(range(shape.jobs)), 'invalid slot order')
+    payers = [(j['producer'], j['supplier']) for j in plan['jobs']]
+    return _payment_rows(plan, payers, shape, owner_wallets, worker_wallets, allocation_by_label, holders)
+
+
+def setup_requirements(plan, worker_wallets, allocation_by_label, *, holders):
+    """Only validate the original treasury split. Never pass this to worker assembly."""
+    if layout(plan) == PAIR:
+        return worker_requirements(plan, [], worker_wallets, allocation_by_label, holders=holders)
+    return _payment_rows(plan, SETUP_PAYERS, PAIR, [], worker_wallets, allocation_by_label, holders)
+
+
+def _payment_rows(plan, payers, shape, owner_wallets, worker_wallets, allocation_by_label, holders):
     owners, workers = unique(owner_wallets,'owner'),unique(worker_wallets,'role')
     for r in holders:
         i=integer(r['bond']['index'],'bond')
@@ -49,10 +65,14 @@ def worker_requirements(plan,owner_wallets,worker_wallets,allocation_by_label,*,
                 'different supplier or owner identity')
     result=[]
     fees=plan['feeLimits']
-    for job,stage,i,label in labels(plan['jobs']):
-        owner=job['producer']
+    require(len(payers)==len(set(o for o,_ in payers))==shape.jobs, 'repeated payment owner')
+    for owner, supplier, stage, i in ((o, s, stage, i) for o,s in payers
+                                       for stage,n in STAGES.items() for i in range(n)):
+        require(integer(owner,'owner')<8 and integer(supplier,'supplier')<8 and owner!=supplier,
+                'invalid payment owner')
+        label=f'owner{owner}.{stage}.{i}'
         if stage in MINER or stage=='supplierResponse':
-            row=owners[job['supplier'] if stage=='supplierResponse' else owner]
+            row=owners[supplier if stage=='supplierResponse' else owner]
             address,key=row['ownerAddress'], row['ownerKeyFile']
         else:
             row=workers[f'paid-workers-{owner}']
@@ -63,10 +83,10 @@ def worker_requirements(plan,owner_wallets,worker_wallets,allocation_by_label,*,
         require(isinstance(address,str) and address.strip() and integer(cap,'cap',1)<value, 'missing payer or inadequate allocation')
         result.append(dict(label=label,owner=owner,stage=stage,address=address,feeCapSompi=cap,
                            allocationTargetSompi=value,payerKeyFile=absolute(key)))
-    require(set(allocation_by_label)=={r['label'] for r in result} and len(result)==40, 'expected exactly 40 worker purposes')
+    require(set(allocation_by_label)=={r['label'] for r in result} and len(result)==shape.fees, 'unexpected worker purposes')
     total=integer(sum(r['allocationTargetSompi'] for r in result),'worker total',1)
     if 'job40' in plan.get('money',{}):
-        require(total==integer(plan['money']['job40'],'job40',1),'worker total differs')
+        require(total==integer(shape.amount(plan['money']),'job40',1),'worker total differs')
     if 'jobOrdinaryFeeMaximumFor36' in fees:
         require(integer(fees['jobOrdinaryFeeMaximumFor36'],'ordinary fees',1)==36*fees['job36NonResponseCarrierFeePerInput'],
                 'worker aggregate differs')
@@ -80,7 +100,7 @@ def funding(requirements,confirmed,views,protected,aux):
             and digest64(confirmed['block']) and len(confirmed['nodes'])==len(views)==4, 'four observer fee evidence required')
     terms=unique(requirements['requirements'],'label')
     receipts=unique(confirmed['outputs'],'label')
-    require(len(terms)==40 and terms.keys()==receipts.keys(), 'wrong funded purpose set')
+    require(len(terms)==20*len(jobs) and terms.keys()==receipts.keys(), 'wrong funded purpose set')
     reserved={point(p) for p in [*requirements['protectedOutpoints'],*protected]}
     cfg,bindings={},{}
     tables=[]
@@ -243,7 +263,7 @@ def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clo
         require((r['releaseFromDaa'],r['deadlineExclusiveDaa'])==(start+lo,start+hi),
                 'selected schedule differs from generation manifest')
     roles=[]
-    for i,(job,item,sel) in enumerate(zip(plan['jobs'],source['jobs'],ass,strict=True)):
+    for i,(job,item,sel) in enumerate(zip(plan['jobs'],source['jobs'],ass[:layout(plan).jobs],strict=True)):
         g=item['geometry']
         origin=end if i else start
         limits=windows if i else original
@@ -273,12 +293,13 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
     prefix=arg_prefix(candidate,native,topology,0)
     expected_roles=ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post)
     require(encode(requirements['roles'])==encode(expected_roles),'wrong or stale approved Job roles')
-    first,second=(r['selector'] for r in expected_roles)
+    selections=[r['selector'] for r in expected_roles]
+    count=layout(plan).jobs
     require(genesis==plan['genesis']==keys['genesis']==source['genesis']==requirements['genesis']
             and plan['manifestSha256']==candidate['profile'][2] and plan['consensusParams']==candidate['params']
             and plan['consensusSchedule']==candidate['schedule'] and digest64(native['premineTxid'])
-            and len(source['jobs'])==len(plan['jobs'])==len(requirements['roles'])==len(nonces)==len(quotes)==2
-            and source['jobs'][0]['sha256']!=source['jobs'][1]['sha256'], 'different Job, plan or network')
+            and len(source['jobs'])==len(plan['jobs'])==len(requirements['roles'])==len(nonces)==len(quotes)==count
+            and len({x['sha256'] for x in source['jobs']})==count, 'different Job, plan or network')
     host,port=panel_archive.rsplit(':',1)
     require(ip_address(host.strip('[]')).is_loopback and port.isascii() and port.isdecimal() and 0<int(port)<=65535
             and ((':' in host)==(host.startswith('[') and host.endswith(']'))), 'expected loopback archive provider')
@@ -308,7 +329,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
     require(encode(unique(generated,'label'))==encode(req), 'wrong worker fees, ownership or purposes')
     cfg,bindings=funding(requirements,confirmed,views,[*protected,*(h['bond'] for h in holders.values())],aux)
     require(len({f['output']['scriptPublicKey'] for grants in cfg.values() for stage in ('registrationAndProgram',)
-                 for f in grants[stage]})==2, 'two different producer funding scripts required')
+                 for f in grants[stage]})==count, 'different producer funding scripts required')
     files={}
     def put(p,obj):
         require(p not in files,'duplicate worker output')
@@ -316,12 +337,12 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
         require(len(files[p])<=65536,'worker request too large')
         return str(p)
     jobs=[]
-    require(len(set(public_owners[o['owner']] for o in expected_roles))==2,
+    require(len(set(public_owners[o['owner']] for o in expected_roles))==count,
             'public registration owners must be distinct')
-    require(len(set(nonces))==2 and all(type(n) is bytes and len(n)==32 for n in nonces),'repeated or malformed retained nonce')
+    require(len(set(nonces))==count and all(type(n) is bytes and len(n)==32 for n in nonces),'repeated or malformed retained nonce')
     require(len(panel_actors)==len(set(panel_actors.values()))==3 and all(digest64(a) for a in panel_actors.values()),
             'three distinct public PANEL actors required')
-    for slot,(selection,role,auth,item) in enumerate(zip((first,second),requirements['roles'],plan['jobs'],source['jobs'],strict=True)):
+    for slot,(selection,role,auth,item) in enumerate(zip(selections,requirements['roles'],plan['jobs'],source['jobs'],strict=True)):
         owner,supplier=role['owner'],role['supplierBond']
         geometry=item['geometry']
         require(integer(role['slot'],'slot')==slot==auth['slot'] and owner==auth['producer'] and supplier==auth['supplier']
@@ -358,7 +379,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
             quote=dict(terms,funding_bond=bond),owner_seed=key,funder_seed=key,owner_verification_key=public.hex(),
             accepted=entry['effectiveAdmissionBlock'],parent=None,nonce=list(nonce),
             beneficiary=sha3_512(b'MISAKA/private/FOW1/bonded-beneficiary/v1'+bond_id+pay).hexdigest(),
-            accounting=sha3_512(b'MISAKA/paid-devnet/accounting/v1'+bytes.fromhex(genesis+second['successor_of'])
+            accounting=sha3_512(b'MISAKA/paid-devnet/accounting/v1'+bytes.fromhex(genesis+committee['currentGeneration']['authority'])
                                 +slot.to_bytes(8,'little')+nonce).hexdigest(),
             decode_limit=integer(geometry['decodeLimit'],'decode',1),max_leaves=integer(geometry['maxLeaves'],'leaves',1),
             deadline_exclusive=role['deadlineExclusive'],close_funding=grants['registrationAndProgram'][0],
@@ -387,7 +408,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
             shared_exec=False,panel_archive_provider=panel_archive))
     series=folder/'paid-series.json'
     put(series,dict(genesis=genesis,assignments=jobs))
-    worker=dict(node=0,command='mine-paid-series',modelIds=[model_id]*2,
+    worker=dict(node=0,command='mine-paid-series',modelIds=[model_id]*count,
                 manifest=dict(path=str(series),sha256=sha256(files[series]).hexdigest()),outbox=str(folder/'outbox'))
     argv=prefix+['mine-paid-series','--manifest',str(series),'--outbox',worker['outbox']]
     put(folder/'miner-worker.json',worker)
@@ -412,7 +433,7 @@ def followers(prepared,inspection,launch_base,candidate,native,topology,producer
             and launch_base['tb1Generation']==candidate['tb1Generation']
             and launch_base['sourceCommit']==candidate['sourceCommit']
             and sha256(files[Path(miner['manifest']['path'])]).hexdigest()==miner['manifest']['sha256']
-            and integer(inspection['authorizedJobs'],'jobs')==len(inspection['jobs'])==len(series['assignments'])==2,
+            and integer(inspection['authorizedJobs'],'jobs')==len(inspection['jobs'])==len(series['assignments']) in (1,2),
             'wrong target or native miner inspection')
     require(integer(final_node,'Final node')<8, 'wrong Final node')
     source=dict(directory=absolute(launch_base['sourceDirectory']),max_requests=3,

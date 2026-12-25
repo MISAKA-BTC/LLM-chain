@@ -266,6 +266,44 @@ class PairTest(unittest.TestCase):
         self.assertEqual(self.c.first_final_receipt['claim'],self.refs[1][:128])
         self.assertFalse(self.c.first_final_receipt['publicFinalVerified'])
 
+    def test_single_saved_receipts_use_the_accepted_child_for_each_stage(self):
+        from testnet12_tb1_edge_worker import receipts as proof
+        from testnet12_mad2_payments import retained, canonical
+        from testnet12_tb1_edge_worker.scope import ONE
+        gen = self.x.fleet.after['genesis']
+        approved = 'f'*64
+        owner = SimpleNamespace(candidate=dict(genesis=gen,approvedPlanSha256=approved), accepted=[{}])
+        session = SimpleNamespace(pair=self.c, owner=owner, shape=ONE)
+        accept = self.c.accepted
+        selected = {}
+        root = self.p.directory
+        def save(block,child,receipt):
+            accept(block,child,receipt)
+            block_id = block['sink']
+            if block_id in self.c.settled:
+                selected[block_id] = child['sink']
+                name = self.c.cuts[1].edges[block_id][0]
+                owner.accepted[0][name] = block_id
+                retained(root/f"receipts-{block['blue']}.json",canonical(receipt))
+                proof.capture(root,session,block,child,receipt)
+                path = root/f'first-job-{name}.json'
+                status = proof.replay(path,session.checkpoint_sha,genesis=gen,plan_sha=approved,selected=selected)
+                self.assertEqual(status['observed'],name)
+                self.assertFalse(status['signingAuthorized'] or status['publicFinalVerified'])
+                with self.assertRaisesRegex(ValueError,'forked'):
+                    proof.replay(path,session.checkpoint_sha,genesis=gen,plan_sha=approved,
+                                 selected={**selected,block_id:'0'*128})
+        self.c.accepted=save
+        self.run_to_panel(1)
+        self.step(self.stage(1,'G14'))
+        self.step()
+        self.step([self.tx('TB1CRF01')])
+        self.step(self.stage(1,'Final'))
+        self.assertEqual(len(selected),4)
+        self.step()
+        self.assertEqual(list(owner.accepted[0]),list(proof.STAGES))
+        self.assertEqual(len(selected),5)
+
     def test_single_missing_reconciliation_stops_before_final(self):
         self.run_to_panel(1)
         self.step(self.stage(1,'G14'))

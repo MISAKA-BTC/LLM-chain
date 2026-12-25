@@ -1,4 +1,4 @@
-"""Recompute the isolated two-job budget before opening the session. No I/O."""
+"""Recompute the isolated paid budget before opening the session. No I/O."""
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -14,8 +14,10 @@ provider=rt.transition.provider
 funding=provider.funding
 t=funding.treasury
 OWNERS=(6,7)
-def derive(native,source,raw,*,first_window=False):
-    from .first_window import MODE, active_at
+def derive(native,source,raw,*,first_window=False,single_final=False):
+    from .first_window import MODE, SINGLE, active_at
+    need(type(single_final) is bool and (not single_final or first_window), "single requires first EXEC")
+    count=1 if single_final else 2
     need(type(first_window) is bool and (not first_window or active_at(native) is not None),
          'initial observation requires the isolated first EXEC profile')
     need(sha256(raw).hexdigest()=='39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9','economics pin')
@@ -44,10 +46,10 @@ def derive(native,source,raw,*,first_window=False):
         contingentTwoClaimLiability=7153322890026,sourceSpendSompi=0,externalDepositSompi=0,
         fundingSplitFeeUpperBound=49*t.SPLIT_CAP,modelCapital=principal,committeeBond4=4*principal)
     need(money['job40']==34998500000 and sum(t.BOOT.values())==fee['maximumBootstrapAndTwoCloseFeesTotal']
-         and source['sha256']==ARTIFACT and len(source['jobs'])==2,'fee or source changed')
+         and source['sha256']==ARTIFACT and len(source['jobs'])==count,'fee or source changed')
     windows={}
     jobs=[]
-    for slot,(item,text) in enumerate(zip(source['jobs'],(b'Blue',b'Green'),strict=True)):
+    for slot,(item,text) in enumerate(zip(source['jobs'],(b'Blue',b'Green')[:count],strict=True)):
         geo=item['geometry']
         need(geo['genesis']==native['genesis'] and geo['class']==SMOL and item['sha256']==sha256(text).hexdigest()
              and geo['jobTokenIds']==[[23390],[15420]][slot] and geo['decodeLimit']==2
@@ -72,7 +74,7 @@ def derive(native,source,raw,*,first_window=False):
         liability=liability,money=money,roles=dict(originalWindowBounds=windows),maximumRequestsTotal=3,
         model=dict(classId=SMOL,capitalBond=0,capitalSompi=principal,registeredCommitteeBonds=[4,5,6,7]))
     if first_window:
-        plan['observation']=MODE
+        plan['observation']=SINGLE if single_final else MODE
     rt.budget(plan)
     return plan,clock,post
 
@@ -82,5 +84,5 @@ def rows(plan,holders,wallets,treasury_address):
          'shared payer')
     models=[dict(label='model.'+k,stage=k,address=treasury_address if k=='committeeEnrollment' else payer['payerAddress'],
                  allocationTargetSompi=416625000,feeCapSompi=t.BOOT[k]) for k in provider.FEES]
-    workers=w.worker_requirements(plan,[],wallets,t.worker_amounts(OWNERS),holders=holders)
+    workers=w.setup_requirements(plan,wallets,t.worker_amounts(OWNERS),holders=holders)
     return models,workers

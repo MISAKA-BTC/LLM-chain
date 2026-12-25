@@ -267,7 +267,11 @@ def check_successor_caps(payer, original, per_action):
 def check_supplier_fees(worker, plan, bindings):
     path = checked_file(worker['manifest'])
     series = read(path)
-    require(series['genesis'] == plan['genesis'] and len(series['assignments']) == 2, 'wrong supplier series')
+    count = 2
+    if plan.get('observation') == 'isolated-first-final-v1':
+        from testnet12_tb1_edge_worker.scope import layout
+        count = layout(plan).jobs
+    require(series['genesis'] == plan['genesis'] and len(series['assignments']) == count, 'wrong supplier series')
     required = set()
     for slot, entry in enumerate(series['assignments']):
         request = read(path.parent / entry['mine_request'])
@@ -287,7 +291,7 @@ def check_supplier_fees(worker, plan, bindings):
             require(binding and binding[:4] == (slot, 'supplierResponse', index, integer(fee, 'response fee', 1))
                     and binding[5] == supplier['signer_seed'], 'wrong supplier response input, fee or signer')
             required.add(key)
-    require(len(required) == 4, 'supplier response inputs repeat')
+    require(len(required) == 2 * count, 'supplier response inputs repeat')
     return required
 
 
@@ -1100,10 +1104,11 @@ def retry_cut(attempt, limit):
     return checks.rows,index
 
 
-def check_award_source(source, fleet=None):
-    """The isolated eight-node plan binds two jobs to one shared three-request allowance."""
+def check_award_source(source, fleet=None, *, single_final=False):
+    """The isolated eight-node plan binds all jobs to one shared three-request allowance."""
     require(source and source['node'] == 0 and source['peer'] and source['sessionMaxRequests'] == 3
-            and source['maxRequests'] == [3, 3], 'missing sealed two-job source producer or shared request limit')
+            and source['maxRequests'] == ([3] if single_final is True else [3, 3]),
+            'wrong single Final source' if single_final else 'missing sealed two-job source producer or shared request limit')
     if fleet is not None:
         require(fleet['nodes'][source['node']]['peer'] == source['peer'],
                 'running source producer differs from award grants')

@@ -3,6 +3,7 @@
 Reads only public RoundCapture documents. All live reads, CLI inspection and
 worker activation belong to the parent. No signing, launch, or fallback.
 """
+from .scope import layout
 from copy import deepcopy
 
 from inspect import signature
@@ -154,7 +155,7 @@ class Prepare:
         self.bundle=None
         guard()
         require(commands==observer.commands and all(files[p]==raw for p,raw in observer.files.items())
-                and len(files)==len(observer.files)+3,'changed worker or provider preparation')
+                and len(files)==len(observer.files)+1+layout(self.owner.plan).jobs,'changed worker or provider preparation')
         return self.launch(observer,files=files,worker_manifest=manifest,provider_input=provider_input)
 
     def __call__(self,rounds,point):
@@ -179,7 +180,7 @@ class Prepare:
         history=live['history']
         (confirmed,views),(provider_confirmed,provider_views)=provider.reselect(
             self.funding_plan,self.report,self.report_pin,history,live['peers'],point,
-            opening=document(rounds.directory.parent.parent/'opening.json')['point']['sink'])
+            shape=layout(inputs['plan']), opening=document(rounds.directory.parent.parent/'opening.json')['point']['sink'])
         require(hasattr(self.owner,'first_child') and same(self.owner.last_cut,point),'missing original cut')
         if first:
             require(same(self.owner.first_child,point),'missed Joint Ready child')
@@ -195,7 +196,7 @@ class Prepare:
         inputs['requirements']['roles']=w.ordinary_roles(
             **{k:inputs[k] for k in ('plan','source','predecessor','committee','cut','proposal','aux','native','clock','post')})
         prepared=w.assemble(**inputs)
-        require(prepared[3]==self.owner.inventory and len(prepared[3])==40,
+        require(prepared[3]==self.owner.inventory and len(prepared[3])==layout(inputs['plan']).fees,
                 'funding changed before miner inspection')
         guard()
         files,_,argv,_=prepared
@@ -211,7 +212,7 @@ class Prepare:
         guard()
         # Observer.files contains miner/followers, not the provider documents.
         files,manifest,commands=deepcopy(followers)
-        require(set(files).isdisjoint(options['panel_files']) and len(options['panel_files'])==3,
+        require(set(files).isdisjoint(options['panel_files']) and len(options['panel_files'])==1+layout(inputs['plan']).jobs,
                 'missing or conflicting provider files')
         files.update(options['panel_files'])
         self.bundle=(guard,files,manifest,commands+[list(options['panel_argv'])],provider.inspection_input(options))

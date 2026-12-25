@@ -4,13 +4,13 @@ import os
 import sys
 
 
-INITIAL_SCOPE = 'isolated-first-exec-v1'
-INITIAL_OBSERVATION = os.getenv('RETRY_SCOPE') == INITIAL_SCOPE
+from testnet12_tb1_edge_worker.scope import FIRST as INITIAL_SCOPE, SINGLE
+INITIAL_OBSERVATION = os.getenv('RETRY_SCOPE') in (INITIAL_SCOPE, SINGLE)
 
 
 def _profile(driver, scope):
     # Shorter initial setup. No changes to native clocks, permissions, or drive time.
-    if scope == INITIAL_SCOPE:
+    if scope in (INITIAL_SCOPE, SINGLE):
         return 3000, 7200
     # Only the reviewed one-shot parent has this exception. Its supervisor
     # separately binds the nonce, original start, source pins and exclusive

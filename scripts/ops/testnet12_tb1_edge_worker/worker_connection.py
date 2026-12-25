@@ -1,4 +1,5 @@
 """In-memory handoff for the isolated edge profile. No signing or process launch."""
+from .scope import layout, SETUP_PAYERS, ONE
 from copy import deepcopy
 import fcntl
 from hashlib import sha256
@@ -126,6 +127,9 @@ def _check_source(static, manifest, raw, launch, p):
                     'reused or altered private listeners')
             seen.update(values)
     current = manifest.startswith(b'MSKPDV09')
+    if layout(plan) == ONE:
+        from .first_window import active_at
+        require(current and active_at(n) is not None, 'single Final requires activated private EXEC')
     require(not current or 'maximumRequestsTotal' in plan, 'missing shared request limit')
     if current or 'fundingSplitFeeUpperBound' in plan['money']:
         require(same(plan['money'].get('fundingSplitFeeUpperBound'), p['chain']['maximumSplitFeeSompi']),
@@ -136,10 +140,10 @@ def _check_source(static, manifest, raw, launch, p):
     root = Path(static['root'])
     for name in [launch['sourceDirectory'], launch['clock']['command'], *(j['job'] for j in source['jobs'])]:
         require(Path(w.absolute(name)).is_relative_to(root), 'cross-session worker input')
-    require(len(static['nonces']) == len(set(static['nonces'])) == 2
+    require(len(static['nonces']) == len(set(static['nonces'])) == layout(plan).jobs
             and all(type(x) is bytes and len(x) == 32 for x in static['nonces'])
-            and len(source['jobs']) == len({item['sha256'] for item in source['jobs']}) == 2
-            and len({item['job'] for item in source['jobs']}) == 2, 'different jobs or repeated nonce')
+            and len(source['jobs']) == len({item['sha256'] for item in source['jobs']}) == layout(plan).jobs
+            and len({item['job'] for item in source['jobs']}) == layout(plan).jobs, 'different jobs or repeated nonce')
     for auth, item in zip(plan['jobs'], source['jobs'], strict=True):
         geometry = item['geometry']
         require(geometry['genesis'] == genesis and geometry['class'] == plan['model']['classId']
@@ -167,6 +171,7 @@ def _inventory(static, manifest, model_rows, verified_public, p, report, coins):
     keys = [manifest[provider.BOND_START+i*provider.KEY_WIDTH:provider.BOND_START+(i+1)*provider.KEY_WIDTH]
             for i in range(16)]
     owners = [job['producer'] for job in plan['jobs']]
+    split_owners = [o for o,_ in SETUP_PAYERS] if layout(plan) == ONE else owners
     holders_by_slot = [by_bond[n['premineTxid'], i] for i in range(8)]
     for i, holder in enumerate(holders_by_slot):
         require(holder['ownerAddress'] == provider.dev_address(keys[2*i]), 'wrong public holder address')
@@ -177,13 +182,13 @@ def _inventory(static, manifest, model_rows, verified_public, p, report, coins):
     wallets = static['worker_wallets']
     for wallet in wallets:
         require(Path(w.absolute(wallet['payerKeyFile'])).is_relative_to(root), 'foreign payer metadata')
-    worker = w.unique(w.worker_requirements(plan, [], wallets, funding.treasury.worker_amounts(owners),
+    worker = w.unique(w.setup_requirements(plan, wallets, funding.treasury.worker_amounts(split_owners),
                                             holders=holders), 'label')
     terms = p['chain']['requirements']
     ordered = [worker[r['label']] for r in terms[9:]]
     roles = protected_inventory(p)
     rebuilt = funding.treasury.unsigned_chain(p['root'], roles, holders_by_slot[0]['ownerAddress'],
-                                               model_rows, ordered, owners)
+                                               model_rows, ordered, split_owners)
     require(same(rebuilt, p['chain']), 'funding plan differs from reviewed job and model costs')
     static['protected'] = [funding.out(*k) for k in sorted(roles)]
     static['requirements'] = dict(genesis=n['genesis'], requirements=ordered,
@@ -207,7 +212,7 @@ def _inventory(static, manifest, model_rows, verified_public, p, report, coins):
             and all(v is payer or (v['payerKeyFile'] != path and v['payerAddress'] != payer['payerAddress'])
                     for v in wallets), 'provider payer or enrollment differs')
     panel = {}
-    for i, stage in enumerate(provider.CLOSE):
+    for i, stage in enumerate(provider.CLOSE[:layout(plan).jobs]):
         row = stages[stage]
         key = funding.point(outputs[row['label']])
         script = coins[key]['utxoEntry']['scriptPublicKey']
@@ -215,8 +220,16 @@ def _inventory(static, manifest, model_rows, verified_public, p, report, coins):
                 and row['allocationTargetSompi'] == provider.AMOUNT, 'wrong provider fee')
         provider._operator(static, manifest, verified_public, dict(payer_seed=path, output=dict(scriptPublicKey=script)))
         panel[key] = (i, 'providerClose', 0, row['feeCapSompi'], row['allocationTargetSompi'], path)
-    require(len(bindings) == 40 and len(panel) == 2 and set(bindings) | set(panel) == set(coins)
-            and sum(x[4] for x in bindings.values()) == plan['money']['job40'], 'incomplete fee inventory')
+    shape = layout(plan)
+    active = bindings.keys() | panel.keys()
+    require(len(bindings) == shape.fees and len(panel) == shape.jobs and len(active)==shape.inputs
+            and active <= coins.keys() and sum(x[4] for x in bindings.values()) == shape.amount(plan['money']),
+            'incomplete fee inventory')
+    if shape == ONE:
+        omitted = coins.keys() - active
+        require(len(omitted) == 21, 'unexpected spare account')
+        static['requirements']['protectedOutpoints'].extend(funding.out(*k) for k in sorted(omitted))
+        static['requirements']['requirements'] = [r for r in ordered if r['owner'] == 6]
     return bindings, panel
 
 

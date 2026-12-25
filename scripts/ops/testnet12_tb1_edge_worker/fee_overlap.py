@@ -59,8 +59,7 @@ class FeeGuard:
     """
 
     def __init__(self, bridge, owner, *, observe, rounds, owners):
-        # The existing signed supervisor still requires its complete pair.
-        # Never infer a new mandate from a shortened list of coins.
+        from .scope import layout, ONE
 
         self.failed = True
         self.base = owner['funds']
@@ -77,31 +76,39 @@ class FeeGuard:
                 and callable(observe) and callable(self.requests)
                 and sha256(owner['plan_bytes']).hexdigest() == owner['candidate']['approvedPlanSha256']
                 and same(c.parse(owner['plan_bytes']), plan), 'foreign payment handoff')
-        require(same(plan['maximumRequestsTotal'],3) and len(plan['jobs']) == 2
+        shape = layout(plan)
+        require(same(plan['maximumRequestsTotal'],3) and len(plan['jobs']) == shape.jobs
                 and all(same([job[k] for k in ('slot','producer','supplier','maximumSourceParentRequests')],
                              [i,6+i,4+i,3]) for i,job in enumerate(plan['jobs'])), 'shared request scope')
         self.peer_ids = tuple(p['peers'])
         self.identity = deepcopy(p['identity'])
-        self.coins = deepcopy(self.base.expected)
-        self.paid = frozenset(_token(k) for k in self.coins)
+        self.original = deepcopy(self.base.expected)
+        active = owner['bindings'].keys() | owner['panel'].keys()
+        require(len(self.original)==42 and len(active)==shape.inputs and active <= self.original.keys(),
+                'wrong treasury or repeated assignment')
+        if shape == ONE:
+            reserved = {f.point(x) for x in bridge['static']['requirements']['protectedOutpoints']}
+            require(self.original.keys() - active == reserved & self.original.keys(), 'unprotected spare funds')
+        self.coins = {k:self.original[k] for k in active}
+        self.paid = frozenset(_token(k) for k in self.original)
         _lineage(self.owners,self.paid)
         bindings, panel = owner['bindings'],owner['panel']
-        require(len(bindings) == 40 and len(panel) == 2
+        require(len(bindings) == shape.fees and len(panel) == shape.jobs
                 and bindings.keys() | panel.keys() == self.coins.keys()
                 and self.paid.isdisjoint(_token(f.point(x)) for x in owner['protected']),
                 'overlapping paid and ROLE inventory')
         inventory = {**bindings, **panel}
         groups = {}
         for key,(slot,stage,index,cap,value,_) in inventory.items():
-            require(type(slot) is type(index) is int and slot in (0,1) and index >= 0
+            require(type(slot) is type(index) is int and 0 <= slot < shape.jobs and index >= 0
                     and (slot,stage,index) not in groups, 'duplicate fee purpose')
             groups[slot,stage,index] = key
         expected = {**c.w.STAGES,'providerClose':1}
-        require(set(groups) == {(i,stage,n) for i in range(2)
+        require(set(groups) == {(i,stage,n) for i in range(shape.jobs)
                                 for stage,size in expected.items() for n in range(size)}, 'missing fee purpose')
-        self.pairs = [frozenset(groups[i,RESPONSE,j] for j in range(2)) for i in range(2)]
+        self.pairs = [frozenset(groups[i,RESPONSE,j] for j in range(2)) for i in range(shape.jobs)]
         self.phases = {}
-        for i in range(2):
+        for i in range(shape.jobs):
             for stage, names in STAGES.items():
                 group = frozenset(k for (s,name,_),k in groups.items() if i == s and name in names)
                 require(group and group not in self.phases, 'ambiguous phase')
@@ -116,7 +123,7 @@ class FeeGuard:
         r = self.rounds
         require(r.fleet is self.base.fleet and r.point == point and r.committee['selectedTip'] == point['sink']
                 and r.committee['nowDaa'] == point['daa'] and r.committee['selectedTipBlueScore'] == point['blue']
-                and same(sorted(self.base.expected.items()), sorted(self.coins.items())), 'stale fee observation')
+                and same(sorted(self.base.expected.items()), sorted(self.original.items())), 'stale fee observation')
         _lineage(self.owners,self.paid)
         n = self.requests()
         require(type(n) is int and self.count <= n <= 3 and (self.bound or n == 0), 'shared request count')

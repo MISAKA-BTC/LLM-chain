@@ -1,8 +1,9 @@
-"""One in-process, fail-closed supervisor for the two independent private jobs.
+"""One in-process, fail-closed supervisor for the approved private jobs.
 
 External preflight supplies the authenticated fee inventory, protected outpoints,
 live worker preparation, monitoring and activation. No I/O or signing here.
 """
+from .scope import layout, ONE
 from copy import deepcopy
 from functools import wraps
 from hashlib import sha256
@@ -62,13 +63,18 @@ def budget(plan):
     # Old MSKPDV02 plans may omit the shared limit. A declared limit must
     # always agree with the original three-slot request journal.
     require(('maximumRequestsTotal' not in plan or same(plan['maximumRequestsTotal'],3))
-            and len(plan['jobs'])==2 and all(positive(job['maximumSourceParentRequests'])==3
+            and len(plan['jobs'])==layout(plan).jobs and all(positive(job['maximumSourceParentRequests'])==3
             and positive(job['selectedPanelSeats'])==1 for job in plan['jobs']),'wrong request or seat limits')
     positive(m['job40'])
 
 
 class Supervisor:
     generation=5
+
+    @property
+    def single_job(self):
+        return self.shape == ONE
+
     def __init__(self,*,started,candidate,plan_bytes,bindings,panel,protected,
                  requests,prepare,activate,funds,outer_guard=None):
         require(type(started) in (float,int) and 0<started<=time.monotonic(),'invalid original start')
@@ -87,16 +93,17 @@ class Supervisor:
                 and self.plan['consensusParams']==candidate['params']
                 and self.plan['consensusSchedule']==candidate['schedule'],'unapproved fee plan')
         budget(self.plan)
+        self.shape=layout(self.plan)
         self.protected={w.point(pt) for pt in protected}
         self.inventory=deepcopy(bindings)
         self.panel=deepcopy(panel)
-        require(len(self.protected)==len(protected)==174 and len(self.inventory)==40 and len(panel)==2
+        require(len(self.protected)==len(protected)==174 and len(self.inventory)==self.shape.fees and len(panel)==self.shape.jobs
                 and self.protected.isdisjoint(self.inventory) and self.protected.isdisjoint(self.panel)
                 and self.inventory.keys().isdisjoint(self.panel),'missing or overlapping finite funding inventory')
         self.failed=self.bound=self.checking=False
         self.count=0
         self.pending={}
-        self.accepted=[{},{}]
+        self.accepted=[{} for _ in range(self.shape.jobs)]
         self.inputs=set()
         self.members=set()
         self.blocks=set()
@@ -248,7 +255,7 @@ class Supervisor:
         self.guard()
         commands=deepcopy(self.observer.commands)
         handles=tuple(self.activate(self.observer))
-        require(len(handles)==len(commands)==12 and len({positive(h.pid) for h in handles})==12
+        require(len(handles)==len(commands)==len({positive(h.pid) for h in handles})==len(self.shape.order)
                 and all(list(h.args)==cmd and h.poll() is None for h,cmd in zip(handles,commands,strict=True))
                 and commands==self.observer.commands==self.observer.launched(),'worker activation unconfirmed')
         self.pids=tuple(h.pid for h in handles)
@@ -262,42 +269,50 @@ class Supervisor:
         money=self.plan['money']
         fee=self.plan['feeLimits']
         require(self.inventory.keys().isdisjoint(self.panel) and self.protected.isdisjoint(self.panel)
-                and sum(positive(v[4]) for v in self.inventory.values())==money['job40'],
+                and sum(positive(v[4]) for v in self.inventory.values())==self.shape.amount(money),
                 'unfunded or overlapping inventories')
-        self.inventory.update(self.panel)
+        inventory = {**self.inventory, **self.panel}
+        require(len(self.observer.jobs) == self.shape.jobs and len(inventory) == self.shape.inputs,
+                'wrong number of active Jobs or duplicate grants')
         restricted={w.point(r) for r in [*inputs['protected'],*inputs['requirements']['protectedOutpoints'],
                                           *(h['bond'] for h in inputs['keys']['holders'])]}
-        self.grants={}
+        grants={}
         require(len({r[-1] for r in self.panel.values()})==1 and
-                all(v[-1] not in {r[-1] for r in self.panel.values()} for k,v in self.inventory.items()
+                all(v[-1] not in {r[-1] for r in self.panel.values()} for k,v in inventory.items()
                     if k not in self.panel),'provider aliases a worker payer')
         entries={w.point(e['outpoint']):e['utxoEntry'] for e in inputs['views'][0]}
         for i,j in enumerate(self.observer.jobs):
             g=j.panel[2]
             k=w.point(g['point'])
-            require(k in self.panel and k not in restricted and k not in self.grants and
+            require(k in self.panel and k not in restricted and k not in grants and
                     b'G14SOWN2'+bytes.fromhex(k[0])+k[1].to_bytes(4,'big') not in inputs['aux']
                     and self.panel[k]==(i,'providerClose',0,positive(g['fee_cap']),
                                          positive(g['output']['value']),w.absolute(g['payer_seed']))
                     and g['fee_cap']<=fee['maxProviderCloseFeeEach'] and g['fee_cap']<g['output']['value'],
                     'unapproved or protected provider fee')
-            self.grants[k]=deepcopy(g)
-        for k,(slot,stage,index,cap,value,payer) in self.inventory.items():
+            grants[k]=deepcopy(g)
+        for k,(slot,stage,index,cap,value,payer) in inventory.items():
             if k not in self.panel:
+                require(k not in restricted and k in entries and slot in range(self.shape.jobs),
+                        'protected or unobserved fee grant')
                 coin=entries[k]
-                self.grants[k]=dict(point=dict(transactionId=k[0],index=k[1]),
+                grants[k]=dict(point=dict(transactionId=k[0],index=k[1]),
                                      output=dict(value=value,scriptPublicKey=coin['scriptPublicKey']),
                                      accepting_daa=coin['blockDaaScore'],payer_seed=payer,fee_cap=cap)
-        require(len(self.grants)==42,'missing or duplicate grants')
+        require(len(grants)==self.shape.inputs,'missing or duplicate grants')
         for i,job in enumerate(self.observer.jobs):
             for stage in STAGES:
                 groups=[job.fees[stage]] if stage!='G14' else [job.fees[p] for p in job.paths['G14']]
-                approved=self._keys(i,stage)
+                approved={k for k,(slot,name,*_) in inventory.items() if slot==i and name in STAGES[stage]}
                 require(len(groups)==(3 if stage=='G14' else 1)
                         and all({w.point(g['point']) for g in group}==approved
                                 and len(group)==len(approved)==len(GROUPS[stage])
-                                and all(same(self.grants[w.point(g['point'])],g) for g in group)
+                                and all(same(grants[w.point(g['point'])],g) for g in group)
                                 for group in groups),'worker fee owner or stage differs')
+
+        # Publish the entire inspected set only after the last worker agrees.
+        # This is an in-process handoff, never a replacement for selected ledger admission.
+        self.inventory, self.grants = inventory, grants
 
     def _keys(self,i,purpose):
         return {k for k,(slot,stage,*_) in self.inventory.items() if slot==i and stage in STAGES[purpose]}
@@ -343,7 +358,7 @@ class Supervisor:
     def review(self,index,purpose,point,stage):
         self.guard()
         i=index
-        require(self.bound and uint(i) and i<2 and i not in self.pending
+        require(self.bound and uint(i) and i<self.shape.jobs and i not in self.pending
                 and list(STAGES)[len(self.accepted[i])]==purpose,'wrong or repeated Job stage')
         self._selected(point)
         job=self.observer.jobs[i]
@@ -370,7 +385,7 @@ class Supervisor:
             amount+=grant['output']['value']-tx['outputs'][0]['value']
         group='provider' if purpose=='PANEL' else 'worker'
         f=self.plan['feeLimits']
-        limit=2*f['maxProviderCloseFeeEach'] if group=='provider' else f['jobOrdinaryFeeMaximumFor36']
+        limit=self.shape.jobs*(f['maxProviderCloseFeeEach'] if group=='provider' else 18*f['job36NonResponseCarrierFeePerInput'])
         require(self.total[group]+self.reserved[group]+amount<=limit,'shared fees exhausted')
         self.guard()
         self.inputs.update(keys)

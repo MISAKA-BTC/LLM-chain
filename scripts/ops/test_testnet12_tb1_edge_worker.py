@@ -117,6 +117,38 @@ class ConnectionTests(TestCase):
         self.root = Path(tmp.name).resolve()
         self.args = fixture(self.root)
 
+    def test_independent_first_funding_with_sealed_treasury(self):
+        from testnet12_tb1_edge_worker.scope import SINGLE, ONE, layout
+        from testnet12_tb1_trial_limits import _profile
+        args=self.args
+        static=args['static']
+        plan=static['plan']
+        plan.update(observation=SINGLE,jobs=plan['jobs'][:1],roles=dict(originalWindowBounds={'generation0':{}}))
+        static['source']['jobs']=static['source']['jobs'][:1]
+        static['nonces']=static['nonces'][:1]
+        args['plan_bytes']=w.encode(plan)
+        static['candidate']['approvedPlanSha256']=sha256(args['plan_bytes']).hexdigest()
+        self.assertEqual(_profile('',SINGLE),(3000,7200))
+        self.assertEqual(layout(plan).order,(6,1,2,3,4,5,0))
+        with self.assertRaises(ValueError):
+            c.connection(**args)  # legacy manifest cannot activate first EXEC
+        coins=c._checkpoint(args['funding_plan'],args['report'],args['report_pin'])
+        bindings,panel=c._inventory(static,args['manifest'],args['model_rows'],args['verified_public'],
+                                    args['funding_plan'],args['report'],coins)
+        self.assertEqual((len(bindings),len(panel)),(20,1))
+        self.assertTrue(all(v[0]==0 for v in [*bindings.values(),*panel.values()]))
+        self.assertEqual(sum(v[4] for v in bindings.values()),ONE.amount(plan['money']))
+        req=static['requirements']
+        self.assertEqual(len(req['requirements']),20)
+        protected={f.point(row) for row in req['protectedOutpoints']}
+        self.assertEqual(protected & coins.keys(),coins.keys()-bindings.keys()-panel.keys())
+        self.assertEqual(len(protected),23)
+        self.assertEqual(len(args['report']['receipts']),49)
+        with self.assertRaises(ValueError):
+            layout(dict(plan,jobs=plan['jobs']*2))
+        with self.assertRaises(ValueError):
+            c.runtime.budget(dict(plan,observation='isolated-first-exec-v1'))
+
     def test_real_runtime_constructor_without_entering(self):
         bridge,owner = c.connection(**self.args)
         auth = mock.Mock()

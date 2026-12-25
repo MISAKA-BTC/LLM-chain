@@ -18,6 +18,18 @@ class Handoff(TestCase):
         bridge, owner = c.connection(**args)
         plan = bridge['static']['plan']
         plan['maximumRequestsTotal'] = 3
+        single = self._testMethodName.startswith('test_single_')
+        if single:
+            from testnet12_tb1_edge_worker.scope import SINGLE
+            plan.update(observation=SINGLE, jobs=plan['jobs'][:1], roles=dict(originalWindowBounds={'generation0':{}}))
+            spare = []
+            for name in ('panel','bindings'):
+                for k,v in list(owner[name].items()):
+                    if v[0]:
+                        spare.append(k)
+                        del owner[name][k]
+            self.spare = spare
+            bridge['static']['requirements']['protectedOutpoints'].extend(c.funding.out(*k) for k in spare)
         owner['plan_bytes'] = w.encode(plan)
         owner['candidate']['approvedPlanSha256'] = sha256(owner['plan_bytes']).hexdigest()
         p = args['funding_plan']
@@ -25,7 +37,7 @@ class Handoff(TestCase):
         owner['funds'] = c.FeeViews(fleet, p, args['report'], args['report_pin'])
         self.point = dict(sink=h(900), blue=524, daa=261, virtual=262, parent=h(899))
         committee = dict(selectedTip=h(900), selectedTipBlueScore=524, nowDaa=261,
-                         currentGeneration=dict(generation=5, assignment=h(2), authority=h(3)))
+                         currentGeneration=dict(generation=1 if single else 5, assignment=h(2), authority=h(3)))
         rounds = SimpleNamespace(point=self.point, committee=committee, fleet=fleet)
         owners = {f'{h(10000+i)}:0': i//16 for i in range(128)}
         history = {'blocks': [{}]}
@@ -100,3 +112,26 @@ class Handoff(TestCase):
         self.read.side_effect = None
         self.read.return_value = rows
         self.reject(self.keys, 'unconfirmed delegated')
+
+    def test_single_only_active_inputs_reach_worker(self):
+        self.assertEqual(len(self.keys), 21)
+        self.assertEqual(len(self.spare), 21)
+        self.assertTrue(set(self.spare).isdisjoint(self.g.coins))
+        self.g(self.point, self.keys)
+        self.g(self.point, self.keys)
+        for stage in guard.STAGES:
+            self.g(self.point, self.phase(stage))
+        self.assertEqual(len(self.g.claimed), 18)
+        for call in self.read.call_args_list:
+            self.assertTrue(set(self.spare).isdisjoint(call.args[1]))
+
+    def test_single_no_spare_replacement_if_missing(self):
+        self.g(self.point, self.keys)
+        self.reject((*self.keys[:-1], self.spare[0]), 'missing initial')
+        self.assertFalse(self.g.bound or self.g.claimed)
+
+    def test_single_competition_between_reads_seals_without_spend(self):
+        self.g(self.point, self.keys)
+        self.peers[-1]['reserved'].append(c.funding.out(*next(iter(self.g.pairs[0]))))
+        self.reject(self.keys, 'COMPETING_reserved')
+        self.assertFalse(self.g.claimed or self.g.bound)

@@ -1,4 +1,5 @@
 """Prepare the isolated MSKPDV02/09 archive provider. No keys, RPC, writes or launch."""
+from .scope import layout, PAIR, ONE
 from copy import deepcopy
 from hashlib import blake2b,sha256
 from ipaddress import ip_address
@@ -59,7 +60,7 @@ def _grants(*,plan,model_rows,worker_wallets,confirmed,views,bindings,protected,
     nodes=confirmed['nodes']
     require(digest64(plan['genesis']) and confirmed['genesis']==plan['genesis'] and
             digest64(cut['sink']) and confirmed['block']==cut['sink'] and
-            len(set(nodes))==len(nodes)==len(views)==4 and len(bindings)==40,
+            len(set(nodes))==len(nodes)==len(views)==4 and len(bindings)==layout(plan).fees,
             'provider requires four peers at the common cut and all worker reservations')
     tables=[]
     for records in views:
@@ -67,11 +68,11 @@ def _grants(*,plan,model_rows,worker_wallets,confirmed,views,bindings,protected,
         require(len(table)==len(records),'duplicate provider observation')
         tables.append(table)
     receipts=w.unique(confirmed['outputs'],'purpose')
-    require(receipts.keys()==set(CLOSE),'need two purpose specific provider close receipts')
+    require(receipts.keys()==set(CLOSE[:layout(plan).jobs]),'need purpose specific provider close receipts')
     forbidden={pos(x) for x in protected}|set(bindings)
     require(all(v[-1]!=key for v in bindings.values()),'provider fee payer reused as worker payer')
     grants=[]
-    for purpose in CLOSE:
+    for purpose in CLOSE[:layout(plan).jobs]:
         receipt=receipts[purpose]
         k=pos(receipt)
         grant=rows[purpose]
@@ -99,7 +100,7 @@ def _inventory(grants):
 
 
 def inventory(**kwargs):
-    """Return Supervisor.panel, keyed by the two paid-funding selected outpoints."""
+    """Return Supervisor.panel, keyed by the active provider outpoints."""
     return _inventory(_grants(**kwargs))
 
 
@@ -131,10 +132,10 @@ def _operator(inputs,manifest,verified_public,fee):
     return operator
 
 
-def launch_guard(followers,panel_argv,read_commands):
+def launch_guard(followers,panel_argv,read_commands,shape=PAIR):
     """Pin the order used by Observer.launched(). Records include already exited workers."""
     expected=deepcopy(followers[2])+[list(panel_argv)]
-    require(len(expected)==12 and len({tuple(argv) for argv in expected})==12,'duplicate or missing command')
+    require(len(expected)==len({tuple(argv) for argv in expected})==len(shape.order),'duplicate or missing command')
     def launched():
         actual=read_commands()
         require(actual==expected,'missing, repeated or changed provider/worker launch')
@@ -201,7 +202,7 @@ def options(inputs,prepared,*,panel,model_rows,confirmed,views,manifest,verified
     require(argv==followers[2][0] and all(p not in followers[0] for p in panel_files),
             'changed miner or conflicting provider files')
     return dict(panel_files=panel_files,panel_argv=panel_argv,followers=followers,inspection=inspection,
-                cwd=cwd,selected=selected,launched=launch_guard(followers,panel_argv,read_commands))
+                cwd=cwd,selected=selected,launched=launch_guard(followers,panel_argv,read_commands,layout(inputs['plan'])))
 
 
 def funding_history(p, report, history, opening):
@@ -228,8 +229,8 @@ def funding_history(p, report, history, opening):
     return chain
 
 
-def reselect(p,report,report_pin,history,peers,cut,*,opening):
-    """Recheck only 40 Job and 2 provider coins after the model stages.
+def reselect(p,report,report_pin,history,peers,cut,*,opening,shape=PAIR):
+    """Recheck only the active Job and provider coins after the model stages.
 
     report_pin must have been retained independently at the completed 49-output
     checkpoint. Capture begins at the original isolated opening, including
@@ -250,24 +251,30 @@ def reselect(p,report,report_pin,history,peers,cut,*,opening):
             and chain.daa(block)==w.integer(cut['daa'],'selected DAA') and chain.blue(block)==w.integer(cut['blue'],'selected Blue')
             and chain.header(block)['hash']==block and chain.blocks[block]['verboseData']['selectedParentHash']==cut['parent'],
             'wrong worker binding cut')
+    require(shape in (ONE, PAIR), 'wrong funding shape')
+    def active(row):
+        return shape == PAIR or row['stage'] == CLOSE[0] or row['label'].startswith('owner6.')
     needed=[]
     for i,(r,out,receipt) in enumerate(zip(rows,report['confirmed']['outputs'],report['receipts'],strict=True)):
         require(out['purpose']==r['stage'] and out['label']==out['sourceLabel']==receipt['label']==r['label']
                 and out['amountSompi']==r['allocationTargetSompi'] and out['address']==r['address']
                 and pos(out)==(receipt['transactionId'],0),'receipt does not match original purpose')
-        if i>=7:
+        if i>=7 and active(r):
             needed.append(funding.coin(receipt['transactionId'],0,out['amountSompi'],out['address'],receipt['acceptingDaa']))
     # Do not infer any disposition of modelBinding or the six bootstrap coins.
     views=funding.reconcile(peers,chain,needed,set())
     def current(purposes,count):
         prior,original=funding.subset(report,purposes)
+        if shape == ONE:
+            prior=dict(prior,outputs=[x for x in prior['outputs'] if x['label'].startswith('owner6.') or x['purpose']==CLOSE[0]])
         keys={pos(r) for r in prior['outputs']}
+        original=[[x for x in v if pos(x['outpoint']) in keys] for v in original]
         require(len(keys)==count and keys.isdisjoint(map(tuple,p['protected'])),'shared or missing provider/worker coins')
         kept=[[r for r in v if pos(r['outpoint']) in keys] for v in views[:4]]
         index=lambda v:sorted(v,key=lambda r:pos(r['outpoint']))
         require(all(same(index(a),index(b)) for a,b in zip(original,kept,strict=True)),'changed funding observation')
         return dict(prior,block=block),kept
-    return current(list(w.STAGES),40),current(CLOSE,2)
+    return current(list(w.STAGES),shape.fees),current(CLOSE[:shape.jobs],shape.jobs)
 
 
 def inspection_input(options):

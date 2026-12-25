@@ -2,14 +2,14 @@
 from testnet12_public_fence_preflight import require, digest64, uint
 from testnet12_tb1_first_exec import active_at, observe, same, EXEC_PRICE
 
-MODE = 'isolated-first-exec-v1'
+from .scope import FIRST as MODE, SINGLE, layout
 WINDOWS = ((277,284),(285,293),(425,457))
 
 
 def enabled(plan):
     if 'observation' not in plan:
         return False
-    require(plan['observation'] == MODE, 'unknown paid observation')
+    layout(plan)
     return True
 
 
