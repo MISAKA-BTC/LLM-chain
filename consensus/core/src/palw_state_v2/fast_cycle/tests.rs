@@ -388,10 +388,15 @@ fn independent_round_prepares_without_jobs_skips_missed_cycles_and_reverts() {
 /// are exercised by the native transition code in fast_vss.
 pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) ->
     (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+    lease_fixture(keys, CycleLeaseV1::INDEPENDENT)
+}
+
+pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
+    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
     let (p, mut parent, mut verified, extras) = fixture();
     let profile = verified.receipt.profile;
     let lease = &mut verified.receipt.lease;
-    lease.version = CycleLeaseV1::INDEPENDENT;
+    lease.version = version;
     lease.first_sequence = 102;
     lease.end_sequence_exclusive = 104;
     lease.coverage_until_ms = profile.cycle_start(103).unwrap() + PAYLOAD_EXPIRE_MS;

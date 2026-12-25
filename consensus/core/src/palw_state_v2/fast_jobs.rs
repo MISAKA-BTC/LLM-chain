@@ -196,6 +196,16 @@ impl PalwChainStateV2 {
         &self,
         terms: &crate::palw_fast_final600::CycleTermsV1,
     ) -> io::Result<Option<AcceptedJobOfferV1>> {
+        Ok(self.fast_cycle_offer_and_slot_for_terms(terms)?.map(|(offer, _)| offer))
+    }
+
+    /// Resolve both the immutable funding index and the actual frozen slot.
+    /// The round source is the signed lease anchor for independent rounds.
+    /// The later collection still owns the registration set and slot order.
+    fn fast_cycle_offer_and_slot_for_terms(
+        &self,
+        terms: &crate::palw_fast_final600::CycleTermsV1,
+    ) -> io::Result<Option<(AcceptedJobOfferV1, u64)>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(FUNDING, terms.funding_reservation)))) else {
             return Ok(None);
         };
@@ -212,13 +222,14 @@ impl PalwChainStateV2 {
             || row.offer.cycle_sequence != terms.cycle_sequence
             || row.offer.job.gc2.resource_envelope != terms.resource_envelope
             || (if lease.lease.independent() { lease.lease.source_anchor } else { queue.source_anchor }) != terms.source_anchor
-            || queue.inner_offer_ids.binary_search(&id).is_err()
             || lease.lease.role_assignment != terms.role_assignment
             || lease.lease.role_epoch != terms.role_epoch
         {
             return Err(invalid("signed execution terms change the original frozen job authority"));
         }
-        Ok(Some(row))
+        let slot = queue.inner_offer_ids.binary_search(&id).ok().and_then(|i| u64::try_from(i).ok())
+            .ok_or_else(|| invalid("funded offer has no frozen registration slot"))?;
+        Ok(Some((row, slot)))
     }
     pub fn fast_cycle_queue(&self, lease: Hash64, sequence: u64) -> io::Result<Option<FrozenCycleQueueV1>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, queue_key(lease, sequence)))) else {

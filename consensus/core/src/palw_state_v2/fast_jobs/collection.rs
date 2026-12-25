@@ -212,3 +212,6 @@ mod tests {
         assert!(!all_before_cut([0], 0));
     }
 }
+
+#[cfg(test)]
+mod original_anchor;

@@ -6784,3 +6784,7 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 - 実ノードT05。devnet-1 private clock、既存MSKPDV09、無支出。4台の再起動と新規4台で選択点・PALW・UTXO・配賦を確認。停止記録は `../evidence/compat-ir2/stopped.json` と `../evidence/compat-ir2/restart-diagnostic/stopped.json`。このDBは互換診断用に保全し署名会期へ転用しない。
 - T07・T08・T10・T11。MinimalGC2の採択済み隔離descriptor、実親と一致するP2・bootstrap、4席のowner・workerによる版2の任期同意、固定版独立監査が必要。既存有償workerは別版を固定している。署名・有償運転の前に新しい専用会期で再検査。実Claim、G14、該当GC2、Final・自然受賞・成熟・決済・後継は未計測。公開発効、配布版、公開4台の照合は未実施。
 - 復帰手順。未配備なので公開側は切替不要。元の会期別DB・契約・署名journalを混ぜない。再現時は上記commitとlock・toolchain・埋込commit・digestを照合し、別の隔離genesis・専用鍵を使う。既存契約は原受付版で再生し、未発効の版2を旧DBへ持ち込まない。
+
+#### 2026-12-25　監査差戻しとOriginal手数料の契約照合
+
+3759eb5951 の追加回帰は248件成功、専用子プロセス1件除外。cd4b279698 の読み取り専用監査で、独立回で異なる任期の親と凍結キューの親をOriginal見積時に常に同一とみなす不一致を発見。この版は有償候補として保留。見積・署名準備・再読で使うfunding::quoteを登録済みの版別照合に集約し、funding indexから得るJob IDとslotを照合。T03・T05として実行版と旧版で元の親、登録集合、資金予約、役務世代、slotの取り違えを検査。支出前の照合fixtureだけで有償送信やPANEL成立を合格にしない。独立方式の実台帳・T10・公開の未達条件は継続。

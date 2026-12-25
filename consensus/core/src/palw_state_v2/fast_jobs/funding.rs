@@ -120,6 +120,17 @@ fn registration(native: &dyn ConsensusApi, state: &PalwChainStateV2, close: &Blo
         .ok_or_else(|| pending_error("actual v2 EXEC registration is not accepted"))
 }
 
+pub(super) fn check_original_slot(
+    state: &PalwChainStateV2, terms: &crate::palw_fast_final600::CycleTermsV1, offer_id: Hash64, slot: u64,
+) -> io::Result<()> {
+    let (funded, actual_slot) = state.fast_cycle_offer_and_slot_for_terms(terms)?
+        .ok_or_else(|| invalid("Original quote lost the reward funding index"))?;
+    if funded.id() != offer_id || actual_slot != slot {
+        return Err(invalid("Original quote changes the funded offer or its frozen slot"));
+    }
+    Ok(())
+}
+
 pub fn quote(
     params: &Params,
     native: &dyn ConsensusApi,
@@ -150,17 +161,7 @@ pub fn quote(
     row.offer.job.check_registration(&registration, params, close_body.header.daa_score)?;
     let cycle = registration.fast_final.ok_or_else(|| invalid("Original quote lacks new cycle terms"))?;
     cycle.check_profile(&profile, close_body.header.daa_score).map_err(invalid)?;
-    let queue = state
-        .fast_cycle_queue(row.offer.lease, row.offer.cycle_sequence)?
-        .ok_or_else(|| invalid("Original quote lacks native preparation freeze"))?;
-    if queue.inner_offer_ids.binary_search(&offer_id).ok().and_then(|index| u64::try_from(index).ok()) != Some(slot)
-        || cycle.cycle_sequence != row.offer.cycle_sequence
-        || cycle.source_anchor != queue.source_anchor
-        || cycle.registration_set != queue.registration_set
-        || cycle.funding_reservation != row.reward_reservation
-    {
-        return Err(invalid("Original quote changes the accepted queue, source or reward reservation"));
-    }
+    check_original_slot(state, &cycle, offer_id, slot)?;
     let clock = super::inclusion_clock(params, native, state, &profile)?;
     let calendar = cycle.calendar().map_err(invalid)?;
     if !(calendar.original_start_ms..=calendar.original_end_ms).contains(&clock.0)
