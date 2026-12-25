@@ -6801,3 +6801,12 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 #### 独立回の署名前容量検査と同意回帰（隔離のみ）
 
 1b111c815dでは署名前の原資・共通資源検査に通っても、任期自身の記録で残量が初回準備の下限を割り、advanceが全回を見送る場合があった。RFC-0006に署名前の必要条件を記載。通常のholderによる提案と署名の両入口からfast_cycle::preflight_unsignedを通す。版2だけに適用し、発効・履歴再生・既存会計は維持する。固定後は符号化実量と境界（下限と1バイト不足）、undo/redo、照会内訳、選択済み役務fixtureからの新旧各8署名と元期限、既存の合意・決済回帰を確認する。実ノードの採択資料と同意は独立に必要。
+
+#### 2026-12-25 22時30分　独立ラウンドの署名前検査
+
+固定実行版 `38661d69684b95e22d64564bcb4e66db655659e0`（Mac arm64隔離用）。文書と[未署名CLI回帰](scripts/drills/tb1_independent_lease.py)の追加はバイナリを変更しない。[合否と再開条件](../evidence/independent-38661d6968/report.md)・[Graph](../evidence/independent-38661d6968/graph.jsonl)・[SHA256](../evidence/independent-38661d6968/manifest.json)・[独立監査](../evidence/independent-38661d6968/audit.md)。
+
+- P0-1　独立回を含む対象9件成功。P0-2　選択役務fixtureで所有者・稼働鍵の新旧各8署名と期限を検査。全世代失効からの実復旧は未確認。
+- P0-3　署名前の容量下限1,229,442 B（当該fixture）、1 B不足の拒否、prepare、undo/redo、内訳一致。CLI17件で4席が同じ契約を導出。統合704件、拡張202件、追加248件、決済246件、T12保存台帳6件成功。件数に重複あり。
+- ISOLATED_VERIFY → BLOCKED。採択済み基底P2・bootstrap・MinimalGC2と4席の正規同意が必要。実Job・Claim・G14・Final・決済・後継と公開発効は未達。実ノードのUTXO・SCHEDULE、署名交換、担保拘束を含む最終監査は未実施。
+- 証跡照合は `python3 -B ../evidence/independent-38661d6968/verify.py`。CLI回帰は `python3 -B scripts/drills/tb1_independent_lease.py ../evidence/independent-38661d6968/native/bin/misaka`。合成入力を使い、署名・送信しない。
