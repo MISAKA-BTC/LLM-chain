@@ -36,6 +36,14 @@ def group_gone(pgid, until):
         time.sleep(.05)
 
 
+def provider_inspection(prefix, path):
+    # inspect-paid-inputs is a local decoder. Its manifest binds the private
+    # genesis. Live worker commands still require their full profile and RPC.
+    require(prefix[1:3] == ['--network', 'devnet-1'] and prefix[-1] == 'mining',
+            'wrong provider inspection network')
+    return prefix[:3] + ['mining', 'inspect-paid-inputs', '--manifest', str(path)]
+
+
 def digest(data):
     return sha256(data).hexdigest()
 
@@ -314,7 +322,7 @@ class Runtime:
         data=w.encode(dict(network='devnet-1',genesis=obs.genesis,inputs=[input_row]))
         exclusive(path,data)
         require(self.files.read(path)==data,'changed provider inspection')
-        reviewed=parse(self._inspect(prefix+['inspect-paid-inputs','--manifest',str(path)]))
+        reviewed=parse(self._inspect(provider_inspection(prefix,path)))
         expect=dict(scope='offline_paid_inputs',network='devnet-1',genesis=obs.genesis,
                     inputs=[dict(label=input_row['label'],path=str(close),ok=True,error=None)],
                     ok=True,signaturesCreated=0,transactionsSubmitted=0)

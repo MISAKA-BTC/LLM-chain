@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from testnet12_tb1_edge_runtime import DrivePace
 
@@ -12,6 +13,7 @@ class TimingTest(unittest.TestCase):
         self.pace.sample(dict(sink=str(n), blue=n+500, daa=daa, timestamp=n*120000),
                          generation, n, 10+seconds)
 
+    @patch('testnet12_tb1_edge_runtime.SETUP_SECONDS', 5400)
     def test_includes_preparation_and_machine_time(self):
         self.sample(0, 454, 1800)
         self.sample(50, 479, 1900)
@@ -26,6 +28,7 @@ class TimingTest(unittest.TestCase):
         self.assertTrue(row['diagnosticOnly'])
         self.assertFalse(row['qualification'])
 
+    @patch('testnet12_tb1_edge_runtime.SETUP_SECONDS', 5400)
     def test_no_daa_progress_and_early_generation_change(self):
         self.sample(0, 454, 1800)
         self.sample(14, 454, 1900, 2)
@@ -36,12 +39,14 @@ class TimingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.sample(34, 1455, 5400, 3)
 
+    @patch('testnet12_tb1_edge_runtime.SETUP_SECONDS', 3000)
     def test_initial_forecast_is_bounded_by_initial_intake(self):
         self.pace = DrivePace(10, 7165, self.rows.__setitem__, initial=True)
         self.sample(0, 153, 1000)
         self.sample(100, 203, 1200)
         row = self.rows['pace-100.json']
         self.assertEqual(row['prepareDaa'], 275)
+        self.assertEqual(row['setupRemainingMs'], 1800000)
         self.assertEqual(row['projectedPrepareElapsedMs'], 1488000)
         self.assertFalse(row['qualification'])
         self.sample(250, 276, 1450)

@@ -114,10 +114,25 @@ def generation_pin(record, genesis=None):
     require(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == record['sha256'],
             'TB1 generation descriptor digest differs')
     rules = json.loads(raw)
-    rule_id = generation_rule_id(rules)
+    require(isinstance(rules, dict), 'expected a TB1 generation object')
+    extra = {}
+    if 'tb1' in rules or 'first_exec_v4_daa' in rules:
+        from testnet12_tb1_isolated_rules import generation_bytes, isolated_id
+        require(set(rules) == {'tb1', 'first_exec_v4_daa'} and isinstance(rules['tb1'], dict),
+                'invalid isolated first EXEC descriptor')
+        extra['firstExecV4Daa'] = rules['first_exec_v4_daa']
+        rules = rules['tb1']
+        rule_id = isolated_id(rules)
+        require(generation_bytes(dict(rules=rules, **extra)) == raw,
+                'noncanonical isolated first EXEC descriptor')
+    elif 'edge_commitments' in rules or 'follow_plan' in rules:
+        from testnet12_tb1_isolated_rules import isolated_id
+        rule_id = isolated_id(rules)
+    else:
+        rule_id = generation_rule_id(rules)
     require((genesis is None or rules['genesis'] == genesis) and 0 < rules['activation_daa'] < (1 << 64) - 1,
             'different TB1 generation genesis or activation')
-    return [GENERATION_FLAG, str(path), record['sha256']], dict(rules=rules, id=rule_id, inputSha256=record['sha256'])
+    return [GENERATION_FLAG, str(path), record['sha256']], dict(rules=rules, id=rule_id, inputSha256=record['sha256'], **extra)
 
 
 def check_generation_argv(argv, expected):
