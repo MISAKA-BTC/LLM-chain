@@ -4,8 +4,7 @@ use super::super::fast_cycle::tests::{finish, independent_fixture};
 use super::*;
 use libcrux_ml_dsa::ml_dsa_87;
 
-#[test]
-fn independent_round_joint_ready_requires_both_and_survives_failed_predecessor() {
+pub(super) fn joint_ready_fixture() -> (PalwChainStateV2, Hash64) {
     let actors: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([33 + i as u8; 32]));
     let keys: [[u8; 2592]; 4] = std::array::from_fn(|i| actors[i].verification_key.as_slice().try_into().unwrap());
     let (params, mut state, lease, extras) = independent_fixture(keys);
@@ -64,6 +63,13 @@ fn independent_round_joint_ready_requires_both_and_survives_failed_predecessor()
         }
         state = next;
     }
+    (state, lease)
+}
+
+#[test]
+fn independent_round_joint_ready_requires_both_and_survives_failed_predecessor() {
+    let (state, lease) = joint_ready_fixture();
+    let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
     let ready = state.fast_vss_ready(lease, 103).unwrap().unwrap();
     let at = ready.accepted;
     assert_ne!(ready.rounds[0].round, ready.rounds[1].round);

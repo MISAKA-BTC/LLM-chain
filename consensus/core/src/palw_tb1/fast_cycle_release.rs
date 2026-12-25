@@ -220,6 +220,46 @@ pub fn reconstruct(qualified: &QualifiedRoundV1, freeze: Hash64, packets: &[&[u8
     seed_hash.finalize_xof_into(&mut seed);
     Ok(ReconstructedCycleSeedV1 { release_root: Hash64::from_bytes(root.finalize().into()), seed })
 }
+/// Local custody slot for the exact accepted holder set. These names are
+/// never serialized into the certificate or used as consensus evidence.
+pub fn certificate_slot_name(releases: &[&[u8]]) -> io::Result<&'static str> {
+    let mut mask = 0u8;
+    for packet in releases {
+        let bit = 1u8 << decode_release(packet)?.holder;
+        if mask & bit != 0 { return Err(invalid("duplicate certificate holder")); }
+        mask |= bit;
+    }
+    match mask {
+        7 => Ok("certificate-012"),
+        11 => Ok("certificate-013"),
+        13 => Ok("certificate-023"),
+        14 => Ok("certificate-123"),
+        15 => Ok("certificate-4"),
+        _ => Err(invalid("certificate slot lacks three distinct releases")),
+    }
+}
+
+/// Recognize an obsolete local proposal after the last native share arrived.
+/// This never admits a three-share certificate against a four-share parent.
+/// Compare every binding including the recovered seed, and require the exact
+/// earlier root to come from a subset of the current accepted releases.
+pub fn superseded_certificate(
+    qualified: &QualifiedRoundV1, close: Hash64, freeze: Hash64, releases: &[&[u8]], prior: &[u8],
+) -> io::Result<bool> {
+    if releases.len() != 4 { return Ok(false); }
+    let (round, old_close, old_freeze, old) = certificate_header(prior)?;
+    if (round, old_close, old_freeze) != (qualified.round, close, freeze) { return Ok(false); }
+    let current = reconstruct(qualified, freeze, releases)?;
+    if current.seed != old.seed || current.release_root == old.release_root { return Ok(false); }
+    for omitted in 0..4 {
+        let subset: Vec<_> = releases.iter().enumerate().filter_map(|(i, p)| (i != omitted).then_some(*p)).collect();
+        if reconstruct(qualified, freeze, &subset).is_ok_and(|r| r == old) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn certificate_payload(round: Hash64, close: Hash64, freeze: Hash64, result: ReconstructedCycleSeedV1) -> Vec<u8> {
     [
         CERTIFICATE_TAG.as_slice(),

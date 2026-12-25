@@ -2,6 +2,10 @@
 //! execution purposes. Caller-owned consumer verification precedes freeze.
 use super::*;
 use crate::palw_tb1::fast_cycle_release as wire;
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod dispatch_tests;
+
 const FREEZE: &[u8] = b"FastVss/v1/freeze/";
 const CLOSE: &[u8] = b"FastVss/v1/close/";
 const REVIEW_CLOSE: &[u8] = b"FastVss/v1/review-close-v2/";
@@ -315,6 +319,56 @@ fn release_window(state: &PalwChainStateV2, row: &CycleVssStateV1, purpose: u8) 
         ))
     }
 }
+/// Read-only projection of the admission windows for the signer and retained outbox.
+/// Phase endpoints are inclusive. Original and service deadlines are exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicationWindowV1 {
+    pub short_through: u64,
+    pub release_from: u64,
+    pub release_through: u64,
+    pub certificate_from: u64,
+    pub through: u64,
+    deadline_daa: u64,
+    deadline_ms: Option<u64>,
+}
+impl PublicationWindowV1 {
+    pub fn expired(&self, daa: u64, clock: ConsensusTimeMs) -> bool {
+        clock.0 > self.through || daa >= self.deadline_daa || self.deadline_ms.is_some_and(|end| clock.0 >= end)
+    }
+}
+
+/// A reserved PANEL belongs to the original EXEC cycle. It does not have a
+/// review-plan ID, so derive its deadlines from the paid Original on this branch.
+pub fn publication_window(
+    state: &PalwChainStateV2, cycle: &CycleVssStateV1, freeze: &FastRoundFreezeReceiptV1,
+) -> io::Result<PublicationWindowV1> {
+    if freeze.purpose > 1 || freeze.cycle != cycle.id() || state.fast_vss_freeze(freeze.round)? != Some(*freeze) {
+        return Err(invalid("publication window differs from native freeze"));
+    }
+    let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("publication window lost lease"))?;
+    let service = lease.lease.original_service_until_exclusive_daa;
+    if cycle.plan.version == 2 {
+        let scope = review::check_scope(state, cycle)?;
+        let b = scope.bounds().map_err(invalid)?;
+        return Ok(PublicationWindowV1 {
+            short_through: b[6], release_from: b[6].checked_add(1).ok_or_else(|| invalid("review release overflow"))?,
+            release_through: b[7], certificate_from: b[7].checked_add(1).ok_or_else(|| invalid("review certificate overflow"))?,
+            through: b[8], deadline_daa: service.min(scope.original_deadline_daa), deadline_ms: None,
+        });
+    }
+    let (from, through) = release_window(state, cycle, freeze.purpose)?;
+    let mut window = PublicationWindowV1 {
+        short_through: through, release_from: from, release_through: through, certificate_from: from, through,
+        deadline_daa: service, deadline_ms: None,
+    };
+    if cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1 {
+        let original = review::independent_panel(state, cycle, freeze)?;
+        window.deadline_daa = service.min(original.original_deadline_daa);
+        window.deadline_ms = Some(original.original_deadline_ms);
+    }
+    Ok(window)
+}
+
 pub fn verify_publication(
     params: &Params,
     native: &dyn ConsensusApi,

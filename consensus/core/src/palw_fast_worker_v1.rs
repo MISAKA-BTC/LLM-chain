@@ -251,7 +251,23 @@ pub fn packet_disposition(
     holder: Hash64,
     payload: &[u8],
 ) -> io::Result<PacketDispositionV1> {
-    use crate::palw_tb1::fast_cycle_vss as crypto;
+    retained_packet_disposition(native, params, tip, epoch, lease_id, sequence, round_id, holder, "", payload)
+}
+
+/// A four-share extension can remain in the immutable outbox across a rollback.
+/// Its name only restricts eligibility. Funding still revalidates the exact bytes.
+pub fn retained_packet_disposition(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    epoch: u64,
+    lease_id: Hash64,
+    sequence: u64,
+    round_id: Hash64,
+    holder: Hash64,
+    name: &str,
+    payload: &[u8],
+) -> io::Result<PacketDispositionV1> {
     current(native, tip, epoch)?;
     let mut called = false;
     let mut result = PacketDispositionV1::Waiting;
@@ -270,84 +286,7 @@ pub fn packet_disposition(
             return Err(invalid("packet changes its adopted profile"));
         }
         let clock = inclusion_clock(params, native, state, &profile)?;
-        let Some((row, _)) = state.fast_vss_round(round_id)? else { return Ok(()) };
-        if row.plan.lease != lease_id || row.plan.cycle_sequence != sequence {
-            return Err(invalid("packet changes frozen lease or full round"));
-        }
-        let phases = row.phase_bounds(state)?;
-        if !payload.starts_with(crypto::PUBLIC_TAG) && !payload.starts_with(crypto::READY_TAG) {
-            result = publication::disposition(native, state, lease_id, holder, &row, round_id, clock, payload)?;
-            return Ok(());
-        }
-        let keys = fast_vss::role_keys(state, lease_id)?;
-        let (phase, sender, ready) = if payload.starts_with(crypto::PUBLIC_TAG) {
-            let header = crypto::verify_public_signature(&keys, payload)?;
-            if header.round != round_id
-                || header.slot.sender >= 4
-                || kaspa_hashes::blake2b_512_address_payload(&keys[header.slot.sender as usize]) != holder
-            {
-                return Err(invalid("packet signature changes its frozen round or local authority"));
-            }
-            let accepted = state.fast_vss_packets(round_id, false)?;
-            for prior in accepted {
-                if prior.payload == payload {
-                    result = PacketDispositionV1::Accepted { block: prior.accepted.block };
-                    return Ok(());
-                }
-                if crypto::inspect_public(&prior.payload)?.slot == header.slot {
-                    return Err(invalid("packet conflicts with the actual accepted VSS slot"));
-                }
-            }
-            if row.cuts.get(header.slot.phase as usize).and_then(|cut| *cut).is_none_or(|cut| cut.block != header.preceding_cut) {
-                return Ok(());
-            }
-            (header.slot.phase as usize, header.slot.sender as usize, false)
-        } else {
-            let header = crypto::inspect_ready(payload)?;
-            if header.round != round_id
-                || header.holder >= 4
-                || kaspa_hashes::blake2b_512_address_payload(&keys[header.holder as usize]) != holder
-            {
-                return Err(invalid("Ready changes its frozen round or local authority"));
-            }
-            let accepted = state.fast_vss_packets(round_id, true)?;
-            for prior in accepted {
-                if prior.payload == payload {
-                    result = PacketDispositionV1::Accepted { block: prior.accepted.block };
-                    return Ok(());
-                }
-                let old = crypto::inspect_ready(&prior.payload)?;
-                if (old.dealer, old.holder) == (header.dealer, header.holder) {
-                    return Err(invalid("Ready conflicts with the actual accepted dealer/holder"));
-                }
-            }
-            (3, header.holder as usize, true)
-        };
-        if phase > 3 || sender >= 4 {
-            return Err(invalid("packet phase or signer out of range"));
-        }
-        if clock.0 > phases[phase + 2]
-            || row.outcome.is_some()
-            || row.reclaimed_at.is_some()
-            || point.daa_score >= lease.lease.original_service_until_exclusive_daa
-        {
-            result = PacketDispositionV1::Expired;
-            return Ok(());
-        }
-        if clock.0 <= phases[phase + 1] || lease.closed() {
-            return Ok(());
-        }
-        if !state.fast_cycle_service_backed(lease_id, sender, clock, |point| {
-            native.get_virtual_utxo_entry(*point).map(|entry| entry.amount)
-        })? {
-            return Ok(());
-        }
-        if ready {
-            let Some(ends) = state.fast_vss_dealer_ends(round_id)? else { return Ok(()) };
-            let next_blue = point.blue_score.checked_add(1).ok_or_else(|| invalid("packet preview blue overflow"))?;
-            crypto::verify_ready(&keys, payload, round_id, &ends, next_blue)?;
-        }
-        result = PacketDispositionV1::Ready;
+        result = packet_at_parent(native, state, &lease, sequence, round_id, holder, clock, name, payload)?;
         Ok(())
     })?;
     current(native, tip, epoch)?;
@@ -355,4 +294,94 @@ pub fn packet_disposition(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(result)
+}
+
+/// Preview against one pinned parent. The public entry point above also guards
+/// the selected tip and import epoch on both sides of the state callback.
+pub(crate) fn packet_at_parent(
+    native: &dyn ConsensusApi,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    lease: &FastCycleLeaseReceipt,
+    sequence: u64,
+    round_id: Hash64,
+    holder: Hash64,
+    clock: ConsensusTimeMs,
+    name: &str,
+    payload: &[u8],
+) -> io::Result<PacketDispositionV1> {
+    use crate::palw_tb1::fast_cycle_vss as crypto;
+    let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+    let lease_id = lease.id();
+    let Some((row, _)) = state.fast_vss_round(round_id)? else { return Ok(PacketDispositionV1::Waiting) };
+    if row.plan.lease != lease_id || row.plan.cycle_sequence != sequence {
+        return Err(invalid("packet changes frozen lease or full round"));
+    }
+    let phases = row.phase_bounds(state)?;
+    // The signed worker policy names a P2PKH address. A lease's raw key ID
+    // is a different identity and cannot substitute for this local mandate.
+    let keys = fast_vss::role_keys(state, lease_id)?;
+    let local = keys.iter().position(|key| kaspa_hashes::blake2b_512_address_payload(key) == holder)
+        .ok_or_else(|| invalid("dispatcher lacks original holder address"))?;
+    if !payload.starts_with(crypto::PUBLIC_TAG) && !payload.starts_with(crypto::READY_TAG) {
+        return publication::disposition(native, state, lease, &keys, local, &row, round_id, clock, name, payload);
+    }
+    let (phase, sender, ready) = if payload.starts_with(crypto::PUBLIC_TAG) {
+        let header = crypto::verify_public_signature(&keys, payload)?;
+        if header.round != round_id || usize::from(header.slot.sender) != local {
+            return Err(invalid("packet signature changes its frozen round or local authority"));
+        }
+        let accepted = state.fast_vss_packets(round_id, false)?;
+        for prior in accepted {
+            if prior.payload == payload {
+                return Ok(PacketDispositionV1::Accepted { block: prior.accepted.block });
+            }
+            if crypto::inspect_public(&prior.payload)?.slot == header.slot {
+                return Err(invalid("packet conflicts with the actual accepted VSS slot"));
+            }
+        }
+        if row.cuts.get(header.slot.phase as usize).and_then(|cut| *cut).is_none_or(|cut| cut.block != header.preceding_cut) {
+            return Ok(PacketDispositionV1::Waiting);
+        }
+        (header.slot.phase as usize, header.slot.sender as usize, false)
+    } else {
+        let header = crypto::inspect_ready(payload)?;
+        if header.round != round_id || usize::from(header.holder) != local {
+            return Err(invalid("Ready changes its frozen round or local authority"));
+        }
+        let accepted = state.fast_vss_packets(round_id, true)?;
+        for prior in accepted {
+            if prior.payload == payload {
+                return Ok(PacketDispositionV1::Accepted { block: prior.accepted.block });
+            }
+            let old = crypto::inspect_ready(&prior.payload)?;
+            if (old.dealer, old.holder) == (header.dealer, header.holder) {
+                return Err(invalid("Ready conflicts with the actual accepted dealer/holder"));
+            }
+        }
+        (3, header.holder as usize, true)
+    };
+    if phase > 3 || sender >= 4 {
+        return Err(invalid("packet phase or signer out of range"));
+    }
+    if clock.0 > phases[phase + 2]
+        || row.outcome.is_some()
+        || row.reclaimed_at.is_some()
+        || point.daa_score >= lease.lease.original_service_until_exclusive_daa
+    {
+        return Ok(PacketDispositionV1::Expired);
+    }
+    if clock.0 <= phases[phase + 1] || lease.closed() {
+        return Ok(PacketDispositionV1::Waiting);
+    }
+    if !state.fast_cycle_service_backed(lease_id, sender, clock, |point| {
+        native.get_virtual_utxo_entry(*point).map(|entry| entry.amount)
+    })? {
+        return Ok(PacketDispositionV1::Waiting);
+    }
+    if ready {
+        let Some(ends) = state.fast_vss_dealer_ends(round_id)? else { return Ok(PacketDispositionV1::Waiting) };
+        let next_blue = point.blue_score.checked_add(1).ok_or_else(|| invalid("packet preview blue overflow"))?;
+        crypto::verify_ready(&keys, payload, round_id, &ends, next_blue)?;
+    }
+    Ok(PacketDispositionV1::Ready)
 }

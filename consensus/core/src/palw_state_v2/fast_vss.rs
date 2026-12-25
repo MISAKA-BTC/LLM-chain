@@ -25,7 +25,7 @@ mod validation;
 pub use release::{
     FastCertificateReceiptV1, FastPublicationPacketV1, FastRoundFreezeReceiptV1, VerifiedFastFreezeV1, VerifiedPublicationV1,
     freeze_commitment, verify_freeze_scope, verify_publication,
-    certificate_from_route,
+    certificate_from_route, publication_window, PublicationWindowV1,
 };
 pub(super) use release::{bind_publication, bind_round_freeze};
 pub(super) use transition::{advance, bind_packet, independent_stock_floor, prepared_stock};

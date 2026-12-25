@@ -2,6 +2,7 @@
 use super::*;
 use kaspa_consensus_core::{
     api::ConsensusApi,
+    palw_state_v2::fast_vss::{publication_window, PublicationWindowV1},
     palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
     palw_tb1::{fast_cycle_vss as crypto, qualification::Tb1VssEnd},
 };
@@ -170,38 +171,19 @@ impl DealerCustody<'_> {
 
 // Original-custody publication continues after Ready through the native
 // short-freeze, share-release, and certificate phases.
-fn publication_limits(
-    snapshot: &FastCycleSnapshotV1, cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
-) -> io::Result<Option<(u64, u64, u64, u64, u64)>> {
-    let Some(freeze) = round.freeze else { return Ok(None) };
-    if let Some(scope) = cycle.review {
-        let b = scope.bounds().map_err(invalid)?;
-        return Ok(Some((b[6], b[6] + 1, b[7], b[7] + 1, b[8])));
-    }
-    let start = snapshot.profile.cycle_start(cycle.sequence).map_err(invalid)?;
-    let (from, until) = if freeze.purpose == 0 {
-        (start, start.checked_add(kaspa_consensus_core::palw_fast_final600::EXEC_RELEASE_END_MS))
-    } else {
-        (start.checked_add(kaspa_consensus_core::palw_fast_final600::ORIGINAL_WINDOW_MS[1])
-            .ok_or_else(|| invalid("PANEL release clock overflow"))?,
-         start.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS))
-    };
-    let until = until.ok_or_else(|| invalid("cycle publication clock overflow"))?;
-    Ok(Some((until, from, until, from, until)))
-}
 impl DealerCustody<'_> {
     fn native_publication(
         &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
-    ) -> io::Result<()> {
+    ) -> io::Result<PublicationWindowV1> {
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
-        let mut called = false;
+        let mut window = None;
         native.palw_tb1_read_schedule_state(snapshot.tip, snapshot.tip, &mut |state| {
-            if called { return Err(invalid("publication repeated native state callback")); }
-            called = true;
+            if window.is_some() { return Err(invalid("publication repeated native state callback")); }
             let (actual, purpose) = state.fast_vss_round(self.round)?
                 .ok_or_else(|| invalid("publication has no actual native round"))?;
-            if cycle.accepted.as_ref() != Some(&actual)
+            if state.last_point() != Some(snapshot.point) || snapshot.point.block != snapshot.tip
+                || cycle.accepted.as_ref() != Some(&actual)
                 || actual.round_refs(state)?[purpose as usize] != round.round
                 || state.fast_vss_freeze(self.round)? != round.freeze
                 || state.fast_vss_short_freeze(self.round)? != round.short_freeze
@@ -211,10 +193,12 @@ impl DealerCustody<'_> {
                 || round.round.id() != self.round
                 || actual.reclaimed_at.is_some()
             { return Err(invalid("publication differs from exact native freeze, scope, or custody")); }
+            let freeze = round.freeze.as_ref().ok_or_else(|| invalid("publication lost native freeze"))?;
+            window = Some(publication_window(state, &actual, freeze)?);
             Ok(())
         })?;
-        if !called { return Err(io::ErrorKind::WouldBlock.into()) }
-        view::current(native, snapshot.tip, snapshot.import_epoch)
+        view::current(native, snapshot.tip, snapshot.import_epoch)?;
+        window.ok_or_else(|| io::ErrorKind::WouldBlock.into())
     }
 
     /// The caller exchanges this one original vote with its consented peers.
@@ -227,9 +211,11 @@ impl DealerCustody<'_> {
         authorize: &mut dyn FnMut(&str, &[u8]) -> io::Result<()>,
     ) -> io::Result<Option<Vec<u8>>> {
         use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
-        let Some((through, _, _, _, _)) = publication_limits(snapshot, cycle, round)? else { return Ok(None) };
-        if snapshot.clock.0 > through || round.short_freeze.is_some() || round.certificate.is_some() { return Ok(None) }
-        self.native_publication(native, snapshot, cycle, round)?;
+        if round.freeze.is_none() || round.short_freeze.is_some() || round.certificate.is_some() { return Ok(None) }
+        let window = self.native_publication(native, snapshot, cycle, round)?;
+        if window.expired(snapshot.point.daa_score, snapshot.clock) || snapshot.clock.0 > window.short_through {
+            return Ok(None);
+        }
         let freeze = round.freeze.ok_or_else(|| invalid("short-freeze lost native receipt"))?;
         let mut journal = self.resume_release_journal(storage)?;
         journal.observe_branch(native)?;
@@ -249,20 +235,20 @@ impl DealerCustody<'_> {
         authorize: &mut dyn FnMut(&str, &[u8]) -> io::Result<()>,
     ) -> io::Result<Vec<(String, Vec<u8>)>> {
         use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
-        let Some((_, from, release_through, certificate_from, through)) = publication_limits(snapshot, cycle, round)? else {
-            return Ok(Vec::new());
-        };
-        if round.certificate.is_some() || round.short_freeze.is_none() || snapshot.clock.0 < from || snapshot.clock.0 > through {
+        if round.freeze.is_none() || round.certificate.is_some() || round.short_freeze.is_none() {
             return Ok(Vec::new());
         }
-        self.native_publication(native, snapshot, cycle, round)?;
+        let window = self.native_publication(native, snapshot, cycle, round)?;
+        if window.expired(snapshot.point.daa_score, snapshot.clock) || snapshot.clock.0 < window.release_from {
+            return Ok(Vec::new());
+        }
         let freeze = round.freeze.ok_or_else(|| invalid("publication lost native freeze"))?;
         let ready = cycle.accepted.as_ref().and_then(|r| r.ready()).ok_or_else(|| invalid("publication lost original Ready"))?;
         let qualified = ready.rounds[freeze.purpose as usize];
         let mut journal = self.resume_release_journal(storage)?;
         journal.observe_branch(native)?;
         let mut packets = Vec::new();
-        if snapshot.clock.0 <= release_through
+        if snapshot.clock.0 <= window.release_through
             && !round.releases.iter().any(|r| wire::decode_release(&r.payload).is_ok_and(|r| usize::from(r.holder) == self.seat))
         {
             let mut shares = Vec::new();
@@ -277,15 +263,107 @@ impl DealerCustody<'_> {
             wire::verify_release(&snapshot.holder_keys, &qualified, freeze.freeze, &packet)?;
             packets.push(("share-release".into(), packet));
         }
-        if snapshot.clock.0 >= certificate_from && round.releases.len() >= 3 {
+        if snapshot.clock.0 >= window.certificate_from && round.releases.len() >= 3 {
             let records: Vec<_> = round.releases.iter().map(|r| r.payload.as_slice()).collect();
             let recovered = wire::reconstruct(&qualified, freeze.freeze, &records)?;
             let packet = wire::certificate_payload(self.round, freeze.close.block, freeze.freeze, recovered);
-            authorize("certificate", &packet)?;
-            retain_once(&self.directory, "certificate.outbox", &packet)?;
-            packets.push(("certificate".into(), packet));
+            let name = certificate_slot(&self.directory, &qualified, freeze.close.block, freeze.freeze, &records, &packet)?;
+            authorize(name, &packet)?;
+            retain_once(&self.directory, &format!("{name}.outbox"), &packet)?;
+            packets.push((name.into(), packet));
         }
         self.native_publication(native, snapshot, cycle, round)?;
         Ok(packets)
     }
+}
+
+/// Never replace a legacy certificate or an existing action. A branch may
+/// select any three of four accepted releases, or all four. Each distinct
+/// set must pass the ordinary finite action and carrier funding checks.
+fn certificate_slot(
+    directory: &Path, qualified: &crypto::QualifiedRoundV1, close: Hash64, freeze: Hash64,
+    releases: &[&[u8]], packet: &[u8],
+) -> io::Result<&'static str> {
+    use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
+    let slot = wire::certificate_slot_name(releases)?;
+    let (round, block, binding, recovered) = wire::certificate_header(packet)?;
+    if (round, block, binding) != (qualified.round, close, freeze) || wire::reconstruct(qualified, freeze, releases)? != recovered {
+        return Err(invalid("certificate differs from the selected releases"));
+    }
+    // A changed seed or consumer is never a reason to open another slot.
+    let mut legacy = false;
+    for name in ["certificate", "certificate-012", "certificate-013", "certificate-023", "certificate-123", "certificate-4"] {
+        let intent = read(&directory.join(format!("{name}.intent")), wire::CERTIFICATE_BYTES)?;
+        let saved = read(&directory.join(format!("{name}.outbox")), wire::CERTIFICATE_BYTES)?;
+        if saved.is_some() && (name != "certificate" || intent.is_some()) && saved != intent {
+            return Err(invalid("SigningStateUncertain: certificate differs from retained intent"));
+        }
+        let Some(old) = intent.or(saved) else { continue };
+        let (r, b, f, result) = wire::certificate_header(&old)?;
+        if (r, b, f, result.seed) != (round, block, binding, recovered.seed)
+            || (name == slot && old != packet)
+            || (releases.len() == 4 && old != packet && !wire::superseded_certificate(qualified, close, freeze, releases, &old)?)
+        {
+            return Err(invalid("SigningStateUncertain: certificate changes original custody"));
+        }
+        if name == "certificate" && old == packet { legacy = true; }
+    }
+    let name = if legacy { "certificate" } else { slot };
+    retain_once(directory, &format!("{name}.intent"), packet)?;
+    Ok(name)
+}
+
+#[test]
+fn certificate_extension_never_replaces_the_first_intent_or_legacy_outbox() {
+    use kaspa_consensus_core::palw_tb1::{fast_cycle_release as wire, Tb1Field};
+    let h = Hash64::from_u64_word;
+    let qualified = crypto::QualifiedRoundV1 {
+        round: h(1), ready_cut: h(2), ready_blue: 3, qual_root: h(4), roster_root: h(5), dealer_mask: 7,
+    };
+    let (close, freeze) = (h(6), h(7));
+    let releases: [Vec<u8>; 4] = std::array::from_fn(|i| {
+        let shares: Vec<_> = (0..3).map(|dealer| {
+            let mut b = [0; 66];
+            b[65] = (i + 8 + dealer) as u8;
+            (dealer, Tb1Field::from_bytes(&b).unwrap())
+        }).collect();
+        let mut row = wire::release_message(&qualified, freeze, i as u8, &shares).unwrap();
+        let actor = ml_dsa_87::generate_key_pair([31 + i as u8; 32]);
+        let sig = ml_dsa_87::sign(&actor.signing_key, &row, wire::RELEASE_DOMAIN, [0; 32]).unwrap();
+        row.extend_from_slice(sig.as_slice());
+        row
+    });
+    let packets = releases.each_ref().map(Vec::as_slice);
+    let certificate = |count| wire::certificate_payload(
+        qualified.round, close, freeze, wire::reconstruct(&qualified, freeze, &packets[..count]).unwrap(),
+    );
+    let (first, extension) = (certificate(3), certificate(4));
+    for legacy in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let slot = |n, bytes: &[u8]| certificate_slot(dir, &qualified, close, freeze, &packets[..n], bytes);
+        if legacy {
+            retain_once(dir, "certificate.outbox", &first).unwrap();
+        } else {
+            assert_eq!(slot(3, &first).unwrap(), "certificate-012");
+        }
+        assert_eq!(slot(4, &extension).unwrap(), "certificate-4");
+        assert_eq!(slot(4, &extension).unwrap(), "certificate-4");
+        retain_once(dir, "certificate-4.outbox", &extension).unwrap();
+        let first_name = if legacy { "certificate" } else { "certificate-012" };
+        assert_eq!(slot(3, &first).unwrap(), first_name);
+        assert_eq!(std::fs::read(dir.join(format!("{first_name}.intent"))).unwrap(), first);
+        assert_eq!(std::fs::read(dir.join("certificate-4.intent")).unwrap(), extension);
+        assert!(slot(3, &extension).is_err());
+        std::fs::write(dir.join(format!("{first_name}.outbox")), &extension).unwrap();
+        assert!(slot(4, &extension).is_err());
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let slot = |records: &[&[u8]], bytes: &[u8]| certificate_slot(dir, &qualified, close, freeze, records, bytes);
+    assert_eq!(slot(&packets, &extension).unwrap(), "certificate-4");
+    assert_eq!(slot(&packets[..3], &first).unwrap(), "certificate-012");
+    let alternate = wire::certificate_payload(qualified.round, close, freeze, wire::reconstruct(&qualified, freeze, &packets[1..]).unwrap());
+    assert_eq!(slot(&packets[1..], &alternate).unwrap(), "certificate-123");
+    assert_eq!(slot(&packets, &extension).unwrap(), "certificate-4");
 }

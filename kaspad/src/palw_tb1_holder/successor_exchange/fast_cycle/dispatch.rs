@@ -137,7 +137,7 @@ impl ActiveWorker {
         Ok(())
     }
     fn disposition(&self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, row: &Pending) -> io::Result<PacketDispositionV1> {
-        view::packet_disposition(
+        view::retained_packet_disposition(
             native,
             &self.params,
             tip,
@@ -146,6 +146,7 @@ impl ActiveWorker {
             row.sequence,
             row.round,
             self.authority.terms.holder,
+            &row.name,
             &row.payload,
         )
     }
