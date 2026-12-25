@@ -995,3 +995,5 @@ rdc-600s-parallel-execution-20261210T021647Z に、P2保全・実5 reader結合�
 2026-12-25 公開4台は19時11分DAA 35,639、Blue 138,156で一致。初回復旧なし。隔離paid03は初回Joint受理子で起動前停止。 [記録](docs/maintenance/t12-autonomy-review.md#初回jobの原資と選択履歴)
 
 2026-12-26 03時29分 JST。初回1件の隔離実証は同一ClaimのG14・Final、[停止後の復元と初期同期](docs/maintenance/t12-first-final-20261226.md#post-final)まで確認した。後続Job・世代交代を初回判定の前提にしない。公開4台はBlue 138529・DAA 35823で一致。初回復旧なし。公開Final未達。
+
+2026-12-26 04時04分 JST。独立ラウンド版を初回Job監督と統合し、[同期途中の停止による選択停滞を修正](docs/maintenance/t12-tb1-recovery-20261226.md)。旧契約のFinal復元・通常IBD・再接続前の復旧は隔離合格。新規独立契約の有償実証と公開4台Finalは未達。03時59分の公開4台はDAA 35834で一致、初回復旧なし。
