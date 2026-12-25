@@ -263,7 +263,8 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
                 prep = prepare(fleet,drive.rounds,drive.balances.owners,watch,control.check)
                 result = drive.run(prep=prep,stack=paid_stack,tick=control.tick,pace=ExchangePace(),
                                    room=room,deadline=deadline,outer_guard=outer,horizon_factory=horizon_factory)
-        if drive.cuts is not None and getattr(drive.cuts,'initial_window',False) is True:
+        from testnet12_tb1_trial_pair import SingleJobSession
+        if isinstance(drive.cuts, SingleJobSession) or (drive.cuts is not None and getattr(drive.cuts,'initial_window',False) is True):
             require(drive.finished and result.get('sessionComplete') is False
                     and result.get('qualification') is False and result.get('firstObservationComplete') is True
                     and result.get('workerStopSha256'), 'incomplete initial shutdown audit')

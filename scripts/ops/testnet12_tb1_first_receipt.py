@@ -12,17 +12,20 @@ import testnet12_tb1_ready_ledger as ledger
 import testnet12_tb1_trial_fleet as fleet
 from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_edge_worker.paid_observer import GROUPS, actor
+from testnet12_tb1_trial_paid import CLOSE
 
 ORDER = ('EXEC', 'Original', 'PANEL', 'G14', 'Final')
 
 
-def reference(groups, stages, claim):
+def reference(groups, stages, claim, *, through="Final"):
     """A selected block's ordering can differ from the original worker request."""
-    require(set(groups) == set(stages) == set(ORDER) and len(set(stages.values())) == 5
-            and all(digest64(x) for x in stages.values()) and digest64(claim),
+    required = ORDER[:ORDER.index(through)+1]
+    require(set(groups) == set(stages) == set(required) and len(set(stages.values())) == len(required)
+            and all(digest64(x) for x in stages.values())
+            and (claim is None if through == 'EXEC' else digest64(claim)),
             'missing or aliased paid stage')
     common = None
-    for name in ORDER:
+    for name in required:
         packets = groups[name]
         tags = Counter(p[:8].decode('ascii') for p in packets)
         require(tags == Counter(GROUPS[name]), 'changed paid group')
@@ -37,6 +40,8 @@ def reference(groups, stages, claim):
         if name == 'Original':
             common = raw[8:240]
         require(common == raw[8:240], 'changed 232-byte job reference')
+    if 'G14' not in required:
+        return common
     # The private first-Job contract requires the G14 responsibility carrier.
     # These are structural checks. Acceptance and replay are separate observations.
     reply, = (p for p in groups['G14'] if p[:8] == b'TB1RPL01')
@@ -49,14 +54,14 @@ def reference(groups, stages, claim):
     return common
 
 
-def path_to_child(drive, first, child):
+def path_to_child(drive, first, child, read):
     """Use every request parent, including empty steps omitted by periodic views."""
     points = {child['blue']: child}
     seen = {child['sink']}
     while child['sink'] != first['sink']:
         key = child['parent']
         require(digest64(key) and key not in seen and len(seen) < 1024, 'cyclic or excessive path')
-        prev = fleet.progress.document(drive/f'request-{key}.json')['before']
+        prev = read(drive/f'request-{key}.json')['before']
         require(prev['sink'] == key and uint(prev['blue']) and prev['blue'] >= first['blue'],
                 'missing selected request')
         fleet.progress.verify_child(prev, child, transactions=child['transactions'])
@@ -69,8 +74,9 @@ def path_to_child(drive, first, child):
     return points
 
 
-def review(session, *, joint_only=False):
-    read = fleet.progress.document
+def review(session, *, joint_only=False, through=None, child_blue=None, read=fleet.progress.document):
+    require((through is None and child_blue is None)
+            or (not joint_only and through in ORDER and uint(child_blue)), 'ambiguous receipt boundary')
     run = session/'runtime'
     drive = run/'drive'
     native = read(session/'after.json')
@@ -91,7 +97,10 @@ def review(session, *, joint_only=False):
             and gen['generation'] == 1 and gen['execWindow']['jointReadyBlock'] == parent,
             'Joint Ready differs from selected duty')
     end = start
-    if not joint_only:
+    if through is not None:
+        end = read(drive/f'view-{child_blue}.json')['row']
+        require(end['blue'] == child_blue and child_blue > start['blue'], 'wrong accepting child')
+    elif not joint_only:
         proof = read(drive/'first-final-receipt.json')
         require(proof['scope'] == 'isolatedSelectedReceipt' and proof['publicFinalVerified'] is False
                 and proof['genesis'] == joint['genesis'] and proof['generation'] == 1
@@ -106,7 +115,7 @@ def review(session, *, joint_only=False):
                 and matches[0]['daa'] == proof['acceptingDaa'], 'unconfirmed Final acceptance')
         end = matches[0]
     before = read(drive/f"request-{joint['joint']['parent']}.json")['before']
-    points = path_to_child(drive, before, end)
+    points = path_to_child(drive, before, end, read)
     require(points.get(start['blue']) == start and before['sink'] == joint['joint']['parent']
             and digest64(gen['assignment']), 'unrelated Final branch')
     packets = {}
@@ -114,6 +123,7 @@ def review(session, *, joint_only=False):
         if point in (before, end) or point['transactions'] == 1:
             continue
         packets[blue] = (read(drive/f'body-{blue}.json'), read(drive/f'receipts-{blue}.json'))
+    accepted = {}
     seen_joint = False
     paid = defaultdict(list)
     for point, tx, row, record, _ in ledger._accepted(points, packets, include_paid=True):
@@ -121,20 +131,41 @@ def review(session, *, joint_only=False):
             require(row['tag'] in ('TB1JRD02', 'TB1JRD03') and record['receipt']['acceptingBlock'] == start['sink'],
                     'unconfirmed Joint Ready transaction')
             seen_joint = True
+            accepted['JointReady'] = record['receipt']
         if row['tag'] in fleet.PAID_TAGS:
             require(point['blue'] > start['blue'], 'premature paid transaction')
+            if row['tag'] in CLOSE.values():
+                name, = (k for k,v in CLOSE.items() if v == row['tag'])
+                require(name not in accepted, 'duplicate paid stage')
+                accepted[name] = record['receipt']
             paid[point['sink']].append(fleet.carrier.raw(tx['payload']))
     require(seen_joint, 'missing Joint Ready transaction')
     result = dict(genesis=joint['genesis'], jointChild=start['sink'], blue=end['blue'], daa=end['daa'],
                   scope='retained private receipts only', publicFinalVerified=False,
                   replayVerified=False, signingAuthorized=False, stagesChecked=0)
-    if not joint_only:
+    if through is not None:
+        expected = ORDER[:ORDER.index(through)+1]
+        ordered = [points[n]['sink'] for n in sorted(points) if points[n]['sink'] in paid]
+        stages = {name:rec['parent'] for name,rec in accepted.items() if name != 'JointReady'}
+        require(set(stages) == set(expected) and ordered == [stages[name] for name in expected]
+                and accepted[through]['acceptingBlock'] == end['sink'], 'wrong paid prefix or unaccepted stage')
+        claim = None
+        if 'Original' in stages:
+            refs = [raw for raw in paid[stages['Original']] if raw.startswith(b'MOE2REF2')]
+            require(len(refs) == 1, 'missing or ambiguous Original')
+            claim = refs[0][8:72].hex()
+        ref = reference({name:paid[k] for name,k in stages.items()}, stages, claim, through=through)
+        result.update(claim=claim, reservation=ref[168:].hex() if ref else None,
+                      stagesChecked=len(stages), acceptingBlock=end['sink'])
+    elif not joint_only:
         stages = proof['stages']
         ordered = [points[n]['sink'] for n in sorted(points) if points[n]['sink'] in paid]
         require(ordered == [stages[name] for name in ORDER], 'missing, extra or reordered paid stage')
         ref = reference({name: paid[k] for name, k in stages.items()}, stages, proof['claim'])
         result.update(claim=proof['claim'], reservation=ref[168:].hex(),
                       stagesChecked=len(stages), acceptingBlock=end['sink'])
+    result['accepted'] = accepted
+    result['assignment'] = gen['assignment']
     return result
 
 

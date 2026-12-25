@@ -6839,3 +6839,5 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 | 8 | 個別不成立と共通障害を分け、変更入力に依存する最初の段階へ戻る | 選択枝不明、二重署名懸念、資金や履歴の不一致は共有範囲を停止 |
 
 単独実動、片方だけの資金不足、役務停止・履歴欠損、restart・reorg、クリーン起動、公開照合は未達。既存paid07はd2bee7d4fbの2件分の起動設定を含むため、実績を単独実動へ合算しない。
+
+[実行と保存点再検査](docs/maintenance/first-job-checkpoints.md)。単独の読取検査と受理監督を分離した。関連196試験成功。既存paid06資料で実CLIへ1件だけを渡し6件の権限と配信役の入力を確認。共同Readyの受理子から再照合。再検査用の基準ハッシュは 2a12ac1058d3109c4ae9493d6949267311c146b5b9ec145c5b6ba5d8e5eca9a4 。事後作成の診断記録で、稼働再開権限なし。独立した単独実行の予約・署名・実際の再実行・Finalは未達。証跡 ../evidence/resume9/single/{targeted.log,one-cli.log,provider.log,paid06.checkpoint,paid06.sha256} 。

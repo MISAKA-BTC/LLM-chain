@@ -1,4 +1,4 @@
-"""Two selected, consecutive independent Jobs on one guarded eight-peer trial.
+"""One selected Job or a contracted pair on one guarded eight-peer trial.
 
 A worker can be ready after its generation. Never infer later authority from
 a submitted carrier or treat a permit, pool entry, or inclusion as acceptance.
@@ -16,15 +16,11 @@ from testnet12_public_fence_preflight import require, digest64, uint
 SINGLETON = frozenset('TB1RCV03 TB1KEY02 TB1CHO01 TB1CRF01 TB1HCR01 TB1EBK01 TB1JRD03 TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01'.split())
 
 
-class PairCuts:
+class _SelectedCuts:
     def __init__(self, fleet, jobs):
-        first, second = jobs
-        require(first is not second and uint(first.generation) and first.generation > 0
-                and uint(second.generation) and second.generation == first.generation+1
-                and first.started == second.started and 0 < first.started <= time.monotonic(),
-                'expected two independent consecutive workers in one session')
         self.f = fleet
-        self.jobs = {j.generation:j for j in (first,second)}
+        self.jobs = {j.generation:j for j in jobs}
+        first = jobs[0]
         self.cuts = {g:PaidCuts(fleet, g, stage_at=j.stage_at, review=j.review, attach=False)
                      for g,j in self.jobs.items()}
         self.end = first.started + DRIVE_SECONDS
@@ -318,6 +314,25 @@ class PairCuts:
                 scope='isolatedSelectedReceipt', publicFinalVerified=False)
 
 
+class PairCuts(_SelectedCuts):
+    """Existing two-Job contract. A truncated pair must never become a single Job."""
+    def __init__(self, fleet, jobs):
+        first, second = jobs
+        require(first is not second and uint(first.generation) and first.generation > 0
+                and uint(second.generation) and second.generation == first.generation+1
+                and first.started == second.started and 0 < first.started <= time.monotonic(),
+                'expected two independent consecutive workers in one session')
+        super().__init__(fleet, (first, second))
+
+
+class SingleJobCuts(_SelectedCuts):
+    """Receipt path for a separately reserved Job. No successor handle is accepted."""
+    def __init__(self, fleet, job):
+        require(uint(job.generation) and job.generation > 0 and 0 < job.started <= time.monotonic(),
+                'missing original single-Job authority')
+        super().__init__(fleet, (job,))
+
+
 class PaidSession:
     """Hold the original session budget while waiting for the actual first authority."""
     def __init__(self, fleet, supervisor):
@@ -341,6 +356,12 @@ class PaidSession:
                 and time.monotonic() < self.started + DRIVE_SECONDS, 'expired or changed paid start')
         require(self.owner.guard() is True, 'shared supervisor refused')
 
+    def _attach_jobs(self, observer):
+        jobs = tuple(observer.jobs)
+        require(len(jobs)==2 and jobs[0].generation == self.first and jobs[0].started == self.started,
+                'changed view, session budget or worker binding')
+        return PairCuts(self.f,jobs)
+
     def _bind(self, rounds, point):
         current = rounds.generation
         require(rounds.point == point and self.f.fleet(synced=True) == point
@@ -362,11 +383,9 @@ class PaidSession:
         pinned = deepcopy(current)
         observer = self.owner.bind(rounds,deepcopy(point))
         self.guard()
-        jobs = tuple(observer.jobs)
-        require(len(jobs)==2 and jobs[0].generation == self.first and jobs[0].started == self.started
-                and self.f.fleet(synced=True)==point and rounds.generation == pinned,
+        require(self.f.fleet(synced=True)==point and rounds.generation == pinned,
                 'changed view, session budget or worker binding')
-        self.pair = PairCuts(self.f,jobs)
+        self.pair = self._attach_jobs(observer)
         self.pair.cuts[self.first].assignment = pinned['assignment']
         if self.initial_window:
             self.pair.initial_window = True
@@ -394,3 +413,17 @@ class PaidSession:
     def accepted(self, block, child, result):
         if self.pair is not None:
             self.pair.accepted(block,child,result)
+
+
+class SingleJobSession(PaidSession):
+    """Explicit one-Job observation. It cannot consume an existing pair mandate."""
+    def __init__(self, fleet, supervisor):
+        super().__init__(fleet, supervisor)
+        require(len(supervisor.plan['jobs']) == 1 and supervisor.plan['jobs'][0]['slot'] == 0,
+                'expected a separately authorized first Job')
+
+    def _attach_jobs(self, observer):
+        job = observer.job
+        require(job.generation == self.first and job.started == self.started,
+                'changed single-Job generation or session budget')
+        return SingleJobCuts(self.f, job)

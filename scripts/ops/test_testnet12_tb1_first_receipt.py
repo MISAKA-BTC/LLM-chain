@@ -164,3 +164,29 @@ class FirstReceipt(TestCase):
         del self.rows[self.drive/f"request-{self.stages['PANEL']}.json"]
         with self.assertRaises((OSError,ValueError)):
             self.replay()
+
+    def test_recheck_each_accepting_child_without_reading_a_later_job(self):
+        del self.rows[self.drive/'first-final-receipt.json']
+        for path,data in self.rows.items():
+            path.write_bytes(canonical(data))
+            path.chmod(0o600)
+        for i,stage in enumerate(check.ORDER):
+            blue=int(self.stages[stage],16)+1
+            def read(path):
+                if path.name.startswith(('view-','receipts-','body-')):
+                    self.assertLessEqual(int(path.stem.split('-')[1]),blue)
+                self.assertNotIn('final-receipt',path.name)
+                return check.fleet.progress.document(path)
+            result=check.review(self.session,through=stage,child_blue=blue,read=read)
+            self.assertEqual(result['stagesChecked'],i+1)
+            self.assertEqual(result['accepted'][stage]['acceptingBlock'],result['acceptingBlock'])
+            self.assertFalse(result['replayVerified'] or result['signingAuthorized'])
+            with self.assertRaises(ValueError):
+                check.review(self.session,through=stage,child_blue=blue-1,read=read)
+
+    def test_panel_checkpoint_is_independent_of_later_g14_lot(self):
+        del self.rows[self.drive/'first-final-receipt.json']
+        del self.rows[self.drive/f"receipts-{int(self.stages['G14'],16)}.json"]
+        self.assertEqual(self.replay(through='PANEL',child_blue=int(self.stages['PANEL'],16)+1)['stagesChecked'],3)
+        with self.assertRaises(OSError):
+            self.replay(through='G14',child_blue=int(self.stages['G14'],16)+1)

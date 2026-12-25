@@ -16,7 +16,7 @@ from testnet12_tb1_edge_booking import point as outpoint
 from testnet12_tb1_edge_session import SuccessorSession
 from testnet12_tb1_isolated_holders import PLAN_START, PLAN_LEN
 from testnet12_tb1_trial_fleet import PendingPropagation, check_generation_clock, reviewed
-from testnet12_tb1_trial_pair import PaidSession
+from testnet12_tb1_trial_pair import PaidSession, SingleJobSession
 from testnet12_tb1_trial_pass import advance_pass, PROPAGATION_SECONDS
 from testnet12_tb1_trial_rounds import RoundCapture
 import testnet12_tb1_trial_progress as progress
@@ -330,7 +330,10 @@ class EdgeDrive:
             owner = runtime.owner
             owner.install_guard(outer_guard)
             owner.protect_role(self.balances.owners)
-            self.cuts = PaidSession(self.fleet,owner)
+            # Single-Job inspection is explicit. Never infer authority by
+            # shortening a pair plan or dropping an unavailable second worker.
+            session_type = SingleJobSession if getattr(owner, 'single_job', False) is True else PaidSession
+            self.cuts = session_type(self.fleet,owner)
             self.horizon = horizon_factory(rt=runtime,session=self.cuts,rounds=self.rounds)
         self.attach = attach
         while True:
@@ -342,12 +345,19 @@ class EdgeDrive:
             if report is not None:
                 report.sample(point, generation, self.steps, time.monotonic(),
                               terminal=generation==7 and self.pending is None and not self.seventh)
-            if self.cuts and self.cuts.initial_window is True:
-                require(generation==1 and point['daa']<=293,'initial cycle exhausted')
+            single = isinstance(self.cuts, SingleJobSession)
+            if self.cuts and (single or self.cuts.initial_window is True):
+                if self.cuts.initial_window:
+                    require(generation==1 and point['daa']<=293,'initial cycle exhausted')
                 pair = self.cuts.pair
                 if pair and pair.first_final_receipt and self.pending is None:
                     require(not self.incomplete and self.horizon.status(0).status=='receipt-clock-fits'
-                            and self.horizon.status(1).status=='unregistered','unverified first cycle')
+                            and pair.first_final_receipt['generation']==(self.cuts.first if single else generation),
+                            'unverified first cycle')
+                    if single:
+                        require(self.cuts.complete, 'incomplete single-Job receipts')
+                    else:
+                        require(self.horizon.status(1).status=='unregistered','unexpected paired obligation')
                     self.finish(self.cuts,point,self.rounds.committee)
                     self.finished = True
                     return self.result

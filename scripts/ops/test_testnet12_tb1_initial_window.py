@@ -156,6 +156,33 @@ class InitialWindow(TestCase):
         with self.assertRaises(ValueError):
             first.enabled(dict(fixture.PLAN,observation='public'))
 
+    def test_one_job_never_looks_up_the_second_horizon(self):
+        import time
+        from unittest.mock import Mock
+        from testnet12_tb1_edge_drive import EdgeDrive
+        from testnet12_tb1_trial_pair import SingleJobSession
+        def status(i):
+            self.assertEqual(i,0,'looked up another Job')
+            return NS(status='receipt-clock-fits')
+        for generation in (1,5):
+            owner=NS(generation=generation,started=time.monotonic(),plan={'jobs':[{'slot':0}]})
+            if generation==1:
+                owner.plan['observation']=first.MODE
+            drive=object.__new__(EdgeDrive)
+            drive.guard=Mock()
+            drive.rounds=NS(generation=dict(generation=generation),point=self.p,committee=self.view)
+            drive.pending=None
+            drive.cuts=SingleJobSession(None,owner)
+            drive.cuts.pair=NS(first_final_receipt={'generation':generation},complete=True)
+            drive.horizon=NS(status=status)
+            drive.balances=NS(owners=object())
+            drive.finish=Mock()
+            drive.result={'sessionComplete':False}
+            result=drive.run(prep=NS(role_owners=drive.balances.owners),stack=None,tick=None,pace=None,room=None,
+                             deadline=time.monotonic()+30,outer_guard=None,horizon_factory=None)
+            self.assertFalse(result['sessionComplete'])
+            drive.finish.assert_called_once_with(drive.cuts,self.p,self.view)
+
     def test_first_receipt_stops_only_its_own_observation(self):
         import time
         from unittest.mock import Mock
