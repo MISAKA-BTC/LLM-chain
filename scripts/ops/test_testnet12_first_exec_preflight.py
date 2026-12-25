@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 
 import test_testnet12_first_exec as fx
-from testnet12_first_exec_preflight import observe
+from testnet12_first_exec_preflight import diagnose, observe
 
 OTHER = "84"*64
 
@@ -21,6 +21,8 @@ class Reader(fx.Reader):
                 doc["model"].update(self.proposals.get(params["key"], {}))
                 return dict(available=True, found=True, nowDaa=34241, viewJson=json.dumps(doc))
         reply = super().call(method, params)
+        if method == "getBlockDagInfo" and getattr(self, "extra_parent", False):
+            reply["virtualParentHashes"].append("79"*64)
         if method == "getBlockDagInfo" and self.reads > 1 and getattr(self, "move", False):
             reply["virtualDaaScore"] += 2
         return reply
@@ -175,6 +177,70 @@ class Listing(TestCase):
         self.assertEqual(result["blockers"], ["initialRecoveryMissing", "firstExecNotActive"])
         self.assertIsNone(result["standbyShortfallSompi"])
 
+    def ordinary(self, accrued, reserved=0):
+        self.committee.pop("currentGeneration", None)
+        self.committee.update(initialRecovery=dict(state="absent"))
+        self.f.view.pop("firstExecPool", None)
+        for r in self.clients:
+            r.pin.update(fx.RC3)
+        model = self.f.model
+        model.update(authorized=True, miningAuthorized=True, marketExists=True, effectiveAdmissionYes=True)
+        available = max(0, accrued // 9 - reserved)
+        model["selectedEpochAllocation"] = dict(epoch=22, epochStartDaa=34240, weight="1",
+                                                availableSompi=available, availableBlockUnits=fx.UNIT//9)
+        self.f.view["epoch"].update(accruedSompi=accrued, sumA="9")
+        self.f.view.update(modelCount=2, models=[
+            dict(model=fx.MODEL, epoch=22, capitalSompi="1", weight="1", availableSompi=available,
+                 reservedSompi=reserved, cPermille=1000, coefficientSource="commonAdmissionEpoch",
+                 availableBlockUnits=2*fx.UNIT//9),
+            dict(model=OTHER, epoch=22, capitalSompi="4", weight="8", availableSompi=8*accrued//9,
+                 reservedSompi=0, cPermille=1000, coefficientSource="commonAdmissionEpoch",
+                 availableBlockUnits=16*fx.UNIT//9)])
+        return self.read()
+
+    def test_ordinary_exec_reward_is_independent_of_lead_and_recovery(self):
+        target = (fx.EXEC_PRICE + 7) * 9
+        for delta in (-1, 0, 1):
+            result = self.ordinary(target + delta, 7)
+            paid = result["models"][fx.MODEL]["rc3OrdinaryExec"]
+            self.assertEqual(paid["requiredBlockUnits"], 0)
+            self.assertIs(paid["selectedRewardFits"], delta >= 0)
+            self.assertEqual(paid["additionalEpochAccrualSompi"], max(0, -delta))
+            self.assertEqual(paid["selectedShortfallSompi"], max(0, -delta))
+            self.assertEqual(result["service"]["status"], "initialRecoveryMissing")
+            self.assertFalse(result["signingAuthorized"] or result["jobVerified"] or result["fundsCommitted"])
+
+    def test_ordinary_funding_does_not_replace_recovery_or_infer_a_generation(self):
+        self.ordinary(9*fx.EXEC_PRICE)
+        self.committee.update(initialRecovery=dict(state="authorized", profile="commonBondDuties"))
+        result = self.read()
+        self.assertEqual(result["service"]["status"], "generationUnavailable")
+        self.assertTrue(result["models"][fx.MODEL]["rc3OrdinaryExec"]["selectedRewardFits"])
+        self.assertFalse(result["signingAuthorized"] or result["activationAllowed"] or result["admissionAuthorized"])
+
+    def test_ordinary_exec_hidden_reserve_and_overflow(self):
+        paid = self.ordinary(8, 7)["models"][fx.MODEL]["rc3OrdinaryExec"]
+        self.assertEqual(paid["additionalEpochAccrualSompi"], (fx.EXEC_PRICE + 7)*9 - 8)
+        paid = self.ordinary(8, 1 << 62)["models"][fx.MODEL]["rc3OrdinaryExec"]
+        self.assertIsNone(paid["additionalEpochAccrualSompi"])
+        self.assertEqual(paid["status"], "unreachableAtFixedWeights")
+
+    def test_ordinary_exec_does_not_extrapolate_at_roll_or_on_another_profile(self):
+        self.assertNotIn("rc3OrdinaryExec", self.read()["models"][fx.MODEL])
+        self.ordinary(fx.EXEC_PRICE * 9)
+        v = self.f.view
+        v.update(nowDaa=34960, allocationRollPending=True)
+        v["fence"].update(allocationEpoch=23)
+        for row in v["models"]:
+            row["availableBlockUnits"] = None
+        cp = dict(self.f.cp, blue=132001, virtualDaa=34960, nowDaa=34960)
+        status = dict(self.f.model, modelViewSha256="ab"*32, commonAdmissionActive=True)
+        result = diagnose(fx.RC3, fx.RC3, cp, {fx.MODEL: status}, v, self.committee)
+        paid = result["models"][fx.MODEL]["rc3OrdinaryExec"]
+        self.assertEqual(paid["status"], "epochRollPending")
+        for key in ("selectedRewardFits", "selectedShortfallSompi", "additionalEpochAccrualSompi"):
+            self.assertIsNone(paid[key])
+
     def test_missing_joint_ready_needs_a_child_strictly_before_close(self):
         self.window.update(freezeBlue=132002, jointReadyBlock=None)
         self.assertEqual(self.read()["blockers"], ["noJointReadyBeforeExecClose"])
@@ -203,6 +269,18 @@ class Listing(TestCase):
         self.clients[-1].reads = 0
         with self.assertRaisesRegex(ValueError, "tip, parents or import"):
             self.read()
+
+    def test_same_sink_and_daa_but_different_virtual_parents(self):
+        self.ordinary(fx.EXEC_PRICE*9)
+        for client in self.clients[:2]:
+            client.extra_parent = True
+        with self.assertRaisesRegex(ValueError, "different listing"):
+            self.read()
+        for client in self.clients[2:]:
+            client.extra_parent = True
+        result = self.read()
+        self.assertEqual(result["matchingPeers"], 4)
+        self.assertFalse(result["signingAuthorized"])
 
     def test_actual_open_after_skipped_boundary(self):
         f = self.f

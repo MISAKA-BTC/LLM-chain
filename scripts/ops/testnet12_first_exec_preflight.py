@@ -13,7 +13,7 @@ from testnet12_first_lead import check_allocation, rc3_allocation_view, same
 from testnet12_first_lead_history import RC3
 from testnet12_mad2_first_preflight import document
 from testnet12_mad2_follow import model_digest, model_status
-from testnet12_mad2_producer import EXEC_MAX_PRICES, EXEC_PRICE, _exec_pool, exec_reward_room
+from testnet12_mad2_producer import EXEC_MAX_PRICES, EXEC_PRICE, _exec_pool, exec_reward_room, share, weight
 from testnet12_paid_producer import _pin, _view
 from testnet12_public_fence_preflight import digest64, require, uint, validate_model_ids
 
@@ -88,6 +88,34 @@ def _proposal_state(peer, cp, status, plan):
     return state if cp["nowDaa"] < deadline else "proposalWindowClosed"
 
 
+def _rc3_ordinary_exec(model, room, funds, view):
+    """After allocation validation, invert the *reward* share at fixed reserves.
+
+    RC3 reserves no Lead units for EXEC. A difference in global accrual is
+    neither a time estimate nor spendable money. Never project into a roll.
+    """
+    fits = funds["selectedModelRewardFits"]
+    out = dict(status=funds["status"], selectedRewardFits=fits, requiredBlockUnits=0,
+               selectedShortfallSompi=None, additionalEpochAccrualSompi=None,
+               nextEpochDaa=view["nextAllocationEpochDaa"])
+    if fits is None:
+        return out
+    out["selectedShortfallSompi"] = max(0, EXEC_PRICE - room["selectedRewardRoomSompi"])
+    row = next((r for r in view["models"] if r["model"] == model), None)
+    if row is None or not (n := weight(row["weight"])):
+        out["status"] = "noCurrentWeight"
+        return out
+    total = weight(room["selectedWeightSum"])
+    target = EXEC_PRICE + row["reservedSompi"]
+    # Gross share, including reserves hidden by saturating subtraction at zero.
+    needed = (target * total + n - 1) // n
+    if needed >= 1 << 64 or share(needed, n, total) < target:
+        out["status"] = "unreachableAtFixedWeights"
+        return out
+    out["additionalEpochAccrualSompi"] = max(0, needed - room["accruedSompi"])
+    return out
+
+
 def diagnose(who, profile, cp, models, view, committee):
     service = service_observation(cp, committee)
     view = rc3_allocation_view(profile, cp, view)
@@ -115,6 +143,9 @@ def diagnose(who, profile, cp, models, view, committee):
         details[model] = dict(state=state, miningAuthorized=status["miningAuthorized"],
                               firstExecBudgetReady=funds.get("firstExecBudgetReady"),
                               modelViewSha256=status["modelViewSha256"])
+        if same(profile, RC3) and pool is None and view.get("firstLeadPool") is None:
+            # Listing blockers concern the dedicated pool, not ordinary paid work.
+            details[model]["rc3OrdinaryExec"] = _rc3_ordinary_exec(model, room, funds, view)
         if pool is not None and model in candidates:
             plan = room["firstExecPlan"]
             credited = plan["fundedSompi"] if plan and cp["nowDaa"] < plan["deadlineExclusiveDaa"] else 0
