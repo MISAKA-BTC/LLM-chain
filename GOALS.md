@@ -2,7 +2,7 @@
 
 [LLMarket-T12-AUTONOMY-P0](GOAL_T12_AUTONOMY.md) は [Agent Graph](AGENT_GRAPH.md) の13項目で個別に判定する。以下の初回公開条件の達成だけでは自律運転を完了としない。
 
-[隔離検証結果と阻害条件](docs/maintenance/t12-autonomy-review.md)。2026-12-25の候補 cada652405 は無取引の再起動・同期まで確認。有償試行は保管余力不足。公開未配備。
+[隔離検証結果と阻害条件](docs/maintenance/t12-autonomy-review.md)。2026-12-25の候補 cada652405 は空ブロックでの8台の枝交代と4台再起動まで確認。保存済み旧RC3のDAA 33,501で認可3/7を再照合。有償試行は保管余力不足。公開未配備。
 
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
