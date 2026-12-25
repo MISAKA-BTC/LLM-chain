@@ -16,6 +16,13 @@ def continuity_candidate(driver, scope):
             and Path(driver).resolve() == root / 'driver/continuity14/trial.py')
 
 
+def successor_windows(continuity):
+    # Only this fresh ordinary G5/G6 pair has a later PANEL opening.
+    # Do not reinterpret a previous session or move the expiration.
+    panel = 163 if continuity else 162
+    return [[156, 162], [panel, 170], [284, 316]]
+
+
 def source_commit(driver, scope):
     if continuity_candidate(driver, scope):
         return '19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9'
@@ -42,8 +49,16 @@ def _profile(driver, scope, *, preflight=False):
     return 5400, 7200
 
 
-SETUP_SECONDS, TOTAL_SECONDS = _profile(
-    sys.argv[0] if sys.argv else '', os.getenv('RETRY_SCOPE'), preflight=sys.argv[1:] == ['--preflight'])
+_DRIVER = sys.argv[0] if sys.argv else ''
+_SCOPE = os.getenv('RETRY_SCOPE')
+SETUP_SECONDS, TOTAL_SECONDS = _profile(_DRIVER, _SCOPE, preflight=sys.argv[1:] == ['--preflight'])
 DRIVE_SECONDS = TOTAL_SECONDS - 45
+NATIVE_SOURCE = source_commit(_DRIVER, _SCOPE)
+CONTINUITY_PAIR = continuity_candidate(_DRIVER, _SCOPE)
 
-NATIVE_SOURCE = source_commit(sys.argv[0] if sys.argv else '', os.getenv('RETRY_SCOPE'))
+
+def calendar_matches(windows, first_window):
+    if type(first_window) is not bool or (CONTINUITY_PAIR and first_window):
+        return False
+    return (windows == successor_windows(CONTINUITY_PAIR)
+            and all(type(v) is int for pair in windows for v in pair))

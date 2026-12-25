@@ -157,10 +157,11 @@ class EarlyModel:
         if 'firstExecV4Daa' in native['tb1Generation']:
             check_deferred_listing(native)
         rules = native['tb1Generation']['rules']
-        check(rules['activation_daa'] == 141 and rules['daa_after_start'] == [[156,162],[162,170],[284,316]],
-              'wrong paid generation calendar')
+        from testnet12_tb1_trial_limits import calendar_matches
         from testnet12_tb1_edge_worker.first_window import enabled
         self.first_window = enabled(plan)
+        check(rules['activation_daa'] == 141 and calendar_matches(rules['daa_after_start'], self.first_window),
+              'wrong paid generation calendar')
         self.release = 277 if self.first_window else rules['activation_daa'] + 4 * rules['daa_after_start'][2][1] + rules['daa_after_start'][0][0]
         check(plan['jobs'][0]['watchWindow']['latestExecCloseDaa'] == self.release - 1, 'different paid close')
         self.sources = funded_sources(report, report_pin, native['genesis'], peers)

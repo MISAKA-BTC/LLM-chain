@@ -15,6 +15,7 @@ funding=provider.funding
 t=funding.treasury
 OWNERS=(6,7)
 def derive(native,source,raw,*,first_window=False,single_final=False):
+    from testnet12_tb1_trial_limits import calendar_matches
     from .first_window import MODE, SINGLE, active_at
     need(type(single_final) is bool and (not single_final or first_window), "single requires first EXEC")
     count=1 if single_final else 2
@@ -26,7 +27,7 @@ def derive(native,source,raw,*,first_window=False,single_final=False):
     need(native['network']=='devnet-1' and native['genesis']==source['genesis']==rules['genesis']
          and source['candidate']==native['build']['sourceCommit']==provider.COMMIT and native['build']['privateIntegrationClock'] is True
          and (native['fullDaa'],cut)==(16,40) and native['shortCourtProfile'] is native['deferredAwardProfile'] is False
-         and rules['receipt_calendar'] is True and rules['daa_after_start']==[[156,162],[162,170],[284,316]],'private rule mismatch')
+         and rules['receipt_calendar'] is True and calendar_matches(rules['daa_after_start'], first_window),'private rule mismatch')
     need(rules['activation_daa']==141 and native['build']['privateIntegrationConfig'] is True
          and len(rules['edge_commitments'])==3 and rules['follow_plan'], 'missing paid generation profile')
     duty=json.loads(raw)['palw_common_duty']

@@ -80,6 +80,30 @@ class Limits(TestCase):
         with self.assertRaisesRegex(ValueError, "preflight-only"):
             limits._profile(parent, scope)
 
+    def test_continuity_calendar_only_moves_successor_panel_opening(self):
+        import json
+        import testnet12_tb1_trial_limits as limits
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity14/trial.py'
+        scope = 'approved-continuity14-6600-9000'
+        folder = Path(limits.__file__).parent / 'testnet12_tb1_edge_worker'
+        old = json.loads((folder / 'trial.json').read_bytes())
+        new = json.loads((folder / 'trial-continuity.json').read_bytes())
+        windows = new['successor_windows']
+        self.assertEqual(windows, [[156,162],[163,170],[284,316]])
+        self.assertEqual(new, dict(old, successor_windows=windows))
+        for driver, flag in ((parent, None), (parent.with_name('other.py'), scope)):
+            self.assertEqual(limits.successor_windows(limits.continuity_candidate(driver, flag)), old['successor_windows'])
+        self.assertTrue(limits.continuity_candidate(parent, scope))
+        with patch.object(limits, 'CONTINUITY_PAIR', False):
+            self.assertTrue(limits.calendar_matches(old['successor_windows'], True))
+            self.assertFalse(limits.calendar_matches(windows, False))
+        with patch.object(limits, 'CONTINUITY_PAIR', True):
+            self.assertTrue(limits.calendar_matches(windows, False))
+            self.assertFalse(limits.calendar_matches(windows, True))
+            self.assertFalse(limits.calendar_matches(old['successor_windows'], False))
+            self.assertFalse(limits.calendar_matches([[156,162],[163,171],[284,316]], False))
+            self.assertFalse(limits.calendar_matches([[156,162],[163.0,170],[284,316]], False))
+
     def test_duration_exception_matches_both_driver_and_scope(self):
         import testnet12_tb1_trial_limits as limits
         parent = Path(limits.__file__).resolve().parents[3] / 'edge135/retry13/trial.py'
