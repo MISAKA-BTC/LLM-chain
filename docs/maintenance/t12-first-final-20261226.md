@@ -256,3 +256,29 @@ V=$(cd ../evidence/resume9/continuity14 && pwd)
 (cd ../evidence/resume9/public-final22 && shasum -a 256 -c "$V/public.sha256")
 (cd "$V" && shasum -a 256 -c record.sha256)
 ```
+
+## 12月26日 07:35 JST　公開初回の容量と隔離2件の再点検
+
+### 公開4台
+
+07:30 JST にRC3の同一選択点（DAA 35,911・Blue 138,708）、親集合、モデル・配賦・役務・予算が一致。SmolLM2認可有効、初回TB1復旧未成立。通常EXECに必要な444,562,014,000 sompiのうち398,897,291,534 sompiが利用可能、不足45,664,722,466 sompi。直近の同じ条件なら追加54選択ブロック相当。DAA 35,938前後に再観測する目安。予約、TB1、公開Finalの到達時刻は示さない。
+
+- 320ddb2791 の [4席用入力検査](../../scripts/ops/testnet12_tb1_unsigned_resources.py) は公開情報の未署名案だけを扱う。3署名の初回復旧と4件の鍵登録の合計見積は3,162,273 sompiで初回5原資の上限と同額。4署名の見積は3,220,123 sompi。定足数は費用で変更できない。通常の後継鍵登録は見積652,062 sompiに加え正の釣銭が必要。初回用の支払点を通常運転へ流用しない。委任、ROLE原本、保管先と復元の検査、分離したBond 6の署名管理は残る。
+- 82be0d8e2d の [G1時刻](../../scripts/ops/testnet12_tb1_first_window.py) と [搬送検査](../../scripts/ops/testnet12_tb1_carrier_audit.py) は保存済み636ブロックの同じ327起点を再利用。従来の時間条件・質量・入力・元資料digest・edge試算と一致。208取引の内訳はSeatReadinessProvedV2 170件、ReceiptLicensedV2 25件、KernelRouteV1 13件。初回の5入力との重複は0件。
+
+| 未採択の固定Blue案 | 既存占有を無視 | 従来の時刻と段階数のみ・占有考慮 | 復旧・4鍵・段階別質量を追加、VSSでHeartbeatのみ計上 | 同じ検査でVSSに限り方式6も仮に計上 |
+|---|---:|---:|---:|---:|
+| common | 24 | 4 | 0 | 2 |
+| split | 24 | 4 | 0 | 3 |
+
+各数値は残った起点数。初回復旧の既存占有でcommon 2件、split 1件が除外された。残りは資料交換での扱いに依存。[テンプレート](../../consensus/src/pipeline/virtual_processor/processor/template/common_role.rs) の単独収録対象と各VSS段階を分け、各段階は (start, end] で非Coinbaseのcompute・transientを加算。方式6はPALW_COMMITTED_V2。方式6での収録、Coinbase込み質量、storage、実予約、ROLE、署名、成功率をこの集計で認定しない。前の選択辺方式189件は異なる時刻条件。
+
+### 未起動の隔離継続候補
+
+97cccef05d の [後継用日程](../../scripts/ops/testnet12_tb1_edge_worker/trial-continuity.json) は指定の隔離親・スコープだけで後継PANEL開始を+162から+163へ移し、終了+170は不変。既存の初代、発行済みの契約、公開網には適用しない。運転監督は旧日程・初回モードの混入や専用起点の再利用を拒否。事前検査限定。
+
+既存19aecb932aとfirst13の保存manifestを使い、ネイティブの規則読取・3用途の予約commitment・後継計画・2つの入力のモデル識別とトークン・通常予算を署名なしで再計算。G5とG6のEXEC最終候補、PANEL開始、Final上限は各 (1560, 1568, 1576)、(1876, 1884, 1892) DAA。+162・+164の混入は拒否。保存履歴80通り、位相・交代差分320通りで時間条件成立。後者の最小余裕1 DAA。新しい台帳での受理・自然選出は未確認。
+
+対象のPython試験190件、公開履歴関連29件、外部監督の模擬試験117件成功。実際の開始前検査は推論保管余力の検査で停止。07:32の空き15,025,524,736 B、必要24,729,010,672 B、差9,703,485,936 B。既存の実行物を再利用しビルドは未起動。容量確保と今回限りの実時間上限の判断が必要。新規鍵、復旧権の消費、送信、公開配備、Fence発効は行っていない。
+
+調査資料は作業領域の `../evidence/resume9/continuity15/` と `../evidence/resume9/public-final23/`。親の照合には continuity15/driver.sha256 を使用し、continuity14の目録は変更前の記録として保存。親の再固定時にはソースとHEAD、実行物、空き、未使用起点、許可範囲を再確認する。
