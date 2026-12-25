@@ -69,8 +69,8 @@ class Limits(TestCase):
 
     def test_continuity_pair_has_only_one_reviewed_native_commit(self):
         import testnet12_tb1_trial_limits as limits
-        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity15/trial.py'
-        scope = 'approved-continuity15-6600-9000'
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity16/trial.py'
+        scope = 'approved-continuity16-6600-9000'
         for path, flag in ((parent, None), (parent.with_name("other.py"), scope),
                            (parent, "approved-edge163-6600-9000")):
             self.assertEqual(limits._profile(path, flag), (5400, 7200))
@@ -87,8 +87,8 @@ class Limits(TestCase):
     def test_continuity_calendar_only_moves_successor_panel_opening(self):
         import json
         import testnet12_tb1_trial_limits as limits
-        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity15/trial.py'
-        scope = 'approved-continuity15-6600-9000'
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity16/trial.py'
+        scope = 'approved-continuity16-6600-9000'
         folder = Path(limits.__file__).parent / 'testnet12_tb1_edge_worker'
         old = json.loads((folder / 'trial.json').read_bytes())
         new = json.loads((folder / 'trial-continuity.json').read_bytes())
