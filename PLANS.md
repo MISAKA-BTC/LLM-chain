@@ -6810,3 +6810,9 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 - P0-3　署名前の容量下限1,229,442 B（当該fixture）、1 B不足の拒否、prepare、undo/redo、内訳一致。CLI17件で4席が同じ契約を導出。統合704件、拡張202件、追加248件、決済246件、T12保存台帳6件成功。件数に重複あり。
 - ISOLATED_VERIFY → BLOCKED。採択済み基底P2・bootstrap・MinimalGC2と4席の正規同意が必要。実Job・Claim・G14・Final・決済・後継と公開発効は未達。実ノードのUTXO・SCHEDULE、署名交換、担保拘束を含む最終監査は未実施。
 - 証跡照合は `python3 -B ../evidence/independent-38661d6968/verify.py`。CLI回帰は `python3 -B scripts/drills/tb1_independent_lease.py ../evidence/independent-38661d6968/native/bin/misaka`。合成入力を使い、署名・送信しない。
+
+#### 標準G14の初回受理を再検査する手順
+
+[初回受理の読取検査](scripts/ops/testnet12_tb1_first_receipt.py) はMSKPDV09の隔離専用。通常の8台監督下で記録された同一会期の絶対パスを渡す。Joint ReadyからFinal受理子までrequestの直接親を辿り、収録本体、手数料入力、受理ID root、同じ232バイトの仕事参照、EXEC・Original・PANEL・G14・Finalの5件を照合する。保存時の8台一致記録のみで、実際の完全再実行、現在の先端、公開合格は証明しない。独立回の発効証拠には含めない。
+
+初回の独立した検査として、`--joint-only` で旧paid05のBlue 525、DAA 262の受理子を再確認し、Final資料なしで5段階を確認済みとしないことを検査。合成履歴を含む関連67試験が成功。証跡は ../evidence/resume9/{receipts.log,prior-joint.json,prior-final.err} に保存。

@@ -17,7 +17,7 @@ carrier = fleet.carrier
 uint = publication.tb.uint
 
 
-def _accepted(points, packets):
+def _accepted(points, packets, *, include_paid=False):
     """Match committed carrier bodies, deferred originals and next-child receipts."""
     require(packets and len(points) >= 3, 'missing isolated payment history')
     pending, spent, seen = {}, set(), set()
@@ -62,7 +62,8 @@ def _accepted(points, packets):
         if after in packets:
             require(packets[after][0]['block']['header']['acceptedIdMerkleRoot'] == root, 'different child root')
         for tx, row in zip(txs[1:], rows, strict=True):
-            detail = fleet._transaction(tx)
+            tags = fleet.TAGS | fleet.PAID_TAGS if include_paid else fleet.TAGS
+            detail = fleet._transaction(tx, tags=tags)
             require(all(row[k] == v for k, v in detail.items()) and len(detail['inputs']) == 1
                     and detail['inputs'][0] not in spent, 'changed payment or duplicate input')
             txid = detail['transactionId']
