@@ -10,14 +10,16 @@
 | 工程 | 入力・通常入口と保存・観測 | 判定 |
 |---|---|---|
 | 基点の再読 | [first13](docs/maintenance/t12-first-final-20261226.md)の6保存点、8台、G14の98位置、Blue 580・DAA 289。atomic17の4観測者・21入力。再照合はT12側の保存済みrecheck.shとcheck-balance.shを使い、出力だけをT13の `../evidence` に保存 | 保存記録一致。16入力使用、残5入力11,249,875,000 sompi。独立回・再署名・新規実走への転用なし |
-| 03・24・25・32 | CLIとWebの単独退役・版変更を除去。line-log・署名domain・既存版の再読を維持。Gateway画像生成と専用依存3件を除去。旧POSTは404、worker・予算・Claim・traceの変更ゼロを検査 | Chromeを含むWeb試験15件合格。CLI・Gatewayは候補ビルド後に検査 |
+| 03・24・25・32 | CLIとWebの単独退役・版変更を除去。line-log・署名domain・既存版の再読を維持。Gateway画像生成と専用依存3件を除去。旧POSTは404、worker・予算・Claim・traceの変更ゼロを検査 | Chromeを含むWeb試験15件合格。CLI本体15件、CLIライブラリ55件、Gateway160件合格。要モデルの再実行と一覧出力は除外 |
 | 04・07・19・20 | V3のfold・RPC読取・復元をvalidate_paid_round_v3へ集約。予約tag・aux138の拒否、直接検査、履歴の期限・原資を保持。未使用batch生成、MAS1全PASS判定、NewMiningとFinalの無作用hookを除去。旧停止証明はmas1_controlが読む | 04・19に限定した独立静的レビューで残存復号・専用検証器を発見し追加削除。追加差分と実動は再検査待ち。REVIEW_HOLD継続 |
-| [PQ 7実装・17検証](docs/maintenance/t13-pq.md) | 登録・更新・失効・復旧から専用Fenceの前後、履歴再生、reorg、両IBDまで各認可先と選択親、nonce・鍵世代、rootと資産を照合 | アドレス比較35件・独立ベクトル7件、UTXO commitment V1/V2参照値、opsの合成試験45件合格。全認可、標準KAT、資源実測は未完 |
+| [PQ 7実装・17検証](docs/maintenance/t13-pq.md) | 登録・更新・失効・復旧から専用Fenceの前後、履歴再生、reorg、両IBDまで各認可先と選択親、nonce・鍵世代、rootと資産を照合 | アドレス比較35件・独立ベクトル7件、UTXO commitment V1/V2参照値、opsの合成試験45件合格。3方式の選定したNIST ACVP、OpenSSLでの共通ベクトル照合に合格。全認可、直接相互運用と資源実測は未完 |
 | 実動 | 承認済み隔離会期で初期採択と原資・容量を確認し、TB1の独立回からEXEC、Claim、G14・対象GC2、Final、自然受賞、拘束、Court、成熟、決済、次Jobへ。ROLE交代と役務失効、並行Job、一方の障害、再起動・枝変更・両IBD後の未決責任と残高を同じ台帳で比較 | 新規genesis、長時間運転、Linux・macOSの配布候補、総合独立監査は未実施 |
 
 試験用ソースを固定し、Mac arm64でcore・kernel・remote・CLI・Gateway・PQを一括検証する。コマンド、toolchain、lock、実行PID、資源、ログ、成果物SHA256は `../evidence/rust-01` に保存する。ビルド終了後は同一成果物の対象回帰、保存点再読へ進む。公開用の判定と区別する。
 
 NIST ACVPの公開試験値に限る追加検証は `../evidence/rust-02` に記録。対象はFIPS 203のTB1-channelとFIPS 205のpq-auth、既存FIPS 204のtxscript。同一方式の内部実装比較と独立実装の相互運用を区別する。
+
+隔離macOSでの保存点再検証は `../evidence/replay01` に固定版と実行ログを記録する。T12の初回Final原本から別の `../db` へ検査用の複製を作成し、停止状態を確認して8台の再起動、1台と空DB3台の同期を順に比較する。時計は保存値を固定し、原本のファイル一覧とハッシュ、選択枝・Claim・Final・拘束・原資の一致、全台の終了を照合する。新規会期・独立当選・PQ発効の実績には含めない。
 
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 

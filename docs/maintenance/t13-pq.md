@@ -43,3 +43,9 @@
 [公開ACVPデータ](https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files)のうち、[ML-KEM鍵生成](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json)と[カプセル化](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json)は各tgId 2・tcId 26。[SLH鍵生成](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json)はtgId 10・tcId 91、[SLH署名検証](https://github.com/usnistgov/ACVP-Server/blob/master/gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json)はtgId 29・tcId 405。公開試験値専用で鍵運用には使わない。各入力のGit blob、連結順、長さ、SHA256を `scripts/verify/pq-acvp-fixtures.json` に固定した。
 
 `python3 -B scripts/verify/pq-acvp-fixtures.py` は収録値を検査する。対応する原本がある場合は `--json-files /path/to/ACVP-Server/gen-val/json-files` で再抽出値も比較する。ML-DSAは既存の `crypto/txscript/src/mldsa87_acvp_vectors.json` を使用する。ML-KEM-768の通常実装とportableは同じlibcruxに属する。共通の標準値との一致と、異なる実装同士の直接相互運用は分けて報告する。
+
+## 隔離Macでの実測
+
+2026-12-26、arm64、rustc 1.93.0。候補 `2555a101d22ac6cb0ac801ee4f575252e2c59780` の `../evidence/rust-02` で17試験合格。対象外のP2SH multisig 1件は無視。ML-DSA-87は鍵生成3、署名3、検証4ベクトルを既存試験で照合。SLH-DSA-SHAKE-256sは鍵生成と口座検証器での外部署名検証、文脈違いと両署名不足の拒否を確認。ML-KEM-768は鍵生成、指定の乱数での暗号文・共有秘密の一致、復号を確認。TB1通信8試験を含む。試験時だけfips205とsha3を最適化したため、配布版の速度や最大負荷は未判定。
+
+`python3 -B scripts/verify/pq-acvp-openssl.py` は公開試験値だけを使う。OpenSSL 3.6.3でML-KEM-768の復号、SLH-DSAの承認と文脈変更時の拒否、ML-DSAの承認2・拒否2がRustの結果と一致した（`../evidence/openssl.log`）。別実装による共通ベクトルの照合まで。相互に生成した署名や暗号文の直接交換、実運用の鍵更新や独立復旧、専用Fenceの実台帳合格を意味しない。
