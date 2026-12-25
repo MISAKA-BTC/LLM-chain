@@ -314,7 +314,17 @@ pub fn preflight_unsigned(
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<()> {
     let placeholder = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?.block;
-    project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent).map(|_| ())
+    let projected = project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent)?;
+    check_preparation_headroom(state, &projected.receipt)
+}
+
+/// Signing policy only. Existing signed obligations and historical transitions
+/// retain their admission rules. Every actual start rechecks live availability.
+fn check_preparation_headroom(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<()> {
+    if row.lease.independent() && row.lease.resources.0[5] < stock::first_preparation_stock(state, row)? {
+        return Err(invalid("independent lease cannot hold its own rows and one EXEC/PANEL preparation"));
+    }
+    Ok(())
 }
 
 fn project_admission(

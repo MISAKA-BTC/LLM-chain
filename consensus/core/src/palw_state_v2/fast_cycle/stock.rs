@@ -34,6 +34,37 @@ fn minimum(row: &FastCycleLeaseReceipt) -> Result<u64, PalwStateV2Error> {
     .into_iter()
     .try_fold(0u64, |a, b| a.checked_add(b).ok_or(INVALID))
 }
+/// Project the new rows before signing. The original four service lots are
+/// live and backed at this point. A new service lot and its owner pointer use
+/// the same fixed-width codec (including an absent liability deadline).
+/// Existing source counters and holder balances are fixed-width overwrites.
+pub(super) fn first_preparation_stock(
+    state: &PalwChainStateV2, row: &FastCycleLeaseReceipt,
+) -> io::Result<u64> {
+    let assignment = row.lease.role_assignment;
+    let mut indices = [0; 4];
+    for (i, &(owner, bond)) in row.seats.iter().enumerate() {
+        let lot = state.gc2_held_service_lot(assignment, bond).ok_or_else(|| invalid("missing original service hold"))?;
+        let balance = state.tb1_holder_balance(bond).map_err(io::Error::other)?;
+        if lot.owner != owner || lot.liability_until.is_some() || balance < lot.remaining
+            || balance.checked_add(row.lease.per_seat_exposure_sompi).is_none()
+        {
+            return Err(invalid("inconsistent original service stock"));
+        }
+        indices[i] = lot.index;
+    }
+    let seats = super::super::bmr1::common_tb1::cycle_retained_bytes(state, assignment, &row.seats, &indices)
+        .map_err(io::Error::other)?;
+    let id = row.id();
+    [
+        minimum(row).map_err(io::Error::other)?,
+        size(&key(ACTIVE, id), Some(&[1])).map_err(io::Error::other)?,
+        size(&due(&row.lease), Some(id.as_byte_slice())).map_err(io::Error::other)?,
+        seats,
+        super::super::fast_vss::independent_stock_floor(),
+    ].into_iter().try_fold(0u64, |total, bytes| total.checked_add(bytes).ok_or_else(|| invalid("first preparation stock overflow")))
+}
+
 fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing cycle stock owner"))?;
     let raw = route.aux.get(&(TABLE, key(STOCK, id))).ok_or_else(|| invalid("missing cycle retained-stock counter"))?;

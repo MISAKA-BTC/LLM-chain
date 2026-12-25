@@ -420,3 +420,5 @@ pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
     let state = finish(b, point(121, 121), 0).0;
     (p, state, id, extras)
 }
+
+mod independent_admission;

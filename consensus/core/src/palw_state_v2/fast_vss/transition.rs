@@ -91,7 +91,7 @@ fn packet_allowance(public: usize, ready: usize) -> u64 {
         + ready as u64 * (crypto::READY_PACKET_BYTES as u64 + 1024)
 }
 
-fn independent_stock_floor() -> u64 {
+pub(in crate::palw_state_v2) fn independent_stock_floor() -> u64 {
     2 * packet_allowance(crypto::MAX_PUBLIC_RECORDS, crypto::MAX_READY_RECORDS) + 65_536
 }
 

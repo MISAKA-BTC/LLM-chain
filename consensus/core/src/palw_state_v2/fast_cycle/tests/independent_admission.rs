@@ -1,0 +1,168 @@
+use super::*;
+use crate::palw_state_v2::fast_vss;
+
+#[test]
+fn independent_round_preparation_preflight_matches_ledger_to_one_byte() {
+    let (p, parent, mut checked, extras) = fixture();
+    check_preparation_headroom(&parent, &checked.receipt).unwrap();
+    checked.receipt.lease.version = CycleLeaseV1::INDEPENDENT;
+    checked.available.0[5] = 5_000_000;
+    checked.receipt.lease.seal_intents();
+    let needed = stock::first_preparation_stock(&parent, &checked.receipt).unwrap();
+    let floor = fast_vss::independent_stock_floor();
+    assert!(needed > floor);
+    for budget in [needed - 1, needed] {
+        checked.receipt.lease.resources.0[5] = budget;
+        checked.receipt.lease.seal_intents();
+        let id = checked.receipt.id();
+        assert_eq!(check_preparation_headroom(&parent, &checked.receipt).is_ok(), budget == needed);
+        // Replay even the undersized historical admission. Only the pre-signing path rejects it.
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        bind(&mut b, &point(121, 121), &checked).unwrap();
+        let (prior, _) = finish(b, point(121, 121), 0);
+        let actual = retained_stock(&prior, id).unwrap();
+        assert_eq!(actual + floor, needed);
+        let mut b = TransitionBuilder::new(&prior, &p, false, false, false, false, &extras);
+        fast_vss::advance(&mut b, &point(122, 122), 10).unwrap();
+        let (after, delta) = finish(b, point(122, 122), 10);
+        assert_eq!(after.fast_vss_plan(id, 2).unwrap().is_some(), budget == needed);
+        assert_eq!(fast_vss::prepared_stock(&after, id).unwrap() > 0, budget == needed);
+        assert!(after.fast_cycle_queue(id, 2).unwrap().is_none());
+        let replay = apply_delta_v2(&prior, &delta, &p).unwrap();
+        assert_eq!(replay.state_root(), after.state_root());
+        assert_eq!(revert_delta_v2(&replay, &delta, &p).unwrap().state_root(), prior.state_root());
+        println!("preparation budget={budget} admission={actual} floor={floor} required={needed}");
+    }
+}
+
+// The selected ROLE is a fixture. The lease signature check uses the production reader.
+#[test]
+fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
+    use crate::palw_fast_final600::cycle::{OWNER_DOMAIN, WORKER_DOMAIN, verify_consent};
+    use crate::palw_state_v2::qf1_terminal_court::{COMMON_RECOVERY_KEY, common_key_point_row, common_keys_row};
+    use crate::palw_tb1::{
+        common_keys::CommonDutyKeyBinding,
+        common_rebootstrap::{CommonRecovery, CommonRecoveryReceipt},
+        common_role::{CommonRoleSeat, CommonRoleTerms},
+        rebootstrap::{RecoveryPlan, RecoveryRound},
+    };
+    use libcrux_ml_dsa::ml_dsa_87;
+    let (p, mut parent, checked, extras) = fixture();
+    let profile = checked.receipt.profile;
+    let mut lease = checked.receipt.lease;
+    let owners: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([i as u8 + 18; 32]));
+    let workers: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([i as u8 + 28; 32]));
+    parent.kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+        crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(70), h(71)),
+        None,
+        Default::default(),
+    ));
+    let seats: [CommonRoleSeat; 4] = std::array::from_fn(|i| {
+        let bond = checked.receipt.seats[i].1;
+        let backing = parent.bonds.get_mut(&bond).unwrap();
+        backing.pubkey = owners[i].verification_key.as_slice().to_vec();
+        let operator = palw_operator_id_v2(&backing.pubkey);
+        backing.operator_id = operator;
+        backing.payout_payload = operator;
+        CommonRoleSeat { operator, bond }
+    });
+    let plan = RecoveryPlan {
+        suite: h(11),
+        roster: CommonRecovery::roster(&seats),
+        rounds: std::array::from_fn(|i| RecoveryRound {
+            vss_and_freeze_blue: [130, 135, 140, 145, 150, 155],
+            release_from_daa: 160 + i as u64 * 10,
+            deadline_exclusive_daa: 170 + i as u64 * 10,
+            freeze_policy: h(300 + i as u64),
+        }),
+    };
+    let recovery = CommonRecovery {
+        genesis: h(1),
+        ruleset: crate::Hash::from_bytes([2; 32]),
+        predecessor: h(80),
+        generation: 1,
+        stable_anchor: h(85),
+        valid_from_daa: 90,
+        deadline_exclusive_daa: 115,
+        plan,
+        terms: CommonRoleTerms {
+            next_suite: h(11),
+            next_schedule: h(12),
+            service_from_daa: 115,
+            service_until_exclusive: 200,
+            evidence_until_exclusive: 300,
+            exposure_sompi: 100,
+            max_candidates: 4,
+        },
+        seats,
+    };
+    let assignment = recovery.assignment();
+    lease.role_assignment = assignment;
+    lease.role_epoch = 1;
+    lease.resources.0[5] = 4_000_000;
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    crate::palw_state_v2::bmr1::common_tb1::bind(
+        &mut b,
+        &point(116, 116),
+        assignment,
+        &seats.map(|s| (s.operator, s.bond)),
+        200,
+        300,
+        100,
+    )
+    .unwrap();
+    let mut state = b.state;
+    let route = state.kernel_route.as_mut().unwrap();
+    route.aux.insert(
+        (TABLE, COMMON_RECOVERY_KEY.to_vec()),
+        borsh::to_vec(&CommonRecoveryReceipt { block: h(116), parent: h(115), terms: recovery }).unwrap(),
+    );
+    for (i, seat) in seats.iter().enumerate() {
+        let key: [u8; 2592] = workers[i].verification_key.as_slice().try_into().unwrap();
+        lease.operational_keys[i] = crate::palw_fast_final600::permit::owner_key_commitment(&key);
+        let binding = CommonDutyKeyBinding {
+            network: lease.network,
+            assignment,
+            operator: seat.operator,
+            bond: seat.bond,
+            seat: i as u8,
+            signing_key: key,
+            channels: [h(500 + i as u64), h(600 + i as u64), h(700 + i as u64)],
+        };
+        route.aux.insert((TABLE, common_keys_row(assignment, i as u8)), borsh::to_vec(&binding).unwrap());
+        route.aux.insert((TABLE, common_key_point_row(assignment, i as u8)), borsh::to_vec(&(h(119), 119u64)).unwrap());
+    }
+    let clock = ConsensusTimeMs(profile.origin_ms);
+    for version in [1, CycleLeaseV1::INDEPENDENT] {
+        lease.version = version;
+        lease.seal_intents();
+        let message = lease.message();
+        let signed = |owner_domain: &[u8], worker_domain: &[u8]| {
+            let mut payload = message.clone();
+            for i in 0..4 {
+                for (kp, domain) in [(&owners[i], owner_domain), (&workers[i], worker_domain)] {
+                    payload.extend_from_slice(ml_dsa_87::sign(&kp.signing_key, &message, domain, [0; 32]).unwrap().as_slice());
+                }
+            }
+            payload
+        };
+        let payload = signed(lease.owner_domain(), lease.worker_domain());
+        assert_eq!(*verify_consent(&profile, &state, clock, &payload).unwrap().lease(), lease);
+        for i in 0..8 {
+            let mut modified = payload.clone();
+            modified[CycleLeaseV1::SIGNED_BYTES + i * crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN] ^= 1;
+            assert!(verify_consent(&profile, &state, clock, &modified).is_err());
+        }
+        if lease.independent() {
+            assert!(verify_consent(&profile, &state, clock, &signed(OWNER_DOMAIN, lease.worker_domain())).is_err());
+            assert!(verify_consent(&profile, &state, clock, &signed(lease.owner_domain(), WORKER_DOMAIN)).is_err());
+        }
+        let mut other = state.clone();
+        other.last_point = Some(point(119, 120));
+        assert!(verify_consent(&profile, &other, clock, &payload).is_err());
+        other.last_point = Some(point(120, 200));
+        assert!(verify_consent(&profile, &other, clock, &payload).is_err());
+        let first = lease.phases.absolute(profile.cycle_start(lease.first_sequence).unwrap()).unwrap()[0];
+        assert!(verify_consent(&profile, &state, ConsensusTimeMs(first + 1), &payload).is_err());
+    }
+}

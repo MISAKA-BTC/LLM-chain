@@ -28,7 +28,7 @@ pub use release::{
     certificate_from_route,
 };
 pub(super) use release::{bind_publication, bind_round_freeze};
-pub(super) use transition::{advance, bind_packet, prepared_stock};
+pub(super) use transition::{advance, bind_packet, independent_stock_floor, prepared_stock};
 pub use validation::retained_bytes;
 pub(crate) use validation::scan_row;
 pub(super) use validation::{check_delta, finish_delta, validate_restored_state, validate_state};
