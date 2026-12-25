@@ -63,6 +63,10 @@ class Pins(TestCase):
 
 
 class Limits(TestCase):
+    def test_initial_observation_uses_original_setup_limit(self):
+        import testnet12_tb1_trial_limits as limits
+        self.assertEqual(limits._profile('trial.py', 'isolated-first-exec-v1'), (3000, 7200))
+
     def test_duration_exception_matches_both_driver_and_scope(self):
         import testnet12_tb1_trial_limits as limits
         parent = Path(limits.__file__).resolve().parents[3] / 'edge135/retry13/trial.py'

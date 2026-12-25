@@ -8,7 +8,7 @@ import time
 import testnet12_tb1_trial_local as local
 import testnet12_tb1_trial_progress as progress
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
-from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS
+from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS, INITIAL_OBSERVATION
 from testnet12_public_fence_preflight import require, uint
 from testnet12_tb1_trial_fleet import Fleet
 
@@ -254,7 +254,8 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
         drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
                           duties_sha256=duties_sha256,observed=observed)
         drive.pace_report = DrivePace(started, deadline,
-                                      lambda name, row: retained(drive.path/name, canonical(row)))
+                                      lambda name, row: retained(drive.path/name, canonical(row)),
+                                      initial=INITIAL_OBSERVATION)
         with ExitStack() as paid_stack:
             with worker_context(drive,deadline) as worker:
                 control.check()
@@ -273,7 +274,8 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
 
 class DrivePace:
     """Read-only timing of this isolated profile. Never supply a clock or an admission."""
-    def __init__(self, started, deadline, emit):
+    def __init__(self, started, deadline, emit, *, initial=False):
+        self.initial = initial
         self.started = started
         self.deadline = deadline
         self.emit = emit
@@ -303,11 +305,14 @@ class DrivePace:
         # These are reference DAA milestones, never receipts for a worker
         # startup or a completed handover. Include all setup since genesis.
         from testnet12_tb1_edge_model_gate import PREPARE
+        # Initial preparation must start on the selected Joint Ready child,
+        # strictly before virtual DAA 276. This is a limit, never a ready event.
+        target = 275 if self.initial else PREPARE
         self.emit(f'pace-{step}.json', dict(
             fromGeneration=prior, generation=generation, steps=step-count, elapsedMs=elapsed,
             intervalMs=dt, fromTip=start['sink'], tip=point['sink'], blue=point['blue'],
             daa=point['daa'], deltaDaa=delta, simulatedMs=point['timestamp']-start['timestamp'],
             setupRemainingMs=SETUP_SECONDS*1000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
-            prepareDaa=PREPARE, projectedPrepareElapsedMs=forecast(PREPARE),
+            prepareDaa=target, projectedPrepareElapsedMs=forecast(target),
             diagnosticOnly=True, qualification=False))
         self.anchor = dict(point), generation, step, elapsed
