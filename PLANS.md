@@ -6765,3 +6765,27 @@ MSKPDV09の標準G14によるS2継続試験。独立ラウンド版の発効・�
 #### 2026-12-25 paid06　初回有償workerの手前で停止
 
 a07414f674、実行物cada652405、MSKPDV09、8台。選択Blue 525、DAA 262、初回Joint Ready実受理。原期限285・619の事前検査を通過。起動manifest不足でworker起動0件、8台終了0、Claim以降未達。保存資料で同じエラーを再現。genesis digest・params・schedule・時計原点・全5種のポート、初回EXEC外側の版とTB1の内側の規則、配信役のオフライン検査CLIを整合。実バイナリで11件の権限、supplierと後続10件の費用、配信役の入力検査に合格。再検査で署名・送信なし。関連96件とTB1回帰783件成功（重複あり）。次は同一条件で新規隔離。証跡 ../evidence/resume9/paid06/{joint-recheck.json,reproduce.py,replay.log,reg-after.log,short.log} 。独立回・公開発効の実証には含めない。
+### 初回Finalの検証順序の変更（2026-12-25、f4ce3e429b）
+
+[RFC-0008](docs/rfc/0008-g14-panel-and-verification.md) と [RFC-0020の8条件](docs/rfc/0020-devnet-release-and-migration.md#first-job-final) に従い、最初の有償Jobを独立に検査する。新規投入は1件。2件目が存在する前提で準備する会期は診断に限る。初回成功は同一Claimについて生成者を除く選出1席の完全再実行・承認と正規Final受理。公開T12では4台一致も必要。連続・成熟・決済・交代は別の必須試験として残す。公開承認・署名・Court・原期限を維持する。
+
+| 条件 | 通常入口と初回検証 | 中断時の扱い |
+|---|---|---|
+| 1 | launch_identity、generation_pin、worker_portsで同一版を起動前に固定 | 設定混在は全体停止 |
+| 2 | 受付時契約で担当を解決し、同じPaidCutsを使う | 新しい担当を推測しない |
+| 3 | 実バイナリの権限・配信役検査、選択親で再照合 | 不一致では権限を渡さない |
+| 4 | 1件だけのworkerで検査、別Job照会は試験失敗 | 旧2件契約を切り詰めない |
+| 5 | Job原資・担保・容量・権限・要求数を予約 | 既存の支払・署名・保全義務を維持 |
+| 6 | Joint Ready → EXEC → Original → PANEL → G14 → Finalの受理子を照合 | 収録と受理、再実行を区別 |
+| 7 | 各受理点のハッシュと元設定を保全、読取専用で照合 | 稼働再開には正規枝・旧主体失効・予約と署名の照合が別途必要 |
+| 8 | 個別不成立と共通障害を分け、変更入力に依存する最初の段階へ戻る | 選択枝不明、二重署名懸念、資金や履歴の不一致は共有範囲を停止 |
+
+単独実動、片方だけの資金不足、役務停止・履歴欠損、restart・reorg、クリーン起動、公開照合は未達。既存paid07はd2bee7d4fbの2件分の起動設定を含むため、実績を単独実動へ合算しない。
+
+[実行と保存点再検査](docs/maintenance/first-job-checkpoints.md)。単独の読取検査と受理監督を分離した。関連196試験成功。既存paid06資料で実CLIへ1件だけを渡し6件の権限と配信役の入力を確認。共同Readyの受理子から再照合。再検査用の基準ハッシュは 2a12ac1058d3109c4ae9493d6949267311c146b5b9ec145c5b6ba5d8e5eca9a4 。事後作成の診断記録で、稼働再開権限なし。独立した単独実行の予約・署名・実際の再実行・Finalは未達。証跡 ../evidence/resume9/single/{targeted.log,one-cli.log,provider.log,paid06.checkpoint,paid06.sha256} 。
+
+#### paid07 の保存点と再検査
+
+旧2件会期 d2bee7d4fb、実行物 cada652405、MSKPDV09、8台、初回Joint Readyの収録Blue 523、受理Blue 524、DAA 261。稼働中に取得した保存点 ../evidence/resume9/single/paid07.checkpoint の独立SHA256は e4799ef8120ed9075c93aa9322bdad9717462e4024d1bb5e6b70bf857c8562b0 。停止後に同じ値を再確認。全8台の終了0、worker起動0。EXEC・Claim・G14・Final未達。
+
+起動直前の全件再照合を支払グループと誤判定。保存入力42件で再現し、同一点の2回の完全な照合を消費と分離。保存入力を使った会計のみの回帰と、合成した競合・選択変更・再消費等の6試験が成功。既存ドライバは変更せず、実動での修正確認は未達。後続の会期・世代交代を待たず、以後は1件目の受理段階ごとに検証する。証跡 ../evidence/resume9/single/{replay-fees.py,red-fees.log,green-fees.log,paid07.sha256} 。

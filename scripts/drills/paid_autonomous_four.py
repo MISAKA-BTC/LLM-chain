@@ -333,6 +333,10 @@ def series_selectors(series, jobs, outbox):
 
 
 def independent_worker_funding(grants, reserved):
+    return len(grants) >= 2 and _disjoint_funding(grants, reserved)
+
+
+def _disjoint_funding(grants, reserved):
     # All workers start together. Any authorized worker can spend before the
     # other jobs win, including a miner whose ticket eventually misses.
     used = set(reserved)
@@ -350,7 +354,7 @@ def independent_worker_funding(grants, reserved):
             if not points.isdisjoint(used):
                 return False
             used.update(points)
-    return len(grants) >= 2
+    return bool(grants)
 
 
 def observation_indices(manifest, count):
@@ -405,6 +409,18 @@ def _authority_reports(commands, deadline, width):
 
 def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, inspection_workers=1):
     """Optionally share the caller's original absolute monotonic setup deadline."""
+    return _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, single=False)
+
+
+def inspect_first_job(manifest, *, preparation_deadline):
+    """Inspect just one isolated Job. Never return runnable commands, specs or authority."""
+    require(preparation_deadline is not None and 'fleetRegistry' not in manifest
+            and manifest['clock']['mode'] == 'accelerated', 'expected bounded private Job inspection')
+    reports = []
+    return _prepare(manifest, reports, preparation_deadline, 2, single=True)
+
+
+def _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, *, single):
     require(type(inspection_workers) is int and inspection_workers in (1, 2)
             and (inspection_workers == 1 or preparation_deadline is not None),
             'parallel inspection requires a deadline and at most two workers')
@@ -526,6 +542,11 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
         require(jobs['genesis'] == pin['genesis'], 'miner series belongs to another genesis')
         output = Path(worker['outbox']).resolve(strict=True)
         require(output.is_dir(), 'missing miner outbox')
+        if single:
+            require(not series_workers and len(jobs['assignments']) == 1 and 'follow_on' not in jobs
+                    and 'modelIds' in worker and len(worker['modelIds']) == 1
+                    and len(nodes) == 8 and pin['network'] == 'devnet-1',
+                    'expected one independently identified paid Job')
         selectors = series_selectors(series, jobs, output)
         expected = []
         model_ids = worker.get('modelIds')
@@ -537,6 +558,9 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
             mine = read(series.parent / entry['mine_request'])
             require(mine['operation']['stage'] == 'mine', 'expected initial miner authorization')
             slot = unsigned(mine['slot'])
+            if single:
+                require(slot == 0 and not selector.startswith('successor-of-job:'),
+                        'single inspection requires the original slot')
             scope = None
             if selector.startswith('successor-of-job:'):
                 scope = digest
@@ -570,6 +594,9 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
             operation = grant['operation']
             require(isinstance(worker['assignment'], str), 'follower requires a CLI assignment')
             selector, slot = job_selector(worker['assignment']), unsigned(grant['slot'])
+            if single:
+                require(slot == 0 and not selector.startswith('successor-of-job:'),
+                        'single inspection requires the original slot')
             scope = None
             if selector.startswith('successor-of-job:'):
                 candidates = relative.get((selector, slot), [])
@@ -606,7 +633,8 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
         require(output not in outputs, 'workers share a signed packet output')
         outputs.add(output)
         workers.append(command)
-    require(miner_jobs == stages.keys() and len(stages) >= 2 and all(roles == {'replay', 'final', 'award'} for roles in stages.values()),
+    expected_count = len(stages) == 1 if single else len(stages) >= 2
+    require(miner_jobs == stages.keys() and expected_count and all(roles == {'replay', 'final', 'award'} for roles in stages.values()),
             'each continuous drill job needs replay, Final and award authorizations')
     # Legacy manifests omit both fields. Never let one follower bypass the
     # producer check or spend outside another follower's directory-wide cap.
@@ -646,6 +674,10 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
             if stage == 'mine':
                 eligible[job] = {hash64(actor) for actor in record['eligibleReplayActors']}
                 require(eligible[job], 'no independent G14 actor for this job')
+                if single:
+                    require(len(eligible[job]) == len(record['eligibleReplayActors']) == 3
+                            and eligible[job].isdisjoint([record['producerActor'],record['executorActor']]),
+                            'ineligible first Job reviewer')
             if stage == 'replay':
                 grants[job][stage].append((hash64(record['actor']), points))
             else:
@@ -661,12 +693,25 @@ def prepare(manifest, *, authority_inspections=None, preparation_deadline=None, 
             if actor in by_actor:
                 by_actor[actor].append(points)
         require(all(by_actor.values()), 'missing replay authority for an eligible G14 actor')
+        if single:
+            require(len(stages_for_job['replay']) == len(by_actor)
+                    and all(len(choices) == 1 for choices in by_actor.values()), 'unexpected first Job replay authority')
         stages_for_job['replay'] = by_actor
     reserved = set()
     for arg in nodes[producer]['argv']:
         if arg.startswith('--palw-fee-outpoint='):
             tx, index = arg.split('=', 1)[1].split(':')
             reserved.add((hash64(tx), int(index)))
+    if single:
+        require(peer and total == 3 and award_sources[0][2] == 3,
+                'wrong private producer or shared request limit')
+        require(len(grants) == 1 and len(award_jobs) == 1 and len(decisions) == 1
+                and len(workers) == 6 and _disjoint_funding(grants, reserved),
+                'incomplete or conflicting first Job authorities')
+        _remaining(preparation_deadline)
+        return dict(scope='isolated_single_job_inspection', genesis=pin['genesis'],
+                    jobCount=1, inspected=len(inspected_authorities), model=next(iter(decisions)),
+                    signingAuthorized=False, launchAuthorized=False, qualification=False)
     require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
               '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
@@ -1472,7 +1517,7 @@ def start_timing(directory, manifest, pin, workers, report):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('inspect', 'run'))
+    parser.add_argument('mode', choices=('inspect', 'inspect-first-job', 'run'))
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='save four-node evidence after one verified pair per named model (one pair for legacy manifests)')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
@@ -1499,6 +1544,10 @@ if __name__ == '__main__':
     if args.delay_builder and not args.award_report:
         parser.error('--delay-builder requires --award-report')
     manifest = read(args.manifest)
+    if args.mode == 'inspect-first-job':
+        # Bounded diagnostic only. No session deadline or grant is issued.
+        print(json.dumps(inspect_first_job(manifest, preparation_deadline=time.monotonic()+180), indent=2))
+        raise SystemExit(0)
     if args.inference_timing:
         args.fresh_awards = bool(args.award_report)
     pin, nodes, specs, workers, award_workers, review = prepare(manifest)

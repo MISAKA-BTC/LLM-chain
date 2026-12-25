@@ -40,7 +40,15 @@ class PairTest(unittest.TestCase):
         self.x.after['deferredAwardProfile']=False
         self.start=time.monotonic()
         self.first = 1 if self._testMethodName in ('test_development_pair_without_capital_wait', 'test_first_final_without_handover') else 5
-        self.jobs={g:Worker(g,self.start) for g in (self.first,self.first+1)}
+        single = self._testMethodName.startswith('test_single_')
+        if single:
+            self.first = 1
+            class One(dict):
+                def __missing__(self, key):
+                    raise AssertionError('another Job was consulted')
+            self.jobs = One({1:Worker(1,self.start)})
+        else:
+            self.jobs={g:Worker(g,self.start) for g in (self.first,self.first+1)}
         if self._testMethodName.startswith('test_lazy_'):
             self.bound=[]
             def bind(rounds,point):
@@ -52,6 +60,8 @@ class PairTest(unittest.TestCase):
                 return True
             self.owner=SimpleNamespace(generation=5,started=self.start,guard=lambda:True,bind=bind,at_cut=at_cut)
             self.c=pair.PaidSession(self.x.fleet,self.owner)
+        elif single:
+            self.c=pair.SingleJobCuts(self.x.fleet,self.jobs[1])
         else:
             self.c=pair.PairCuts(self.x.fleet,self.jobs.values())
         self.r=SimpleNamespace(point=p.row,predecessor=None)
@@ -241,6 +251,38 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'key choice'):
             self.step(self.stage(5,'EXEC'),others=[self.tx('TB1KEY02')])
         self.assertFalse(self.wires)
+    def test_single_accepts_only_after_final_child(self):
+        self.run_to_panel(1)
+        self.step(self.stage(1,'G14'))
+        self.step()
+        self.step([self.tx('TB1CRF01')])
+        self.step(self.stage(1,'Final'))
+        self.assertFalse(self.c.complete)
+        self.assertIsNone(self.c.first_final_receipt)
+        child = self.step()
+        self.assertTrue(self.c.complete)
+        self.assertEqual(set(self.c.jobs),{1})
+        self.assertEqual(self.c.first_final_receipt['acceptingBlock'],child['sink'])
+        self.assertEqual(self.c.first_final_receipt['claim'],self.refs[1][:128])
+        self.assertFalse(self.c.first_final_receipt['publicFinalVerified'])
+
+    def test_single_missing_reconciliation_stops_before_final(self):
+        self.run_to_panel(1)
+        self.step(self.stage(1,'G14'))
+        self.jobs[1].confirm_ok=False
+        with self.assertRaisesRegex(ValueError,'accounting'):
+            self.step()
+        self.assertTrue(self.c.failed)
+        self.assertFalse(self.c.complete)
+        self.assertIsNone(self.c.first_final_receipt)
+
+    def test_single_no_downgrade_of_pair_authority(self):
+        owner=SimpleNamespace(plan=dict(jobs=[dict(slot=0),dict(slot=1)]),generation=1,started=self.start)
+        with self.assertRaisesRegex(ValueError,'separately authorized'):
+            pair.SingleJobSession(self.x.fleet,owner)
+        with self.assertRaises(ValueError):
+            pair.PairCuts(self.x.fleet,self.jobs.values())
+
     def test_first_final_without_handover(self):
         # Synthetic funded worker only. The ROLE singleton keeps its original slot.
         self.run_to_panel(1)
