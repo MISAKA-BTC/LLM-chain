@@ -8,6 +8,7 @@ import stat
 import time
 
 from . import worker_path as w
+from testnet12_tb1_trial_limits import DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, unique_object, uint, digest64
 from testnet12_tb1_trial_paid import packet_rows
 
@@ -188,7 +189,7 @@ class Observer:
                 'fresh output paths required before launch')
 
     def guard(self):
-        require(not self.failed and 0<self.started<=time.monotonic()<self.started+7200-45,
+        require(not self.failed and 0<self.started<=time.monotonic()<self.started+DRIVE_SECONDS,
                 'sealed or expired worker session')
         require(self.launched()==self.commands and self.supervisor.guard() is True,
                 'worker argv changed or shared supervision refused')

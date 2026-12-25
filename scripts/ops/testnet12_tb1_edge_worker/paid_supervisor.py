@@ -9,12 +9,12 @@ from hashlib import sha256
 import time
 
 from .paid_observer import Observer, GROUPS, parse, same, fee_check, w
+from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, digest64, uint
 from testnet12_tb1_trial_paid import packet_rows
 from testnet12_tb1_trial_progress import verify_child
 
 # Single next paid isolation, independent of public policy and ROLE-only trials.
-SETUP_SECONDS = 5400
 STAGES = {
     'EXEC': ('registrationAndProgram', 'panelPayeeDirections'),
     'Original': ('original', 'supplierPublication'),
@@ -108,7 +108,7 @@ class Supervisor:
 
     def _clock(self):
         now=time.monotonic()
-        require(self._start==self.started and self._start<=now<self._start+(7155 if self.bound else SETUP_SECONDS),
+        require(self._start==self.started and self._start<=now<self._start+(DRIVE_SECONDS if self.bound else SETUP_SECONDS),
                 'expired preparation or session')
 
     @sealed

@@ -8,6 +8,7 @@ import time
 import testnet12_tb1_trial_local as local
 import testnet12_tb1_trial_progress as progress
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
+from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, uint
 from testnet12_tb1_trial_fleet import Fleet
 
@@ -121,6 +122,7 @@ def connected(root, *, extra_base, logs, ids, origin, initial, guard, commit, ge
         streams = [progress.ClockLog(stack,logs/f'node-{i+1}.log') for i in range(8)]
         # The logs start at the resumed stamp. Only the original wall origin limits future ticks.
         control.fleet = Fleet(peers,after,ids,streams,control.stamp,control.check)
+        stack.enter_context(control.fleet.observers())
         control.fleet.barrier(control.stamp)
         yield control
 
@@ -215,10 +217,10 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
     observed = progress.decode(report)
     started = watch.authority.started
     require(__debug__ and watch.root==root and watch.guard() is True and watch.authority.check_setup()
-            and isfinite(started) and 0<started<=time.monotonic()<started+5400 and isfinite(active['end'])
+            and isfinite(started) and 0<started<=time.monotonic()<started+SETUP_SECONDS and isfinite(active['end'])
             and len(set(active['pids']))==8 and active['peers']==observed['peers']
             and sha256(report).hexdigest()==active['verified'],'different paid approval or observer')
-    deadline = min(started+7155,active['end']-45)
+    deadline = min(started+DRIVE_SECONDS,active['end']-45)
     worker = drive = None
     roots = [root/f'holder-{i}' for i in range(8)]
     from testnet12_tb1_continuous_setup import STOPS
@@ -241,7 +243,7 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
     def guard():
         outer()
         if drive is None or drive.cuts is None:
-            require(time.monotonic()<started+5400 and watch.guard() is True,'paid preparation stopped')
+            require(time.monotonic()<started+SETUP_SECONDS and watch.guard() is True,'paid preparation stopped')
         else:
             drive.cuts.guard()
 
@@ -300,7 +302,7 @@ class DrivePace:
             fromGeneration=prior, generation=generation, steps=step-count, elapsedMs=elapsed,
             intervalMs=dt, fromTip=start['sink'], tip=point['sink'], blue=point['blue'],
             daa=point['daa'], deltaDaa=delta, simulatedMs=point['timestamp']-start['timestamp'],
-            setupRemainingMs=5400000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
+            setupRemainingMs=SETUP_SECONDS*1000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
             prepareDaa=PREPARE, projectedPrepareElapsedMs=forecast(PREPARE),
             diagnosticOnly=True, qualification=False))
         self.anchor = dict(point), generation, step, elapsed

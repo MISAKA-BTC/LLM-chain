@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 import time
+from threading import Lock
 
 import testnet12_tb1_trial_edge as edge
 import testnet12_tb1_trial_progress as progress
@@ -170,6 +171,38 @@ class Fleet:
         self.peers, self.ids, self.logs = tuple(peers), tuple(ids), tuple(logs)
         self.after, self.origin, self.check = after, origin, check
         self.epochs = None
+        self._pool = None
+        self._reading = Lock()
+
+    @contextmanager
+    def observers(self):
+        """One pool per connected fleet. Never share outstanding calls or results."""
+        require(self._pool is None, 'already observing this fleet')
+        with ThreadPoolExecutor(NODES) as pool:
+            self._pool = pool
+            try:
+                yield
+            finally:
+                self._pool = None
+
+    def _read_all(self, read, targets):
+        require(self._reading.acquire(blocking=False), 'overlapping observer rounds')
+        try:
+            if self._pool is None:
+                with ThreadPoolExecutor(NODES) as pool:
+                    return list(pool.map(read, targets))
+            pending = []
+            try:
+                for target in targets:
+                    pending.append(self._pool.submit(read, target))
+                return [job.result() for job in pending]
+            finally:
+                # A failed RPC must not outlive the round or race the next reader.
+                for job in pending:
+                    if not job.cancel() and not job.cancelled():
+                        job.exception()
+        finally:
+            self._reading.release()
 
     def barrier(self, stamp):
         require(uint(stamp) and stamp >= self.origin, 'invalid clock target')
@@ -185,25 +218,23 @@ class Fleet:
 
     def _all(self, read):
         self.check()
-        with ThreadPoolExecutor(NODES) as pool:
-            rows = list(pool.map(read, self.peers))
+        rows = self._read_all(read, self.peers)
         self.check()
         return rows
 
     def fleet(self, *, synced=False):
         def observe(i):
             return progress.sample(self.peers[i], self.after, self.ids, i)
-        with ThreadPoolExecutor(NODES) as pool:
-            while True:
-                self.check()
-                rows = list(pool.map(observe, range(NODES)))
-                epochs = [r[0] for r in rows]
-                require(self.epochs in (None, epochs), 'observer import epoch changed')
-                self.epochs = epochs
-                self.check()
-                if all(stable and point == rows[0][2] and (ready or not synced) for _, ready, point, stable in rows):
-                    return rows[0][2]
-                time.sleep(.1)
+        while True:
+            self.check()
+            rows = self._read_all(observe, range(NODES))
+            epochs = [r[0] for r in rows]
+            require(self.epochs in (None, epochs), 'observer import epoch changed')
+            self.epochs = epochs
+            self.check()
+            if all(stable and point == rows[0][2] and (ready or not synced) for _, ready, point, stable in rows):
+                return rows[0][2]
+            time.sleep(.1)
 
     def _scope(self, before):
         return dict(genesis=self.after['genesis'], peers=list(self.ids), importEpochs=list(self.epochs),

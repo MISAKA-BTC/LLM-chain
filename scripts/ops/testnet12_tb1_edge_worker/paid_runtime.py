@@ -11,7 +11,8 @@ import time
 
 from . import paid_transition as transition
 from .paid_observer import parse, same, Pins
-from .paid_supervisor import budget, SETUP_SECONDS
+from .paid_supervisor import budget
+from testnet12_tb1_trial_limits import SETUP_SECONDS, TOTAL_SECONDS, DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, digest64
 
 w=transition.w
@@ -50,7 +51,7 @@ def independent_scope(bridge,owner):
               observers=bridge['funding_plan']['peers'],finalNode=bridge['final_node'],
               sourceSha256=digest(w.encode(static['source'])),modelClass=static['plan']['model']['classId'],
               jobs=[job['sha256'] for job in static['source']['jobs']],maximumRequests=3,
-              setupSeconds=SETUP_SECONDS,totalSeconds=7200,stopReserveSeconds=45,dedicatedEstimateSompi=5554025,
+              setupSeconds=SETUP_SECONDS,totalSeconds=TOTAL_SECONDS,stopReserveSeconds=45,dedicatedEstimateSompi=5554025,
               bindingsSha256=digest(w.encode(sorted(owner['bindings'].items()))),
               panelSha256=digest(w.encode(sorted(owner['panel'].items()))),
               protectedSha256=digest(w.encode(owner['protected']))))
@@ -205,7 +206,7 @@ class Runtime:
         private(self.logs)
         require(self.entered and not self.closed and self.state not in ('failed','closed')
                 and not self.owner.failed and self.authority.current()==self.scope
-                and self.owner.started==self.started and self.started<=self.clock()<self.started+(7155 if self.owner.bound else SETUP_SECONDS)
+                and self.owner.started==self.started and self.started<=self.clock()<self.started+(DRIVE_SECONDS if self.owner.bound else SETUP_SECONDS)
                 and self.owner.candidate==self.candidate and same(self.owner.plan,self.approved_plan)
                 and same(self.bridge.static['source'],self.source)
                 and not any(os.path.lexists(p/'STOP') for p in (self.root,self.logs))

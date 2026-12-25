@@ -8,6 +8,7 @@ import time
 
 from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, private_directory, retained
+from testnet12_tb1_trial_limits import TOTAL_SECONDS
 from testnet12_public_fence_preflight import require
 from testnet12_tb1_edge_runtime import eight_ports, single_writer, bind_nodes
 from testnet12_tb1_edge_source import settings, source
@@ -127,7 +128,7 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
     launch = source(root,funded_sha256)
     origin = initial['originMs']
     stamp = document(root/'run/clock')
-    end = watch.authority.started+7200
+    end = watch.authority.started+TOTAL_SECONDS
     logs = root/('runtime' if restart else 'readers')
     logs.mkdir(mode=0o700)
     active = []

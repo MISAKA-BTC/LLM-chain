@@ -9,6 +9,7 @@ import time
 from testnet12_tb1_trial_paid import PAID, CLOSE, PaidCuts, cut_at, packet_rows
 from testnet12_tb1_trial_fleet import _transaction, carrier
 from testnet12_tb1_trial_pass import advance_pass, PROPAGATION_SECONDS
+from testnet12_tb1_trial_limits import DRIVE_SECONDS
 from testnet12_public_fence_preflight import require, digest64, uint
 
 # common_role.rs::requires_singleton for tags admitted by trial_fleet.
@@ -26,7 +27,7 @@ class PairCuts:
         self.jobs = {j.generation:j for j in (first,second)}
         self.cuts = {g:PaidCuts(fleet, g, stage_at=j.stage_at, review=j.review, attach=False)
                      for g,j in self.jobs.items()}
-        self.end = first.started + 7200 - 45
+        self.end = first.started + DRIVE_SECONDS
         self.live, self.archive, self.spent = {}, {}, set()
         self.reserved = set()
         self.pending, self.settled, self.failed = {}, set(), False
@@ -300,7 +301,7 @@ class PaidSession:
 
     def guard(self):
         require(not self.sealed and self.started == self.owner.started and self.first == self.owner.generation
-                and time.monotonic() < self.started + 7200 - 45, 'expired or changed paid start')
+                and time.monotonic() < self.started + DRIVE_SECONDS, 'expired or changed paid start')
         require(self.owner.guard() is True, 'shared supervisor refused')
 
     def _bind(self, rounds, point):

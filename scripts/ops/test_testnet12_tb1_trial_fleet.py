@@ -79,6 +79,33 @@ class TrialFleet(TestCase):
         self.store(txs)
         return self.fleet.fleet(synced=True)
 
+    def test_private_pool_fresh_reads_and_lifetime(self):
+        with self.fleet.observers():
+            self.assertEqual(self.fleet.fleet(synced=True), self.before)
+            with self.assertRaisesRegex(ValueError, 'already observing'), self.fleet.observers():
+                self.fail()
+            self.nodes[-1].epoch += 1
+            with self.assertRaisesRegex(ValueError, 'import epoch'):
+                self.fleet.fleet()
+        self.assertIsNone(self.fleet._pool)
+
+    def test_private_pool_drains_failed_batch(self):
+        from threading import Barrier, Event
+        barrier, done = Barrier(8, timeout=5), Event()
+        def read(node):
+            barrier.wait()
+            if node is self.nodes[0]:
+                raise ValueError('failed first reader')
+            if node is self.nodes[-1]:
+                done.set()
+        with self.fleet.observers():
+            with self.assertRaisesRegex(ValueError, 'failed first reader'):
+                self.fleet._all(read)
+            self.assertTrue(done.is_set())
+            self.assertEqual(self.fleet._all(self.nodes.index), list(range(8)))
+            with self.assertRaisesRegex(ValueError, 'overlapping'):
+                self.fleet._read_all(lambda i: self.fleet._read_all(str, [i]), [0])
+
     def test_clock_needs_all_eight_and_import_epochs_remain_pinned(self):
         self.fleet.barrier(fixtures.ORIGIN)
         for path in self.files[:-1]:
