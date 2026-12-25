@@ -117,13 +117,18 @@ class PairTest(unittest.TestCase):
         self.jobs[g].stages[(kind,row['sink'])]=dict(genesis=self.x.after['genesis'],pinned_block=row['sink'],
                     source_parent=row['parent'],transactions=txs,**extra)
         return txs
-    def step(self,body=(),*,others=(),actual=None,late=None,alter=None):
+    def step(self,body=(),*,others=(),actual=None,late=None,alter=None,delayed=None):
         old=self.r.point
         chosen=list(body)
         def pool(txs):
             for node in self.x.nodes:
                 node.pool=[dict(transaction=t,fee=1,is_orphan=False) for t in txs]
         def proposal(point,paid=False):
+            if delayed and not chosen and delayed[0] == 0:
+                chosen.extend(self.stage(1,delayed[1]))
+                pool(chosen)
+            elif delayed and not chosen:
+                delayed[0]-=1
             req=self.x.fleet.pending(point)
             if req and chosen:
                 req['transactionId']=chosen[0]['verboseData']['transactionId']
@@ -160,8 +165,14 @@ class PairTest(unittest.TestCase):
             if panel:self.step(self.stage(g,'PANEL'))
             for _ in range(3):self.step()
             for tag in ('TB1SFR01','TB1REL03','TB1PCF01' if panel else 'TB1CRT01'):
-                self.step([self.tx(tag)])
-            self.step()
+                if tag=='TB1PCF01' and isinstance(self.c,pair.SingleJobCuts):
+                    close=next(k for k,v in self.c.cuts[g].edges.items() if v[0]=='PANEL')
+                    block=self.step([self.tx(tag,close+'ac'*64)])
+                else:
+                    self.step([self.tx(tag)])
+            child=self.step()
+            if panel and isinstance(self.c,pair.SingleJobCuts):
+                self.c.observe_certificate(dict(selected=block,block=self.x.blocks[block['sink']]),self.last[2],child)
             if not panel:
                 self.step(self.stage(g,'Original'))
                 self.step()
@@ -251,6 +262,89 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'key choice'):
             self.step(self.stage(5,'EXEC'),others=[self.tx('TB1KEY02')])
         self.assertFalse(self.wires)
+    def certificate_child(self, tag='TB1CRT01', close=None, *, confirm=True):
+        if tag=='TB1CRT01':
+            self.step(self.stage(1,'EXEC'))
+            self.step()
+            close = close or self.c.cuts[1].exec_close
+        block=self.step([self.tx(tag,close+'ac'*64)])
+        self.assertFalse(self.c.waits)
+        child=self.step()
+        args=(dict(selected=block,block=self.x.blocks[block['sink']]),self.last[2],child)
+        if confirm:
+            self.c.observe_certificate(*args)
+        return args
+
+    def test_single_slow_original_holds_only_empty_permit(self):
+        self.certificate_child()
+        old=self.r.point
+        issued=len(self.wires)
+        with patch.object(pair.time,'sleep',lambda _:None):
+            child=self.step(delayed=[4,'Original'])
+        self.assertEqual(len(self.wires),issued+1)
+        self.assertEqual(child['parent'],old['sink'])
+        self.assertGreater(child['transactions'],1)
+        self.step()
+        self.assertIn('Original',self.c.cuts[1].done)
+
+    def test_single_no_output_expires_without_permit(self):
+        with patch.object(pair,'WORKER_SECONDS',0):
+            self.certificate_child()
+        issued=len(self.wires)
+        with self.assertRaisesRegex(TimeoutError,'Original'):
+            self.step()
+        self.assertTrue(self.c.failed)
+        self.assertEqual(len(self.wires),issued)
+
+    def test_single_foreign_certificate_does_not_hold(self):
+        self.certificate_child(close='cd'*64)
+        self.assertFalse(self.c.waits)
+        self.assertEqual(self.step()['transactions'],1)
+
+    def test_single_forged_certificate_child_rejected(self):
+        body,result,child=self.certificate_child(confirm=False)
+        with self.assertRaises(ValueError):
+            self.c.observe_certificate(body,result,dict(child,sink='ab'*64))
+        self.assertFalse(self.c.waits)
+
+    def test_single_service_before_timeout_no_renewal(self):
+        args=self.certificate_child()
+        end=self.c.waits['Original']
+        self.step([self.tx('TB1REL03')])
+        self.assertEqual(self.c.waits['Original'],end)
+        with self.assertRaisesRegex(ValueError,'repeated worker'):
+            self.c.observe_certificate(*args)
+
+    def test_single_changed_parent_aborts_before_empty(self):
+        self.certificate_child()
+        issued=len(self.wires)
+        def move(_):
+            self.x.fleet.fleet=lambda **kw:dict(self.r.point,sink='aa'*64)
+        with patch.object(pair.time,'sleep',move):
+            with self.assertRaisesRegex(ValueError,'paid parent moved'):
+                self.step()
+        self.assertEqual(len(self.wires),issued)
+
+    def test_single_guard_checked_while_computing(self):
+        self.certificate_child()
+        issued=len(self.wires)
+        with patch.object(pair.time,'sleep',lambda _:setattr(self.jobs[1],'open',False)):
+            with self.assertRaisesRegex(RuntimeError,'closed'):
+                self.step()
+        self.assertEqual(len(self.wires),issued)
+
+    def test_single_delayed_replay_and_final_keep_role(self):
+        self.run_to_panel(1)
+        self.assertIn('G14',self.c.waits)
+        with patch.object(pair.time,'sleep',lambda _:None):
+            self.step(delayed=[2,'G14'])
+            self.step()
+            self.step([self.tx('TB1CRF01')])
+            self.step(delayed=[2,'Final'])
+            self.assertFalse(self.c.complete)
+            self.step()
+        self.assertTrue(self.c.complete)
+
     def test_single_accepts_only_after_final_child(self):
         self.run_to_panel(1)
         self.step(self.stage(1,'G14'))

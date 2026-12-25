@@ -6801,3 +6801,15 @@ Agent Graph は単独実動の PREFLIGHT で BLOCKED。今回の検査は過去�
 新規の隔離専用 isolated-first-final-v1 を設け、元の上限内のSmolLM2-1.7B 1件だけを試験する。準備3,000秒、全体7,200秒、8台、要求最大3件、専用費目見積5,554,025 sompi、通常署名・元の全期限を維持。入力、見積、nonceは1件。既存の初期配賦49出力のうち20用途と配信1用途だけを起動時に再照合し、予備21出力は保護する。別のJobは作成しない。旧会期の権限は再使用しない。
 
 [監督と停止](scripts/ops/testnet12_tb1_edge_worker/README.md) に従い配信役・候補3席・Final・受賞担当を先に検査し、生成者を最後に起動する。補助役の検査と原資の一括引渡しは通常validatorの予約実証と別判定。原資競合、起動中断、受理子の切替、5段階の受理保存を検査。単独Jobの完了で連続運転や公開合格を認めない。
+
+#### 初回JobのEXEC受理とPANEL境界の診断（2026-12-26 JST）
+
+69a5c2ebe3、MSKPDV09 isolated-first-final-v1、実行物 cada652405。first08 は新規1件のみ、8台の共同ReadyをBlue 527・DAA 263で確認。配信を含む21入力、7プロセス。EXECはBlue 551に収録、552・275で受理。EXEC証明書は561に収録、562・280で受理。異なるIDの登録用とslot用の試行記録は同じclose・証明書。後者を含む両記録の保存後0.426〜4.918秒で5回の空許可要求。Originalの保存も落選記録もないままPANELのBlue 568直前で停止。8台の終了コード0、監督下7プロセス停止。Claim以降の成功、当落、推論完了は判定しない。
+
+証跡 ../evidence/resume9/first08/{verified.json,supervisor-pins.json,reg.log,driver-tests.log,preflight2.log,live.log,timeline.json,retain.log} と ../first08/isolated-316-cada/runtime/drive/ 。共同ReadyとEXECの保存点は停止後の再検査で一致。SHA256 はそれぞれ cfca696ae19d606d6655b6eaddf1301a2d58d332e57358444d950339b8e47e59、f79422684692263341ecf6edde95bd261090172b00fe67aa784531e509662172。保存点からの稼働・署名再開権なし。
+
+[単独の隔離制御](scripts/ops/testnet12_tb1_trial_pair.py) は対象のEXEC・PANELに対する証明書を受理子と照合した後にそれぞれOriginal・G14を、G14受理後にFinalを待つ。空許可だけを各段階で最長120秒保留し、全体の上限内で打切る。非空候補、ROLE、既定の予約と厳密な境界は元の選択規則を維持。親移動・落選・監督失敗・上限で停止。合意時計・原期限・選出・二件契約の変更なし。保存点で旧制御の空許可への遷移と変更後の打切りを再現（../evidence/resume9/first09/boundary.log）。公開の実時間での活性は未証明。
+
+公開RC3は00時35分の4台の同一選択点でBlue 138399・DAA 35758。初回復旧未成立、原資309298785553 sompi・784670単位不足。通常の先行条件での候補下限DAA 36051は成立保証なし。読取専用、証跡 ../evidence/resume9/public4/clock.json 。
+
+対象のTB1回帰825件が123.335秒で成功（../evidence/resume9/first09/reg.log）。遅延・出力欠落・受理子改変・他のclose・親移動・監督停止・予算再設定禁止・ROLEとの競合を含む。

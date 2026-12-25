@@ -16,6 +16,10 @@ from testnet12_public_fence_preflight import require, digest64, uint
 SINGLETON = frozenset('TB1RCV03 TB1KEY02 TB1CHO01 TB1CRF01 TB1HCR01 TB1EBK01 TB1JRD03 TB1JRD02 TB1SFR01 TB1REL03 TB1CRA01'.split())
 
 
+# Isolated one-Job clock only. Part of the original session, never extra time.
+WORKER_SECONDS = 120.0
+
+
 class _SelectedCuts:
     def __init__(self, fleet, jobs):
         self.f = fleet
@@ -139,6 +143,9 @@ class _SelectedCuts:
             if hasattr(self.f,'refresh_paid'):
                 del self.f.refresh_paid
 
+    def worker_window(self, options):
+        return None
+
     def _advance(self, directory, path, before, rounds, proposal, tick, guard):
         require(not self.pending or set(self.pending)=={before['sink']}, 'missing preceding paid receipt')
         exact, options = self._due(rounds,before)
@@ -150,11 +157,16 @@ class _SelectedCuts:
             from testnet12_tb1_trial_edge import freeze_required
             role_edge = freeze_required(self.f,before)
             require(not (exact and role_edge), 'competing selected paid and ROLE closes')
+        booking = getattr(self.f, 'edge_expected', None)
+        reserved = exact or role_edge or (booking and booking['parent'] == before['sink'])
+        window = None if reserved else self.worker_window(options)
+
         def check():
             guard()
             self.guard()
 
         def refresh():
+            nonlocal until
             # Called on the main thread before Fleet reads the pools, including
             # the late-arrival branch of an already revocable empty permit.
             for key in options:
@@ -180,6 +192,8 @@ class _SelectedCuts:
                 self.archive.update(rows)
                 self.live.update(rows)
                 self.reserved.update(inputs)
+                if window and not candidates:
+                    until = min(self.end, time.monotonic()+PROPAGATION_SECONDS)
                 candidates[key] = stage,rows,ref
 
         self.f.refresh_paid = refresh
@@ -211,7 +225,15 @@ class _SelectedCuts:
                 if not exact or exact in candidates:
                     request, selected = proposal(point,paid=True)
                     if not request and not exact and not candidates:
-                        return None
+                        if window is None:
+                            return None
+                        # No empty grant while the selected worker is computing.
+                        # A real batch still uses native ordering and normal checks.
+                        purpose, end = window
+                        if time.monotonic() >= end:
+                            raise TimeoutError('no selected '+purpose+' output before isolated wait limit')
+                        time.sleep(.25)
+                        continue
                     if request:
                         rows = {r['transactionId']:r for r in request['transactions']}
                         require(selected and all(k in rows and rows[k]['signedHash']==h for k,h in selected.items()),
@@ -331,6 +353,32 @@ class SingleJobCuts(_SelectedCuts):
         require(uint(job.generation) and job.generation > 0 and 0 < job.started <= time.monotonic(),
                 'missing original single-Job authority')
         super().__init__(fleet, (job,))
+        self.waits = {}
+
+    def observe_certificate(self, body, receipt, child):
+        """Called after the selected history observer has checked the release batch."""
+        from testnet12_tb1_trial_rounds import accepted_records
+        cut, = self.cuts.values()
+        for tag, record in accepted_records(body, receipt, child, self.f.transaction):
+            if tag not in ('TB1CRT01', 'TB1PCF01'):
+                continue
+            prior, purpose = ('EXEC','Original') if tag == 'TB1CRT01' else ('PANEL','G14')
+            raw = bytes.fromhex(record['payload'])
+            require(len(raw)==136 and raw[:8]==tag.encode('ascii'), 'invalid worker certificate')
+            edge = cut.edges.get(raw[8:72].hex())
+            if edge is None or edge[0] != prior:
+                continue
+            require(prior in cut.done and purpose not in cut.attempted and purpose not in self.waits,
+                    'unreconciled or repeated worker certificate')
+            self.waits[purpose] = min(self.end, time.monotonic()+WORKER_SECONDS)
+
+    def worker_window(self, options):
+        for n, purpose in options:
+            if purpose == 'Final' and 'G14' in self.cuts[n].done:
+                self.waits.setdefault(purpose, min(self.end, time.monotonic()+WORKER_SECONDS))
+            if purpose in self.waits:
+                return purpose, self.waits[purpose]
+        return None
 
 
 class PaidSession:

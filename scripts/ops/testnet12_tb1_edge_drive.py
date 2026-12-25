@@ -303,6 +303,11 @@ class EdgeDrive:
             elif previous and isinstance(self.cuts, SingleJobSession) and not self.incomplete:
                 from testnet12_tb1_edge_worker.receipts import capture
                 capture(self.path,self.cuts,old,child,receipt)
+                if pair is not None and any(r['tag'] in ('TB1CRT01','TB1PCF01')
+                                             for r in previous[2].get('transactions',())):
+                    body = progress.document(self.path/f"body-{old['blue']}.json")
+                    require(body['selected']==old, 'changed service parent')
+                    pair.observe_certificate(body,receipt,child)
         elif previous and previous[3] is not None:
             active = self.prep.lane.active
             require(active and active['block']==old and not following,'setup requires quiet acceptance')
