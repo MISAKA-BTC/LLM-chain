@@ -6821,3 +6821,11 @@ a7d8a830c5、first09、MSKPDV09 isolated-first-final-v1、同一実行物。親1
 初回日程のEXEC・PANELで、正規のcloseの受理・選択深さ3・DAA深さ1・親の公開開始DAA到達をすべて満たし、候補が期限内で空のときだけ、隔離制御で公開処理を待つ。各公開段階の合計待機を最長120秒、会期の当初上限内に限定。受理子、通常の非空選択、固定枠を保留しない。公開票や手数料の生成可否は従来のworkerとvalidatorが判定。EXEC保存点2件で旧版の空許可と修正後の停止を再現し、署名・送信0（../evidence/resume9/first10/{boundary.log,publication.log}）。旧会期の権限の再使用なし。
 
 TB1回帰827件、123.452秒で成功。公開開始前、深さ不足、期限、受理子、応答欠落も検査（../evidence/resume9/first10/reg.log）。
+
+#### 自然当選・単独Claim受理とG14の起動不備（2026-12-26 JST）
+
+332a81153f、MSKPDV09 isolated-first-final-v1、実行物 cada652405。TB1回帰827件、各監督105件、日程80ケース。first10 では短期凍結556、公開558、証明書559を収録し560で証明書受理。試行記録後20.919秒で自然落選。登録閾値・Ticket・試行記録・落選記録を照合し、再抽選なしで終了。first11 は元の条件内で別のgenesis・原資・鍵・Jobを用意。後続Job・世代交代なし。自然当選し、同一Claim 103a9057729d82da9509ef62c7013321c97f14612cefa04aa6d2e3426c03bd2412ba12cfe2300a4c17a3558064bb67fb9d95f4eebb1f48d636871e286a16720b のOriginal（Blue 561収録、562・DAA 280受理）とPANEL（568収録、569・284受理）、PANEL証明書（575収録、576・287受理）を確認。共同ReadyからPANELの4保存点を停止後に再照合。両会期とも8台の終了コード0。証跡 ../evidence/resume9/{first10,first11}/{timeline.json,retain.log,supervisor-pins.json,verified.json} と ../evidence/resume9/first11/{Original,PANEL}.checkpoint 。
+
+G14選出席の一時ファイル生成でENOENT。3候補とも出力ファイルの親だけ用意し、paid_hex64.rs が使用する再実行用ディレクトリが未作成だった。実推論後の比較・承認・Finalは未実施。隔離監督で候補別の再実行とCourt領域を事前作成し、実際の作成・書込み・同期・除去、所有者・権限・差替えを確認。旧会期のパスと署名は再使用せず、同じ3席の入力を一時領域へ写像して再現確認（../evidence/resume9/first12/paths.log）。公開改定、決済、独立ラウンドの発効なし。
+
+起動前に保存先の欠落・共用・置換・リンク・権限・同期失敗を検出する回帰を含む833件が126.412秒で成功（../evidence/resume9/first12/reg.log）。

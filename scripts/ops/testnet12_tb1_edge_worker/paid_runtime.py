@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import time
+import tempfile
 
 from . import paid_transition as transition
 from .paid_observer import parse, same, Pins
@@ -84,6 +85,51 @@ def private(path):
             and s.st_uid==os.geteuid() and not s.st_mode&0o077, 'nonprivate or redirected worker area')
 
 
+def directory_id(path):
+    private(path)
+    st=path.lstat()
+    require(stat.S_IMODE(st.st_mode)==0o700, 'wrong replay directory permissions')
+    return st.st_dev,st.st_ino
+
+
+def prepare_replay_areas(panel, actors, files):
+    """Reserve only fresh job-local output directories, never signer storage."""
+    private(panel)
+    paths=[]
+    for slot,seats in enumerate(actors):
+        job=panel/f'job-{slot}'
+        private(job)
+        require(len(seats)==len(set(seats))==3 and all(digest64(a) for a in seats),
+                'missing or duplicate replay actor')
+        for actor in seats:
+            name='replay-'+actor
+            replay=job/name
+            court=replay/'court'
+            req=parse(files[job/(name+'-request.json')])
+            op=req['operation']
+            require(type(req['slot']) is int and req['slot']==slot and op['stage']=='replay'
+                    and op['replay_directory']==str(replay) and op['history_filing_directory']==str(court)
+                    and not os.path.lexists(replay), 'changed or occupied replay directory')
+            paths.extend((replay,court))
+    require(paths, 'missing replay seats')
+    pins={}
+    # The enclosing launch is one-shot. A filesystem error seals the attempt
+    # before any worker can start. Never reuse even an empty prior directory.
+    for path in paths:
+        path.mkdir(mode=0o700)
+        pins[path]=directory_id(path)
+        with tempfile.NamedTemporaryFile(dir=path) as probe:
+            probe.write(b'1')
+            probe.flush()
+            os.fsync(probe.fileno())
+        require(not any(path.iterdir()), 'unexpected prior replay output')
+    return pins
+
+
+def verify_replay_areas(pins):
+    require(all(directory_id(p)==key for p,key in pins.items()), 'replay directory replaced')
+
+
 def identity(path):
     m=path.lstat()
     require(path.is_absolute() and path.resolve(strict=True)==path and path.suffix not in ('.key','.seed') and stat.S_ISREG(m.st_mode)
@@ -113,6 +159,7 @@ class Runtime:
         self.finished={}
         self.fixed={}
         self.files=Pins()
+        self.replay_areas={}
         self.payload={}
         self.history={}
         self.state='fresh'
@@ -230,6 +277,7 @@ class Runtime:
         disk=os.statvfs(self.root)
         require(disk.f_bavail*disk.f_frsize>=LIMIT,'insufficient working space')
         self.files.guard()
+        verify_replay_areas(self.replay_areas)
         for i,child in self.processes.items():
             code=child.poll()
             if code is None:
@@ -311,6 +359,9 @@ class Runtime:
                 and input_row==dict(label='panel-provider-close',kind='panel_provider',path=str(close)),
                 'wrong provider scope')
         archive.mkdir(mode=0o700)
+        require(len(obs.jobs)==self.shape.jobs, 'changed replay job count')
+        self.replay_areas=prepare_replay_areas(self.stage[1],
+            [[a['actor'] for a in job.signers] for job in obs.jobs], self.payload)
         checks=[]
         prepare = w.launch.prepare
         args = (manifest,)
@@ -343,6 +394,7 @@ class Runtime:
                 'funding inventory changed')
         self.owner._coins(self.point,set(self.approved_fees))
         self._selected()
+        verify_replay_areas(self.replay_areas)
         self._record('review',dict(scope=digest(self.scope),point=self.point['sink'],
                      commands=digest(w.encode(obs.commands)),inputs=digest(w.encode(checks)),
                      provider=digest(w.encode(reviewed)),inventory=self.shape.inputs))
