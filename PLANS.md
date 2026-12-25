@@ -6813,3 +6813,11 @@ Agent Graph は単独実動の PREFLIGHT で BLOCKED。今回の検査は過去�
 公開RC3は00時35分の4台の同一選択点でBlue 138399・DAA 35758。初回復旧未成立、原資309298785553 sompi・784670単位不足。通常の先行条件での候補下限DAA 36051は成立保証なし。読取専用、証跡 ../evidence/resume9/public4/clock.json 。
 
 対象のTB1回帰825件が123.335秒で成功（../evidence/resume9/first09/reg.log）。遅延・出力欠落・受理子改変・他のclose・親移動・監督停止・予算再設定禁止・ROLEとの競合を含む。
+
+#### 初回Jobの公開処理を再検査（2026-12-26 JST）
+
+a7d8a830c5、first09、MSKPDV09 isolated-first-final-v1、同一実行物。親105件、日程80件、起動前検査を通過。新規会期の8台で共同Ready（Blue 524・DAA 261）、EXEC（552・275）受理。両保存点の再検査一致。証跡 ../evidence/resume9/first09/{verified.json,supervisor-pins.json,retain.log,timeline.json,live.log}、../first09/isolated-316-cada/runtime/drive/ 。前回と同じく短期凍結を559で受理した後、6件の空許可を経て公開バッチを566で収録。567で受理し、同時に証明書収録。証明書の受理前にPANELの568が到来。生成者の paid_window_expired で採掘前に停止。8台正常終了。旧版の採掘処理の成否は依然不明。
+
+初回日程のEXEC・PANELで、正規のcloseの受理・選択深さ3・DAA深さ1・親の公開開始DAA到達をすべて満たし、候補が期限内で空のときだけ、隔離制御で公開処理を待つ。各公開段階の合計待機を最長120秒、会期の当初上限内に限定。受理子、通常の非空選択、固定枠を保留しない。公開票や手数料の生成可否は従来のworkerとvalidatorが判定。EXEC保存点2件で旧版の空許可と修正後の停止を再現し、署名・送信0（../evidence/resume9/first10/{boundary.log,publication.log}）。旧会期の権限の再使用なし。
+
+TB1回帰827件、123.452秒で成功。公開開始前、深さ不足、期限、受理子、応答欠落も検査（../evidence/resume9/first10/reg.log）。

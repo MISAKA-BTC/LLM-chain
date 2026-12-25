@@ -275,6 +275,47 @@ class PairTest(unittest.TestCase):
             self.c.observe_certificate(*args)
         return args
 
+    def test_single_initial_publication_uses_depth_and_parent_clock(self):
+        self.c.initial_window=True
+        cut=self.c.cuts[1]
+        cut.assignment=self.r.generation['assignment']
+        for name, purpose, blue, daa, start, end in (
+                ('EXEC','Original',551,275,277,284),('PANEL','G14',568,283,285,293)):
+            self.r.proposal['rounds'][name]=dict(vssAndFreezeBlue=[0]*5+[blue],
+                                                 releaseFromDaa=start,deadlineExclusiveDaa=end)
+            cut.edges[name]=(name,{},dict(blue=blue,daa=daa),None)
+            cut.done.add(name)
+            def eligible(**changes):
+                row=dict(blue=blue+4,daa=start,virtual=start,transactions=1)
+                return self.c.worker_window([(1,purpose)],dict(row,**changes),self.r)
+            self.assertIsNone(eligible(blue=blue+2))
+            self.assertIsNone(eligible(daa=start-1))
+            self.assertIsNone(eligible(transactions=2))
+            window=eligible()
+            self.assertEqual(window[0],name+' publication')
+            self.assertEqual(eligible(blue=blue+8,daa=start+1,virtual=start+2),window)
+            self.assertIsNone(eligible(virtual=end,transactions=2))
+            with self.assertRaisesRegex(ValueError,'publication expired'):
+                eligible(virtual=end)
+            self.c.waits[purpose]=self.c.end
+            self.assertEqual(eligible(),(purpose,self.c.end))
+
+    def test_single_publication_missing_stops_without_advancing(self):
+        close=self.step(self.stage(1,'EXEC'))
+        self.step()
+        self.step()
+        point=self.step()
+        self.c.initial_window=True
+        self.r.generation['execWindow']=dict(jointReadyBlock='ab'*64)
+        self.r.joint_block='ab'*64
+        self.r.proposal['rounds']['EXEC']['releaseFromDaa']=point['daa']
+        self.assertGreater(point['daa'],close['daa'])
+        issued=len(self.wires)
+        with patch.object(pair,'WORKER_SECONDS',0):
+            with self.assertRaisesRegex(TimeoutError,'EXEC publication'):
+                self.step()
+        self.assertEqual(len(self.wires),issued)
+
     def test_single_slow_original_holds_only_empty_permit(self):
         self.certificate_child()
         old=self.r.point

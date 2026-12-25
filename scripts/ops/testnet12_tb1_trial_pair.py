@@ -143,7 +143,7 @@ class _SelectedCuts:
             if hasattr(self.f,'refresh_paid'):
                 del self.f.refresh_paid
 
-    def worker_window(self, options):
+    def worker_window(self, options, before, rounds):
         return None
 
     def _advance(self, directory, path, before, rounds, proposal, tick, guard):
@@ -159,7 +159,7 @@ class _SelectedCuts:
             require(not (exact and role_edge), 'competing selected paid and ROLE closes')
         booking = getattr(self.f, 'edge_expected', None)
         reserved = exact or role_edge or (booking and booking['parent'] == before['sink'])
-        window = None if reserved else self.worker_window(options)
+        window = None if reserved else self.worker_window(options, before, rounds)
 
         def check():
             guard()
@@ -372,12 +372,36 @@ class SingleJobCuts(_SelectedCuts):
                     'unreconciled or repeated worker certificate')
             self.waits[purpose] = min(self.end, time.monotonic()+WORKER_SECONDS)
 
-    def worker_window(self, options):
+    def worker_window(self, options, before, rounds):
         for n, purpose in options:
             if purpose == 'Final' and 'G14' in self.cuts[n].done:
                 self.waits.setdefault(purpose, min(self.end, time.monotonic()+WORKER_SECONDS))
             if purpose in self.waits:
                 return purpose, self.waits[purpose]
+            # The original first assignment has fixed, unsplit publication
+            # windows. Never infer these clocks for a successor or another plan.
+            if not getattr(self,'initial_window',False) or purpose not in ('Original','G14'):
+                continue
+            # An included service may still need its direct accepting child.
+            # Never withhold that child, even on the last publication edge.
+            if before['transactions'] != 1:
+                continue
+            prior = 'EXEC' if purpose == 'Original' else 'PANEL'
+            cut = self.cuts[n]
+            close, = [edge[2] for edge in cut.edges.values() if edge[0] == prior]
+            table = rounds.proposal['rounds'][prior]
+            require(n == 1 and rounds.predecessor is None and rounds.generation['assignment']==cut.assignment
+                    and close['blue']==table['vssAndFreezeBlue'][5]
+                    and prior in cut.done, 'different initial publication close')
+            # short_freeze.rs::depth_reached and funding/publication_clock.rs.
+            # Waiting only paces the private driver. The native holder and
+            # validator still check ancestry, votes, fees and candidate clocks.
+            require(before['virtual'] < table['deadlineExclusiveDaa'], 'initial publication expired')
+            if (before['blue'] >= close['blue']+3 and before['daa'] >= close['daa']+1
+                    and before['daa'] >= table['releaseFromDaa']):
+                phase = prior+' publication'
+                end = self.waits.setdefault(phase, min(self.end, time.monotonic()+WORKER_SECONDS))
+                return phase, end
         return None
 
 
