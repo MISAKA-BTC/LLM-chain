@@ -6788,3 +6788,12 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 #### 2026-12-25　監査差戻しとOriginal手数料の契約照合
 
 3759eb5951 の追加回帰は248件成功、専用子プロセス1件除外。cd4b279698 の読み取り専用監査で、独立回で異なる任期の親と凍結キューの親をOriginal見積時に常に同一とみなす不一致を発見。この版は有償候補として保留。見積・署名準備・再読で使うfunding::quoteを登録済みの版別照合に集約し、funding indexから得るJob IDとslotを照合。T03・T05として実行版と旧版で元の親、登録集合、資金予約、役務世代、slotの取り違えを検査。支出前の照合fixtureだけで有償送信やPANEL成立を合格にしない。独立方式の実台帳・T10・公開の未達条件は継続。
+
+#### 2026-12-25 22時　独立回の修正後再検証
+
+固定した実行版は `1b111c815d4b3a9dfed477a126e7760c1cd8f570`（Mac arm64隔離用）。下記の結果記録のみの差分を実行版に数えない。ローカルの [判定表](../evidence/independent-1b111c815d/report.md)・[Graph journal](../evidence/independent-1b111c815d/graph.jsonl)・[manifest](../evidence/independent-1b111c815d/manifest.json)・[監査記録](../evidence/independent-1b111c815d/audit.md) を参照。確認コマンドは `python3 -B ../evidence/independent-1b111c815d/verify.py`。
+
+- 原因は独立回のOriginal手数料見積でキューの親を無条件に使ったこと。両契約の保存状態を入力して旧判定の拒否を再現。共通照合に置換し、同じ監査者が指摘解消を確認。実払い後のPANEL・復元は未検証。
+- 独立回の対象フィルタ6件、統合704件、拡張199件、追加248件、決済246件、保存したT12台帳の再読6件が成功。重複と除外内訳はmanifestに記載。第100万回への直接開始、片側失敗と後続Ready、4プロセスでのVSS交換は試験用の任期が前提。
+- 別途、MSKPDV09既存契約で無支出4台・再起動4台と新規4台のBlue 83、DAA 41、選択点・PALW・UTXO・配賦が一致。全台終了0。ノードSHA256 `f7459aa8eacc4210306a1972a6fd66949d50bed3487ef740fc5f933efb70d7ba`。
+- ISOLATED_VERIFY → BLOCKED。発効設定の表示検査で基底P2不在による拒否を確認。隔離genesis対応の採択済みP2・bootstrap・MinimalGC2、役務版2の各席同意が必要。新方式の実有償Jobから後継、全役務失効後の復旧、独立最終監査と公開条件は未達。新方式の公開切替なし。
