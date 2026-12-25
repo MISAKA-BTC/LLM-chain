@@ -42,3 +42,13 @@ python3 -B scripts/ops/testnet12_tb1_first_checkpoint.py "$SESSION" --recheck "$
 | 履歴欠損・枝の変更 | 最後に一致した正規の受理子まで | 旧署名・曝露・支出と予約を保持し、再送・再抽選・予算復活を禁止 |
 
 合成試験の成功、既存2件会期から抜き出した単独入力検査、1件のみを新規投入した実動、公開4台の同一Claim照合は別判定。最終候補はクリーン起動からの通し実証も行う。
+
+## 起動前の資金照合
+
+既存の2件契約では Supervisor.bind が全42入力を照合する。実行物検査の後、Runtime._review が同じ選択点で全入力を再取得する。両方の検査で未決入力を含め8台を確認し、消費件数は0を維持する。2回目を省略したり、最初の結果を再使用したりしない。3回目の全件照合、途中の選択点変更、部分集合、競合、再消費は停止する。
+
+次回の隔離用ドライバで使用する実装は scripts/ops/testnet12_tb1_edge_worker/fee_overlap.py の FeeGuard と selected_views。ドライバ組立時にこの版を固定して検査する。停止済み会期のハッシュ固定済みドライバを上書きしない。この2件契約の検査器には1件分の支出権限はない。単独検査と資金照合の回帰は次で実行できる。
+
+~~~sh
+PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest test_testnet12_tb1_first_checkpoint test_testnet12_tb1_first_receipt test_testnet12_tb1_trial_pair test_testnet12_tb1_initial_window test_testnet12_tb1_fee_overlap
+~~~

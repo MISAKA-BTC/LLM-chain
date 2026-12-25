@@ -6841,3 +6841,9 @@ paid02のソース固定前検査は resume8/ のTB1 763、MAD2 499、初回枠8
 単独実動、片方だけの資金不足、役務停止・履歴欠損、restart・reorg、クリーン起動、公開照合は未達。既存paid07はd2bee7d4fbの2件分の起動設定を含むため、実績を単独実動へ合算しない。
 
 [実行と保存点再検査](docs/maintenance/first-job-checkpoints.md)。単独の読取検査と受理監督を分離した。関連196試験成功。既存paid06資料で実CLIへ1件だけを渡し6件の権限と配信役の入力を確認。共同Readyの受理子から再照合。再検査用の基準ハッシュは 2a12ac1058d3109c4ae9493d6949267311c146b5b9ec145c5b6ba5d8e5eca9a4 。事後作成の診断記録で、稼働再開権限なし。独立した単独実行の予約・署名・実際の再実行・Finalは未達。証跡 ../evidence/resume9/single/{targeted.log,one-cli.log,provider.log,paid06.checkpoint,paid06.sha256} 。
+
+#### paid07 の保存点と再検査
+
+旧2件会期 d2bee7d4fb、実行物 cada652405、MSKPDV09、8台、初回Joint Readyの収録Blue 523、受理Blue 524、DAA 261。稼働中に取得した保存点 ../evidence/resume9/single/paid07.checkpoint の独立SHA256は e4799ef8120ed9075c93aa9322bdad9717462e4024d1bb5e6b70bf857c8562b0 。停止後に同じ値を再確認。全8台の終了0、worker起動0。EXEC・Claim・G14・Final未達。
+
+起動直前の全件再照合を支払グループと誤判定。保存入力42件で再現し、同一点の2回の完全な照合を消費と分離。保存入力を使った会計のみの回帰と、合成した競合・選択変更・再消費等の6試験が成功。既存ドライバは変更せず、実動での修正確認は未達。後続の会期・世代交代を待たず、以後は1件目の受理段階ごとに検証する。証跡 ../evidence/resume9/single/{replay-fees.py,red-fees.log,green-fees.log,paid07.sha256} 。
