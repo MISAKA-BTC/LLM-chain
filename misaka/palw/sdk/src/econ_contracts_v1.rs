@@ -1,10 +1,10 @@
-//! Offline drafting and signing of the RFC07/RFC08 signed economic contracts (kernel inner 67–69, 2026-10-15). Each draft is checked
+//! Offline drafting and signing of economic contracts. Each draft is checked
 //! against the caller's compiled (dormant) policy and a pinned native state; the node's fold re-checks everything at admission. These
 //! helpers grant no activation: where the fence is absent from the compiled params, drafting is refused.
 use crate::runtime_pack::commit::Refusal;
 use kaspa_consensus_core::config::params::{ForkActivation, Params};
 use kaspa_consensus_core::palw_econ_contracts_v1::{
-    HorizonExtensionTermsV1, MinimumPriceContractTermsV1, ModelVerificationAttestationV1, palw_minimum_price_admit_v1,
+    HorizonExtensionTermsV1, MinimumPriceContractTermsV1, palw_minimum_price_admit_v1,
 };
 use kaspa_consensus_core::palw_state_v2::{PalwBondKeyV2, PalwChainStateV2, PalwConsensusObjectV2};
 use kaspa_hashes::Hash64;
@@ -12,21 +12,6 @@ use misaka_palw_kernel::route::KernelRouteObjectV1;
 
 fn active(at: ForkActivation, tip_daa: u64) -> bool {
     at != ForkActivation::never() && at.is_active(tip_daa)
-}
-
-/// Inner 67: a drawn verifier's attestation draft (the tally, slot and sample are the node's to check).
-pub fn prepare_model_verification_attestation_object_v1(
-    params: &Params,
-    tip_daa: u64,
-    attestation: ModelVerificationAttestationV1,
-) -> Result<KernelRouteObjectV1, Refusal> {
-    let refuse = |why: &str| Refusal::new("ECON_CONTRACT_INVALID", why);
-    params
-        .palw_model_verification_gate_v1
-        .filter(|f| active(f.activation, tip_daa))
-        .ok_or_else(|| refuse("the compiled verification gate fence is absent"))?;
-    attestation.validate().map_err(refuse)?;
-    Ok(KernelRouteObjectV1::AttestModelVerificationV1 { attestation })
 }
 
 /// Inner 68: one party's horizon-extension consent draft, checked against the compiled policy's finite bounds.
@@ -91,16 +76,8 @@ pub fn prepare_bootstrap_exact_object_v1(
     Ok(KernelRouteObjectV1::BootstrapExactV1 { contribution })
 }
 
-/// Sign an inner 39 / 67–69 / 73 draft with the bond the object names as one of its parties (the key must be that bond's registered
-/// key).
-pub fn sign_econ_contract_object_v1(
-    state: &PalwChainStateV2,
-    key: &dyn kaspa_pq_validator_core::MessageSigner,
-    domain: Hash64,
-    bond: PalwBondKeyV2,
-    object: &KernelRouteObjectV1,
-) -> Result<PalwConsensusObjectV2, String> {
-    let me = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&bond);
+// The old model tally remains decodable for replay. It cannot request a signature here.
+fn signing_parties(object: &KernelRouteObjectV1) -> Result<Vec<[u8; 64]>, String> {
     // The `network` field each contract carries is checked by the node against the kernel route's own network domain.
     let parties: Vec<[u8; 64]> = match object {
         KernelRouteObjectV1::AttestDrawnCheckV1 { verifier, .. } => vec![*verifier],
@@ -111,10 +88,6 @@ pub fn sign_econ_contract_object_v1(
         KernelRouteObjectV1::ConsentVerifierFeeV1 { terms } => {
             terms.validate()?;
             vec![terms.verifier]
-        }
-        KernelRouteObjectV1::AttestModelVerificationV1 { attestation } => {
-            attestation.validate()?;
-            vec![attestation.verifier]
         }
         KernelRouteObjectV1::ConsentHorizonExtensionV1 { terms } => {
             terms.validate()?;
@@ -128,8 +101,21 @@ pub fn sign_econ_contract_object_v1(
             contribution.validate()?;
             vec![contribution.contributor]
         }
-        _ => return Err("the economic contract signer accepts inner 39, 67–69 and 73 only".into()),
+        _ => return Err("unsupported economic contract for signing".into()),
     };
+    Ok(parties)
+}
+
+/// Sign only a supported draft with the registered key of a named party.
+pub fn sign_econ_contract_object_v1(
+    state: &PalwChainStateV2,
+    key: &dyn kaspa_pq_validator_core::MessageSigner,
+    domain: Hash64,
+    bond: PalwBondKeyV2,
+    object: &KernelRouteObjectV1,
+) -> Result<PalwConsensusObjectV2, String> {
+    let me = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&bond);
+    let parties = signing_parties(object)?;
     let registered = state.bond(&bond).ok_or("signing bond missing from pinned native state")?;
     if !parties.contains(&me)
         || registered.pubkey.as_slice() != key.public_key()
@@ -167,4 +153,33 @@ pub fn prepare_verifier_watch_v1(
 ) -> Result<KernelRouteObjectV1, String> {
     terms.validate()?;
     Ok(KernelRouteObjectV1::WatchVerifierPoolV1 { terms })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use misaka_palw_kernel::econ_contracts_v1::{ModelVerificationAttestationV1, ModelVerificationVerdictV1};
+
+    #[test]
+    fn old_model_vote_roundtrips_without_becoming_signable() {
+        let attestation = ModelVerificationAttestationV1 {
+            version: 1,
+            network: [1; 64],
+            verifier: [2; 64],
+            tally: [3; 64],
+            model: [4; 64],
+            epoch: 5,
+            sampled_claim: [6; 64],
+            model_root: [7; 64],
+            verdict: ModelVerificationVerdictV1::Verified,
+        };
+        attestation.validate().unwrap();
+        let bytes = KernelRouteObjectV1::AttestModelVerificationV1 { attestation }.encode();
+        assert_eq!(bytes[1], 67);
+        let old = KernelRouteObjectV1::decode(&bytes).unwrap();
+        assert_eq!(old.encode(), bytes);
+        assert_eq!(signing_parties(&old).unwrap_err(), "unsupported economic contract for signing");
+        let draw = KernelRouteObjectV1::AttestDrawnCheckV1 { verifier: [2; 64], claim: [6; 64] };
+        assert_eq!(signing_parties(&draw).unwrap(), vec![[2; 64]]);
+    }
 }

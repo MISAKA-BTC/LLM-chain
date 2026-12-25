@@ -15,6 +15,14 @@
 | [PQ 7実装・17検証](docs/maintenance/t13-pq.md) | 登録・更新・失効・復旧から専用Fenceの前後、履歴再生、reorg、両IBDまで各認可先と選択親、nonce・鍵世代、rootと資産を照合 | アドレス比較35件・独立ベクトル7件、UTXO commitment V1/V2参照値、opsの合成試験45件合格。3方式の選定したNIST ACVP、OpenSSLでの共通ベクトル照合に合格。全認可、直接相互運用と資源実測は未完 |
 | 実動 | 承認済み隔離会期で初期採択と原資・容量を確認し、TB1の独立回からEXEC、Claim、G14・対象GC2、Final、自然受賞、拘束、Court、成熟、決済、次Jobへ。ROLE交代と役務失効、並行Job、一方の障害、再起動・枝変更・両IBD後の未決責任と残高を同じ台帳で比較 | 新規genesis、長時間運転、Linux・macOSの配布候補、総合独立監査は未実施 |
 
+### 2026-12-26 旧認可と署名入口
+
+`docs/maintenance/t13-audit` の3ファイルは4bcb37eeccの33項目をRFC-0020 §11.6の全30フィールドで固定する。各dispositionは当該経路に混在する処分の集合。未決責任rootと配布候補digestは未測定のためnull。全行STATIC_ONLY。`python3 -B scripts/verify/t13-route-audit.py --forge` で当時のソース・識別子・参照と作業版の一部廃止名、依存、ABIを検査する。未決債務、RPC・設定・全配布物の到達性、DEL-01〜11は別に判定する。
+
+- ID21の旧モデル審査票はSDKでの生成と署名対象から除外し、履歴のinner 67の復号・再符号化、inner 39の署名者選択を試験。旧fold・期限・責任は変更しない。
+- ID29の新規PREA口座から旧EC署名・grant・session・ERC-1271旧形式とCLI署名器を削除。新しいEntryPointは専属Factoryの配備記録・runtime hashを確認し、executeRootだけを中継する。旧CREATE2アドレスと既存資産には適用しない。ML-DSAの既存F003契約はRFC-0001 §10.5.1の通常EVM用Falconとは別。旧EOA送信機能、既配備契約、登録・移行、全宛先・proxy・bridge・permitのPQ認可は未完了。
+- `../evidence/evm01` にFoundry試験と、Mac arm64でのCLI（prea・paid-devnet、core EVM）・SDKの固定版・実行ログを保存する。ForgeはF003模擬、Rustは実署名・検証器を照合。選択枝での全経路実証は別途必要。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

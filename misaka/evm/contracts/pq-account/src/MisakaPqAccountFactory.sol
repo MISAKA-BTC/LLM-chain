@@ -3,22 +3,23 @@ pragma solidity 0.8.28;
 
 import {MisakaPqSmartAccount} from "./MisakaPqSmartAccount.sol";
 
-/// @title MISAKA PQ Account Factory (PREA design v1.1 §8.1, P0-2)
-/// @notice Deterministic CREATE2 deployment of `MisakaPqSmartAccount`, so an
-///         account's address is a pure function of its root identity + index and
-///         can be computed off-chain before deployment (the registration flow and
-///         the EntryPoint's initCode path both rely on this). Idempotent: a second
-///         `createAccount` with the same args returns the already-deployed address.
-///
-///         NOTE (P1): the design's full salt also binds `genesis_commitment` and
-///         `recovery_spk_hash`; this MVP salts on what the account is actually
-///         parameterized by today (root payload ‖ version ‖ index). Extend the salt
-///         in lock-step when those immutable fields are added to the account.
+/// CREATE2 for fresh root accounts. The exact creation code is part of the address.
+/// Pin the deployed runtime including constructor-specific immutables.
 contract MisakaPqAccountFactory {
     bytes internal constant SALT_DOMAIN = "MISAKA_PQ_ACCOUNT_V1";
 
+    mapping(address => bytes32) private deployedCodeHash;
+
+    function isAccount(address account) public view returns (bool) {
+        return account.code.length != 0 && deployedCodeHash[account] == account.codehash;
+    }
+
     event AccountCreated(
-        address indexed account, bytes32 vaultOwnerPayloadHi, bytes32 operationalRootPayloadHi, uint64 accountVersion, uint256 accountIndex
+        address indexed account,
+        bytes32 vaultOwnerPayloadHi,
+        bytes32 operationalRootPayloadHi,
+        uint64 accountVersion,
+        uint256 accountIndex
     );
 
     /// A PQ account's root identity (the account constructor args) + sub-account index.
@@ -36,13 +37,21 @@ contract MisakaPqAccountFactory {
         bytes32 salt = _salt(cfg);
         account = _computeAddress(salt, cfg);
         if (account.code.length > 0) {
-            return account; // already deployed — idempotent
+            require(isAccount(account), "Factory: unrecognized code");
+            return account;
         }
         MisakaPqSmartAccount deployed = new MisakaPqSmartAccount{salt: salt}(
-            cfg.vaultOwnerPayloadHi, cfg.vaultOwnerPayloadLo, cfg.operationalRootPayloadHi, cfg.operationalRootPayloadLo, cfg.accountVersion
+            cfg.vaultOwnerPayloadHi,
+            cfg.vaultOwnerPayloadLo,
+            cfg.operationalRootPayloadHi,
+            cfg.operationalRootPayloadLo,
+            cfg.accountVersion
         );
         require(address(deployed) == account, "Factory: address mismatch");
-        emit AccountCreated(account, cfg.vaultOwnerPayloadHi, cfg.operationalRootPayloadHi, cfg.accountVersion, cfg.accountIndex);
+        deployedCodeHash[account] = account.codehash;
+        emit AccountCreated(
+            account, cfg.vaultOwnerPayloadHi, cfg.operationalRootPayloadHi, cfg.accountVersion, cfg.accountIndex
+        );
     }
 
     /// The deterministic address an account WOULD have (deployed or not).

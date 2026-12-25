@@ -84,7 +84,7 @@ alloy-signer = { version = "0.8", optional = true }
 alloy-signer-local = { version = "0.8", optional = true }
 alloy-eips = { version = "0.8", optional = true }
 alloy-primitives = { version = "0.8", features = ["rlp"], optional = true }
-# ABI-encode the executeRoot/executeSession calldata the PREA signer emits.
+# ABI-encode the executeRoot calldata the PREA signer emits.
 alloy-sol-types = { version = "0.8", optional = true }
 kaspa-bip32 = { workspace = true, features = ["legacy-secp256k1"], optional = true }
 # Wipe in-memory key/mnemonic buffers on drop (audit M-07, and ADR-0063 SA-1 for the seed the
@@ -94,7 +94,9 @@ zeroize.workspace = true
 [features]
 paid-devnet = ["kaspa-consensus-core/private-integration-config", "misaka-palw-remote/private-tb1-generation"]
 private-paid-fixture = ["misaka-palw-remote/private-tb1-tir"]
-evm-send = ["dep:alloy-consensus", "dep:alloy-signer", "dep:alloy-signer-local", "dep:alloy-eips", "dep:alloy-primitives", "dep:alloy-sol-types", "dep:kaspa-bip32"]
+# The PREA root signer needs ABI types only. Existing evm-send builds retain sign-root.
+prea = ["dep:alloy-primitives", "dep:alloy-sol-types"]
+evm-send = ["prea", "dep:alloy-consensus", "dep:alloy-signer", "dep:alloy-signer-local", "dep:alloy-eips", "dep:kaspa-bip32"]
 
 [dev-dependencies]
 # Round-trip the PREA signer's F003 v0x02 output through the REAL precompile logic.

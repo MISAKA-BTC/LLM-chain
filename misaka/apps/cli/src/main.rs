@@ -90,7 +90,7 @@ mod palw_user;
 mod palw_verify_context;
 /// ADR-0152 P2-11: `palw vesting` — where a vested reward stands (op 199).
 mod palw_vesting;
-#[cfg(feature = "evm-send")]
+#[cfg(feature = "prea")]
 mod prea;
 /// ADR-0079 Decision 13: `node security-report` — the host posture, printed from live state.
 mod security;
@@ -370,8 +370,8 @@ enum Command {
     /// Join the network for --network-id: start a local node that discovers peers via the DNS
     /// seeds (port-free). A newcomer-friendly front-end over `node start` that names the seeds.
     Join(NodeStartArgs),
-    /// PREA PQ smart-account signing (executeRoot / executeSession). [needs --features evm-send]
-    #[cfg(feature = "evm-send")]
+    /// PREA PQ smart-account signing (executeRoot). [needs --features prea]
+    #[cfg(feature = "prea")]
     #[command(subcommand)]
     Prea(PreaCmd),
 
@@ -1883,9 +1883,8 @@ enum ConfigCmd {
     Show,
 }
 
-/// PREA signer subcommands. `sign-root` uses the ML-DSA-87 Operational Root key;
-/// `sign-session` uses a restricted secp256k1 session key. The secret is never a CLI value.
-#[cfg(feature = "evm-send")]
+/// Sign a PREA root call with ML-DSA-87. The secret is never a CLI value.
+#[cfg(feature = "prea")]
 #[derive(Subcommand, Debug)]
 enum PreaCmd {
     /// Sign an executeRoot op (ML-DSA-87, F003 v0x02) → F003 input + calldata.
@@ -1911,32 +1910,6 @@ enum PreaCmd {
         #[arg(long, default_value = "0")]
         max_relayer_fee: String,
         /// Target address the account will CALL.
-        #[arg(long)]
-        to: String,
-        /// Native value forwarded to the target, in wei.
-        #[arg(long, default_value = "0")]
-        value: String,
-        /// 0x-hex calldata for the target call.
-        #[arg(long, default_value = "0x")]
-        calldata: String,
-    },
-    /// Sign an executeSession op (secp256k1) → r‖s‖v + calldata.
-    SignSession {
-        #[command(flatten)]
-        key: EvmKeyArgs,
-        /// PQ account (smart-account) address (0x…20 bytes).
-        #[arg(long)]
-        account: String,
-        /// Account version (immutable, bound into the op).
-        #[arg(long, default_value_t = 1)]
-        version: u64,
-        /// Session call index (must equal the account's current sessionNonce for the key).
-        #[arg(long)]
-        call_index: u64,
-        /// Max relayer fee in wei the op authorizes (0 = none / self-submit).
-        #[arg(long, default_value = "0")]
-        max_relayer_fee: String,
-        /// Target address the session will CALL.
         #[arg(long)]
         to: String,
         /// Native value forwarded to the target, in wei.
@@ -5879,7 +5852,7 @@ async fn run_cli() -> std::process::ExitCode {
                 }
             }
         }),
-        #[cfg(feature = "evm-send")]
+        #[cfg(feature = "prea")]
         Command::Prea(PreaCmd::SignRoot {
             key,
             account,
@@ -5914,24 +5887,6 @@ async fn run_cli() -> std::process::ExitCode {
                 }
             }
         }),
-        #[cfg(feature = "evm-send")]
-        Command::Prea(PreaCmd::SignSession { key, account, version, call_index, max_relayer_fee, to, value, calldata }) => {
-            Box::pin(async move {
-                {
-                    prea::run_sign_session(
-                        ctx.output,
-                        &key.source(),
-                        &account,
-                        version,
-                        call_index,
-                        &max_relayer_fee,
-                        &to,
-                        &value,
-                        &calldata,
-                    )
-                }
-            })
-        }
         Command::Ask(args) => Box::pin(async move { ask::run(args) }),
     };
     let result = task.await;
@@ -6004,6 +5959,15 @@ async fn palw_round_lane(ctx: &node::Ctx, bond: Option<&str>) -> CliResult {
 mod cli_surface_tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[cfg(feature = "prea")]
+    #[test]
+    fn prea_exposes_only_the_pq_root_signer() {
+        let app = Cli::command();
+        let prea = app.find_subcommand("prea").expect("PREA");
+        assert_eq!(prea.get_subcommands().map(|cmd| cmd.get_name()).collect::<Vec<_>>(), ["sign-root"]);
+        assert!(prea.find_subcommand("sign-session").is_none());
+    }
 
     const SEED_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

@@ -29,7 +29,7 @@
 | PQ-07 | A/freeze.rs の authorizes_mldsa_freeze、R/transport_v2/tests.rs の7席試験、A/account.rs の recover | 停止中もP/tb1-channel、Miner、G14、GC2から後継鍵の支出まで到達し旧ML単独支出は継続拒否 |
 | PQ-08 | A/account/recovery_fee/tests.rs の rejects_foreign_or_locked_funds_replays_and_invalid_fees、R/acceptance.rs | Bond、他人原資、任意call、過大feeの拒否と中断再開後の一回課金 |
 | PQ-09 | A/account.rs の emergency_recovery_requires_registered_slh_and_successor_possession | 事後登録・別停止決議・無断緩和が同一台帳で所有権を変えない |
-| PQ-10 | MisakaPqSmartAccount.sol の executeSession・isValidSignature・_validateSessionEnvelope に旧 _recover が残る | PQ専用審査済みcodeに結合し全selector・中継経路の境界を実証。旧資産解放条件を維持 |
+| PQ-10 | 4bcb37eeccの旧EC sessionを新規PREAから削除。新規EntryPointのFactory限定、旧selector・ERC-1271の拒否とroot互換を検査 | PQ専用審査済みcodeに結合し全selector・中継経路の境界を実証。旧資産解放条件を維持 |
 | PQ-11 | Fの market.rs で元支払者への返金、親EVMキューとsystem opsを照合 | CREATE、tip、bridge、market、返金、旧債務の受取資格と総額保存 |
 | PQ-12 | scripts/verify/pq-address-invariance.py で既存アドレス関連35比較、固定値7検査 | 12語の既存復元、24語新規、独立SLHのbackup・別系統復元 |
 | PQ-13 | P/remote/src/tb1_exposure の mad2_ballot・gc2_panel_vote、misaka/pq/signer の署名journal | 役務ごとに停止・更新前の旧責任完結と更新後の新規署名を分離 |
