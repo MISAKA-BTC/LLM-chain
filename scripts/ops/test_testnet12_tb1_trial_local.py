@@ -107,8 +107,25 @@ class TrialLocal(TestCase):
         path.write_bytes(local.canonical(spec))
         return args, services, spec, path
 
+    def paid_fixture(self):
+        base = Path(local.__file__).parent / 'testnet12_tb1_edge_worker'
+        self.trial.write_bytes((base/'trial.json').read_bytes())
+        path = self.work/'edge.json'
+        path.write_bytes((base/'trial-spec.json').read_bytes())
+        return path
+
+    def test_unsafe_floor_refused_before_genesis(self):
+        path = self.paid_fixture()
+        trial = local.decode(self.trial.read_bytes())
+        trial['successor'][2][-1] = 602
+        self.trial.write_bytes(local.canonical(trial))
+        with self.assertRaisesRegex(ValueError, 'ROLE Blue floor'):
+            local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
+        self.fresh.assert_not_called()
+        self.assertFalse(self.root.exists())
+
     def test_first_exec_uses_distinct_genesis_before_market_open(self):
-        *_, path = self.edge_fixture()
+        path = self.paid_fixture()
         local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
         _, wire, installed = local.load_session(self.root)
         self.assertEqual(wire[:8], b'MSKPDV09')
@@ -116,7 +133,7 @@ class TrialLocal(TestCase):
         self.assertIn('deferredListing', installed)
 
     def test_first_listing_at_job_rechecks_native_build_and_program(self):
-        *_, path = self.edge_fixture()
+        path = self.paid_fixture()
         local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
         jobs = self.root/'job-inputs'
         jobs.mkdir()
@@ -134,7 +151,7 @@ class TrialLocal(TestCase):
         local.load_session(self.root)  # historical non-launch observation remains available
 
     def test_first_listing_refuses_mixed_inspector_before_launch(self):
-        *_, path = self.edge_fixture()
+        path = self.paid_fixture()
         def legacy(cmd, **opts):
             if '--tb1-first-listing' in cmd:
                 return self.inspect(cmd[:-2], **opts)

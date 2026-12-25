@@ -8,6 +8,27 @@ from testnet12_tb1_edge_review import successor_trace
 from testnet12_tb1_isolated_rules import follow_bytes
 
 
+def check_successor_floors(offsets, services, max_shift):
+    """Fresh isolated trials only. A previous result strictly precedes edge zero.
+
+    Each selected child increases Blue by at least one. Do not depend on the
+    result arriving early, nor allow the scheduler to choose a shift in hindsight.
+    This is a sufficient bound on Blue, independent of actual DAA and admission.
+    """
+    from testnet12_tb1_edge_booking import template
+    from itertools import accumulate
+    require(type(max_shift) is int and 0 <= max_shift <= 15 and len(offsets) == len(services) == 3,
+            'wrong successor floor profile')
+    for name, cuts, lane in zip(('EXEC', 'PANEL', 'ROLE'), offsets, services, strict=True):
+        template(lane)
+        edges = [*accumulate(lane['phase_edges'], initial=lane['start_edges']), lane['first_freeze']]
+        require(len(cuts) == 6 and all(type(n) is int and n > 0 for n in cuts)
+                and all(b > a for a,b in zip(cuts, cuts[1:])), 'invalid successor Blue offsets')
+        for phase, (offset, edge) in enumerate(zip(cuts, edges, strict=True)):
+            require(offset + max_shift <= 1 + edge,
+                    f'{name} Blue floor depends on early predecessor result at boundary {phase}')
+
+
 def timing(rows, rules, services, result_blue, service_from, shift, *, busy, cho_daa, clock, post):
     """rows[0] is the direct accepting child, with edge zero at that child."""
     lanes = successor_trace(rows, rows[0][0], rules, services, result_blue, service_from, shift, busy=busy)

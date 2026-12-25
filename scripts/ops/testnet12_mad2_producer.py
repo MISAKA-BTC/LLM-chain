@@ -66,12 +66,17 @@ def lead_room_lower_bound(base, now, numerator, denominator, units, *, dedicated
 
 def _exec_pool(view):
     """Check the full model-allocation reply, including listings without a weight row."""
+    return _check_exec_pool(view, first_epoch=epoch(FIRST_FROM))
+
+
+def _check_exec_pool(view, *, first_epoch):
+    """Validate shared RPC accounting after the caller pins the activation profile."""
     e, pool = view["epoch"], view.get("firstExecPool")
     if pool is None:
         require(all("firstExec" not in r for r in view["models"]), "missing first EXEC pool")
         return e["accruedSompi"], {}, {}
     index = e["index"]
-    require(view.get("firstLeadPool") is None and gate.uint(index) and index >= epoch(FIRST_FROM)
+    require(view.get("firstLeadPool") is None and gate.uint(index) and index >= first_epoch
             and gate.uint(e["accruedSompi"])
             and same(pool["epoch"], index) and pool["truncated"] is False
             and isinstance(pool["models"], list) and same(pool["count"], len(pool["models"]))
@@ -97,7 +102,7 @@ def _exec_pool(view):
                     and ((status == "funding" and funded < EXEC_PRICE and expiry is None)
                          or (status == "waitingForJointReady" and funded == EXEC_PRICE and expiry is None)
                          or (status == "reserved" and funded == EXEC_PRICE and gate.uint(expiry)
-                             and index < expiry <= index + EXEC_EPOCHS and expiry >= epoch(FIRST_FROM)+EXEC_EPOCHS)),
+                             and index < expiry <= index + EXEC_EPOCHS and expiry >= first_epoch+EXEC_EPOCHS)),
                     "invalid first EXEC funding or expiry")
         grants[model] = {k: v for k, v in item.items() if k != "model"}
     for row in view["models"]:

@@ -157,6 +157,11 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
     trial = isolated.candidate_trial(witness)
     require(holders.tb.uint(trial['service']) == 316 and 40 < holders.tb.uint(activation) < 2**64-1,
             'expected a 316 DAA trial and activation after recovery')
+    spec = decode(read(edge_spec)) if edge_spec is not None else None
+    if first_exec_v4:
+        from testnet12_tb1_edge_worker.calendar_check import check_successor_floors
+        # The isolated descriptor fixes the complete shift range at 0..15.
+        check_successor_floors(trial['successor'], spec['services'], 15)
     root.mkdir(mode=0o700)
     private_directory(root)
     for i in range(4):
@@ -192,7 +197,6 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
         rules = isolated.descriptor(before, pin, trial, activation)
     else:
         import testnet12_tb1_edge_booking as booking
-        spec = decode(read(edge_spec))
         base_rules = isolated.descriptor(before, pin, trial, activation, restart=spec['restart'])
         data = canonical(base_rules)
         path = root/'preview-generation.json'

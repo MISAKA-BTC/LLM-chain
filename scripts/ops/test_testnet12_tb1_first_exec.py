@@ -19,7 +19,7 @@ class PrivateFirstExec(TestCase):
                          standbySompi=EXEC_PRICE, refundedSompi=0, ordinaryAccruedSompi=100,deductedSompi=EXEC_PRICE)
         self.reply = dict(kind='palwModelAllocation',nowDaa=143,tipBlock='bb'*64,engine=True,truncated=False,
                           epoch=dict(index=0,accruedSompi=EXEC_PRICE+100),firstExecPool=self.pool,
-                          allocationRollPending=False)
+                          allocationRollPending=False,models=[],modelCount=0)
 
     def read(self):
         return observe(self.native, self.point, [self.reply]*4)
@@ -77,3 +77,69 @@ class PrivateFirstExec(TestCase):
             self.pool.update(planned=bad)
             with self.assertRaises(ValueError):
                 read()
+
+    def test_first_grant_consistent_across_all_rows(self):
+        model = '33'*64
+        row = dict(model=model, status='reserved', budgetReady=True, rewardSompi=EXEC_PRICE,
+                   fundedSompi=EXEC_PRICE, expiresExclusiveEpoch=2, requiresSignedQuoteAndServiceChecks=True)
+        grant = {k:v for k,v in row.items() if k != 'model'}
+        self.pool.update(count=1, standbySompi=0, models=[row])
+        self.reply.update(modelCount=1,models=[dict(model=model,firstExec=grant)])
+        def read():
+            return observe(self.native,self.point,[self.reply]*8,model=model)
+        self.assertTrue(read()['budgetReady'])
+        for change in [dict(firstExec=None),dict(firstExec=dict(grant,budgetReady=False))]:
+            self.reply['models'] = [dict(model=model,**change)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read()
+        self.reply.update(models=[],modelCount=0)
+        for change in [dict(expiresExclusiveEpoch=1),dict(expiresExclusiveEpoch=True)]:
+            self.pool.update(models=[dict(row,**change)])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read()
+        self.pool.update(models=[row])
+        self.reply['allocationRollPending']=0
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_pending_conflicting_anchor_and_other_opening(self):
+        from testnet12_tb1_first_exec import observe_proposal
+        model, anchor = '33'*64, '44'*64
+        plan = dict(model=model, anchor=anchor, deadlineExclusiveDaa=155, fundedSompi=0)
+        def read():
+            return observe_proposal(self.native,self.point,[self.reply]*8,model=model,anchor=anchor,deadline=155)
+        for second in [dict(plan,model='55'*64),dict(plan,model='55'*64,anchor='66'*64,fundedSompi=True)]:
+            self.pool.update(planned=[plan,second])
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                read()
+
+    def test_first_pool_rejects_unaccounted_epoch_zero_funds(self):
+        self.pool.update(planned=[dict(model='33'*64,anchor='44'*64,deadlineExclusiveDaa=155,fundedSompi=EXEC_PRICE)])
+        from testnet12_tb1_first_exec import observe_proposal
+        with self.assertRaises(ValueError):
+            observe_proposal(self.native,self.point,[self.reply]*8,model='33'*64,anchor='44'*64,deadline=155)
+
+    def test_prior_epoch_carry_is_not_a_current_epoch_debit(self):
+        model = '33'*64
+        self.point.update(daa=732,virtual=732)
+        self.reply.update(nowDaa=733,epoch=dict(index=1,accruedSompi=100))
+        grant = dict(model=model, status='reserved', budgetReady=True, rewardSompi=EXEC_PRICE,
+                     fundedSompi=EXEC_PRICE, expiresExclusiveEpoch=2, requiresSignedQuoteAndServiceChecks=True)
+        self.pool.update(epoch=1,deductedSompi=0,standbySompi=0,count=1,models=[grant])
+        def read():
+            return observe(self.native,self.point,[self.reply]*8,model=model)
+        self.assertTrue(read()['budgetReady'])
+        self.point.update(daa=1451,virtual=1451)
+        self.reply.update(nowDaa=1452)
+        with self.assertRaises(ValueError):
+            read()
+        self.reply.update(allocationRollPending=True)
+        grant.update(budgetReady=False)
+        with self.assertRaises(ValueError):
+            read()
+        self.point.update(daa=1452,virtual=1452)
+        self.reply.update(nowDaa=1453,epoch=dict(index=2,accruedSompi=100),allocationRollPending=False)
+        self.pool.update(epoch=2)
+        grant.update(budgetReady=True)
+        with self.assertRaises(ValueError):
+            read()

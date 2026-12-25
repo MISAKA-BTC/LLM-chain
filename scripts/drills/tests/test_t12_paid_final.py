@@ -25,10 +25,10 @@ def winner_report(v):
 
 class FinalCollectionTest(unittest.TestCase):
     def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False,
-                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None, outage=None):
+                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None, outage=None, tips=None):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), parentDaa=103, palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
-        fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
+        fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1, sink=h(30), selectedDaa=103, virtualDaa=103) for i in range(4)])
         attempt = VECTORS[1]["attempt"]
         report = dict(profileSha256=sha256(b"{}").hexdigest(), claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
                       duty=h(19), daa=103, finalDaa=103, deadline=103, approvalBlock=h(10), attempt=attempt,
@@ -67,9 +67,13 @@ class FinalCollectionTest(unittest.TestCase):
         if wrong_child:
             report["committingChild"] = h(12)
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
+        reads = [fleet, after]
+        if tips:
+            reads = [dict(fleet, nodes=[dict(node,sink=h(tip)) for node,tip in zip(fleet["nodes"],row,strict=True)])
+                     for row in tips]
         node = Mock()
         node.call.return_value = dict(network="devnet-1" if outage else "testnet-12")
-        with (patch.object(t12, "observe", side_effect=[fleet, after]) as observe,
+        with (patch.object(t12, "observe", side_effect=reads) as observe,
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
@@ -83,8 +87,22 @@ class FinalCollectionTest(unittest.TestCase):
             self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
             self.assertEqual([call.kwargs for call in observe.call_args_list],
-                             [dict(include_parent_daa=True, include_selected_daa=True)] * 2)
+                             [dict(include_parent_daa=True, include_selected_daa=True)] * len(reads))
             return result
+
+    def test_public_final_requires_four_consistent_tips_after_a_change(self):
+        old, new, newer = [30]*4, [31]*4, [32]*4
+        split = [30,30,31,30]
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "profile.json").write_text("{}")
+            for i, readings in enumerate(([old,split], [old,new,newer], [old,new,split])):
+                out = root / str(i)
+                with self.subTest(i=i), self.assertRaisesRegex(ValueError, "selected tip"):
+                    self.collect(out,tips=readings)
+                self.assertFalse((out / "report.json").exists())
+            result = self.collect(root / "settled",tips=[old,new,new])
+            self.assertEqual([node["sink"] for node in result["fleet"]["nodes"]],[h(31)]*4)
 
     def test_outage_requires_same_model_and_accepted_emergency_window(self):
         spec = dict(genesis=h(24), beforeBlue=0, model=h(25),

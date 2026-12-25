@@ -62,6 +62,32 @@ class WindowTests(TestCase):
         self.assertFalse(result['launchAuthorized'])
 
 
+    def test_max_shift_floor_at_every_successor_boundary(self):
+        from itertools import accumulate
+        offsets = self.rules['blue_after_result']
+        check.check_successor_floors(offsets, self.services, 15)
+        for i, lane in enumerate(self.services):
+            edges = [*accumulate(lane['phase_edges'], initial=lane['start_edges']), lane['first_freeze']]
+            for j, edge in enumerate(edges):
+                cuts = [list(c) for c in offsets]
+                cuts[i][j] = edge + 1 - 15 + 1
+                with self.subTest(lane=i, phase=j), self.assertRaises(ValueError):
+                    check.check_successor_floors(cuts, self.services, 15)
+
+    def test_generation_three_delay_was_not_covered_by_previous_traces(self):
+        # Blue 1548 was the first child after handover. The previous result
+        # arrived at 1528 instead of 1502. The suffix here is hypothetical.
+        rows = [(str(i+1), 1548+i, 773+(i+1)//2, 0, str(i)) for i in range(600)]
+        prior = dict(self.rules, blue_after_result=[
+            [167,219,239,257,273,323],[66,115,134,150,167,339],[345,399,417,433,449,602]])
+        old = [dict(lane, start_edges=start) for lane,start in zip(self.services,(134,28,391))]
+        lanes = check.successor_trace(rows,'1',prior,old,1528,773,0,busy=set())
+        self.assertEqual([lane['status'] for lane in lanes.values()], ['blueFloor','blueFloor','edgeLimit'])
+        for shift in range(16):
+            lanes = check.successor_trace(rows,'1',self.rules,self.services,1528,773,shift,busy=set())
+            self.assertEqual([lane['status'] for lane in lanes.values()], ['timingOnly']*3)
+
+
 class CapitalCalendarTests(TestCase):
     geometry = dict(allocationFromDaa=12, allocationEpochDaa=720, seasoningEpochs=1)
 

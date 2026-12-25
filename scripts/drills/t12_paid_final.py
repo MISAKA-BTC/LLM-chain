@@ -175,10 +175,28 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
             "TB1 publications and Final evidence are out of selected-chain order")
     if isolated is not None:
         require(unsigned(isolated["beforeBlue"]) < blue[1], "recovery predates BFT shutdown")
-    after = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
-    require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
-    for prior, current in zip(before["nodes"], after["nodes"]):
-        require(all(prior[key] == current[key] for key in ("peer", "importEpoch")), "peer changed during collection")
+
+    def confirm():
+        current = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
+        require(current["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
+        for prior, node in zip(before["nodes"], current["nodes"], strict=True):
+            require(prior["peer"] == node["peer"]
+                    and unsigned(prior["importEpoch"]) == unsigned(node["importEpoch"]),
+                    "peer changed during collection")
+        return current
+
+    after = confirm()
+    if isolated is None:
+        # A common historical child can survive divergent heads. A move during
+        # the read needs one more complete barrier on the same four imports.
+        def tips(report):
+            return {hash64(n["sink"]) for n in report["nodes"]}
+
+        current = tips(after)
+        require(len(current) == 1, "different selected tips on the public fleet")
+        if tips(before) != current:
+            after = confirm()
+            require(tips(after) == current, "public selected tip moved again during confirmation")
     result = dict(fleet=after, carriage=carriage, final=verified)
     if isolated is None:
         write_new(directory / "report.json", result)

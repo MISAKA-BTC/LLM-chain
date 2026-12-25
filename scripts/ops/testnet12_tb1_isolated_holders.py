@@ -1063,8 +1063,11 @@ def check_trial_windows(trial, rules):
             and len(rules.get('edge_commitments', ())) == 3 and rules.get('activation_daa') == 141
             and rules.get('daa_after_start') == trial['successor_windows']
             and rules.get('blue_after_result') == trial['successor']
-            and sha256(isolated.canonical(trial)).hexdigest() ==
-            'e2a47eaf818cff4f7507ca0b4afb8248205806f64461a3566c715245b5dfcf8e')
+            and sha256(isolated.canonical(trial)).hexdigest() in {
+                # Retain the prior agreement for existing duties and replay.
+                'e2a47eaf818cff4f7507ca0b4afb8248205806f64461a3566c715245b5dfcf8e',
+                '549ecfa5a7d03ef2c4bebbf133b2f3c8fed7ee9b3a7e42c99f3c0dc6f78a86ca',
+            })
     baseline = isolated.gen.preview.window_rounds()
     for index, windows in enumerate((trial['windows'], trial['successor_windows'])):
         for name, (lo, hi) in zip(isolated.gen.PURPOSES, windows, strict=True):
