@@ -50,6 +50,8 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
     let mut started = None;
     let mut current = None;
     let mut active = false;
+    let mut wrote_capacity = false;
+    let mut wrote_handover = false;
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         let value = || new.as_deref().ok_or_else(invalid);
@@ -67,6 +69,7 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
                 return Err(invalid());
             }
         } else if let Some(bytes) = key.strip_prefix(stage_capacity::RECORD) {
+            wrote_capacity = true;
             let id = Hash64::from_bytes(bytes.try_into().map_err(|_| invalid())?);
             if state.tb1_generation_decision(id)?.is_some_and(|d| d.restart_enabled())
                 && (old.is_some() || reserved.replace(id).is_some())
@@ -74,6 +77,7 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
                 return Err(invalid());
             }
         } else if key.starts_with(handover::RECORD) {
+            wrote_handover = true;
             let receipt: handover::Handover = borsh::from_slice(value()?)?;
             if state.tb1_generation_decision(receipt.assignment)?.is_some_and(|d| d.restart_enabled())
                 && (old.is_some() || key != &public_key(handover::RECORD, receipt.round()) || started.replace(receipt).is_some())
@@ -81,10 +85,16 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
                 return Err(invalid());
             }
         } else if key == handover::CURRENT {
-            current = new.as_deref();
+            current = Some(value()?);
         } else if key == stage_capacity::ACTIVE {
-            active = new.is_some();
+            value()?;
+            active = true;
         }
+    }
+    // The sole writers append each index after the corresponding record,
+    // including initial recovery (capacity only). A pointer cannot stand alone.
+    if (current.is_some() && !wrote_handover) || (active && !wrote_capacity) {
+        return Err(invalid());
     }
     if consumed.is_none() && reserved.is_none() && started.is_none() {
         return Ok(());
@@ -98,7 +108,8 @@ fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[
     let n = signed.len().checked_sub(authorization::CERTIFICATE_BYTES).ok_or_else(invalid)?;
     let statement: authorization::Statement = borsh::from_slice(&signed[..n])?;
     let index = state.tb1_open_stage_assignments()?;
-    if reserved != Some(id)
+    if index.len() > usize::from(u16::MAX)
+        || reserved != Some(id)
         || key != &public_key(ledger::ROW, ledger::consumption_key(&statement))
         || receipt.block != point.block
         || cap.accepted_blue != point.blue_score
@@ -152,6 +163,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             return Err(invalid());
         }
     }
+    let mut latest = None;
     for ((_, key), raw) in route
         .aux
         .range((TABLE, ledger::ROW.to_vec())..)
@@ -210,7 +222,26 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             let receipt: handover::Handover = borsh::from_slice(bytes)?;
             let reservation: stage_capacity::Reservation = read(route, stage_capacity::RECORD, row.assignment)?;
             check_receipt(&row, &s, &decision, &freeze, &selected, &receipt, &reservation)?;
+            if latest.is_none_or(|(epoch, _)| epoch < receipt.epoch_number) {
+                latest = Some((receipt.epoch_number, round));
+            }
         } else if row != empty || !row.matches_decision(&s, &decision, &selected)? || !row.allows(&s, row.service_from)? {
+            return Err(invalid());
+        }
+    }
+    if let Some((epoch, round)) = latest {
+        let current: Hash64 = route.aux_row(TABLE, handover::CURRENT).ok_or_else(invalid)?;
+        let head: handover::Handover = read(route, handover::RECORD, current)?;
+        let active: Vec<Hash64> = route.aux_row(TABLE, stage_capacity::ACTIVE).ok_or_else(invalid)?;
+        // Later handovers may already have retired historical reservations.
+        // The newest allocation itself is always inserted by the writer.
+        if head.round() != current
+            || head.epoch_number < epoch
+            || (head.epoch_number == epoch && current != round)
+            || active.len() > usize::from(u16::MAX)
+            || active.windows(2).any(|pair| pair[0] >= pair[1])
+            || active.binary_search(&head.assignment).is_err()
+        {
             return Err(invalid());
         }
     }

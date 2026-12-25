@@ -73,7 +73,15 @@ class TrialLocal(TestCase):
             activation['firstExecV4Daa'] = rules['first_exec_v4_daa']
             rules = rules['tb1']
         self.assertEqual(rules['activation_daa'], 141)
-        if len(cmd) > 9:
+        if len(cmd) > 9 and cmd[9] == '--tb1-first-listing':
+            c = local.decode(cmd[10])
+            self.assertEqual(c, local.first_candidate())
+            opening = dict(generation=1, kernelContract='ca'*64, artifactRoot=c['inventoryRoot'],
+                           descriptor=c['descriptor'], registrationRef=(
+                               '53c24ec680fdab6511c729a93a8f8dccbf91ae066935f7e60bb1e6cfb7122b63'
+                               '38ee9141ee11e7f3fc366f0799e668015bad6bc8a078c7549d88b5f76bf77a1d'))
+            extra = dict(firstListing=opening)
+        elif len(cmd) > 9:
             self.assertEqual(cmd[9], '--tb1-edge-preview')
             self.assertNotIn('edge_commitments', rules)
             services, plan = local.decode(cmd[10])
@@ -106,6 +114,35 @@ class TrialLocal(TestCase):
         self.assertEqual(wire[:8], b'MSKPDV09')
         self.assertEqual(installed['tb1Generation']['firstExecV4Daa'], 142)
         self.assertIn('deferredListing', installed)
+
+    def test_first_listing_at_job_rechecks_native_build_and_program(self):
+        *_, path = self.edge_fixture()
+        local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
+        jobs = self.root/'job-inputs'
+        jobs.mkdir()
+        src = local.first_candidate()
+        del src['container']
+        data = jobs/'smol-devnet-candidate.json'
+        local.retained(data, local.canonical(src))
+        self.assertEqual(local.job_listing(self.root, jobs)['kernelContract'], 'ca'*64)
+        data.write_bytes(local.canonical(dict(src, programDisclosureHex='00')))
+        with self.assertRaisesRegex(ValueError, 'different job candidate'):
+            local.job_listing(self.root, jobs)
+        (self.root/'first-listing.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'first listing changed'):
+            local.load_session(self.root, launch=True)
+        local.load_session(self.root)  # historical non-launch observation remains available
+
+    def test_first_listing_refuses_mixed_inspector_before_launch(self):
+        *_, path = self.edge_fixture()
+        def legacy(cmd, **opts):
+            if '--tb1-first-listing' in cmd:
+                return self.inspect(cmd[:-2], **opts)
+            return self.inspect(cmd, **opts)
+        self.native.side_effect = legacy
+        with self.assertRaisesRegex(ValueError, 'wrong first listing node'):
+            local.prepare(self.root, self.build, self.trial, 141, 35000, edge_spec=path, first_exec_v4=True)
+        self.assertFalse((self.root/'start.json').exists())
 
     def test_edge_preparation_reopens_the_same_holder_templates(self):
         import struct

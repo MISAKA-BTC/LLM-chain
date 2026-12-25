@@ -6701,3 +6701,11 @@ edge161は新規隔離SmolLM2-1.7B、8台、2 Job合計最大3要求、準備540
 ### graph-01 復元の整合性
 
 RFC/ADR 0006、0014、0020。private_tb1_close → Handover::open → CommonHandover の予約と一回消費を restart_receipts で照合する。通常・非常の両開始で、予約と開始の片側欠落、別の合法DAA、Blue差異、席順・日程・規則違い、差分の各欠落と途中再生を検査する。元の署名と未決債務の再発行は行わない。旧割当と別の会期を検証済みにしない。対象は kaspa-consensus-core の lib 回帰。共有targetと既存の依存を使用し、稼働中の会期への負荷を抑えるためテストのcoreのみopt-level=0、debug=0、incremental=0。配布版や実ノードの設定を変更しない。
+
+### graph-01 隔離検査の接続と再読
+
+974f135247320223dd5b82e15312a5e6ccf2d05a の core01 はビルド終了0、試験実行物 SHA256 9931292e31c859d7f425afb2ac7374b4a28a413604980af5b3a439f408e7efe8。integration.log は693成功、10失敗、7除外。失敗は P2 所有者の固定資料を指定した fixture-rerun.log で同じ実行物により10成功。除外のうち genesis.log の1件は実入力で成功。重複する対象回帰は加算しない。
+
+既存の edge181/live.log は41fd9636f9、MSKPDV09、Blue 308、DAA 153、8台再起動後、初回登録検査で失敗。資金配賦や署名を再実行しない。Job 寸法用と上場用の外部ローダを別々に固定していた。上場用を隔離ノードの --tb1-first-listing に移し、試行の prepare、load_session(launch=True)、job_listing で同じ genesis、規則、実行物と登録参照を要求する。旧会期の観測は保存する。初回上場の採択や役務の予約を代行しない。
+
+次候補は索引の単独再生と最新の開始・有効予約の欠落も検査する。core02 の対象回帰後、同じ固定ソースの candidate で MSKPDV09、起動前検査、loopback 4台の異なるP2P ID、選択点、配賦、通常停止を照合する。新規隔離専用鍵・DB、署名送信なし。8台の有償運転には別途当該版の全25項目とworker・会期固有の固定資料が必要。

@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn restart_certificate_snapshot_and_one_shot_delta_on_either_branch() {
         use crate::palw_native_resource_v1::NativeWireReaderV1;
-        use crate::palw_state_v2::{PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
         use handover::{
             authorization as auth, generation,
             restart::ledger::{self, Record, RestartWindows},
@@ -790,6 +790,22 @@ mod tests {
             let mut missing = snapshot.clone();
             missing.aux.remove(&(TABLE, reservation_key.clone()));
             assert!(validate(&missing).is_err());
+            for index in [stage_capacity::ACTIVE, handover::CURRENT] {
+                let mut missing = snapshot.clone();
+                missing.aux.remove(&(TABLE, index.to_vec()));
+                assert!(validate(&missing).is_err());
+                let mut orphan = delta.clone();
+                orphan.entries.retain(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow { key, .. } if key == index));
+                assert_eq!(orphan.entries.len(), 1);
+                assert!(apply_delta_v2(&state, &orphan, &params).is_err());
+                assert!(revert_delta_v2(&restored, &orphan, &params).is_err());
+            }
+            let mut stale_head = snapshot.clone();
+            put(&mut stale_head, handover::CURRENT.to_vec(), &receipt.source_round);
+            assert!(validate(&stale_head).is_err());
+            let mut stale_index = snapshot.clone();
+            put(&mut stale_index, stage_capacity::ACTIVE.to_vec(), &Vec::<Hash64>::new());
+            assert!(validate(&stale_index).is_err());
             // Both starts are legal separately. They cannot be spliced.
             let other_daa = if daa == 2650 { 2656 } else { 2650 };
             let mut changed = snapshot.clone();

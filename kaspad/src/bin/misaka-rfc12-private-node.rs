@@ -6,6 +6,8 @@
 mod gc2_bootstrap;
 #[path="rfc12_private/edge_preview.rs"]
 mod edge_preview;
+#[path="rfc12_private/first_listing.rs"]
+mod first_listing;
 use kaspa_consensus_core::config::{
     Config,
     drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
@@ -34,6 +36,7 @@ use kaspad_lib::{
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
@@ -430,10 +433,13 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             core.run();
         } else {
             if let [flag, preimages] = options.as_slice() {
-                if flag != "--tb1-edge-preview" || network != "devnet-1" {
-                    return Err("invalid isolated TB1 inspection".into());
+                match (network.as_str(), flag.as_str()) {
+                    ("devnet-1", "--tb1-edge-preview") => summary["tb1EdgePreview"] = edge_preview::preview(&params, preimages)?,
+                    ("devnet-1", "--tb1-first-listing") => {
+                        summary["firstListing"] = first_listing::preview(&params, &summary["deferredListing"], preimages)?;
+                    }
+                    _ => return Err("invalid isolated TB1 inspection".into()),
                 }
-                summary["tb1EdgePreview"] = edge_preview::preview(&params, preimages)?;
             } else if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
             println!("{summary}");
         }

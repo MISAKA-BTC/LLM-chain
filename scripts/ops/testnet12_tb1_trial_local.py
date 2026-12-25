@@ -9,7 +9,7 @@ never issues permits, moves the clock, signs or contacts public peers.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
-from hashlib import blake2b, file_digest, sha256
+from hashlib import blake2b, file_digest, sha256, sha3_512
 import os
 from pathlib import Path
 import re
@@ -97,6 +97,51 @@ def description(root, build, base, manifest, installed):
                 extra=['--tb1-generation-rules', str(root/'generation.json'), generation['inputSha256']])
 
 
+def first_candidate():
+    from testnet12_tb1_edge_model_gate import SMOL, INVENTORY, CONTAINER, digest
+    evidence = Path(__file__).resolve().parents[2]/'docs/evidence/palw'
+    raw = read(evidence/'testnet12-smollm2-1.7b-hex64-candidate.json')
+    require(sha256(raw).hexdigest() == '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a',
+            'changed first listing candidate')
+    src = decode(raw)
+    require(src['classId'] == SMOL and src['inventoryRoot'] == INVENTORY, 'unexpected first listing model')
+    return dict(classId=SMOL, inventoryRoot=INVENTORY, container=CONTAINER,
+                descriptor=digest(src['descriptor']), programDisclosureHex=src['programDisclosureHex'])
+
+
+def inspect_listing(root, cfg, after):
+    """Only the verified node which will run this session may project its MAD2 opening."""
+    from testnet12_tb1_edge_model_gate import check_deferred_listing, digest
+    check_deferred_listing(after)
+    candidate = first_candidate()
+    node = Path(cfg['build']['directory'])/'bin'/NODE
+    result = decode(subprocess.check_output(
+        [node, '--print-paid-devnet-genesis', *cfg['profile'], *cfg['extra'],
+         '--tb1-first-listing', canonical(candidate).decode()], cwd=root, env=environment(root), timeout=120))
+    opening = result.pop('firstListing', None)
+    require(canonical(result) == canonical(after) and isinstance(opening, dict), 'wrong first listing node or profile')
+    wire = bytes.fromhex(''.join(candidate[k] for k in ('classId', 'inventoryRoot', 'container', 'programDisclosureHex')))
+    expected = dict(generation=1, artifactRoot=candidate['inventoryRoot'], descriptor=candidate['descriptor'],
+                    kernelContract=digest(opening['kernelContract']),
+                    registrationRef=sha3_512(b'MISAKA/MAD2/registered-hex64/v1'+wire).hexdigest())
+    require(canonical(opening) == canonical(expected), 'different first listing registration')
+    return opening
+
+
+def job_listing(root, jobs):
+    """Recheck the installed opening and the actual Job payload without using a separate loader."""
+    require(jobs == root/'job-inputs', 'unexpected job input directory')
+    retained_opening = read(root/'first-listing.json', private=True)
+    _, manifest, _ = load_session(root, launch=True)
+    require(manifest.startswith(b'MSKPDV09') and read(root/'first-listing.json', private=True) == retained_opening,
+            'first listing changed or unavailable')
+    candidate = first_candidate()
+    del candidate['container']
+    require(canonical(decode(read(jobs/'smol-devnet-candidate.json', private=True))) == canonical(candidate),
+            'different job candidate')
+    return decode(retained_opening)
+
+
 def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_exec_v4=False):
     require(root.is_absolute() and root.parent.resolve(strict=True) == root.parent
             and not root.is_relative_to(build) and not os.path.lexists(root), 'need a new absolute session directory')
@@ -165,6 +210,8 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
     require(('firstExecV4Daa' in after['tb1Generation']) == first_exec_v4, 'unexpected first EXEC mode')
     isolated.compare(before, rules, after)
     config = description(root, artifacts, base, manifest, after)
+    if first_exec_v4:
+        retained(root/'first-listing.json', canonical(inspect_listing(root, config, after)))
     for name, value in [('before', before), ('after', after), ('start', config)]:
         retained(root/(name+'.json'), canonical(value))
     return dict(root=str(root), genesis=after['genesis'], commit=artifacts['commit'], manifestSha256=pin,
@@ -204,6 +251,9 @@ def load_session(root, *, launch=False):
     artifacts = binaries(Path(cfg['build']['directory'])) if launch else cfg['build']
     require(canonical(cfg) == canonical(description(root, artifacts, cfg['portBase'], manifest, after)),
             'session paths, binaries or ports changed')
+    if launch and manifest.startswith(b'MSKPDV09'):
+        require(read(root/'first-listing.json', private=True) == canonical(inspect_listing(root, cfg, after)),
+                'first listing changed after preparation')
     for i in range(4):
         private_directory(root/f'node-{i+1}')
     for row in cfg['candidates']:
