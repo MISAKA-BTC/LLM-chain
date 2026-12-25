@@ -969,3 +969,22 @@ class PaidCalendar(TestCase):
                          dict(trial, windows=trial['successor_windows'])):
             with self.assertRaises(ValueError):
                 h.check_trial_windows(modified, rules)
+
+    def test_continuity_successor_requires_exact_calendar_and_native_rules(self):
+        from pathlib import Path
+        trial = json.loads((Path(__file__).parent/'testnet12_tb1_edge_worker/trial-continuity.json').read_bytes())
+        self.assertEqual(trial['successor_windows'], [[156, 162], [163, 170], [284, 316]])
+        rules = dict(receipt_calendar=True, follow_plan='fixture', edge_commitments=['a','b','c'],
+                     activation_daa=141, daa_after_start=trial['successor_windows'], blue_after_result=trial['successor'])
+        h.check_trial_windows(trial, rules)
+        for change in (dict(receipt_calendar=False), dict(follow_plan=None), dict(edge_commitments=[]),
+                       dict(activation_daa=142), dict(daa_after_start=trial['windows']), dict(blue_after_result=[])):
+            with self.assertRaises(ValueError):
+                h.check_trial_windows(trial, dict(rules, **change))
+        for key, i, j in [('initial', 1, 0), ('successor', 1, 1), ('windows', 1, 0),
+                          ('successor_windows', 1, 0), ('successor_windows', 1, 1)]:
+            modified = json.loads(json.dumps(trial))
+            modified[key][i][j] += 1
+            with self.assertRaises(ValueError):
+                h.check_trial_windows(modified, dict(rules, daa_after_start=modified['successor_windows'],
+                                                      blue_after_result=modified['successor']))

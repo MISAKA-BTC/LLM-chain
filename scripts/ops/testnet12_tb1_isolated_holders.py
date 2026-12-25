@@ -1057,20 +1057,28 @@ def unsigned_horizon(manifest, before, after, predecessor, materials, template, 
 
 
 def check_trial_windows(trial, rules):
-    # The paid receipt calendar has a six-DAA successor EXEC window.
+    # Only the exact offset-163 calendar has a seven-DAA successor PANEL.
+    # Never infer a waiver from a width, filename or runtime flag alone.
+    digest = sha256(isolated.canonical(trial)).hexdigest()
+    continuity = digest == '5b5009ed973b6b81483008a4d7ebe81d1bad181bd4e99f32d1213a4282879fb1'
     # Bind the complete private schedule, including Blue offsets, before using it.
     paid = (rules.get('receipt_calendar') is True and rules.get('follow_plan')
             and len(rules.get('edge_commitments', ())) == 3 and rules.get('activation_daa') == 141
             and rules.get('daa_after_start') == trial['successor_windows']
             and rules.get('blue_after_result') == trial['successor']
-            and sha256(isolated.canonical(trial)).hexdigest() in {
+            and (continuity or digest in {
                 # Retain the prior agreement for existing duties and replay.
                 'e2a47eaf818cff4f7507ca0b4afb8248205806f64461a3566c715245b5dfcf8e',
                 '549ecfa5a7d03ef2c4bebbf133b2f3c8fed7ee9b3a7e42c99f3c0dc6f78a86ca',
-            })
+            }))
     baseline = isolated.gen.preview.window_rounds()
     for index, windows in enumerate((trial['windows'], trial['successor_windows'])):
         for name, (lo, hi) in zip(isolated.gen.PURPOSES, windows, strict=True):
             ref = baseline[name]
-            width = 6 if paid and index == 1 and name == 'EXEC' else ref['deadlineExclusiveDaa']-ref['releaseFromDaa']
+            width = ref['deadlineExclusiveDaa'] - ref['releaseFromDaa']
+            if paid and index == 1:
+                if name == 'EXEC':
+                    width = 6
+                elif name == 'PANEL' and continuity:
+                    width = 7
             require(tb.uint(hi) <= ref['deadlineExclusiveDaa'] and hi-tb.uint(lo) == width, 'changed trial windows')

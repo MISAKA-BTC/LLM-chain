@@ -12,8 +12,8 @@ def continuity_candidate(driver, scope):
     # Exactly one reviewed two-Job supervisor. Never accept caller
     # supplied commits, arbitrary worktrees, or a scope flag on its own.
     root = Path(__file__).resolve().parents[3]
-    return (scope == 'approved-continuity14-6600-9000'
-            and Path(driver).resolve() == root / 'driver/continuity14/trial.py')
+    return (scope == 'approved-continuity15-6600-9000'
+            and Path(driver).resolve() == root / 'driver/continuity15/trial.py')
 
 
 def successor_windows(continuity):
