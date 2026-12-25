@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## P0　G14完全再実行・Final成立で公開（2026-12-25）
+
+公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。 最終工程は[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)のS6。受賞・成熟・決済・後継Job・ほかのモデルの実証は公開後に追跡する。
+
 ## 12月22日　TB1期限の再発防止（隔離試験と未採択案）
 
 基点は `95fd3b44bd`。隔離08は `b24f273e57` に外部のReady到着待ちを追加したROLE専用。以下の新実装とは分離し、各会期の成功件数を合算しない。公開Testnet12のG1署名、配布、Fence、Finalは未実施。
