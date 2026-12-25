@@ -32,6 +32,7 @@ class PairCuts:
         self.reserved = set()
         self.pending, self.settled, self.failed = {}, set(), False
         self.last_generation = 0
+        self.first_final_receipt = None
         require('transaction' not in vars(fleet) and not hasattr(fleet,'refresh_paid'),
                 'fleet already has a paid dispatcher')
         fleet.transaction, fleet.pool_transaction = self.transaction, self.pool_transaction
@@ -282,6 +283,19 @@ class PairCuts:
                     'unreconciled paid accounting')
             self.cuts[n].accepted(receipt,child)
         del self.pending[sink]
+        # A reconciled receipt is historical evidence only. Keep running the
+        # other workers and preserve all obligations and reorg checks.
+        for n, purpose in isolated:
+            cut = self.cuts[n]
+            if purpose != 'Final' or self.first_final_receipt is not None:
+                continue
+            require(cut.complete and isinstance(cut.job_ref, bytes) and len(cut.job_ref) == 232,
+                    'incomplete paid receipt or missing claim')
+            self.first_final_receipt = dict(
+                generation=n, claim=cut.job_ref[:64].hex(), assignment=cut.assignment,
+                includedBlock=sink, acceptingBlock=child['sink'], acceptingDaa=child['daa'],
+                matchingSyncedPeers=8, stages={v[0]: b for b,v in cut.edges.items()},
+                scope='isolatedSelectedReceipt', publicFinalVerified=False)
 
 
 class PaidSession:

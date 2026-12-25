@@ -293,6 +293,11 @@ class EdgeDrive:
         if self.cuts is not None:
             if previous:
                 self.cuts.accepted(old,child,receipt)
+                pair = self.cuts.pair
+                observed = pair.first_final_receipt if pair is not None else None
+                if observed and observed['acceptingBlock'] == child['sink']:
+                    retained(self.path/'first-final-receipt.json',canonical(
+                        dict(observed, genesis=self.fleet.after['genesis'])))
             if not self.horizon.observe(old,child,receipt):
                 self.incomplete = True
         elif previous and previous[3] is not None:

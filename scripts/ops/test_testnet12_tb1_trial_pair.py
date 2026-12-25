@@ -39,7 +39,7 @@ class PairTest(unittest.TestCase):
         self.x=p.fx
         self.x.after['deferredAwardProfile']=False
         self.start=time.monotonic()
-        self.first = 1 if self._testMethodName == 'test_development_pair_without_capital_wait' else 5
+        self.first = 1 if self._testMethodName in ('test_development_pair_without_capital_wait', 'test_first_final_without_handover') else 5
         self.jobs={g:Worker(g,self.start) for g in (self.first,self.first+1)}
         if self._testMethodName.startswith('test_lazy_'):
             self.bound=[]
@@ -241,6 +241,24 @@ class PairTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'key choice'):
             self.step(self.stage(5,'EXEC'),others=[self.tx('TB1KEY02')])
         self.assertFalse(self.wires)
+    def test_first_final_without_handover(self):
+        # Synthetic funded worker only. The ROLE singleton keeps its original slot.
+        self.run_to_panel(1)
+        self.step(self.stage(1,'G14'))
+        self.step()
+        self.step([self.tx('TB1CRF01')])
+        self.step(self.stage(1,'Final'))
+        self.assertIsNone(self.c.first_final_receipt)
+        child = self.step()
+        event = self.c.first_final_receipt
+        self.assertEqual(event['generation'], 1)
+        self.assertEqual(event['claim'], self.refs[1][:128])
+        self.assertEqual(event['acceptingBlock'], child['sink'])
+        self.assertEqual(set(event['stages']), pair.CLOSE.keys())
+        self.assertFalse(event['publicFinalVerified'])
+        self.assertFalse(self.c.cuts[2].done or self.c.complete)
+        self.assertEqual(self.r.generation['generation'], 1)
+
     def test_development_pair_without_capital_wait(self):
         # Synthetic funded jobs only. No key, live committee or network Final.
         self.assertEqual(tuple(self.jobs),(1,2))
@@ -268,6 +286,7 @@ class PairTest(unittest.TestCase):
         self.step(self.stage(second,'Final'))
         self.step()
         self.assertTrue(self.c.cuts[second].complete and not self.c.complete)
+        self.assertEqual(self.c.first_final_receipt['generation'], second)
         for tag in ('TB1SFR01','TB1REL03','TB1CRA01','TB1KEY02','TB1KEY02','TB1KEY02','TB1KEY02','TB1HCR01','TB1CHO01'):
             self.step([self.tx(tag)])
         self.step()
@@ -275,6 +294,7 @@ class PairTest(unittest.TestCase):
         self.step(self.stage(first,'Final'))
         self.step()
         self.assertTrue(self.c.complete)
+        self.assertEqual(self.c.first_final_receipt['generation'], second)
         self.assertEqual([len(j.received) for j in self.jobs.values()],[5,5])
     def test_overlapping_jobs_select_only_current_exact(self):
         self.run_to_panel(5)

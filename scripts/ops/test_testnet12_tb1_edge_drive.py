@@ -86,11 +86,26 @@ class DriveTest(unittest.TestCase):
                 self.assertEqual(drive.progress.document(path),dict(row=child,view=self.view))
             d.rounds.point = child
 
+    def test_store_first_receipt_before_seventh(self):
+        d = self.drive
+        d.pending = (*d.pending[:3],None)
+        d.cuts,d.horizon = Mock(),Mock()
+        d.cuts.advance.return_value = self.child,None
+        event = dict(acceptingBlock=self.child['sink'],claim='aa'*64,generation=1)
+        d.cuts.pair.first_final_receipt = event
+        d.fleet.after = dict(genesis='bb'*64)
+        d.horizon.observe.return_value = True
+        d.step(None)
+        self.assertEqual(drive.progress.document(d.path/'first-final-receipt.json'),
+                         dict(event,genesis='bb'*64))
+        self.assertFalse((d.path/'seventh.json').exists())
+
     def test_paid_horizon_failure_persists(self):
         d = self.drive
         d.pending = (*d.pending[:3],None)
         d.cuts,d.horizon = Mock(),Mock()
         d.cuts.advance.return_value = self.child,None
+        d.cuts.pair.first_final_receipt = None
         d.horizon.observe.return_value = False
         d.step(None)
         self.assertTrue(d.incomplete)
