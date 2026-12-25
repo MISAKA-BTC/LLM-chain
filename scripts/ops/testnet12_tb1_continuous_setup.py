@@ -22,6 +22,7 @@ Plan JSON fields:
     is an observed setup clock, never an override of the admission clock.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 import os
@@ -194,6 +195,22 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
                 volumes=list(volumes.values()), liveQuoteConfirmed=False, signingAuthorized=False)
 
 
+def _review_seats(work):
+    """Independent, read-only native checks and unsigned drafts only.
+
+    Each subprocess has its own temporary directory. A phase cannot publish
+    results, sign or start the next phase until all eight checks succeed.
+    """
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        checks = [pool.submit(work, i) for i in range(8)]
+        try:
+            for result in checks:
+                result.result()
+        finally:
+            for result in checks:
+                result.cancel()
+
+
 def _review(phase, plan, manifest, authority):
     duty_only = phase == VERIFY_DUTY
     require(duty_only or phase in PHASES, 'unknown phase')
@@ -218,12 +235,15 @@ def _review(phase, plan, manifest, authority):
         from testnet12_tb1_edge_float import session_inventory
         session_inventory(rows, installed, plan['payer'], successors)
     capacity = trial_capacity(plan, rows, roots, duties, split_ready=stage >= 1)
-    seen, records, outputs, identities = {}, {}, {}, {}
+    seen = [{} for _ in range(8)]
+    records = {}
+    outputs = {i: {} for i in range(8)}
+    identities = {i: {} for i in range(8)}
 
     def existing(i, name):
         path = roots[i] / name
-        seen[path] = read(path, private=True)
-        return seen[path]
+        seen[i][path] = read(path, private=True)
+        return seen[i][path]
 
     def inspect(i, kind, terms):
         raw = existing(i, FILES[kind])
@@ -248,9 +268,8 @@ def _review(phase, plan, manifest, authority):
         outputs[i][kind + '.prepared.json'] = request
         identities[i][kind] = result['authorityId']
 
-    for i in range(8):
+    def review_seat(i):
         row, duty = rows[i], duties[i]
-        outputs[i], identities[i] = {}, {}
         if 'virtualDaa' in plan:
             require(holders.tb.uint(plan['virtualDaa']) < duty['expires_daa'], 'setup reached original expiry')
         archive = settings[i][FILES['managed-archives']]
@@ -262,7 +281,7 @@ def _review(phase, plan, manifest, authority):
             outputs[i].update({name: canonical(value) for name, value in settings[i].items()})
             outputs[i][ROLE] = role
             prepare(i, DUTY, duty)
-            continue
+            return
         for directory in ('archive', 'backup'):
             private_directory(roots[i] / directory)
         require(existing(i, ROLE) == role and canonical(decode(existing(i, ROUTES))) == canonical(settings[i][ROUTES]),
@@ -271,7 +290,7 @@ def _review(phase, plan, manifest, authority):
         inspected = inspect(i, DUTY, duty)
         if duty_only:
             records[i] = inspected
-            continue
+            return
         split = row['split']
         require(isinstance(split, dict) and len(split['transaction']['outputs']) >= 3
                 and holders.tb.uint(split['virtualDaa']) < duty['expires_daa']
@@ -287,9 +306,14 @@ def _review(phase, plan, manifest, authority):
         else:
             records[i] = {DUTY: inspected, 'common-fees': inspect(i, 'common-fees', fees),
                           POLICY: inspect(i, POLICY, policy)}
+    _review_seats(review_seat)
+    records = dict(sorted(records.items()))
     if stage >= 2:
         drafts = holders.continuation_requests(installed, records, successors=successors, **plan['limits'])
-        for i, terms in drafts.items():
+        require(set(drafts) == set(range(8)), 'incomplete continuation drafts')
+
+        def review_continuation(i):
+            terms = drafts[i]
             root = roots[i]
             require(not any(os.path.lexists(root / stop) for stop in STOPS), 'continuation stopped or revoked')
             pinned = os.path.lexists(root / PIN)
@@ -301,14 +325,16 @@ def _review(phase, plan, manifest, authority):
             else:
                 inspect(i, CONTINUE, terms)
                 if pinned:
-                    require(existing(i, PIN) == seen[root / FILES[CONTINUE]], 'different pinned continuation')
+                    require(existing(i, PIN) == seen[i][root / FILES[CONTINUE]], 'different pinned continuation')
+        _review_seats(review_continuation)
     for kind in (DUTY, POLICY, CONTINUE)[:min(stage + 1, 3)]:
         require(len({ids[kind] for ids in identities.values()}) == 8, 'reused authority identity')
     if stage >= 2:
         require(not any(os.path.lexists(root / stop) for root in roots.values() for stop in STOPS),
                 'continuation stopped during review')
-    for path, snapshot in seen.items():
-        require(read(path, private=True) == snapshot, 'installed document changed during fleet inspection')
+    for snapshots in seen:
+        for path, snapshot in snapshots.items():
+            require(read(path, private=True) == snapshot, 'installed document changed during fleet inspection')
     return (records if duty_only else outputs), dict(phase=phase, network=installed['network'], genesis=installed['genesis'],
                          successors=successors, authorities=identities, allSignaturesVerified=stage == 3,
                          **({'isolated316': capacity} if capacity else {}),

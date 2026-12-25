@@ -350,3 +350,41 @@ class ContinuousSetupTest(TestCase):
             (Path(plan['candidates'][7]['root'])/'initial-successor-schedule.borsh').write_bytes(bytes(400))
             with self.assertRaisesRegex(ValueError, 'fixed predecessor'):
                 self.review()
+
+
+class IndependentChecks(TestCase):
+    def test_independent_eight_with_a_four_process_ceiling(self):
+        from threading import Barrier, Lock
+        gate, lock = Barrier(4, timeout=5), Lock()
+        active, peak, visits = set(), [], []
+
+        def work(i):
+            with lock:
+                active.add(i)
+                visits.append(i)
+                peak.append(len(active))
+            gate.wait()
+            with lock:
+                active.remove(i)
+
+        with patch.object(setup.os, 'cpu_count', return_value=16):
+            setup._review_seats(work)
+        self.assertEqual(max(peak), 4)
+        self.assertEqual(sorted(visits), list(range(8)))
+        self.assertFalse(active)
+
+    def test_failure_joins_pending_readers_and_refuses_a_partial_result(self):
+        from threading import Event
+        started, exited = Event(), Event()
+
+        def work(i):
+            if i == 0:
+                self.assertTrue(started.wait(timeout=5))
+                raise ValueError('changed duty')
+            if i == 1:
+                started.set()
+                exited.set()
+
+        with patch.object(setup.os, 'cpu_count', return_value=2), self.assertRaisesRegex(ValueError, 'changed duty'):
+            setup._review_seats(work)
+        self.assertTrue(exited.is_set())

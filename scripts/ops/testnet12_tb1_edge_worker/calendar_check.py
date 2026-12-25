@@ -83,3 +83,46 @@ def first_paid_window(geometry, submitted_daa, openings, *, guard_daa):
             chosen = generation
     return dict(promotionDaa=promotion, prepareFromDaa=ready, firstPossibleGeneration=chosen,
                 launchAuthorized=False, signingAuthorized=False)
+
+
+def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms=0):
+    """Estimate wall time from one continuous drive, without projecting authority.
+
+    Assume the observed selected DAA rate persists. Only savings from work
+    already included before the first sample can be subtracted, once.
+    """
+    def count(n):
+        return type(n) is int and n >= 0
+
+    require(all(count(v) for v in (prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms))
+            and 0 < prepare_daa < terminal_daa and 0 < setup_ms < drive_ms and len(samples) >= 2,
+            'invalid forecast inputs')
+    first, last = samples[0], samples[-1]
+    require(first['steps'] == 0 and first['fromTip'] == first['tip']
+            and saved_ms <= first['elapsedMs'], 'missing preparation baseline')
+    prev = None
+    for row in samples:
+        require(row['diagnosticOnly'] is True and row['qualification'] is False
+                and row['prepareDaa'] == prepare_daa
+                and all(count(row[k]) for k in ('elapsedMs','daa','steps','deltaDaa','intervalMs')),
+                'wrong timing evidence')
+        if prev is not None:
+            require(row['fromTip'] == prev['tip'] and row['tip'] != prev['tip']
+                    and row['steps'] > 0 and row['intervalMs'] > 0
+                    and row['elapsedMs'] == prev['elapsedMs'] + row['intervalMs']
+                    and row['daa'] == prev['daa'] + row['deltaDaa'], 'discontinuous sample')
+        prev = row
+    elapsed = last['elapsedMs'] - first['elapsedMs']
+    progress = last['daa'] - first['daa']
+
+    def milestone(daa, limit):
+        if last['daa'] >= daa:
+            return dict(status='daaObserved', estimateMs=None)
+        if progress == 0:
+            return dict(status='noProgress', estimateMs=None)
+        eta = last['elapsedMs'] - saved_ms + ((daa-last['daa'])*elapsed + progress-1)//progress
+        return dict(status='budgetRisk' if eta >= limit else 'estimateOnly', estimateMs=eta)
+
+    return dict(prepare=milestone(prepare_daa,setup_ms), terminal=milestone(terminal_daa,drive_ms),
+                lastDaa=last['daa'], savedMs=saved_ms, launchAuthorized=False, signingAuthorized=False,
+                qualification=False)
