@@ -92,6 +92,40 @@ class SponsorAudit:
         group['pin'] = pin
         return actions
 
+    def booking_phase(self, expected, before):
+        """Read-only progress on the installed mandate. Never grants a permit.
+
+        A new file can still be in flight. Only the normal transaction review
+        authenticates the contents, group bindings and accepted child.
+        """
+        import os
+        import stat
+        first = expected['inputs'][0]
+        n, i = self.sources[first]
+        g = self.groups[n]
+        require(i == 0 and g['point'] == before and expected['parent'] == before['sink']
+                and g['owner'] == expected['assignment'] and g['authority'] == expected['authority']
+                and expected['inputs'] == [entry['outpoint'] for entry in g['entries']]
+                and first not in self.accepted, 'changed pending sponsor')
+        root = g['root']
+        private_directory(root)
+        for name, data in g['documents'].items():
+            require(setup.read(root/name, private=True) == data, 'changed sponsor mandate')
+        action = action_id(g['terms']['genesis'], g['entries'][0])
+        names = (f'edge-consent-{action}.intent', f'edge-consent-{action}.signed',
+                 f"autonomous-reservation-{g['authority']}-0",
+                 f'funded-action-{action}.intent', f'funded-action-{action}.signed')
+        for phase, name in enumerate(names):
+            try:
+                info = (root/name).lstat()
+            except FileNotFoundError:
+                return phase
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and info.st_nlink == 1 and not info.st_mode & 0o077, 'unsafe sponsor journal')
+            if not info.st_size:
+                return phase
+        return len(names)
+
     def inspect(self,tx,row):
         keys = set(row['inputs']) & self.protected
         if not keys:

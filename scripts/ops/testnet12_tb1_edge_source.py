@@ -11,6 +11,25 @@ from testnet12_public_fence_preflight import require, uint
 from testnet12_selected_carrier import transaction_hash
 
 
+def retention_room(volume, quote):
+    """Mirror the unbudgeted native check, never replace the per-attempt quote."""
+    total = volume.f_blocks * volume.f_frsize
+    free = volume.f_bavail * volume.f_frsize
+    require(type(quote) is int and 0 < quote < 2**64 and 0 <= free <= total and total > 0,
+            'invalid retention observation')
+    reserve = max(8 << 30, (total // 1000) * 50)
+    return dict(freeBytes=free, reserveBytes=reserve, attemptBytes=quote,
+                missingBytes=max(0, reserve + quote - free), signingAuthorized=False)
+
+
+def check_retention(path):
+    # Actual attempted SmolLM2 quote on the isolated 5d04 build. Different
+    # Jobs and concurrent holds are checked afresh by the producer itself.
+    room = retention_room(os.statvfs(path), 9_770_922)
+    require(not room['missingBytes'], f'isolated source would hold before inference: {room}')
+    return room
+
+
 def policy(plan, manifest, terms):
     n = plan['installed']
     rows = {row['bond']: row for row in plan['candidates']}

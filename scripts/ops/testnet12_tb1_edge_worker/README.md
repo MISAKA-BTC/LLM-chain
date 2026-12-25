@@ -53,3 +53,39 @@ candidate in this schedule. The tool cannot authorize an earlier booking.
 Keep the accepting child and every selected state until bind, including
 empty children. The live checks re-read the actual allocation, assignment,
 funding and committee before starting workers. Do not reuse an old grant.
+
+### Checks before another long run
+
+1. Run the fleet, permit, sponsor and paid worker tests together from the
+   repository root. The mocked transport checks exercise a late sponsor,
+   a disappearing journal, the original parent and a lost import epoch.
+   Use the command below for the complete isolated Python regression set.
+2. Before signing, check the actual producer volume with
+   `testnet12_tb1_edge_source.check_retention`. The private build reserves
+   the larger of 8 GiB and 50 times the number of full 1,000-byte units on
+   the volume. Its observed SmolLM2 attempt requested 9,770,922 bytes.
+   Keep the native per-attempt checks, concurrent holds and 12 GiB runtime
+   stop. The launcher checks the producer directory again before restart.
+3. Run `calendar_check.wall_projection` on a continuous series from one
+   stopped trial. Budget for worker preparation, inference and G14 as
+   additional work. Keep the original monotonic start through restarts.
+4. On the accepting child of the new generation, distinguish a mandate,
+   a consent, an atomic fee reservation, a signed funding transaction,
+   relay, and selected acceptance. A ROLE-only sponsor has five entries.
+   Both paid generations require thirteen. For a reviewed sponsor the
+   isolated progress driver allows up to 80 seconds for preparation on
+   the same parent and 10 seconds for relay from the first observation
+   of the signed original. The outer session deadline remains binding.
+   The normal ROLE freeze deadline takes precedence if cuts coincide.
+   Each observed phase is diagnostic only. Never advance the private
+   clock, issue an empty permit, replace an intent, or sign on timeout.
+   Require the full original, the reviewed template, and the eight
+   selected receipts before accounting for a payment.
+5. Report the capital promotion, actual paid admission, selected replay,
+   approval, Final, and generation 7 independently. Retain any partial
+   journal. Start any approved retry on a fresh isolated genesis.
+
+```sh
+PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest \
+  $(cd scripts/ops && ls test_testnet12_tb1_edge_*.py test_testnet12_tb1_trial_*.py | sed 's/\.py$//')
+```

@@ -11,7 +11,7 @@ from testnet12_mad2_payments import canonical, private_directory, retained
 from testnet12_tb1_trial_limits import TOTAL_SECONDS
 from testnet12_public_fence_preflight import require
 from testnet12_tb1_edge_runtime import eight_ports, single_writer, bind_nodes
-from testnet12_tb1_edge_source import settings, source
+from testnet12_tb1_edge_source import settings, source, check_retention
 from testnet12_tb1_trial_progress import document, sample
 import testnet12_tb1_trial_local as local
 
@@ -148,6 +148,7 @@ def observers(root, *, extra_base, funded_sha256, watch, restart):
                         and document(root/'readers/stopped.json')==dict(exits=[0]*4,issues=[])
                         and (root/'run/heartbeat-permit.submitted-child').read_bytes().hex()==ref['parent']+ref['sink'],
                         'unconfirmed initial shutdown')
+                retained(logs/'retention-room.json',canonical(check_retention(root/'node-1/db')))
                 install(root,cfg,wire,n,ref,stamp)
                 retries = await_restart_ports(cfg,guard)
                 retained(logs/'port-check.json',canonical(dict(retries=retries,qualification=False)))

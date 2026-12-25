@@ -70,3 +70,21 @@ class Limits(TestCase):
         for path, scope in ((parent, None), (parent, 'other'), (parent.with_name('other.py'), flag)):
             self.assertEqual(limits._profile(path, scope), (5400, 7200))
         self.assertEqual(limits._profile(parent, flag), (6600, 9000))
+
+
+class ProducerStorage(TestCase):
+    def test_native_volume_and_attempt(self):
+        from types import SimpleNamespace
+        from testnet12_tb1_edge_source import retention_room
+        quote = 9770922
+        volume = SimpleNamespace(f_frsize=1, f_blocks=494384795648, f_bavail=14395969536)
+        room = retention_room(volume, quote)
+        self.assertEqual(room['reserveBytes'], 24719239750)
+        self.assertEqual(room['missingBytes'], 10333041136)
+        volume.f_bavail += room['missingBytes']
+        self.assertEqual(retention_room(volume,quote)['missingBytes'],0)
+        self.assertEqual(retention_room(volume,quote+1)['missingBytes'],1)
+        volume.f_blocks = 40<<30
+        self.assertEqual(retention_room(volume,quote)['reserveBytes'],8<<30)
+        with self.assertRaises(ValueError):
+            retention_room(volume,False)

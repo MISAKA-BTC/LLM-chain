@@ -98,6 +98,28 @@ class PassTest(TestCase):
             self.advance(lambda stop:self.fail('unexpected clock movement'))
         self.assertFalse(self.path.exists())
 
+    def test_sponsored_wait_never_ticks_or_grants_and_keeps_same_parent(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        self.fleet.edge_expected = dict(parent=self.row['sink'],assignment='f'*128)
+        phase = Mock(return_value=0)
+        self.fleet.sponsor_audit = SimpleNamespace(booking_phase=phase)
+        clock = [0]
+        def proposal(point):
+            self.assertEqual(point,self.row)
+            self.assertFalse(self.path.exists())
+            clock[0] += 15
+        with patch.object(passes.time,'monotonic',lambda:clock[0]), patch.object(passes.time,'sleep'):
+            with self.assertRaisesRegex(TimeoutError,'awaitConsentIntent'):
+                self.advance(lambda _:self.fail('unauthorized clock advance'),proposal)
+        self.assertGreater(len(self.calls),1)
+        self.assertEqual(len(set(self.calls)),1)
+        self.assertFalse(self.path.exists())
+        records=list(self.directory.glob('booking-*.json'))
+        self.assertEqual(len(records),1)
+        self.assertEqual(prog.document(records[0])['parent'], self.row['sink'])
+        self.assertFalse(list(self.directory.glob('request-*.json')))
+
     def test_same_parent_waits_for_original_role_freeze(self):
         self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"] + 1)
         def proposal(point):
@@ -932,3 +954,32 @@ class PassTest(TestCase):
         self.assertEqual(len(ticks), 1)
         self.assertFalse(self.path.exists())
         self.assertEqual(prog.read(self.gate.journal, private=True).hex(), self.row['sink'] + other)
+
+
+class BookingPhases(TestCase):
+    def wait(self, phases, out):
+        from unittest.mock import Mock
+        audit = Mock()
+        audit.booking_phase.side_effect = phases
+        return passes.BookingWait(audit, dict(assignment='a'), dict(sink='s'), 10, out.append)
+
+    def test_propagation_starts_at_the_first_original_only(self):
+        out = []
+        watch = self.wait([0,0,3,5,5,5],out)
+        for t in (10, 22, 26, 41, 50):
+            watch.observe(t)
+        with self.assertRaisesRegex(TimeoutError, 'awaitRelay'):
+            watch.observe(51)
+        self.assertEqual([r['elapsedMs'] for r in out], [0,16000,31000])
+        self.assertFalse(any(r['signingAuthorized'] or r['qualification'] for r in out))
+
+    def test_no_lease_reset_or_phase_regression(self):
+        watch = self.wait([0,1,3], [])
+        watch.observe(10)
+        watch.observe(88)
+        with self.assertRaisesRegex(TimeoutError,'awaitConsentSignature'):
+            watch.observe(90)
+        watch = self.wait([4,2], [])
+        watch.observe(11)
+        with self.assertRaisesRegex(ValueError,'regressed'):
+            watch.observe(12)

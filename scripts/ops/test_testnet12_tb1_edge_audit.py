@@ -75,6 +75,25 @@ class Sponsor(TestCase):
         tx = self.txs[0]
         self.audit.settle(tx,_transaction(tx),self.child,self.phase)
 
+    def test_sponsor_progress_cannot_grant_or_redirect(self):
+        expected = dict(parent=self.point['sink'], assignment=self.owner, authority=self.policy.hex(),
+                        inputs=[e['outpoint'] for e in self.entries])
+        phase = self.audit.booking_phase
+        self.assertEqual(phase(expected, self.point), 0)
+        with self.assertRaisesRegex(ValueError, 'changed pending'):
+            phase(dict(expected, authority=digest(12)), self.point)
+        action = audit.action_id(self.terms['genesis'], self.entries[0])
+        stem = 'edge-consent-'+action
+        retained(self.dir/(stem+'.intent'), bytes(64))
+        self.assertEqual(phase(expected, self.point), 1)
+        retained(self.dir/(stem+'.signed'), bytes(4627))
+        self.assertEqual(phase(expected, self.point), 5)
+        self.assertEqual(self.audit.accepted, {})
+        (self.dir/(stem+'.signed')).unlink()
+        (self.dir/(stem+'.signed')).symlink_to(self.path)
+        with self.assertRaisesRegex(ValueError,'unsafe sponsor'):
+            phase(expected, self.point)
+
     def test_expense_only_after_receipt(self):
         tx = self.txs[0]
         self.audit.inspect(tx,_transaction(tx))

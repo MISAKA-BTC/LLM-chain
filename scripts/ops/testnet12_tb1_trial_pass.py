@@ -34,6 +34,34 @@ SETTLE_SECONDS = .25
 PROPAGATION_SECONDS = 10.0
 
 
+# Isolated pacing only. No virtual tick, expiry change, or fresh signature.
+# A sponsor must prepare a 5- or 13-input group before it can relay a wire.
+BOOKING_PREP_SECONDS = 80.0
+BOOKING_PHASES = ('awaitConsentIntent', 'awaitConsentSignature', 'awaitReservation',
+                  'awaitFundingIntent', 'awaitSignedOriginal', 'awaitRelay')
+
+
+class BookingWait:
+    def __init__(self, audit, expected, point, now, emit):
+        self.audit, self.expected, self.point = audit, deepcopy(expected), deepcopy(point)
+        self.start, self.phase, self.emit = now, -1, emit
+        self.deadline = now + BOOKING_PREP_SECONDS
+
+    def observe(self, now):
+        phase = self.audit.booking_phase(self.expected, self.point)
+        require(self.phase <= phase < len(BOOKING_PHASES) and phase >= 0,
+                'sponsor journal regressed')
+        if now >= self.deadline:
+            raise TimeoutError('missing initial TB1 booking at ' + BOOKING_PHASES[max(0,self.phase)])
+        if phase != self.phase:
+            self.phase = phase
+            if phase == len(BOOKING_PHASES)-1:
+                self.deadline = now + PROPAGATION_SECONDS
+            self.emit(dict(parent=self.point['sink'], assignment=self.expected['assignment'],
+                           phase=BOOKING_PHASES[phase], elapsedMs=int((now-self.start)*1000),
+                           signingAuthorized=False, qualification=False))
+
+
 def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     """Return a journal-confirmed direct child and the exact request or None."""
     guard()
@@ -280,13 +308,25 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     if expected is not None and not booking:
         require(before['parent'] == expected['parent'] and before['transactions'] == 2
                 and 'transactionId' in expected, 'missing direct child for sponsor receipt')
-    deadline = time.monotonic() + PROPAGATION_SECONDS
+    started = time.monotonic()
+    deadline = started + PROPAGATION_SECONDS
+    audit = getattr(fleet, 'sponsor_audit', None)
+    wait = None
+    if booking and not freeze and audit is not None:
+        def emit(row):
+            persist(directory/f"booking-{parent}-{row['phase']}.json",row)
+        wait = BookingWait(audit,expected,before,started,emit)
+        wait.observe(started)
     req = proposal(before)
     # On a private single-parent clock a heartbeat could otherwise consume
     # the only exact Blue while the holder is still preparing its payment.
     # Never move a cut, tick the test clock, sign, or retry a sealed intent.
     while (freeze or booking) and req is None:
-        if time.monotonic() >= deadline:
+        if wait is not None:
+            require(fleet.edge_expected is expected and before == wait.point,
+                    'changed booking while waiting')
+            wait.observe(time.monotonic())
+        elif time.monotonic() >= deadline:
             if booking:
                 raise TimeoutError("missing initial TB1 booking at the approved parent")
             raise TimeoutError("missing ROLE freeze on the only eligible edge")
