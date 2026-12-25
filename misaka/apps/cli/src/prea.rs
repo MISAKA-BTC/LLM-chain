@@ -280,12 +280,6 @@ mod tests {
     // A throwaway ML-DSA seed (test only — never a real key).
     const SEED_HEX: &str = "7777777777777777777777777777777777777777777777777777777777777777";
 
-    fn write_seed(dir: &std::path::Path) -> String {
-        let p = dir.join("seed.hex");
-        std::fs::write(&p, SEED_HEX).unwrap();
-        p.to_string_lossy().into_owned()
-    }
-
     fn fields() -> OpFields {
         OpFields {
             account: "0xACACacAcACACACacacacacaCAcacACacACacaCAc".parse().unwrap(),
@@ -303,8 +297,12 @@ mod tests {
     /// preimage byte must NOT verify.
     #[test]
     fn sign_root_output_verifies_through_real_f003() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = KeySource { key_file: Some(write_seed(dir.path())), key_stdin: false };
+        use std::io::Write;
+        // Match the real loader's private-file requirement even under umask 022.
+        let mut seed = tempfile::NamedTempFile::new().unwrap();
+        seed.write_all(SEED_HEX.as_bytes()).unwrap();
+        seed.flush().unwrap();
+        let key = KeySource { key_file: Some(seed.path().to_str().unwrap().to_owned()), key_stdin: false };
         let f = fields();
         let (call, input) = prepare_root(&key, &f, 0, u64::MAX, 0).unwrap();
         let bytes = call.abi_encode();

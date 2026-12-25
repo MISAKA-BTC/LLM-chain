@@ -180,6 +180,8 @@ pub fn gate_code_of_preflight(code: &str) -> Option<(Gate, &'static str)> {
         "FENCE_NOT_ARMED" => (Gate::Admit, "FENCE_NOT_ARMED"),
         "ARTIFACT_ROOT_KNOWN" => (Gate::Admit, "ARTIFACT_ROOT_KNOWN"),
         // mine stage → seat (or pack)
+        // Seat eligibility cannot be decided from missing or different-network chain facts.
+        "CLAIM_ADMISSION_PROFILE_UNKNOWN" => (Gate::Seat, "CLAIM_ADMISSION_PROFILE_UNKNOWN"),
         "SEAT_MEMORY_SHORT" => (Gate::Seat, SEAT_MEMORY),
         "READY_SEATS_INSUFFICIENT" => (Gate::Seat, "READY_SEATS_SHORT"),
         "INDEPENDENT_OPERATORS" => (Gate::Seat, "INDEPENDENCE_SHORT"),
@@ -278,6 +280,7 @@ mod tests {
             "CANONICAL_JOB_OUT_OF_BOUNDS",
             "FENCE_NOT_ARMED",
             "ARTIFACT_ROOT_KNOWN",
+            "CLAIM_ADMISSION_PROFILE_UNKNOWN",
             "SEAT_MEMORY_SHORT",
             "READY_SEATS_INSUFFICIENT",
             "INDEPENDENT_OPERATORS",

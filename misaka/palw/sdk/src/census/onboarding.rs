@@ -190,6 +190,7 @@ pub fn classify_census_code_v1(gate: Gate, code: &str, arg: Option<&str>, eviden
         "ARTIFACT_ROOT_KNOWN" => ExternalBlocker,
 
         // ---- pack / seat -------------------------------------------------------------------------------------------------------------
+        "CLAIM_ADMISSION_PROFILE_UNKNOWN" => ExternalBlocker,
         "PACK_NOT_VERIFIED" => LayoutRequired,
         codes::SEAT_MEMORY | "READY_SEATS_SHORT" | "INDEPENDENCE_SHORT" => ResourceRefused,
 
@@ -347,6 +348,9 @@ mod tests {
         assert_eq!(k(Gate::Admit, "ADMISSION_REFUSED", &["tir_admit_v1 refuses the program"]), FrontendRequired);
         assert_eq!(k(Gate::Pack, "PACK_NOT_VERIFIED", &[]), LayoutRequired);
         assert_eq!(k(Gate::Admit, "FENCE_NOT_ARMED", &[]), KernelNotActive);
+        let code = "CLAIM_ADMISSION_PROFILE_UNKNOWN";
+        assert_eq!(codes::gate_code_of_preflight(code), Some((Gate::Seat, code)));
+        assert_eq!(k(Gate::Seat, code, &[]), ExternalBlocker);
         assert_eq!(k(Gate::Seat, codes::SEAT_MEMORY, &[]), ResourceRefused);
         assert_eq!(k(Gate::Lower, codes::MODALITY_PROFILE_MISSING, &[]), ProfileRequired);
         assert_eq!(k(Gate::Lower, codes::PARTIAL_TASK_ONLY, &[]), ProfileRequired);
