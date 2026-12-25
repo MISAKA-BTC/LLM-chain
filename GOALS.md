@@ -993,3 +993,5 @@ rdc-600s-parallel-execution-20261210T021647Z に、P2保全・実5 reader結合�
 2026-12-26 23時（日本時間）の目標は公開Testnet12で同一の有償ClaimのFinalを4台で確認すること。初回専用枠の隔離確認は途中経過。公開G1の正式条件・実証・監査、実際の配備と発効を維持する。
 
 2026-12-25 公開4台は19時11分DAA 35,639、Blue 138,156で一致。初回復旧なし。隔離paid03は初回Joint受理子で起動前停止。 [記録](docs/maintenance/t12-autonomy-review.md#初回jobの原資と選択履歴)
+
+2026-12-26 03時29分 JST。初回1件の隔離実証は同一ClaimのG14・Final、[停止後の復元と初期同期](docs/maintenance/t12-first-final-20261226.md#post-final)まで確認した。後続Job・世代交代を初回判定の前提にしない。公開4台はBlue 138529・DAA 35823で一致。初回復旧なし。公開Final未達。

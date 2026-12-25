@@ -6833,3 +6833,7 @@ G14選出席の一時ファイル生成でENOENT。3候補とも出力ファイ�
 #### 1件目の有償JobでFinal実受理（2026-12-26 JST）
 
 [単独Jobの実証と8条件の判定](docs/maintenance/t12-first-final-20261226.md)。99705debed、first12は自然落選、別会期first13は8台でClaim・G14・Finalに到達。初回到達の判定に後続Jobを要求しない。監督・空許可の調整は隔離専用。公開判定と全体のISOLATED_VERIFYは未完。旧Wasm生成物の可逆圧縮と古い未使用ビルド中間物2,299件の整理を実施。12月18日以降の生成物と依存を保護し、整理直前24,391,184,384 Bから25,560,367,104 Bへ回復。証跡 ../evidence/resume9/first12/{cache.log,retired-manifest.json,reclaim.log}。会期後の空きは約24.0 GB。次回の新規会期前に保存余力を再判定する。
+
+#### 初回Final後の再検証（2026-12-26 JST）
+
+RFC-0008・0020の初回判定は1件目の有償Jobの選出席による完全再実行と承認、同一ClaimのFinal受理で確定する。再検証では[保全済みの6保存点と同じ選択点の合意・会計記録](docs/maintenance/t12-first-final-20261226.md#post-final)から開始する。検査コードcce92f6aa6、既存隔離版cada652405。8台の停止DB複製の復元、3台のgenesis同期、4台のFinal保存行の照合に成功した。実reorg、稼働再開、継続運転の受賞・成熟・決済、後継Jobと世代交代、公開4台でのFinalは別個に判定する。
