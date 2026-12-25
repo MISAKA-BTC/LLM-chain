@@ -12,7 +12,7 @@ import testnet12_tb1_ready_ledger as ledger
 import testnet12_tb1_trial_fleet as fleet
 from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_edge_worker.paid_observer import GROUPS, actor
-from testnet12_tb1_trial_paid import CLOSE
+from testnet12_tb1_trial_paid import CLOSE, initial_job_reference
 
 ORDER = ('EXEC', 'Original', 'PANEL', 'G14', 'Final')
 
@@ -33,13 +33,10 @@ def reference(groups, stages, claim, *, through="Final"):
             continue
         reference_tag = b'MOE2REF2' if name == 'Original' else b'MOE2REF1'
         raw, = (p for p in packets if p[:8] == reference_tag)
-        require((len(raw) > 240 if name == 'Original' else len(raw) == 240)
-                and raw[8:72].hex() == claim and raw[104:168].hex() == stages['EXEC']
-                and raw[168:176] == bytes(8) and digest64(raw[176:240].hex()),
-                'claim, EXEC, initial slot or reservation mismatch')
+        ref = initial_job_reference(raw, claim, stages['EXEC'])
         if name == 'Original':
-            common = raw[8:240]
-        require(common == raw[8:240], 'changed 232-byte job reference')
+            common = ref
+        require(common == ref, 'changed 232-byte job reference')
     if 'G14' not in required:
         return common
     # The private first-Job contract requires the G14 responsibility carrier.
@@ -74,6 +71,27 @@ def path_to_child(drive, first, child, read):
     return points
 
 
+def selected_view(sample, native, joint_block, initial=None):
+    """Bind this saved observation to its own selected child, never to a later view."""
+    require(isinstance(sample.get('view'), dict), 'missing selected committee observation')
+    point, view = sample['row'], sample['view']
+    gen = view['currentGeneration']
+    require(view['kind'] == 'palwTb1Committee' and view['network'] == native['network']
+            and digest64(point['sink']) and view['selectedTip'] == point['sink']
+            and uint(view['nowDaa']) and view['nowDaa'] == point['daa']
+            and uint(view['selectedTipBlueScore']) and view['selectedTipBlueScore'] == point['blue'],
+            'different selected committee observation')
+    # The isolated single-Job parent finishes in G1. Never take a new
+    # assignment as authority over a previously accepted Job.
+    require(isinstance(gen, dict) and uint(gen['generation']) and gen['generation'] == 1
+            and all(digest64(gen[k]) for k in ('assignment', 'authority', 'startBlock', 'roleRound'))
+            and gen['execWindow']['jointReadyBlock'] == joint_block
+            and (initial is None or all(gen[k] == initial[k] for k in
+                 ('assignment', 'authority', 'startBlock', 'roleRound', 'execWindow', 'roleDeadlineExclusiveDaa'))),
+            'changed initial duty or Joint Ready')
+    return gen
+
+
 def review(session, *, joint_only=False, through=None, child_blue=None, read=fleet.progress.document):
     require((through is None and child_blue is None)
             or (not joint_only and through in ORDER and uint(child_blue)), 'ambiguous receipt boundary')
@@ -92,13 +110,13 @@ def review(session, *, joint_only=False, through=None, child_blue=None, read=fle
     require(uint(start['blue']) and digest64(joint['joint']['parent']) and digest64(joint['jointTxid']),
             'invalid joint identifiers')
     view = read(drive/f"view-{start['blue']}.json")
-    gen = view['view']['currentGeneration']
-    require(view['row'] == start and view['view']['selectedTip'] == start['sink']
-            and gen['generation'] == 1 and gen['execWindow']['jointReadyBlock'] == parent,
-            'Joint Ready differs from selected duty')
+    gen = selected_view(view, native, parent)
+    require(view['row'] == start, 'Joint Ready differs from selected duty')
     end = start
     if through is not None:
-        end = read(drive/f'view-{child_blue}.json')['row']
+        sample = read(drive/f'view-{child_blue}.json')
+        selected_view(sample, native, parent, gen)
+        end = sample['row']
         require(end['blue'] == child_blue and child_blue > start['blue'], 'wrong accepting child')
     elif not joint_only:
         proof = read(drive/'first-final-receipt.json')
@@ -108,8 +126,11 @@ def review(session, *, joint_only=False, through=None, child_blue=None, read=fle
                 and proof['includedBlock'] == proof['stages']['Final'], 'different Final scope')
         matches = []
         for file in drive.glob('view-*.json'):
-            row = read(file)['row']
+            sample = read(file)
+            row = sample['row']
             if row['sink'] == proof['acceptingBlock']:
+                selected_view(sample, native, parent, gen)
+                require(file.name == f"view-{row['blue']}.json", 'wrong Final observation path')
                 matches.append(row)
         require(len(matches) == 1 and matches[0]['parent'] == proof['includedBlock']
                 and matches[0]['daa'] == proof['acceptingDaa'], 'unconfirmed Final acceptance')

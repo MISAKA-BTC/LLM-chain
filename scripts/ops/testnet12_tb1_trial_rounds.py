@@ -18,9 +18,15 @@ from testnet12_tb1_trial_progress import document
 def accepted_records(body, receipts, child, transaction=_transaction):
     """Use only the actual contents accepted by the direct selected child."""
     point = body['selected']
+    require(child['parent'] == point['sink'] and child['blue'] > point['blue'], 'unconfirmed selected parent')
+    return accepted_batch(body, receipts, child['sink'], child['daa'], transaction)
+
+
+def accepted_batch(body, receipts, sink, daa, transaction):
+    # Recompute acceptance from the block body at an independently selected child.
+    point = body['selected']
     block = verify_selected_body(body['block'], point)
-    require(child['parent'] == receipts['includedBlock'] == point['sink']
-            and child['blue'] > point['blue'] and receipts['matchingSyncedPeers'] == 8
+    require(receipts['includedBlock'] == point['sink'] and receipts['matchingSyncedPeers'] == 8
             and receipts['resendAuthorized'] is False, 'unconfirmed selected parent')
     ids = block['verboseData']['transactionIds']
     # This trial has a single selected parent. The acceptance batch also
@@ -44,8 +50,8 @@ def accepted_records(body, receipts, child, transaction=_transaction):
         require(isinstance(claim, dict) and claim.get('acceptedRoot') == root
                 and type(claim.get('acceptedCount')) is int and claim['acceptedCount'] == len(ids)
                 and claim['transactionId'] == tid and claim['sources'] == [point['sink']]
-                and claim['parent'] == point['sink'] and claim['acceptingBlock'] == child['sink']
-                and claim['acceptingDaa'] == child['daa']
+                and claim['parent'] == point['sink'] and claim['acceptingBlock'] == sink
+                and claim['acceptingDaa'] == daa
                 and claim['signedHash'] == row['signedHash'] == wire['signedHash'], 'unmatched receipt')
         result.append((wire['tag'], dict(txid=tid, selectedBlock=point['sink'], blue=point['blue'],
                                          daa=point['daa'], payload=tx['payload'])))

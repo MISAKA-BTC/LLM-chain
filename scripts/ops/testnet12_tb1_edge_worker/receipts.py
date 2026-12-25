@@ -1,14 +1,20 @@
 """Replay reconciled first-Job stages offline. No executable or spend capability."""
+from collections import Counter
 from hashlib import sha256
 from testnet12_mad2_payments import canonical, retained
 from testnet12_public_fence_preflight import require, digest64, uint
 from testnet12_tb1_trial_progress import document
+from testnet12_tb1_trial_rounds import accepted_batch
+from testnet12_tb1_trial_paid import initial_job_reference
+from testnet12_selected_carrier import raw
+from testnet12_tb1_trial_fleet import TAGS, PAID_TAGS, _transaction
+from .paid_observer import GROUPS
 from .scope import SINGLE, ONE
 
 STAGES = ('EXEC','Original','PANEL','G14','Final')
 
 
-def verify(row, receipt, *, genesis, plan_sha, selected):
+def verify(row, receipt, *, body, genesis, plan_sha, selected):
     """selected maps inclusion to its direct accepting child on the rechecked branch."""
     steps = row['steps']
     require(row['version'] == SINGLE and digest64(genesis) and genesis == row['genesis']
@@ -17,33 +23,44 @@ def verify(row, receipt, *, genesis, plan_sha, selected):
             and [s['stage'] for s in steps] == list(STAGES[:len(steps)])
             and (row['claim'] is None if len(steps)==1 else digest64(row['claim'])),
             'wrong checkpoint identity or stage order')
-    seen, blocks = set(), set()
-    previous = None
+    seen, blocks, children = set(), set(), set()
+    previous = job_ref = None
     for step in steps:
         block, child = step['included'], step['child']
         blue, daa = step['blue'], step['daa']
         require(digest64(block) and digest64(child) and block != child and block not in blocks
-                and selected[block] == child and uint(blue) and uint(daa)
+                and child not in blocks and child not in children and selected.get(block) == child and uint(blue) and uint(daa)
                 and (previous is None or (blue > previous[0] and daa >= previous[1])),
                 'stale, forked or repeated checkpoint')
         previous = blue, daa
         blocks.add(block)
+        children.add(child)
         evidence = receipt(blue)
         require(sha256(canonical(evidence)).hexdigest() == step['receiptSha256']
                 and evidence['includedBlock'] == block and evidence['matchingSyncedPeers'] == 8
                 and evidence['resendAuthorized'] is False, 'receipt changed')
-        tx = {t['transactionId']:t for t in evidence['transactions']}
-        require(len(tx)==len(evidence['transactions']) and step['members']
-                and set(step['members']) <= set(evidence['included']) and seen.isdisjoint(step['members']),
+        packet = body(blue)
+        point = packet['selected']
+        require(point['blue'] == blue and point['sink'] == block and point['virtual'] == daa,
+                'wrong inclusion point or accepting clock')
+        records = accepted_batch(packet, evidence, child, daa,
+                                 lambda tx: _transaction(tx, tags=TAGS | PAID_TAGS))
+        # A block can carry unrelated ROLE work. Only count the exact paid
+        # group, but authenticate the entire receipt batch including coinbase.
+        paid = [(tag, record['txid']) for tag, record in records if tag in PAID_TAGS]
+        members = {txid for _, txid in paid}
+        require(Counter(tag for tag, _ in paid) == Counter(GROUPS[step['stage']])
+                and members == step['members'].keys() and seen.isdisjoint(members)
+                and all(t['signedHash'] == step['members'][t['transactionId']]
+                        for t in evidence['transactions'] if t['transactionId'] in members),
                 'incomplete or reused receipt')
-        for key, signed in step['members'].items():
-            item = tx[key]
-            accepted = item['receipt']
-            require(item['state']=='Accepted' and item['signedHash']==signed==accepted['signedHash']
-                    and accepted['transactionId']==key and accepted['sources']==[block]
-                    and accepted['parent']==block and accepted['acceptingBlock']==child
-                    and accepted['acceptingDaa']==daa, 'wrong accepting child')
-            seen.add(key)
+        for tag, record in records:
+            if tag in ('MOE2REF1', 'MOE2REF2'):
+                ref = initial_job_reference(raw(record['payload']), row['claim'], steps[0]['included'])
+                if tag == 'MOE2REF2':
+                    job_ref = ref
+                require(job_ref == ref, 'changed 232-byte job reference')
+        seen.update(members)
     return dict(observed=steps[-1]['stage'], claim=row['claim'], signingAuthorized=False,
                 resendAuthorized=False, publicFinalVerified=False)
 
@@ -52,6 +69,7 @@ def replay(path, expected_sha, *, genesis, plan_sha, selected):
     row = document(path)
     require(sha256(canonical(row)).hexdigest() == expected_sha, 'untrusted checkpoint')
     return verify(row, lambda blue: document(path.parent/f'receipts-{blue}.json'),
+                  body=lambda blue: document(path.parent/f'body-{blue}.json'),
                   genesis=genesis, plan_sha=plan_sha, selected=selected)
 
 
@@ -74,6 +92,7 @@ def capture(directory, session, block, child, receipt):
                planSha256=owner.candidate['approvedPlanSha256'], assignment=cut.assignment,
                claim=cut.job_ref[:64].hex() if cut.job_ref else None, steps=steps)
     verify(row, lambda b: document(directory/f'receipts-{b}.json'), genesis=pair.f.after['genesis'],
+           body=lambda b: document(directory/f'body-{b}.json'),
            plan_sha=owner.candidate['approvedPlanSha256'], selected={s['included']:s['child'] for s in steps})
     raw = canonical(row)
     retained(directory/f'first-job-{stage}.json', raw)

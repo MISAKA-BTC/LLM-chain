@@ -98,6 +98,8 @@ class PairTest(unittest.TestCase):
         extra={}
         if kind=='EXEC':
             txs=[self.tx(t) for t in ('TB1EXC01','FOW1MP01','TB1PAY01')]
+            if isinstance(self.c, pair.SingleJobCuts):
+                txs.extend(self.tx('TB1PAY01') for _ in range(2))
         elif kind=='PANEL':
             txs=[self.tx('TB1PNC01')]
             extra['common_panel_close']=c.exec_close
@@ -420,10 +422,42 @@ class PairTest(unittest.TestCase):
                 name = self.c.cuts[1].edges[block_id][0]
                 owner.accepted[0][name] = block_id
                 retained(root/f"receipts-{block['blue']}.json",canonical(receipt))
+                retained(root/f"body-{block['blue']}.json",canonical(dict(
+                    selected=block,block=self.x.blocks[block_id])))
                 proof.capture(root,session,block,child,receipt)
                 path = root/f'first-job-{name}.json'
                 status = proof.replay(path,session.checkpoint_sha,genesis=gen,plan_sha=approved,selected=selected)
                 self.assertEqual(status['observed'],name)
+                if name == 'G14':
+                    from hashlib import sha256
+                    for defect in ('missing', 'count', 'root', 'alias', 'claim', 'body'):
+                        record = document(path)
+                        step = record['steps'][-1]
+                        mapping = dict(selected)
+                        def body(blue):
+                            packet = document(root/f'body-{blue}.json')
+                            if defect == 'body' and blue == step['blue']:
+                                packet['block']['transactions'][1]['payload'] += 'ff'
+                            return packet
+                        batch = document(root/f"receipts-{block['blue']}.json")
+                        change = batch['transactions'][0]['receipt']
+                        if defect == 'missing':
+                            step['members'].popitem()
+                        elif defect == 'claim':
+                            record['claim'] = '77'*64
+                        elif defect == 'count':
+                            change['acceptedCount'] = 1
+                        elif defect == 'root':
+                            change['acceptedRoot'] = 'ee'*64
+                        elif defect == 'alias':
+                            step['child'] = mapping[block_id] = record['steps'][0]['child']
+                            for item in batch['transactions']:
+                                item['receipt']['acceptingBlock'] = step['child']
+                        step['receiptSha256'] = sha256(canonical(batch)).hexdigest()
+                        def receipt_at(blue):
+                            return batch if blue == step['blue'] else document(root/f'receipts-{blue}.json')
+                        with self.subTest(defect=defect), self.assertRaises(ValueError):
+                            proof.verify(record,receipt_at,body=body,genesis=gen,plan_sha=approved,selected=mapping)
                 self.assertFalse(status['signingAuthorized'] or status['publicFinalVerified'])
                 with self.assertRaisesRegex(ValueError,'forked'):
                     proof.replay(path,session.checkpoint_sha,genesis=gen,plan_sha=approved,

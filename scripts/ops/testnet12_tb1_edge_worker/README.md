@@ -1,4 +1,6 @@
-# Isolated two-job worker
+# Isolated paid workers
+
+## Existing two-Job contract
 
 This package is an adapter for the ordinary SmolLM2 G5/G6 path on a private
 eight-node network. It has no standalone launcher. The two JSON files are
@@ -120,3 +122,21 @@ each reconciled child. Match each receipt against the original approval and
 the rechecked selected branch. Replaying the receipt does not authorize a
 restart. Inspect the independent native replay and public nodes separately.
 The existing pair plan and its approvals cannot start this session.
+
+### Recheck a single accepted prefix
+
+Use the absolute, canonical session path and an observer checkpoint whose
+SHA256 was retained independently. For a G14 change, select the PANEL
+checkpoint. Supply the original isolated Python environment.
+
+```sh
+python3 -B scripts/ops/testnet12_tb1_first_checkpoint.py "$SESSION" \
+  --recheck "$PANEL_CHECKPOINT" --sha256 "$PANEL_SHA256" --check-worker
+```
+
+The command checks the observer inputs before reconciling the corresponding
+worker record against the same plan, duty, signed group, Claim and accepting
+children. It recomputes the acceptance batches from the retained bodies.
+It reads no later stage. A successful check emits the original checkpoint
+unchanged. Use the observer-only mode for Joint Ready. A receipt check does
+not perform inference or establish payment.

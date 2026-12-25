@@ -24,6 +24,15 @@ def cut_at(before, rounds):
     return due[0] if due and due[0] != 'ROLE' else None
 
 
+def initial_job_reference(raw, claim, exec_block):
+    """The initial isolated Job has slot zero and a single reservation across all stages."""
+    require((raw[:8] == b'MOE2REF2' and len(raw) > 240 or raw[:8] == b'MOE2REF1' and len(raw) == 240)
+            and raw[8:72].hex() == claim and raw[104:168].hex() == exec_block
+            and raw[168:176] == bytes(8) and digest64(raw[176:240].hex()),
+            'claim, EXEC, initial slot or reservation mismatch')
+    return raw[8:240]
+
+
 def packet_rows(stage, purpose, point, genesis, exec_close, job_ref):
     """Recompute IDs and witnesses from the existing CLI SignedStage in memory."""
     required = {'genesis', 'pinned_block', 'source_parent', 'transactions'}

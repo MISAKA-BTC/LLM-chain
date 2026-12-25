@@ -62,6 +62,45 @@ class Checkpoint(TestCase):
             self.assertFalse(record['signingAuthorized'] or record['qualification'] or record['resumeAuthorized']
                              or record['resubmitAuthorized'] or record['accepted']['replayVerified'])
 
+    def test_panel_worker_matches_only_the_pinned_prefix(self):
+        from testnet12_tb1_edge_worker.scope import SINGLE
+        run = self.root/'runtime'
+        drive = run/'drive'
+        plan = run/'approved-paid-plan.json'
+        plan.write_bytes(canonical(dict(ck.progress.document(plan),observation=SINGLE)))
+        # No Final or G14 input is needed, even to reconcile the worker's receipt list.
+        (drive/'first-final-receipt.json').unlink()
+        (drive/f"receipts-{self.child['G14']-1}.json").unlink()
+        snap = ck.snapshot(self.root,'PANEL',self.child['PANEL'])
+        raw = canonical(snap)+b'\n'
+        evidence = snap['accepted']
+        steps = []
+        for name in ('EXEC','Original','PANEL'):
+            blue = self.child[name]-1
+            path = drive/f'receipts-{blue}.json'
+            batch = ck.progress.document(path)
+            accepted = evidence['accepted'][name]
+            steps.append(dict(stage=name, included=accepted['parent'], child=accepted['acceptingBlock'],
+                              blue=blue, daa=accepted['acceptingDaa'], receiptSha256=ck.sha(path.read_bytes()),
+                              members={t['transactionId']:t['signedHash'] for t in batch['transactions']}))
+        worker = dict(version=SINGLE, genesis=evidence['genesis'], planSha256=ck.sha(plan.read_bytes()),
+                      assignment=evidence['assignment'], claim=evidence['claim'], steps=steps)
+        path = drive/'first-job-PANEL.json'
+        path.write_bytes(canonical(worker))
+        path.chmod(0o600)
+        def check():
+            return ck.recheck(self.root,raw,ck.sha(raw),check_worker=True)
+        self.assertEqual(check(),snap)
+        for change in (dict(assignment='af'*64),dict(claim='aa'*64),dict(steps=steps[:-1]),
+                       dict(planSha256='ab'*32),dict(steps=[dict(steps[0],child='ab'*64),*steps[1:]])):
+            path.write_bytes(canonical(dict(worker,**change)))
+            with self.assertRaises(ValueError):
+                check()
+        steps[0]['members'].popitem()
+        path.write_bytes(canonical(worker))
+        with self.assertRaisesRegex(ValueError,'incomplete'):
+            check()
+
     def test_reject_replaced_digest_before_access(self):
         with patch.object(ck,'snapshot',side_effect=AssertionError('untrusted read')):
             with self.assertRaisesRegex(ValueError,'independent digest'):

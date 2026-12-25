@@ -80,8 +80,13 @@ class FirstReceipt(TestCase):
             genesis=genesis, peers=trial.ids, importEpochs=[0]*8, selected=point,
             joint=dict(block=joint['sink'],parent=joint['parent']),
             jointTxid=trial.blocks[joint['sink']]['verboseData']['transactionIds'][1])
-        gen = dict(generation=1, assignment=assignment, execWindow=dict(jointReadyBlock=joint['sink']))
-        self.rows[drive/f"view-{point['blue']}.json"]['view'] = dict(selectedTip=point['sink'],currentGeneration=gen)
+        gen = dict(generation=1, assignment=assignment, execWindow=dict(jointReadyBlock=joint['sink']),
+                   authority='ac'*64, roleRound='fa'*64, startBlock='bc'*64, roleDeadlineExclusiveDaa=1000)
+        def observe(row):
+            self.rows[drive/f"view-{row['blue']}.json"]['view'] = dict(
+                kind='palwTb1Committee', network='devnet-1', selectedTip=row['sink'],
+                selectedTipBlueScore=row['blue'], nowDaa=row['daa'], currentGeneration=deepcopy(gen))
+        observe(point)
         for stage, tags in zip(check.ORDER, [
             ('FOW1MP01','TB1EXC01','TB1PAY01','TB1PAY01','TB1PAY01'),
             ('TB1ORG01','MOE2REF2','FOW1PR01','G14SUP02'), ('TB1PNC01',),
@@ -89,6 +94,7 @@ class FirstReceipt(TestCase):
         ], strict=True):
             self.stages[stage] = advance(*tags)['sink']
             point = advance()
+            observe(point)
         self.proof = dict(generation=1, assignment=assignment, claim=claim, genesis=genesis,
                           includedBlock=self.stages['Final'], acceptingBlock=point['sink'], acceptingDaa=point['daa'],
                           stages=self.stages, matchingSyncedPeers=8, scope='isolatedSelectedReceipt',
@@ -151,6 +157,24 @@ class FirstReceipt(TestCase):
             groups['G14'][packet] = raw
             with self.subTest(packet=packet, start=start), self.assertRaises(ValueError):
                 check.reference(groups,self.stages,self.proof['claim'])
+
+    def test_changed_observation_before_checkpoint_digest_is_taken(self):
+        blue = int(self.stages['PANEL'],16)+1
+        sample = self.rows[self.drive/f'view-{blue}.json']
+        for field, value in [('selectedTip','ab'*64), ('selectedTipBlueScore',blue+1), ('nowDaa',999),
+                             ('network','testnet-12'), ('assignment','cd'*64), ('authority','ef'*64),
+                             ('roleRound','45'*64), ('roleDeadlineExclusiveDaa',999), ('generation',True),
+                             ('execWindow',dict(jointReadyBlock='23'*64))]:
+            original = sample['view']
+            sample['view'] = v = deepcopy(original)
+            (v if field in v else v['currentGeneration'])[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.replay(through='PANEL',child_blue=blue)
+            sample['view'] = original
+        final = int(self.stages['Final'],16)+1
+        self.rows[self.drive/f'view-{final}.json']['view']['selectedTip'] = '55'*64
+        with self.assertRaisesRegex(ValueError, 'committee observation'):
+            self.replay()
 
     def test_no_successor_in_initial_receipt(self):
         groups = self.groups()

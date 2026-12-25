@@ -90,13 +90,51 @@ def snapshot(root, stage, child_blue=None):
                 signingAuthorized=False, resumeAuthorized=False, resubmitAuthorized=False)
 
 
-def recheck(root, raw, trusted_digest):
+def _check_worker(root, current):
+    """Reconcile one worker prefix against the independently pinned observer inputs."""
+    from testnet12_tb1_edge_worker import receipts
+    stage = current['stage']
+    require(stage in ORDER and current['jobCount'] == 1, 'expected one paid stage')
+    pins = current['inputs']
+    evidence = current['accepted']
+
+    def read(name):
+        path = root/name
+        require(path.resolve(strict=True) == path, 'indirect worker input')
+        return progress.read(path, private=True)
+
+    def pinned(name):
+        require(name in pins, 'outside the accepted prefix')
+        raw = read(name)
+        require(sha(raw) == pins[name], 'worker input differs from observer')
+        return progress.decode(raw)
+
+    plan = 'runtime/approved-paid-plan.json'
+    require(pinned(plan).get('observation') == receipts.SINGLE, 'not a single Final plan')
+    worker = progress.decode(read(f'runtime/drive/first-job-{stage}.json'))
+    stages = ORDER[:ORDER.index(stage)+1]
+    require(worker['assignment'] == evidence['assignment'] and worker['claim'] == evidence['claim']
+            and [s['stage'] for s in worker['steps']] == list(stages), 'different worker, claim or stage')
+    selected = {}
+    for step in worker['steps']:
+        accepted = evidence['accepted'][step['stage']]
+        require(step['included'] == accepted['parent'] and step['child'] == accepted['acceptingBlock']
+                and step['daa'] == accepted['acceptingDaa'], 'worker differs from accepted prefix')
+        selected[accepted['parent']] = accepted['acceptingBlock']
+    receipts.verify(worker, lambda b: pinned(f'runtime/drive/receipts-{b}.json'),
+                    body=lambda b: pinned(f'runtime/drive/body-{b}.json'),
+                    genesis=evidence['genesis'], plan_sha=pins[plan], selected=selected)
+
+
+def recheck(root, raw, trusted_digest, *, check_worker=False):
     require(sha(raw) == trusted_digest, 'checkpoint differs from independent digest')
     old = progress.decode(raw)
     require(old['version'] == VERSION and old['stage'] in STAGES, 'unsupported checkpoint')
     blue = None if old['stage'] == 'JointReady' else old['accepted']['blue']
     current = snapshot(root, old['stage'], blue)
     require(canonical(current)+b'\n' == raw, 'changed source, execution or receipt prefix')
+    if check_worker:
+        _check_worker(root, current)
     return current
 
 
@@ -108,13 +146,15 @@ def main():
     task.add_argument('--recheck',type=Path)
     parser.add_argument('--child-blue',type=int)
     parser.add_argument('--sha256')
+    parser.add_argument('--check-worker', action='store_true',
+                        help='also reconcile this single paid stage against its saved worker file')
     args = parser.parse_args()
     if args.recheck:
         require(args.child_blue is None and re.fullmatch('[0-9a-f]{64}',args.sha256 or ''),
                 'recheck needs an independent checkpoint hash')
-        data = recheck(args.session, progress.read(args.recheck,private=True),args.sha256)
+        data = recheck(args.session, progress.read(args.recheck,private=True),args.sha256,check_worker=args.check_worker)
     else:
-        require(args.sha256 is None, 'use --sha256 with --recheck')
+        require(args.sha256 is None and not args.check_worker, 'use --sha256 and --check-worker with --recheck')
         data = snapshot(args.session,args.stage,args.child_blue)
     sys.stdout.buffer.write(canonical(data)+b'\n')
 
