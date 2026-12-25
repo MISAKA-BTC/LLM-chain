@@ -38,9 +38,11 @@ fn genesis_market_review(
                 | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                 | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => {
                     let eligibility = state.check_admission_genesis_market(*class_id, *artifact_root, migrate);
-                    ready &= eligibility.is_ok();
+                    let deferred = params.paid_devnet_deferred_listing() == Some((*class_id, *artifact_root));
+                    ready &= eligibility.is_ok() && (!deferred || state.model_market(class_id).is_none());
                     genesis_rows.push(serde_json::json!({
                         "model":class_id, "artifact":artifact_root, "wholeMarket":state.model_market(class_id),
+                        "deferredUntilFirstYes":deferred,
                         "migrationPending":state.moe3_legacy_market_pending(*class_id),
                         "migrationWaitingClaim":state.moe3_migration_waiting_claim(*class_id),
                         "migrationCompleted":state.moe3_legacy_market_migrated(*class_id),

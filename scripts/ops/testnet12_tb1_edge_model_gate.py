@@ -28,6 +28,12 @@ def check(ok, why):
         raise ValueError(why)
 
 
+def check_deferred_listing(native):
+    check(native['network'] == 'devnet-1' and native['shortCourtProfile'] is False
+          and same(native.get('deferredListing'), dict(model=SMOL, artifact=INVENTORY)),
+          'first listing requires fresh MSKPDV09, not a pre-opened genesis market')
+
+
 def number(value, low=0):
     check(type(value) is int and low <= value < 2**64, 'invalid unsigned number')
     return value
@@ -148,6 +154,8 @@ class EarlyModel:
               and native['consensusParamsId'] == plan['consensusParams']
               and native['consensusScheduleId'] == plan['consensusSchedule']
               and plan['model']['classId'] == SMOL and len(set(peers)) == len(peers) == 8, 'wrong paid profile')
+        if 'firstExecV4Daa' in native['tb1Generation']:
+            check_deferred_listing(native)
         rules = native['tb1Generation']['rules']
         check(rules['activation_daa'] == 141 and rules['daa_after_start'] == [[156,162],[162,170],[284,316]],
               'wrong paid generation calendar')
@@ -203,6 +211,14 @@ class EarlyModel:
             check(a['authorityEnrolled'] is True and same(a['authority'], self.authority), 'wrong enrollment')
         if count < 4:
             check(row['effectiveAdmissionYes'] is None, 'unexpected previous decision')
+            if 'firstExecV4Daa' in self.native['tb1Generation']:
+                check(row['marketExists'] is row['marketMigrationPending'] is False
+                      and m['market'] is None and m['wholeMarketMigrated'] is m['wholeMarketMigrationPending'] is False,
+                      'market already opened or migrating before the first YES')
+                if count == 3:
+                    from testnet12_tb1_first_exec import observe_proposal
+                    observe_proposal(self.native, point, [views[p]['allocation'] for p in self.peers],
+                                     model=SMOL, anchor=self.records['proposal']['block'], deadline=self.deadline)
         if count == 3:
             prop = row['latestProposal']
             check(prop['state'] == 'VOTING' and prop['deadlineExclusive'] == self.deadline > now

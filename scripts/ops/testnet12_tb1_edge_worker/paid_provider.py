@@ -102,7 +102,7 @@ def inventory(**kwargs):
 def _operator(inputs,manifest,verified_public,fee):
     native=inputs['native']
     require(inputs['candidate']['sourceCommit']==COMMIT and type(manifest) is bytes and
-            manifest.startswith(b'MSKPDV02') and native['manifestSha256']==sha256(manifest).hexdigest()
+            manifest.startswith((b'MSKPDV02', b'MSKPDV09')) and native['manifestSha256']==sha256(manifest).hexdigest()
             and native['premineTxid']==blake2b(sha256(manifest).digest(),key=b'misaka/paid-devnet-1/premine').hexdigest(),
             'wrong ordinary eight-bond manifest')
     pub=[manifest[BOND_START+n*KEY_WIDTH:BOND_START+(n+1)*KEY_WIDTH] for n in range(16)]

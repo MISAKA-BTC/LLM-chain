@@ -18,7 +18,18 @@ def active_at(native):
     return generation['firstExecV4Daa']
 
 
+def observe_proposal(native, point, replies, *, model, anchor, deadline):
+    """A pending first proposal must exist before the isolated parent signs YES."""
+    require(digest64(model) and digest64(anchor) and uint(deadline)
+            and deadline > max(point['daa']+1, point['virtual']), 'expired or invalid proposal')
+    return _observe(native, point, replies, model=model, proposal=(anchor,deadline))
+
+
 def observe(native, point, replies, *, model=None):
+    return _observe(native, point, replies, model=model, proposal=None)
+
+
+def _observe(native, point, replies, *, model, proposal):
     """Use selected DAA, never next-template DAA. Caller brackets the same selected parent."""
     at = active_at(native)
     require(at is not None and len(replies) == (4 if model is None else 8)
@@ -50,6 +61,14 @@ def observe(native, point, replies, *, model=None):
         return summary
     require(digest64(model) and not b['allocationRollPending'], 'unknown model or pending epoch change')
     matches = [r for r in pool['models'] if r['model']==model]
+    if proposal is not None:
+        anchor, deadline = proposal
+        plans = [r for r in pool['planned'] if r['model']==model]
+        require(not matches and len(plans)==1 and plans[0]['anchor']==anchor
+                and same(plans[0]['deadlineExclusiveDaa'], deadline)
+                and uint(plans[0]['fundedSompi']) and plans[0]['fundedSompi']<=EXEC_PRICE,
+                'missing or different pending first EXEC proposal')
+        return dict(summary, status='planned', funded=plans[0]['fundedSompi'], budgetReady=False)
     require(len(matches)==1 and not any(r['model']==model for r in pool['planned']),
             'missing or duplicated opening')
     row = matches[0]

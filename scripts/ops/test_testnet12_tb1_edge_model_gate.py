@@ -139,6 +139,28 @@ def setup():
 
 
 class ModelTests(unittest.TestCase):
+    def test_existing_genesis_market_stops_at_enrollment_before_proposal(self):
+        profile = deepcopy(PROFILE)
+        profile['tb1Generation']['firstExecV4Daa'] = 142
+        with self.assertRaisesRegex(ValueError, 'MSKPDV09'):
+            gate.check_deferred_listing(profile)
+        profile['deferredListing'] = dict(model=MODEL,artifact=gate.INVENTORY)
+        gate.check_deferred_listing(profile)
+        session = make()
+        session.native = profile
+        session.authority = dict(AUTH, block=h(311))
+        p = point(312)
+        snapshot = views(p,2)
+        for v in snapshot.values():
+            v['model']['model'].update(marketExists=False,marketMigrationPending=False)
+            v['market'].update(wholeMarketMigrated=False)
+        session._views(p,snapshot,2)
+        for v in snapshot.values():
+            v['model']['model'].update(marketExists=True)
+            v['market'].update(market={},wholeMarketMigrated=True)
+        with self.assertRaisesRegex(ValueError,'already opened'):
+            session._views(p,snapshot,2)
+
     def test_first_virtual_cut_and_pinned_funding(self):
         p = dict(point(308), daa=153)
         session = make()

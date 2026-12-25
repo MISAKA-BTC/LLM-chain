@@ -5964,6 +5964,15 @@ impl Params {
         { false }
     }
 
+    /// Only a separate, genesis-pinned private rehearsal can delay this
+    /// class's market. No network flag or mutable activation can select it.
+    pub fn paid_devnet_deferred_listing(&self) -> Option<(crate::Hash64, crate::Hash64)> {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest()?.deferred_listing() }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
+    }
+
     pub fn paid_devnet_transition_rules_at(&self, _daa: u64) -> crate::palw_state_v2::PaidDevnetTransitionRulesV1 {
         use crate::palw_state_v2::PaidDevnetTransitionRulesV1;
         #[cfg(feature = "private-integration-config")]

@@ -134,9 +134,9 @@ fn main() -> Result<()> {
     let block = profile.genesis()?;
     if path.canonicalize()? != path
         || block.hash.to_string() != *genesis
-        || !block.coinbase_payload.strip_prefix(DEVNET_GENESIS.coinbase_payload).is_some_and(|p| p.starts_with(b"MSKPDV02"))
+        || !block.coinbase_payload.strip_prefix(DEVNET_GENESIS.coinbase_payload).is_some_and(|p| p.starts_with(b"MSKPDV02") || p.starts_with(b"MSKPDV09"))
     {
-        return Err("expected pinned MSKPDV02 genesis".into());
+        return Err("expected pinned MSKPDV02 or MSKPDV09 genesis".into());
     }
     let bond = bond.parse::<u32>()?;
     if bond >= 8 {

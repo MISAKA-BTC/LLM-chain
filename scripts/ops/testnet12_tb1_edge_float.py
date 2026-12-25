@@ -19,7 +19,7 @@ def producer_key(manifest, installed):
     from hashlib import sha256
     from testnet12_tb1_isolated_holders import BOND_START, KEY_WIDTH
     key = manifest[BOND_START:BOND_START+KEY_WIDTH]
-    require(manifest.startswith(b'MSKPDV02') and sha256(manifest).hexdigest() == installed['manifestSha256']
+    require(manifest.startswith((b'MSKPDV02', b'MSKPDV09')) and sha256(manifest).hexdigest() == installed['manifestSha256']
             and len(key) == KEY_WIDTH and any(key), 'wrong source owner manifest')
     return key.hex()
 

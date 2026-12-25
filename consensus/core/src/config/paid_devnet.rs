@@ -32,6 +32,10 @@ const MODEL_OPENING_SIZE: usize = 14002;
 const MODEL_OPENING_SHA256: &str = "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924";
 pub(super) type GenesisTirModel = (Hash64, crate::palw_tir_class_v1::PalwTirClassV1);
 const RELEASE_PROFILE: &str = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9";
+// Same pinned genesis class and economics as 02. Its market starts at the
+// ordinary MAD2 decision, never at committee enrollment. Magic is committed
+// by both the manifest pin and genesis coinbase.
+const FIRST_LISTING_MAGIC: [u8; 8] = *b"MSKPDV09";
 const SHORT_COURT_MAGIC: [u8; 8] = *b"MSKPDV04";
 const MULTI_CLAIM_SHORT_COURT_MAGIC: [u8; 8] = *b"MSKPDV05";
 const ROLLING_COURT_MAGIC: [u8; 8] = *b"MSKPDV07";
@@ -217,6 +221,14 @@ impl GenesisManifest {
         (class.class_id(inventory) == class_id).then_some(self.treasury.as_slice())
     }
 
+    pub(super) fn deferred_listing(&self) -> Option<(Hash64, Hash64)> {
+        if self.magic != FIRST_LISTING_MAGIC {
+            return None;
+        }
+        let (inventory, class) = self.model.as_ref()?;
+        Some((class.class_id(inventory), *inventory))
+    }
+
     pub fn predecessor_id(&self) -> Hash64 {
         self.predecessor.id()
     }
@@ -363,7 +375,7 @@ impl GenesisManifest {
         let mut manifest: Self = borsh::from_slice(terms)?;
         match &manifest.magic {
             b"MSKPDV01" if opening.is_empty() => {}
-            b"MSKPDV02" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
+            b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
                 && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
                 manifest.model = Some(borsh::from_slice(opening)?);
             }
@@ -395,6 +407,9 @@ impl GenesisManifest {
                 }
             }
             _ => return Err(io::Error::other("invalid paid Devnet genesis model opening")),
+        }
+        if manifest.magic == FIRST_LISTING_MAGIC && (manifest.full_daa, manifest.recovery_daa) != (16, 40) {
+            return Err(io::Error::other("unexpected private first-listing calendar"));
         }
         if Some(manifest.suffix) != NETWORK.suffix
             || faster_hex::hex_string(&manifest.release_profile) != RELEASE_PROFILE
@@ -491,7 +506,7 @@ impl GenesisManifest {
 
     pub fn summary(&self) -> io::Result<serde_json::Value> {
         let genesis = self.genesis()?;
-        Ok(serde_json::json!({
+        let mut summary = serde_json::json!({
             "network": NETWORK.to_string(), "manifestSha256": faster_hex::hex_string(&self.pin),
             "genesis": genesis.hash, "utxoCommitment": genesis.utxo_commitment,
             "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
@@ -500,7 +515,11 @@ impl GenesisManifest {
             "deferredAwardProfile": self.magic == *b"MSKPDV03" || self.short_court(),
             "shortCourtProfile": self.short_court(),
             "panelMaxOriginals": self.panel().max_originals
-        }))
+        });
+        if let Some((model, artifact)) = self.deferred_listing() {
+            summary["deferredListing"] = serde_json::json!({"model": model, "artifact": artifact});
+        }
+        Ok(summary)
     }
 }
 

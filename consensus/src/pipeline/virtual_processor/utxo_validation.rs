@@ -3119,6 +3119,9 @@ impl VirtualStateProcessor {
                 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
                 // The autonomous profile installs its markets at activation, even
                 // if no committee has ever enrolled. Enrollment cannot reissue them.
+                // Keep the registered class, but leave its first market to the
+                // normal RegisteredHex64 YES path on the dedicated devnet.
+                let deferred = self.native_redemption_params_v33.paid_devnet_deferred_listing();
                 let genesis_models = if self.native_redemption_params_v33.autonomous_model_governance_at(header.daa_score) {
                     Vec::new()
                 } else { self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
@@ -3126,7 +3129,7 @@ impl VirtualStateProcessor {
                     | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
-                }).collect() };
+                }).filter(|pair| Some(*pair) != deferred).collect() };
                 let Ok(profile) = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(
                     &self.native_redemption_params_v33, state, header.daa_score,
                 ) else { return Ok(None) };

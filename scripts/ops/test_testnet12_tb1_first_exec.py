@@ -61,3 +61,19 @@ class PrivateFirstExec(TestCase):
         self.pool['planned']=[dict(model=model)]
         with self.assertRaises(ValueError):
             read()
+
+    def test_selected_pre_vote_plan_is_not_a_grant(self):
+        from testnet12_tb1_first_exec import observe_proposal
+        model, anchor = '33'*64, '44'*64
+        row = dict(model=model,anchor=anchor,deadlineExclusiveDaa=155,fundedSompi=0)
+        self.pool.update(planned=[row])
+        def read():
+            return observe_proposal(self.native,self.point,[self.reply]*8,model=model,anchor=anchor,deadline=155)
+        result=read()
+        self.assertEqual(result['status'],'planned')
+        self.assertFalse(result['signingAuthorized'] or result['budgetReady'])
+        for bad in ([],[row,row],[dict(row,anchor='11'*64)],[dict(row,deadlineExclusiveDaa=154)],
+                    [dict(row,model='12'*64)],[dict(row,fundedSompi=EXEC_PRICE+1)]):
+            self.pool.update(planned=bad)
+            with self.assertRaises(ValueError):
+                read()

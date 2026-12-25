@@ -123,10 +123,10 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
     retained(root/'economics.json', economics)
     retained(root/'trial.json', canonical(witness))
     retained(root/'genesis-salt', (secrets.token_hex(64)+'\n').encode())
-    pin = genesis.prepare(root, smollm2=True, short_court=False)
+    pin = genesis.prepare(root, smollm2=True, short_court=False, deferred_listing=first_exec_v4)
     path = root/'paid-genesis-v2.borsh'
     manifest = read(path, private=True)
-    require(manifest.startswith(b'MSKPDV02') and sha256(manifest).hexdigest() == pin, 'unexpected genesis manifest')
+    require(manifest.startswith(b'MSKPDV09' if first_exec_v4 else b'MSKPDV02') and sha256(manifest).hexdigest() == pin, 'unexpected genesis manifest')
     profile = ['devnet-1', str(path), pin, str(root/'economics.json')]
     env = environment(root)
     version = subprocess.check_output([build/'bin/misaka', '--version'], cwd=root, env=env, timeout=30, text=True)
@@ -137,6 +137,9 @@ def prepare(root, build, trial_file, activation, base, *, edge_spec=None, first_
                                               cwd=root, env=env, timeout=120))
 
     before = inspect()
+    if first_exec_v4:
+        from testnet12_tb1_edge_model_gate import check_deferred_listing
+        check_deferred_listing(before)
     require(before['build']['sourceCommit'] == artifacts['commit'] and before['bondCount'] == 8
             and before['deferredAwardProfile'] is False and before['recoveryDaa'] == 40,
             'wrong private build or profile')
@@ -178,7 +181,13 @@ def load_session(root, *, launch=False):
     manifest = read(root/'paid-genesis-v2.borsh', private=True)
     pin = sha256(manifest).hexdigest()
     trial = isolated.candidate_trial(doc('trial'))
-    require(manifest.startswith(b'MSKPDV02') and before['build']['sourceCommit'] == cfg['build']['commit']
+    if manifest.startswith(b'MSKPDV09'):
+        from testnet12_tb1_edge_model_gate import check_deferred_listing
+        check_deferred_listing(before)
+        require(after['tb1Generation'].get('firstExecV4Daa') == 142, 'missing private first EXEC activation')
+    else:
+        require(manifest.startswith(b'MSKPDV02') and 'deferredListing' not in before, 'different paid genesis')
+    require(before['build']['sourceCommit'] == cfg['build']['commit']
             and before['bondCount'] == 8 and before['deferredAwardProfile'] is False and trial['service'] == 316
             and sha256(read(root/'economics.json', private=True)).hexdigest() == genesis.RELEASE_PROFILE_SHA256,
             'profile or build changed')

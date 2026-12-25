@@ -21,7 +21,7 @@ BINDING_LIMIT = 8 + 64*3 + 68 + 1 + KEY_WIDTH + 3*64 + 2*4627 + 3*(KEY_WIDTH+462
 
 def roster(manifest, summary, materials):
     """Take owner and operator from each exact genesis bond, never from its proposed worker."""
-    require(type(manifest) is bytes and manifest.startswith(b'MSKPDV02')
+    require(type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09'))
             and summary['network'] == 'devnet-1' and summary['genesis'] != tb.GENESIS
             and summary['manifestSha256'] == sha256(manifest).hexdigest()
             and summary['bondCount'] == 8 and summary['shortCourtProfile'] is False
@@ -205,7 +205,7 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
     The caller must check the same current UTXO on every observer and check other
     reservations. Neither draft authorizes spending before native admission.
     """
-    require(type(bond) is int and 0 <= bond < 8 and manifest.startswith(b'MSKPDV02')
+    require(type(bond) is int and 0 <= bond < 8 and manifest.startswith((b'MSKPDV02', b'MSKPDV09'))
             and sha256(manifest).hexdigest() == installed['manifestSha256']
             and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['bondCount'] == 8 and installed['shortCourtProfile'] is False
@@ -376,7 +376,7 @@ def intact_premine(manifest, installed, rows):
     Do not use this predicate to decide whether to replay a payment. After any
     accepted spending the original outpoints must be reconciled with receipts.
     """
-    require(type(manifest) is bytes and manifest.startswith(b'MSKPDV02')
+    require(type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09'))
             and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
             and installed['bondCount'] == 8 and sha256(manifest).hexdigest() == installed['manifestSha256']
@@ -425,7 +425,7 @@ def _observe_cut(peers, manifest, installed, inspect):
     from paid_devnet_resume import read_view
     require(len(peers) == 4 and len({id(p) for p in peers}) == 4 and installed['network'] == 'devnet-1'
             and installed['genesis'] != tb.GENESIS and installed['build']['privateIntegrationConfig'] is True
-            and installed['manifestSha256'] == sha256(manifest).hexdigest() and manifest.startswith(b'MSKPDV02'),
+            and installed['manifestSha256'] == sha256(manifest).hexdigest() and manifest.startswith((b'MSKPDV02', b'MSKPDV09')),
             'expected four private observers on one isolated manifest')
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
     require(tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex() == installed['predecessorPlan'],

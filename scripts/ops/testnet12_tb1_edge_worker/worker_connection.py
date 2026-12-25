@@ -67,7 +67,7 @@ def _check_source(static, manifest, raw, launch, p):
     source = static['source']
     genesis = c['genesis']
     require(type(raw) is bytes and same(parse(raw), plan) and sha256(raw).hexdigest() == c['approvedPlanSha256']
-            and type(manifest) is bytes and manifest.startswith(b'MSKPDV02')
+            and type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09'))
             and sha256(manifest).hexdigest() == n['manifestSha256'] == c['profile'][2]
             == plan['manifestSha256'] == p['manifestSha256']
             and digest64(genesis) and genesis == n['genesis'] == launch['genesis'] == source['genesis']

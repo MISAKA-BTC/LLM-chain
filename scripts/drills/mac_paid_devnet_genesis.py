@@ -82,7 +82,9 @@ def smollm2_opening():
             + layout + bytes.fromhex(candidate["tokenizerId"]))
 
 
-def prepare(state, smollm2=False, short_court=False):
+def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False):
+    if deferred_listing and (not smollm2 or short_court):
+        raise ValueError("deferred listing requires the ordinary SmolLM2 devnet")
     custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
     if not all(d.is_dir() for d in custody):
         raise ValueError("expected four existing seat custody directories")
@@ -113,7 +115,7 @@ def prepare(state, smollm2=False, short_court=False):
         opening = smollm2_opening()
         if len(opening) != 14002 or hashlib.sha256(opening).hexdigest() != "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924":
             raise ValueError("unexpected SmolLM2-1.7B genesis class opening")
-        manifest = b"MSKPDV02" + struct.pack("<IQQ", 1, 16, 40) + terms + opening
+        manifest = (b"MSKPDV09" if deferred_listing else b"MSKPDV02") + struct.pack("<IQQ", 1, 16, 40) + terms + opening
         path = state / "paid-genesis-v2.borsh"
         if short_court:
             manifest = b"MSKPDV04" + manifest[8:]

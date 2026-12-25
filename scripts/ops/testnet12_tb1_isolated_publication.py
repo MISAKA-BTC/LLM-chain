@@ -215,7 +215,7 @@ def _observe(peers, manifest, installed, generation, proposal, purpose, joint_tx
     require(len(peers) == len({id(peer) for peer in peers}) == 4 and purpose in PURPOSES
             and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
-            and manifest.startswith(b'MSKPDV02') and sha256(manifest).hexdigest() == installed['manifestSha256'],
+            and manifest.startswith((b'MSKPDV02', b'MSKPDV09')) and sha256(manifest).hexdigest() == installed['manifestSha256'],
             'expected four private observers on the installed manifest')
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
     require(len(plan) == PLAN_LEN and tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex()
