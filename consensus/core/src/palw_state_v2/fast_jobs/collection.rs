@@ -132,7 +132,7 @@ fn assemble(
 pub(super) fn validate_queue(state: &PalwChainStateV2, queue: &FrozenCycleQueueV1) -> io::Result<()> {
     let lease = state.fast_cycle_lease(queue.lease)?.ok_or_else(|| invalid("frozen queue lost its accepted lease"))?;
     let rows = state.fast_cycle_collected_offers(queue.lease, queue.cycle_sequence)?;
-    let cut = lease.lease.phases.absolute(lease.profile.cycle_start(queue.cycle_sequence).map_err(invalid)?).map_err(invalid)?[0];
+    let cut = lease.lease.intake_cut(&lease.profile, queue.cycle_sequence).map_err(invalid)?;
     if rows.is_empty()
         || rows.len() as u64 > lease.profile.max_jobs_per_cycle
         || queue.accepted_clock_ms < cut
@@ -172,7 +172,7 @@ pub(in crate::palw_state_v2) fn freeze_due(
         }
         let lease = builder.state.fast_cycle_lease(lease_id).map_err(|_| INVALID)?.ok_or(INVALID)?;
         let clock = lease.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
-        let cut = lease.lease.phases.absolute(lease.profile.cycle_start(sequence).map_err(|_| INVALID)?).map_err(|_| INVALID)?[0];
+        let cut = lease.lease.intake_cut(&lease.profile, sequence).map_err(|_| INVALID)?;
         if clock.0 < cut {
             continue;
         }

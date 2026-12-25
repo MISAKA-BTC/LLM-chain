@@ -308,3 +308,71 @@ fn unsigned_preflight_counts_the_same_held_court_charge_as_the_fold() {
     state.court_sessions.remove(&session);
     assert_eq!(unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap(), before);
 }
+
+#[test]
+fn independent_round_intake_and_consent_never_alias_legacy() {
+    use crate::palw_fast_final600::cycle::CyclePlanV1;
+    let (_, _, verified, _) = fixture();
+    let profile = verified.receipt.profile;
+    let old = *verified.lease();
+    let mut lease = old;
+    lease.version = CycleLeaseV1::INDEPENDENT;
+    assert!(lease.validate(&profile).is_err());
+    lease.seal_intents();
+    lease.validate(&profile).unwrap();
+    assert_ne!(lease.owner_domain(), old.owner_domain());
+    assert_ne!(lease.worker_domain(), old.worker_domain());
+    assert_ne!(lease.id(), old.id());
+    let cut = lease.intake_cut(&profile, 2).unwrap();
+    for (t, expected) in [(cut - 1, 2), (cut, 3), (cut + 1, 3)] {
+        assert_eq!(CycleLeaseV1::intake_sequence(&profile, ConsensusTimeMs(t)), Ok(expected));
+    }
+    assert!(CycleLeaseV1::intake_sequence(&profile, ConsensusTimeMs(profile.origin_ms - 1)).is_err());
+    assert!(CycleLeaseV1::intake_sequence(&profile, ConsensusTimeMs(u64::MAX)).is_err());
+    let plan = CyclePlanV1::independent(&lease, 2).unwrap();
+    let refs = plan.round_refs(&lease, &profile).unwrap();
+    assert_ne!(refs[0].id(), refs[1].id());
+    assert!(plan.round_refs(&old, &profile).is_err());
+    assert!(CyclePlanV1 { source_anchor: h(999), ..plan }.round_refs(&lease, &profile).is_err());
+    assert!(CyclePlanV1::independent(&lease, 3).is_err());
+    let other = CycleLeaseV1 { role_assignment: h(999), ..old };
+    assert!(!old.conflicts(&other));
+    assert!(lease.conflicts(&other) && other.conflicts(&lease));
+    assert!(!lease.conflicts(&CycleLeaseV1 { first_sequence: 3, end_sequence_exclusive: 4, ..other }));
+}
+
+#[test]
+fn independent_round_prepares_without_jobs_skips_missed_cycles_and_reverts() {
+    use super::super::fast_vss;
+    use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+    let (p, parent, mut verified, extras) = fixture();
+    let profile = verified.receipt.profile;
+    let lease = &mut verified.receipt.lease;
+    lease.version = CycleLeaseV1::INDEPENDENT;
+    lease.end_sequence_exclusive = 104;
+    lease.coverage_until_ms = profile.cycle_start(103).unwrap() + PAYLOAD_EXPIRE_MS;
+    lease.resources.0[5] = 4_000_000;
+    verified.available.0[5] = 5_000_000;
+    lease.seal_intents();
+    let id = lease.id();
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    bind(&mut b, &point(121, 121), &verified).unwrap();
+    let (prior, _) = finish(b, point(121, 121), 0);
+    let mut b = TransitionBuilder::new(&prior, &p, false, false, false, false, &extras);
+    let elapsed = 101 * EXECUTION_CYCLE_MS + 10;
+    fast_vss::advance(&mut b, &point(122, 122), elapsed).unwrap();
+    let (after, delta) = finish(b, point(122, 122), elapsed);
+    assert!(after.fast_cycle_queue(id, 103).unwrap().is_none());
+    assert!(after.fast_vss_plan(id, 102).unwrap().is_none());
+    let (plan, refs) = after.fast_vss_plan(id, 103).unwrap().unwrap();
+    assert_eq!(plan.cycle_sequence, 103);
+    assert_eq!(after.fast_vss_active().unwrap().len(), 1);
+    for round in refs { assert!(after.fast_vss_freeze(round.id()).unwrap().is_none()); }
+    assert!(!after.fast_job_window(&verified.receipt, 103,
+        ConsensusTimeMs(profile.cycle_start(103).unwrap() - 100_000), 123, 123).unwrap());
+    assert!(retained_stock(&after, id).unwrap() > retained_stock(&prior, id).unwrap());
+    fast_vss::validate_restored_state(&after).unwrap();
+    let replay = apply_delta_v2(&prior, &delta, &p).unwrap();
+    assert_eq!(replay.state_root(), after.state_root());
+    assert_eq!(revert_delta_v2(&replay, &delta, &p).unwrap().state_root(), prior.state_root());
+}

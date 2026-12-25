@@ -97,6 +97,39 @@ pub struct CycleLeaseV1 {
 }
 
 impl CycleLeaseV1 {
+    pub const INDEPENDENT: u16 = 2;
+
+    pub fn independent(&self) -> bool { self.version == Self::INDEPENDENT }
+
+    pub fn owner_domain(&self) -> &'static [u8] {
+        if self.independent() { b"MISAKA/PALW/TB1/independent/owner/v2" } else { OWNER_DOMAIN }
+    }
+    pub fn worker_domain(&self) -> &'static [u8] {
+        if self.independent() { b"MISAKA/PALW/TB1/independent/worker/v2" } else { WORKER_DOMAIN }
+    }
+
+    /// For sequence n the intake closes 60s before EXEC. The last minute
+    /// belongs to n+1, even when neither of its dealers has finished yet.
+    pub fn intake_cut(&self, profile: &FastFinalProfileV1, n: u64) -> Result<u64, &'static str> {
+        let start = profile.cycle_start(n)?;
+        if self.independent() { start.checked_sub(60_000).ok_or("independent intake underflow") }
+        else { Ok(self.phases.absolute(start)?[0]) }
+    }
+
+    pub fn intake_sequence(profile: &FastFinalProfileV1, clock: ConsensusTimeMs) -> Result<u64, &'static str> {
+        let current = profile.cycle_at(clock).ok_or("intake before origin")?;
+        let next = current.checked_add(1).ok_or("intake sequence overflow")?;
+        let cut = profile.cycle_start(next)?.checked_sub(60_000).ok_or("intake underflow")?;
+        let n = next.checked_add(u64::from(clock.0 >= cut)).ok_or("intake overflow")?;
+        profile.cycle_start(n)?;
+        Ok(n)
+    }
+
+    pub fn conflicts(&self, other: &Self) -> bool {
+        (self.independent() || other.independent() || self.role_assignment == other.role_assignment)
+            && self.first_sequence < other.end_sequence_exclusive && other.first_sequence < self.end_sequence_exclusive
+    }
+
     pub const WIRE_BYTES: usize = 2 + 10 * 64 + 7 * 8 + 6 * 8 + 6 * 8;
     pub const SIGNED_BYTES: usize = LEASE_TAG.len() + Self::WIRE_BYTES;
     pub const PAYLOAD_BYTES: usize = Self::SIGNED_BYTES + 8 * crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
@@ -145,7 +178,8 @@ impl CycleLeaseV1 {
             .ok_or("cycle lease is empty or unbounded")?;
         let last = self.first_sequence.checked_add(count - 1).ok_or("cycle lease range overflow")?;
         let last_start = profile.cycle_start(last)?;
-        if self.version != 1
+        if (self.version != 1 && !self.independent())
+            || (self.independent() && (profile.review.is_none() || self.phases != PreparationPhasesV1::CANDIDATE))
             || self.profile != profile.id()
             || self.network != profile.network
             || [self.source_anchor, self.role_assignment, self.funding_intent, self.capacity_reservation].contains(&Hash64::default())
@@ -284,7 +318,7 @@ pub fn verify_consent(
         }
         let owner_key: [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN] =
             bond.pubkey.as_slice().try_into().map_err(|_| invalid("invalid ML-DSA-87 owner key"))?;
-        for (key, domain, proof_index) in [(owner_key, OWNER_DOMAIN, seat * 2), (binding.signing_key, WORKER_DOMAIN, seat * 2 + 1)] {
+        for (key, domain, proof_index) in [(owner_key, lease.owner_domain(), seat * 2), (binding.signing_key, lease.worker_domain(), seat * 2 + 1)] {
             let raw: [u8; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN] = proofs
                 [proof_index * signature_bytes..(proof_index + 1) * signature_bytes]
                 .try_into()
@@ -309,9 +343,28 @@ pub struct CyclePlanV1 {
 }
 
 impl CyclePlanV1 {
+    pub const INDEPENDENT: u16 = 3;
+
+    pub fn is_execution(&self) -> bool { matches!(self.version, 1 | Self::INDEPENDENT) }
+
+    /// This subprofile is signed by the lease version and its base profile.
+    /// registration_set here commits the duty, never the later consumer set.
+    pub fn independent(lease: &CycleLeaseV1, n: u64) -> Result<Self, &'static str> {
+        if !lease.independent() || !lease.admits_sequence(n) { return Err("outside independent duty"); }
+        let id = lease.id();
+        let context = |purpose: &[u8]| Hash64::from_bytes(Sha3_512::new()
+            .chain_update(b"MISAKA/PALW/TB1/independent/profile/v2")
+            .chain_update(lease.profile.as_byte_slice()).chain_update(id.as_byte_slice())
+            .chain_update(n.to_le_bytes()).chain_update(purpose).finalize().into());
+        Ok(Self { version: Self::INDEPENDENT, lease: id, cycle_sequence: n, source_anchor: lease.source_anchor,
+            registration_set: context(b"duty"), exec_context: context(b"EXEC"), panel_context: context(b"PANEL") })
+    }
+
+
     pub fn round_refs(&self, lease: &CycleLeaseV1, profile: &FastFinalProfileV1) -> Result<[ExecutionRoundRefV2; 2], &'static str> {
         lease.validate(profile)?;
-        if self.version != 1
+        let expected = if lease.independent() { Self::independent(lease, self.cycle_sequence)? } else { Self { version: 1, ..*self } };
+        if *self != expected
             || self.lease != lease.id()
             || !lease.admits_sequence(self.cycle_sequence)
             || [self.source_anchor, self.registration_set, self.exec_context, self.panel_context].contains(&Hash64::default())

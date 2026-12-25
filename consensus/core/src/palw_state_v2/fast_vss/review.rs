@@ -31,20 +31,28 @@ impl PalwChainStateV2 {
         if self.fast_vss_review_scope(scope.cycle_id())? != Some(scope) {
             return Ok(None);
         }
-        let Some(row) = self.fast_vss_cycle(scope.cycle_id())? else {
+        let lease = self.fast_cycle_lease(scope.lease)?.ok_or_else(|| invalid("review lost lease"))?;
+        let reserved = lease.lease.independent() && role == ReviewRoleV1::G14;
+        let id = if reserved { cycle_id(scope.lease, scope.cycle_sequence) } else { scope.cycle_id() };
+        let purpose = if reserved { 1 } else { role.index() };
+        let Some(row) = self.fast_vss_cycle(id)? else {
             return Err(invalid("review randomness scope lost native preparation"));
         };
-        let round = row.round_refs(self)?[role.index()];
+        let round = row.round_refs(self)?[purpose];
         let Some(certificate) = self.fast_vss_certificate(round.id())? else { return Ok(None) };
         let freeze = self.fast_vss_freeze(round.id())?
             .ok_or_else(|| invalid("review certificate lost its native candidate freeze"))?;
-        if certificate.cycle != scope.cycle_id() || certificate.round != round.id()
-            || usize::from(certificate.purpose) != role.index()
+        if reserved && independent_panel(self, &row, &freeze)? != scope {
+            return Err(invalid("reserved PANEL does not bind this Original"));
+        }
+        if certificate.cycle != id || certificate.round != round.id()
+            || usize::from(certificate.purpose) != purpose
             || certificate.freeze != freeze.freeze
             || freeze.consumer_root != scope.candidate_set
             || certificate.accepted.blue_score <= scope.frozen_at.blue_score
             || certificate.accepted.daa_score >= scope.original_deadline_daa
-            || certificate.accepted.clock_ms > scope.bounds().map_err(invalid)?[8]
+            || certificate.accepted.clock_ms >= scope.original_deadline_ms
+            || (!reserved && certificate.accepted.clock_ms > scope.bounds().map_err(invalid)?[8])
         {
             return Err(invalid("review certificate is not independently accepted after the fixed snapshot"));
         }
@@ -114,6 +122,9 @@ pub(super) fn initialize_due(
         // Charge every scope, round pointer, state and packet to the original
         // lease's actual stock; a second review receives no new resource grant.
         transition::write(builder, scope.lease, key(SCOPE, id), Some(&scope))?;
+        if lease.lease.independent() {
+            release::freeze_reserved_panel(builder, &scope, point, clock)?;
+        }
         let mut row = CycleVssStateV1 {
             plan: scope.plan(), profile: lease.profile, initialized: PhaseCutV1::at(point, clock),
             cuts: [None; 5], outcome: None, reclaimed_at: None,
@@ -149,6 +160,10 @@ pub(super) fn freeze_due(
         return Ok(());
     }
     for (purpose, round) in row.round_refs(&builder.state).map_err(|_| INVALID)?.iter().enumerate() {
+        // Minimal GateC remains independently bound to the Original. There is
+        // no post-Original substitute for a missed preassigned G14 draw.
+        if purpose == 0 && builder.state.fast_cycle_lease(scope.lease).map_err(|_| INVALID)?
+            .ok_or(INVALID)?.lease.independent() { continue; }
         if builder.state.fast_vss_freeze(round.id()).map_err(|_| INVALID)?.is_some() { continue }
         let mut freeze = FastRoundFreezeReceiptV1 {
             cycle: row.id(), purpose: purpose as u8, round: round.id(),
@@ -163,4 +178,30 @@ pub(super) fn freeze_due(
         release::bind_review_freeze(builder, point, freeze)?;
     }
     Ok(())
+}
+
+/// Reconstruct from retained payment, never a worker-provided claim or
+/// whatever happens to be first in the current pending-review list.
+pub(super) fn independent_panel(
+    state: &PalwChainStateV2, row: &CycleVssStateV1, freeze: &FastRoundFreezeReceiptV1,
+) -> io::Result<ReviewRandomnessScopeV1> {
+    let queue = state.fast_cycle_queue(row.plan.lease, row.plan.cycle_sequence)?
+        .ok_or_else(|| invalid("reserved PANEL lacks a frozen Job"))?;
+    let [id] = queue.inner_offer_ids.as_slice() else { return Err(invalid("ambiguous PANEL consumer")) };
+    let job = state.fast_cycle_offer(*id)?.ok_or_else(|| invalid("missing PANEL Job"))?;
+    let tx = job.original_fee_paid.ok_or_else(|| invalid("unpaid PANEL Original"))?;
+    let paid = state.fast_job_original_payment(tx)?.ok_or_else(|| invalid("missing Original payment"))?;
+    let scope = derive_scope(state, paid.claim())?.ok_or_else(|| invalid("PANEL requires signed Original"))?;
+    let set = state.minimal_review_candidate_set(scope.claim)?.ok_or_else(|| invalid("missing candidates"))?;
+    if row.plan.version != CyclePlanV1::INDEPENDENT || freeze.purpose != 1 || freeze.cycle != row.id()
+        || freeze.round != row.round_refs(state)?[1].id()
+        || paid.offer() != *id || scope.offer != *id || scope.lease != row.plan.lease
+        || scope.cycle_sequence != row.plan.cycle_sequence
+        || !state.fast_job_original_payment_matches(*id, scope.claim)?
+        || state.fast_vss_review_scope(scope.cycle_id())? != Some(scope)
+        || freeze.consumer_root != scope.candidate_set || freeze.policy_root != set.policy.id()
+        || freeze.close.blue_score <= scope.frozen_at.blue_score || freeze.close.clock_ms < scope.frozen_clock_ms
+        || freeze.close.daa_score >= scope.original_deadline_daa || freeze.close.clock_ms >= scope.original_deadline_ms
+    { return Err(invalid("PANEL changes Original, candidates, assignment or deadline")); }
+    Ok(scope)
 }

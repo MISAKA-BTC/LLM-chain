@@ -221,7 +221,7 @@ pub struct SignedCycleWorkerPolicyV1 {
 impl CycleLeasePolicyTermsV1 {
     pub fn check_finite(&self)->io::Result<()> {
         const CONSENT:u64=CycleLeaseV1::WIRE_BYTES as u64+1+2*4627;
-        if self.version!=1||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
+        if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
             ||self.not_before_daa>=self.expires_daa||self.expires_daa>self.drain_until_daa||self.drain_until_daa==u64::MAX
             ||self.first_sequence>=self.end_sequence_exclusive||self.end_sequence_exclusive==u64::MAX
             ||self.cycles_per_lease==0||self.cycles_per_lease>kaspa_consensus_core::palw_fast_final600::cycle::MAX_LEASE_CYCLES
@@ -289,7 +289,7 @@ impl JobTemplateV2 {
             if assignment == epoch.assignment && epoch.authority_id == Some(authority) {
                 let mut selected = None;
                 for lease in state.fast_cycle_leases()? {
-                    if lease.profile.id() != self.base.profile || lease.closed()
+                    if lease.lease.version != initial.lease.version || lease.profile.id() != self.base.profile || lease.closed()
                         || lease.lease.role_assignment != assignment || lease.lease.role_epoch != epoch.epoch_number
                         || !lease.lease.admits_sequence(sequence) { continue; }
                     if generation == 0 && lease.id() != self.base.lease { continue; }
@@ -416,7 +416,7 @@ impl CycleLeasePolicyTermsV1 {
             .ok_or_else(||bad("lease sequence overflow"))?.max(self.first_sequence);
         let end=first.checked_add(self.cycles_per_lease).ok_or_else(||bad("lease cycle range overflow"))?.min(self.end_sequence_exclusive);
         if first>=end{return Ok(None)}
-        let mut lease=CycleLeaseV1{version:1,network:profile.network,profile:profile.id(),source_anchor:source.source_anchor,
+        let mut lease=CycleLeaseV1{version:self.version,network:profile.network,profile:profile.id(),source_anchor:source.source_anchor,
             role_assignment:source.role_assignment,role_epoch:source.role_epoch,first_sequence:first,end_sequence_exclusive:end,
             operational_keys:source.operational_keys,funding_intent:Default::default(),capacity_reservation:Default::default(),
             resources:self.resources,per_seat_exposure_sompi:self.per_seat_exposure_sompi,phases:self.phases,

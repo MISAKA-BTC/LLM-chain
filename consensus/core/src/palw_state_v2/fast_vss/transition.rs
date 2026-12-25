@@ -84,6 +84,12 @@ pub(super) fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, poin
     });
     Ok(())
 }
+// Both purpose streams, including per-packet native framing, Ready, fixed
+// receipts and retained phase cuts. Existing Court holds are unavailable.
+fn independent_stock_floor() -> u64 {
+    2 * (crypto::MAX_PUBLIC_RECORDS as u64 + 4) * (crypto::MAX_PUBLIC_PACKET_BYTES.max(crypto::READY_PACKET_BYTES) as u64 + 1024) + 65_536
+}
+
 fn initialize(
     builder: &mut TransitionBuilder<'_>,
     point: PalwBlockContextV2,
@@ -93,7 +99,8 @@ fn initialize(
 ) -> Result<(), PalwStateV2Error> {
     let id = cycle_id(lease, sequence);
     if builder.state.fast_vss_cycle(id).map_err(|_| INVALID)?.is_some()
-        || builder.state.fast_cycle_queue(lease, sequence).map_err(|_| INVALID)?.is_none()
+        || (builder.state.fast_cycle_queue(lease, sequence).map_err(|_| INVALID)?.is_none()
+            && !builder.state.fast_cycle_lease(lease).map_err(|_| INVALID)?.ok_or(INVALID)?.lease.independent())
     {
         return Ok(());
     }
@@ -191,12 +198,31 @@ pub(in crate::palw_state_v2) fn advance(
     elapsed_ms: u64,
 ) -> Result<(), PalwStateV2Error> {
     super::super::fast_jobs::freeze_due(builder, point, elapsed_ms)?;
+    // Jump directly to the one exchange window that can start now. Prior
+    // windows already in flight advance below, even if this one cannot start.
+    for duty in builder.state.fast_cycle_leases().map_err(|_| INVALID)? {
+        if !duty.lease.independent() || duty.closed()
+            || point.daa_score >= duty.lease.original_service_until_exclusive_daa { continue; }
+        let clock = duty.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
+        let Some(n) = duty.profile.cycle_at(clock)
+            .and_then(|k| k.checked_add(crate::palw_fast_final600::PREPARED_CYCLES_AHEAD))
+            .filter(|&n| duty.lease.admits_sequence(n)) else { continue; };
+        let start = duty.profile.cycle_start(n).map_err(|_| INVALID)?;
+        let bounds = duty.lease.phases.absolute(start).map_err(|_| INVALID)?;
+        if !(bounds[0]..=bounds[1]).contains(&clock.0)
+            || builder.state.fast_vss_cycle(cycle_id(duty.id(), n)).map_err(|_| INVALID)?.is_some()
+            || builder.state.fast_vss_active().map_err(|_| INVALID)?.len() >= 256
+            || super::super::fast_cycle::available_retained_stock(&builder.state, duty.id()).map_err(|_| INVALID)?
+                < independent_stock_floor() { continue; }
+        initialize(builder, *point, clock, duty.id(), n)?;
+    }
     let jobs = builder.state.fast_cycle_pending_jobs().map_err(|_| INVALID)?;
     for job in jobs {
         if !matches!(job.phase, super::super::fast_jobs::JobPhaseV1::Queued) {
             continue;
         }
         let lease = builder.state.fast_cycle_lease(job.offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if lease.lease.independent() { continue; }
         let clock = lease.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
         initialize(builder, *point, clock, job.offer.lease, job.offer.cycle_sequence)?;
     }

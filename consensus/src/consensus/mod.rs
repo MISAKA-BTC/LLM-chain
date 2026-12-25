@@ -2914,7 +2914,7 @@ impl ConsensusApi for Consensus {
         self.with_gc2_candidate_clock(tip, |_,daa| {
             self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
                 let Some(row)=state.fast_vss_cycle(cycle)? else{return Ok(None)};
-                if row.plan.version!=1 || row.ready().is_none() || state.fast_exec_close_for_cycle(cycle)?.is_some(){return Ok(None)}
+                if !row.plan.is_execution() || state.fast_cycle_queue(row.plan.lease,row.plan.cycle_sequence)?.is_none() || row.ready().is_none() || state.fast_exec_close_for_cycle(cycle)?.is_some(){return Ok(None)}
                 let now=kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(
                     &self.config.params,self,state,&row.profile)?;
                 if now.0>=row.profile.cycle_start(row.plan.cycle_sequence).map_err(std::io::Error::other)?{return Ok(None)}

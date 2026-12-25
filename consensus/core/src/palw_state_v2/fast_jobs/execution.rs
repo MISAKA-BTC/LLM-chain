@@ -77,7 +77,7 @@ fn terms(state: &PalwChainStateV2, cycle: &CycleVssStateV1, offer: &JobOfferV1) 
         origin_ms:cycle.profile.origin_ms, cycle_sequence:offer.cycle_sequence,
         cycle_start_ms:cycle.profile.cycle_start(offer.cycle_sequence).map_err(invalid)?,
         role_assignment:lease.lease.role_assignment, role_epoch:lease.lease.role_epoch,
-        exec_round:rounds[0].id(),panel_round:rounds[1].id(),source_anchor:queue.source_anchor,
+        exec_round:rounds[0].id(),panel_round:rounds[1].id(),source_anchor:cycle.plan.source_anchor,
         registration_set:queue.registration_set,funding_reservation:offer.reward_reservation(),
         resource_envelope:offer.job.gc2.resource_envelope,job_class:offer.job.class_id,
         max_payload_bytes:cycle.profile.max_payload_bytes,court_policy:cycle.profile.court.id() };
@@ -90,7 +90,7 @@ fn build(
 ) -> io::Result<(ExecCloseV2,Vec<Vec<u8>>)> {
     let cycle = state.fast_vss_cycle(cycle_id)?.ok_or_else(||invalid("unknown EXEC cycle"))?;
     let ready = cycle.ready().ok_or_else(||invalid("EXEC requires prior joint Ready"))?;
-    if cycle.plan.version != 1 || cycle.reclaimed_at.is_some() || cycle.profile.review.is_none()
+    if !cycle.plan.is_execution() || cycle.reclaimed_at.is_some() || cycle.profile.review.is_none()
         || state.last_point().is_none_or(|p|p.block!=parent)
         || params.palw_fast_final600_at(close_daa)!=Some(cycle.profile) {
         return Err(invalid("new EXEC scope or active profile differs"));
@@ -100,8 +100,10 @@ fn build(
     let mut rows=Vec::new(); let mut programs=std::collections::BTreeMap::new();
     for id in queue.inner_offer_ids {
         let accepted = state.fast_cycle_offer(id)?.ok_or_else(||invalid("EXEC job missing"))?;
-        if !matches!(accepted.phase,JobPhaseV1::Queued) || accepted.accepted.blue_score >= ready.accepted.blue_score {
-            return Err(invalid("EXEC reuses a job or job was not before Ready"));
+        if !matches!(accepted.phase,JobPhaseV1::Queued) || (if cycle.plan.version == 1 {
+            accepted.accepted.blue_score >= ready.accepted.blue_score
+        } else { accepted.accepted.blue_score <= ready.accepted.blue_score }) {
+            return Err(invalid("EXEC Job order conflicts with its Ready contract"));
         }
         let offer=&accepted.offer;
         state.verify_retained_fast_job_economics(&offer.job,offer.source_anchor,accepted.accepted,&cycle.profile)?;
@@ -414,7 +416,7 @@ fn validate_close(state:&PalwChainStateV2,r:&AcceptedExecCloseV2)->io::Result<()
     let ready=cycle.ready().ok_or_else(||invalid("EXEC receipt lost actual Ready"))?;
     let freeze=state.fast_vss_freeze(r.close.round)?.ok_or_else(||invalid("EXEC receipt lost native freeze"))?;
     let queue=state.fast_cycle_queue(r.lease,cycle.plan.cycle_sequence)?.ok_or_else(||invalid("EXEC lost frozen collection"))?;
-    if cycle.plan.version!=1||cycle.plan.lease!=r.lease||ready.accepted.block!=r.ready
+    if !cycle.plan.is_execution()||cycle.plan.lease!=r.lease||ready.accepted.block!=r.ready
         || r.accepted.blue_score<=ready.accepted.blue_score||r.clock_ms<ready.accepted.clock_ms
         || freeze.close.block!=r.accepted.block||freeze.freeze!=r.freeze||freeze.consumer_root!=r.close.consumer_root()
         || freeze.policy_root!=cycle.profile.id()||freeze.selected_parent!=r.close.parent
