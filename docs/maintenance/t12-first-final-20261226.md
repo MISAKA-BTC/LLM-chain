@@ -123,3 +123,43 @@ sh "$e/recheck.sh" | cmp - "$e/check.json"
 公開T12の4台は04時44分27秒JST、Blue 138588、DAA 35851で親と状態が一致。対象モデル認可済み。初回復旧未成立、149,050,629,559 sompi・534,349単位不足。通常先行枠の下限DAA 36051は開始日時を確定しない。公開G1具体値未採択。証跡は `../evidence/resume9/public14/clock.json`。Agent GraphのAPIは既存要求がキーチェーン認証待ち。今回の公開可能な抜粋はプレビューに留めた。
 
 P0-1は独立回の有償実動に必要な基底P2・bootstrap・MinimalGC2の採択と4席同意が未成立。P0-2は全世代失効・署名者の再開・実reorgが未実証。P0-3は署名付き通常受付で全原資と容量を競合させる試験、実際の書込中断、片方だけの障害からの継続が残る。今回の互換検査を独立回での新規Final、連続運転、独立監査の合格には含めない。
+
+## 初回の全21入力と解放済み検証費の再読（2026-12-26 JST）
+
+[RFC-0012 §3.6](../rfc/0012-bonds-budgets-and-slashing.md#atomic-job-reservation)の未支出入力と[初回条件5・7・8](../rfc/0020-devnet-release-and-migration.md#first-job-final)を検査。次の二つの結果は契約と検査境界が異なる。
+
+### 独立回の隔離版
+
+実装 `19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9`。[検証費とOriginalの所有者](../../consensus/core/src/palw_state_v2/minimal_review_fee/ownership.rs)を両索引で照合する。解放済みの旧行を現行拘束の不在と解釈したため、未支出額を後続が拘束するとOriginalの再読は失敗し、検証費は旧行が先に現行索引を消す順序で失敗した。旧条件式の最小再現は `reproduce.py` と `before.log`。署名済み実台帳での旧版障害を観測したものではない。
+
+- 事前検査と通常のbind直前で両用途の競合を検査。再読は、独立回が関与する再拘束のときだけ、先行解放の時点、元の経過時計、額・支払者、後続の現保有者を要求する。旧役務・支払済み額の再利用権を作らない。
+- [試験](../../consensus/core/src/palw_state_v2/minimal_review_fee/ownership/tests.rs)はJob本体と親の設定を組み立て、実際の検証費prepare_reserve、bind_reserve、sweep、保存状態検査を通す。片方の原資不足、先行拘束と追加入力の不変性、両用途の交差、元期限の等号、索引欠損、Job ID両順の保存再読を検査。Original側の解放は試験入力。完全署名済みの通常受付、プロセス強制終了、実reorgは未実証。
+- Rust通常603件、ROLE・復旧143件、保存した公開設定6件、first13世代設定1件、独立回フィルタ18件のうち重複外1件で固有754件合格。通常フィルタで除外された2件は対応する固定資料で別実行。CLIは未署名17件。Mac arm64の隔離dev・EVM・private-integration-clockでビルド終了0。ノードSHA256 `12760ed8b011493eedc8d9507682c833907643a85968eeb308483f0fe8d3e04e`、CLI `d10cdfbbe8f08f3409d0fef05a2f41f6400b6bbf8bc212befd4356abd97cddb2`、両方とも上記実装版を内蔵。ビルド中の観測最小空き18,015,354,880 B。
+
+### 標準G14のfirst13を同じ選択点で再読
+
+観測コード `589e1cf8f0ab9d4ad4e4876e9f8cd7e627a3f3fd`。元のMSKPDV09、Claim、genesis、Final保存点、Blue 580、DAA 289を維持。新実行物で8台を個別復元、別試行で1台から3台へ同期し、計12観測が旧版と一致。6保存点と受理記録の変異40件、互換性の変異8件を再検査。
+
+アドレス集合には受賞用3件の宛先が含まれないため、[全入力検査](../../scripts/ops/testnet12_tb1_first_balances.py)を追加。停止済み原本から4台を再度個別に起動し、各台で同じ選択先と取込世代を照会の前後で確認。各台1回の getPalwAcceptanceReads で21件すべてを取得した。使用分は保存点が固定した各段階の受理済み取引と入力集合が一致し、未使用分は準備時の4台の観測と金額、script、受理DAA、coinbase区分が一致した。
+
+| 用途 | 使用件数 | 未使用件数 | 未使用額 sompi |
+| --- | ---: | ---: | ---: |
+| EXEC・Original・PANEL・G14・Final | 5＋4＋1＋3＋3 | 0 | 0 |
+| 受賞用 | 0 | 3 | 1,249,875,000 |
+| 供給者応答用 | 0 | 2 | 10,000,000,000 |
+| 合計 | 16 | 5 | 11,249,875,000 |
+
+これは初回Final時点の入力保全の検査。未使用額を支払済み報酬、自由に使える予算、後継Jobへの承認と解釈しない。新規署名・採掘なし。全台終了0、時計と原DB不変。対象Python22件、実観測を変更した支出有無84件と金額・script・受理DAA各20件の計144件を全拒否。
+
+### 保存証跡と残件
+
+`../evidence/resume9/atomic17/` の127件の目録SHA256は `f3e95851714ce27d27015e73c55dfa33f06dc1d4616a1fbc0fb09ca35ab6edee`。LLMarketのルートから実行する。
+
+```sh
+e=../evidence/resume9/atomic17
+(cd "$e" && shasum -a 256 -c proof.sha256)
+sh "$e/check-balance.sh" | cmp - "$e/balance.json"
+python3 -B "$e/verify-results.py"
+```
+
+05時21分52秒JSTの公開T12は4台がBlue 138616・DAA 35865に一致。対象モデル認可済み、初回復旧未成立。報酬原資124,927,251,237 sompi、容量496,666単位不足。通常先行枠の下限DAA 36051は成立保証ではない。公開G1具体値の採択、独立回の適用契約と4席同意、署名者の全失効復旧、実reorg、全資源の競合・書込中断、自然受賞・Court・成熟・決済・後継、公開4台Final、T10は未達。APIはキーチェーン認証待ちで新しい抜粋は未送信。
