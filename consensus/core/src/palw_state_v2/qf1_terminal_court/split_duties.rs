@@ -687,7 +687,7 @@ mod tests {
         }
         let s = auth::Statement {
             genesis: profile.genesis.hash,
-            policy: h(2),
+            policy: stage_capacity::TESTNET12_INITIAL_POLICY.id(),
             parent_assignment: parent.assignment,
             parent_authority: h(40),
             role_round: parent.round(),
@@ -769,12 +769,64 @@ mod tests {
                 seats: selected.seats,
                 opening: original.clone(),
             };
+            let reservation = stage_capacity::Reservation::make(
+                &stage_capacity::TESTNET12_INITIAL_POLICY, s.freeze, &plan, point.blue_score, daa,
+                freeze.terms.evidence_until_exclusive, profile.mergeset_size_limit_history().upper_bound(),
+            ).unwrap();
+            let reservation_key = row_key(stage_capacity::RECORD, s.freeze);
+            let start_key = row_key(handover::RECORD, receipt.round());
+            let validate = super::super::restart_receipts::validate_snapshot;
             let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
             builder.write_kernel_row_encoded_v1(TABLE, &row_key(ledger::ROW, key), Some(&used)).unwrap();
+            builder.write_kernel_row_encoded_v1(TABLE, &reservation_key, Some(&reservation)).unwrap();
+            assert!(validate(builder.state.kernel_route().unwrap()).is_err());
+            builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&vec![s.freeze])).unwrap();
             builder.write_kernel_row_encoded_v1(TABLE, &row_key(handover::RECORD, receipt.round()), Some(&receipt)).unwrap();
             builder.write_kernel_row_encoded_v1(TABLE, handover::CURRENT, Some(&receipt.round())).unwrap();
             let delta = PalwStateDeltaV2 { point, entries: builder.entries.clone() };
             let restored = roundtrip(&builder.state);
+            let snapshot = restored.kernel_route().unwrap();
+            validate(snapshot).unwrap();
+            let mut missing = snapshot.clone();
+            missing.aux.remove(&(TABLE, reservation_key.clone()));
+            assert!(validate(&missing).is_err());
+            // Both starts are legal separately. They cannot be spliced.
+            let other_daa = if daa == 2650 { 2656 } else { 2650 };
+            let mut changed = snapshot.clone();
+            put(&mut changed, row_key(ledger::ROW, key), &row.consume(point.block, other_daa).unwrap());
+            assert!(validate(&changed).is_err());
+            let mut wrong_blue = reservation.clone();
+            wrong_blue.accepted_blue += 1;
+            let mut wrong_policy = reservation.clone();
+            wrong_policy.policy = h(900);
+            for bad in [wrong_blue, wrong_policy] {
+                let mut changed = snapshot.clone();
+                put(&mut changed, reservation_key.clone(), &bad);
+                assert!(validate(&changed).is_err());
+            }
+            let mut swapped = receipt.clone();
+            swapped.seats.swap(0, 1);
+            let mut shifted = receipt.clone();
+            shifted.plan.rounds[0].release_from_daa += 1;
+            for bad in [swapped, shifted] {
+                let mut changed = snapshot.clone();
+                put(&mut changed, start_key.clone(), &bad);
+                assert!(validate(&changed).is_err());
+            }
+            for index in 0..delta.entries.len() {
+                let mut torn = delta.clone();
+                torn.entries.remove(index);
+                assert!(apply_delta_v2(&state, &torn, &params).is_err(), "forward omission {index}");
+                assert!(revert_delta_v2(&restored, &torn, &params).is_err(), "undo omission {index}");
+                if index != 0 {
+                    assert!(crate::palw_state_v2::apply_delta_prefix_v2(&state, &delta, index, &params).is_err());
+                }
+            }
+            let mut stale = delta.clone();
+            stale.point.daa_score = other_daa;
+            assert!(apply_delta_v2(&state, &stale, &params).is_err());
+            stale.point = PalwBlockContextV2 { blue_score: point.blue_score + 1, ..point };
+            assert!(apply_delta_v2(&state, &stale, &params).is_err());
             let held = restored.tb1_restart_record(key).unwrap().unwrap();
             assert!(!held.allows(&s, 2658).unwrap());
             assert!(ledger::admission(&profile, &restored, &s, 2658).unwrap().is_none());

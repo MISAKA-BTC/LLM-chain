@@ -316,7 +316,7 @@ pub(super) fn next_terms(terms: &CommonRoleTerms) -> Option<CommonRoleTerms> {
     })
 }
 
-pub(super) fn plan(opening: &ScheduleOpening, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
+pub(crate) fn plan(opening: &ScheduleOpening, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
     let next = next_terms(terms)?;
     if opening.blue_stride != 0
         || opening.daa_stride != terms.service_until_exclusive.checked_sub(terms.service_from_daa)?

@@ -24671,6 +24671,7 @@ pub(crate) fn apply_delta_prefix_v2(
     }
     // A booking is one atomic kernel row. Do not expose an unchecked
     // replacement through a retained prefix or inspect its unapplied suffix.
+    qf1_terminal_court::restart_receipts::check_start(&state, delta.point, entries)?;
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
@@ -24905,6 +24906,7 @@ fn check_delta_before_replay_v2(
     external_payout::check_delta(delta)?;
     if revert {
         exec_carrier::tx_budget::check_replayed_issuance(state, delta)?;
+        qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
     fast_cycle::validate_state(state)
@@ -24919,7 +24921,10 @@ fn check_delta_after_replay_v2(
 ) -> Result<(), PalwStateV2Error> {
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
-    if !revert { qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?; }
+    if !revert {
+        qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
+        qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
+    }
     qf1_terminal_court::edge_booking::finish_delta(state, &delta.entries)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;

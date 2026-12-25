@@ -363,6 +363,13 @@ impl Reservation {
         if !self.event_linked() || self.split_windows()? != Some(SplitWindows::from_rounds(&plan.rounds)?) {
             return Err(inconsistent());
         }
+        self.check_plan_intervals(plan, evidence_end)
+    }
+
+    /// Common to original, split and event reservations. The batch interval
+    /// is checked separately by split_windows against the outer interval.
+    pub(crate) fn check_plan_intervals(&self, plan: &RecoveryPlan, evidence_end: u64) -> io::Result<()> {
+        let inconsistent = || io::Error::new(io::ErrorKind::InvalidData, "TB1 reservation differs from original service intervals");
         for (lanes, round) in self.windows.iter().zip(&plan.rounds) {
             let mut start = self.accepted_blue;
             for (lane, cut) in lanes[..6].iter().zip(round.vss_and_freeze_blue) {
@@ -578,7 +585,7 @@ impl Reservation {
     }
 
     #[cfg(test)]
-    fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64, max_daa_step: u64) -> Option<Self> {
+    pub(crate) fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64, max_daa_step: u64) -> Option<Self> {
         Self::make_for_clock(policy,assignment,plan,blue,daa,evidence_end,max_daa_step,false)
     }
 

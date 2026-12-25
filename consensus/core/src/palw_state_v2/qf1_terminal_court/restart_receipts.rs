@@ -33,6 +33,88 @@ fn read<T: borsh::BorshDeserialize>(route: &PalwKernelRouteStateV1, tag: &[u8], 
     route.aux_row(TABLE, &public_key(tag, id)).ok_or_else(invalid)
 }
 
+/// Inspect only the applied entries, on the child side of either direction.
+/// A TB1 start is an exclusive carrier. Its authorization was checked at
+/// insertion, so replay needs neither a history scan nor another vote check.
+pub(in crate::palw_state_v2) fn check_start(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    replay_start(state, point, entries).map_err(|_| PalwStateV2Error::DeltaMismatch("inconsistent TB1 restart delta"))
+}
+
+fn replay_start(state: &PalwChainStateV2, point: PalwBlockContextV2, entries: &[PalwDeltaEntryV2]) -> io::Result<()> {
+    let mut consumed = None;
+    let mut reserved = None;
+    let mut started = None;
+    let mut current = None;
+    let mut active = false;
+    for entry in entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+        let value = || new.as_deref().ok_or_else(invalid);
+        if key.starts_with(ledger::ROW) {
+            let row: Record = borsh::from_slice(value()?)?;
+            let Some(prior) = old else {
+                // Authorization is a separate block and cannot start a generation.
+                if row.consumed_block != Hash64::default() || row.consumed_at != 0 {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            let prior: Record = borsh::from_slice(prior)?;
+            if prior.consume(point.block, point.daa_score)? != row || consumed.replace((key, row)).is_some() {
+                return Err(invalid());
+            }
+        } else if let Some(bytes) = key.strip_prefix(stage_capacity::RECORD) {
+            let id = Hash64::from_bytes(bytes.try_into().map_err(|_| invalid())?);
+            if state.tb1_generation_decision(id)?.is_some_and(|d| d.restart_enabled())
+                && (old.is_some() || reserved.replace(id).is_some())
+            {
+                return Err(invalid());
+            }
+        } else if key.starts_with(handover::RECORD) {
+            let receipt: handover::Handover = borsh::from_slice(value()?)?;
+            if state.tb1_generation_decision(receipt.assignment)?.is_some_and(|d| d.restart_enabled())
+                && (old.is_some() || key != &public_key(handover::RECORD, receipt.round()) || started.replace(receipt).is_some())
+            {
+                return Err(invalid());
+            }
+        } else if key == handover::CURRENT {
+            current = new.as_deref();
+        } else if key == stage_capacity::ACTIVE {
+            active = new.is_some();
+        }
+    }
+    if consumed.is_none() && reserved.is_none() && started.is_none() {
+        return Ok(());
+    }
+    let (key, row) = consumed.ok_or_else(invalid)?;
+    let receipt = started.ok_or_else(invalid)?;
+    let id = row.assignment;
+    let cap = state.tb1_stage_reservation(id)?.ok_or_else(invalid)?;
+    let route = state.kernel_route().ok_or_else(invalid)?;
+    let signed: Vec<u8> = read(route, COHORT_CERTIFICATE, id)?;
+    let n = signed.len().checked_sub(authorization::CERTIFICATE_BYTES).ok_or_else(invalid)?;
+    let statement: authorization::Statement = borsh::from_slice(&signed[..n])?;
+    let index = state.tb1_open_stage_assignments()?;
+    if reserved != Some(id)
+        || key != &public_key(ledger::ROW, ledger::consumption_key(&statement))
+        || receipt.block != point.block
+        || cap.accepted_blue != point.blue_score
+        || current != Some(receipt.round().as_byte_slice().as_slice())
+        || !active
+        || index.windows(2).any(|pair| pair[0] >= pair[1])
+        || index.binary_search(&id).is_err()
+    {
+        return Err(invalid());
+    }
+    let selected = state.tb1_common_role_assignment(statement.role_round)?.ok_or_else(invalid)?;
+    let freeze = state.tb1_common_role_freeze(statement.role_round)?.ok_or_else(invalid)?;
+    let decision = state.tb1_generation_decision(id)?.ok_or_else(invalid)?;
+    check_receipt(&row, &statement, &decision, &freeze, &selected, &receipt, &cap)
+}
+
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // A new successful decision carries its own opt-in marker. Check the
     // reverse edge as well so a missing row cannot downgrade a certified
@@ -52,11 +134,15 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         if has_authority != has_certificate {
             return Err(invalid());
         }
+        // CommonHandover writes both rows in one transition. ACTIVE is a
+        // rolling index, so consult the original assignment even after expiry.
+        let round = common_round_ref(id, RecoveryPurpose::Role);
+        let started = route.aux.contains_key(&(TABLE, public_key(handover::RECORD, round)));
+        let reserved = route.aux.contains_key(&(TABLE, public_key(stage_capacity::RECORD, id)));
+        if started != reserved || (started && !has_certificate) {
+            return Err(invalid());
+        }
         if !has_certificate {
-            let round = common_round_ref(id, RecoveryPurpose::Role);
-            if route.aux.contains_key(&(TABLE, public_key(handover::RECORD, round))) {
-                return Err(invalid());
-            }
             continue;
         }
         let retained: Vec<u8> = read(route, COHORT_CERTIFICATE, id)?;
@@ -93,7 +179,6 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             || s.role_round != common_round_ref(s.parent_assignment, RecoveryPurpose::Role)
             || freeze.terms.next_schedule != decision.rules
             || row.service_from != freeze.terms.service_from_daa
-            || !row.matches_decision(&s, &decision, &selected)?
         {
             return Err(invalid());
         }
@@ -123,19 +208,42 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let empty = Record { consumed_block: Hash64::default(), consumed_at: 0, ..row };
         if let Some(bytes) = started {
             let receipt: handover::Handover = borsh::from_slice(bytes)?;
-            if receipt.block != row.consumed_block
-                || receipt.assignment != row.assignment
-                || receipt.source_round != s.role_round
-                || receipt.epoch_number != s.generation
-                || receipt.opening.commitment() != s.schedule
-                || !empty.allows(&s, row.consumed_at)?
-                || empty.consume(receipt.block, row.consumed_at)? != row
-            {
-                return Err(invalid());
-            }
-        } else if row != empty || !row.allows(&s, row.service_from)? {
+            let reservation: stage_capacity::Reservation = read(route, stage_capacity::RECORD, row.assignment)?;
+            check_receipt(&row, &s, &decision, &freeze, &selected, &receipt, &reservation)?;
+        } else if row != empty || !row.matches_decision(&s, &decision, &selected)? || !row.allows(&s, row.service_from)? {
             return Err(invalid());
         }
     }
+    Ok(())
+}
+
+fn check_receipt(
+    row: &Record,
+    s: &authorization::Statement,
+    decision: &generation::Decision,
+    freeze: &CommonRoleFreeze,
+    selected: &CommonRoleAssignment,
+    receipt: &handover::Handover,
+    reservation: &stage_capacity::Reservation,
+) -> io::Result<()> {
+    let empty = Record { consumed_block: Hash64::default(), consumed_at: 0, ..*row };
+    let expected = generation::plan(decision.opening()?, &freeze.terms, &selected.seats).ok_or_else(invalid)?;
+    if !row.matches_decision(s, decision, selected)?
+        || receipt.block != row.consumed_block
+        || receipt.seats != selected.seats
+        || borsh::to_vec(&receipt.plan)? != borsh::to_vec(&expected)?
+        || reservation.assignment != row.assignment
+        || reservation.policy != s.policy
+        || reservation.accepted_daa != row.consumed_at
+        || receipt.assignment != row.assignment
+        || receipt.source_round != s.role_round
+        || receipt.epoch_number != s.generation
+        || receipt.opening.commitment() != s.schedule
+        || !empty.allows(s, row.consumed_at)?
+        || empty.consume(receipt.block, row.consumed_at)? != *row
+    {
+        return Err(invalid());
+    }
+    reservation.check_plan_intervals(&expected, freeze.terms.evidence_until_exclusive)?;
     Ok(())
 }

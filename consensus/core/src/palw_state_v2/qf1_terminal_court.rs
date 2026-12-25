@@ -4,7 +4,7 @@ mod shared_openings;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
-mod restart_receipts;
+pub(super) mod restart_receipts;
 pub(super) mod edge_booking;
 #[cfg(test)]
 mod g14_final_tests;

@@ -6692,3 +6692,12 @@ edge161は新規隔離SmolLM2-1.7B、8台、2 Job合計最大3要求、準備540
 - edge183/prior-1798173066888423000.json で旧公開版の4台がselected DAA 35,519、Blue 137,909で一致。選択点・プロセス・起動設定を照合。今回の観測でFenceを設定していない。
 - b1515ce03be76f4f9d75e4ef47985e59e3a17e5e をLinux候補に固定。edge183/prepare{0,1}.log・pre{0,1}.log でseat5のkaspad/evm、node0のmisakaの双方が事前検査に合格。旧キャッシュ4f8172837cを再利用。公開配備や署名は別操作。再開手順はedge183/RESUME.md。
 - 初回公開手順書の旧配賦待ち記録を日付別に整理。隔離時の初回Finalを即記録し、TB1初回復旧の前提となる継続性実証とは独立して扱う。P0は同一の有償ClaimのG14完全再実行、承認と公開4台の正規Final一致で終了する。
+
+## LLMarket-T12-AUTONOMY-P0　2026-12-25
+
+[受入表](GOAL_T12_AUTONOMY.md)・[工程規則](agent-graph.json)・[状態と依存関係](docs/maintenance/t12-autonomy-contract.md)・[検証記録](docs/maintenance/t12-autonomy-journal.jsonl)。
+外部証跡の基点は作業ツリーの隣の evidence/ と、既存会期の next06/。初回公開と本Goalを別集計する。既存の edge181・182-paid・183 は他の進行中の運転と共有する観測資料であり、再起動しない。
+
+### graph-01 復元の整合性
+
+RFC/ADR 0006、0014、0020。private_tb1_close → Handover::open → CommonHandover の予約と一回消費を restart_receipts で照合する。通常・非常の両開始で、予約と開始の片側欠落、別の合法DAA、Blue差異、席順・日程・規則違い、差分の各欠落と途中再生を検査する。元の署名と未決債務の再発行は行わない。旧割当と別の会期を検証済みにしない。対象は kaspa-consensus-core の lib 回帰。共有targetと既存の依存を使用し、稼働中の会期への負荷を抑えるためテストのcoreのみopt-level=0、debug=0、incremental=0。配布版や実ノードの設定を変更しない。
