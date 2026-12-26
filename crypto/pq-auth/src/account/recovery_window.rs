@@ -3,6 +3,8 @@
 //! together with the fee, operation indexes and events. Signing journals stay outside undo.
 //! Neither a pending request's absence nor expiration permits a normal spend.
 
+pub mod signed;
+
 use super::AccountPolicy;
 use kaspa_hashes::Hash64;
 
@@ -43,16 +45,16 @@ pub struct Pending {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
+enum Operation {
     Request(Request),
     Cancel { id: Hash64, accepted: Position },
     Finalize { id: Hash64, accepted: Position },
 }
 
 /// Every check uses the current selected parent and already accepted prefix.
-/// The host authenticates the operation and exact request id in its own domain.
+/// Only the signed adapter can create a change outside of tests.
 /// No legacy one-step recovery signature authorizes any of these operations.
-pub trait Authority {
+trait Authority {
     /// Verify prior independent consent, request, active successor and key possession.
     fn request(&self, state: &State, at: Position, request: &Request) -> bool;
     /// Verify the independent cancellation credential and the unspent request.
@@ -91,7 +93,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(original: AccountPolicy, rules: Rules, next_nonce: u64) -> Result<Self, Error> {
+    fn new(original: AccountPolicy, rules: Rules, next_nonce: u64) -> Result<Self, Error> {
         if rules.binding == Hash64::default() || rules.wait == 0 || rules.wait > rules.max_lifetime {
             return Err(Error::InvalidRules);
         }
@@ -122,7 +124,7 @@ impl State {
         Ok(self.pending.filter(|p| daa <= p.request.expires))
     }
 
-    pub fn plan(&self, at: Position, op: Operation, auth: &impl Authority) -> Result<Change, Error> {
+    fn plan(&self, at: Position, op: Operation, auth: &impl Authority) -> Result<Change, Error> {
         if self.successor.is_some() {
             return Err(Error::Finalized);
         }
@@ -197,7 +199,7 @@ pub struct Change {
 }
 
 impl Change {
-    pub fn apply(&self, at: Position, current: &mut State) -> Result<(), Error> {
+    fn apply(&self, at: Position, current: &mut State) -> Result<(), Error> {
         self.replace(at, current, &self.before, &self.after)
     }
 

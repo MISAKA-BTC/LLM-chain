@@ -8,6 +8,11 @@ use fips205::slh_dsa_shake_256s as slh;
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 
 const SLH_KEY: &[u8] = b"MISAKA/isolated/owner/slh-key/v1";
+/// Shared identity of an SLH-only successor. This is not a signing domain.
+pub(super) fn slh_commitment(key: &[u8]) -> Hash64 {
+    blake2b_512_keyed(SLH_KEY, key)
+}
+
 const LABEL: &[u8] = b"AUTH_RECOVER/V1";
 pub const CONSENT: &[u8] = b"MISAKA/isolated/owner/allow-slh-recovery/v1";
 pub const AUTHORIZE: &[u8] = b"MISAKA/isolated/owner/auth-recover/v1";
@@ -73,7 +78,7 @@ pub fn claimed_owner(payload: &[u8]) -> Option<Hash64> {
 
 impl Transition {
     pub fn matches_new_slh(&self, key: &[u8]) -> bool {
-        key.len() == slh::PK_LEN && blake2b_512_keyed(SLH_KEY, key) == self.new_slh_commitment
+        key.len() == slh::PK_LEN && slh_commitment(key) == self.new_slh_commitment
     }
 }
 
@@ -164,7 +169,7 @@ impl Context {
             prior: self.account,
             generation: self.account.generation.checked_add(1).ok_or(Error::GenerationOverflow)?,
             next_nonce: self.next_nonce.checked_add(1).ok_or(Error::WrongNonce)?,
-            new_slh_commitment: blake2b_512_keyed(SLH_KEY, new_slh),
+            new_slh_commitment: slh_commitment(new_slh),
             successor_policy: self.successor_policy,
         };
         let mut body = Vec::with_capacity(4 * 64 + 5 * 8);
