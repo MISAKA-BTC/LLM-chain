@@ -66,6 +66,7 @@ def prefix_evidence(prefix, source, base, chain, receipts, owner, balance, payer
     tip = chain[-2]
     require({p.name for p in prefix.glob("replay-*.json")} ==
             {"replay-state.json", *(f"replay-{p['blue']}.json" for p in chain[1:-1])}, "incomplete replay")
+    roots = []
     for point in chain[1:-1]:
         row = read(prefix, f"replay-{point['blue']}")
         header = row["header"]
@@ -75,6 +76,7 @@ def prefix_evidence(prefix, source, base, chain, receipts, owner, balance, payer
                 and header["palwStateRoot"] == point["parentRoot"] and header["parentsByLevel"][0] == [point["parent"]],
                 "different replay header")
         hash64(header["utxoCommitment"])
+        roots.append(hash64(header["acceptedIdMerkleRoot"]))
         for receipt in receipts:
             if receipt["acceptingBlock"] == point["sink"]:
                 same(header["acceptedIdMerkleRoot"], receipt["acceptedRoot"], "wrong archived acceptance root")
@@ -89,7 +91,7 @@ def prefix_evidence(prefix, source, base, chain, receipts, owner, balance, payer
     stores = archival_stores([prefix/f"node-{n}" for n in range(1, 5)])
     same(stores, read(prefix, "archival-stores"), "replay DB changed")
     check_identities(stores, [old[0], *base["stores"][1:]])
-    return stores, header
+    return stores, header, roots
 
 
 class UndoPlan:
@@ -120,8 +122,9 @@ class UndoPlan:
         self.payer = dev_address(pub)
         self.script = "000076c440"+keyed("kaspa-pq-v2/address/mldsa87", pub).hex()+"88a6"
         self.outpoints = [self.manifest["premineTxid"]+":41"] + [r["transactionId"]+":0" for r in self.receipts]
-        stores, self.header = prefix_evidence(prefix, source, original, chain, self.receipts,
-                                               self.paid_owner, self.balance, self.payer, self.script)
+        stores, self.header, self.roots = prefix_evidence(
+            prefix, source, original, chain, self.receipts, self.paid_owner, self.balance, self.payer, self.script)
+        self.empty_header = self.empty_path = None
         self.stores = [self.alternate["stores"][0], *stores[1:]]
         self.selected = self.empty[-1]["sink"]
         self.treasury = [r for r in self.balance["treasury"] if r["outpoint"]["transactionId"] == self.manifest["premineTxid"]]
@@ -152,13 +155,16 @@ class UndoPlan:
                     and unsigned(header["timestamp"]) == point["timestamp"], "wrong header commitment")
             if old:
                 same(header, self.header, "different cold prefix")
+                same([p["root"] for p in obs["path"][1:]], self.roots, "different archived prefix roots")
                 image = obs["image"]
                 require(image["root"] == point["parentRoot"] and image["parent"] == point["parent"]
                         and unsigned(image["bytes"]) > 0, "different paid parent")
                 same(image, observations[1]["image"], "different paid parent image")
             else:
                 check_header(header, self.alternate["checkpoint"])
-                same(header, observations[0]["header"], "different empty tip")
+                if not before:
+                    same(header, self.empty_header, "changed empty source header")
+                    same(obs["path"], self.empty_path, "changed empty source history")
                 same(obs["image"], self.image, "different empty parent")
             same(obs["owner"], self.paid_owner if old else self.vacant, "wrong authority after branch selection")
             same(obs["proofs"], self.receipts if old else [None, None], "different selected carrier")
@@ -178,6 +184,7 @@ class UndoPlan:
                 same(obs["path"], observations[1]["path"], "inconsistent paid roots")
         if before:
             same(observations[0]["path"][0], observations[1]["path"][0], "different branch point")
+            self.empty_header, self.empty_path = observations[0]["header"], observations[0]["path"]
 
 
 class AccountUndo(AccountIbd):
