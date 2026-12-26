@@ -155,6 +155,14 @@ def restore_inputs(source, home, stores, *, native=False, prior=None):
     addresses = {arg[len(miner):] for path in (source/"node-1").glob("[0-9]*.json")
                  for arg in read(path) if isinstance(arg, str) and arg.startswith(miner)}
     require(len(addresses) == 1, "missing original public premine address")
+    copy_stopped_stores(source, home, stores, old)
+    return old, before, addresses.pop()
+
+
+def copy_stopped_stores(source, home, stores, old):
+    def read(path):
+        return json.loads(read_public(source, path.relative_to(source), 1 << 20))
+
     for store in stores:
         origin = source/store.name/"db"
         require(origin.resolve(strict=True) == origin, "unexpected database path")
@@ -180,7 +188,6 @@ def restore_inputs(source, home, stores, *, native=False, prior=None):
         copy = shutil.copytree(origin, store/"db", symlinks=True)
         stopped()
         require(files == inventory(copy) == inventory(origin), "store changed during cold copy")
-    return old, before, addresses.pop()
 
 
 def check_before_pq(conn, tip):
@@ -268,6 +275,7 @@ def main():
     mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
     mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
+    mode.add_argument("--account-ibd", type=Path, help="one rotated account hub, three new stores, no mining")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
     parser.add_argument("--account-custody", type=Path, help="isolated original custody for a paid native registration and rotation")
@@ -278,7 +286,7 @@ def main():
     args = parser.parse_args()
     if args.account_custody and not args.reopen_native_pq:
         parser.error("account payment requires a stopped native crossing")
-    if (args.reopen_native_pq or args.resume_native_pq) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
+    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
         parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
@@ -308,8 +316,15 @@ def main():
     for store in stores:
         (store / "keys").mkdir(parents=True)
     prior = None
-    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq
-    if restore:
+    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd
+    ibd = None
+    if args.account_ibd:
+        from paid_native_pq_account_ibd import AccountIbd
+        ibd = AccountIbd(args.account_ibd.resolve(strict=True), home, stores, cli, node)
+        original, fixed_clock, address = ibd.original, ibd.clock, ibd.address
+        args.native_pq_daa = original["nativePqTrial"]["activationDaa"]
+        pin = original["manifestSha256"]
+    elif restore:
         require(args.falcon_terms or args.reopen_native_pq or args.resume_native_pq, "reopen requires the same public Falcon terms")
         source_home = restore.resolve(strict=True)
         require(not home.resolve().is_relative_to(source_home), "use a separate output directory")
@@ -389,7 +404,7 @@ def main():
         save(log.with_suffix(".json"), argv)
         driver = crossing or account
         node_env = dict(env, **driver.environment(i, log, mine)) if driver else env
-        if args.reopen_native_pq and not account:
+        if ibd or (args.reopen_native_pq and not account):
             require(not mine, "native restore cannot mine")
             node_env = dict(env, **fixed_clock)
         with log.open("x") as stream:
@@ -413,13 +428,13 @@ def main():
     def connect(i):
         return WsRpc("127.0.0.1", ports[i][1], timeout=10)
 
-    def status(i):
+    def status(i, *, link=True):
         with closing(connect(i)) as peer:
             info, state = peer.call("getInfo"), peer.call("getPalwNodeStatus")
             require(state["genesisHash"] == manifest["genesis"] and info["isUtxoIndexed"]
                     and all(state[k] == manifest[k] for k in ("consensusParamsId", "consensusScheduleId")),
                     "wrong node identity or index")
-            if i and i not in requested:
+            if link and i and i not in requested:
                 peer.call("addPeer", dict(peerAddress=dict(ip="127.0.0.1", port=ports[0][0]), isPermanent=True))
                 requested.add(i)
             connected = [p["id"] for p in peer.call("getConnectedPeerInfo")["peerInfo"]]
@@ -489,6 +504,18 @@ def main():
     try:
         for i in range(4):
             start(i, mine=(not restore or prior is not None or account is not None) and i == 0)
+        if ibd:
+            for phase in ("synced", "restarted"):
+                if phase == "restarted":
+                    for i in range(4):
+                        start(i)
+                ibd.before_links(phase, status, active, args.timeout)
+                block, rows = converge(phase)
+                ibd.confirm(phase, block, rows, connect, manifest, profile, env, ports)
+                stop(list(active))
+                ibd.shutdown(phase)
+            print(json.dumps(ibd.report()))
+            return
         if account:
             before = sample("restored")
             check_reopen(retained, before)
