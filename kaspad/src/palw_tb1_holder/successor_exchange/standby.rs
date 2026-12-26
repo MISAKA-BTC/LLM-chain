@@ -1,4 +1,4 @@
-//! Two separate T12 ROLE mandates may share a daemon, never an election,
+//! Two separate T12 ROLE mandates may share a daemon, never a
 //! signing identity, reservation, or local listener.
 use super::*;
 use kaspa_consensus_core::tx::TransactionOutpoint;
@@ -18,16 +18,19 @@ impl Candidate<'_> {
             if c.routes.legacy_journal_slot.is_some()
                 || c.routes.endpoints.get(&c.keys[1]) != Some(&c.routes.listen)
                 || c.keys.contains(&Hash64::default())
+                // The owner may fund its own mandate under a separate fee signature.
+                // No other intra-mandate key reuse is valid.
+                || c.keys[..5].iter().collect::<HashSet<_>>().len() != 5
+                || c.keys[1..5].contains(&c.keys[5])
                 || c.sources.is_empty()
             {
                 return Err(io::Error::other("incomplete public TB1 candidate"));
             }
         }
-        let keys: HashSet<_> = self.keys.iter().chain(&other.keys).collect();
         if self.chain != other.chain
             || self.routes.endpoints != other.routes.endpoints
             || self.routes.listen == other.routes.listen
-            || keys.len() != 12
+            || self.keys.iter().any(|key| other.keys.contains(key))
             || !self.sources.is_disjoint(&other.sources)
         {
             return Err(io::Error::other("candidate lineage, routing, identities or fee inputs conflict"));
@@ -79,6 +82,22 @@ mod tests {
             keys: std::array::from_fn(|i| id(6 * n + 1 + i as u64)),
             routes: r,
             sources: HashSet::from([TransactionOutpoint::new(id(80), n as u32)]),
+        }
+    }
+    #[test]
+    fn owner_funding_is_local_to_one_mandate_and_never_shared_across_candidates() {
+        let (a, b) = (peers(0), peers(1));
+        let mut first = row(0, &a);
+        let mut second = row(1, &b);
+        first.keys[5] = first.keys[0];
+        first.check_pair(&second).unwrap();
+        second.keys[5] = second.keys[0];
+        first.check_pair(&second).unwrap();
+        second.keys[5] = first.keys[0];
+        assert!(first.check_pair(&second).is_err());
+        for i in 1..5 {
+            second.keys[5] = second.keys[i];
+            assert!(first.check_pair(&second).is_err());
         }
     }
     #[test]
