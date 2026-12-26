@@ -38,13 +38,24 @@ def check_stores(current, source, previous):
         same(current, previous, "store changed on restart")
 
 
-def ibd_log(raw):
-    start = raw.find(b"IBD started with peer ")
-    ahead = raw.find(b"syncing ahead from current pruning point", start)
-    match = re.compile(rb"IBD: ([1-9][0-9]*) missing block bodies to sync from peer ").search(raw, max(0, ahead))
-    require(0 <= start < ahead and match and re.compile(rb"IBD with peer [^\n]+ completed successfully").search(raw, match.end()),
-            "no completed body sync from current pruning point")
-    return int(match[1])
+def ibd_log(raw, endpoint, checkpoint):
+    # Do not combine a body request from a failed session with a later success.
+    peer = re.escape(endpoint.encode("ascii"))
+    events = [line for line in raw.splitlines() if any(s in line for s in
+              (b"IBD started with peer ", b"syncing ahead from current pruning point",
+               b" missing block bodies to sync from peer ", b" block bodies (100%)", b"IBD with peer "))]
+    require(len(events) == 5, "missing or ambiguous IBD attempt")
+    start, ahead, request, processed, finish = events
+    require(re.search(rb"IBD started with peer "+peer+rb"$", start)
+            and ahead.endswith(b"syncing ahead from current pruning point")
+            and re.search(rb"IBD with peer "+peer+rb" completed successfully$", finish), "wrong IBD session")
+    missing = re.search(rb"IBD: ([1-9][0-9]*) missing block bodies to sync from peer "+peer+
+                        rb" \(header sync complete; first [0-9a-f]{128} DAA [0-9]+, last ([0-9a-f]{128}) DAA ([0-9]+)\)$", request)
+    done = re.search(rb"IBD: Processed ([1-9][0-9]*) block bodies \(100%\)$", processed)
+    require(missing and done and int(missing[1]) == int(done[1]) == checkpoint["blue"]
+            and missing[2].decode() == checkpoint["block"] and int(missing[3]) == checkpoint["daa"],
+            "wrong IBD body count or selected endpoint")
+    return int(done[1])
 
 
 class AccountIbd:
@@ -102,6 +113,7 @@ class AccountIbd:
 
     def confirm(self, phase, block, rows, connect, manifest, profile, env, ports):
         require(block == self.sink and self.peers == [r["peer"] for r in rows], "IBD resolved to different peers or tip")
+        self.hub_endpoint = f"127.0.0.1:{ports[0][0]}"
         genesis = manifest["genesis"]
         expected = self.expected
         virtual = expected["virtualDaa"]
@@ -175,7 +187,8 @@ class AccountIbd:
             logs = sorted(f for f in store.glob("*.log") if f.stem.isdecimal())
             require(len(logs) == 2, "missing session")
             if store != self.stores[0]:
-                counts.append(ibd_log(read_public(store, logs[0].name, 64 << 20)))
+                counts.append(ibd_log(read_public(store, logs[0].name, 64 << 20), self.hub_endpoint,
+                                      self.expected["checkpoint"]))
         return dict(scope="shallow native account IBD and cold restart only", sink=self.sink,
-                    fetchedBodies=counts, generation=self.state["selectedPostState"]["account"]["generation"],
+                    processedBodies=counts, generation=self.state["selectedPostState"]["account"]["generation"],
                     pruningPointImport=False, publicMeasurement=False)

@@ -41,10 +41,20 @@ class Sync(unittest.TestCase):
 
     def test_ibd_log(self):
         lines = [b"IBD started with peer hub", b"syncing ahead from current pruning point",
-                 b"IBD: 137 missing block bodies to sync from peer hub", b"IBD with peer hub completed successfully"]
-        self.assertEqual(ibd.ibd_log(b"\n".join(lines)), 137)
-        for i in range(4):
+                 b"IBD: 137 missing block bodies to sync from peer hub (header sync complete; first "
+                 +b"a"*128+b" DAA 0, last "+b"b"*128+b" DAA 68)",
+                 b"IBD: Processed 137 block bodies (100%)", b"IBD with peer hub completed successfully"]
+        def check(log):
+            return ibd.ibd_log(log, "hub", dict(blue=137, daa=68, block="b"*128))
+
+        raw = b"\n".join(lines)
+        self.assertEqual(check(raw), 137)
+        for i in range(len(lines)):
             with self.assertRaises(ValueError):
-                ibd.ibd_log(b"\n".join(lines[:i]+lines[i+1:]))
-        with self.assertRaises(ValueError):
-            ibd.ibd_log(b"\n".join(lines).replace(b"137", b"0"))
+                check(b"\n".join(lines[:i]+lines[i+1:]))
+        for invalid in (raw.replace(b"137", b"0"), raw.replace(b"Processed 137", b"Processed 136"),
+                        raw.replace(b"b"*128, b"c"*128), raw.replace(b"hub completed", b"other completed"),
+                        raw.replace(b"from peer hub", b"from peer other"), raw+b"\n"+raw,
+                        b"\n".join(lines[:3]+[b"IBD with peer hub completed with error: stopped", lines[0]]+lines[3:])):
+            with self.assertRaises(ValueError):
+                check(invalid)
