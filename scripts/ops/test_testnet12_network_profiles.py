@@ -25,6 +25,28 @@ class NetworkProfiles(unittest.TestCase):
             self.assertEqual([c.args[0] for c in call.call_args_list[1:]],
                              [[n.RC3, '--palw-inspect-network', *args] for args in n.SELECTORS.values()])
 
+    def test_known_node_only_report_uses_external_identity_and_retains_null(self):
+        sha, rev = n.NODE_ONLY
+        rows = [dict(v, commit=None) for v in self.rows.values()]
+        responses = [SimpleNamespace(stdout=b'--palw-inspect-network')]
+        responses += [SimpleNamespace(stdout=json.dumps(v).encode()) for v in rows]
+        responses.append(SimpleNamespace(stdout=f'kaspad 1.1.0 {rev}'.encode()))
+        with patch.object(n, 'run', side_effect=responses), patch.object(n, 'digest', side_effect=[sha,n.PROFILE,sha,n.PROFILE,sha]):
+            result = n.inspect(n.RC3, sha, rev)
+        self.assertTrue(all(v['commit'] is None for v in result['profiles'].values()))
+        self.assertEqual(result['nodeVersion'], f'kaspad 1.1.0 {rev}')
+
+    def test_refuses_unattested_or_contradictory_reports(self):
+        sha, rev = n.NODE_ONLY
+        rows = [dict(commit=None)]
+        for a,b,c in [('1'*64,rev,rows),(sha,'f'*40,rows),(sha,rev,rows+[dict(commit=rev)])]:
+            with patch.object(n,'run',side_effect=AssertionError), self.assertRaises(ValueError):
+                n.node_only_revision(n.RC3,a,b,c)
+        for version, digest in [(rev,'1'*64),('f'*40,sha)]:
+            out = SimpleNamespace(stdout=f'kaspad 1.1.0 {version}'.encode())
+            with patch.object(n,'run',return_value=out),patch.object(n,'digest',return_value=digest),self.assertRaises(ValueError):
+                n.node_only_revision(n.RC3,sha,rev,rows)
+
     def test_rejects_nonmatching_profile(self):
         for key, value in [('genesis', '1'*128), ('commit', 'a'*40), ('privateIntegration', True),
                            ('privateClock', True), ('network', 'misaka-devnet'), ('diagnosticOnly', 1),

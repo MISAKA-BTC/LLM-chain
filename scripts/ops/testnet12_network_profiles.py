@@ -47,6 +47,22 @@ def check(reports, commit):
             and rc['tb1Generation'] is None, 'different RC3 predecessor')
 
 
+# This particular node-only release reports the shared library revision
+# (null) in inspection mode. Keep the raw report and authenticate the node
+# revision separately. No other binary may use this compatibility path.
+NODE_ONLY = ('56773740f9cf72dafb69bfb097d681e88bfbaa4917cd326f2e0859efdbabd48f',
+             'a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c')
+
+
+def node_only_revision(binary, sha, commit, reports):
+    require((sha, commit) == NODE_ONLY and all(row['commit'] is None for row in reports),
+            'unexpected missing or mixed network revision')
+    version = run([binary, '--version'], capture_output=True, timeout=30, check=True).stdout
+    require(version.strip() == f'kaspad 1.1.0 {commit}'.encode() and digest(binary) == sha,
+            'different node-only executable revision')
+    return version.strip().decode()
+
+
 def inspect(binary, sha, commit):
     binary = binary.resolve(strict=True)
     require(binary.is_file() and digest(binary) == sha and digest(RC3) == PROFILE, 'different binary or overlay')
@@ -58,9 +74,14 @@ def inspect(binary, sha, commit):
         proc = run([binary, '--palw-inspect-network', *args], capture_output=True, timeout=60, check=True)
         reports[name] = document(proc.stdout)
     require(digest(binary) == sha and digest(RC3) == PROFILE, 'inputs changed during inspection')
-    check(reports, commit)
+    evidence = {}
+    if any(row['commit'] is None for row in reports.values()):
+        evidence['nodeVersion'] = node_only_revision(binary, sha, commit, reports.values())
+        check({name: dict(row, commit=commit) for name, row in reports.items()}, commit)
+    else:
+        check(reports, commit)
     return dict(diagnosticOnly=True, launchAuthorized=False, signingAuthorized=False,
-                sha256=sha, commit=commit, profiles=reports)
+                sha256=sha, commit=commit, profiles=reports, **evidence)
 
 
 
@@ -108,7 +129,13 @@ def rehearse(binary, sha, commit, capture, capture_sha256, *, release=None, rele
                     f'--override-params-file={path}'], capture_output=True, timeout=60, check=True)
         require(path.read_bytes() == merged and digest(binary) == sha and RC3.read_bytes() == base,
                 'inputs changed during G1 inspection')
-    identity = check_g1(document(proc.stdout), prior, commit, rule, expected)
+    row = document(proc.stdout)
+    if 'nodeVersion' in result:
+        require(node_only_revision(binary, sha, commit, [row]) == result['nodeVersion'],
+                'different node-only G1 binary')
+        result['rawG1Profile'] = row
+        row = dict(row, commit=commit)
+    identity = check_g1(row, prior, commit, rule, expected)
     result['tb1Rehearsal'] = dict(captureSha256=capture_sha256, selectedDaa=rule['selectedDaa'],
         diagnosticActivationDaa=rule['activationDaa'], ruleId=rule['successorRule'],
         overlaySha256=rule['canonicalMergedSha256'], identity=identity, releaseSha256=release_sha256,
