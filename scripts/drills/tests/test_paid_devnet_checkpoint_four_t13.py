@@ -59,6 +59,15 @@ class ArchivalCheckpoint(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.archival_stores(stores)
 
+    def test_fresh_output_has_no_clock_alias(self):
+        with TemporaryDirectory() as temp:
+            parent = Path(temp)
+            (parent / "next").mkdir()
+            self.assertEqual(probe.new_output(parent / "next/../fresh"), parent.resolve() / "fresh")
+            (parent / "fresh").symlink_to(parent / "absent")
+            with self.assertRaises(ValueError):
+                probe.new_output(parent / "fresh")
+
     def test_fresh_starts_and_reopens(self):
         for archival in (False, True):
             with self.subTest(archival=archival), ExitStack() as stack:
@@ -111,7 +120,7 @@ class ArchivalCheckpoint(unittest.TestCase):
                 self.assertEqual("reopenedStorage" in report, archival)
                 if archival:
                     for i in range(4):
-                        self.assertEqual(sum(f"--appdir={home}/node-{i+1}/db" in a for a in commands), 2)
+                        self.assertEqual(sum(f"--appdir={home.resolve()}/node-{i+1}/db" in a for a in commands), 2)
                     self.assertEqual([r["node"] for r in report["reopenedStorage"]], [1, 2, 3, 4])
                     for name in ("heartbeat", "stopped-mining", "reopened"):
                         rows = json.loads((home / f"{name}.json").read_text())

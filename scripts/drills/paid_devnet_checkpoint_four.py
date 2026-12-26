@@ -237,6 +237,15 @@ def archival_stores(stores):
     return result
 
 
+def new_output(directory):
+    # The private clock reader requires canonical names. Resolve only the
+    # existing parent, then create the final component exclusively in main.
+    require(directory.name not in ("", ".", ".."), "expected new output directory")
+    home = directory.parent.resolve(strict=True) / directory.name
+    require(not os.path.lexists(home), "expected unused output directory")
+    return home
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True, help="new directory outside checkout")
@@ -266,7 +275,7 @@ def main():
     economics = repo / "misaka/apps/dnsseeder/tests/t12-24618.json"
     require(digest(economics) == RELEASE_PROFILE_SHA256, "wrong economics")
     cli, node = args.cli.resolve(strict=True), args.node.resolve(strict=True)
-    home = args.directory.absolute()
+    home = new_output(args.directory)
     require(not home.resolve().is_relative_to(repo), "use an isolated directory outside checkout")
     space(home.parent)
     ports = [[args.port_base + 10*i + j for j in range(5)] for i in range(4)]
@@ -391,7 +400,8 @@ def main():
                 space(home)
                 require(all(p.poll() is None for p in active.values()), "node exited during checkpoint")
                 try:
-                    rows = list(pool.map(status, range(4)))
+                    # Do not schedule permanent connections while the hub is still loading its DB.
+                    rows = [status(0), *pool.map(status, range(1, 4))]
                 except (ConnectionError, TimeoutError):
                     time.sleep(1)
                     continue
@@ -426,7 +436,7 @@ def main():
             save(home / f"{name}-wallets.json", readings)
         if crossing:
             if not name.startswith("boundary-"):
-                observe_reopen(connect, rows, args.native_pq_daa)
+                observe_reopen(connect, rows, args.native_pq_daa, terminal)
         elif args.native_pq_daa is not None:
             native_pq.verify_pre_activation(rows, args.native_pq_daa)
         save(home / f"{name}-checkpoint.json", rows)

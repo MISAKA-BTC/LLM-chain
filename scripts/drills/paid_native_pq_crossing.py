@@ -29,10 +29,18 @@ def fence(peer, virtual, activation):
     return dict(virtualDaa=virtual, activationDaa=activation, armed=rows[0]["armed"])
 
 
-def observe_reopen(connect, rows, activation):
+def check_terminal(rows, activation, terminal):
     point = rows["checkpoint"]
-    require(activation <= unsigned(point["parentDaa"]) <= unsigned(point["daa"])
-            and len(rows["nodes"]) == 4, "activation not committed by selected child")
+    require(point["block"] == terminal["sink"] and unsigned(point["daa"]) == unsigned(terminal["daa"])
+            and unsigned(activation) <= unsigned(point["parentDaa"]) <= point["daa"] <= unsigned(terminal["virtual"])
+            and len(rows["nodes"]) == 4 and all(unsigned(n["virtualDaa"]) == terminal["virtual"]
+            and unsigned(n["selectedDaa"]) == terminal["daa"] for n in rows["nodes"]),
+            "restart does not match final selected and virtual scores")
+
+
+def observe_reopen(connect, rows, activation, terminal):
+    check_terminal(rows, activation, terminal)
+    point = rows["checkpoint"]
     for i, node in enumerate(rows["nodes"]):
         with closing(connect(i)) as peer:
             node["nativeFence"] = fence(peer, node["virtualDaa"], activation)
