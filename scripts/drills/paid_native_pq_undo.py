@@ -10,15 +10,18 @@ from paid_archive_file import read_public
 from paid_devnet_archival_readback import readback, verify_phase
 from paid_devnet_checkpoint_four import archival_stores, copy_stopped_stores, node_argv, save
 from paid_native_pq_account import FLOAT, dev_address, fence, keyed, one_coin, progress, wallet_state
-from paid_native_pq_account_ibd import AccountIbd, check_storage, require_disconnected
+from paid_native_pq_account_ibd import AccountIbd, require_disconnected
 from paid_native_pq_account_readback import audit, same
 from paid_native_pq_account_reorg import check_fee, check_header, check_roots, check_switch, points, selected_path
 from paid_native_pq_crossing import EMPTY_EXTENSION
-from paid_native_pq_history import verify_clock_logs
 from paid_native_pq_prefix import assert_empty_pool, read_owner, receiving_time, replay_prefix
 from paid_native_pq_reorg_readback import read, validate_path
 from palw_devnet_spent import pinned_carriage
 from protected_claim_observation import hash64, require, unsigned
+
+
+def clock(root, name):
+    return progress.decode(read_public(root, name, 1024))
 
 
 def reversal(paid, empty):
@@ -46,13 +49,13 @@ def check_identities(stores, expected):
     same([r["identitySha256"] for r in stores], [r["identitySha256"] for r in expected], "different archived stores")
 
 
-def prefix_evidence(prefix, source, base, chain, receipts, manifest, owner, balance, payer, script):
+def prefix_evidence(prefix, source, base, chain, receipts, owner, balance, payer, script):
     same(read(prefix, "inspection"), read(source, "inspection"), "wrong archive binaries or profile")
-    same(read(prefix, "clock"), read(source, "crossing/clock"), "wrong replay clock")
+    same(clock(prefix, "clock"), clock(source, "crossing/clock"), "wrong replay clock")
     events = read_public(source, "crossing/progress.jsonl", 16 << 20).splitlines()
     stamp = receiving_time(chain[:-1], map(progress.decode, events))
-    receiver = dict(read(source, "crossing/clock"), timestampMs=stamp)
-    same(progress.decode(read_public(prefix, "receiver-clock", 1024)), receiver, "wrong replay target clock")
+    receiver = dict(clock(source, "crossing/clock"), timestampMs=stamp)
+    same(clock(prefix, "receiver-clock"), receiver, "wrong replay target clock")
     for name in ("paid-genesis-short-court.borsh", "paid-native-pq.json", "base-manifest.json"):
         require(read_public(prefix, name, 1 << 20) == read_public(source, name, 1 << 20), "wrong replay input")
     old = read(source, "archival-stores")
@@ -104,8 +107,8 @@ class UndoPlan:
         self.empty = points(extended)
         same(points(base)[-1], self.empty[0], "incorrect common ancestor")
         self.fork = reversal(self.paid, self.empty)
-        self.stamp = read(extended, "crossing/clock")
-        require(unsigned(self.stamp["timestampMs"]) >= unsigned(read(source, "crossing/clock")["timestampMs"])
+        self.stamp = clock(extended, "crossing/clock")
+        require(unsigned(self.stamp["timestampMs"]) >= unsigned(clock(source, "crossing/clock")["timestampMs"])
                 and max(unsigned(p["timestamp"]) for p in chain+self.empty) <= self.stamp["timestampMs"]+132_000,
                 "branch outside the extension clock")
         self.authority = read(source, "account/rotate-accepted")["state"]["selectedPostState"]
@@ -117,7 +120,7 @@ class UndoPlan:
         self.payer = dev_address(pub)
         self.script = "000076c440"+keyed("kaspa-pq-v2/address/mldsa87", pub).hex()+"88a6"
         self.outpoints = [self.manifest["premineTxid"]+":41"] + [r["transactionId"]+":0" for r in self.receipts]
-        stores, self.header = prefix_evidence(prefix, source, original, chain, self.receipts, self.manifest,
+        stores, self.header = prefix_evidence(prefix, source, original, chain, self.receipts,
                                                self.paid_owner, self.balance, self.payer, self.script)
         self.stores = [self.alternate["stores"][0], *stores[1:]]
         self.selected = self.empty[-1]["sink"]
@@ -250,7 +253,7 @@ class AccountUndo(AccountIbd):
                 require(stable and (ready or phase == "disconnected") and epoch == 0 and point == self.plan.empty[-1],
                         "reversal changed during wallet read")
                 assert_empty_pool(peer)
-        same(progress.decode(read_public(self.home, "clock", 1024)),
+        same(clock(self.home, "clock"),
              self.plan.stamp, "changed clock")
 
     def shutdown(self, phase):
@@ -276,3 +279,68 @@ def summary(plan):
     return dict(scope="native enrollment and rotation reversal", switched=3, removed=len(plan.fork["removed"]),
                 added=len(plan.fork["added"]), originalFeeCoin=FLOAT, sink=plan.selected,
                 paidJobUndo=False, publicMeasurement=False)
+
+
+def sessions(home, manifest, port, times, *, restarted):
+    check_count = 2 if restarted else 1
+    for i, stamp in enumerate(times):
+        store = home/f"node-{i+1}"
+        logs = sorted(p for p in store.glob("*.log") if p.stem.isdecimal())
+        require(len(logs) == check_count, "wrong number of node sessions")
+        for log in logs:
+            argv = read(store, log.stem)
+            profile = ["devnet-1", str(home/"paid-genesis-short-court.borsh"), manifest["manifestSha256"], argv[5],
+                       "--paid-native-pq", str(home/"paid-native-pq.json"), manifest["nativePqTrial"]["inputSha256"]]
+            same(argv, node_argv(argv[0], profile, store, [port+10*i+j for j in range(5)], i, True), "wrong launch")
+            lines = read_public(store, log.name, 64 << 20).splitlines()
+            starts = [int(m[1]) for line in lines if (m := progress.START.fullmatch(line))]
+            require(starts == [stamp] and all(b"[private-historical-clock]" not in line for line in lines),
+                    "unexpected replay or undo clock")
+
+
+def verify_undo(home, source, base, prefix, extended, port, prefix_port):
+    audit(source)
+    plan = UndoPlan(source, base, prefix, extended)
+    same(read(home, "inspection"), read(source, "inspection"), "different undo profile")
+    for name in ("paid-genesis-short-court.borsh", "paid-native-pq.json", "base-manifest.json"):
+        require(read_public(home, name, 1 << 20) == read_public(source, name, 1 << 20), "wrong undo input")
+    same(read(home, "source"), plan.stores, "different starting stores")
+    same(read(home, "fork"), plan.fork, "wrong branch pair")
+    same(clock(home, "clock"), plan.stamp, "different fixed clock")
+    sessions(home, plan.manifest, port, [plan.stamp["timestampMs"]]*4, restarted=True)
+    original = clock(prefix, "clock")
+    targets = clock(prefix, "receiver-clock")
+    sessions(prefix, plan.manifest, prefix_port, [original["timestampMs"]]+[targets["timestampMs"]]*3, restarted=False)
+    actual = archival_stores([home/f"node-{i+1}" for i in range(4)])
+    check_identities(actual, plan.stores)
+    prior = None
+    for phase in ("before", "synced", "disconnected", "restarted"):
+        before = read(home, ("synced" if phase in ("before", "synced") else "restarted")+"-before")
+        if phase in ("synced", "restarted"):
+            rows = read(home, phase)
+            same([r["peer"] for r in rows], [r["peer"] for r in before], "different peers after connecting")
+            same(read(home, phase+"-stores"), actual, "different DB at shutdown")
+        else:
+            rows = before
+        observations = read(home, phase+"-fork")
+        plan.verify(phase, rows, observations)
+        if phase != "before":
+            replies = read(home, phase+"-observations")
+            check_wallet(plan, replies)
+            records = [{k: v for k, v in row.items() if k not in ("peer", "links")} for row in observations]
+            if prior is not None:
+                same((records, replies), prior, "changed at restart")
+            prior = records, replies
+    return summary(plan)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    for name in ("source", "base", "prefix", "extended"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--port-base", type=int, required=True)
+    parser.add_argument("--prefix-port", type=int, required=True)
+    args = parser.parse_args()
+    paths = [p.resolve(strict=True) for p in (args.directory, args.source, args.base, args.prefix, args.extended)]
+    print(json.dumps(verify_undo(*paths, args.port_base, args.prefix_port), indent=2))

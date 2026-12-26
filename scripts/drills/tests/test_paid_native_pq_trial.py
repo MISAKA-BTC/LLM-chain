@@ -24,7 +24,8 @@ class TestNativeTrial(unittest.TestCase):
                             nativePqTrial=self.trial)
 
     def test_wrong_cli_combination_stops_before_creating_anything(self):
-        for flags in (["--reopen-falcon", "x"], ["--falcon-terms", "x", "y"]):
+        for flags in (["--reopen-falcon", "x"], ["--falcon-terms", "x", "y"], ["--extend-native-empty"],
+                      ["--account-prefix", "x", "y"], ["--account-undo", "w", "x", "y", "z"]):
             with patch.object(sys, "argv", ["test", "--directory", "none", "--node", "node", "--cli", "cli",
                                             "--commit", "a"*40, "--native-pq-daa", "64", *flags]), \
                     redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
