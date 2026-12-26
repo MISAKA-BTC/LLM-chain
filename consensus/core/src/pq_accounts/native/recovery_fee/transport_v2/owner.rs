@@ -14,6 +14,8 @@ pub use signed::Enrollment;
 #[derive(Clone, Copy, Debug)]
 pub struct Registration {
     pub consent: Hash64,
+    /// Owner counter at handoff, distinct from the sponsor counter in State.
+    pub initial_nonce: u64,
     pub payment: Hash64,
     pub dependencies_healthy: bool,
     pub recovery_healthy: bool,
@@ -36,7 +38,7 @@ fn selected<'a>(
     block: &Block<'_>,
     state: &State,
     enrollment: &'a Enrollment,
-) -> io::Result<signed::Selected<'a>> {
+) -> io::Result<(signed::Selected<'a>, u64)> {
     let freeze = state.freeze().ok_or_else(invalid)?;
     let activation = state.successor().ok_or_else(invalid)?;
     let (plan, _, descriptor) = state.enrolment.ok_or_else(invalid)?;
@@ -57,6 +59,8 @@ fn selected<'a>(
         || freeze.policy != policy.plan.frozen_policy
         || activation.policy != policy.plan.successor_policy
         || freeze.generation.checked_add(1) != Some(activation.generation)
+        || !view.contains(freeze.anchor)?
+        || !view.contains(activation.anchor)?
         || !view.contains(freeze.block)?
         || !view.contains(activation.block)?
         || view.policy_generation()? != (activation.policy, activation.generation)
@@ -83,7 +87,7 @@ fn selected<'a>(
     {
         return Err(invalid());
     }
-    Ok(signed::Selected {
+    let credentials = signed::Selected {
         enrollment,
         registered: Some(registration.consent),
         current: terms.account,
@@ -96,7 +100,8 @@ fn selected<'a>(
         dependencies_healthy: registration.dependencies_healthy,
         recovery_healthy: registration.recovery_healthy,
         cancellation_healthy: registration.cancellation_healthy,
-    })
+    };
+    Ok((credentials, registration.initial_nonce))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,9 +146,8 @@ impl Ledger {
         block: &Block<'_>,
         transport: State,
         enrollment: &Enrollment,
-        next_owner_nonce: u64,
     ) -> io::Result<Self> {
-        let view = selected(params, policy, block, &transport, enrollment)?;
+        let (view, next_owner_nonce) = selected(params, policy, block, &transport, enrollment)?;
         if transport.last_block != transport.successor().map(|s| s.block) {
             return Err(invalid());
         }
@@ -171,7 +175,7 @@ impl Ledger {
         expires: u64,
         successor: &[u8; 64],
     ) -> io::Result<window::Request> {
-        selected(params, policy, block, &self.transport, enrollment)?.request(&self.owner, expires, successor).map_err(|_| invalid())
+        selected(params, policy, block, &self.transport, enrollment)?.0.request(&self.owner, expires, successor).map_err(|_| invalid())
     }
 
     /// The caller holds the selected prefix and the native writer guard.
@@ -188,7 +192,7 @@ impl Ledger {
         tx: &impl VerifiableTransaction,
         native_fee: u64,
     ) -> io::Result<Receipt> {
-        let view = selected(params, policy, block, &self.transport, enrollment)?;
+        let (view, _) = selected(params, policy, block, &self.transport, enrollment)?;
         let last = self.transport.last_block.ok_or_else(invalid)?;
         if last != block.block && !block.selected.contains(last)? {
             return Err(invalid());

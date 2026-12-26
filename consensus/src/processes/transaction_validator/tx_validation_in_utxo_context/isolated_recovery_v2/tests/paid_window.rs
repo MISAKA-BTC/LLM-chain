@@ -182,6 +182,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     let cancel_key = cancellation.try_sign_with_rng(&mut rng, consent.as_byte_slice(), signed::CANCEL_POSSESSION, false).unwrap();
     let enrollment = terms.enroll(&keys, &both, &cancel_key).unwrap();
     let registration = owner::Registration {
+        initial_nonce: 7,
         consent,
         payment: owner::payment_id(&policy, consent).unwrap(),
         dependencies_healthy: true,
@@ -268,7 +269,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         registration: Some(registration),
     };
     let block = Block { window: branch(parent), block: h(400), containing_daa: 84, accepting_daa: 84, reserved, selected: &view };
-    let open = |b: &Block<'_>| owner::Ledger::open(&params, &policy, b, current.clone(), &enrollment, 7);
+    let open = |b: &Block<'_>| owner::Ledger::open(&params, &policy, b, current.clone(), &enrollment);
     let missing = View { registration: None, ..view };
     assert!(open(&Block { selected: &missing, ..block }).is_err());
     let wrong = View { registration: Some(owner::Registration { payment: h(42), ..registration }), ..view };
@@ -320,6 +321,10 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     let saved = collision.clone();
     assert!(accept(&mut ledger, &mut collision, &policy, &block, &raw, &before_funds[&point]).is_err());
     assert_eq!((&ledger, &collision), (&before, &saved));
+    let mut missing_funds = UtxoCollection::new();
+    assert!(accept(&mut ledger, &mut missing_funds, &policy, &block, &raw, &before_funds[&point]).is_err());
+    assert!(missing_funds.is_empty());
+    assert_eq!(ledger, before);
     let start = accept(&mut ledger, &mut funds, &policy, &block, &raw, &before_funds[&point]).unwrap();
     assert_eq!(start.required().0[2], 381);
     assert_eq!((start.fee(), ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (100_000, 100_000, 13, 8));
