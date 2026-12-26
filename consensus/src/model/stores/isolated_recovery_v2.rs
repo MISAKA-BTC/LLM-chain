@@ -1,6 +1,9 @@
 //! Private replay DB only. One serialized writer holds the selected view
 //! through db.write or discards the batch. Never open a public DB with this
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
+mod owner;
+mod registration;
+
 use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
@@ -57,6 +60,15 @@ fn check(origin: Origin, tx: &Transaction, effect: &Effect) -> io::Result<()> {
     Ok(())
 }
 
+fn encode(origin: Origin, previous: Option<Hash64>, effect: &Effect) -> io::Result<Vec<u8>> {
+    let mut row = borsh::to_vec(&Header { origin, previous })?;
+    effect.serialize(&mut row)?;
+    if row.len() > MAX_ROW {
+        return Err(invalid());
+    }
+    Ok(row)
+}
+
 impl Journal {
     pub fn new(db: Arc<DB>) -> Self {
         // A staging writer with a populated cache could publish a dropped batch.
@@ -90,30 +102,59 @@ impl Journal {
     }
 
     pub fn read(&self) -> io::Result<Option<(Hash64, State)>> {
-        self.tip()?.map(|id| Ok((id, self.record(id)?.1.accepted_state().clone()))).transpose()
+        self.tip()?
+            .map(|id| {
+                let (_, effect) = self.record(id)?;
+                // A transport snapshot alone would drop the outstanding owner request.
+                if effect.previous_state().successor().is_some() || self.owner_link(id)?.is_some() {
+                    return Err(invalid());
+                }
+                Ok((id, effect.accepted_state().clone()))
+            })
+            .transpose()
     }
 
     pub fn attach(&mut self, origin: Origin, tx: &Transaction, state: &State, effect: &Effect, limit: u64) -> io::Result<WriteBatch> {
-        check(origin, tx, effect)?;
+        if state.successor().is_some() {
+            return Err(invalid());
+        }
         let previous = self.read()?;
-        if previous.as_ref().is_some_and(|(_, current)| current != state)
-            || self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
+        if previous.as_ref().is_some_and(|(_, current)| current != state) || effect.previous_state() != state {
+            return Err(invalid());
+        }
+        self.append(origin, tx, effect, previous.map(|(id, _)| id), WriteBatch::default(), limit)
+    }
+
+    fn append(
+        &mut self,
+        origin: Origin,
+        tx: &Transaction,
+        effect: &Effect,
+        previous: Option<Hash64>,
+        mut batch: WriteBatch,
+        limit: u64,
+    ) -> io::Result<WriteBatch> {
+        check(origin, tx, effect)?;
+        if self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
+            || self.owner_link(origin.accepting)?.is_some()
         {
             return Err(invalid());
         }
-        let mut row = borsh::to_vec(&Header { origin, previous: previous.map(|(id, _)| id) })?;
-        effect.serialize(&mut row)?;
-        if row.len() > MAX_ROW {
-            return Err(invalid());
-        }
-        let mut batch = WriteBatch::default();
+        let row = encode(origin, previous, effect)?;
         batch.put(row_key(origin.accepting), row);
         batch.put(TIP, borsh::to_vec(&origin.accepting)?);
-        self.stage(batch, state.clone(), effect, false, limit)
+        self.stage(batch, effect.previous_state().clone(), effect, false, limit)
     }
 
     /// Require a fresh replay of the original transaction against its old view.
     pub fn detach(&mut self, origin: Origin, tx: &Transaction, replay: &Effect, limit: u64) -> io::Result<WriteBatch> {
+        if replay.previous_state().successor().is_some() || self.owner_link(origin.accepting)?.is_some() {
+            return Err(invalid());
+        }
+        self.pop(origin, tx, replay, WriteBatch::default(), limit)
+    }
+
+    fn pop(&mut self, origin: Origin, tx: &Transaction, replay: &Effect, mut batch: WriteBatch, limit: u64) -> io::Result<WriteBatch> {
         check(origin, tx, replay)?;
         if self.tip()? != Some(origin.accepting) {
             return Err(invalid());
@@ -122,7 +163,6 @@ impl Journal {
         if header.origin != origin || borsh::to_vec(&saved)? != borsh::to_vec(replay)? {
             return Err(invalid());
         }
-        let mut batch = WriteBatch::default();
         batch.delete(row_key(origin.accepting));
         if let Some(previous) = header.previous {
             if self.record(previous)?.1.accepted_state() != replay.previous_state() {

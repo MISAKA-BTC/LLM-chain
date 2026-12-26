@@ -32,13 +32,23 @@ pub fn payment_id(policy: &Policy<'_>, consent: Hash64) -> io::Result<Hash64> {
     ))
 }
 
+/// Immutable facts supplied by the authenticated pre-freeze view. The
+/// sponsor permission is independent of the owner's dual signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize)]
+pub struct Grant {
+    pub anchor: Hash64,
+    pub consent: Hash64,
+    pub payment: Hash64,
+    pub initial_nonce: u64,
+}
+
 fn selected<'a>(
     params: &Params,
     policy: &Policy<'_>,
     block: &Block<'_>,
     state: &State,
     enrollment: &'a Enrollment,
-) -> io::Result<(signed::Selected<'a>, u64)> {
+) -> io::Result<(signed::Selected<'a>, Grant)> {
     let freeze = state.freeze().ok_or_else(invalid)?;
     let activation = state.successor().ok_or_else(invalid)?;
     let (plan, _, descriptor) = state.enrolment.ok_or_else(invalid)?;
@@ -101,12 +111,22 @@ fn selected<'a>(
         recovery_healthy: registration.recovery_healthy,
         cancellation_healthy: registration.cancellation_healthy,
     };
-    Ok((credentials, registration.initial_nonce))
+    Ok((
+        credentials,
+        Grant {
+            anchor: freeze.anchor,
+            consent: registration.consent,
+            payment: registration.payment,
+            initial_nonce: registration.initial_nonce,
+        },
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ledger {
     transport: State,
+    grant: Grant,
+    history: Option<Hash64>,
     owner: window::State,
     operations: BTreeSet<Hash64>,
     transactions: BTreeSet<Hash64>,
@@ -121,9 +141,32 @@ pub struct Receipt {
     effect: Effect,
     change: window::Change,
     total: u64,
+    previous: Option<Hash64>,
+    history: Hash64,
+    checkpoint: Vec<u8>,
+    grant: Grant,
+}
+
+/// A byte comparison aid only. The digest is not a credential.
+pub fn checkpoint_id(checkpoint: &[u8]) -> Hash64 {
+    blake2b_512_keyed(b"MISAKA/isolated/native/owner-journal/v1", checkpoint)
 }
 
 impl Receipt {
+    /// Compare-only projection for an isolated journal. Never deserialize
+    /// this into an authorized owner state. Recheck the signed history.
+    pub fn checkpoint(&self) -> &[u8] {
+        &self.checkpoint
+    }
+    pub fn links(&self) -> (Option<Hash64>, Hash64) {
+        (self.previous, self.history)
+    }
+    pub fn grant(&self) -> Grant {
+        self.grant
+    }
+    pub fn transport(&self) -> &Effect {
+        &self.effect
+    }
     pub fn fee(&self) -> u64 {
         self.effect.fee
     }
@@ -147,14 +190,23 @@ impl Ledger {
         transport: State,
         enrollment: &Enrollment,
     ) -> io::Result<Self> {
-        let (view, next_owner_nonce) = selected(params, policy, block, &transport, enrollment)?;
+        let (view, grant) = selected(params, policy, block, &transport, enrollment)?;
         if transport.last_block != transport.successor().map(|s| s.block) {
             return Err(invalid());
         }
-        let owner = view.initial(next_owner_nonce).map_err(|_| invalid())?;
-        Ok(Self { transport, owner, operations: BTreeSet::new(), transactions: BTreeSet::new(), fees: 0 })
+        let owner = view.initial(grant.initial_nonce).map_err(|_| invalid())?;
+        Ok(Self { transport, grant, history: None, owner, operations: BTreeSet::new(), transactions: BTreeSet::new(), fees: 0 })
     }
 
+    pub fn history(&self) -> Option<Hash64> {
+        self.history
+    }
+    pub fn grant(&self) -> Grant {
+        self.grant
+    }
+    pub fn transport(&self) -> &State {
+        &self.transport
+    }
     pub fn owner(&self) -> &window::State {
         &self.owner
     }
@@ -175,7 +227,21 @@ impl Ledger {
         expires: u64,
         successor: &[u8; 64],
     ) -> io::Result<window::Request> {
-        selected(params, policy, block, &self.transport, enrollment)?.0.request(&self.owner, expires, successor).map_err(|_| invalid())
+        self.credentials(params, policy, block, enrollment)?.request(&self.owner, expires, successor).map_err(|_| invalid())
+    }
+
+    fn credentials<'a>(
+        &self,
+        params: &Params,
+        policy: &Policy<'_>,
+        block: &Block<'_>,
+        enrollment: &'a Enrollment,
+    ) -> io::Result<signed::Selected<'a>> {
+        let (view, initial) = selected(params, policy, block, &self.transport, enrollment)?;
+        if initial != self.grant {
+            return Err(invalid());
+        }
+        Ok(view)
     }
 
     /// The caller holds the selected prefix and the native writer guard.
@@ -192,7 +258,7 @@ impl Ledger {
         tx: &impl VerifiableTransaction,
         native_fee: u64,
     ) -> io::Result<Receipt> {
-        let (view, _) = selected(params, policy, block, &self.transport, enrollment)?;
+        let view = self.credentials(params, policy, block, enrollment)?;
         let last = self.transport.last_block.ok_or_else(invalid)?;
         if last != block.block && !block.selected.contains(last)? {
             return Err(invalid());
@@ -278,6 +344,18 @@ impl Ledger {
         if block.selected.parent() != block.window.parent || tx.tx().mass() != raw.mass() {
             return Err(invalid());
         }
+        // The local replay index binds the exact branch, fee transaction
+        // and owner outcome. It never replaces the original signatures.
+        let previous = self.history;
+        let pending = staged.pending_at(daa).map_err(|_| invalid())?.map(|p| {
+            (p.request.id, p.request.successor_key, p.request.expires, p.earliest, p.accepted.block, p.accepted.index, p.accepted.daa)
+        });
+        let checkpoint = borsh::to_vec(&(
+            (previous, block.window.parent, block.block, index, daa),
+            (staged.rules().binding, self.grant, staged.next_nonce(), pending, staged.successor()),
+            (operation, txid, effect.signed_tx_hash, total, effect.after.nonce, effect.required),
+        ))?;
+        let history = checkpoint_id(&checkpoint);
         // Effect checks both outpoints and the expected transport state
         // before its first mutation. No fallible operation follows.
         effect.apply(&mut self.transport, funds)?;
@@ -285,7 +363,8 @@ impl Ledger {
         self.operations.insert(operation);
         self.transactions.insert(txid);
         self.fees = total;
-        Ok(Receipt { position, operation, txid, effect, change, total })
+        self.history = Some(history);
+        Ok(Receipt { position, operation, txid, effect, change, total, previous, history, checkpoint, grant: self.grant })
     }
 
     pub fn undo(
@@ -297,6 +376,7 @@ impl Ledger {
     ) -> io::Result<()> {
         if receipt.position != position
             || !receipt.effect.matches_origin(parent, position.block)
+            || self.history != Some(receipt.history)
             || self.fees != receipt.total
             || !self.operations.contains(&receipt.operation)
             || !self.transactions.contains(&receipt.txid)
@@ -311,6 +391,7 @@ impl Ledger {
         self.operations.remove(&receipt.operation);
         self.transactions.remove(&receipt.txid);
         self.fees = total;
+        self.history = receipt.previous;
         Ok(())
     }
 }
