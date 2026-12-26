@@ -26,6 +26,7 @@ class Notices(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.source = Path(folder.name) / "snapshot"
         self.cursor = Path(folder.name) / "cursor"
+        self.selected = Path(folder.name) / "selected"
         self.data = json.loads(FIXTURE.read_text())
         self.requests = self.data["history"]["requests"]
         self.r = self.requests[0]
@@ -34,8 +35,9 @@ class Notices(unittest.TestCase):
     def poll(self, daa, tip=None, sink=None):
         self.data.update(daa=daa, tip=h(tip or daa))
         self.source.write_text(json.dumps(self.data))
+        self.selected.write_text(json.dumps(dict(tip=self.data["tip"], daa=daa)))
         output = sink or io.StringIO()
-        wallet.notify(self.source, self.cursor, output, identity=self.identity)
+        wallet.notify(self.source, self.cursor, output, identity=self.identity, selected=self.selected)
         self.events = [json.loads(x) for x in output.getvalue().splitlines()]
         return [e["status"] for e in self.events]
 
@@ -99,7 +101,7 @@ class Notices(unittest.TestCase):
                 self.assertEqual(saved, self.cursor.read_bytes())
         self.source.write_text('{"daa":1,"daa":2}')
         with self.assertRaises(ValueError):
-            wallet.notify(self.source, self.cursor, io.StringIO(), identity=self.identity)
+            wallet.notify(self.source, self.cursor, io.StringIO(), identity=self.identity, selected=self.selected)
         self.assertEqual(saved, self.cursor.read_bytes())
 
     def test_scope_and_tip_consistency(self):
@@ -125,6 +127,22 @@ class Notices(unittest.TestCase):
         self.assertEqual(old, self.cursor.read_bytes())
         self.assertEqual(self.poll(87), ["eligible"])
         self.assertEqual(self.poll(87), [])
+
+    def test_stale_export_cannot_retract_newer_branch(self):
+        self.poll(84)
+        old = self.source.read_bytes()
+        self.poll(87)
+        saved = self.cursor.read_bytes()
+        self.source.write_bytes(old)
+        for header in (dict(tip=h(87), daa=87), dict(tip=h(84), daa=87), dict(tip=h(85), daa=84), None):
+            self.selected.write_text(json.dumps(header))
+            out = io.StringIO()
+            with self.assertRaises(ValueError):
+                wallet.notify(self.source, self.cursor, out, identity=self.identity, selected=self.selected)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(saved, self.cursor.read_bytes())
+        # A genuine rollback with a matching pinned header must still work.
+        self.assertEqual(self.poll(84), ["retracted", "waiting"])
 
     def test_wrong_first_source(self):
         for key in self.identity:

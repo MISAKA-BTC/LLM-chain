@@ -142,7 +142,7 @@ def changes(previous, current):
             yield after
 
 
-def notify(source, cursor, sink, *, identity):
+def notify(source, cursor, sink, *, identity, selected):
     # Serialize local readers before opening the source, including first use.
     fd = os.open(cursor.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -152,6 +152,11 @@ def notify(source, cursor, sink, *, identity):
         current = load(source)
         fields(identity, "network genesis owner")
         require(all(current["history"][key] == value for key, value in identity.items()))
+        # The host reports a pinned selected tip independently of the export.
+        # Missing, pending or lagging publication must not roll the wallet back.
+        head = json.loads(selected.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        fields(head, "tip daa")
+        require(head["tip"] == current["tip"] and number(head["daa"]) == current["daa"])
         for event in changes(previous, current):
             event.update(message=LABEL[event["status"]], tip=current["tip"], daa=current["daa"])
             line = json.dumps(event, ensure_ascii=False) + "\n"
@@ -179,10 +184,11 @@ if __name__ == "__main__":
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("cursor", type=Path, help="dedicated wallet cursor in an existing local directory")
     parser.add_argument("--identity", type=Path, required=True, help="trusted wallet JSON with network, genesis and owner")
+    parser.add_argument("--selected", type=Path, required=True, help="independent selected header JSON with tip and daa")
     args = parser.parse_args()
     try:
-        require(args.identity.resolve() != args.cursor.resolve())
+        require(len({path.resolve() for path in (args.identity, args.cursor, args.selected, args.snapshot)}) == 4)
         identity = json.loads(args.identity.read_text(encoding="utf-8"), object_pairs_hook=unique)
-        notify(args.snapshot, args.cursor, sys.stdout, identity=identity)
+        notify(args.snapshot, args.cursor, sys.stdout, identity=identity, selected=args.selected)
     except (OSError, ValueError, RecursionError) as error:
         parser.exit(1, f"notification failed: {error}\n")
