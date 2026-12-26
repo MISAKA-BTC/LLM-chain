@@ -338,6 +338,35 @@ class InventoryTests(TestCase):
                 with patch.dict(obj, {field:value}), self.assertRaises(ValueError):
                     review()
 
+    def test_public_edge_and_legacy_same_span_are_not_interchangeable(self):
+        import testnet12_tb1_edge_fence as edge
+        at, start = 36000, 36001
+        rules = edge.descriptor(at)
+        rule = edge.rule_id(rules)
+        def basis(pair):
+            terms, raw = pair
+            return dict(validFromDaa=start, ruleId=rule, roleTermsSha256=holder.fingerprint(raw),
+                        rolePolicy=tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex(),
+                        exposureSompi=terms["exposure_sompi"], serviceSpanDaa=316,
+                        daaStride=316, blueStride=0)
+        modern = basis(edge.role_terms(start, rules))
+        original = basis(holder.candidate.role_terms(start, 316, rule))
+        check = authority.check_role_commitment
+        check(modern, edge_rules=rules)
+        check(original)
+        with self.assertRaises(ValueError):
+            check(original, edge_rules=rules)
+        with self.assertRaises(ValueError):
+            check(modern)
+        with self.assertRaises(ValueError):
+            check(modern, edge_rules=edge.descriptor(at - 1))
+        for field, value in (("ruleId", "01"*64), ("validFromDaa", at - 1),
+                             ("rolePolicy", original["rolePolicy"]), ("blueStride", 1),
+                             ("roleTermsSha256", original["roleTermsSha256"]),
+                             ("exposureSompi", 0), ("serviceSpanDaa", 315), ("daaStride", 315)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(dict(modern, **{field:value}), edge_rules=rules)
+
     def test_ordinary_payer_custody_matrix(self):
         _, roster, _, owners = holder.candidate.review.sources()
         for order in (roster["seats"], list(reversed(roster["seats"]))):

@@ -109,7 +109,24 @@ def check_payer_custody(roster, owners, bond, payer):
                 "ordinary fee payer belongs to a remote bond custodian")
 
 
-def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
+def check_role_commitment(trial, *, edge_rules=None):
+    """Bind to the caller's release-validated rules. Never guess from the 316 span."""
+    span = tb.uint(trial["serviceSpanDaa"])
+    if edge_rules is None:
+        terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
+    else:
+        import testnet12_tb1_edge_fence as edge
+        terms, raw = edge.role_terms(trial["validFromDaa"], edge_rules)
+        require(span == 316 and terms["next_schedule"] == trial["ruleId"]
+                and terms["max_candidates"] == edge.LIMIT, "different EDGE-316 mandate")
+    require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
+            and trial["rolePolicy"] == tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
+            and terms["exposure_sompi"] == trial["exposureSompi"]
+            and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
+            "service span or exposure differs from the installed ROLE terms")
+
+
+def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa, *, edge_rules=None):
     """Shared checks after authenticating either the offline trial or the live G1 terms."""
     require(set(documents) == set(DOCS) and snapshot["configs"]["initial-role-terms.borsh"] == trial["roleTermsSha256"]
             and all(sha256(raw).hexdigest() == snapshot["configs"][DOCS[k]] for k, raw in documents.items()),
@@ -148,12 +165,9 @@ def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
     span = trial.get("serviceSpanDaa", 368)
     service_end, evidence_end = candidate.service_horizon(trial["validFromDaa"], 7, span)
     if "serviceSpanDaa" in trial:
-        terms, raw = candidate.role_terms(trial["validFromDaa"], span, trial["ruleId"])
-        require(sha256(raw).hexdigest() == trial["roleTermsSha256"]
-                and trial["rolePolicy"] == tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
-                and terms["exposure_sompi"] == trial["exposureSompi"]
-                and tb.uint(trial["blueStride"]) == 0 and tb.uint(trial["daaStride"]) == span,
-                "service span or exposure differs from the installed ROLE terms")
+        check_role_commitment(trial, edge_rules=edge_rules)
+    else:
+        require(edge_rules is None, "EDGE-316 requires an explicit service span")
     require((trial.get("generationSevenServiceEnd"), trial.get("generationSevenEvidenceEnd"))
             == (service_end, evidence_end), "missing or inconsistent seventh generation horizon")
     require(duty["maximum_successor_generations"] >= 6 and duty["maximum_bindings"] >= 6
