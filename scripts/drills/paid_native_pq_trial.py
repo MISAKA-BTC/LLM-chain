@@ -2,9 +2,10 @@
 import os
 import re
 import subprocess
+import tempfile
 
 from mac_paid_devnet_genesis import check_genesis_openssl
-from protected_claim_observation import require
+from protected_claim_observation import require, unsigned
 
 # SubjectPublicKeyInfo, SLH-DSA-SHAKE-256s, no parameters, 64-byte public key.
 SPKI = bytes.fromhex("3050300b060960864801650304031e034100")
@@ -12,13 +13,21 @@ SPKI = bytes.fromhex("3050300b060960864801650304031e034100")
 
 def recovery_public(executable, store):
     path = store / "keys" / "native-recovery.pem"
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+    # Publish only after OpenSSL can reopen the complete key. Never replace a retained seat.
+    with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
         subprocess.run([executable, "genpkey", "-algorithm", "SLH-DSA-SHAKE-256s"],
                        stdout=stream, check=True, timeout=30)
         os.fsync(stream.fileno())
-    public = subprocess.check_output([executable, "pkey", "-in", path, "-pubout", "-outform", "DER"],
-                                     stdin=subprocess.DEVNULL, timeout=30)
-    require(len(public) == len(SPKI)+64 and public.startswith(SPKI), "unexpected recovery key format")
+        public = subprocess.check_output([executable, "pkey", "-in", stream.name, "-pubout", "-outform", "DER"],
+                                         stdin=subprocess.DEVNULL, timeout=30)
+        require(len(public) == len(SPKI)+64 and public.startswith(SPKI) and any(public[len(SPKI):]),
+                "unexpected recovery key format")
+        os.link(stream.name, path)
+    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
     return public[len(SPKI):].hex()
 
 
@@ -28,14 +37,21 @@ def trial_input(base, activation, stores):
     require(len(stores) == 4, "expected four recovery seats")
     executable = check_genesis_openssl()
     roster = [recovery_public(executable, store) for store in stores]
-    require(len(set(roster)) == 4 and all(re.fullmatch("[a-f0-9]{128}", key) and int(key, 16)
-                                          for key in roster), "invalid recovery roster")
+    return settings_for(base, activation, roster)
+
+
+def settings_for(base, activation, roster):
+    require(isinstance(roster, list) and len(roster) == 4
+            and all(isinstance(key, str) and re.fullmatch("[a-f0-9]{128}", key)
+                    and int(key, 16) for key in roster) and len(set(roster)) == 4, "invalid recovery roster")
     return dict(version=1, genesis=base["genesis"], prior_params_id=base["consensusParamsId"],
                 prior_schedule_id=base["consensusScheduleId"], activation_daa=activation,
                 recovery_generation=1, recovery_roster=roster)
 
 
 def verify_summary(base, manifest, activation, pin):
+    require(0 < unsigned(base["recoveryDaa"]) <= unsigned(activation) < 2**64-1,
+            "native trial precedes recovery")
     require("falconTrial" not in manifest and all(base[k] == manifest[k] for k in
             ("network", "genesis", "manifestSha256", "utxoCommitment", "premineTxid", "build")),
             "native trial changed genesis or build")
@@ -53,6 +69,10 @@ def verify_summary(base, manifest, activation, pin):
 
 def verify_pre_activation(rows, activation):
     point = rows["checkpoint"]
-    require(len(rows["nodes"]) == 4 and all(type(n["selectedDaa"]) is int
-            and 0 <= point["parentDaa"] <= point["daa"] <= n["selectedDaa"] < activation
-            for n in rows["nodes"]), "trial left the pre-activation window")
+    # Relay and template construction already use the virtual score, even if
+    # the selected header is still immediately before the activation boundary.
+    parent = unsigned(point["parentDaa"])
+    daa = unsigned(point["daa"])
+    require(parent <= daa < unsigned(activation) < 2**64-1 and len(rows["nodes"]) == 4
+            and all(unsigned(n["selectedDaa"]) == daa <= unsigned(n.get("virtualDaa")) < activation
+                    for n in rows["nodes"]), "trial left the pre-activation window")

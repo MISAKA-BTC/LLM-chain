@@ -4,10 +4,12 @@ This checks consistency of saved observations and local RocksDB identities.
 It does not independently execute the ledger or issue a GC2 bootstrap approval.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
 
+import paid_native_pq_trial as native_pq
 from paid_devnet_checkpoint_four import archival_stores, check_reopen, digest, require_archival
 from protected_claim_observation import hash64, require, unsigned
 
@@ -77,10 +79,27 @@ def readback(home):
         expected = [dict(db, **{k: node[k] for k in ("node", "peer", "storage")})
                     for db, node in zip(stores, snapshots["reopened"]["nodes"])]
         require(read("archival-stores") == expected, "database identity differs from shutdown observation")
+    trial = None
+    if "nativePqTrial" in manifest or (home / "paid-native-pq.json").exists():
+        require(pinned, "missing native trial shutdown identities")
+        path = home / "paid-native-pq.json"
+        with path.open("rb") as stream:
+            data = stream.read(16385)
+        require(len(data) <= 16384, "oversized native PQ settings")
+        settings = json.loads(data)
+        activation = unsigned(settings["activation_daa"])
+        base = read("base-manifest")
+        expected = native_pq.settings_for(base, activation, settings["recovery_roster"])
+        require(settings == expected and unsigned(settings["version"]) == unsigned(settings["recovery_generation"]) == 1,
+                "wrong native trial settings")
+        native_pq.verify_summary(base, manifest, activation, hashlib.sha256(data).hexdigest())
+        for record in snapshots.values():
+            native_pq.verify_pre_activation(record, activation)
+        trial = manifest["nativePqTrial"]
     return dict(scope="archival checkpoint consistency only", commitment=manifest["utxoCommitment"],
                 build=manifest["build"]["sourceCommit"], checkpoint=snapshots["reopened"]["checkpoint"],
                 money=snapshots["reopened"]["money"], stores=stores, comparedShutdownIdentities=pinned,
-                gc2BootstrapVerified=False)
+                gc2BootstrapVerified=False, **({"nativePqPreActivation": trial} if trial else {}))
 
 
 if __name__ == "__main__":

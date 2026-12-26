@@ -74,3 +74,36 @@ class CheckpointReadback(unittest.TestCase):
             self.write("reopened-checkpoint", record)
             with self.subTest(key=key, changes=changes), self.assertRaises(ValueError):
                 reader.readback(self.home)
+
+    def test_native_trial_needs_shutdown_pin_and_all_virtual_scores(self):
+        manifest = json.loads((self.home / "inspection.json").read_text())["manifest"]
+        manifest.update(premineTxid="7"*128, recoveryDaa=40)
+        base = dict(manifest, consensusParamsId="3"*64, consensusScheduleId="4"*64)
+        self.write("base-manifest", base)
+        settings = reader.native_pq.settings_for(base, 64, [str(i)*128 for i in range(1, 5)])
+        self.write("paid-native-pq", settings)
+        trial = dict(genesis=manifest["genesis"], priorParamsId="3"*64, priorScheduleId="4"*64,
+                     paramsId="1"*64, scheduleId="2"*64, activationDaa=64, recoverySeats=4,
+                     recoveryGeneration=1, nativePqVersion=1, evmPq=False, publicDeployment=False,
+                     inputSha256=reader.digest(self.home / "paid-native-pq.json"))
+        self.write("inspection", dict(manifest=dict(manifest, nativePqTrial=trial)))
+        self.record["checkpoint"]["parentDaa"] = 6
+        for node in self.record["nodes"]:
+            node["virtualDaa"] = 8
+        for name in reader.PHASES[1:]:
+            self.write(name + "-checkpoint", self.record)
+        with self.assertRaisesRegex(ValueError, "shutdown"):
+            reader.readback(self.home)
+        self.write("archival-stores", self.pins)
+        self.assertEqual(reader.readback(self.home)["nativePqPreActivation"], trial)
+        for name in reader.PHASES[1:]:
+            changed = deepcopy(self.record)
+            changed["nodes"][2]["virtualDaa"] = 64
+            self.write(name + "-checkpoint", changed)
+            with self.assertRaisesRegex(ValueError, "pre-activation"):
+                reader.readback(self.home)
+            self.write(name + "-checkpoint", self.record)
+        settings["recovery_roster"].reverse()
+        self.write("paid-native-pq", settings)
+        with self.assertRaisesRegex(ValueError, "pin"):
+            reader.readback(self.home)
