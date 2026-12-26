@@ -48,6 +48,31 @@ def check_switch(page, fork, receipts):
              [receipt["acceptingBlock"]], "missing, duplicate or moved account payment")
 
 
+def selected_path(peer, fork, paid):
+    suffix = fork["added"] if paid else fork["removed"][::-1]
+    path = []
+    for block in [fork["common"], *suffix]:
+        result = progress.block(peer, block)
+        h, verbose = result["header"], result["verboseData"]
+        require(h["hash"] == verbose["hash"] == block and verbose["isChainBlock"] is True
+                and (not path or verbose["selectedParentHash"] == path[-1]["block"]), "broken selected path")
+        path.append(dict(block=block, parent=verbose["selectedParentHash"], daa=unsigned(h["daaScore"]),
+                         blue=unsigned(h["blueScore"]), root=h["acceptedIdMerkleRoot"]))
+    return path
+
+
+def check_roots(page, path, receipts):
+    root = path[0]["root"]
+    for group, child in zip(page["acceptedTransactionIds"], path[1:], strict=True):
+        root = progress.carrier.chained(root, group["acceptedTransactionIds"])
+        require(child["block"] == group["acceptingBlockHash"] and root == child["root"],
+                "acceptance root or order differs from header")
+        for receipt in receipts:
+            if receipt["acceptingBlock"] == child["block"]:
+                require(receipt["acceptedRoot"] == root and child["daa"] == receipt["acceptingDaa"],
+                        "different payment commitment")
+
+
 def check_fee(page, point, outpoints, paid, script, balance):
     rows = page["outpoints"]
     require(page["available"] is True and page["sink"] == point["sink"]
@@ -143,7 +168,8 @@ class AccountReorg(AccountIbd):
                     same(treasury, self.short["money"], "changed bonds")
                 image = pinned_carriage(peer, sink)
                 same(image, self.expected["carriage"] if paid else self.short_image, "different parent state")
-                result = dict(peer=self.peers[i], header=header, owner=owner, fee=page, index=coins, carriage=image,
+                path = selected_path(peer, self.fork, paid)
+                result = dict(peer=self.peers[i], path=path, header=header, owner=owner, fee=page, index=coins, carriage=image,
                               selected=block["verboseData"]["isChainBlock"], virtualParents=parents, emptyTreasury=treasury)
                 if i and not before:
                     old = self.empty[-1]["sink"]
@@ -153,10 +179,18 @@ class AccountReorg(AccountIbd):
                     changes = peer.call("getVirtualChainFromBlock", dict(startHash=old, includeAcceptedTransactionIds=True,
                                                                          minConfirmationCount=None))
                     check_switch(changes, self.fork, self.receipts)
+                    check_roots(changes, path, self.receipts)
                     result.update(oldSelected=discarded["verboseData"]["isChainBlock"],
                                   previousHeader=discarded["header"], changes=changes)
                 pin()
                 observations.append(result)
+        canonical = observations[0]["path"]
+        for other in observations[1:]:
+            if before:
+                same(other["path"][0], canonical[0], "fork point differs")
+                same(other["path"], observations[1]["path"], "empty paths disagree")
+            else:
+                same(other["path"], canonical, "selected paths disagree")
         save(self.home/(phase+"-fork.json"), observations)
 
     def shutdown(self, phase):

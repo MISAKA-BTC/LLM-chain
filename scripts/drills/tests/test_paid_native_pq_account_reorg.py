@@ -58,6 +58,22 @@ class Switch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fork.check_switch(bad, self.paths, receipts)
 
+    def test_accepted_root_chain(self):
+        path = [dict(root=h(1))]
+        groups = []
+        for i in (2, 3):
+            root = fork.progress.carrier.chained(path[-1]["root"], [h(i+10)])
+            path.append(dict(block=h(i), root=root, daa=i))
+            groups.append(dict(acceptingBlockHash=h(i), acceptedTransactionIds=[h(i+10)]))
+        receipt = dict(acceptingBlock=h(3), acceptedRoot=root, acceptingDaa=3)
+        page = dict(acceptedTransactionIds=groups)
+        fork.check_roots(page, path, [receipt])
+        with self.assertRaises(ValueError):
+            fork.check_roots(page, path, [dict(receipt, acceptedRoot=h(8))])
+        groups[0]["acceptedTransactionIds"].append(h(22))
+        with self.assertRaises(ValueError):
+            fork.check_roots(page, path, [receipt])
+
     def test_coin_spent_once(self):
         names = ["premine:41", "register:0", "rotate:0"]
         for paid in (False, True):
