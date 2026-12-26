@@ -131,3 +131,23 @@ python3 -B scripts/drills/paid_native_pq_ibd_readback.py ../db/accountibd02 --so
 ulimit -S -s 65520
 python3 -B scripts/drills/paid_native_pq_spend.py --cli ../evidence/wallet01/native/bin/misaka --scratch ../db
 ```
+
+### 空枝からNative登録・更新済みの枝へのReorg（PQ-14の部分確認）
+
+隔離した同一GenesisのBlue 127で分岐した。3台が保持する空枝の先端はBlue 131、DAA 65。1台が保持する登録・更新済みの先端はBlue 137、DAA 68である。接続前に各台の選択枝、旧原資、口座、親状態を照合した。4台ともArchival設定で、本試験中は採掘・署名・取引送信を行わなかった。
+
+| 観測対象 | 3台が選択した空枝 | 切替後の4台 |
+|---|---|---|
+| 選択経路 | 共通点から4ブロック | 共通点から10ブロック。旧枝の3台は旧先端を非選択として保持 |
+| 口座 | 未登録 | 世代1、両署名。登録・更新は元の受理ブロックで各1回 |
+| 手数料用出力 | 当初の10,000,000,000 sompi | 当初と登録時の釣銭は消費済み。更新後の釣銭9,998,152,813 sompi |
+| 元の担保・財源 | 9出力 | 同じ9出力、合計999,999,920,000,000,000 sompi |
+
+3台それぞれについて旧先端からの除去順と追加順を照合し、共通点から受理IDの根を再計算した。接続後、全台を再起動して接続する前、再接続後の各段階で一致した。両枝の先端の状態根・UTXO commitment・直接の親を元の保存点から再検査した。実走時の記録をメモリ上で変更した19件を拒否。全台の記録から同じ根を除いた4通りを含む。
+
+`accountibd02` と `accountreorg01` の各3段階、各4台の観測を比較した。ピアIDの一意性とArchival設定を個別に検査し、これらと観測時刻を除く保存点・口座・資産・受理記録等が一致した。比較対象は保存した観測項目に限る。DB全体、登録・更新を含む側の巻戻し、未決の有償JobやCourtの巻戻し、独立復旧は未確認。
+
+```sh
+python3 -B scripts/drills/paid_native_pq_reorg_readback.py ../db/accountreorg01 --source ../db/account02 --base ../db/cross05 --empty ../db/emptyfork01 --port-base 44750
+python3 -B ../evidence/accountreorg01/compare.py
+```
