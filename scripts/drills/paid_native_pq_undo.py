@@ -260,8 +260,7 @@ class AccountUndo(AccountIbd):
                 require(stable and (ready or phase == "disconnected") and epoch == 0 and point == self.plan.empty[-1],
                         "reversal changed during wallet read")
                 assert_empty_pool(peer)
-        same(clock(self.home, "clock"),
-             self.plan.stamp, "changed clock")
+        same(clock(self.home, "clock"), self.plan.stamp, "changed clock")
 
     def shutdown(self, phase):
         current = archival_stores(self.stores)
@@ -288,7 +287,20 @@ def summary(plan):
                 paidJobUndo=False, publicMeasurement=False)
 
 
-def sessions(home, manifest, port, times, *, restarted):
+def launch_paths(source):
+    # Resolve only the sealed trial's public argv. Do not follow paths inside untrusted records.
+    paths = set()
+    for i in range(1, 5):
+        store = source/f"node-{i}"
+        launches = [read(store, p.stem) for p in store.glob("*.json") if p.stem.isdecimal()]
+        require(len(launches) == 2, "wrong number of source launches")
+        paths.update((row[0], row[5]) for row in launches)
+    require(len(paths) == 1, "different original executable or economics")
+    return paths.pop()
+
+
+def sessions(home, manifest, port, times, *, restarted, launch):
+    node, economics = launch
     check_count = 2 if restarted else 1
     for i, stamp in enumerate(times):
         store = home/f"node-{i+1}"
@@ -296,9 +308,9 @@ def sessions(home, manifest, port, times, *, restarted):
         require(len(logs) == check_count, "wrong number of node sessions")
         for log in logs:
             argv = read(store, log.stem)
-            profile = ["devnet-1", str(home/"paid-genesis-short-court.borsh"), manifest["manifestSha256"], argv[5],
+            profile = ["devnet-1", str(home/"paid-genesis-short-court.borsh"), manifest["manifestSha256"], economics,
                        "--paid-native-pq", str(home/"paid-native-pq.json"), manifest["nativePqTrial"]["inputSha256"]]
-            same(argv, node_argv(argv[0], profile, store, [port+10*i+j for j in range(5)], i, True), "wrong launch")
+            same(argv, node_argv(node, profile, store, [port+10*i+j for j in range(5)], i, True), "wrong launch")
             lines = read_public(store, log.name, 64 << 20).splitlines()
             starts = [int(m[1]) for line in lines if (m := progress.START.fullmatch(line))]
             require(starts == [stamp] and all(b"[private-historical-clock]" not in line for line in lines),
@@ -314,10 +326,11 @@ def verify_undo(home, source, base, prefix, extended, port, prefix_port):
     same(read(home, "source"), plan.stores, "different starting stores")
     same(read(home, "fork"), plan.fork, "wrong branch pair")
     same(clock(home, "clock"), plan.stamp, "different fixed clock")
-    sessions(home, plan.manifest, port, [plan.stamp["timestampMs"]]*4, restarted=True)
+    launch = launch_paths(source)
+    sessions(home, plan.manifest, port, [plan.stamp["timestampMs"]]*4, restarted=True, launch=launch)
     original = clock(prefix, "clock")
     targets = clock(prefix, "receiver-clock")
-    sessions(prefix, plan.manifest, prefix_port, [original["timestampMs"]]+[targets["timestampMs"]]*3, restarted=False)
+    sessions(prefix, plan.manifest, prefix_port, [original["timestampMs"]]+[targets["timestampMs"]]*3, restarted=False, launch=launch)
     actual = archival_stores([home/f"node-{i+1}" for i in range(4)])
     check_identities(actual, plan.stores)
     prior = None
