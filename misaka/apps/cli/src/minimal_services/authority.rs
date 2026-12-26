@@ -1,6 +1,7 @@
 //! Reviewable preparation and purpose-specific signing of finite local mandates.
 use super::*;
 mod parallel_jobs;
+mod transition;
 use borsh::BorshSerialize;
 use serde::{Serialize,Deserialize,de::DeserializeOwned};
 use misaka_palw_remote::tb1_exposure::{
@@ -23,6 +24,8 @@ pub(crate) enum Kind {
 pub(crate) struct AuthorityArgs {#[command(subcommand)] command:Command}
 #[derive(clap::Subcommand, Debug)]
 enum Command {
+    /// Review or co-sign a T12 G14-only amendment without issuing new spending limits.
+    G14Transition(transition::Args),
     /// Check one independent signed v2 Job and carrier mandate per holder.
     ParallelJobs {
         #[arg(long)] jobs:usize,
@@ -445,6 +448,7 @@ impl PublicDuty {
 
 pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
     match args.command {
+        Command::G14Transition(options) => transition::run(ctx, options),
         Command::ParallelJobs{jobs,sequence,daa,holder,pinned_block,json}=>{
             let report=match pinned_block {
                 None=>parallel_jobs::review(jobs,sequence,daa,&holder,None)?,

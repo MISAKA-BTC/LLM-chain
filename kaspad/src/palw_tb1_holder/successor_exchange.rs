@@ -305,13 +305,17 @@ impl Exchange {
             Some(pending) => pending.has_initial_fee_entries()?,
             None => true,
         };
-        let fees = if initial_fees {
+        let mut fees = if initial_fees {
             funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
                     || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
         } else {
             None
         };
+        if let Some(worker) = duty_keys.as_ref().filter(|worker| worker.transition.is_some()) {
+            fees.as_mut().ok_or_else(|| io::Error::other("missing incumbent G14 funding"))?
+                .bind_g14(params, worker)?;
+        }
         Ok(Some(Self {
             settings,
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),

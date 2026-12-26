@@ -95,6 +95,18 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 }
 
 impl Fees {
+    pub(super) fn bind_g14(&mut self, params: &kaspa_consensus_core::config::params::Params,
+        worker: &super::duty_keys::Worker) -> io::Result<()> {
+        if let Some(scope) = worker.transition {
+            if !self.role_publication_policies.contains(&worker.id()) || self.split_role {
+                return Err(invalid("G14 change is not bound to the existing public duty payer"));
+            }
+            self.policy.as_mut().ok_or_else(|| invalid("missing G14 fee authority"))?
+                .bind_transition(&self.journal, params, scope, worker.id())?;
+        }
+        Ok(())
+    }
+
     pub fn open(root: &Path, genesis: Hash64, allow_extension: bool, v7: Option<(Hash64, Hash64, Hash64)>) -> io::Result<Option<Self>> {
         Self::open_in(root, root, genesis, allow_extension, v7)
     }

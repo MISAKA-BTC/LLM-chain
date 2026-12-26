@@ -4,6 +4,7 @@ pub(super) mod deferred;
 mod worker_split;
 mod owner;
 pub(super) use owner::serve_owner;
+use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
 use super::{funding::bounded_packet, handover_votes, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_state_v2::PalwChainStateV2,
@@ -53,6 +54,7 @@ pub(super) struct Worker {
     terms: DutyKeyPolicyTermsV1,
     id: Hash64,
     keys: [[u8; 2592]; 2],
+    pub(super) transition: Option<g14_transition::Verified>,
     activation: Option<deferred::Cut>,
     intents: Vec<Intent>,
     pub(super) role_cursor: usize,
@@ -105,13 +107,38 @@ impl Worker {
         let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
+        let id = signed.terms.id()?;
+        let transition = if signed.terms.version == 3 && params.palw_t12_g14_roles.is_some()
+            && signed.terms.consensus_params != params.consensus_params_id()
+        {
+            let raw = bounded_packet(&journal.join(g14_transition::FILE), 1 << 20)?
+                .ok_or_else(|| invalid("G14 change requires consent of incumbent owner, worker and payer"))?;
+            let certificate: g14_transition::Supplement = serde_json::from_slice(&raw)?;
+            let verified = certificate.verify(params, &signed)?;
+            let mut prior = params.clone();
+            prior.palw_t12_g14_roles = None;
+            check_profile(&prior, &signed.terms)?;
+            if !verified.permits(params, id, verified.operation())
+                || bounded_packet(&journal.join("resident-duty-key-authority-v1"), 64)?.as_deref() != Some(id.as_byte_slice())
+            {
+                return Err(invalid("G14 transition requires the original retained duty"));
+            }
+            Some(verified)
+        } else {
+            check_profile(params, &signed.terms)?;
+            None
+        };
         let terms = signed.terms;
-        check_profile(params, &terms)?;
-        let id = terms.id()?;
         retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
-            activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
+            transition, activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
         me.restore_intents()?;
+        if let Some(scope) = transition {
+            if me.intents.len() < usize::from(scope.checkpoint().bindings) {
+                return Err(invalid("G14 transition lost a signed duty intent"));
+            }
+            retain_duty_record(journal, "resident-g14-transition-id-v1", scope.id().as_byte_slice())?;
+        }
         Ok(Some(me))
     }
     fn restore_intents(&mut self) -> io::Result<()> {
@@ -199,7 +226,8 @@ impl Worker {
         self.staged_scope(daa) && (self.isolated_generation() || (
             self.terms.version == 3 && self.terms.not_before_daa <= daa
             && Rules::public_edge_active_at(&self.params, self.terms.not_before_daa)
-            && check_profile(&self.params, &self.terms).is_ok()
+            && self.transition.map_or_else(|| check_profile(&self.params, &self.terms).is_ok(),
+                |scope| scope.permits(&self.params, self.id, scope.operation()))
         ))
     }
     fn staged_scope(&self, daa: u64) -> bool {
@@ -766,4 +794,4 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
