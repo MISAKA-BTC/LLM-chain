@@ -270,11 +270,14 @@ def main():
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
+    parser.add_argument("--account-custody", type=Path, help="isolated original custody for a paid native registration and rotation")
     parser.add_argument("--cross-native-pq", action="store_true",
                         help="fresh four-store private clock drill through the native activation and next child")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if args.account_custody and not args.reopen_native_pq:
+        parser.error("account payment requires a stopped native crossing")
     if (args.reopen_native_pq or args.resume_native_pq) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
         parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
@@ -368,7 +371,10 @@ def main():
             [cli, "--network", "devnet-1", "--output", "json", "key", "address", "--key-stdin"],
             input=key.read_bytes().hex()+"\n", cwd=home, env=env, text=True, timeout=30))["address"]
     require(address.startswith("misakadev:"), "wrong receiver network")
-    crossing = None
+    crossing = account = None
+    if args.account_custody:
+        from paid_native_pq_account import AccountRun
+        account = AccountRun(home, manifest, args.timeout, space, args.account_custody, cli, env, profile, address)
     if args.cross_native_pq:
         from paid_native_pq_crossing import Crossing, observe_reopen
         crossing = Crossing(home, manifest, args.timeout, space, prior=prior)
@@ -381,8 +387,9 @@ def main():
         argv = node_argv(node, profile, stores[i], ports[i], i, args.all_archival, address if mine else None)
         log = stores[i] / f"{time.time_ns()}.log"
         save(log.with_suffix(".json"), argv)
-        node_env = dict(env, **crossing.environment(i, log, mine)) if crossing else env
-        if args.reopen_native_pq:
+        driver = crossing or account
+        node_env = dict(env, **driver.environment(i, log, mine)) if driver else env
+        if args.reopen_native_pq and not account:
             require(not mine, "native restore cannot mine")
             node_env = dict(env, **fixed_clock)
         with log.open("x") as stream:
@@ -481,7 +488,22 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         for i in range(4):
-            start(i, mine=(not restore or prior is not None) and i == 0)
+            start(i, mine=(not restore or prior is not None or account is not None) and i == 0)
+        if account:
+            before = sample("restored")
+            check_reopen(retained, before)
+            account.exercise(before["nodes"], active, connect, ports, prefix)
+            for phase, group in (("no-miner", [0]), ("reopened", [1, 2, 3])):
+                stop(group)
+                for i in group:
+                    start(i)
+                block, _ = converge(phase)
+                require(block == account.result["point"]["sink"], "selected payment tip changed")
+                account.confirm(connect, phase)
+            stop(list(active))
+            save(home/"archival-stores.json", archival_stores(stores))
+            print(json.dumps(account.result))
+            return
         if args.reopen_native_pq:
             before = sample("restored")
             check_reopen(retained, before)

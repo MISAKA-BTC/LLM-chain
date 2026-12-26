@@ -19,7 +19,7 @@ def keyed(domain, data):
     return hashlib.blake2b(data, key=domain.encode(), digest_size=64).digest()
 
 
-def exercise(cli, openssl, home, native_test=None):
+def tools(cli, home):
     def run(*cmd, reject=False):
         result = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, cwd=home,
                                 env=dict(PATH=os.defpath, HOME=str(home), RUST_MIN_STACK="67108864"), timeout=120)
@@ -32,14 +32,12 @@ def exercise(cli, openssl, home, native_test=None):
     def wallet(*args, **kw):
         return run(cli, "--network", "devnet-1", "--output", "json", "wallet", *args, **kw)
 
-    out = dict(cli=digest(cli), openssl=run(openssl, "version").decode().strip(), offline=True, results=[])
-    falcon = home/"falcon.sk"
-    public = bytes.fromhex(wallet("falcon", "generate", "--out", falcon).decode())
-    require(len(public) == 897 and falcon.stat().st_mode & 0o777 == 0o600, "invalid Falcon key output")
-    before = digest(falcon)
-    wallet("falcon", "generate", "--out", falcon, reject=True)
-    require(before == digest(falcon), "overwrote Falcon key")
-    out.update(falconPublicBytes=len(public), noOverwrite=True)
+    return run, wallet
+
+
+def account_commands(cli, openssl, home, net, *, offline):
+    """Produce each packet only when the caller is ready for its generation."""
+    run, wallet = tools(cli, home)
     algs = (("ML-DSA-87", 2592, 4627), ("SLH-DSA-SHAKE-256s", 64, 29792))
 
     def keys(index):
@@ -64,11 +62,11 @@ def exercise(cli, openssl, home, native_test=None):
         return sig
 
     prefix = "MISAKA/account/"
-    net = keyed("offline-devnet-wallet-test", os.urandom(32))
     original = keys(0)
     owner = keyed("kaspa-pq-v2/address/mldsa87", original[:2592])
     prior = None
-    for tag, operation in enumerate(("register", "rotate", "recover")):
+    operations = ("register", "rotate", "recover") if offline else ("register", "rotate")
+    for tag, operation in enumerate(operations):
         successor = keys(tag) if tag else original
         commitment = keyed(prefix+"key-set/v1", successor)
         dual = bool(tag)
@@ -100,15 +98,32 @@ def exercise(cli, openssl, home, native_test=None):
             args.extend(["--possession", proof])
             wire += successor + proof.read_bytes()
         require(bytes.fromhex(wallet(*args).decode()) == wire, "different payload")
+        if offline:
+            changed = home/f"{tag}-other.json"
+            save(changed, dict(request, network_domain=("00"*64)))
+            args[2] = changed
+            require(b"failed verification" in wallet(*args, reject=True), "wrong domain refusal")
+        prior = dict(generation=tag, key_commitment=commitment.hex(), require_both_for_spend=dual, keys=request["new_keys"])
+        yield operation, owner.hex(), prior, wire
+
+
+def exercise(cli, openssl, home, native_test=None):
+    run, wallet = tools(cli, home)
+    out = dict(cli=digest(cli), openssl=run(openssl, "version").decode().strip(), offline=True, results=[])
+    falcon = home/"falcon.sk"
+    public = bytes.fromhex(wallet("falcon", "generate", "--out", falcon).decode())
+    require(len(public) == 897 and falcon.stat().st_mode & 0o777 == 0o600, "invalid Falcon key output")
+    before = digest(falcon)
+    wallet("falcon", "generate", "--out", falcon, reject=True)
+    require(before == digest(falcon), "overwrote Falcon key")
+    out.update(falconPublicBytes=len(public), noOverwrite=True)
+    net = keyed("offline-devnet-wallet-test", os.urandom(32))
+    for operation, _, prior, wire in account_commands(cli, openssl, home, net, offline=True):
+        tag = prior["generation"]
         if native_test:
             (home/f"{tag}.command").write_bytes(wire)
-        changed = home/f"{tag}-other.json"
-        save(changed, dict(request, network_domain=("00"*64)))
-        args[2] = changed
-        require(b"failed verification" in wallet(*args, reject=True), "wrong domain refusal")
-        prior = dict(generation=tag, key_commitment=commitment.hex(), require_both_for_spend=dual, keys=request["new_keys"])
-        out["results"].append(dict(operation=operation, generation=tag, dual=dual, payloadBytes=len(wire),
-                                   otherDomainRefused=True))
+        out["results"].append(dict(operation=operation, generation=tag, dual=prior["require_both_for_spend"],
+                                   payloadBytes=len(wire), otherDomainRefused=True))
     if native_test:
         (home/"domain").write_text(net.hex())
         result = subprocess.run([native_test, "--include-ignored", "--nocapture"], cwd=home, timeout=180,

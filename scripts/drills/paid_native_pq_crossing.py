@@ -1,6 +1,6 @@
 """Bounded isolated DAA crossing. Reuse the original four-DB heartbeat permit and acceptance checks."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -100,7 +100,8 @@ class Crossing(Startup):
         require(all(row == values[0] for row in values) and self.fleet() == point, "inconsistent fence sample")
         self.record(point=point, fences=values, importEpochs=self.epochs)
 
-    def run(self, connected, active, connect, snapshot, ports, prefix):
+    @contextmanager
+    def session(self, connected, active, connect, ports, prefix):
         self.active = active
         self.connected = dict(peers=[r["peer"] for r in connected], pids=[active[i].pid for i in range(4)],
                               originMs=self.origin, genesis=self.after["genesis"], heartbeatNode=0, ports=ports)
@@ -131,6 +132,10 @@ class Crossing(Startup):
                 for log in self.logs:
                     require(log.confirmed(self.stamp, self.stamp), "unconfirmed resumed clock")
             self.barrier()
+            yield
+
+    def run(self, connected, active, connect, snapshot, ports, prefix):
+        with self.session(connected, active, connect, ports, prefix):
             point = self.fleet()
             if self.prior:
                 require(point == self.prior["terminal"] and self.epochs == self.prior["epochs"], "different resumed parent")
