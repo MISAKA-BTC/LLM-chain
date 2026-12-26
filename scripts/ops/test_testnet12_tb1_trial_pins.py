@@ -76,6 +76,18 @@ class Limits(TestCase):
             self.assertFalse(limits.calendar_matches(limits.successor_windows(False), True))
 
 
+    def test_fresh_retry_has_same_source_and_no_longer_deadline(self):
+        import testnet12_tb1_trial_limits as limits
+        d = Path(limits.__file__).resolve().parents[3] / 'driver'
+        retry = d / 'first20/trial.py'
+        self.assertTrue(limits.first_edge316(retry, limits.SINGLE))
+        self.assertEqual(limits.source_commit(retry, limits.SINGLE),
+                         limits.source_commit(d / 'first19/trial.py', limits.SINGLE))
+        self.assertEqual(limits._profile(retry, limits.SINGLE, fresh=True), (3000, 7200))
+        self.assertFalse(limits.first_edge316(retry.with_name('recover02.py'), limits.SINGLE))
+        self.assertFalse(limits.first_edge316(d / 'first21/trial.py', limits.SINGLE))
+        self.assertFalse(limits.first_edge316(retry, None))
+
     def test_initial_observation_uses_original_setup_limit(self):
         import testnet12_tb1_trial_limits as limits
         self.assertEqual(limits._profile('trial.py', 'isolated-first-exec-v1'), (3000, 7200))
