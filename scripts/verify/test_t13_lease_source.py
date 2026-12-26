@@ -99,6 +99,43 @@ class LeaseSourceTests(unittest.TestCase):
                     path.write_text(json.dumps(dict(self.v, **patch)))
                 self.refused()
 
+    def test_rollback_across_cycle_boundary_uses_selected_cursor(self):
+        # A lower header does not rewind the same prefix. A different
+        # prefix one millisecond behind must not reuse cycle 98.
+        boundary = int(self.v["acceptedTimestampMs"])
+        previous = boundary - 1
+        state = self.v["state"]
+        lower = dict(self.v, acceptedTimestampMs=str(previous),
+                     rateClockElapsedMs=str(98 * 600_000), rateClockAbsoluteMs=str(boundary))
+        self.assertEqual(cli.common_view([lower] * 4)["state"]["source"]["source_cycle_sequence"], 98)
+        rolled = dict(self.v, acceptedTimestampMs=str(previous),
+                      state=dict(state, inclusionClockMs=str(previous)))
+        with self.assertRaisesRegex(ValueError, "source clock mismatch"):
+            cli.common_view([rolled] * 4)
+        rolled["state"]["source"] = dict(state["source"], source_cycle_sequence=97)
+        self.assertEqual(cli.common_view([rolled] * 4)["state"]["source"]["source_cycle_sequence"], 97)
+
+    def test_stale_policy_after_role_handover(self):
+        state = self.v["state"]
+        role = dict(state["currentRole"], assignment=ident(78), epoch="2", authority=ident(79))
+        source = dict(state["source"], role_assignment=role["assignment"], role_epoch=2)
+        updated = dict(self.v, state=dict(state, currentRole=role, source=source))
+        for view in self.views:
+            view.write_text(json.dumps(updated))
+        with self.assertRaisesRegex(ValueError, "policy binding mismatch"):
+            cli.generate(self.views, self.policies, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_numeric_identity_and_noncanonical_json(self):
+        field = '"not_before_daa": 100'
+        raw = self.policies[0].read_text()
+        self.assertIn(field, raw)
+        for literal in ("1e2", "100.0", '"100"', "true", "18446744073709551616"):
+            with self.subTest(literal=literal):
+                self.policies[0].write_text(raw.replace(field, '"not_before_daa": ' + literal))
+                self.refused()
+        self.assertEqual(cli.decimal("9007199254740993"), (1 << 53) + 1)
+
     def test_source_and_role_mismatch(self):
         st = self.v["state"]
         for patch in (dict(source_anchor=ident(1)), dict(role_epoch=True), dict(role_assignment=ident(1)),

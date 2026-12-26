@@ -55,6 +55,10 @@
 - `python3 -B scripts/verify/t13_lease_source.py --views v0 v1 v2 v3 --policies p0 p1 p2 p3 --out NEW_DIR` で同じ選択親を観測した4台分のview_jsonと各席の未署名条件を照合する。4席分を個別に `misaka palw resident-authority prepare --kind native-lease` へ渡し、共通の派生leaseとIDを比較する。保存ファイルだけで観測者の独立性、署名、設定反映、台帳受理を認定しない。
 - `../evidence/dispatch03` に合成入力、4席の既存CLIの照合結果、固定ソース、型検査と回帰を保存する。新規Genesis上の実測は未実施。
 
+- `f398a6c90a` のmacOS arm64一括試験ビルドは461.38秒、終了0、最小空き36,008,906,752 B。commit検査と4実行物のSHA256を照合。埋め込みfull commitはkaspad_libのみ確認。他3件は試験専用で配布用判定の対象外。RPC 7、core 238、remote 43、holder 233の計521件合格。明示実行4件を含む。4席loopbackでPANELが全席30件に達するまでの最大値は通常20,156 ms、待受2,500 ms遅延時24,233 ms。3用途同時は29,278 ms、35,386 ms。途中集計は遅延試験の終了前で不成立。全ジョブの終了後に `verify.py` で重複と漏れを検査した結果を `verified.log` に保存。
+- 合成入力は4席とも既存のCLIで同じ第102・103回のleaseとIDに復元。署名・設定反映・台帳受理はすべてfalse。RPC側の親変更・同じ親での取込世代変更は再試行扱い。オフラインでは各ノード固有の取込世代の差を許容する。追加した境界1 ms手前への巻戻し、ROLE更新後の旧条件、整数表現を含めPython 9件合格。指数表記を拒否し、2の53乗を超える範囲内の整数は正確に扱う。別の観測者であることは運転記録で確認する。
+- 外部レビューは公開可能な抽象例に限定。今回5回のうち4件の本文を取得、1件は旧上限到達で未完了。 `../evidence/dispatch03/api/usage.json` と各回答を保存。再開時の課金について、証明書はintent→authorize→outbox、開示は署名を伴う。 `authority::reserve` の同一action再利用と `dispatch` の上限到達時の既存送出復元は、実際の手数料が一度だけ決済される証拠にはならない。次は予約直後・outbox保存直後・選択親交代を挟み、再起動前後でactionの件数とバイト数、同一手数料入力の予約・使用、台帳受理、枝復元を照合する。独立4台の実証と新規genesisの合格は保留。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
