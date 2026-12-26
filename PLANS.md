@@ -202,6 +202,14 @@
 - GPT APIの実装案と試験案が各1件完了。入力306・出力22,788（うち推論13,596）、推定0.913968米ドル。試験用の鍵方式はRFC-0001に従いSLH-DSA-SHAKE-256sを使用した。
 - 証跡は `../evidence/ownerspend01/` の `run01/{build.json,probe.log,artifacts.json,resources.jsonl,timings.html}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json` と `verified.log`。保存実行物の照合は `python3 -B ../evidence/ownerspend01/verify.py`、同じソースと実行物での再試験は `bash ../evidence/ownerspend01/reproduce.sh`。
 
+### 2026-12-26 T13開発の分担と後継送金の枝切替
+
+- この担当はT13の開発・試験コード・静的検査に専念する。Linux側の監視・操作やバイナリ作成は担当外。作成済みの別版の実行結果を今回の実測には計上しない。
+- [後継口座の連続送金と枝の切替](docs/maintenance/t13-pq.md)。固定ソース `557954782cd5096a4363ac2b1070788935e8cd6a`。選択履歴の共通部分を再生し、旧枝と新枝の差分を1バッチに集約。登録の逆適用とUTXOの差分計算を共有。2入力・連続3送金、共通1件と置換2件、書込直後の異常終了、枝を戻した際の全行照合を試験に追加した。
+- macOS arm64、rustc 1.93.0。前節の依存70件と同じ機能を使い `kaspa-consensus` の `--test --emit=metadata` で型検査合格。初回はCargoの参照先、次は検査結果の一時出力先を修正した。実行物は作成していない。追加試験、実ノード、独立レビューは未実施。
+- GPT APIの実装案と試験案が各1件完了。入力362・出力38,187（うち推論18,903）、推定1.530376米ドル。最終状態間の差分保存と独立した期待値の検査を採用。受理順序はブロック内の位置として扱い、署名は既存のSLH-DSA-SHAKE-256sを使用する。
+- 証跡は `../evidence/ownerswitch01/` の `types03/{check.json,type.log,exit}`、`api/usage.json` と `verified.log`。保存した型検査と固定差分の照合は `python3 -B ../evidence/ownerswitch01/verify.py`。同じ依存がある環境での型検査は `python3 -B ../evidence/ownerswitch01/typecheck.py types04`（未使用の出力先を指定）。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
