@@ -210,6 +210,13 @@
 - GPT APIの実装案と試験案が各1件完了。入力362・出力38,187（うち推論18,903）、推定1.530376米ドル。最終状態間の差分保存と独立した期待値の検査を採用。受理順序はブロック内の位置として扱い、署名は既存のSLH-DSA-SHAKE-256sを使用する。
 - 証跡は `../evidence/ownerswitch01/` の `types03/{check.json,type.log,exit}`、`api/usage.json` と `verified.log`。保存した型検査と固定差分の照合は `python3 -B ../evidence/ownerswitch01/verify.py`。同じ依存がある環境での型検査は `python3 -B ../evidence/ownerswitch01/typecheck.py types04`（未使用の出力先を指定）。
 
+### 2026-12-26 選択親の原資検査と通常処理の共通化
+
+- [PQ-I04・PQ-08の原資検査](docs/maintenance/t13-pq.md)。固定ソース `5d005ec41a08905c22b6f9337c85e189e1ca2fec`。委員会費用・所有者操作・後継送金の全入力に、選択親と処理中のUTXO差分、Bond、burn、Escrow、役務原資、報酬拘束の照合を追加した。処理中の選択状態を提供する実ノード側の入口は未接続。
+- macOS arm64、rustc 1.93.0。既存の依存70件を使う試験構成の型検査に合格。通常の2か所で拘束フィルターの各11項目と報酬の判定式を変更前後で静的に照合した。追加試験の実行・独立レビュー・実ノードでの資産保全は未確認。バイナリは作成していない。
+- GPT APIの実装案と会計条件の検討が各1件完了。入力296、出力34,172（うち推論20,612）、推定1.369248米ドル。全入力の照合を手数料計算に先行させ、役務決済の例外を除外した。実ソースを渡した独立監査には計上しない。
+- 証跡は `../evidence/ownerfunds01/` の `types01/{check.json,type.log,exit}`、`api/usage.json`、`verified.log` と `compare.log`。固定差分の照合は同ディレクトリの `verify.py`、通常経路と3入口の静的比較は `compare.py`。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
