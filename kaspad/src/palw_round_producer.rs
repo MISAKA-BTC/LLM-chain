@@ -17,6 +17,9 @@
 //! is the bond's key's. The fees the round block's transactions pay reach the bond's payout when a
 //! chain block merges it and grants the permit.
 //!
+//! The opt-in paid Devnet annex instead checks only the current round against its single
+//! SecurityParent. The following backfill behavior belongs to the legacy ticket path.
+//!
 //! **Where the schedule's permits are TICKETS, it signs every one of its bond's that it can see —
 //! past rounds included** (the 2026-09-23 route-matrix re-audit's #1). Past ADR-0151's bundle a
 //! span's tickets sit on consecutive rounds from the round of the block that OPENS the span, plus a
@@ -33,6 +36,7 @@
 //! the view flips to the next span is lost, and the head of the window, which was the whole loss, is
 //! not.
 
+mod realtime;
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_consensus_core::palw_execution_lane_v1::{
@@ -80,6 +84,7 @@ pub struct PalwRoundProducerConfig {
 }
 
 pub struct PalwRoundProducerService {
+    pub(crate) realtime: bool,
     pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwRoundProducerConfig,
     consensus_manager: Arc<ConsensusManager>,
@@ -111,7 +116,7 @@ impl PalwRoundProducerService {
                 None
             }
         };
-        Self { local_publish: None, config, consensus_manager, mining_manager, flow_context, key, bond, shutdown: Default::default() }
+        Self { realtime: false, local_publish: None, config, consensus_manager, mining_manager, flow_context, key, bond, shutdown: Default::default() }
     }
 
     /// Whether the bond's key and outpoint loaded — the worker produces nothing otherwise, and the
@@ -133,6 +138,20 @@ impl PalwRoundProducerService {
             return;
         };
         info!("[{PALW_ROUND_PRODUCER}] starting — ADR-0125 execution lane, bond {}:{}", bond.0.transaction_id, bond.0.index);
+        if self.realtime {
+            let params = &self.flow_context.config.params;
+            let (Some(tx), Some(schedule)) = (params.palw_tx_profile, params.palw_exec_schedule) else {
+                warn!("[{PALW_ROUND_PRODUCER}] missing isolated EXEC profile");
+                return;
+            };
+            let Some((slots, longest)) = realtime::calendar(schedule.exec_slot_mask) else {
+                warn!("[{PALW_ROUND_PRODUCER}] invalid protected slot calendar");
+                return;
+            };
+            info!("[{PALW_ROUND_PRODUCER}] isolated realtime EXEC from DAA {}: at most {slots}/64 slots, longest run {longest}, \
+                {} permits/work, publication lead {}, lifetime {} slots, schedule horizon {} slots",
+                tx.activation_daa, tx.permits, schedule.publication_lead_slots, schedule.permit_lifetime_slots, schedule.max_schedule_slots);
+        }
         let network_domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             self.config.network_id.to_string().as_bytes(),
             Some(self.config.genesis_hash),
@@ -151,6 +170,8 @@ impl PalwRoundProducerService {
         // The wall-clock round last looked at: the view is read once a round, not once a poll.
         let mut polled_round = 0u64;
         let mut polled_tip = None;
+        let mut dispatch = realtime::Dispatch::default();
+        let mut recent = realtime::Recent::default();
         let mut produced = 0u64;
         loop {
             if !self.tick(std::time::Duration::from_millis(POLL_MS)).await {
@@ -167,29 +188,49 @@ impl PalwRoundProducerService {
                 continue;
             }
             let tip = session.async_get_sink().await;
-            let rounds = match session.async_palw_schedule_signing_rounds(tip).await {
-                Ok(Some(rounds)) => {
-                    if polled_tip == Some(tip) { continue; }
-                    polled_tip = Some(tip);
-                    rounds
+            let realtime = self.realtime && self.realtime_annex(session.get_virtual_daa_score());
+            if self.realtime { recent.observe_parent(tip); }
+            let rounds = if realtime {
+                // Legacy enumeration uses the parent of the sink and a later
+                // merge slot. The isolated annex authenticates the sink itself.
+                if !dispatch.poll(tip, now_round, last_round) { continue; }
+                vec![now_round]
+            } else {
+                match session.async_palw_schedule_signing_rounds(tip).await {
+                    Ok(Some(rounds)) => {
+                        if polled_tip == Some(tip) { continue; }
+                        polled_tip = Some(tip);
+                        rounds
+                    }
+                    Ok(None) => {
+                        if now_round <= last_round || now_round <= polled_round { continue; }
+                        let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else { continue; };
+                        polled_round = now_round;
+                        rounds_to_sign_v1(status.tickets_only.then_some(status.schedule.as_ref()).flatten(), &bond, last_round, now_round)
+                    }
+                    Err(_) => continue,
                 }
-                Ok(None) => {
-                    if now_round <= last_round || now_round <= polled_round { continue; }
-                    let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else { continue; };
-                    polled_round = now_round;
-                    rounds_to_sign_v1(status.tickets_only.then_some(status.schedule.as_ref()).flatten(), &bond, last_round, now_round)
-                }
-                Err(_) => continue,
             };
             for round in rounds {
                 if session.async_get_sink().await != tip { break; }
-                let Some(view) = session.palw_round_view_v1(round) else {continue};
-                let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
+                let Some(view) = session.palw_round_view_v1(round) else {
+                    if realtime { trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected permit view unavailable"); }
                     continue;
                 };
+                let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
+                    if realtime { trace!("[{PALW_ROUND_PRODUCER}] round {round}: no unused permit for this bond"); }
+                    continue;
+                };
+                if realtime && !view.scheduled.as_ref().is_some_and(|plan|
+                    plan.selected_parent == tip && plan.template_anchor == tip && plan.signed_round == round) {
+                    trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
+                    continue;
+                }
                 last_round = round;
-                match self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref()).await {
-                    Ok(hash) => {
+                match self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
+                    realtime.then_some(&mut recent)).await {
+                    Ok(None) => continue,
+                    Ok(Some(hash)) => {
                         produced += 1;
                         trace!("[{PALW_ROUND_PRODUCER}] round {round} permit {} → {hash} (#{produced})", permit.index);
                         if produced.is_power_of_two() {
@@ -206,6 +247,18 @@ impl PalwRoundProducerService {
         info!("[{PALW_ROUND_PRODUCER}] stopping ({produced} round blocks this run)");
     }
 
+    fn realtime_annex(&self, daa: u64) -> bool {
+        let params = &self.flow_context.config.params;
+        params.palw_tx_profile_at(daa).is_some()
+            && params.isolated_gc2_profile_at(daa).is_some_and(|p| p.exec_annex_at(daa))
+    }
+
+    fn check_current_round(&self, round: u64) -> Result<(), String> {
+        let now = palw_execution_round_v1(kaspa_core::time::unix_now(), self.config.genesis_timestamp_ms);
+        if now != round { return Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expected {round}, observed {now}")); }
+        Ok(())
+    }
+
     /// One round block: template, adapt, solve, sign, submit.
     async fn produce(
         &self,
@@ -216,19 +269,41 @@ impl PalwRoundProducerService {
         round: u64,
         permit: &kaspa_consensus_core::palw_execution_lane_v1::PalwExecPermitV1,
         scheduled: Option<&kaspa_consensus_core::palw_state_v2::exec_carrier::PlannedPermit>,
-    ) -> Result<kaspa_consensus_core::BlockHash, String> {
+        mut recent: Option<&mut realtime::Recent>,
+    ) -> Result<Option<kaspa_consensus_core::BlockHash>, String> {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
         let marker = scheduled.map(|plan| plan.tx_binding()
             .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
         let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
-        let template = self
+        if recent.is_some() {
+            self.check_current_round(round)?;
+            // A stationary parent can otherwise return an old body even
+            // after a new order or cancellation has entered the mempool.
+            self.mining_manager.clear_cached_template();
+        }
+        let mut template = self
             .mining_manager
             .clone()
             .get_block_template(session, MinerData::new(payout.clone(), extra))
             .await
             .map_err(|e| format!("no block template: {e}"))?;
+        if let Some(cache) = recent.as_deref_mut() {
+            self.check_current_round(round)?;
+            let plan = scheduled.ok_or("realtime EXEC requires a selected permit")?;
+            if template.selected_parent_hash != plan.selected_parent {
+                return Err("realtime EXEC template parent changed".into());
+            }
+            let dropped = cache.filter(plan.selected_parent, round, &mut template.block.transactions, &mut template.calculated_fees)?;
+            if dropped != 0 {
+                trace!("[{PALW_ROUND_PRODUCER}] round {round}: deferred {dropped} repeated market transactions");
+            }
+            if template.block.transactions.len() == 1 {
+                trace!("[{PALW_ROUND_PRODUCER}] round {round}: no new transactions");
+                return Ok(None);
+            }
+        }
         let mut adapted = session.round_adapt_block_template(template, round, payout).map_err(|e| match e {
             // A round whose start the clock floor (H5) has passed: nothing is solved or signed for it (the 986 refused
             // back-signed rounds of 2026-10-01). Said once as a short line by the caller, not as a warning per ticket.
@@ -237,6 +312,9 @@ impl PalwRoundProducerService {
             }
             e => format!("the lane refused the template: {e}"),
         })?;
+        if self.realtime && self.realtime_annex(adapted.block.header.daa_score) != recent.is_some() {
+            return Err("realtime EXEC crossed its activation boundary".into());
+        }
         if let Some(expected) = marker {
             let carried = adapted.block.transactions.first()
                 .and_then(|tx| kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload))
@@ -277,6 +355,7 @@ impl PalwRoundProducerService {
                 || plan.producer != bond || plan.index != permit_index || plan.signed_round != round {
                 return Err("scheduled permit differs from the template signing context".into());
             }
+            if recent.is_some() { self.check_current_round(round)?; }
             reserve_global_slot(&self.config.last_signed_round_path,plan.slot)?;
         }
         record_signed_round(&self.config.last_signed_round_path, round)?;
@@ -291,6 +370,7 @@ impl PalwRoundProducerService {
         let header = &mut adapted.block.header;
         header.nonce = nonce;
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
+        if recent.is_some() { self.check_current_round(round)?; }
         header.palw_commitment = signed_round_commitment(
             key,
             network_domain,
@@ -317,15 +397,19 @@ impl PalwRoundProducerService {
             session.async_palw_preflight_common_carrier(plan.selected_parent,&block).await.map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
         }
         let hash = block.hash();
+        let submitted = recent.as_ref().map(|_| realtime::Submitted::capture(anchor, round, &block.transactions));
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.
         crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
             .await
             .ok_or_else(|| format!("{}: round block {hash} was not submitted", crate::palw_producer::PALW_PRODUCER_EXITING))?
             .map_err(|e| format!("the chain refused a round block: {e}"))?;
+        if let (Some(cache), Some(entry)) = (recent, submitted) {
+            cache.submitted(entry);
+        }
         if late {
             trace!("[{PALW_ROUND_PRODUCER}] round {round} submitted after its second");
         }
-        Ok(hash)
+        Ok(Some(hash))
     }
 }
 

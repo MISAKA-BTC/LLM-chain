@@ -477,6 +477,16 @@ Heartbeat/BASEだけで受賞、TX/SLICE credit、独立合意weight、確認Wor
 
 関連：[決済境界](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)・[暫定市場](0016-position-market-and-rewards.md#provisional-market-replay)・[受入試験](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)。
 
+<a id="t13-exec-realtime"></a>
+## T13 隔離Devnetの毎秒EXEC搬送（2026-12-26 RFC改訂案・未発効）
+
+詳細は[T13市場搬送案](proposals/RFC-T13-Exec-Market-1s.ja.md)。適用候補は新規の隔離GC2・MinimalGC2・EXEC_TX・annexの発効条件が一致する契約。既存公開契約、旧Ticketの履歴、SLICE、報酬、署名domain、wire、DBと復旧資格を維持する。生成側の実験は明示的な選択時に限る。
+
+1. **予定と供給**。適格な元仕事に対する一度限りの予算を、保護予約を差し引いた未来slotへ割り当て、利用前に公開・検証する。予定公開、割当、署名、正規取込み、決済を別々に追跡する。権利が切れた区間は供給不足とし、過去分の新規署名やHeartbeatの増発で穴埋めしない。
+2. **リアルタイム生成**。単一SecurityParentを使うannexでは同一親でも1秒roundごとに選択状態の割当を再読する。genesis起点のroundとRateClock起点のslotは署名計画で対応付ける。生成前・署名前に当該round、親、権限、署名履歴を照合し、正規の権利があるときだけ搬送する。後続Heartbeatまで候補配信を遅らせない。元の期限内の検証済み署名の再送は新規生成と区別する。
+3. **市場処理**。注文・取消の到着を候補に反映し、同一署名付き指値の再収録を有限期間抑える。別枝や別署名を根拠に注文を捨てない。[RFC-0016 §11.8](0016-position-market-and-rewards.md#t13-market-latency)の順序、予約、手数料、決済条件を維持する。暫定通知は撤回可能とし、正規受理、残高反映、外部履行を混同しない。
+4. **上限と合否**。現行SCHEDULEの64枠周期には制御用slotが必要で、EXEC単独の連続生成は最大63秒。120秒全体での1 BPS、予約済みEXEC枠の使用率、取引を運べた秒数、正規取込みを別々に報告する。EXEC用slot不足を除外して毎秒売買を合格にしない。制御枠での市場同載、取込み上限変更、1,200枠への増枠は追加設計と検証を要する。いずれも現行の承認に含めない。
+
 <a id="deadline-admission"></a>
 ## 原期限内の実行可能性と非同期搬送（P0・Mainnet初回必須・未発効）
 

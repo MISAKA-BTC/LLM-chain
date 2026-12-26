@@ -238,6 +238,13 @@
 
 - [T13毎秒搬送設計案](docs/rfc/proposals/RFC-T13-Exec-Market-1s.ja.md)は未採択・未発効。[既存隔離Devnetの測定](docs/maintenance/t13-exec-devnet-20261226.md)では4台と8台で各120秒、Heartbeatが51本と42本、EXECはともに0本。実時間の1 BPSは未達。次は新profileの認証時計・未来割当・通常PALW取込み容量を確定し、実時間の有負荷窓で生成から全台の注文・取消・約定・残高まで追跡する。加速時計の実績はTX-01〜09に使用しない。
 
+### 2026-12-26 T13 EXEC毎秒搬送の隔離生成担当
+
+- [RFC-0014改訂案](docs/rfc/0014-exec-schedule-and-capacity.md#t13-exec-realtime)、[RFC-0016観測契約案](docs/rfc/0016-position-market-and-rewards.md#t13-market-latency)、[実装境界と試験](docs/rfc/proposals/RFC-T13-Exec-Market-1s.ja.md)。基準 `b91627fc06`。隔離生成担当で明示した `--paid-exec-realtime` だけに適用。現在roundの単一親の許可、期限再検査、テンプレート再選択、同じ親で送信済み指値の2 round保留を接続した。64枠表の最大連続数は63。現行の制御予約と承認は変更しない。
+- `../evidence/execimpl01/` の `types02/` でmacOS arm64・rustc 1.93.0・既存依存のprivate-integration-config構成を使い、生成補助の試験コード、kaspad_lib、隔離起動入口のメタデータ型検査を実施。すべて終了0。暦の境界はコンパイル時に評価。ライブラリの変更対象外に警告22件。EVM・加速時計を含む候補のビルド、Rust試験の実行、独立監査、新規実動は未実施。Pythonの測定・容量回帰13件合格。設計検査20 RFC・20 ADR合格、旧経路33項目は静的照合のみ。文書全体検査の既存114件は基準と同一。
+- GPT APIは実装検討・重複抑制レビュー2件完了。入力283、出力30,972（うち推論13,538）、推定1.241144米ドル。`api/usage.json` と照合。別producerの未確定注文は抑制しない。再送機会の遅れを実測する。
+- 次工程はHeartbeatなしでの認証時計と先行公開の進行、予定供給の不足時の復帰、通常PALW取込み量、約定・残高の撤回可能な通知と署名ID別計測。候補実行物が揃ったら `palw_round_producer::realtime::tests` と既存の署名journal回帰を実行し、隔離4台以上の非加速・実注文で確認する。公開発効と1秒ごとの売買成功は未判定。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

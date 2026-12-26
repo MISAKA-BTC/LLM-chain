@@ -36,6 +36,7 @@ use kaspad_lib::{
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
@@ -405,6 +406,16 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         });
         if mode == "--paid-devnet-node" {
             params.check_isolated_exec_annex_binding()?;
+            let realtime = options.iter().position(|arg| arg == "--paid-exec-realtime");
+            if let Some(i) = realtime {
+                options.remove(i);
+                let tx = params.palw_tx_profile.ok_or("realtime EXEC requires a paid TX profile")?;
+                if !params.is_paid_devnet() || !params.isolated_gc2_profile_at(tx.activation_daa)
+                    .is_some_and(|profile| profile.exec_annex_at(tx.activation_daa))
+                {
+                    return Err("realtime EXEC requires the isolated GC2 annex at TX activation".into());
+                }
+            }
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
             if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
@@ -414,6 +425,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 return Err("MinimalGC2 private activation requires explicit --archival: pruned import/restore cannot reauthenticate its adopted native history".into());
             }
             args.paid_devnet_manifest_selected = true;
+            if realtime.is_some() && (args.palw_producer_key.is_none() || args.palw_producer_bond.is_none()) {
+                return Err("realtime EXEC requires a producer key and bond".into());
+            }
+            args.paid_exec_realtime = realtime.is_some();
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);
             #[cfg(not(feature = "private-integration-clock"))]

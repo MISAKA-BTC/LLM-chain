@@ -859,6 +859,10 @@ pub struct Args {
     #[cfg(feature = "private-integration-config")]
     #[serde(skip)]
     pub paid_devnet_manifest_selected: bool,
+    /// Set only by the isolated paid-node entry point after checking its manifest.
+    #[cfg(feature = "private-integration-config")]
+    #[serde(skip)]
+    pub paid_exec_realtime: bool,
     pub simnet: bool,
     pub archival: bool,
     pub sanity: bool,
@@ -1180,6 +1184,8 @@ impl Default for Args {
             devnet: false,
             #[cfg(feature = "private-integration-config")]
             paid_devnet_manifest_selected: false,
+            #[cfg(feature = "private-integration-config")]
+            paid_exec_realtime: false,
             simnet: false,
             archival: false,
             sanity: false,
@@ -4543,6 +4549,8 @@ impl Args {
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
             #[cfg(feature = "private-integration-config")]
             paid_devnet_manifest_selected: false,
+            #[cfg(feature = "private-integration-config")]
+            paid_exec_realtime: false,
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),

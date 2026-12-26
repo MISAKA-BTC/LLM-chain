@@ -1,9 +1,26 @@
 import unittest
 
-from t13_exec_capacity import Grant, bounds
+from t13_exec_capacity import Grant, bounds, calendar_protected
 
 
 class Capacity(unittest.TestCase):
+    def test_mask_phase_and_protected_slots(self):
+        mask = (1 << 64) - 2
+        self.assertEqual(calendar_protected(mask, 63, 66), {1, 65})
+        self.assertEqual(calendar_protected(mask, 0, 120), {0, 64})
+        self.assertEqual(calendar_protected(mask, 1, 120), {63})
+        for bad in [0, True, -1, (1 << 64) - 1, 1 << 64]:
+            with self.assertRaises(ValueError):
+                calendar_protected(bad, 0, 1)
+        with self.assertRaises(ValueError):
+            calendar_protected(mask, (1 << 64) - 1, 2)
+
+    def test_two_anchors_do_not_free_all_other_control_slots(self):
+        protected = calendar_protected(0xffff7fffff7fffff, 0, 1200)
+        report = bounds(1200, [Grant('A', 0, 1200), Grant('B', 600, 1800)], 600,
+                        protected, {599, 1199})
+        self.assertEqual((report['free'],report['generated_max'],report['included_max']), (1162,1162,16))
+
     def test_ordinary_anchors_limit_inclusion(self):
         anchors = {599, 1199}
         for n, expected in [(100, 200), (600, 1198), (1200, 1198)]:

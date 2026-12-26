@@ -1899,6 +1899,10 @@ Do you confirm? (y/n)";
                 mining_manager.clone(),
                 flow_context.clone(),
             );
+            #[cfg(feature = "private-integration-config")]
+            if args.paid_exec_realtime && args.paid_devnet_manifest_selected && config.params.is_paid_devnet() {
+                service.realtime = true;
+            }
             if config.params.palw_tx_profile.is_some() {
                 service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
             }
