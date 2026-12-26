@@ -69,6 +69,16 @@
 - 隔離4台は `archival02` で起動・同期し、採掘担当の再開後と他3台の再開後にBlue 1・DAA 0、同じ選択ブロック、親状態42,727 bytes、初期配分9出力（999,999,920,000,000,000 sompi）が一致。全プロセスが終了0。 `python3 -B scripts/drills/paid_devnet_archival_readback.py ../db/archival02` で保存記録を再照合する。4つの異なるDBの識別子は終了後の初回照合 `verified-archives.json` と再読 `readback.json` で一致。今回の起動時にはドリル自身の終了時識別子記録がなく、`comparedShutdownIdentities=false`。以後は `archival-stores.json` も保存する。ドリル・再読の13件と起動・復旧の14件が合格。総合文書検査は基準と同じ114件の指摘が残る。
 - GPT APIは今回6件の回答を取得。指示更新後の5件で入力1,686・出力7,622トークン。 `../evidence/funding01/api/usage.json` を参照。提案された再読手順は、実際のpeer IDと双方向リンクに合わせて修正し、DBパスとIDENTITYの一意性を別々に照合した。再起動のみでGC2導入条件を満たしたとしない。次は各席で通常の署名処理から得た原journal、前身の未決責任と保持資料を4 DBの実行状態に結び付ける。現段階ではP2を発効せず、公開網への切替も行わない。
 
+### 2026-12-26 Native PQ発効前の4台再起動と前任席の準備
+
+- T13隔離専用、macOS arm64。Pythonのみの変更で `63dc969a6b63b801f7a25cd81cb0f642e809a810` のprivate nodeとCLIを再利用し、replay01証跡187件のSHA256を再照合。`../evidence/bootstrap01/trial.sh` の実行条件で新規会期 `../db/nativepq01` を作成した。再試験には別の新規出力先を使う。ドリル原版 `31f7adf549`、実行スクリプトのdigestは `scripts.sha256`。SmolLM2短窓、`--all-archival --native-pq-daa 64`、loopback、各席独立のSLH-DSA-SHAKE-256s復旧鍵、復旧世代1。DAA 64はこの隔離試験限りの設定。EVM PQと公開発効は無効。
+- 10:03:07〜10:07:37 JST、終了0。heartbeatを生成した1台を採掘なしで再開後、残り3台も再開。両観測とも4台でBlue 1、選択親・選択・仮想DAA 0、同じ選択ブロックと親状態、財務アドレスの9出力合計999,999,920,000,000,000 sompiが一致。停止後の4 DBのIDENTITYは個別に異なり、各停止記録と一致。`python3 -B scripts/drills/paid_devnet_archival_readback.py ../db/nativepq01` で再検査。旧archival02の再読結果も以前と同一。
+- 独立静的レビューで、選択DAAしか見ない場合の仮想DAA先行と、復旧鍵生成の失敗時に不完全な出力が残る問題を確認。`e5d0427cfa` で両方を修正し、2点を静的再レビュー。保存済み2時点全8観測の仮想DAAを再検査した。鍵の排他公開と失敗時の処理は別の一時環境で確認。修正版による新たな4台通し運転は未実施。
+- `scripts/drills/paid_native_pq_inspect.py` は同じGenesisとバイナリの印字経路で設定を再現。pin不一致、旧schedule不一致、回復前発効、ゼロ鍵、重複鍵、Falcon併用をすべて期待した理由で拒否。復旧4席を逆順にするとparamsのみ変化、scheduleは維持。ドリルの固有回帰は14＋6＋4＋4件合格、Agent Graphの別試験3件合格。
+- 前任席の生成名と `holder_key::load_signing_seat` の相違を修正。`7cb8ab631f` 以後の新規4台ドリルは空の4席を先に検査し、各 `node-N/keys/tb1-predecessor/signing.seed` を用意。旧会期の鍵を移動・複製せず、2つ目の鍵配置を拒否。別の一時Genesisで `misaka key pubkey` の4公開鍵と前任計画の順序、native印字の採択前後の計画IDを照合した。署名なし。再現は `PYTHONPATH=scripts/drills python3 -B ../evidence/bootstrap01/check-seats.py`。
+- GC2前身の実証は未達。archival02での原署名履歴は未生成、P2 profileも未固定。短窓の共通役務回復は選択親DAA 40以上が必要。通常経路で進めた新会期の4台合意点で `tb1_common_recovery_request.py` のfleet境界・後継4席・担保・容量・期限を確認し、承認した同一原文への前任4席の署名記録を保全する。custody直下の一回限りの原文を消さず、署名記録だけを検査対象にする接続が未完。代用の支払いや空の履歴で通過させない。Native PQの発効境界・発効後の認可・独立復旧、reorg、IBD、長期稼働とLinuxは別途検証する。
+- `../evidence/bootstrap01/api/usage.json` にGPT APIの設計・原因調査・実装と試験案・結果評価7件分を記録。入力1,238・出力11,063トークン、全件回答完了。送信前の検査で止まった1案は含めない。4席の一括事前検査・保存点照合を採用し、一回限りの署名意図を削除する案は元の責任保全に反するため除外した。API回答を独立監査の合格には数えない。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

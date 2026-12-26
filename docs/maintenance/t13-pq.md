@@ -61,3 +61,7 @@ cargo --config 'profile.test.package.fips205.opt-level=3' --config 'profile.test
 ```
 
 `measure.py` と `timings.json` に各3回の実測を保存。KEM交換は各0.05秒、最大RSS 20,201,472 B。2方式の署名交換と両署名検査は各2.57秒、最大RSS 20,267,008 B。各試験コマンドに対する `/usr/bin/time -l` の値で、PythonとOpenSSL起動時間を含む。全プロセス合算メモリ、ノードの処理上限、実運用の鍵更新、独立復旧、専用Fence前後の資産保全は未測定。
+
+## 2026-12-26 Native PQの発効前検査
+
+[隔離試験の実測と再現手順](../../PLANS.md#t13-isolated) に4台の再起動結果を記録。短窓GenesisのNativePqV1はDAA 64に事前固定し、EVM PQは無効。4台とも採掘停止後・DB再開後に選択DAAと仮想DAAが0で、9出力の金額と内容が一致した。設定の誤り6件の拒否と、復旧鍵順序のparamsへの結合も確認した。PQ-14とPQ-16の発効前の観測に限る。専用Fenceの通過、既存資産の移行、失効後の旧責任、独立復旧、reorgと両IBDの合格は未判定。
