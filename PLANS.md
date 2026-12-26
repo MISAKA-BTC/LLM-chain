@@ -195,6 +195,13 @@
 - GPT APIは実装案・回帰試験案各1件完了。入力323・出力17,366（推論12,772を含む）、推定0.697224米ドル。元の選択状態からの再検証、異常時のDB全行の比較、別枝の署名・期限境界を採用。支払署名の対象は現行ソースと照合し、同一の署名済み申請を両枝で使用した。独立監査は未実施。
 - 証跡は `../evidence/ownerbranch01/` の `run01/{build.json,probe.log,artifacts.json,resources.jsonl,timings.html}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json` と `verified.log`。保存試験実行物は `python3 -B ../evidence/ownerbranch01/verify.py`、再試験は固定ソースで `bash ../evidence/ownerbranch01/reproduce.sh`。実ノードによる枝選択・Reorg・IBD・後継口座の支出は引き続き未達。
 
+### 2026-12-26 復旧確定後の送金と逆適用
+
+- [PQ-I04・PQ-14の部分確認](docs/maintenance/t13-pq.md)。固定版 `073ea6d874674d2b84d43bbf461a5b1c62f0911f`、macOS arm64、rustc 1.93.0。前節の共有target、3パッケージと機能を再利用。試験ビルド717.23秒、最低空き19.39 GiB。対象84件と旧契約の3プロセス試験2件が合格。
+- 隔離専用の後継鍵でDAA 90に送金。98,600,000 sompiを別宛30,000,000・釣銭68,500,000・手数料100,000に分けた。1,259 Bのバッチで保存し、DB再開と逆適用を確認。選択状態を試験ホストに依存する。実ノード、Reorg・IBD、複数入力・連続送金と独立レビューは未達。
+- GPT APIの実装案と試験案が各1件完了。入力306・出力22,788（うち推論13,596）、推定0.913968米ドル。試験用の鍵方式はRFC-0001に従いSLH-DSA-SHAKE-256sを使用した。
+- 証跡は `../evidence/ownerspend01/` の `run01/{build.json,probe.log,artifacts.json,resources.jsonl,timings.html}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json` と `verified.log`。保存実行物の照合は `python3 -B ../evidence/ownerspend01/verify.py`、同じソースと実行物での再試験は `bash ../evidence/ownerspend01/reproduce.sh`。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
