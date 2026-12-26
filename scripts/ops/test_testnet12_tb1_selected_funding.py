@@ -59,11 +59,11 @@ class HolderFunding(TestCase):
 
     def test_each_seat_needs_its_own_affordable_ordinary_source(self):
         authorities = [dict(bond=i, minimumCarrierFeeSompi=250_000, maximumFeePerAction=700_000,
-                            maximumReservedInputSompi=800_000, keyBindingEstimateSompi=652_062, policySourceCount=2, namedFeeInputCount=len(points)-2)
+                            maximumReservedInputSompi=3_000_000, keyBindingEstimateSompi=652_062, policySourceCount=2, namedFeeInputCount=len(points)-2)
                        for i, (_, points) in enumerate(self.groups)]
         for peer in self.peers:
             for coin in peer.coins.values():
-                coin["amount"] = 800_000
+                coin["amount"] = 3_000_000
         self.assertEqual([r["inputsAboveFeeFloorWithinLimit"] for r in self.observe(authorities)["startingFeeRoom"]],
                          [2]*4)
         # The same payer has ample other funds. Neither other seats nor
@@ -71,11 +71,15 @@ class HolderFunding(TestCase):
         a, b = self.groups[2][1][:2]
         for peer in self.peers:
             peer.coins[a]["amount"] = 250_000
-            peer.coins[b]["amount"] = 800_001
+            peer.coins[b]["amount"] = 3_000_001
         with self.assertRaisesRegex(ValueError, "positive change"):
             self.observe(authorities)
         for peer in self.peers:
             peer.coins[a]["amount"] += 1
+        with self.assertRaisesRegex(ValueError, "storage"):
+            self.observe(authorities)
+        for peer in self.peers:
+            peer.coins[a]["amount"] = 2_000_000
         seat = self.observe(authorities)["startingFeeRoom"][2]
         self.assertEqual(seat["inputsAboveFeeFloorWithinLimit"], 1)
         self.assertEqual(seat["inputsAboveKeyEstimateWithinLimit"], 0)

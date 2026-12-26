@@ -4,12 +4,46 @@ This checks starting outpoints before the first run. A spent input on a
 restart needs native change/journal reconciliation, never a new mandate.
 """
 from concurrent.futures import ThreadPoolExecutor
+from math import isqrt
 
 from testnet12_mad2_handoff import same
 from testnet12_paid_producer import _pin
 from testnet12_public_fence_observe import registrant_address
 from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_registrant_observation import MATURITY_DAA, digest, index
+
+
+# Public T12 stock 69-byte ML-DSA P2PKH, one input, change to the same
+# script. Both pluralities are two. See calc_storage_mass in core/src/mass
+# and the production relay settings in mining/src/{manager,mempool/config}.
+TESTNET12_BLOCK_MASS = 500_000
+_SCALE = 4 * 1_000_000_000_000
+MIN_CHANGE = (8 + 2 + 8 + 69 + 7310) * 30
+
+
+def change_storage_mass(amount, fee):
+    require(uint(amount) and uint(fee) and 0 < fee < amount, "invalid single-input change")
+    return _SCALE // (amount - fee) - _SCALE // amount
+
+
+def carrier_room(amount, fee):
+    return (uint(amount) and uint(fee) and fee > 0 and amount >= fee + MIN_CHANGE
+            and change_storage_mass(amount, fee) <= TESTNET12_BLOCK_MASS)
+
+
+def offer_minimum(fee):
+    """Sufficient continuous interval for matching at the full fee cap.
+
+    Bound the difference of floors by ceil(C*fee / (amount*(amount-fee))).
+    The exact integer difference can oscillate at a boundary. Do not use
+    binary search on it or call this conservative floor a consensus rule.
+    """
+    require(uint(fee) and fee > 0, "invalid fee cap")
+    need = (_SCALE * fee + TESTNET12_BLOCK_MASS - 1) // TESTNET12_BLOCK_MASS
+    n = (fee + isqrt(fee * fee + 4 * need)) // 2
+    minimum = max(fee + MIN_CHANGE, n + int(n * (n - fee) < need))
+    require(uint(minimum), "no representable input at cap")
+    return minimum
 
 
 def _check_inputs(peer, cp, payers):
@@ -60,12 +94,12 @@ def _starting_room(rows, groups, authorities):
         limit = authority["maximumReservedInputSompi"]
         require(0 < count <= len(points) and len(points) == count + authority["namedFeeInputCount"]
                 and 0 < floor <= authority["maximumFeePerAction"], "invalid Holder funding scope")
-        eligible = [amounts[key] for key in points[:count] if floor < amounts[key] <= limit]
-        require(eligible, "no ordinary Holder input covers the carrier floor and positive change within the reservation limit")
+        eligible = [amounts[key] for key in points[:count] if amounts[key] <= limit and carrier_room(amounts[key], floor)]
+        require(eligible, "no ordinary Holder input covers the carrier floor and positive change within storage, dust and reservation limits")
         # Current inputs only. A future election needs a new native quote
         # and selected change/journal reconciliation at that parent.
         result.append(dict(bond=authority["bond"], inputsAboveFeeFloorWithinLimit=len(eligible),
-                           inputsAboveKeyEstimateWithinLimit=sum(v > authority["keyBindingEstimateSompi"] for v in eligible)))
+                           inputsAboveKeyEstimateWithinLimit=sum(carrier_room(v, authority["keyBindingEstimateSompi"]) for v in eligible)))
     return result
 
 

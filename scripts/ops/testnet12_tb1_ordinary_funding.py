@@ -7,6 +7,9 @@ parents of its review. No CLI, private material, mempool submission or DB.
 requests: one per reference seat, with seat, bond, payer (public payload),
 feeCapSompi and inputLimitsSompi (one upper bound per requested initial UTXO).
 The caller partitions its proposed remaining input budget into these limits.
+Each selected coin must fit the stock T12 one-input change storage and
+production dust limits at the proposed fee cap. The lower bound rounds up
+conservatively. Other transaction shapes need an independent native quote.
 pools: {payer: [{transactionId, index}, ...]} expressly offered for ordinary
 fees. Sharing a pool never permits reusing an outpoint. excluded: outpoints
 reserved for named fees, other workers, pending intents and any other holds.
@@ -57,7 +60,10 @@ def _slots(requests, reference):
                 and type(limits) is list and 0 < len(limits) <= 131072
                 and all(uint(n) and n > cap for n in limits) and uint(sum(limits)),
                 "invalid input budget or KEY02 fee cap")
-        slots.setdefault(payer, []).extend((cap, limit, seat, i) for i, limit in enumerate(limits))
+        # A positive remainder alone can be dust or exceed an entire block.
+        # Keep insufficient offers visible as unmatched slots.
+        lower = funding.offer_minimum(cap) - 1
+        slots.setdefault(payer, []).extend((lower, limit, seat, i) for i, limit in enumerate(limits))
     return slots
 
 
@@ -174,9 +180,13 @@ def propose(clients, expected, identity, *, point_at_review, virtual_parents, re
         seat = row["seat"]
         spec = by_seat[seat]
         selected = [chosen[seat, i] for i in range(len(spec["inputLimitsSompi"]))]
+        require(all(funding.carrier_room(n, spec["feeCapSompi"]) for _, n in selected),
+                "selected offer exceeds single-input storage or dust bounds")
         row.update(feeCapSompi=spec["feeCapSompi"], authorizedSources=[offers[k] for k, _ in selected])
         assignments.append(dict(seat=seat, bond=row["bond"], payer=spec["payer"],
                                 inputLimitsSompi=spec["inputLimitsSompi"],
+                                minimumOfferAtCapSompi=funding.offer_minimum(spec["feeCapSompi"]),
+                                storageMassAtCap=[funding.change_storage_mass(n, spec["feeCapSompi"]) for _, n in selected],
                                 selectedSompi=[n for _, n in selected], totalSompi=sum(n for _, n in selected)))
     resources.prepare(sheet)  # Same no-reuse and roster rules as the unsigned draft.
     return dict(result, worksheet=sheet, assignments=assignments)

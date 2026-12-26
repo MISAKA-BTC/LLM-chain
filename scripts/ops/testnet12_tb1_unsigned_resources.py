@@ -16,7 +16,7 @@ from testnet12_mad2_first_preflight import document
 from testnet12_mad2_payments import canonical
 from testnet12_public_fence_preflight import digest64, require
 import testnet12_tb1_holder_authority as authority
-from testnet12_tb1_selected_funding import opening_inputs
+from testnet12_tb1_selected_funding import opening_inputs, offer_minimum
 
 tb = authority.tb
 candidate = authority.candidate
@@ -46,6 +46,7 @@ def _reference():
                 ordinaryControlFloorSompi=tb.CONTROL_FLOOR,
                 ordinaryKeyEstimateSompi=amounts["perKeyBinding"],
                 minimumInputForKeyWithChangeSompi=amounts["perKeyBinding"]+1,
+                conservativeKeyOfferSompi=offer_minimum(amounts["perKeyBinding"]),
                 miningPublicationScenarios=sizing["miningPublicationFees"],
                 # These are logical ROLE costs, never Court payload limits.
                 exchangeBytesPerSeatPerRound=sizing["privateCustody"]["logicalBytesPerSeatPerRound"],
