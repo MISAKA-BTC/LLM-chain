@@ -7,6 +7,7 @@ mod registration;
 mod spend;
 use crate::processes::transaction_validator::tx_validation_in_utxo_context::isolated_recovery_v2::Spent;
 pub(crate) use history::RegisteredHistory;
+pub(crate) use spend::SpendSwitch;
 
 use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
 use borsh::{BorshDeserialize, BorshSerialize};

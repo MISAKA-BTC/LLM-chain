@@ -1,10 +1,24 @@
 use super::*;
 use crate::model::stores::{
-    isolated_recovery_v2::{Journal, Origin, RegisteredHistory},
+    isolated_recovery_v2::{Journal, Origin, RegisteredHistory, SpendSwitch},
     utxo_set::UtxoSetStore,
 };
-use kaspa_database::prelude::ConnBuilder;
+use kaspa_database::prelude::{ConnBuilder, DB};
+mod payments;
 
+fn snapshot(db: &DB) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut rows = db.raw_iterator();
+    rows.seek_to_first();
+    let mut snapshot = Vec::new();
+    while rows.valid() {
+        snapshot.push((rows.key().unwrap().to_vec(), rows.value().unwrap().to_vec()));
+        rows.next();
+    }
+    rows.status().unwrap();
+    snapshot
+}
+
+const SWITCH_WRITER: &str = "MISAKA_TEST_PRIVATE_OWNER_EXIT_AFTER_SWITCH";
 const LIMIT: u64 = 500_000;
 fn origin(parent: Hash64, block: Hash64, ordinal: u32) -> Origin {
     Origin { parent, accepting: block, carrier: block, ordinal }
@@ -211,9 +225,17 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     // after write returns, skipping destructors and any clean DB close.
     const CRASH_WRITER: &str = "MISAKA_TEST_PRIVATE_OWNER_EXIT_AFTER_REQUEST";
     let child = std::env::var_os(CRASH_WRITER).is_some();
-    let dir = (!child).then(kaspa_database::utils::get_kaspa_tempdir);
+    let switching = std::env::var_os(SWITCH_WRITER).is_some();
+    assert!(!(child && switching));
+    let dir = (!child && !switching).then(kaspa_database::utils::get_kaspa_tempdir);
     let base = dir.as_ref().map(|d| d.path().to_owned()).unwrap_or_else(|| std::env::current_dir().unwrap());
-    let path = base.join(if child { "interrupted" } else { "reference" });
+    let path = base.join(if child {
+        "interrupted"
+    } else if switching {
+        "switch"
+    } else {
+        "reference"
+    });
     std::fs::create_dir(&path).unwrap();
     let connect = || ConnBuilder::default().with_files_limit(10).with_db_path(path.clone()).build().unwrap();
     let grant =
@@ -422,16 +444,24 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         assert!(journal.attach_owner(first, &raw, &start, LIMIT).is_err());
         assert!(journal.detach(first, &raw, start.transport(), LIMIT).is_err());
     }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["paid_owner_window_after_both_seven_seat_decisions", "--test-threads=1", "--nocapture"])
-        .current_dir(&base)
-        .env(CRASH_WRITER, "1")
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(73));
-    // All remaining replay, detach and alternate settlement use the
-    // interrupted writer's DB, with the parent's independent source history.
-    let interrupted = base.join("interrupted");
+    // Each child has its own fresh sibling DB. The second child independently
+    // reconstructs both branches and exits immediately after the branch write.
+    if !switching {
+        let writer = |flag| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["paid_owner_window_after_both_seven_seat_decisions", "--test-threads=1", "--nocapture"])
+                .current_dir(&base)
+                .env(flag, "1")
+                .output()
+                .unwrap()
+        };
+        let request_exit = writer(CRASH_WRITER);
+        assert_eq!(request_exit.status.code(), Some(73), "{request_exit:?}");
+        eprintln!("request writer log {}", String::from_utf8_lossy(&request_exit.stderr));
+        let switch_exit = writer(SWITCH_WRITER);
+        assert_eq!(switch_exit.status.code(), Some(74), "{switch_exit:?}");
+    }
+    let interrupted = if switching { path.clone() } else { base.join("interrupted") };
     assert!(interrupted.join("CURRENT").is_file());
     let reconnect = || ConnBuilder::default().with_files_limit(10).with_db_path(interrupted.clone()).build().unwrap();
     let mut later_history = history.clone();
@@ -502,7 +532,8 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                        settlement_block: &Block<'_>,
                        suffix: &[(Origin, &Transaction)],
                        spends: &[(Origin, &Transaction)],
-                       transfer: Option<&Block<'_>>| {
+                       change: Option<SpendSwitch<'_>>,
+                       views: &[Block<'_>]| {
         let initial =
             |prior: &owner::Enrollment, verified| owner::Ledger::open(&params, &request_policy, request_block, verified, prior);
         journal.resume_owner(
@@ -523,13 +554,14 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     .map_err(|_| io::Error::other("failed authenticated replay"))
             },
             spends,
+            change,
             |prior, restored, coins, where_, signed| {
                 let entries = signed
                     .inputs
                     .iter()
                     .map(|i| coins.get(&i.previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input")))
                     .collect::<io::Result<Vec<_>>>()?;
-                let at = transfer.ok_or_else(|| io::Error::other("missing spend view"))?;
+                let at = views.iter().find(|b| b.block == where_.accepting).ok_or_else(|| io::Error::other("missing spend view"))?;
                 validator
                     .accept_isolated_successor_spend(
                         &params,
@@ -548,7 +580,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     };
     let replay_branch =
         |journal: &Journal, request_block: &Block<'_>, settlement_block: &Block<'_>, suffix: &[(Origin, &Transaction)]| {
-            replay_full(journal, request_block, settlement_block, suffix, &[], None)
+            replay_full(journal, request_block, settlement_block, suffix, &[], None, &[])
                 .map(|(ledger, coins, receipts, _)| (ledger, coins, receipts))
         };
     let replay = |journal: &Journal, suffix: &[(Origin, &Transaction)]| replay_branch(journal, &block, &at, suffix);
@@ -556,15 +588,19 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         let db = reconnect();
         let mut journal = Journal::new(db.clone());
         assert!(journal.detach_registration(source, committee, LIMIT).is_err());
-        let reference = Journal::new(connect());
-        let clean = replay(&reference, &[(first, &raw)]).unwrap();
-        assert_eq!((&clean.0, &clean.1), (&pending, &pending_funds));
+        if !switching {
+            let reference = Journal::new(connect());
+            let clean = replay(&reference, &[(first, &raw)]).unwrap();
+            assert_eq!((&clean.0, &clean.1), (&pending, &pending_funds));
+        }
         assert!(replay(&journal, &[]).is_err());
         assert!(replay(&journal, &[(first, &bad)]).is_err());
         assert!(replay(&journal, &[(Origin { parent: h(999), ..first }, &raw)]).is_err());
         let (restored, coins, _) = replay(&journal, &[(first, &raw)]).unwrap();
         assert_eq!((&restored, &coins), (&pending, &pending_funds));
-        eprintln!("owner writer_exit=73 restart_matches_clean=true nonce={} fees={}", restored.payer_nonce(), restored.fees());
+        if !switching {
+            eprintln!("owner writer_exit=73 restart_matches_clean=true nonce={} fees={}", restored.payer_nonce(), restored.fees());
+        }
         // Missing, damaged and orphaned rows must never bootstrap authority.
         let key = |id: Hash64| [b"isolated/PQ02/owner/".as_slice(), id.as_byte_slice()].concat();
         let vote_key = [b"isolated/PQ02/accepted/".as_slice(), prefix[1].0.accepting.as_byte_slice()].concat();
@@ -658,7 +694,8 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 vec![TransactionInput::new(input, spend::witness(&new, &[0; SIGNATURE_BYTES]).unwrap(), 0, 1)],
                 vec![
                     TransactionOutput::new(30_000_000, p2pkh_mldsa87_spk(&h(800).as_bytes())),
-                    TransactionOutput::new(68_500_000, coin.script_public_key.clone()),
+                    TransactionOutput::new(40_000_000, coin.script_public_key.clone()),
+                    TransactionOutput::new(28_500_000, coin.script_public_key.clone()),
                 ],
                 0,
                 kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
@@ -711,42 +748,60 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             let spent = attempt(&ledger, &pay, &transfer).unwrap();
             let pos = origin(at.block, pay.block, 2);
             let suffix = [(first, &raw), (last, &tx)];
-            let audit =
-                |journal: &Journal, signed: &Transaction| replay_full(journal, &block, &at, &suffix, &[(pos, signed)], Some(&pay));
-            {
+            let original = {
                 let db = reconnect();
                 let mut journal = Journal::new(db.clone());
-                assert!(journal.attach_spend(pos, &transfer, &spent, 1).is_err());
-                assert!(journal.attach_spend(pos, &old, &spent, LIMIT).is_err());
-                drop(journal.attach_spend(pos, &transfer, &spent, LIMIT).unwrap());
-                assert_eq!(replay(&journal, &suffix).unwrap().1, funds);
-                let batch = journal.attach_spend(pos, &transfer, &spent, LIMIT).unwrap();
+                let original = snapshot(&db);
+                let attach = |signed: &Transaction, limit| {
+                    replay_full(
+                        &journal,
+                        &block,
+                        &at,
+                        &suffix,
+                        &[],
+                        Some(SpendSwitch { keep: 0, replacement: &[(pos, signed)], limit }),
+                        &[pay],
+                    )
+                };
+                assert!(attach(&transfer, 1).is_err());
+                assert!(attach(&old, LIMIT).is_err());
+                drop(attach(&transfer, LIMIT).unwrap());
+                assert_eq!(snapshot(&db), original);
+                let batch = attach(&transfer, LIMIT).unwrap().3.unwrap();
                 eprintln!("successor batch_bytes={}", batch.size_in_bytes());
                 db.write(batch).unwrap();
-                assert!(journal.attach_spend(pos, &transfer, &spent, LIMIT).is_err());
+                assert!(attach(&transfer, LIMIT).is_err());
                 assert!(journal.detach_owner(last, &tx, &effect, LIMIT).is_err());
-            }
-            {
-                let db = reconnect();
-                let mut journal = Journal::new(db.clone());
                 assert!(replay(&journal, &suffix).is_err());
-                assert!(audit(&journal, &redirected).is_err());
-                let key = [b"isolated/PQ02/spend/".as_slice(), pay.block.as_byte_slice()].concat();
-                let saved = db.get(&key).unwrap().unwrap();
-                db.put(&key, &saved[1..]).unwrap();
-                assert!(audit(&journal, &transfer).is_err());
-                db.put(&key, &saved).unwrap();
-                let (recovered, coins, _, mut verified) = audit(&journal, &transfer).unwrap();
-                assert_eq!(recovered, ledger);
-                assert_eq!(coins.len(), 2);
-                let amount = |index| coins[&TransactionOutpoint::new(transfer.id(), index)].amount;
-                let fee = coin.amount - amount(0) - amount(1);
-                assert_eq!((amount(0), amount(1), fee), (30_000_000, 68_500_000, 100_000));
-                eprintln!("successor daa=90 recipient={} change={} fee={fee} restart=true", amount(0), amount(1));
-                let replayed = verified.pop().unwrap();
-                db.write(journal.detach_spend(pos, &transfer, &replayed, LIMIT).unwrap()).unwrap();
-                assert_eq!(replay(&journal, &suffix).unwrap().1, funds);
-            }
+                assert!(replay_full(&journal, &block, &at, &suffix, &[(pos, &redirected)], None, &[pay]).is_err());
+                original
+            };
+            payments::exercise(
+                &params,
+                &validator,
+                &policy,
+                &ledger,
+                &enrollment,
+                &new,
+                &successor,
+                &mut rng,
+                &selected,
+                pay,
+                pos,
+                &transfer,
+                spent.required(),
+                &reconnect,
+                &base.join("switch"),
+                |journal, current, change, views| {
+                    replay_full(journal, &block, &at, &suffix, current, change, views).map(|(state, coins, _, batch)| {
+                        assert_eq!(state, ledger);
+                        (coins, batch)
+                    })
+                },
+            );
+            let db = reconnect();
+            assert_eq!(snapshot(&db), original);
+            assert_eq!(replay(&Journal::new(db), &suffix).unwrap().1, funds);
         }
         {
             let db = reconnect();
@@ -903,17 +958,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         let db = reconnect();
         let mut journal = Journal::new(db.clone());
         assert_eq!(replay(&journal, &[]).unwrap().1, before_funds);
-        let all_rows = || {
-            let mut rows = db.raw_iterator();
-            rows.seek_to_first();
-            let mut snapshot = Vec::new();
-            while rows.valid() {
-                snapshot.push((rows.key().unwrap().to_vec(), rows.value().unwrap().to_vec()));
-                rows.next();
-            }
-            rows.status().unwrap();
-            snapshot
-        };
+        let all_rows = || snapshot(&db);
         let original_rows = all_rows();
         let mut wrong = prefix.clone();
         wrong.swap(0, 1);

@@ -18,6 +18,13 @@ pub(crate) struct Spent {
 }
 
 impl Spent {
+    pub(crate) fn daa(&self) -> u64 {
+        self.daa
+    }
+    #[cfg(test)]
+    pub(crate) fn required(&self) -> Resources {
+        self.required
+    }
     pub(crate) fn diff(&self) -> &UtxoDiff {
         &self.diff
     }

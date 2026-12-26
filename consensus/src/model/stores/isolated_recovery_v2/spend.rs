@@ -1,67 +1,132 @@
-//! One direct native transfer per selected block after the finalization.
-//! Neither a saved receipt nor a selected tip can authenticate a transfer.
+//! Atomic replacement of a directly accepted payment suffix. One serialized
+//! writer holds both selected views through commit or batch discard.
 use super::*;
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Ledger, spend::is_frame};
 
 pub(super) const SPEND: &[u8] = b"isolated/PQ02/spend/";
 pub(super) fn key(block: Hash64) -> Vec<u8> {
     [SPEND, block.as_byte_slice()].concat()
 }
 
-impl Journal {
-    pub(super) fn spend_row(&self, origin: Origin, tx: &Transaction, spent: &Spent, saved: bool) -> io::Result<Vec<u8>> {
-        let active = spent.active();
-        let row = spent.checkpoint(origin, tx)?;
-        let stored = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?;
-        if row.len() > MAX_ROW
-            || stored.as_deref() != saved.then_some(row.as_slice())
-            || self.owner_link(active.finalized)? != Some(active.history)
-            || (origin.parent != active.finalized && self.db.get_pinned(key(origin.parent)).map_err(io::Error::other)?.is_none())
-            || self.owner_link(origin.accepting)?.is_some()
-            || self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
-        {
+/// Keep the first `keep` payments of the authenticated history. Never
+/// accept precomputed receipts or a caller-provided fork balance.
+pub(crate) struct SpendSwitch<'a> {
+    pub keep: usize,
+    pub replacement: &'a [(Origin, &'a Transaction)],
+    pub limit: u64,
+}
+
+#[derive(Clone)]
+struct Branch {
+    tip: Hash64,
+    daa: u64,
+    coins: UtxoCollection,
+}
+
+impl Branch {
+    fn advance(
+        &mut self,
+        ledger: &Ledger,
+        origin: Origin,
+        tx: &Transaction,
+        verify: &mut impl FnMut(&UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+    ) -> io::Result<Vec<u8>> {
+        if origin.parent != self.tip || !is_frame(tx) {
             return Err(invalid());
         }
+        let spent = verify(&self.coins, origin, tx)?;
+        if ledger.finalized() != Some(spent.active()) || spent.daa() < self.daa {
+            return Err(invalid());
+        }
+        let row = spent.checkpoint(origin, tx)?;
+        if row.len() > MAX_ROW {
+            return Err(invalid());
+        }
+        for (point, entry) in &spent.diff().remove {
+            if self.coins.remove(point).as_ref() != Some(entry) {
+                return Err(invalid());
+            }
+        }
+        for (point, entry) in &spent.diff().add {
+            if self.coins.insert(*point, entry.clone()).is_some() {
+                return Err(invalid());
+            }
+        }
+        self.tip = origin.accepting;
+        self.daa = spent.daa();
         Ok(row)
     }
+}
 
-    pub(crate) fn attach_spend(&mut self, origin: Origin, tx: &Transaction, spent: &Spent, limit: u64) -> io::Result<WriteBatch> {
-        self.stage_spend(origin, tx, spent, false, limit)
-    }
-
-    pub(crate) fn detach_spend(&mut self, origin: Origin, tx: &Transaction, replay: &Spent, limit: u64) -> io::Result<WriteBatch> {
-        self.stage_spend(origin, tx, replay, true, limit)
-    }
-
-    fn stage_spend(&mut self, origin: Origin, tx: &Transaction, spent: &Spent, undo: bool, limit: u64) -> io::Result<WriteBatch> {
-        let (from, to) = if undo { (origin.accepting, origin.parent) } else { (origin.parent, origin.accepting) };
-        if self.tip()? != Some(from) {
+impl Journal {
+    /// Called only after the registration, both committees, owner receipts
+    /// and exact key sets have been checked. With no change replay is read-only.
+    pub(super) fn reconcile_spends(
+        &self,
+        tip: Hash64,
+        ledger: &Ledger,
+        coins: UtxoCollection,
+        current: &[(Origin, &Transaction)],
+        change: Option<SpendSwitch<'_>>,
+        mut verify: impl FnMut(&UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+    ) -> io::Result<(UtxoCollection, Option<WriteBatch>)> {
+        let keep = change.as_ref().map_or(current.len(), |plan| plan.keep);
+        let (prefix, retired) = current.split_at_checked(keep).ok_or_else(invalid)?;
+        let mut old = Branch { tip, daa: 0, coins };
+        let mut replay = |branch: &mut Branch, rows: &[(Origin, &Transaction)]| -> io::Result<()> {
+            for &(origin, tx) in rows {
+                let row = branch.advance(ledger, origin, tx, &mut verify)?;
+                let saved = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?;
+                if saved.as_deref() != Some(row.as_slice())
+                    || self.owner_link(origin.accepting)?.is_some()
+                    || self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            Ok(())
+        };
+        replay(&mut old, prefix)?;
+        let fork = change.as_ref().map(|_| old.clone());
+        replay(&mut old, retired)?;
+        if self.tip()? != Some(old.tip) {
             return Err(invalid());
         }
-        let row = self.spend_row(origin, tx, spent, undo)?;
-        let diff = spent.diff();
-        let (take, give) = if undo { (&diff.add, &diff.remove) } else { (&diff.remove, &diff.add) };
-        for (point, entry) in take {
-            if self.funds.get(point).optional().map_err(io::Error::other)?.as_deref() != Some(entry) {
-                return Err(invalid());
-            }
-        }
-        for point in give.keys() {
-            if self.funds.get(point).optional().map_err(io::Error::other)?.is_some() {
-                return Err(invalid());
-            }
+        self.check_funds(&old.coins)?;
+        let Some(plan) = change else {
+            return Ok((old.coins, None));
+        };
+        let mut next = fork.ok_or_else(invalid)?;
+        if retired.is_empty() && plan.replacement.is_empty() {
+            return Err(invalid());
         }
         let mut batch = WriteBatch::default();
-        batch.put(TIP, borsh::to_vec(&to)?);
-        if undo {
+        for (origin, _) in retired {
             batch.delete(key(origin.accepting));
-            self.funds.write_diff_batch(&mut batch, &diff.as_reversed()).map_err(io::Error::other)?;
-        } else {
-            batch.put(key(origin.accepting), row);
-            self.funds.write_diff_batch(&mut batch, diff).map_err(io::Error::other)?;
+            if batch.size_in_bytes() as u64 > plan.limit {
+                return Err(invalid());
+            }
         }
-        if batch.size_in_bytes() as u64 > limit {
-            return Err(invalid());
+        let mut inserted = std::collections::HashSet::new();
+        for &(origin, tx) in plan.replacement {
+            let id = origin.accepting;
+            // Never repaint an existing block with a different spend, even
+            // when it is being detached by this very batch.
+            if !inserted.insert(id)
+                || self.db.get_pinned(key(id)).map_err(io::Error::other)?.is_some()
+                || self.db.get_pinned(row_key(id)).map_err(io::Error::other)?.is_some()
+                || self.owner_link(id)?.is_some()
+            {
+                return Err(invalid());
+            }
+            let row = next.advance(ledger, origin, tx, &mut verify)?;
+            batch.put(key(id), row);
+            if batch.size_in_bytes() as u64 > plan.limit {
+                return Err(invalid());
+            }
         }
-        Ok(batch)
+        batch.put(TIP, borsh::to_vec(&next.tip)?);
+        let batch = self.stage_funds(batch, old.coins, &next.coins, plan.limit)?;
+        Ok((next.coins, Some(batch)))
     }
 }

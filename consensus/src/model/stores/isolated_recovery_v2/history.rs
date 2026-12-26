@@ -126,19 +126,32 @@ impl Journal {
                 return Err(invalid());
             }
         }
+        self.stage_funds(batch, current, source.funding, limit)
+    }
+
+    /// Compare full entries. A reaccepted transaction may have the same
+    /// outpoint but a different accepting score. In that case overwrite it.
+    pub(super) fn stage_funds(
+        &self,
+        mut batch: WriteBatch,
+        current: UtxoCollection,
+        target: &UtxoCollection,
+        limit: u64,
+    ) -> io::Result<WriteBatch> {
         let mut restore = UtxoCollection::new();
         let mut remove = UtxoCollection::new();
-        for (point, original) in source.funding {
+        for (point, original) in target {
             if current.get(point) != Some(original) {
                 restore.insert(*point, original.clone());
             }
         }
         for (point, entry) in current {
-            if !source.funding.contains_key(&point) {
+            if !target.contains_key(&point) {
                 remove.insert(point, entry);
             }
         }
-        self.funds.write_diff_batch(&mut batch, &UtxoDiff::new(restore, remove)).map_err(io::Error::other)?;
+        let mut writer = self.funds.clone_with_new_cache(CachePolicy::Empty);
+        writer.write_diff_batch(&mut batch, &UtxoDiff::new(restore, remove)).map_err(io::Error::other)?;
         if batch.size_in_bytes() as u64 > limit {
             return Err(invalid());
         }
