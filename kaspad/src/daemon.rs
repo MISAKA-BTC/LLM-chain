@@ -742,6 +742,11 @@ pub(crate) fn create_core_with_runtime_inner(
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });
+    let tb1_standby = args.palw_tb1_standby_dir.as_deref().map(|dir| {
+        let primary = tb1_holder.as_ref().expect("standby requires a primary T12 holder");
+        primary.open_t12_standby(&config.params, std::path::Path::new(dir))
+            .unwrap_or_else(|error| panic!("could not start T12 standby: {error}"))
+    });
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
     // ADR-0152 §8.2 (P2-12): the app-directory guard again, before any database opens — for an
@@ -2091,6 +2096,9 @@ Do you confirm? (y/n)";
         async_runtime.register(Arc::new(worker.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
     if let Some(holder) = tb1_holder {
+        async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
+    }
+    if let Some(holder) = tb1_standby {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
     async_runtime.register(tick_service);

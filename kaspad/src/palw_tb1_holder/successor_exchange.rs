@@ -1,6 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod standby;
 mod ingress;
 mod route_progress;
 mod edge_review;

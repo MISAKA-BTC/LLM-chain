@@ -165,6 +165,14 @@ impl Worker {
         Ok(())
     }
     pub(super) fn id(&self) -> Hash64 { self.id }
+    pub(super) fn t12_standby_keys(&self) -> io::Result<[Hash64; 5]> {
+        if self.terms.version != 3 || !self.edge_binding_allowed(self.terms.not_before_daa) {
+            return Err(invalid("standby requires a public EDGE mandate"));
+        }
+        self.check_staged_custody()?;
+        let [exec, panel, role] = self.terms.channels;
+        Ok([common_keys::channel_commitment(&self.keys[0]), self.endpoint_id(), exec, panel, role])
+    }
     pub(super) fn initial_fee_scope(&self) -> (Hash64, Hash64, Hash64) {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }

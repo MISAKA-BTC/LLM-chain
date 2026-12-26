@@ -129,6 +129,16 @@ impl<'a> PacketCost<'a> {
 }
 
 impl Policy {
+    pub(super) fn t12_standby_sources(&self) -> io::Result<HashSet<TransactionOutpoint>> {
+        if self.terms.service_income.is_some() || self.continuation.is_some() || self.terms.authorized_sources.is_empty() {
+            return Err(invalid("standby requires a finite dedicated source set"));
+        }
+        let mut inputs: HashSet<_> = self.terms.authorized_sources.iter().copied().collect();
+        inputs.extend(self.change.points());
+        inputs.extend(self.reservations.values().flat_map(|row| row.sources.iter().copied()));
+        Ok(inputs)
+    }
+
     pub(in crate::palw_tb1_holder) fn open(
         root: &Path,
         genesis: Hash64,
