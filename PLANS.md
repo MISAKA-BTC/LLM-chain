@@ -267,6 +267,16 @@
 - macOS arm64。保存済み `073ea6d874` のSHA256一致の試験用実行物でcore 58件・consensus 22件合格。`kaspa_consensus.log` の初回stack overflow後、同じ対象を `RUST_MIN_STACK=67108864` で完走（`consensus-retry.log`）。新ソースは `core01`（試験構成・EVM）、`worker01`（非EVMライブラリ・隔離入口）、`worker02`（追加の候補差替えを含む時計試験）で既存依存を用いたRustメタデータ型検査のみ。ライブラリの22警告は前回と同一。新しいRust試験の実行・統合ビルドは未実施。Pythonは `python3 -B -m unittest discover -s scripts/ops -p 'test_t13_*.py'` で29件合格。設計文書検査合格、旧経路33項目は静的照合のみ、文書全体の既知114件は差分なし。
 - 設計と試験のGPT API照会2件完了（`api/usage.json`、21,088トークン、推定0.833408米ドル）。独立実装監査ではない。次の固定候補では `heartbeat_density_does_not_create_cycles`、`independent_round_joint_ready`、`fast_cycle::jobs::clock::tests` を実行し、非加速の疎密2系列で受付直前・直後、停止、復帰、再起動、再編、IBDを比較する。各系列で認証済み経過ms、実際のJob受付、期限別残り容量、Courtと成熟、発行sourceと実出力を照合する。公開発効は対象外。
 
+### 2026-12-26 T13連続注文の選択枝照会と市場時計の遅れ
+
+基準 `833cee7681`。前回の時計分離は実装・証跡あり。今回の[選択枝の連続注文照会](docs/rfc/proposals/RFC-T13-Exec-Market-1s.ja.md#t13-order-observation)は有償隔離Devnetのlisting profile限定で、公開網の発効、資金操作、署名、取引の適用規則、DB形式を変更しない。記録は `../evidence/orderclock01/`。
+
+- 選択後の入口は `getPalwFenceSchedule` の `moe3-continuous-order-v1`、`TIP/ORDER`。同じpost-stateから、`continuous_order_snapshot` が連続注文履歴、残注文と順位、拘束、解放、手数料、同一モデル・所有者のウォレット残高を読む。復元側の `venue::audit::verify` と数量、終端、資産保存の検査を共有し、両辺の算術失敗を一致と判定しない。読取で約定列全体を走査しない。オークションと不在の応答を区別しない。
+- `moe3_order/batch.rs::advance_at` はSCHEDULE時刻を市場の前回cursor＋契約上限までに制限する。MDC試行の経過値はこの時計に依存する。発行表を変更せずに市場の起点、経過、遅れ、上限を観測可能にした。同じ最終経過値だけでは同じ有効市場時間を保証できない。疎密比較では成熟DAAとこの遅れを別々に残す。新規の発行規則で同じ経過と同じ仕事に対する上限の不変性は未実証。
+- macOS arm64。既存依存と同じtoolchain・lockで、変更後coreからRPC試験構成まで19件を順にメタデータ型検査（`types01`）、core試験構成を別検査（`core01`）。すべて終了0。既存実行物の対象回帰はcore 39件とRPC 7件合格、別設定の市場負荷2件はignored。新しいRust試験の実行、配布用ビルド、独立監査には数えない。GPT API実装検討1件21,498トークン、推定0.853168米ドル。前回の別照会 `../evidence/execorder01/api/snapshot.answer` も参照した。
+- `python3 -B -m unittest discover -s scripts/ops -p 'test_t13_*.py'` は39件合格。さらに `node peers.cjs < fixture.json`（両ファイルは証跡先、実行位置はリポジトリ直下）でローカル模擬WebSocket 2台と実際の監視CLIを接続。部分約定→root不一致による撤回→低いDAAで未約定へ戻る→不在→取消の5応答を照合（`loopback.jsonl`）。実ノード性能の証拠にはしない。設計文書と旧経路33項目の静的照合、全体の既存114指摘との比較を実施。
+- 既存会期8ポートは接続不可（`peers.log`）。新しい実行物で `native_last_round_partial_fifo_restart_and_boundary_reorg` と `continuous_order_is_exact_and_never_reads_public_state` を実行し、非加速Devnetの正規注文・取消・同一IDの分岐切替、restart、IBD、実残高と実際の通知遅延を検証する。EXEC受信直後の未選択候補の表示と選択後の表示を分離する。毎秒生成、自然当選間の供給、発行上限比較の合格判定は保留。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

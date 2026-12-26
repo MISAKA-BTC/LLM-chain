@@ -4374,6 +4374,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             request.view.as_str(),
             kaspa_rpc_core::market_payout::VIEW
                 | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
+                | crate::resident_observation::ORDER_VIEW
                 | crate::resident_observation::LEASE_SOURCE_VIEW
                 | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"
         ) {

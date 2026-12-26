@@ -211,6 +211,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_order(&mut b, &ctx(13), limit(last, false, 100, 2, 0), s, h(51)).unwrap();
     accept_order(&mut b, &ctx(13), limit(last, true, 101, 1, 0), a, h(52)).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["indication"]["lots"], 1);
+    // A live opening auction and an unknown ID expose the same absence.
+    for id in [h(51), h(52), h(777)] {
+        assert_eq!(b.state.continuous_order_snapshot(p, id, u64::MAX).unwrap(), None);
+    }
+    assert!(b.state.continuous_order_snapshot(Profile { max_lots: 49, ..p }, h(51), u64::MAX).is_err());
     let change = |target, buy, lots, nonce| {
         order(Side::Replace { target, buy, period: last, tick: 101, lots, nonce, max_fee: 10_000, expires_ms: SWITCH_MS + 1 })
     };
@@ -404,6 +409,29 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         accept_order(&mut fork, &ctx(16), buy, a, h(162)).unwrap();
         assert_eq!(open_count(&fork.state), 8);
         assert_eq!(fork.state.auction_status(Some(h(160))).unwrap()["order"]["remainingLots"], 1);
+        let before_read = fork.state.state_root();
+        let maker = fork.state.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).unwrap().unwrap();
+        assert_eq!(maker["status"], "partial");
+        let (_, cursor, _): Clock = db(&fork.state).unwrap().aux_row(TABLE, CLOCK).unwrap();
+        assert_eq!(maker["marketLagMs"], (501 + SWITCH_MS + 7 - cursor).to_string());
+        assert!(fork.state.continuous_order_snapshot(p, h(160), cursor - 1).is_err());
+        assert_eq!(maker["heldAtoms"], "1");
+        assert_eq!(maker["walletAtoms"], "83");
+        assert_eq!(maker["filledLots"], "1");
+        assert_eq!(maker["remainingLots"], "1");
+        assert_eq!(maker["owner"], serde_json::json!(s));
+        let buyer = fork.state.continuous_order_snapshot(p, h(162), 501 + SWITCH_MS + 7).unwrap().unwrap();
+        assert_eq!(buyer["status"], "filled");
+        assert_eq!(buyer["walletAtoms"], "2");
+        assert_eq!(buyer["heldSompi"], "0");
+        assert_eq!(buyer["settlement"], "provisional");
+        assert_eq!(fork.state.state_root(), before_read);
+        let mut broken = fork.state.clone();
+        broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(RANK, h(160))));
+        assert!(broken.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).is_err());
+        let mut broken = fork.state.clone();
+        broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, wallet_position(model, s)), vec![1]);
+        assert!(broken.continuous_order_snapshot(p, h(160), 501 + SWITCH_MS + 7).is_err());
         assert_eq!(fork.state.moe3_wallet_atoms(model, a), 2);
         assert_eq!(fork.state.moe3_wallet_atoms(model, s), 83);
         assert_eq!(reservations::balances(&fork.state, model, s).unwrap().1, 15);
@@ -565,6 +593,10 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         }
         assert_eq!(seen, [h(71), h(72), h(70), h(73)]);
         assert_eq!(fork.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "cancelled");
+        let cancelled = fork.state.continuous_order_snapshot(p, h(55), u64::MAX).unwrap().unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(cancelled["heldAtoms"], "0");
+        assert_eq!(cancelled["remainingLots"], "0");
         assert_eq!(fork.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
         assert_eq!(fork.state.auction_status(Some(h(70))).unwrap()["order"]["status"], "filled");
         check_depth(&fork.state);
@@ -576,6 +608,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(before, (1872, 0, 0, 0));
     accept_order(&mut b, &ctx(18), limit(CONTINUOUS, true, 70, 2, 2), a, h(58)).unwrap();
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "filled");
+    assert_eq!(b.state.continuous_order_snapshot(p, h(55), u64::MAX).unwrap().unwrap()["status"], "filled");
     assert_eq!(b.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
     let unconfirmed = b.state.state_root();
     let boundary = b.entries.len();

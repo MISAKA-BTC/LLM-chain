@@ -72,6 +72,18 @@ raw順序の後に検証済みの対象をround・permit index・hash順で再�
 - 余った枠では保留分を同じ検査に通す。各候補の追加試行は一度のみ。署名済みブロックから取引を削らない。選択後は従来どおりround・permit index・hash順に検証し、取込み上限8件、より小さい既存上限、期限、各種Mass、手数料、署名、受理と会計を維持する。取込み候補の検査合格は、個々の取引の正規受理を保証しない。
 - この処理は隔離annexの実PALWテンプレートに適用し、生成担当のローカルな `--paid-exec-realtime` 指定とは独立する。未処理候補自体が32件を超える場合や無効な先端が上位に残る場合の公平性、混雑時の待ち時間と実効取込み量は別途実測する。
 
+<a id="t13-order-observation"></a>
+
+### 選択枝の連続注文とPOSITIONの同時照会
+
+[RPC](../../../rpc/service/src/resident_observation.rs)の `getPalwFenceSchedule` に `view=moe3-continuous-order-v1`、`key=TIP/ORDER` を渡す。両IDは非ゼロ、小文字16進128桁。隔離有償Devnetの上場・連続市場profileでのみ読み取る。これは選択後の暫定表示である。未選択EXEC、取消要求の到着、決済完了、出金可能な現金の根拠には使わない。
+
+1. 同じ合意インスタンス、取込世代、選択ブロック、ヘッダ、受理済みpost-stateを照合する。応答は `selectedBlock`、`nativePostStateRoot`、`selectedDaa`、`selectedBlue`、genesis、規則ID、注文IDに束縛する。未発効・同期中・読取競合・破損はエラー。上場オークション、未収録、未知IDには共通の `found=false, state=null` を返す。いずれからも取消や約定を推定しない。
+2. [注文履歴と予約](../../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/view.rs)を注文IDで直接参照する。復元検査と同じ累計数量・手数料・解放・終端検査を用い、板全体や全約定列、MDC履歴は走査しない。全約定の照合は通常の台帳検証と復元監査が担う。数値は符号なし10進文字列。買いの拘束額は `remainingLots × tick × 100` sompi、売りの拘束量は `remainingLots × lotAtoms`。売りのPOSITIONは受付時に控除済みであり、同じ所有者・モデルの `walletAtoms` から再度控除しない。買いと売りの `grossSompi` は各側の元の手数料算定基礎を示す。手数料を二重に引かない。
+3. `resting`、`partial` は未約定残量を保つ。`filled`、`cancelled`、`expired`、`self-match-prevented` では板上の残量と拘束がゼロになる。終端であっても累計約定量はそのまま残す。未約定のまま解放された量は `lots − filledLots`。取消取引IDと取消対象の注文IDを取り違えない。
+4. [時計の分離](../0014-exec-schedule-and-capacity.md#t13-clock-separation)に従い、SCHEDULE起点からの `rateClockElapsedMs` と市場発効からの `marketElapsedMs` を区別する。市場の保存cursorは `min(今回のSCHEDULE経過値, 前回の市場cursor + marketMaxStepMs)`。加算は飽和する。`marketOriginElapsedMs + marketElapsedMs + marketLagMs = rateClockElapsedMs` を照合する。疎な搬送では同じSCHEDULE経過値でも市場の進行が遅れ得る。MDC試行はこの市場時計に依存するため、停止・再開時には遅れと発行枠を同時に比較する。観測側で差を埋めず、署名済みの前進上限を変更しない。
+5. [監視ツール](../../../scripts/ops/t13_order_watch.py)を `python3 -B scripts/ops/t13_order_watch.py --genesis "$GENESIS" --order "$ORDER" --period-ms 500 --samples 120 "$PORT_A" "$PORT_B"` で起動する。各回は同期済みの別peer全台で同一の枝・状態・値を確認する。取込世代は各peer内で比較する。出力は実行ごとに連番を初期化し、`replace` で丸ごと置換、`not-observed`、`withdraw`、有効期間 `validForUs` 超過、切断時は以前の表示を撤回する。古い実行や連番の応答を再適用しない。低いDAAへの再編も受け入れる。複数peerの一致は決済やFinalを意味しない。`readUs` は監視側の照会時間であり、注文受付から約定までの遅延は同じ注文IDで別途測定する。
+
 ### 次の比較契約
 
 制御用slotにも市場処理を載せる場合は、本来の正規carrierが存在し、その署名・費用・時刻・原期限・優先処理と独立に余剰の全資源があり、かつ当該用途の正規な市場搬送権がある場合だけを別版の対象とする。制御用主体に他者のEXEC署名権を渡さない。市場の追加分が欠落しても保護義務を阻害しないよう、予約を先に分離し、署名前に追加分を外せるようにする。通常の制御取引をEXECと重複計上しない。この方式には現行mask外の市場権限の表現、同じslotの一回消費、署名対象、互換性の決定が必要で、現行仕様のまま有効化できない。

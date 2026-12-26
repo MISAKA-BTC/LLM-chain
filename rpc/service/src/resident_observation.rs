@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod payout;
+pub(crate) const ORDER_VIEW: &str = "moe3-continuous-order-v1";
 pub(crate) const LEASE_SOURCE_VIEW: &str = "minimal-resident-lease-source-v2";
 const MAX_ROWS: usize = 64;
 const MAX_CONFIRMATIONS: u32 = 64;
@@ -26,6 +27,7 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 pub(crate) enum Query {
     Payout(kaspa_rpc_core::market_payout::Query),
     Listing { tip: Hash64, model: Hash64 },
+    Order { tip: Hash64, order: Hash64 },
     State { tip: Hash64 },
     LeaseSource { tip: Hash64 },
     Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
@@ -36,7 +38,7 @@ impl Query {
     pub(crate) fn tip(self) -> Hash64 {
         match self {
             Self::Payout(q) => q.tip,
-            Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip }
+            Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip,
         }
     }
@@ -44,6 +46,7 @@ impl Query {
         match self {
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
+            Self::Order { .. } => ORDER_VIEW,
             Self::Stop { .. } => "mad2-model-stop-v1",
             Self::State { .. } => "minimal-resident-state-v1",
             Self::LeaseSource { .. } => LEASE_SOURCE_VIEW,
@@ -54,7 +57,7 @@ impl Query {
 }
 fn bad(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
 fn input() -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,
-    "expected exact TIP, TIP/MODEL, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
+    "expected exact TIP, TIP/MODEL, TIP/ORDER, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
 fn pending(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why) }
 fn other(error: impl std::fmt::Display) -> io::Error { io::Error::other(error.to_string()) }
 fn id(text: &str) -> io::Result<Hash64> {
@@ -88,6 +91,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     let mut p = key.split('/');
     let tip = id(p.next().ok_or_else(input)?)?;
     let query = match view {
+        ORDER_VIEW => Query::Order { tip, order: id(p.next().ok_or_else(input)?)? },
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
         "minimal-resident-state-v1" => Query::State { tip },
         LEASE_SOURCE_VIEW => Query::LeaseSource { tip },
@@ -381,7 +385,7 @@ pub(crate) fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, a
     Ok(())
 }
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
-    if matches!(query, Query::Listing { .. })
+    if matches!(query, Query::Listing { .. } | Query::Order { .. })
         && (!params.is_paid_devnet() || params.palw_batch_auction.and_then(|p| p.listing).is_none())
     {
         return Err(bad("listing view requires a paid devnet listing profile"));
@@ -444,6 +448,13 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         };
         let body = match query {
             Query::Payout(_) | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::Order { order, .. } => {
+                let profile = params.palw_batch_auction.filter(|a| p.daa_score >= a.activation_daa)
+                    .ok_or_else(||pending("continuous market is not active at the selected point"))?;
+                let cursor = elapsed.ok_or_else(||pending("selected market has no authenticated carrier cursor"))?;
+                state.continuous_order_snapshot(profile, order, cursor)
+                    .map_err(|_|bad("selected continuous order or market clock is inconsistent"))?
+            }
             Query::State { .. } => Some(resident_state(state)?),
             Query::LeaseSource { .. } => {
                 if native_activation.is_none() || params.palw_fast_final600_at(p.daa_score).and_then(|f| f.review).is_none() {
@@ -464,7 +475,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             Query::Claim { claim:id,.. } => claim(state,id)?,
         };
         let found = body.is_some();
-        let value = json!({"version":1,"kind":query.kind(),"selectedBlock":tip,"selectedDaa":p.daa_score.to_string(),
+        let mut value = json!({"version":1,"kind":query.kind(),"selectedBlock":tip,"selectedDaa":p.daa_score.to_string(),
             "selectedBlue":p.blue_score.to_string(),"nativePostStateRoot":state.state_root(),
             "acceptedTimestampMs":header.timestamp.to_string(),"importEpoch":epoch.to_string(),
             "genesis":params.genesis.hash,"consensusParamsId":params.consensus_params_id(),"consensusScheduleId":params.consensus_schedule_id(),
@@ -473,6 +484,12 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             "rateClockElapsedMs":elapsed.map(|n|n.to_string()),"rateClockAbsoluteMs":absolute_clock.map(|n|n.to_string()),
             "found":found,"state":body,"reason":if found {None}else{Some("subject has no native receipt at this checked selected post-state")},
             "readOnly":true});
+        if let Query::Order { order, .. } = query {
+            value["orderId"] = json!(order);
+            if !found {
+                value["reason"] = json!("no visible continuous order at this selected point");
+            }
+        }
         if serde_json::to_vec(&value)?.len() > MAX_JSON_BYTES { return Err(bad("resident observation exceeds bounded JSON extent")); }
         result = Some((p.daa_score,found,value));
         Ok(())
@@ -500,6 +517,24 @@ mod tests {
     }
 
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+    #[test]
+    fn continuous_order_is_exact_and_never_reads_public_state() {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        struct NoReads;
+        impl ConsensusApi for NoReads {}
+        let (tip, order) = (h(1), h(2));
+        let key = format!("{tip}/{order}");
+        let query = parse(ORDER_VIEW, &key).unwrap();
+        assert_eq!(query, Query::Order { tip, order });
+        assert_eq!(query.kind(), ORDER_VIEW);
+        assert_eq!(query.tip(), tip);
+        for bad in [tip.to_string(), format!("{tip}/{}", Hash64::default()), format!("{key}/0"), format!("{key}/")] {
+            assert!(parse(ORDER_VIEW, &bad).is_err());
+        }
+        let public = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        assert_eq!(inspect(&NoReads, &public, query).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
     #[test]
     fn listing_read_requires_only_tip_and_market() {
         let tip = h(1);

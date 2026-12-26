@@ -36,6 +36,43 @@ impl Settlements {
     }
 }
 
+/// Fixed-key accounting checks shared by checkpoint reconciliation and
+/// the selected order reader. Only verify() walks the mirrored trades.
+pub(super) fn history_terms(r: &Route, p: Profile, order: Hash64, history: History) -> ResultV<Creator> {
+    let ((model, _, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, rank, end)) = history;
+    let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
+    let registered = !burn_only_book(r) && !r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice())));
+    let fees = if registered { Creator::LegacyRegistered } else { Creator::Genesis };
+    let remaining = lots.checked_sub(filled).ok_or_else(bad)?;
+    let expected = fees.fees(gross);
+    if lots == 0
+        || lots > p.max_lots
+        || tick == 0
+        || tick > p.max_tick
+        || rank == 0
+        || rank > last
+        || end > 4
+        || (end == 1) != (remaining == 0)
+        || burn != expected.burn
+        || leg != expected.registrant
+        || r.aux.contains_key(&(TABLE, index(OPEN, order))) != (end == 0)
+        || r.aux.contains_key(&(TABLE, index(CANCEL, order))) != (end == 2)
+        || r.aux.contains_key(&(TABLE, index(FILL, order)))
+    {
+        return Err(bad());
+    }
+    let held = if end == 0 { remaining } else { 0 };
+    if buy {
+        let unit = u64::from(tick) * 100;
+        if gross.checked_add(cash) != Some((lots - held).checked_mul(unit).ok_or_else(bad)?) || atoms != 0 {
+            return Err(bad());
+        }
+    } else if Some(atoms) != u128::from(remaining - held).checked_mul(p.lot_atoms) || cash != 0 {
+        return Err(bad());
+    }
+    Ok(fees)
+}
+
 pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
     let mut visited = 0usize;
     // snapshot() enters here only for the two-stage venue. Keep older
@@ -43,38 +80,11 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
     let mut settlements = (burn_only_book(r) && p.mdc.is_some_and(mdc::Trial::rolling)).then(Settlements::new);
     for (suffix, raw) in entries(r, HISTORY) {
         let order = id(suffix)?;
-        let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, rank, end)): History =
-            borsh::from_slice(raw).map_err(|_| bad())?;
-        let (_, last) = read::<State>(r, RUN, model)?.ok_or_else(bad)?;
-        let registered = !burn_only_book(r) && !r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice())));
-        let fees = if registered { Creator::LegacyRegistered } else { Creator::Genesis };
-        let remaining = lots.checked_sub(filled).ok_or_else(bad)?;
+        let history: History = borsh::from_slice(raw).map_err(|_| bad())?;
+        let fees = history_terms(r, p, order, history)?;
+        let registered = matches!(fees, Creator::LegacyRegistered);
+        let ((model, owner, buy, tick), (lots, filled, gross, _, _), (_, _, rank, _)) = history;
         let expected = fees.fees(gross);
-        if lots == 0
-            || lots > p.max_lots
-            || tick == 0
-            || tick > p.max_tick
-            || rank == 0
-            || rank > last
-            || end > 4
-            || (end == 1) != (remaining == 0)
-            || burn != expected.burn
-            || leg != expected.registrant
-            || r.aux.contains_key(&(TABLE, index(OPEN, order))) != (end == 0)
-            || r.aux.contains_key(&(TABLE, index(CANCEL, order))) != (end == 2)
-            || r.aux.contains_key(&(TABLE, index(FILL, order)))
-        {
-            return Err(bad());
-        }
-        let held = if end == 0 { remaining } else { 0 };
-        if buy {
-            let unit = u64::from(tick) * 100;
-            if gross.checked_add(cash) != Some((lots - held) * unit) || atoms != 0 {
-                return Err(bad());
-            }
-        } else if atoms != u128::from(remaining - held) * p.lot_atoms || cash != 0 {
-            return Err(bad());
-        }
         let mut checked_lots = 0u64;
         let mut checked_gross = 0u64;
         let mut net = 0u64;
