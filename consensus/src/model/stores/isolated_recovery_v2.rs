@@ -2,6 +2,7 @@
 //! through db.write or discards the batch. Never open a public DB with this
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
 mod history;
+mod notice;
 mod owner;
 mod registration;
 mod spend;

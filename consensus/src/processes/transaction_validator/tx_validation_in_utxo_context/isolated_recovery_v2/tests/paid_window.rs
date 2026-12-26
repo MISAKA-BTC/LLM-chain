@@ -635,8 +635,31 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     };
     let replay_branch =
         |journal: &Journal, request_block: &Block<'_>, settlement_block: &Block<'_>, suffix: &[(Origin, &Transaction)]| {
-            replay_full(journal, request_block, settlement_block, suffix, &[], None, &[])
-                .map(|(ledger, coins, receipts, _)| (ledger, coins, receipts))
+            replay_full(journal, request_block, settlement_block, suffix, &[], None, &[]).map(|(ledger, coins, history, _)| {
+                let mut bytes = Vec::new();
+                let at = if suffix.len() > 1 { settlement_block } else { request_block };
+                history.write_notices(at.block, at.accepting_daa, &mut bytes).unwrap();
+                let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let events = snapshot["history"]["requests"].as_array().unwrap();
+                assert_eq!(events.len(), usize::from(!suffix.is_empty()));
+                if let Some(application) = events.first() {
+                    assert_eq!(application["accepted"]["block"], request_block.block.to_string());
+                    assert_eq!(application["accepted"]["txid"], raw.id().to_string());
+                    assert_eq!(application["earliest"], request_block.accepting_daa + 3);
+                    assert_eq!(application["expires"], expires);
+                    assert_eq!(application["nonce"], 7);
+                    assert!(history.write_notices(at.block, request_block.accepting_daa - 1, io::sink()).is_err());
+                    if suffix.len() == 1 {
+                        assert!(application["resolution"].is_null());
+                    } else {
+                        let outcome = if ledger.owner().successor().is_some() { "finalized" } else { "cancelled" };
+                        assert_eq!(application["resolution"]["outcome"], outcome);
+                        assert_eq!(application["resolution"]["at"]["block"], settlement_block.block.to_string());
+                    }
+                }
+                assert!(history.write_notices(at.block, at.accepting_daa, &mut [][..]).is_err());
+                (ledger, coins, history.receipts)
+            })
         };
     let replay = |journal: &Journal, suffix: &[(Origin, &Transaction)]| replay_branch(journal, &block, &at, suffix);
     {

@@ -88,7 +88,7 @@ impl Journal {
         spends: &[(Origin, &Transaction)],
         change: Option<SpendSwitch<'_>>,
         mut verify_spend: impl FnMut(&Enrollment, &Ledger, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
-    ) -> io::Result<(Ledger, UtxoCollection, Vec<Receipt>, Option<WriteBatch>)> {
+    ) -> io::Result<(Ledger, UtxoCollection, notice::OwnerHistory, Option<WriteBatch>)> {
         let (enrollment, state, mut funds) = self.replay_committee(source, suffix, spends, committee)?;
         let mut previous = state.successor().ok_or_else(invalid)?.block;
         let mut ledger = initialize(&enrollment, state.clone())?;
@@ -99,7 +99,7 @@ impl Journal {
         {
             return Err(invalid());
         }
-        let mut receipts = Vec::new();
+        let mut receipts = notice::OwnerHistory::new(&enrollment, &ledger);
         for &(origin, tx) in suffix {
             if !is_frame(tx) {
                 return Err(invalid());
@@ -117,7 +117,7 @@ impl Journal {
                 return Err(invalid());
             }
             previous = origin.accepting;
-            receipts.push(receipt);
+            receipts.push(&ledger, receipt);
         }
         let (coins, batch) = self.reconcile_spends(previous, &ledger, funds, spends, change, |coins, origin, tx| {
             verify_spend(&enrollment, &ledger, coins, origin, tx)
