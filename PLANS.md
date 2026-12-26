@@ -236,6 +236,8 @@
 
 - [公開Testnet12のEXEC実測](docs/maintenance/t13-exec-market-pace-20261226.md)。公開版 `a8144cc6ac`。120本のヘッダーは毎秒、正規マージ先は同一Heartbeat。公開RPCの累計受理は4.250秒の観測間隔内に0から120。独立した非coinbase取引IDは1件。実時間での毎秒約定は未実証。T13の測定では重複・初回観測・正規受理・約定を分ける。
 
+- [T13毎秒搬送設計案](docs/rfc/proposals/RFC-T13-Exec-Market-1s.ja.md)は未採択・未発効。[既存隔離Devnetの測定](docs/maintenance/t13-exec-devnet-20261226.md)では4台と8台で各120秒、Heartbeatが51本と42本、EXECはともに0本。実時間の1 BPSは未達。次は新profileの認証時計・未来割当・通常PALW取込み容量を確定し、実時間の有負荷窓で生成から全台の注文・取消・約定・残高まで追跡する。加速時計の実績はTX-01〜09に使用しない。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
