@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::stores::{
-    isolated_recovery_v2::{Journal, Origin},
+    isolated_recovery_v2::{Journal, Origin, RegisteredHistory},
     utxo_set::UtxoSetStore,
 };
 use kaspa_database::prelude::ConnBuilder;
@@ -235,6 +235,8 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     let enrollment = journal.restore_enrollment(grant, terms).unwrap();
     assert_eq!(enrollment.id(), consent);
     journal.funds().write_many(&[(point, funds[&point].clone())]).unwrap();
+    let funding = funds.clone();
+    let mut originals = Vec::new();
     let mut current = State::new(0);
     let mut decision = freeze;
     for phase in [0u64, 1] {
@@ -265,6 +267,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             let block =
                 Block { window: branch(parent), block: block_id, containing_daa: daa, accepting_daa: daa, reserved, selected: &view };
             let effect = validator.accept_isolated_recovery_v2(&params, &current, &policy, &block, &decision, &tx, 0, None).unwrap();
+            originals.push((origin(parent, block_id, 0), raw.clone(), history.clone(), decision, policy.payer, reserved, daa, start));
             reserved.used.0[5] += effect.required.0[5];
             let batch = journal.attach(origin(parent, block_id, 0), &raw, &current, &effect, LIMIT).unwrap();
             db.write(batch).unwrap();
@@ -441,10 +444,61 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     // the owner projection from activation on every cold open.
     let request_policy = Policy { ..policy };
     policy.payer.next_nonce = 13;
-    let replay = |journal: &Journal, suffix: &[(Origin, &Transaction)]| {
-        let initial = |prior: &owner::Enrollment| owner::Ledger::open(&params, &request_policy, &block, current.clone(), prior);
-        journal.resume_owner(grant, terms, initial, before_funds.clone(), suffix, |prior, staged, coins, where_, signed| {
-            let (p, b) = if where_.accepting == block.block { (&request_policy, &block) } else { (&policy, &at) };
+    let prefix = originals.iter().map(|(at, tx, ..)| (*at, tx)).collect::<Vec<_>>();
+    let source = RegisteredHistory {
+        grant,
+        terms,
+        keys: &keys,
+        signatures: &both,
+        cancellation: &cancel_key,
+        payer_nonce: 0,
+        funding: &funding,
+        committee: &prefix,
+    };
+    let committee = |state: &State, coins: &UtxoCollection, where_: Origin, signed: &Transaction| {
+        let (expected, _, chain, proposal, sponsor, reservation, daa, start) =
+            originals.get(state.nonce() as usize).ok_or_else(|| io::Error::other("missing original context"))?;
+        if where_ != *expected {
+            return Err(io::Error::other("wrong committee position"));
+        }
+        let selected = View {
+            history: chain,
+            anchor: (proposal.parent, proposal.prerequisite_state, *start),
+            parent: where_.parent,
+            active: (proposal.prior_policy, proposal.generation),
+            funds: coins,
+            payer,
+            registration: Some(registration),
+        };
+        let prior = Block {
+            window: branch(where_.parent),
+            block: where_.carrier,
+            containing_daa: *daa,
+            accepting_daa: *daa,
+            reserved: *reservation,
+            selected: &selected,
+        };
+        let context = Policy { payer: *sponsor, ..request_policy };
+        let entry = signed
+            .inputs
+            .first()
+            .and_then(|input| coins.get(&input.previous_outpoint))
+            .cloned()
+            .ok_or_else(|| io::Error::other("missing committee input"))?;
+        let populated = PopulatedTransaction::new(signed, vec![entry]);
+        validator
+            .accept_isolated_recovery_v2(&params, state, &context, &prior, proposal, &populated, 0, None)
+            .map_err(|_| io::Error::other("failed committee replay"))
+    };
+    let replay_branch = |journal: &Journal,
+                         request_block: &Block<'_>,
+                         settlement_block: &Block<'_>,
+                         suffix: &[(Origin, &Transaction)]| {
+        let initial =
+            |prior: &owner::Enrollment, verified| owner::Ledger::open(&params, &request_policy, request_block, verified, prior);
+        journal.resume_owner(source, committee, initial, suffix, |prior, staged, coins, where_, signed| {
+            let (p, b) =
+                if where_.accepting == request_block.block { (&request_policy, request_block) } else { (&policy, settlement_block) };
             let utxo = coins.get(&signed.inputs[0].previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input"))?;
             let populated = PopulatedTransaction::new(signed, vec![utxo]);
             validator
@@ -452,9 +506,11 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 .map_err(|_| io::Error::other("failed authenticated replay"))
         })
     };
+    let replay = |journal: &Journal, suffix: &[(Origin, &Transaction)]| replay_branch(journal, &block, &at, suffix);
     {
         let db = reconnect();
         let mut journal = Journal::new(db.clone());
+        assert!(journal.detach_registration(source, committee, LIMIT).is_err());
         let reference = Journal::new(connect());
         let clean = replay(&reference, &[(first, &raw)]).unwrap();
         assert_eq!((&clean.0, &clean.1), (&pending, &pending_funds));
@@ -466,6 +522,15 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         eprintln!("owner writer_exit=73 restart_matches_clean=true nonce={} fees={}", restored.payer_nonce(), restored.fees());
         // Missing, damaged and orphaned rows must never bootstrap authority.
         let key = |id: Hash64| [b"isolated/PQ02/owner/".as_slice(), id.as_byte_slice()].concat();
+        let vote_key = [b"isolated/PQ02/accepted/".as_slice(), prefix[1].0.accepting.as_byte_slice()].concat();
+        let saved_vote = db.get(&vote_key).unwrap().unwrap();
+        let mut changed_vote = saved_vote.clone();
+        *changed_vote.last_mut().unwrap() ^= 1;
+        db.put(&vote_key, changed_vote).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.delete(&vote_key).unwrap();
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        db.put(&vote_key, saved_vote).unwrap();
         let registration_key = b"isolated/PQ02/owner-registration-v1";
         let bytes = db.get(registration_key).unwrap().unwrap();
         let mut stale = bytes.clone();
@@ -570,5 +635,184 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     assert!(receipts.is_empty());
     assert_eq!(journal.read().unwrap(), Some((parent, current.clone())));
     assert_eq!((&restored, &coins), (&before, &before_funds));
-    assert_eq!((ledger, funds), (before, before_funds));
+    assert_eq!((&ledger, &funds), (&before, &before_funds));
+    drop(journal);
+    // A sibling includes the same signed request two DAA later. The fee
+    // signature binds its absolute expiry. Acceptance positions are branch-local.
+    let sibling = Block { block: h(410), containing_daa: 86, accepting_daa: 86, ..block };
+    let moved = accept(&mut ledger, &mut funds, &request_policy, &sibling, &raw, &before_funds[&point]).unwrap();
+    let location = moved.position();
+    let moved_first = origin(parent, sibling.block, location.index);
+    assert_eq!(moved.txid(), start.txid());
+    assert_eq!(pending.owner().pending_at(84).unwrap().unwrap().earliest, 87);
+    assert_ne!(moved.links(), start.links());
+    let waiting = ledger.owner().pending_at(86).unwrap().unwrap();
+    assert_eq!((waiting.accepted, waiting.earliest, waiting.request.expires), (location, 89, 96));
+    assert_eq!((funds[&change].block_daa_score, funds[&change].amount), (86, 98_700_000));
+    assert_eq!((ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (100_000, 13, 8));
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        db.write(journal.attach_owner(moved_first, &raw, &moved, LIMIT).unwrap()).unwrap();
+        assert!(journal.detach_owner(first, &raw, &start, LIMIT).is_err());
+        assert!(journal.detach_registration(source, committee, LIMIT).is_err());
+    }
+    let sibling_funds = funds.clone();
+    let mut sibling_history = history.clone();
+    sibling_history.insert(sibling.block);
+    let branch_view = View { history: &sibling_history, parent: sibling.block, funds: &sibling_funds, ..view };
+    let ready = Block {
+        window: branch(sibling.block),
+        block: h(411),
+        containing_daa: 89,
+        accepting_daa: 89,
+        reserved,
+        selected: &branch_view,
+    };
+    let input = &sibling_funds[&change];
+    let stored = ledger.clone();
+    let settlement = signed::settlement(id, location);
+    assert_ne!(settlement, message);
+    let auth = payer_secret.try_sign_with_rng(&mut rng, settlement.as_byte_slice(), signed::FINALIZE, false).unwrap();
+    let pop = successor.try_sign_with_rng(&mut rng, settlement.as_byte_slice(), signed::FINAL_POSSESSION, false).unwrap();
+    let valid = signed::Proof { successor: &new, authorization: &auth, possession: &pop };
+    let mut payment = |action| {
+        paid(
+            &params,
+            &policy,
+            &keys,
+            &payer_secret,
+            &mut rng,
+            change,
+            input,
+            owner::payload(owner, action).unwrap(),
+            expires,
+            89,
+            true,
+        )
+    };
+    let finish = payment(signed::Signed::Finalize { id, accepted: location, proof: valid });
+    // Even correctly paid new frames cannot recycle either old proof.
+    for stale in [
+        signed::Signed::Cancel { id, accepted: location, signature: &sig },
+        signed::Signed::Finalize { id, accepted: location, proof: complete },
+        signed::Signed::Finalize { id, accepted: location, proof: signed::Proof { possession: &fresh, ..valid } },
+    ] {
+        let stale_tx = payment(stale);
+        assert!(accept(&mut ledger, &mut funds, &policy, &ready, &stale_tx, input).is_err());
+        assert_eq!((&ledger, &funds), (&stored, &sibling_funds));
+    }
+    for daa in [87, 88, 97] {
+        let outside = Block { block: h(420 + daa), containing_daa: daa, accepting_daa: daa, ..ready };
+        assert!(accept(&mut ledger, &mut funds, &policy, &outside, &finish, input).is_err());
+        assert_eq!((&ledger, &funds), (&stored, &sibling_funds));
+    }
+    let mut at_expiry = ledger.clone();
+    let mut expiry_coins = funds.clone();
+    let deadline = Block { block: h(499), containing_daa: expires, accepting_daa: expires, ..ready };
+    let _last_valid = accept(&mut at_expiry, &mut expiry_coins, &policy, &deadline, &finish, input).unwrap();
+    assert_eq!(at_expiry.owner().successor(), Some((1, request.successor_key)));
+    let finalized = accept(&mut ledger, &mut funds, &policy, &ready, &finish, input).unwrap();
+    let moved_last = origin(sibling.block, ready.block, finalized.position().index);
+    assert_eq!(ledger.owner().successor(), Some((1, request.successor_key)));
+    assert_eq!((ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (200_000, 14, 8));
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        assert!(replay(&journal, &[(first, &raw)]).is_err());
+        let rebuilt = replay_branch(&journal, &sibling, &ready, &[(moved_first, &raw)]).unwrap();
+        assert_eq!((&rebuilt.0, &rebuilt.1), (&stored, &sibling_funds));
+        db.write(journal.attach_owner(moved_last, &finish, &finalized, LIMIT).unwrap()).unwrap();
+    }
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        let suffix = [(moved_first, &raw), (moved_last, &finish)];
+        let (settled, balance, receipts) = replay_branch(&journal, &sibling, &ready, &suffix).unwrap();
+        assert_eq!((&settled, &balance), (&ledger, &funds));
+        for ((where_, tx), receipt) in suffix.iter().zip(&receipts).rev() {
+            db.write(journal.detach_owner(*where_, tx, receipt, LIMIT).unwrap()).unwrap();
+        }
+    }
+    eprintln!("owner sibling request=86 earliest=89 expires=96 stale_rejected=3 restored_fee=0");
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        assert_eq!(replay(&journal, &[]).unwrap().1, before_funds);
+        let all_rows = || {
+            let mut rows = db.raw_iterator();
+            rows.seek_to_first();
+            let mut snapshot = Vec::new();
+            while rows.valid() {
+                snapshot.push((rows.key().unwrap().to_vec(), rows.value().unwrap().to_vec()));
+                rows.next();
+            }
+            rows.status().unwrap();
+            snapshot
+        };
+        let original_rows = all_rows();
+        let mut wrong = prefix.clone();
+        wrong.swap(0, 1);
+        assert!(journal.detach_registration(RegisteredHistory { committee: &wrong, ..source }, committee, LIMIT).is_err());
+        let mut changed = prefix[0].1.clone();
+        *changed.inputs[0].signature_script.last_mut().unwrap() ^= 1;
+        assert_eq!(changed.id(), prefix[0].1.id());
+        wrong = prefix.clone();
+        wrong[0].1 = &changed;
+        assert!(journal.detach_registration(RegisteredHistory { committee: &wrong, ..source }, committee, LIMIT).is_err());
+        assert!(journal.detach_registration(RegisteredHistory { committee: &prefix[1..], ..source }, committee, LIMIT).is_err());
+        let shifted = owner::Grant { initial_nonce: 8, ..grant };
+        assert!(journal.detach_registration(RegisteredHistory { grant: shifted, ..source }, committee, LIMIT).is_err());
+        let batch = journal.detach_registration(source, committee, LIMIT).unwrap();
+        let bytes = batch.size_in_bytes() as u64;
+        drop(batch);
+        assert!(journal.detach_registration(source, committee, bytes - 1).is_err());
+        assert_eq!(replay(&journal, &[]).unwrap().0, before);
+        assert_eq!(all_rows(), original_rows);
+        eprintln!("owner registration rewind_rows={} batch_bytes={bytes}", prefix.len());
+    }
+    const UNRELATED: &[u8] = b"isolated/unrelated/example";
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        db.put(UNRELATED, b"untouched").unwrap();
+        let batch = journal.detach_registration(source, committee, LIMIT).unwrap();
+        db.write(batch).unwrap();
+        assert!(journal.detach_registration(source, committee, LIMIT).is_err());
+    }
+    {
+        let db = reconnect();
+        let mut journal = Journal::new(db.clone());
+        assert_eq!(journal.read().unwrap(), None);
+        assert!(journal.restore_enrollment(grant, terms).is_err());
+        assert!(replay(&journal, &[]).is_err());
+        let entries: UtxoCollection = journal
+            .funds()
+            .iterator()
+            .map(|row| {
+                let (outpoint, entry) = row.unwrap();
+                (outpoint, entry.as_ref().clone())
+            })
+            .collect();
+        assert_eq!(entries, funding);
+        assert_eq!(db.get(UNRELATED).unwrap().as_deref(), Some(b"untouched".as_slice()));
+        // A different selected grant needs its own verified source.
+        let alternate = signed::Terms { wait: 4, ..terms };
+        let alt_id = alternate.consent_id().unwrap();
+        let alt_grant =
+            owner::Grant { anchor: h(620), consent: alt_id, initial_nonce: 9, payment: owner::payment_id(&policy, alt_id).unwrap() };
+        assert!(journal.register_owner(alt_grant, alternate, &keys, &both, &cancel_key, LIMIT).is_err());
+        let a = libcrux_ml_dsa::ml_dsa_87::sign(&ml.signing_key, alt_id.as_byte_slice(), signed::CONSENT, [51; 32]).unwrap();
+        let b = payer_secret.try_sign_with_rng(&mut rng, alt_id.as_byte_slice(), signed::CONSENT, false).unwrap();
+        let c = cancellation.try_sign_with_rng(&mut rng, alt_id.as_byte_slice(), signed::CANCEL_POSSESSION, false).unwrap();
+        let dual = [a.as_slice(), &b].concat();
+        db.write(journal.register_owner(alt_grant, alternate, &keys, &dual, &c, LIMIT).unwrap()).unwrap();
+        assert!(journal.restore_enrollment(grant, terms).is_err());
+        assert_eq!(journal.restore_enrollment(alt_grant, alternate).unwrap().id(), alt_id);
+        let empty =
+            RegisteredHistory { grant: alt_grant, terms: alternate, signatures: &dual, cancellation: &c, committee: &[], ..source };
+        db.write(journal.detach_registration(empty, committee, LIMIT).unwrap()).unwrap();
+        assert!(journal.restore_enrollment(alt_grant, alternate).is_err());
+        eprintln!("owner registration restored=100000000 alternate_registration=true unrelated_preserved=true");
+    }
 }

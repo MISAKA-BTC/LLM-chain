@@ -1,8 +1,10 @@
 //! Private replay DB only. One serialized writer holds the selected view
 //! through db.write or discards the batch. Never open a public DB with this
 //! namespace. Local rows cannot authorize a vote or replace signature replay.
+mod history;
 mod owner;
 mod registration;
+pub(crate) use history::RegisteredHistory;
 
 use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
 use borsh::{BorshDeserialize, BorshSerialize};

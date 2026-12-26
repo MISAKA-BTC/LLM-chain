@@ -3,13 +3,13 @@
 //! Owner checkpoints are compared, never decoded into authority.
 use super::*;
 use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
-    Enrollment, Grant, Ledger, Receipt, Terms, checkpoint_id, is_frame,
+    Enrollment, Ledger, Receipt, checkpoint_id, is_frame,
 };
 
-const OWNER: &[u8] = b"isolated/PQ02/owner/";
+pub(super) const OWNER: &[u8] = b"isolated/PQ02/owner/";
 const MAX_CHECKPOINT: usize = 2048;
 
-fn key(block: Hash64) -> Vec<u8> {
+pub(super) fn key(block: Hash64) -> Vec<u8> {
     [OWNER, block.as_byte_slice()].concat()
 }
 
@@ -75,65 +75,40 @@ impl Journal {
         self.pop(origin, tx, replay.transport(), batch, limit)
     }
 
-    /// Start from independently verified activation and its isolated funding set.
-    /// The host supplies the complete ordered owner suffix from the selected
-    /// chain and runs the native validator with each historical prefix. Drop
-    /// all staged changes on failure, including a missing or extra suffix.
+    /// Rebuild the entire accepted prefix from the host's original signed
+    /// sources and historical selected views. An activation row read from
+    /// the DB cannot bootstrap a successor or a pending request by itself.
     pub fn resume_owner(
         &self,
-        grant: Grant,
-        terms: Terms,
-        initialize: impl FnOnce(&Enrollment) -> io::Result<Ledger>,
-        mut funds: UtxoCollection,
+        source: RegisteredHistory<'_>,
+        committee: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
+        initialize: impl FnOnce(&Enrollment, State) -> io::Result<Ledger>,
         suffix: &[(Origin, &Transaction)],
         mut replay: impl FnMut(&Enrollment, &mut Ledger, &mut UtxoCollection, Origin, &Transaction) -> io::Result<Receipt>,
     ) -> io::Result<(Ledger, UtxoCollection, Vec<Receipt>)> {
-        let enrollment = self.restore_enrollment(grant, terms)?;
-        let mut ledger = initialize(&enrollment)?;
-        if ledger.grant() != grant {
-            return Err(invalid());
-        }
-        let mut previous = ledger.transport().successor().ok_or_else(invalid)?.block;
-        let (anchor, activation) = self.record(previous)?;
-        if ledger.history().is_some()
-            || activation.accepted_state() != ledger.transport()
-            || activation.previous_state().successor().is_some()
-            || anchor.origin.carrier != previous
-            || self.owner_link(previous)?.is_some()
+        let (enrollment, state, mut funds) = self.replay_committee(source, suffix, committee)?;
+        let mut previous = state.successor().ok_or_else(invalid)?.block;
+        let mut ledger = initialize(&enrollment, state.clone())?;
+        if ledger.grant() != source.grant
+            || ledger.history().is_some()
+            || ledger.transport() != &state
+            || source.committee.last().map(|(o, _)| o.accepting) != Some(previous)
         {
             return Err(invalid());
         }
         let mut receipts = Vec::new();
-        // This namespace is dedicated to one activation. Bound the scan by
-        // the authenticated suffix, including the empty suffix after undo.
-        let mut keys = suffix.iter().map(|(o, _)| key(o.accepting)).collect::<std::collections::HashSet<_>>();
-        if keys.len() != suffix.len() {
-            return Err(invalid());
-        }
-        let mut rows = self.db.raw_iterator();
-        rows.seek(OWNER);
-        while let Some(k) = rows.key().filter(|k| k.starts_with(OWNER)) {
-            if !keys.remove(k) {
+        for &(origin, tx) in suffix {
+            if !is_frame(tx) {
                 return Err(invalid());
             }
-            rows.next();
-        }
-        rows.status().map_err(io::Error::other)?;
-        if !keys.is_empty() {
-            return Err(invalid());
-        }
-        drop(rows);
-        for &(origin, tx) in suffix {
             let link = ledger.history();
             let receipt = replay(&enrollment, &mut ledger, &mut funds, origin, tx)?;
             validate(origin, tx, &receipt)?;
-            let expected = encode(origin, Some(previous), receipt.transport())?;
-            let saved = self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.ok_or_else(invalid)?;
+            self.match_row(origin, Some(previous), receipt.transport())?;
             let checkpoint = self.db.get_pinned(key(origin.accepting)).map_err(io::Error::other)?.ok_or_else(invalid)?;
             if receipt.links().0 != link
                 || Some(receipt.links().1) != ledger.history()
                 || receipt.transport().accepted_state() != ledger.transport()
-                || &saved[..] != expected.as_slice()
                 || &checkpoint[..] != receipt.checkpoint()
             {
                 return Err(invalid());
@@ -144,18 +119,7 @@ impl Journal {
         if self.tip()? != Some(previous) {
             return Err(invalid());
         }
-        // Only the isolated funding namespace, never the node UTXO set.
-        let mut count = 0;
-        for item in self.funds.iterator() {
-            let (point, entry) = item.map_err(|_| invalid())?;
-            if funds.get(&point) != Some(entry.as_ref()) {
-                return Err(invalid());
-            }
-            count += 1;
-        }
-        if count != funds.len() {
-            return Err(invalid());
-        }
+        self.check_funds(&funds)?;
         Ok((ledger, funds, receipts))
     }
 }

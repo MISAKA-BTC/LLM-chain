@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     },
 };
 
-const REGISTRY: &[u8] = b"isolated/PQ02/owner-registration-v1";
+pub(super) const REGISTRY: &[u8] = b"isolated/PQ02/owner-registration-v1";
 const BOTH: usize = MLDSA87_SIGNATURE_LEN + SIGNATURE_BYTES;
 const PROOF: usize = KEY_PAIR_BYTES + BOTH + SIGNATURE_BYTES;
 
@@ -31,10 +31,12 @@ impl Journal {
             || keys.len() != KEY_PAIR_BYTES
             || both.len() != BOTH
             || cancellation.len() != SIGNATURE_BYTES
-            || terms.enroll(keys, both, cancellation).map_err(|_| invalid())?.id() != grant.consent
         {
             return Err(invalid());
         }
+        verify(grant, terms, keys, both, cancellation)?;
+        self.exact_keys(RECORD, std::iter::empty())?;
+        self.exact_keys(owner::OWNER, std::iter::empty())?;
         let mut row = borsh::to_vec(&grant)?;
         row.extend_from_slice(keys);
         row.extend_from_slice(both);
@@ -60,15 +62,30 @@ impl Journal {
         self.with_proof(grant, |_| Ok(()))
     }
 
+    pub(super) fn match_enrollment(&self, source: RegisteredHistory<'_>) -> io::Result<Enrollment> {
+        self.with_proof(source.grant, |proof| {
+            let (keys, signatures) = proof.split_at(KEY_PAIR_BYTES);
+            let (both, cancellation) = signatures.split_at(BOTH);
+            if keys != source.keys || both != source.signatures || cancellation != source.cancellation {
+                return Err(invalid());
+            }
+            verify(source.grant, source.terms, keys, both, cancellation)
+        })
+    }
+
     pub fn restore_enrollment(&self, grant: Grant, terms: Terms) -> io::Result<Enrollment> {
         self.with_proof(grant, |proof| {
             let (keys, signatures) = proof.split_at(KEY_PAIR_BYTES);
             let (both, cancellation) = signatures.split_at(BOTH);
-            let enrollment = terms.enroll(keys, both, cancellation).map_err(|_| invalid())?;
-            if enrollment.id() != grant.consent {
-                return Err(invalid());
-            }
-            Ok(enrollment)
+            verify(grant, terms, keys, both, cancellation)
         })
     }
+}
+
+fn verify(grant: Grant, terms: Terms, keys: &[u8], both: &[u8], cancellation: &[u8]) -> io::Result<Enrollment> {
+    let enrollment = terms.enroll(keys, both, cancellation).map_err(|_| invalid())?;
+    if enrollment.id() != grant.consent {
+        return Err(invalid());
+    }
+    Ok(enrollment)
 }
