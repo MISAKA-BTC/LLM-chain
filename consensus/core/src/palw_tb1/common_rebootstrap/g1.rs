@@ -43,7 +43,7 @@ pub(super) fn check(c: &CommonRecovery, params: &Params, inclusion_blue: u64) ->
         return Ok(());
     }
     let policy = params.palw_tb1_stage_capacity_policy().ok_or("missing G1 capacity policy")?;
-    if r.genesis != c.genesis || !policy.reserves_generation(MAX_CANDIDATES, true) || !policy.fits_generation_vss(params, &INITIAL) {
+    if r.genesis != c.genesis || !policy.reserves_generation_with_restart(MAX_CANDIDATES, true, false) || !policy.fits_generation_vss(params, &INITIAL) {
         return Err("wrong G1 chain or insufficient initial capacity");
     }
     check_calendar(c, r.id(), inclusion_blue)
@@ -116,7 +116,7 @@ mod tests {
         assert_ne!(active.consensus_params_id(), rule.prior_params);
         assert_ne!(active.consensus_schedule_id(), rule.prior_schedule);
         let policy = crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
-        assert!(policy.reserves_generation(MAX_CANDIDATES, true));
+        assert!(policy.reserves_generation_with_restart(MAX_CANDIDATES, true, false));
         assert!(policy.fits_generation_vss(&params, &INITIAL));
         assert!(policy.fits_generation_vss(&params, &NEXT));
 
