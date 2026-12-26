@@ -1,4 +1,6 @@
 //! One-time testnet-12 recovery into the common duty system when no predecessor ROLE seed exists.
+mod g1;
+
 use super::{
     bootstrap::Tb1BootstrapPlan,
     common_role::{CommonRoleSeat, CommonRoleTerms, funded_common_candidates},
@@ -123,6 +125,7 @@ impl CommonRecovery {
         {
             return Err("invalid or expired common-duty recovery terms");
         }
+        g1::check(self, params, blue)?;
         self.terms.check_release_storage_at(params, daa)
     }
 }

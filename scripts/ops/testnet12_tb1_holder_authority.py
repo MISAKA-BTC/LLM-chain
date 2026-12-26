@@ -90,6 +90,11 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     """Check one seat's four authorities together. No assertion about live UTXOs or disk paths."""
     require(identity["genesis"] == tb.GENESIS and trial["status"] == "UNADOPTED_CANDIDATE"
             and trial["signingAuthorized"] is trial["submitted"] is False, "not an unsigned candidate")
+    return _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa)
+
+
+def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
+    """Shared checks after authenticating either the offline trial or the live G1 terms."""
     require(set(documents) == set(DOCS) and snapshot["configs"]["initial-role-terms.borsh"] == trial["roleTermsSha256"]
             and all(sha256(raw).hexdigest() == snapshot["configs"][DOCS[k]] for k, raw in documents.items()),
             "different installed documents")
@@ -208,6 +213,11 @@ def _check_split(report, snapshots, receipts, bundle):
 
 def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=None, split_inventories=None):
     """Never reuse the payer of a different seat or treat a static review as admission."""
+    return _fleet(reconcile, cli, inventory, expected, copies, identity, trial, daa,
+                  clients=clients, split_inventories=split_inventories)
+
+
+def _fleet(check_seat, cli, inventory, expected, copies, identity, trial, daa, *, clients, split_inventories):
     report = inventory_preflight(inventory, expected, identity, trial)
     rows = {s["bond"]: s["snapshot"] for s in inventory["seats"]}
     require(set(copies) == set(rows), "need one authority bundle per seat")
@@ -215,7 +225,7 @@ def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=Non
     receipts, groups = [], []
     for seat in report["seats"]:
         bond = seat["bond"]
-        receipt = reconcile(cli, rows[bond], copies[bond], identity, bond, trial, daa)
+        receipt = check_seat(cli, rows[bond], copies[bond], identity, bond, trial, daa)
         sources = receipt.pop("authorizedSources")
         require(inputs.isdisjoint(sources), "payer inputs reused across seats")
         inputs.update(sources)
