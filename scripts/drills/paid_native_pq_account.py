@@ -12,7 +12,7 @@ from mac_paid_devnet_genesis import check_genesis_openssl
 from paid_archive_file import read_public
 from paid_devnet_checkpoint_four import save
 from paid_falcon_wallet import account_commands, keyed
-from paid_native_pq_crossing import Crossing, progress
+from paid_native_pq_crossing import Crossing, fence, progress
 from paid_predecessor_preflight import original_plan
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
@@ -162,7 +162,7 @@ class AccountRun(Crossing):
         self.record(receipt=receipt)
         return self.empty(accepting), receipt
 
-    def balance(self, peers, point, signed):
+    def balance(self, peers, point, signed, receipt):
         block = point["sink"]
         report = observe(peers, block, include_selected_daa=True, include_parent_daa=True)
         at = report["checkpoint"]
@@ -179,9 +179,16 @@ class AccountRun(Crossing):
         require(hashlib.sha256(progress.canonical(original)).hexdigest() == self.source["money"]["entriesSha256"],
                 "original treasury or bond changed")
         fees = self.funding(peers, signed["transactionId"], 0, signed["change"])
-        require(all(peer.call("getBlockDagInfo")["sink"] == block for peer in peers), "selection changed after payment")
+        require(fees["accepting_daa"] == unsigned(receipt["acceptingDaa"]) == at["parentDaa"]
+                and receipt["acceptingBlock"] == at["parent"], "fee change age differs from acceptance")
+        for peer, node in zip(peers, report["nodes"], strict=True):
+            require(node["sink"] == block and unsigned(node["virtualDaa"]) == point["virtual"]
+                    and unsigned(node["importEpoch"]) == 0, "changed virtual score or import epoch")
+            require(fence(peer, point["virtual"], self.activation)["armed"] is True, "inactive post-payment fence")
+            require(peer.call("getBlockDagInfo")["sink"] == block, "selection changed after payment")
         return dict(checkpoint=at, carriage=image, feeOutput=fees["point"], remaining=fees["output"]["value"],
-                    feeDaa=fees["accepting_daa"], treasury=entries, protected=self.source["money"])
+                    feeDaa=fees["accepting_daa"], treasury=entries, protected=self.source["money"],
+                    virtualDaa=point["virtual"], importEpoch=0, nativeActivation=self.activation)
 
     def exercise(self, connected, active, connect, ports, prefix):
         with self.session(connected, active, connect, ports, prefix):
@@ -193,11 +200,21 @@ class AccountRun(Crossing):
             net = network_domain("devnet-1", self.after["genesis"])
             previous = None
             actions = []
-            for op, owner, policy, wire in account_commands(self.cli, self.openssl, self.account, net, offline=False):
+            def reserve(op, owner, message):
+                self.check()
                 self.status(point, owner, previous, op+"-before")
                 require(self.fleet(synced=True) == point and not any(
                         p.call("getMempoolEntries", dict(includeOrphanPool=True, filterTransactionPool=False))["mempoolEntries"]
                         for p in self.peers), "busy parent before staging")
+                # All cold copies share a single original fee custodian.
+                intent = self.custody/"node-1/keys"/("native-fee-"+fee["point"]["transactionId"]+"-"+str(fee["point"]["index"]))
+                self.check()
+                progress.issue_once(intent, dict(genesis=self.after["genesis"], parent=point["sink"], operation=op,
+                                                owner=owner, limit=FEES[op], message=message,
+                                                packet=str(self.account/(op+".packet"))))
+
+            for op, owner, policy, wire in account_commands(self.cli, self.openssl, self.account, net, offline=False,
+                                                           reserve=reserve, guard=self.check):
                 funding = self.account/(op+".funding")
                 packet = self.account/(op+".packet")
                 body = self.account/(op+".hex")
@@ -206,10 +223,7 @@ class AccountRun(Crossing):
                 fee["fee_cap"] = FEES[op]
                 save(funding, fee)
                 args = ["account", "--owner", owner, "--operation", op, "--payload", body, "--funding", funding, "--out"]
-                # This file is shared by every copy using this original custody.
-                intent = self.custody/"node-1/keys"/("native-fee-"+fee["point"]["transactionId"]+"-"+str(fee["point"]["index"]))
-                progress.issue_once(intent, dict(genesis=self.after["genesis"], parent=point["sink"], operation=op,
-                                                owner=owner, limit=FEES[op], packet=str(packet)))
+                require(self.fleet(synced=True) == point, "different parent before fee signature")
                 quote = self.wallet(0, *args, packet)
                 save(self.account/(op+"-quote.json"), quote)
                 stage = progress.document(packet)
@@ -219,12 +233,13 @@ class AccountRun(Crossing):
                 self.wallet(0, *args, stale, "--resume", reject=True)
                 require(self.fleet(synced=True) == point and progress.document(packet) == stage, "changed signed stage")
                 progress.issue_once(self.account/(op+".submit"), dict(**signed, parent=point["sink"]))
+                self.check()
                 sent = self.wallet(0, *args, packet, "--resume", "--submit")
                 require(sent == dict(quote, resumed=True, submitted=True) and progress.document(packet) == stage,
                         "submitted a different transaction")
                 point, receipt = self.carry(point, signed)
                 state = self.status(point, owner, policy, op+"-after")
-                observed = self.balance(self.peers, point, signed)
+                observed = self.balance(self.peers, point, signed, receipt)
                 require(state["committedRoot"] == observed["checkpoint"]["palwCommitment"]
                         and state["parentDaa"] == observed["checkpoint"]["parentDaa"], "wrong policy commitment")
                 row = dict(operation=op, signed=signed, receipt=receipt, state=state, balance=observed,
@@ -243,7 +258,7 @@ class AccountRun(Crossing):
         last = result["actions"][-1]
         with ExitStack() as stack:
             peers = [stack.enter_context(closing(connect(i))) for i in range(4)]
-            current = self.balance(peers, result["point"], last["signed"])
+            current = self.balance(peers, result["point"], last["signed"], last["receipt"])
             require(current == last["balance"], "account or UTXO state changed after restart")
             for row in result["actions"]:
                 receipt = row["receipt"]

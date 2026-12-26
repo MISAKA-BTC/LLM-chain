@@ -35,9 +35,10 @@ def tools(cli, home):
     return run, wallet
 
 
-def account_commands(cli, openssl, home, net, *, offline):
+def account_commands(cli, openssl, home, net, *, offline, reserve=None, guard=None):
     """Produce each packet only when the caller is ready for its generation."""
     run, wallet = tools(cli, home)
+    require(offline or (callable(reserve) and callable(guard)), "live signing requires custody and stop checks")
     algs = (("ML-DSA-87", 2592, 4627), ("SLH-DSA-SHAKE-256s", 64, 29792))
 
     def keys(index):
@@ -55,6 +56,8 @@ def account_commands(cli, openssl, home, net, *, offline):
     def sign(index, context, message, slh_only=False):
         sig = b""
         for alg, _, length in algs[int(slh_only):]:
+            if not offline:
+                guard()
             piece = run(openssl, "pkeyutl", "-sign", "-inkey", home/f"{index}-{alg}.pem",
                         "-rawin", "-in", message, "-pkeyopt", "context-string:"+context)
             require(len(piece) == length, "unexpected signature length")
@@ -87,6 +90,8 @@ def account_commands(cli, openssl, home, net, *, offline):
         msg = home/f"{tag}.msg"
         msg.write_bytes(expected)
         old = max(0, tag-1)
+        if not offline:
+            reserve(operation, owner.hex(), expected.hex())
         authorization = sign(old, auth_context, msg, slh_only=tag == 2)
         auth = home/f"{tag}.auth"
         auth.write_bytes(authorization)

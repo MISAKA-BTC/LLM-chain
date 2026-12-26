@@ -501,7 +501,10 @@ def main():
                 require(block == account.result["point"]["sink"], "selected payment tip changed")
                 account.confirm(connect, phase)
             stop(list(active))
-            save(home/"archival-stores.json", archival_stores(stores))
+            databases = archival_stores(stores)
+            require([r["identitySha256"] for r in databases] == [r["identitySha256"] for r in account.source["stores"]],
+                    "account branch changed database identities")
+            save(home/"archival-stores.json", databases)
             print(json.dumps(account.result))
             return
         if args.reopen_native_pq:
