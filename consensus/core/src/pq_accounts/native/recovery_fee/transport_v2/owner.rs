@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 mod frame;
 pub use frame::{DOMAIN, is_frame, payload};
-pub use signed::Enrollment;
+pub use signed::{Enrollment, Terms};
+pub const REGISTRATION_KEY_BYTES: usize = KEY_PAIR_BYTES;
+pub const REGISTRATION_SLH_BYTES: usize = SIGNATURE_BYTES;
 
 /// The host resolves this from the pre-freeze registry plus current health.
 /// A committee decision alone does not grant owner or sponsor permission.

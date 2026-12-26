@@ -2,13 +2,11 @@
 //! The host independently authenticates the anchor, fee grant, nonce and
 //! terms. A stored signature cannot attest the time of its own enrollment.
 use super::*;
-use kaspa_consensus_core::{mldsa87_primitives::MLDSA87_SIGNATURE_LEN, pq_accounts::native::recovery_fee::transport_v2::owner::Grant};
-use misaka_pq_auth::{
-    account::{
-        KEY_PAIR_BYTES,
-        recovery_window::signed::{Enrollment, Terms},
+use kaspa_consensus_core::{
+    mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
+    pq_accounts::native::recovery_fee::transport_v2::owner::{
+        Enrollment, Grant, REGISTRATION_KEY_BYTES as KEY_PAIR_BYTES, REGISTRATION_SLH_BYTES as SIGNATURE_BYTES, Terms,
     },
-    governance_draft::recovery_v2::SIGNATURE_BYTES,
 };
 
 const REGISTRY: &[u8] = b"isolated/PQ02/owner-registration-v1";

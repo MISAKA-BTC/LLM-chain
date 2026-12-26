@@ -2,9 +2,9 @@
 //! A single writer holds the selected view until commit or batch discard.
 //! Owner checkpoints are compared, never decoded into authority.
 use super::*;
-use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::Grant;
-use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Ledger, Receipt, checkpoint_id, is_frame};
-use misaka_pq_auth::account::recovery_window::signed::{Enrollment, Terms};
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{
+    Enrollment, Grant, Ledger, Receipt, Terms, checkpoint_id, is_frame,
+};
 
 const OWNER: &[u8] = b"isolated/PQ02/owner/";
 const MAX_CHECKPOINT: usize = 2048;
