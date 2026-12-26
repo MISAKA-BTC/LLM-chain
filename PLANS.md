@@ -7052,3 +7052,9 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 ### 2026-12-26 17:23 JST　初回有償試験の子プロセス終了処理
 - first19 は 2e6e59fbf5 の隔離専用版、親 b052731a31。準備3,000秒、全体7,200秒の枠内で原資分割4件の受理後、補助処理の終了時に split02v2 が親の runner を遅延 import してソース照合が失敗した。開始4台の終了コードは全て0。残った同会期のGPU補助プロセス群を個別に特定して終了を確認した。署名と台帳は保存し、初回復旧・Finalの成功に数えない。
 - 新規の first20 は別の鍵・署名原本・DB・開始記録を使う。first19 と同じネイティブ版と通常の初回1 Job上限を維持する。親と分割・復旧の各起動時に独立した終了処理を読み込み、子から有償親の認可処理を呼ばない。終了と試験上限の16件が合格した。公開移行、公開初回復旧、長時間の連続試験とは別に扱う。
+
+### 2026-12-26 JST first20 — first EXEC received, no Original
+- Isolated 8 peers only, native 2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40 and supervisor aedf08b79a. 17:24–17:54. Fresh first Job under 3000/7200 s limits. After the mid-run instruction, the 46-case plan and close report are under ../evidence/resume9/first20/{verification-plan.json,verification.json,closed46.json}. Plan registered during the session. A01–02 passed, 6 partial, 11 blocked, 27 not run. No previous session counted.
+- Stable DAA 153 after restart, JointReady 263, EXEC 275. Official worker at slot 0 finished inference but the natural Ticket did not qualify. No Original submitted, no G14 or Final, no reward or settlement. Eight node exits 0, exiting workers recorded in miss46.json. No redraw or reuse.
+- A separate reader defaulted to a legacy funding source commit. Redid the read-only check on the saved JointReady with the exact approved driver source. The normal reader now derives the source for registered isolated Job paths independently of reader argv. The report matches the isolated audit. 21 targeted unit tests passed. No consensus, threshold, clock or public QF1 change.
+- Next first21 has its own directory, keys, Genesis, single initial Job and driver pins. No extended limits. Plan all 46 before starting and record checks in ../evidence/resume9/first21. The separate Linux release build continues at the same native revision. The candidate remains inactive.

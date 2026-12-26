@@ -27,6 +27,7 @@ def first_edge316(driver, scope):
     root = Path(__file__).resolve().parents[3]
     return scope == SINGLE and Path(driver).resolve() in (
         root / 'driver/first19/trial.py', root / 'driver/first20/trial.py',
+        root / 'driver/first21/trial.py',
     )
 
 

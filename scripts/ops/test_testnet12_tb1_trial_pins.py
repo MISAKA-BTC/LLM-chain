@@ -79,13 +79,13 @@ class Limits(TestCase):
     def test_fresh_retry_has_same_source_and_no_longer_deadline(self):
         import testnet12_tb1_trial_limits as limits
         d = Path(limits.__file__).resolve().parents[3] / 'driver'
-        retry = d / 'first20/trial.py'
+        retry = d / 'first21/trial.py'
         self.assertTrue(limits.first_edge316(retry, limits.SINGLE))
         self.assertEqual(limits.source_commit(retry, limits.SINGLE),
                          limits.source_commit(d / 'first19/trial.py', limits.SINGLE))
         self.assertEqual(limits._profile(retry, limits.SINGLE, fresh=True), (3000, 7200))
         self.assertFalse(limits.first_edge316(retry.with_name('recover02.py'), limits.SINGLE))
-        self.assertFalse(limits.first_edge316(d / 'first21/trial.py', limits.SINGLE))
+        self.assertFalse(limits.first_edge316(d / 'first22/trial.py', limits.SINGLE))
         self.assertFalse(limits.first_edge316(retry, None))
 
     def test_initial_observation_uses_original_setup_limit(self):
@@ -162,3 +162,19 @@ class ProducerStorage(TestCase):
         self.assertEqual(retention_room(volume,quote)['reserveBytes'],8<<30)
         with self.assertRaises(ValueError):
             retention_room(volume,False)
+
+
+class RetainedFundingSource(TestCase):
+    def test_separate_reader_uses_exact_session_only(self):
+        import testnet12_tb1_trial_limits as limits
+        import testnet12_tb1_job_funds as funds
+        base = Path(limits.__file__).resolve().parents[3]
+        with patch.object(funds.c.provider, 'COMMIT', 'legacy'):
+            for name in ('first20', 'first21'):
+                root = base / name / 'isolated-316-2e6e'
+                expected = limits.source_commit(base / 'driver' / name / 'trial.py', limits.SINGLE)
+                self.assertEqual(funds._retained_source(root), expected)
+                self.assertNotEqual(expected, 'legacy')
+                self.assertEqual(funds._retained_source(root.with_name('other')), 'legacy')
+                self.assertEqual(funds._retained_source(base / 'other' / name / root.name), 'legacy')
+            self.assertEqual(funds._retained_source(base / 'first22' / root.name), 'legacy')
