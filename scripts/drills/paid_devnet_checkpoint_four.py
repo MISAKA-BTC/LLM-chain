@@ -129,20 +129,28 @@ def check_falcon(manifest, point, readings):
         require(row["phase"] == "before-pq", "wrong Falcon phase")
 
 
-def restore_inputs(source, home, stores):
+def restore_inputs(source, home, stores, *, native=False, prior=None):
     """Use only small cold copies of this drill's isolated stores. No key copy or argv replay."""
     def read(path):
-        return json.loads(path.read_bytes())
+        return json.loads(read_public(source, path.relative_to(source), 1 << 20))
 
     old = read(source/"inspection.json")["manifest"]
+    label = "nativePqTrial" if native else "falconTrial"
     require(old["network"] == "devnet-1" and old["build"]["privateIntegrationConfig"] is True
-            and old["falconTrial"]["publicDeployment"] is False, "not a private Falcon trial")
-    before = read(source/"reopened-checkpoint.json")
-    require(before["checkpoint"]["genesis"] == old["genesis"] and before["checkpoint"]["blue"] == 1
-            and before["checkpoint"]["daa"] < old["falconTrial"]["activationDaa"], "expected first checkpoint")
-    genesis = source/"paid-genesis-short-court.borsh"
-    require(digest(genesis) == old["manifestSha256"], "prior genesis digest differs")
-    shutil.copyfile(genesis, home/genesis.name)
+            and old[label]["publicDeployment"] is False, "not a private trial")
+    before = prior["checkpoint"] if prior else read(source/"reopened-checkpoint.json")
+    point = before["checkpoint"]
+    require(point["genesis"] == old["genesis"], "wrong checkpoint genesis")
+    if prior:
+        require(native and point["daa"]+1 == old[label]["activationDaa"], "wrong resumption boundary")
+    elif native:
+        require(point["parentDaa"] >= old[label]["activationDaa"], "expected active native checkpoint")
+    else:
+        require(point["blue"] == 1 and point["daa"] < old[label]["activationDaa"], "expected first checkpoint")
+    genesis = read_public(source, "paid-genesis-short-court.borsh", 1 << 20)
+    require(hashlib.sha256(genesis).hexdigest() == old["manifestSha256"], "prior genesis digest differs")
+    with (home/"paid-genesis-short-court.borsh").open("xb") as stream:
+        stream.write(genesis)
     miner = "--palw-heartbeat-miner-address="
     addresses = {arg[len(miner):] for path in (source/"node-1").glob("[0-9]*.json")
                  for arg in read(path) if isinstance(arg, str) and arg.startswith(miner)}
@@ -258,6 +266,8 @@ def main():
                         help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
+    mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
+    mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
     parser.add_argument("--cross-native-pq", action="store_true",
@@ -265,6 +275,8 @@ def main():
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if (args.reopen_native_pq or args.resume_native_pq) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
+        parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
     if args.native_pq_daa is not None and (args.reopen_falcon or not 0 < args.native_pq_daa < 2**64-1):
@@ -292,11 +304,23 @@ def main():
     stores = [home / f"node-{i+1}" for i in range(4)]
     for store in stores:
         (store / "keys").mkdir(parents=True)
-    if args.reopen_falcon:
-        require(args.falcon_terms, "reopen requires the same public Falcon terms")
-        source_home = args.reopen_falcon.resolve(strict=True)
+    prior = None
+    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq
+    if restore:
+        require(args.falcon_terms or args.reopen_native_pq or args.resume_native_pq, "reopen requires the same public Falcon terms")
+        source_home = restore.resolve(strict=True)
         require(not home.resolve().is_relative_to(source_home), "use a separate output directory")
-        original, retained, address = restore_inputs(source_home, home, stores)
+        if args.reopen_native_pq:
+            from paid_native_pq_crossing import observe_reopen
+            from paid_native_pq_restore import prepare_restore, inspect_wallets
+            args.all_archival = True
+            args.native_pq_daa, fixed_clock = prepare_restore(source_home, home)
+        if args.resume_native_pq:
+            from paid_native_pq_restore import prepare_interruption
+            prior = prepare_interruption(source_home, home, digest(cli), digest(node))
+            args.all_archival = args.cross_native_pq = True
+            args.native_pq_daa = prior["activationDaa"]
+        original, retained, address = restore_inputs(source_home, home, stores, native=not args.reopen_falcon, prior=prior)
         pin = original["manifestSha256"]
     else:
         (home / "genesis-salt").write_text(secrets.token_hex(32))
@@ -326,16 +350,18 @@ def main():
     if args.native_pq_daa is not None:
         base = manifest
         path = home / "paid-native-pq.json"
-        save(path, native_pq.trial_input(base, args.native_pq_daa, stores))
+        if not restore:
+            save(path, native_pq.trial_input(base, args.native_pq_daa, stores))
         profile.extend(["--paid-native-pq", str(path), digest(path)])
         manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
                                                       cwd=home, env=env, timeout=args.timeout))
         native_pq.verify_summary(base, manifest, args.native_pq_daa, profile[-1])
         save(home / "base-manifest.json", base)
     save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli), nodeStackPrefix=prefix))
-    if args.reopen_falcon:
+    if restore:
+        label = "falconTrial" if args.reopen_falcon else "nativePqTrial"
         require(all(original[k] == manifest[k] for k in ("genesis", "manifestSha256", "consensusParamsId",
-                    "consensusScheduleId", "falconTrial", "premineTxid", "utxoCommitment")), "incompatible prior Falcon trial")
+                    "consensusScheduleId", label, "premineTxid", "utxoCommitment")), "incompatible prior trial")
     else:
         key = stores[0] / "keys/treasury.seed"
         address = json.loads(subprocess.check_output(
@@ -345,7 +371,7 @@ def main():
     crossing = None
     if args.cross_native_pq:
         from paid_native_pq_crossing import Crossing, observe_reopen
-        crossing = Crossing(home, manifest, args.timeout, space)
+        crossing = Crossing(home, manifest, args.timeout, space, prior=prior)
     active, requested = {}, set()
 
     def start(i, mine=False):
@@ -356,6 +382,9 @@ def main():
         log = stores[i] / f"{time.time_ns()}.log"
         save(log.with_suffix(".json"), argv)
         node_env = dict(env, **crossing.environment(i, log, mine)) if crossing else env
+        if args.reopen_native_pq:
+            require(not mine, "native restore cannot mine")
+            node_env = dict(env, **fixed_clock)
         with log.open("x") as stream:
             active[i] = subprocess.Popen([*prefix, *argv], cwd=stores[i], env=node_env, start_new_session=True,
                                          stdout=stream, stderr=subprocess.STDOUT)
@@ -435,8 +464,12 @@ def main():
             check_falcon(manifest, rows["checkpoint"], readings)
             save(home / f"{name}-wallets.json", readings)
         if crossing:
-            if not name.startswith("boundary-"):
+            if not name.startswith("boundary-") and name != "resumed":
                 observe_reopen(connect, rows, args.native_pq_daa, terminal)
+        elif args.reopen_native_pq:
+            first = retained["nodes"][0]
+            observe_reopen(connect, rows, args.native_pq_daa, dict(sink=first["sink"], daa=first["selectedDaa"],
+                                                                  virtual=first["virtualDaa"]))
         elif args.native_pq_daa is not None:
             native_pq.verify_pre_activation(rows, args.native_pq_daa)
         save(home / f"{name}-checkpoint.json", rows)
@@ -448,7 +481,24 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         for i in range(4):
-            start(i, mine=not args.reopen_falcon and i == 0)
+            start(i, mine=(not restore or prior is not None) and i == 0)
+        if args.reopen_native_pq:
+            before = sample("restored")
+            check_reopen(retained, before)
+            inspect_wallets(cli, home, env, ports, profile, args.timeout, manifest, before)
+            after = sample("observed")
+            check_reopen(before, after)
+            require(before["nodes"] == after["nodes"], "changed selection during native wallet read")
+            stop(list(active))
+            saved = json.loads(read_public(home, "source-readback.json", 1 << 20))
+            databases = archival_stores(stores)
+            require([r["identitySha256"] for r in databases] == [r["identitySha256"] for r in saved["stores"]],
+                    "different archival DB identities")
+            print(json.dumps(dict(scope="native status on four cold copies, no signing or mining",
+                                  source=original["build"]["sourceCommit"], candidate=args.commit,
+                                  checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"],
+                                  databases=databases)))
+            return
         if args.reopen_falcon:
             result = sample("restored")
             check_reopen(retained, result)
@@ -461,8 +511,13 @@ def main():
                                   checkpoint=result["checkpoint"], money=result["money"], carriage=result["carriage"])))
             return
         if crossing:
-            _, connected = converge("genesis", genesis=True)
-            terminal, treasury = crossing.run(connected, active, connect, sample, ports, prefix)
+            if prior:
+                resumed = sample("resumed")
+                check_reopen(retained, resumed)
+                connected = resumed["nodes"]
+            else:
+                _, connected = converge("genesis", genesis=True)
+            terminal, boundary = crossing.run(connected, active, connect, sample, ports, prefix)
         converge("heartbeat")
         stop([0])
         start(0)
@@ -474,8 +529,7 @@ def main():
         after = sample("reopened")
         check_reopen(before, after)
         if crossing:
-            require(terminal["sink"] == after["checkpoint"]["block"] and after["money"] == treasury,
-                    "native crossing differs after restart")
+            check_reopen(boundary, after)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         stop(list(active))

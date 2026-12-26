@@ -54,11 +54,13 @@ def observe_reopen(connect, rows, activation, terminal):
 
 class Crossing(Startup):
     """Use the parent class's live checks, import barriers and coinbase-only beat."""
-    def __init__(self, root, manifest, timeout, space):
+    def __init__(self, root, manifest, timeout, space, *, prior=None):
         self.root, self.after, self.space = root, manifest, space
         self.directory = root / "crossing"
         self.directory.mkdir(mode=0o700)
-        self.origin = self.stamp = time.time_ns() // 1_000_000
+        self.prior = prior
+        self.origin = prior["originMs"] if prior else time.time_ns() // 1_000_000
+        self.stamp = prior["timestampMs"] if prior else self.origin
         self.path = self.directory / "heartbeat-permit.json"
         self.clock = self.directory / "clock"
         self.deadline = time.monotonic() + timeout
@@ -125,16 +127,24 @@ class Crossing(Startup):
             self.peers = [stack.enter_context(closing(connect(i))) for i in range(4)]
             self.pool = stack.enter_context(ThreadPoolExecutor(4))
             self.stream = stack.enter_context((self.directory/"progress.jsonl").open("xb"))
+            if self.prior:
+                for log in self.logs:
+                    require(log.confirmed(self.stamp, self.stamp), "unconfirmed resumed clock")
             self.barrier()
             point = self.fleet()
-            require(point["sink"] == self.after["genesis"] and point["daa"] == 0, "expected fresh genesis")
+            if self.prior:
+                require(point == self.prior["terminal"] and self.epochs == self.prior["epochs"], "different resumed parent")
+            else:
+                require(point["sink"] == self.after["genesis"] and point["daa"] == 0, "expected fresh genesis")
             self.record(genesis=self.after["genesis"], peers=self.connected["peers"], originMs=self.origin,
-                        nativeActivation=self.activation, recovery=self.after["recoveryDaa"], privateClock=True)
+                        nativeActivation=self.activation, recovery=self.after["recoveryDaa"], privateClock=True,
+                        **(dict(priorSha256=self.prior["sha256"]) if self.prior else {}))
             self.observe_fences(point)
-            treasury = None
+            treasury = self.prior["checkpoint"]["money"] if self.prior else None
             for count in range(1, 3*self.activation+9):
                 before = point
-                point = self.beat(before, 60)
+                # One uninterrupted permit per parent. Allow a longer CPU nonce search within the wall deadline.
+                point = self.beat(before, 240)
                 self.observe_fences(point)
                 if count == 1 or any(before["daa"] < cut <= point["daa"] for cut in
                                      (39, 40, 41, self.activation-1, self.activation, self.activation+1)) or before["daa"] >= self.activation:
@@ -148,5 +158,5 @@ class Crossing(Startup):
                 if before["daa"] >= self.activation and point["daa"] > self.activation:
                     require(not os.path.lexists(self.path), "outstanding heartbeat permit")
                     self.record(stoppedAt=point, count=count, privateClock=True, publicMeasurement=False)
-                    return point, treasury
+                    return point, report
             raise TimeoutError("bounded heartbeat count exhausted")

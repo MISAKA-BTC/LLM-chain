@@ -118,6 +118,8 @@ class NativeCrossing(unittest.TestCase):
         attempt = dict(parent=events[3]["point"], observed=events[5]["point"],
                        action="relay", genesis=genesis, hub="a", leaf="b")
         events.insert(5, dict(startupAttempt=attempt, requestedMs=events[4]["requestedMs"]))
+        connected = home/"connected.json"
+        connected.write_bytes(progress.canonical(dict(genesis=genesis, peers=self.ids, originMs=1)))
         intent = path / f'startup-relay-{attempt["parent"]["sink"]}-1.json'
         intent.write_bytes(progress.canonical(attempt))
         (path/"progress.jsonl").write_bytes(b"".join(progress.canonical(e).rstrip()+b"\n" for e in events))
@@ -160,6 +162,10 @@ class NativeCrossing(unittest.TestCase):
                                   snapshots, records.__getitem__, verify_phase)
 
         self.assertEqual(verify()["relayAttempts"], 1)
+        connected.write_bytes(progress.canonical(dict(genesis=genesis, peers=self.ids, originMs=2)))
+        with self.assertRaisesRegex(ValueError, "clock identity"):
+            verify()
+        connected.write_bytes(progress.canonical(dict(genesis=genesis, peers=self.ids, originMs=1)))
         intent.write_bytes(progress.canonical(dict(attempt, leaf="d")))
         with self.assertRaisesRegex(ValueError, "intent changed"):
             verify()

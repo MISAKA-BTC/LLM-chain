@@ -1,5 +1,7 @@
 """Offline consistency of the isolated crossing. Never a replacement for native block validation."""
 import os
+import hashlib
+import json
 
 from paid_archive_file import read_public
 from paid_devnet_checkpoint_four import check_reopen
@@ -12,14 +14,25 @@ def check_fence(row, score, activation):
             and row["armed"] is (score >= activation), "inconsistent native fence")
 
 
-def history(events, manifest, ids):
+def history(events, manifest, ids, *, interrupted=False, prior=None):
     activation = unsigned(manifest["nativePqTrial"]["activationDaa"])
     recovery = unsigned(manifest["recoveryDaa"])
     first, *body, last = events
-    origin = stamp = unsigned(first["originMs"])
+    origin = unsigned(first["originMs"])
+    stamp = origin
+    if interrupted:
+        require(prior is None and len(body) > 60 and "point" in body[-60]
+                and all(r.get("clockAcknowledged") == 4 for r in body[-59:] + [last]),
+                "expected an interrupted sixty-step wait")
+        body.append(last)
+    if prior:
+        stamp = prior["timestampMs"]
+        require(prior["originMs"] == origin and first["priorSha256"] == prior["sha256"], "wrong retained clock origin")
+    else:
+        require("priorSha256" not in first, "missing prior session")
     require(first["genesis"] == manifest["genesis"] and first["peers"] == ids and len(set(ids)) == len(ids) == 4
             and unsigned(first["nativeActivation"]) == activation and unsigned(first["recovery"]) == recovery == 40
-            and 40 < activation <= 128 and first["privateClock"] is True and unsigned(first["requestedMs"]) == origin,
+            and 40 < activation <= 128 and first["privateClock"] is True and unsigned(first["requestedMs"]) == stamp,
             "wrong clock session")
     points, ticks, epochs, unique = [], [], None, set()
     repairs = {}
@@ -57,14 +70,24 @@ def history(events, manifest, ids):
         if points:
             progress.verify_child(points[-1], point)
             hash64(point["parentRoot"])
+        elif prior:
+            require(point == prior["terminal"] and current == prior["epochs"], "different resumed parent or epoch")
         else:
             require(point["sink"] == manifest["genesis"] and point["daa"] == 0, "missing initial genesis")
         points.append(point)
-    require(len(points) >= 3 and unsigned(last["count"]) == len(points)-1 <= 3*activation+8
-            and unsigned(last["requestedMs"]) == stamp and last["stoppedAt"] == points[-1]
-            and last["privateClock"] is True and last["publicMeasurement"] is False
-            and points[-2]["daa"] >= activation and points[-1]["daa"] > activation, "uncommitted final activation")
     cuts = {cut + d for cut in (recovery, activation) for d in (-1, 0, 1)}
+    if interrupted:
+        require(len(points) >= 3 and points[-1]["daa"] == points[-1]["virtual"] == activation-1
+                and points[-2]["daa"] < activation-1 and epochs == [0]*4, "not the last pre-activation checkpoint")
+        cuts.remove(activation)
+        cuts.remove(activation+1)
+    else:
+        require(len(points) >= 3 and unsigned(last["count"]) == len(points)-1 <= 3*activation+8
+                and unsigned(last["requestedMs"]) == stamp and last["stoppedAt"] == points[-1]
+                and last["privateClock"] is True and last["publicMeasurement"] is False
+                and points[-2]["daa"] >= activation and points[-1]["daa"] > activation, "uncommitted final activation")
+        if prior:
+            cuts = {activation-1, activation, activation+1}
     for key in ("daa", "virtual"):
         require(cuts <= {p[key] for p in points}, "missing activation boundary observations")
     for index, attempt in repairs.values():
@@ -76,19 +99,35 @@ def history(events, manifest, ids):
 
 
 def verify_history(home, manifest, phases, snapshots, read, verify_phase):
+    prior = interrupted_history(home/"interrupted", manifest, verify_phase) if os.path.lexists(home/"interrupted") else None
+    return segment(home, manifest, phases, snapshots, read, verify_phase, prior=prior)
+
+
+def interrupted_history(home, manifest, verify_phase):
+    def read(name):
+        return json.loads(read_public(home, name+".json", 1 << 20))
+    require(read("inspection")["manifest"] == manifest, "different interrupted profile")
+    return segment(home, manifest, None, None, read, verify_phase, interrupted=True)
+
+
+def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None, interrupted=False):
     folder = home / "crossing"
     require(not os.path.lexists(folder/"heartbeat-permit.json"), "outstanding heartbeat permit")
     raw = read_public(home, "crossing/progress.jsonl", 16 << 20)
     require(raw.endswith(b"\n"), "partial progress record")
     events = [progress.decode(line) for line in raw.splitlines()]
-    ids = [p["peer"] for p in phases["heartbeat"]]
-    points, ticks, cuts, repairs = history(events, manifest, ids)
+    ids = events[0]["peers"] if interrupted else [p["peer"] for p in phases["heartbeat"]]
+    points, ticks, cuts, repairs = history(events, manifest, ids, interrupted=interrupted, prior=prior)
+    connected = progress.decode(read_public(home, "connected.json", 16384))
+    require(connected["genesis"] == manifest["genesis"] and connected["peers"] == ids
+            and unsigned(connected["originMs"]) == events[0]["originMs"], "different clock identity")
     require({p.name for p in folder.glob("startup-*")} == set(repairs), "unreconciled startup attempt")
     for name, record in repairs.items():
         require(read_public(home, "crossing/"+name, 32768) == progress.canonical(record), "startup intent changed")
     terminal = points[-1]
     activation = manifest["nativePqTrial"]["activationDaa"]
-    require(all(p["sink"] == terminal["sink"] for p in phases["heartbeat"]), "wrong pre-restart sink")
+    if not interrupted:
+        require(all(p["sink"] == terminal["sink"] for p in phases["heartbeat"]), "wrong pre-restart sink")
     require(read_public(home, "crossing/heartbeat-permit.submitted-child", 128).hex()
             == terminal["parent"]+terminal["sink"], "last submission differs from selected child")
     clock = progress.decode(read_public(home, "crossing/clock", 1024))
@@ -96,8 +135,11 @@ def verify_history(home, manifest, phases, snapshots, read, verify_phase):
             "retained clock differs")
     for i in range(1, 5):
         logs = sorted(p for p in (home/f"node-{i}").glob("*.log") if p.stem.isdecimal())
-        require(len(logs) == 2, "expected one shutdown and one restart per node")
-        for log, start, expected in ((logs[0], events[0]["originMs"], ticks), (logs[1], clock["timestampMs"], [])):
+        require(len(logs) == (1 if interrupted else 2), "wrong number of native sessions")
+        sessions = [(logs[0], events[0]["requestedMs"], ticks)]
+        if not interrupted:
+            sessions.append((logs[1], clock["timestampMs"], []))
+        for log, start, expected in sessions:
             lines = read_public(home, log.relative_to(home), 64 << 20).splitlines()
             starts = [int(match[1]) for line in lines if (match := progress.START.fullmatch(line))]
             acks = []
@@ -107,11 +149,21 @@ def verify_history(home, manifest, phases, snapshots, read, verify_phase):
                     require(match and int(match[2]) >= int(match[1]), "invalid native clock acknowledgement")
                     acks.append(int(match[1]))
             require(starts == [start] and acks == expected, "live clock history differs")
-    money = snapshots["reopened"]["money"]
-    for record in snapshots.values():
-        check_terminal(record, activation, terminal)
-        for node in record["nodes"]:
-            check_fence(node["nativeFence"], terminal["virtual"], activation)
+    if interrupted:
+        anchor = read(f"boundary-{len(points)-1:03d}-checkpoint")
+        money = anchor["money"]
+    else:
+        money = snapshots["reopened"]["money"]
+        for record in snapshots.values():
+            check_terminal(record, activation, terminal)
+            for node in record["nodes"]:
+                check_fence(node["nativeFence"], terminal["virtual"], activation)
+        if prior:
+            resumed = read("resumed-checkpoint")
+            verify_phase(manifest, read("resumed"), resumed)
+            check_reopen(prior["checkpoint"], resumed)
+            require(resumed["money"] == money and [r["peer"] for r in resumed["nodes"]] == ids
+                    and all(n["virtualDaa"] == points[0]["virtual"] for n in resumed["nodes"]), "different resumed stores")
     checked = []
     for count, point in enumerate(points[1:], 1):
         before = points[count-1]
@@ -127,11 +179,17 @@ def verify_history(home, manifest, phases, snapshots, read, verify_phase):
                 and [node["peer"] for node in record["nodes"]] == ids
                 and all(unsigned(node["virtualDaa"]) == point["virtual"] for node in record["nodes"]),
                 "boundary differs from native progress")
-        if point == terminal:
+        if not interrupted and point == terminal:
             for snapshot in snapshots.values():
                 check_reopen(record, snapshot)
         checked.append(point["daa"])
-    return dict(relayAttempts=sum(r["action"] == "relay" for r in repairs.values()),
+    report = dict(relayAttempts=sum(r["action"] == "relay" for r in repairs.values()),
                 reconnectAttempts=sum(r["action"] == "reconnect" for r in repairs.values()),
-                selectedChildren=len(points)-1, acknowledgedSteps=len(ticks), boundaryDaa=checked,
+                originMs=events[0]["originMs"], selectedChildren=len(points)-1, acknowledgedSteps=len(ticks), boundaryDaa=checked,
                 terminalVirtual=terminal["virtual"], activationDaa=activation, publicMeasurement=False)
+    if interrupted:
+        report.update(terminal=terminal, checkpoint=anchor, timestampMs=clock["timestampMs"], sha256=hashlib.sha256(raw).hexdigest(),
+                      epochs=events[-61]["importEpochs"])
+    elif prior:
+        report["interruptedPrefix"] = {k: v for k,v in prior.items() if k not in ("checkpoint", "terminal")}
+    return report
