@@ -293,7 +293,7 @@ impl<'a> FeeWitness<'a> {
         self.encode_tagged(FEE_TAG)
     }
 
-    fn encode_tagged(&self, tag: &[u8; 8]) -> io::Result<Vec<u8>> {
+    fn encode_tagged(&self, tag: &[u8]) -> io::Result<Vec<u8>> {
         if self.keys.len() != KEY_PAIR_BYTES || self.signature.len() != SIGNATURE_BYTES {
             return Err(invalid());
         }
@@ -304,7 +304,7 @@ impl<'a> FeeWitness<'a> {
         Self::decode_tagged(raw, FEE_TAG)
     }
 
-    fn decode_tagged(raw: &'a [u8], tag: &[u8; 8]) -> io::Result<Self> {
+    fn decode_tagged(raw: &'a [u8], tag: &[u8]) -> io::Result<Self> {
         let raw = raw.strip_prefix(tag).filter(|r| r.len() + 8 == WITNESS_BYTES).ok_or_else(invalid)?;
         let word = |i| u64::from_be_bytes(raw[i..i+8].try_into().expect("fixed fee witness"));
         let (keys, signature) = raw[24..].split_at(KEY_PAIR_BYTES);

@@ -314,6 +314,12 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         assert_eq!(ledger, before);
         assert_eq!(funds, before_funds);
     }
+    // Force the last check in Effect::apply to fail after both signatures were verified.
+    let mut collision = before_funds.clone();
+    collision.insert(TransactionOutpoint::new(raw.id(), 0), before_funds[&point].clone());
+    let saved = collision.clone();
+    assert!(accept(&mut ledger, &mut collision, &policy, &block, &raw, &before_funds[&point]).is_err());
+    assert_eq!((&ledger, &collision), (&before, &saved));
     let start = accept(&mut ledger, &mut funds, &policy, &block, &raw, &before_funds[&point]).unwrap();
     assert_eq!(start.required().0[2], 381);
     assert_eq!((start.fee(), ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (100_000, 100_000, 13, 8));
@@ -356,6 +362,12 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         let done = (ledger.clone(), funds.clone());
         assert!(ledger.undo(&mut funds, parent, accepted, &start).is_err());
         assert!(ledger.undo(&mut funds, parent, effect.position(), &effect).is_err());
+        let mut wrong_index = effect.position();
+        wrong_index.index += 1;
+        assert!(ledger.undo(&mut funds, parent_request, wrong_index, &effect).is_err());
+        let mut wrong_block = effect.position();
+        wrong_block.block = h(402);
+        assert!(ledger.undo(&mut funds, parent_request, wrong_block, &effect).is_err());
         assert_eq!((&ledger, &funds), (&done.0, &done.1));
         eprintln!(
             "owner cancel={cancel} resources={:?}, fee={} payer_nonce={} owner_nonce={}",

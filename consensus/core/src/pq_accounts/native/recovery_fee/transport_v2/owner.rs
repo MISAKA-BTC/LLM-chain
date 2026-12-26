@@ -26,7 +26,7 @@ pub fn payment_id(policy: &Policy<'_>, consent: Hash64) -> io::Result<Hash64> {
     let restrictions = policy.restrictions()?;
     Ok(blake2b_512_keyed(
         b"MISAKA/isolated/owner-window/paid-actions/v1",
-        &[consent.as_byte_slice(), policy.enrolled.as_byte_slice(), restrictions.as_byte_slice()].concat(),
+        &[consent.as_byte_slice().as_slice(), policy.enrolled.as_byte_slice(), restrictions.as_byte_slice()].concat(),
     ))
 }
 
