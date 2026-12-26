@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 
 from protected_claim_observation import require, unsigned
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
 try:
     import testnet12_tb1_trial_progress as progress
+    from testnet12_tb1_trial_startup import Startup
 finally:
     sys.path.pop(0)
 
@@ -50,7 +52,7 @@ def observe_reopen(connect, rows, activation, terminal):
                     "tip or peer changed at restart")
 
 
-class Crossing(progress.Progress):
+class Crossing(Startup):
     """Use the parent class's live checks, import barriers and coinbase-only beat."""
     def __init__(self, root, manifest, timeout, space):
         self.root, self.after, self.space = root, manifest, space
@@ -70,7 +72,7 @@ class Crossing(progress.Progress):
 
     def environment(self, index, log, mine):
         self.log_paths[index] = log
-        env = dict(KASPA_TEST_CLOCK_ISOLATED="1", MISAKA_PAID_DEVNET_CLOCK=str(self.clock),
+        env = dict(MISAKA_HEARTBEAT_TRACE="1", KASPA_TEST_CLOCK_ISOLATED="1", MISAKA_PAID_DEVNET_CLOCK=str(self.clock),
                    MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(self.origin))
         if mine:
             require(index == 0, "expected exactly one private miner")
@@ -83,6 +85,12 @@ class Crossing(progress.Progress):
             raise TimeoutError("private clock stopped or deadline reached")
         require(len(self.active) == 4 and all(proc.poll() is None for proc in self.active.values()),
                 "private node stopped during crossing")
+        require(not any(os.path.lexists(self.root/name) for name in ("opening.json", "funded-plan.json", "runtime"))
+                and not any(self.root.glob("split-intent-*")) and not any(self.root.glob("tb1-split-*")),
+                "unexpected funding handoff")
+        require(progress.document(self.root/"connected.json") == self.connected
+                and all(self.active[i].pid == pid for i, pid in enumerate(self.connected["pids"])),
+                "changed launch identity")
         require(progress.read(self.clock, private=True) == self.command(self.stamp), "clock changed externally")
 
     def observe_fences(self, point):
@@ -90,9 +98,28 @@ class Crossing(progress.Progress):
         require(all(row == values[0] for row in values) and self.fleet() == point, "inconsistent fence sample")
         self.record(point=point, fences=values, importEpochs=self.epochs)
 
-    def run(self, connected, active, connect, snapshot):
+    def run(self, connected, active, connect, snapshot, ports, prefix):
         self.active = active
-        self.connected = dict(peers=[r["peer"] for r in connected])
+        self.connected = dict(peers=[r["peer"] for r in connected], pids=[active[i].pid for i in range(4)],
+                              originMs=self.origin, genesis=self.after["genesis"], heartbeatNode=0, ports=ports)
+        # Bind the original node arguments to the private launcher contract
+        # before allowing the existing Startup relay to inspect a lagging peer.
+        self.cfg = dict(ports=ports)
+        def launch_settings(root, cfg, i, origin):
+            require(root == self.root and cfg == self.cfg and origin == self.origin, "changed launch profile")
+            return progress.document(self.log_paths[i].with_suffix(".json")), None
+        self.local = SimpleNamespace(HOST="127.0.0.1", launch_settings=launch_settings)
+        run = self.root / "run"
+        run.mkdir(mode=0o700)
+        for i in range(4):
+            argv = launch_settings(self.root, self.cfg, i, self.origin)[0]
+            require([str(a) for a in active[i].args] == [*prefix, *argv], "unexpected node arguments")
+            with (run / f"node-{i+1}.json").open("xb") as stream:
+                stream.write(progress.canonical(dict(pid=active[i].pid, argv=argv, stackPrefix=list(prefix))))
+        with (self.root / "connected.json").open("xb") as stream:
+            stream.write(progress.canonical(self.connected))
+        require(progress.binding(self.local, self.root, self.cfg, self.after) == self.connected,
+                "unbound heartbeat startup")
         with ExitStack() as stack:
             self.logs = [progress.ClockLog(stack, self.log_paths[i]) for i in range(4)]
             self.peers = [stack.enter_context(closing(connect(i))) for i in range(4)]

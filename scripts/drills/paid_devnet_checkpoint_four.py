@@ -197,7 +197,7 @@ def node_argv(node, profile, store, ports, index, all_archival, miner=None):
     if all_archival or index % 2 == 0:
         argv.append("--archival")
     if index:
-        argv.append("--unsaferpc")  # loopback addPeer only, never an external listener
+        argv.append("--unsaferpc")  # loopback peer setup and pinned startup relay only
     if miner is not None:
         require(index == 0, "unexpected heartbeat producer")
         argv.append("--palw-heartbeat-miner-address=" + miner)
@@ -462,7 +462,7 @@ def main():
             return
         if crossing:
             _, connected = converge("genesis", genesis=True)
-            terminal, treasury = crossing.run(connected, active, connect, sample)
+            terminal, treasury = crossing.run(connected, active, connect, sample, ports, prefix)
         converge("heartbeat")
         stop([0])
         start(0)
