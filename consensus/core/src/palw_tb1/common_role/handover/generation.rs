@@ -651,7 +651,7 @@ mod tests {
         let result = CommonRoleAssignment {
             block: decision.source, parent: id(110), round: receipt.source_round, freeze: assignment, seats: receipt.seats,
         };
-        let matches = |started, outcome| decision.matches_handover(assignment, receipt.source_round, started, outcome).unwrap();
+        let matches = |started: &super::super::Handover, outcome: &CommonRoleAssignment| decision.matches_handover(assignment, receipt.source_round, started, outcome).unwrap();
         assert!(matches(&receipt, &result));
         let mut different = receipt.clone();
         different.opening.rounds[0].vss_and_freeze_blue[5] += 1;
