@@ -57,7 +57,12 @@ fn account_read_requires_a_consistent_tip_and_vacancy() {
         deposit_locked: false,
         position_or_settlement: false,
     };
+    let native = LaunchRules { falcon: None, ..launch };
     assert!(row.enrollment_vacant(&launch));
+    assert!(row.enrollment_vacant(&native));
+    assert!(row.check(tip, 41, net, owner, &native).is_ok());
+    let early = Snapshot { daa: 40, ..row.clone() };
+    assert!(early.check(tip, 40, net, owner, &native).is_err());
     let mut missing = serde_json::to_value(&row).unwrap();
     missing.as_object_mut().unwrap().remove("account");
     assert!(serde_json::from_value::<Snapshot>(missing).is_err());
@@ -72,6 +77,7 @@ fn account_read_requires_a_consistent_tip_and_vacancy() {
         Snapshot { balance: EvmU256::from_u128(1), ..row.clone() },
     ] {
         assert!(bad.check(tip, 41, net, owner, &launch).is_err());
+        assert!(bad.check(tip, 41, net, owner, &native).is_err());
     }
     for occupied in [
         Snapshot { evm_exists: true, ..row.clone() },
@@ -80,6 +86,7 @@ fn account_read_requires_a_consistent_tip_and_vacancy() {
         Snapshot { address: Default::default(), ..row.clone() },
     ] {
         assert!(!occupied.enrollment_vacant(&launch));
+        assert!(!occupied.enrollment_vacant(&native));
     }
     let rich = Snapshot { evm_exists: true, balance: EvmU256::from_be_bytes([255; 32]), nonce: u64::MAX, ..row };
     assert_eq!(serde_json::from_slice::<Snapshot>(&serde_json::to_vec(&rich).unwrap()).unwrap(), rich);
@@ -147,6 +154,8 @@ fn funded_commands_match_cli_and_restore() {
         let after = borsh::to_vec(&registry).unwrap();
         registry = borsh::from_slice(&after).unwrap();
         let policy = Authority::read(&registry, owner, profile().falcon.unwrap()).unwrap().unwrap();
+        assert_eq!(Authority::read_for(&registry, owner, None).unwrap(), Some(policy));
+        assert_eq!(policy.falcon, None);
         assert_eq!(policy.generation, u64::from(i));
         assert_eq!(policy.dual_required, i == 1);
         assert!(registry.pq_account_command(41, &body, |_| Ok(true)).is_err());

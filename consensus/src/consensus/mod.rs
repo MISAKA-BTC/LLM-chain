@@ -1531,6 +1531,53 @@ impl Consensus {
         }?;
         Ok((parent, state))
     }
+
+    fn read_selected_pq_account(&self, tip: BlockHash, owner: BlockHash, reader: kaspa_consensus_core::pq_accounts::wallet::Reader)
+        -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
+    {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        use kaspa_consensus_core::{
+            evm::{EvmAddress, FlatHeadAccount},
+            pq_accounts::{internal_address, wallet::{Authority, Snapshot}},
+        };
+        use std::io::Error;
+        let params = &self.config.params;
+        let rules = reader.launch(params).ok_or_else(|| Error::other("missing approved wallet profile"))?;
+        let generation = self.lkg_virtual_state.load_versioned().0;
+        let result = self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().filter(|p| p.block == tip && p.daa_score >= rules.activation_daa)
+                .ok_or_else(|| Error::other("missing active PQ point"))?.daa_score;
+            let registry = state.kernel_route().ok_or_else(|| Error::other("missing PQ registry"))?;
+            let network = BlockHash::from_bytes(registry.header.policy.network_domain);
+            let address = EvmAddress::from_bytes(internal_address(network, owner));
+            let account = Authority::read_for(registry, owner, rules.falcon)?;
+            let evm = match self.get_evm_flat_account_at_head(address).map_err(|e| Error::other(e.to_string()))? {
+                FlatHeadAccount::AtHead(row) => row,
+                FlatHeadAccount::Stale if !params.is_paid_devnet() => return Err(Error::other("selected EVM index unavailable")),
+                FlatHeadAccount::Stale => self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
+                    .ok_or_else(|| Error::other("missing EVM snapshot"))?.accounts.into_iter().find(|a| a.address == address),
+            };
+            let deposit_locked = {
+                let stores = self.virtual_stores.read();
+                let current = stores.state.get().map_err(reader_store_io_error)?;
+                stores.state.checked_funding_parent(&current, params.isolated_gc2_profile(), tip, || {
+                    self.virtual_processor.palw_committed_root_v1(state)
+                }).map_err(reader_store_io_error)?;
+                self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes(), params.is_paid_devnet())?
+            };
+            Ok(Snapshot {
+                selected: tip, daa, network, owner, address, account, deposit_locked,
+                normal_active: registry.pq_normal_active(daa)?,
+                position_or_settlement: state.pq_position_or_settlement(address),
+                evm_exists: evm.is_some(), balance: evm.as_ref().map(|a| a.balance).unwrap_or_default(),
+                nonce: evm.map_or(0, |a| a.nonce),
+            })
+        });
+        if generation != self.lkg_virtual_state.load_versioned().0 {
+            return Err(Error::other("virtual publication changed during account read"));
+        }
+        result
+    }
 }
 
 impl ConsensusApi for Consensus {
@@ -1842,50 +1889,13 @@ impl ConsensusApi for Consensus {
     fn paid_pq_account_v1(&self, tip: BlockHash, owner: BlockHash)
         -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
     {
-        use crate::model::stores::virtual_state::VirtualStateStoreReader;
-        use kaspa_consensus_core::{
-            evm::{EvmAddress, FlatHeadAccount},
-            pq_accounts::{internal_address, wallet::{Authority, Snapshot}},
-        };
-        use std::io::Error;
-        let params = &self.config.params;
-        let rules = kaspa_consensus_core::pq_accounts::wallet::reader_launch(params)
-            .ok_or_else(|| Error::other("missing approved Falcon wallet profile"))?;
-        let schedule = rules.falcon.ok_or_else(|| Error::other("missing Falcon schedule"))?;
-        let generation = self.lkg_virtual_state.load_versioned().0;
-        let result = self.read_holder_state(tip, |state, _| {
-            let daa = state.last_point().filter(|p| p.block == tip && p.daa_score >= rules.activation_daa)
-                .ok_or_else(|| Error::other("missing active PQ point"))?.daa_score;
-            let registry = state.kernel_route().ok_or_else(|| Error::other("missing PQ registry"))?;
-            let network = BlockHash::from_bytes(registry.header.policy.network_domain);
-            let address = EvmAddress::from_bytes(internal_address(network, owner));
-            let account = Authority::read(registry, owner, schedule)?;
-            let evm = match self.get_evm_flat_account_at_head(address).map_err(|e| Error::other(e.to_string()))? {
-                FlatHeadAccount::AtHead(row) => row,
-                FlatHeadAccount::Stale if !params.is_paid_devnet() => return Err(Error::other("selected EVM index unavailable")),
-                FlatHeadAccount::Stale => self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
-                    .ok_or_else(|| Error::other("missing EVM snapshot"))?.accounts.into_iter().find(|a| a.address == address),
-            };
-            let deposit_locked = {
-                let stores = self.virtual_stores.read();
-                let current = stores.state.get().map_err(reader_store_io_error)?;
-                stores.state.checked_funding_parent(&current, params.isolated_gc2_profile(), tip, || {
-                    self.virtual_processor.palw_committed_root_v1(state)
-                }).map_err(reader_store_io_error)?;
-                self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes(), params.is_paid_devnet())?
-            };
-            Ok(Snapshot {
-                selected: tip, daa, network, owner, address, account, deposit_locked,
-                normal_active: registry.pq_normal_active(daa)?,
-                position_or_settlement: state.pq_position_or_settlement(address),
-                evm_exists: evm.is_some(), balance: evm.as_ref().map(|a| a.balance).unwrap_or_default(),
-                nonce: evm.map_or(0, |a| a.nonce),
-            })
-        });
-        if generation != self.lkg_virtual_state.load_versioned().0 {
-            return Err(Error::other("virtual publication changed during account read"));
-        }
-        result
+        self.read_selected_pq_account(tip, owner, kaspa_consensus_core::pq_accounts::wallet::Reader::Falcon)
+    }
+
+    fn paid_native_pq_account_v1(&self, tip: BlockHash, owner: BlockHash)
+        -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
+    {
+        self.read_selected_pq_account(tip, owner, kaspa_consensus_core::pq_accounts::wallet::Reader::Native)
     }
 
     fn pq_evm_simulation_state(&self, block: BlockHash, execution_daa: u64)

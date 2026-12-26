@@ -8,12 +8,43 @@ use kaspa_consensus_core::{
     palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     pq_accounts::{
         LaunchRules,
-        wallet::{Authority, Snapshot, VIEW},
+        wallet::{Authority, NATIVE_VIEW, Snapshot, VIEW},
     },
     tx::Transaction,
 };
 use misaka_pq_auth::account::COMMAND_MAGIC;
 use std::path::Path;
+
+#[derive(Debug, clap::Args)]
+pub struct Packet {
+    #[arg(long)]
+    pub(super) owner: Hash64,
+    #[arg(long, value_enum)]
+    operation: Operation,
+    /// Hex output of wallet auth assemble, with an optional trailing newline.
+    #[arg(long)]
+    payload: PathBuf,
+    #[arg(long)]
+    funding: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+    /// Re-verify and reuse the saved transaction without signing again.
+    #[arg(long)]
+    resume: bool,
+    #[arg(long)]
+    submit: bool,
+}
+
+impl Packet {
+    pub(super) async fn execute(&self, review: &Review<'_>) -> CliResult {
+        if !review.node.params.is_paid_devnet() || self.owner != review.owner {
+            return Err(error("account trial requires a matching paid devnet owner"));
+        }
+        let body = self.operation.payload(self.owner, &self.payload)?;
+        review.check_command(&body).await?;
+        review.fund(body, &self.funding, &self.out, self.resume, self.submit).await
+    }
+}
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Operation {
@@ -60,9 +91,10 @@ pub(super) async fn selected(
     owner: Hash64,
     launch: &LaunchRules,
 ) -> Result<Snapshot, CliError> {
+    let view = if launch.falcon.is_some() { VIEW } else { NATIVE_VIEW };
     let reply = node
         .client
-        .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{pinned}:{owner}") })
+        .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: view.into(), key: format!("{pinned}:{owner}") })
         .await
         .map_err(error)?;
     if !reply.available || !reply.found || reply.now_daa != daa {
@@ -88,12 +120,11 @@ impl Review<'_> {
     pub async fn current(&self, owner: Hash64) -> Result<Snapshot, CliError> {
         let registry = self.view.state.kernel_route().ok_or_else(|| error("missing account registry"))?;
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
-        let schedule = self.launch.falcon.ok_or_else(|| error("missing Falcon schedule"))?;
         if self.view.parent_daa < self.launch.activation_daa || !registry.pq_normal_active(self.daa).map_err(error)? {
             return Err(error("inactive or frozen ordinary funding"));
         }
         let snap = selected(self.node, self.pinned, self.daa, network, owner, &self.launch).await?;
-        if !snap.normal_active || snap.account != Authority::read(registry, owner, schedule).map_err(error)? {
+        if !snap.normal_active || snap.account != Authority::read_for(registry, owner, self.launch.falcon).map_err(error)? {
             return Err(error("authority changed or frozen at the selected block; refresh after confirmation"));
         }
         Ok(snap)
@@ -141,6 +172,7 @@ impl Review<'_> {
         let tx = if resume {
             let stage: SignedStage = serde_json::from_slice(&paid_hex64::read(out, 2 << 20).map_err(error)?).map_err(error)?;
             if stage.genesis != self.node.params.genesis.hash
+                || (self.launch.falcon.is_none() && (stage.pinned_block != self.pinned || stage.source_parent != self.view.parent))
                 || stage.transactions.len() != 1
                 || stage.common_panel_close.is_some()
                 || stage.expected_producer_peer.is_some()

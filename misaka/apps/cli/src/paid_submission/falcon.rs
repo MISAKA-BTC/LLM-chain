@@ -1,6 +1,8 @@
 //! Selected-parent Falcon management and calls. Key generation is offline.
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
+#[cfg(feature = "paid-devnet")]
+pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
 use crate::{CliError, CliResult, keys, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -37,24 +39,7 @@ pub enum Command {
         owner: Option<Hash64>,
     },
     /// Fund a dual-authorized wallet auth assemble packet before Falcon enrollment.
-    Account {
-        #[arg(long)]
-        owner: Hash64,
-        #[arg(long, value_enum)]
-        operation: account::Operation,
-        /// Hex output of wallet auth assemble, with an optional trailing newline.
-        #[arg(long)]
-        payload: PathBuf,
-        #[arg(long)]
-        funding: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        /// Re-verify and reuse the saved transaction without signing again.
-        #[arg(long)]
-        resume: bool,
-        #[arg(long)]
-        submit: bool,
-    },
+    Account(account::Packet),
     /// Produce the digest for the existing two management signers.
     Prepare {
         #[arg(long)]
@@ -151,7 +136,7 @@ impl Command {
                 return Ok(());
             }
             Self::Status { owner } => *owner,
-            Self::Account { owner, .. }
+            Self::Account(account::Packet { owner, .. })
             | Self::Prepare { owner, .. }
             | Self::Register { owner, .. }
             | Self::Call { owner, .. } => Some(*owner),
@@ -230,11 +215,8 @@ impl Command {
         let address = internal_address(network, owner);
         let daa = head.daa_score;
         let review = account::Review { node:&node, view:&view, pinned, daa, launch, owner };
-        if let Self::Account { operation,payload,funding,out,resume,submit,.. } = &self {
-            if !node.params.is_paid_devnet() { return Err(error("account trial requires a paid devnet")); }
-            let body = operation.payload(owner, payload)?;
-            review.check_command(&body).await?;
-            return review.fund(body, funding, out, *resume, *submit).await;
+        if let Self::Account(packet) = &self {
+            return packet.execute(&review).await;
         }
         let (account, prior) = registry
             .evm_binding(owner, address, Some(schedule))
@@ -263,7 +245,7 @@ impl Command {
             Ok(())
         };
         match self {
-            Self::Generate { .. } | Self::Status { .. } | Self::Account { .. } => unreachable!(),
+            Self::Generate { .. } | Self::Status { .. } | Self::Account(_) => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {

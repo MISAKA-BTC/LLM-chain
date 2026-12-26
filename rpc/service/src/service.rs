@@ -4338,9 +4338,14 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 available: true, found: row.is_some(), now_daa, view_json: row.unwrap_or_default(),
             });
         }
-        if request.view == kaspa_consensus_core::pq_accounts::wallet::VIEW {
-            if kaspa_consensus_core::pq_accounts::wallet::reader_launch(&self.config.params).is_none() {
-                return Err(RpcError::General("approved Falcon wallet profile required".into()));
+        use kaspa_consensus_core::pq_accounts::wallet::Reader as AccountReader;
+        if let Some(reader) = AccountReader::from_view(&request.view) {
+            if reader.launch(&self.config.params).is_none() {
+                let message = match reader {
+                    AccountReader::Falcon => "approved Falcon wallet profile required",
+                    AccountReader::Native => "isolated native PQ wallet profile required",
+                };
+                return Err(RpcError::General(message.into()));
             }
             let invalid = || RpcError::General("expected selected hash and owner as two full hex IDs".into());
             let (tip, owner) = request.key.split_once(':').ok_or_else(invalid)?;
@@ -4355,7 +4360,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let row = session.spawn_blocking(move |api| {
                 let _permit = permit;
                 if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
-                let row = api.paid_pq_account_v1(tip, owner)?;
+                let row = match reader {
+                    AccountReader::Falcon => api.paid_pq_account_v1(tip, owner)?,
+                    AccountReader::Native => api.paid_native_pq_account_v1(tip, owner)?,
+                };
                 if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
                 Ok(row)
             }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;

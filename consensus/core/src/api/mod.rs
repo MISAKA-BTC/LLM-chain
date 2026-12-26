@@ -568,6 +568,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "isolated account reader unavailable"))
     }
 
+    /// Read native-only trial authority. The combined wallet view stays separate.
+    fn paid_native_pq_account_v1(&self, _tip: BlockHash, _owner: BlockHash) -> std::io::Result<crate::pq_accounts::wallet::Snapshot> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native account reader unavailable"))
+    }
+
     fn pq_evm_simulation_state(&self, _block: BlockHash, _execution_daa: u64) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "historical PQ simulation authority unavailable"))
     }

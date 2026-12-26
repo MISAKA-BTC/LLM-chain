@@ -31,6 +31,35 @@ pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRul
 }
 
 pub const VIEW: &str = "paid-pq-account-v1";
+pub const NATIVE_VIEW: &str = "paid-native-pq-account-v1";
+
+/// Never fall back from one wallet profile to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Falcon,
+    Native,
+}
+
+impl Reader {
+    pub fn from_view(view: &str) -> Option<Self> {
+        match view {
+            VIEW => Some(Self::Falcon),
+            NATIVE_VIEW => Some(Self::Native),
+            _ => None,
+        }
+    }
+
+    pub fn launch(self, params: &crate::config::params::Params) -> Option<LaunchRules> {
+        match self {
+            Self::Falcon => reader_launch(params),
+            Self::Native => {
+                params.native_pq_v1?;
+                params.check_native_pq_v1().ok()?;
+                params.native_pq_launch()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,9 +73,17 @@ pub struct Authority {
 
 impl Authority {
     pub fn read(registry: &PalwKernelRouteStateV1, owner: Hash64, schedule: FalconSchedule) -> std::io::Result<Option<Self>> {
+        Self::read_for(registry, owner, Some(schedule))
+    }
+
+    pub fn read_for(registry: &PalwKernelRouteStateV1, owner: Hash64, schedule: Option<FalconSchedule>) -> std::io::Result<Option<Self>> {
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let address = internal_address(network, owner);
-        Ok(registry.evm_binding(owner, address, Some(schedule))?.map(|(a, key)| Self {
+        let row = registry.evm_binding(owner, address, schedule)?;
+        if schedule.is_none() && row.is_none() && registry.pq_address_bound(address)? {
+            return Err(std::io::Error::other("native address occupied by another owner"));
+        }
+        Ok(row.map(|(a, key)| Self {
             generation: a.generation,
             key_commitment: a.key_commitment,
             dual_required: a.require_both_for_spend,
@@ -239,6 +276,23 @@ mod reader_tests {
         assert!(quote_call(&EvmRequest { nonce: u64::MAX, ..request }).is_err());
         assert!(quote_call(&EvmRequest { value: [255; 32], ..request }).is_err());
         assert!(quote_call(&EvmRequest { max_fee: u128::MAX, ..request }).unwrap().gas_fee_cap.try_to_u128().is_none());
+    }
+
+    #[test]
+    fn native_reader_is_distinct_and_never_enabled_by_an_override_alone() {
+        use crate::config::params::{DEVNET_PARAMS, palw_t12_shipped_params, pq_fence::NativePqV1};
+        assert_eq!(Reader::from_view(NATIVE_VIEW), Some(Reader::Native));
+        assert_eq!(Reader::from_view(VIEW), Some(Reader::Falcon));
+        assert_eq!(Reader::from_view("paid-native-pq-account-v2"), None);
+        for mut params in [DEVNET_PARAMS, palw_t12_shipped_params()] {
+            assert!(Reader::Native.launch(&params).is_none());
+            params.native_pq_v1 = Some(NativePqV1 {
+                activation_daa: 64,
+                recovery_generation: 1,
+                recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            });
+            assert!(Reader::Native.launch(&params).is_none());
+        }
     }
 
     #[test]
