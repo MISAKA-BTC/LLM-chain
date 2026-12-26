@@ -89,3 +89,38 @@ class Switch(unittest.TestCase):
                 bad["outpoints"][index]["present"] = not rows[index]["present"]
                 with self.assertRaises(ValueError):
                     fork.check_fee(bad, *args)
+
+    def test_independent_tip(self):
+        checkpoint = dict(block=h(1), blue=131, daa=65, parent=h(2), palwCommitment=h(3), utxoCommitment=h(4))
+        header = dict(hash=h(1), blueScore=131, daaScore=65, parentsByLevel=[[h(2)]],
+                      palwStateRoot=h(3), utxoCommitment=h(4))
+        fork.check_header(header, checkpoint)
+        for key in header:
+            missing = header.copy()
+            del missing[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                fork.check_header(missing, checkpoint)
+        for change in (dict(utxoCommitment=h(3)), dict(palwStateRoot=h(4)), dict(parentsByLevel=[[h(1)]])):
+            with self.assertRaises(ValueError):
+                fork.check_header(dict(header, **change), checkpoint)
+
+    def test_branch_bounds(self):
+        for p in self.empty+self.common+self.paid:
+            p["timestamp"] = 133000
+        tip = dict(block=self.empty[-1]["sink"], genesis=h(1), schedule=h(2), params=h(3), utxoCommitment=h(4))
+        short = dict(checkpoint=tip, isolatedNativeCrossing=dict(originMs=100), money=[])
+        first = deepcopy(short)
+        first["checkpoint"]["block"] = self.common[-1]["sink"]
+        stamp = dict(genesis=h(1), timestampMs=1000)
+        args = (self.empty, self.common, self.paid, short, first)
+        self.assertEqual(fork.checked_fork(*args, stamp), self.paths)
+        for bad in (dict(stamp, timestampMs=999), dict(stamp, genesis=h(9))):
+            with self.assertRaisesRegex(ValueError, "clock lead"):
+                fork.checked_fork(*args, bad)
+        first["isolatedNativeCrossing"]["originMs"] += 1
+        with self.assertRaisesRegex(ValueError, "different origin"):
+            fork.checked_fork(*args, stamp)
+        first["isolatedNativeCrossing"]["originMs"] -= 1
+        self.empty[-2]["virtual"] = self.empty[-1]["daa"] = self.empty[-1]["virtual"] = 66
+        with self.assertRaisesRegex(ValueError, "non-shallow"):
+            fork.checked_fork(*args, stamp)

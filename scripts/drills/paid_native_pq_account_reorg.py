@@ -32,6 +32,29 @@ def divergence(empty, first, paid):
     return dict(common=empty[0]["sink"], removed=removed, added=added)
 
 
+def checked_fork(empty, first, paid, short, canonical, stamp):
+    fork = divergence(empty, first, paid)
+    anchor = short["checkpoint"]
+    require(stamp["genesis"] == anchor["genesis"]
+            and max(unsigned(p["timestamp"]) for p in empty+first+paid) <= unsigned(stamp["timestampMs"])+132_000,
+            "branch outside the paid clock lead cap")
+    require(0 <= empty[-1]["daa"] - empty[0]["daa"] <= 2 and anchor["block"] == empty[-1]["sink"]
+            and unsigned(short["isolatedNativeCrossing"]["originMs"])
+            == unsigned(canonical["isolatedNativeCrossing"]["originMs"]), "different origin or non-shallow cut")
+    for key in ("genesis", "params", "schedule", "utxoCommitment"):
+        same(anchor[key], canonical["checkpoint"][key], "foreign empty branch")
+    same(short["money"], canonical["money"], "empty branch changed original treasury")
+    return fork
+
+
+def check_header(header, checkpoint):
+    expected = dict(hash=checkpoint["block"], blueScore=checkpoint["blue"], daaScore=checkpoint["daa"],
+                    palwStateRoot=hash64(checkpoint["palwCommitment"]), utxoCommitment=hash64(checkpoint["utxoCommitment"]))
+    same({k: header.get(k) for k in expected}, expected, "header differs from original checkpoint")
+    parents = header.get("parentsByLevel")
+    require(type(parents) is list and parents and parents[0] == [checkpoint["parent"]], "wrong level-zero parent")
+
+
 def check_switch(page, fork, receipts):
     same(page["removedChainBlockHashes"], fork["removed"], "different removed suffix")
     same(page["addedChainBlockHashes"], fork["added"], "different selected suffix")
@@ -96,19 +119,9 @@ class AccountReorg(AccountIbd):
         self.short_image = progress.decode(read_public(short, "reopened-checkpoint.json", 1 << 20))["carriage"]
         self.empty, first, paid = points(short), points(common), points(source)
         stamp = progress.decode(read_public(source, "crossing/clock", 1024))
-        require(stamp["genesis"] == self.short["checkpoint"]["genesis"]
-                and max(unsigned(p["timestamp"]) for p in self.empty+first+paid) <= unsigned(stamp["timestampMs"])+132_000,
-                "branch outside the paid clock lead cap")
         self.paid = paid[-1]
-        self.fork = divergence(self.empty, first, paid)
-        require(self.empty[-1]["daa"] - self.empty[0]["daa"] <= 2
-                and self.short["checkpoint"]["block"] == self.empty[-1]["sink"]
-                and self.short["isolatedNativeCrossing"]["originMs"] == canonical["isolatedNativeCrossing"]["originMs"],
-                "different origin or non-shallow cut")
+        self.fork = checked_fork(self.empty, first, paid, self.short, canonical, stamp)
         same(progress.decode(read_public(source, "source-readback.json", 1 << 20)), canonical, "foreign paid anchor")
-        for key in ("genesis", "params", "schedule", "utxoCommitment"):
-            same(self.short["checkpoint"][key], canonical["checkpoint"][key], "foreign empty branch")
-        same(self.short["money"], canonical["money"], "empty branch changed original treasury")
         super().__init__(source, *args)
         self.vacant = progress.decode(read_public(source, "account/register-before-wallets.json", 1 << 20))[0]["selectedPostState"]
         self.outpoints = [self.original["premineTxid"]+":41"] + [r["transactionId"]+":0" for r in self.receipts]
@@ -147,8 +160,8 @@ class AccountReorg(AccountIbd):
                 parents = pin()
                 block = progress.block(peer, sink, True)
                 header = block["header"]
-                require(header["hash"] == sink and header["blueScore"] == point["blue"] and header["daaScore"] == point["daa"]
-                        and block["verboseData"]["isChainBlock"] is True, "wrong selected block")
+                check_header(header, (self.expected if paid else self.short)["checkpoint"])
+                require(block["verboseData"]["isChainBlock"] is True, "wrong selected block")
                 require(fence(peer, point["virtual"], self.expected["nativeActivation"])["armed"] is True, "inactive fence")
                 current = peer.call("getPalwFenceSchedule", dict(view="paid-native-pq-account-v1", key=sink+":"+self.owner))
                 require(current["available"] is True and current["found"] is True and current["nowDaa"] == point["daa"],
@@ -174,7 +187,8 @@ class AccountReorg(AccountIbd):
                 if i and not before:
                     old = self.empty[-1]["sink"]
                     discarded = progress.block(peer, old, True)
-                    require(discarded["header"]["hash"] == old and discarded["verboseData"]["isChainBlock"] is False,
+                    check_header(discarded["header"], self.short["checkpoint"])
+                    require(discarded["verboseData"]["isChainBlock"] is False,
                             "previous tip is still selected")
                     changes = peer.call("getVirtualChainFromBlock", dict(startHash=old, includeAcceptedTransactionIds=True,
                                                                          minConfirmationCount=None))

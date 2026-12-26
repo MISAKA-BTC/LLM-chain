@@ -8,7 +8,7 @@ from paid_devnet_archival_readback import readback as archival
 from paid_devnet_checkpoint_four import archival_stores, node_argv
 from paid_native_pq_account import dev_address, keyed, one_coin, progress
 from paid_native_pq_account_readback import audit, same
-from paid_native_pq_account_reorg import FLOAT, check_fee, check_roots, check_switch, divergence, points
+from paid_native_pq_account_reorg import FLOAT, check_fee, check_header, check_roots, check_switch, checked_fork, points
 from paid_native_pq_history import verify_clock_logs
 from paid_native_pq_ibd_readback import verify_rows
 from protected_claim_observation import require, unsigned
@@ -30,12 +30,9 @@ def readback(home, source, common, short, port):
     first = archival(common)
     other = archival(short)
     same(first, read(source, "source-readback"), "wrong paid origin")
-    same(other["money"], first["money"], "different short branch bonds")
     old = read(source, "archival-stores")
     same(read(home, "source"), dict(selected=old, alternate=other["stores"]), "different source DBs")
     empty, initial, account = points(short), points(common), points(source)
-    fork = divergence(empty, initial, account)
-    same(read(home, "fork"), fork, "different fork")
     inspection = read(source, "inspection")
     same(read(home, "inspection"), inspection, "different profile or binaries")
     manifest = inspection["manifest"]
@@ -46,7 +43,10 @@ def readback(home, source, common, short, port):
             require(data == read_public(short, name, 1 << 20), "different fork genesis or activation")
     stamp = read_public(home, "clock", 1024)
     require(stamp == read_public(source, "crossing/clock", 1024), "wrong test clock")
-    ms = unsigned(progress.decode(stamp)["timestampMs"])
+    clock = progress.decode(stamp)
+    fork = checked_fork(empty, initial, account, other, first, clock)
+    same(read(home, "fork"), fork, "different fork")
+    ms = unsigned(clock["timestampMs"])
     verify_clock_logs(home, ms, ms, [])
     balance = read(source, "account/reopened-balance")
     change = balance["feeOutput"]
@@ -87,6 +87,7 @@ def readback(home, source, common, short, port):
             point = account[-1] if paid else empty[-1]
             block = point["sink"]
             header = record["header"]
+            check_header(header, (balance if paid else other)["checkpoint"])
             require(node["peer"] == record["peer"] and node["sink"] == block == header["hash"]
                     and unsigned(header["blueScore"]) == point["blue"] and unsigned(header["daaScore"]) == point["daa"]
                     and header["acceptedIdMerkleRoot"] == record["path"][-1]["root"]
@@ -104,6 +105,7 @@ def readback(home, source, common, short, port):
                     and coin["blockDaaScore"] == (balance["feeDaa"] if paid else 0), "different change index")
             if i and phase != "before":
                 require(record["oldSelected"] is False, "old tip remained selected")
+                check_header(record["previousHeader"], other["checkpoint"])
                 same(record["previousHeader"], before[i]["header"], "wrong disconnected tip")
                 check_switch(record["changes"], fork, receipts)
                 check_roots(record["changes"], canonical, receipts)
