@@ -12,10 +12,10 @@ from paid_native_pq_history import check_fence, verify_clock_logs
 from protected_claim_observation import require, unsigned
 
 
-def verify_rows(before, rows, report, expected, state, receipts, script, address, phase):
+def verify_rows(before, rows, report, expected, state, receipts, script, address, phase, *, alternate=None):
     at = expected["checkpoint"]
     block = at["block"]
-    require_disconnected(before, at["genesis"], block, phase != "synced")
+    require_disconnected(before, at["genesis"] if alternate is None else alternate, block, phase != "synced")
     ids = [r["peer"] for r in before]
     require([r["peer"] for r in rows] == ids and [n["peer"] for n in report["nodes"]] == ids
             and len(report["observations"]) == 4, "missing or changed peers")
@@ -29,7 +29,7 @@ def verify_rows(before, rows, report, expected, state, receipts, script, address
         require(node["sink"] == block and unsigned(node["virtualDaa"]) == virtual
                 and unsigned(node["selectedDaa"]) == at["daa"] and unsigned(node["importEpoch"]) == 0
                 and all(node[k] == at[k] for k in ("genesis", "params", "schedule")), "wrong imported profile")
-        check_storage(observed["storage"], i, at["genesis"], virtual)
+        check_storage(observed["storage"], i, at["genesis"], virtual, all_archival=alternate is not None)
         check_fence(observed["fence"], virtual, expected["nativeActivation"])
         same(observed["receipts"], receipts, "missing selected signed carrier")
         same(observed["carriage"], expected["carriage"], "different parent state")
