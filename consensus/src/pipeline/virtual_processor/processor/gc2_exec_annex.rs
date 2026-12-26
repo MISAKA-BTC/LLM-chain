@@ -214,41 +214,44 @@ impl VirtualStateProcessor {
         let reverse = warm.utxo_diff.clone().to_reversed();
         let mut members = Vec::new();
         let mut chosen = None;
-        for (_, hash) in self.palw_exec_v2_lane_tips().into_iter().take(4 * PALW_EXEC_V2_MAX_HEADS) {
-            if members.len() >= PALW_EXEC_V2_MAX_HEADS {
-                break;
-            }
-            if state.exec_v2_anchored_v1(&hash) {
-                continue;
-            }
-            let Ok(h) = self.headers_store.get_header(hash) else { continue };
-            let Ok(e) = PalwExecV2Envelope::decode(&h.palw_commitment) else { continue };
-            let Some(p) = e.tx_permit else { continue };
+        let limit = self.palw_execution_lane_at(header.daa_score)?.max_per_mergeset.min(PALW_EXEC_V2_MAX_HEADS as u64) as usize;
+        let tips = self.palw_exec_v2_lane_tips(4 * PALW_EXEC_V2_MAX_HEADS, |h| state.exec_v2_anchored_v1(&h));
+        let candidates = tips.into_iter().filter_map(|hash| {
+            let h = self.headers_store.get_header(hash).ok()?;
+            let e = PalwExecV2Envelope::decode(&h.palw_commitment).ok()?;
+            let p = e.tx_permit?;
+            let key = PalwExecV2MemberKeyV1::Tx { round: p.round, permit_index: p.permit_index };
+            let priority = self.block_transactions_store.get(hash).ok()
+                .and_then(|body| exec_tip_selection::single_limit(e.anchor, &body));
+            Some((PalwExecV2MemberV1 { hash, key }, priority))
+        });
+        exec_tip_selection::prioritize(candidates, limit, |member| {
             let mut trial = members.clone();
-            trial.push(PalwExecV2MemberV1 { hash, key: PalwExecV2MemberKeyV1::Tx { round: p.round, permit_index: p.permit_index } });
+            trial.push(member);
             trial.sort();
             let heads = trial.iter().map(|m| m.hash).collect::<Vec<_>>();
             let closure = PalwExecV2ClosureV1 { members: trial, dropped: Default::default() };
-            let Ok(anchor) = PalwExecV2AnchorV1::of_closure(&heads, &closure) else { continue };
-            let Ok(bytes) = palw_exec_v2_anchor_append(payload, &anchor) else { continue };
+            let Ok(anchor) = PalwExecV2AnchorV1::of_closure(&heads, &closure) else { return false };
+            let Ok(bytes) = palw_exec_v2_anchor_append(payload, &anchor) else { return false };
             if self.coinbase_manager.check_payload_len_at(&bytes, true).is_err() {
-                continue;
+                return false;
             }
             let Ok((order, Some(_))) = self.annex_plan(profile, header, &bytes, raw.clone(), Some((state, stores, &reverse, bonds)))
             else {
-                continue;
+                return false;
             };
             let mut view = warm.ghostdag_data.clone();
             view.selected_parent = parent;
             kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
                 .extend(order.exec_blocks().iter().copied());
-            let Ok(Some(v)) = self.palw_round_verdicts_v1(state, &view, header.daa_score) else { continue };
+            let Ok(Some(v)) = self.palw_round_verdicts_v1(state, &view, header.daa_score) else { return false };
             if v.scheduled.len() != heads.len() || heads.iter().any(|id| !v.permitted.contains(id)) {
-                continue;
+                return false;
             }
             chosen = Some(bytes);
             members = closure.members;
-        }
+            true
+        });
         chosen
     }
 }

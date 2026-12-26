@@ -1469,6 +1469,7 @@ mod moe3_maturity_restore;
 mod gc2_history_v1;
 mod gc2_certificate_relay_v1;
 mod gc2_virtual_v1;
+mod exec_tip_selection;
 mod gc2_exec_annex;
 mod gc2_ancestry_v1;
 mod gc2_maturity_rewind_v1;
@@ -8747,21 +8748,17 @@ impl VirtualStateProcessor {
         )
     }
 
-    /// **RFC-0008 v2: the lane's tips this node holds** — algo-10 body tips, newest first, with their (header) timestamps.
-    fn palw_exec_v2_lane_tips(&self) -> Vec<(u64, BlockHash)> {
-        let mut tips: Vec<(u64, BlockHash)> = self
-            .body_tips_store
-            .read()
-            .get()
-            .unwrap()
-            .read()
-            .iter()
-            .copied()
-            .filter(|tip| self.ghostdag_manager.is_round_block(*tip))
-            .filter_map(|tip| self.headers_store.get_header(tip).ok().map(|header| (header.timestamp, tip)))
-            .collect();
-        tips.sort_by_key(|(timestamp, tip)| std::cmp::Reverse((*timestamp, *tip)));
-        tips
+    /// The GC2 annex importer can discard already imported heads before
+    /// ranking. Legacy transitive closures and health still see all tips.
+    fn palw_exec_v2_lane_tips(&self, limit: usize, excluded: impl FnMut(BlockHash) -> bool) -> Vec<BlockHash> {
+        let tips = self.body_tips_store.read().get().unwrap();
+        let tips = tips.read();
+        exec_tip_selection::newest(
+            tips.iter().copied().filter(|tip| self.ghostdag_manager.is_round_block(*tip)),
+            limit,
+            excluded,
+            |tip| self.headers_store.get_header(tip).ok().map(|header| header.timestamp),
+        )
     }
 
     /// **RFC-0008 v2: the lane heads a block built on `selected_parent` should anchor** — this node's lane tips (blocks no block of this
@@ -8779,7 +8776,7 @@ impl VirtualStateProcessor {
             return Vec::new();
         };
         let mut heads: Vec<BlockHash> = Vec::new();
-        for (_, tip) in self.palw_exec_v2_lane_tips().into_iter().take(4 * PALW_EXEC_V2_MAX_HEADS) {
+        for tip in self.palw_exec_v2_lane_tips(4 * PALW_EXEC_V2_MAX_HEADS, |_| false) {
             if heads.len() >= PALW_EXEC_V2_MAX_HEADS {
                 break;
             }
@@ -8836,7 +8833,7 @@ impl VirtualStateProcessor {
             return None;
         }
         let mut health = kaspa_consensus_core::palw_exec_v2_anchor::PalwExecV2LaneHealthV1::default();
-        if let Some((_, head)) = self.palw_exec_v2_lane_tips().first().copied() {
+        if let Some(head) = self.palw_exec_v2_lane_tips(1, |_| false).first().copied() {
             health.latest_head = Some(head);
             if let Ok(closure) = self.palw_exec_v2_closure(state, sink, daa_score, &[head]) {
                 health.pending = closure.members.len() as u64;
