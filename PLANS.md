@@ -7058,3 +7058,9 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 - Stable DAA 153 after restart, JointReady 263, EXEC 275. Official worker at slot 0 finished inference but the natural Ticket did not qualify. No Original submitted, no G14 or Final, no reward or settlement. Eight node exits 0, exiting workers recorded in miss46.json. No redraw or reuse.
 - A separate reader defaulted to a legacy funding source commit. Redid the read-only check on the saved JointReady with the exact approved driver source. The normal reader now derives the source for registered isolated Job paths independently of reader argv. The report matches the isolated audit. 21 targeted unit tests passed. No consensus, threshold, clock or public QF1 change.
 - Next first21 has its own directory, keys, Genesis, single initial Job and driver pins. No extended limits. Plan all 46 before starting and record checks in ../evidence/resume9/first21. The separate Linux release build continues at the same native revision. The candidate remains inactive.
+
+### 2026-12-26 18:06 JST 公開Testnet12の初回有償Finalへ集中
+- 以降この担当は公開Testnet12のみ。first21 は依頼変更で停止し、4台の接続前に全プロセスがSIGINT終了。有償運転前。../evidence/resume9/first21/verification.json に46行と未実施理由を記録。再開しない。公開側のQF1、署名条件、原期限、合意上の採択状態は変更していない。
+- 配布用固定版 2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40 は別checkout。今回の運用側修正で再ビルドしない。CLIのLinux releaseは53分39秒で成功しIBMは元の起動設定で再同期中。kaspadビルドは実行中。進捗・原本は ../evidence/resume9/linux-2e6e59fbf5/ に保持。
+- 役務所有者と役務実行場所が違う席について遠隔所有者の鍵を通常支払者に流用しない検査を統合。37件成功（public-holder.log）。公開2台でDAA 36137にて初回5件と通常20件の残高・ロック・成熟・重複なしを照合（public-funds-1798275934336932000.json）。既存の送信を繰り返さない。4台での選択状態、未決journal、現地保管、予約は別途必要。
+- 公開手順は prestage.py、edge_prepare.py、edge_switch.py、edge_witness.py、edge_activation.py、public_inputs.py。新版と旧版のID、同一選択親、プロセス・引数・再起動、停止DBと役務記録、＋20境界の選択親子を照合する。設定の導入、発効、初回復旧署名、公開4台の同一ClaimのG14完全再実行とFinalを個別に判定する。実際の発効DAAはまだ固定していない。

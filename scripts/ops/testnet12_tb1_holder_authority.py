@@ -7,7 +7,7 @@ import tempfile
 from smol_admission_carriers import point
 from testnet12_mad2_first_preflight import network_domain
 from testnet12_mad2_payments import canonical, document
-from testnet12_tb1_holder_review import candidate, local, owner_for, PUBLIC, require, review, uint
+from testnet12_tb1_holder_review import candidate, local, owner_for, PUBLIC, require, review, TUNNEL_BONDS, uint
 
 tb = candidate.tb
 DOCS = {"operation-policy": "autonomous-operation-policy-v1.json",
@@ -93,6 +93,22 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     return _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa)
 
 
+def check_payer_custody(roster, owners, bond, payer):
+    """Exclude known off-site owner keys. This cannot establish local key possession."""
+    tb.digest(payer, 64)
+    bonds = [row["index"] for row in roster["seats"]]
+    require(len(bonds) == len(TUNNEL_BONDS) == len(owners["candidates"])
+            and all(uint(i) for i in bonds) and set(bonds) == set(TUNNEL_BONDS)
+            and uint(bond) and bond in bonds, "incomplete custody roster")
+    worker = owner_for(roster, owners, bond)["roleCustodian"]
+    for index in bonds:
+        principal = owner_for(roster, owners, index)
+        address = principal["ownerAddressPayload"]
+        tb.digest(address, 64)
+        require(payer != address or principal["ownerCustodian"] == worker,
+                "ordinary fee payer belongs to a remote bond custodian")
+
+
 def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
     """Shared checks after authenticating either the offline trial or the live G1 terms."""
     require(set(documents) == set(DOCS) and snapshot["configs"]["initial-role-terms.borsh"] == trial["roleTermsSha256"]
@@ -117,6 +133,7 @@ def _reconcile_terms(cli, snapshot, documents, identity, bond, trial, daa):
     # The ordinary fee signer may be independent of both duty principals.
     require(payer["payer"] == payer["change_recipient"] == blake2b(payer_key, key=address_domain).hexdigest(),
             "different operation payer or change recipient")
+    check_payer_custody(roster, owners, bond, payer["payer"])
     check_archives(archive["pairs"], archive["maximum_total_claims"], archive["maximum_live_claims"],
                    archive["maximum_payload_bytes_per_claim"])
     require(all(t["genesis"] == tb.GENESIS for t in (duty, payer, fees, archive))
