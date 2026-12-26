@@ -6,6 +6,21 @@ use std::sync::LazyLock;
 
 static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var("MISAKA_TX09_GENERATED").as_deref() == Ok("1"));
 
+/// Keep diagnostic probes out of TX09_GENERATED. A probe is not evidence
+/// of a signature, a submission, a selected block or a settled trade.
+pub(crate) fn exec_poll(sample: impl FnOnce() -> serde_json::Value) {
+    if !*ENABLED {
+        return;
+    }
+    let Some(ns) = monotonic_ns() else {
+        kaspa_core::warn!("TX09_CLOCK_UNAVAILABLE realtime EXEC poll");
+        return;
+    };
+    let mut row = sample();
+    row["ns"] = ns.into();
+    kaspa_core::info!("TX09_EXEC_POLL {row}");
+}
+
 pub(crate) fn record(header: &Header, kind: &str, plan: Option<&PlannedPermit>) {
     if !*ENABLED {
         return;

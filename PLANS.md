@@ -277,6 +277,14 @@
 - `python3 -B -m unittest discover -s scripts/ops -p 'test_t13_*.py'` は39件合格。さらに `node peers.cjs < fixture.json`（両ファイルは証跡先、実行位置はリポジトリ直下）でローカル模擬WebSocket 2台と実際の監視CLIを接続。部分約定→root不一致による撤回→低いDAAで未約定へ戻る→不在→取消の5応答を照合（`loopback.jsonl`）。実ノード性能の証拠にはしない。設計文書と旧経路33項目の静的照合、全体の既存114指摘との比較を実施。
 - 既存会期8ポートは接続不可（`peers.log`）。新しい実行物で `native_last_round_partial_fifo_restart_and_boundary_reorg` と `continuous_order_is_exact_and_never_reads_public_state` を実行し、非加速Devnetの正規注文・取消・同一IDの分岐切替、restart、IBD、実残高と実際の通知遅延を検証する。EXEC受信直後の未選択候補の表示と選択後の表示を分離する。毎秒生成、自然当選間の供給、発行上限比較の合格判定は保留。
 
+### 2026-12-26 T13 EXECの同一秒の再照会と時計観測
+
+基準 `bf71bb473b`。隔離Devnetの既存annexと明示指定した生成担当だけで[予約前に空だった候補](docs/rfc/proposals/RFC-T13-Exec-Market-1s.ja.md#exec-recheck)を再照会する。原点の異なるroundとslotを区別し、親の時計、候補DAA、処理結果を別に記録。既存の公開設定、署名domain、資産会計、DB、slot・roundの永続記録には変更なし。
+
+- 入口は `palw_round_producer::worker`、mempool受付数、`palw_round_view_v1`。親と候補が同じなら空の後の新規受付、またはview取得不能時の1回だけ再照会。1秒最大5回。予約結果不明を含む生成エラーで同じroundを閉じる。再起動時は既存journalを使う。
+- 証跡は `../evidence/execdispatch01/`。macOS arm64、private-integration-config、非EVM、既存依存で生成担当の試験・kaspad_lib・隔離入口のmetadata検査と定数評価が合格。Rust新規試験の実行は未実施。既存実行物で署名・再起動・排他等4件、PythonのT13対象46件（観測の合成7件を含む）合格。GPT APIの実装検討1回は21,349トークン、推定0.846696米ドル。独立監査は未実施。
+- 次の候補で `palw_round_producer::realtime::tests` を実行。非加速の隔離網で空を観測した同一秒に注文・取消を送信し、親切替・時計停止・再開・予約直後の再起動を比較する。各担当の `TX09_EXEC_POLL` と生成hash、全台の収録・選択・注文・残高を別々に照合する。Heartbeatなしの供給、毎秒生成、実約定の遅延は未実証。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
