@@ -29,7 +29,7 @@ pub(super) fn project_cuts(
 ) -> io::Result<()> {
     let prior = state.last_point().ok_or_else(|| invalid("cycle cut lacks exact selected parent"))?;
     let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("cycle cut lacks parent consensus cursor"))?;
-    let old_clock = row.profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle prior clock overflow"))?;
+    let old_clock = row.profile.consensus_time(elapsed).map_err(invalid)?.0;
     if point.block == prior.block || point.blue_score <= prior.blue_score || point.daa_score < prior.daa_score || clock.0 < old_clock {
         return Err(invalid("cycle acceptance does not extend exact native preparation order"));
     }
@@ -259,7 +259,7 @@ pub(in crate::palw_state_v2) fn advance(
         initialize(builder, *point, clock, duty.id(), n)?;
     }
     for mut row in builder.state.fast_vss_active().map_err(|_| INVALID)? {
-        let clock = ConsensusTimeMs(row.profile.origin_ms.checked_add(elapsed_ms).ok_or(INVALID)?);
+        let clock = row.profile.consensus_time(elapsed_ms).map_err(|_| INVALID)?;
         let before = row.clone();
         if row.outcome.is_none() {
             project_cuts(&builder.state, &mut row, *point, clock).map_err(|_| INVALID)?;

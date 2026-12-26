@@ -238,6 +238,29 @@ fn native_activation_requires_every_supported_policy_and_preserves_the_explicit_
 }
 
 #[test]
+fn heartbeat_density_does_not_create_cycles_or_reopen_missed_intake() {
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+    let p = profile();
+    let policy = NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: p.origin_ms };
+    let project = |parents: &[u64]| {
+        let elapsed = parents.iter().fold(0, |prior, t| {
+            policy.fold_elapsed_ms(Some(prior), p.origin_ms + t).unwrap()
+        });
+        let now = p.consensus_time(elapsed).unwrap();
+        (p.cycle_at(now).unwrap(), cycle::CycleLeaseV1::intake_sequence(&p, now).unwrap())
+    };
+    assert_eq!(project(&[120_000, 240_000, 360_000, 480_000, 539_999]), (0, 1));
+    assert_eq!(project(&[540_000, 539_999]), (0, 2));
+    assert_eq!(project(&[599_999]), (0, 2));
+    assert_eq!(project(&[120_000, 240_000, 360_000, 480_000, 600_000]), (1, 2));
+    assert_eq!(project(&[600_000]), (1, 2));
+    assert_eq!(project(&[600_000, 6_000_000, 720_000]), (10, 11));
+    // Replaying a sibling restores that prefix, never the abandoned branch's peak.
+    assert_eq!(project(&[600_000, 720_000]), (1, 2));
+    assert!(p.consensus_time(u64::MAX).is_err());
+}
+
+#[test]
 fn fast_final_monotonic_clock_preserves_legacy_rule_and_branch_restore() {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
     let origin = 1_800_000_000_000;

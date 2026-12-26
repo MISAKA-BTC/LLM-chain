@@ -16,7 +16,7 @@ use crate::{
     },
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_tb1::stage_capacity::Resources,
-    palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePlan},
+    palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
@@ -77,7 +77,7 @@ impl FastCycleLeaseReceipt {
         self.released_seats == 0x0f
     }
     pub fn elapsed_clock(&self, elapsed_ms: u64) -> io::Result<ConsensusTimeMs> {
-        self.profile.origin_ms.checked_add(elapsed_ms).map(ConsensusTimeMs).ok_or_else(|| invalid("native cycle lease clock overflow"))
+        self.profile.consensus_time(elapsed_ms).map_err(invalid)
     }
     fn validate(&self) -> io::Result<()> {
         self.lease.validate(&self.profile).map_err(invalid)?;
@@ -343,23 +343,12 @@ fn project_admission(
     }
     let profile = params.palw_fast_final600_at(accepted_daa).ok_or_else(|| invalid("inactive native cycle profile"))?;
     let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing funded cycle carrier policy"))?;
-    if !matches!(policy.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } if origin_ms == profile.origin_ms)
-        || profile.carrier_policy != Params::fast_final600_schedule_id(&policy)
-        || accepted_block == Hash64::default()
-        || accepted_daa < point.daa_score
-    {
+    if accepted_block == Hash64::default() || accepted_daa < point.daa_score {
         return Err(invalid("native cycle carrier differs from signed monotonic profile"));
     }
-    let previous = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("missing exact selected-parent cycle clock"))?;
-    let parent_header = native.get_header(point.block).map_err(io::Error::other)?;
-    if crate::hashing::header::hash(&parent_header) != point.block {
-        return Err(invalid("cycle source header does not match selected state"));
-    }
-    let elapsed = policy
-        .rate_clock
-        .fold_elapsed_ms(Some(previous), parent_header.timestamp)
-        .ok_or_else(|| invalid("cycle clock precedes its adopted origin"))?;
-    let clock = ConsensusTimeMs(profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle inclusion clock overflow"))?);
+    // Lease admission and subsequent Job admission must project the same
+    // selected child even across equal DAA scores, restart and branch changes.
+    let clock = super::fast_jobs::inclusion_clock(params, native, state, &profile)?;
     let lease = *lease;
     let mut source_checked = false;
     let mut check_source = |source: &PalwChainStateV2| -> io::Result<()> {

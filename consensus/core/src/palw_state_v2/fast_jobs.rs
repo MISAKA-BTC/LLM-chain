@@ -277,21 +277,21 @@ pub fn inclusion_clock(
     state: &PalwChainStateV2,
     profile: &FastFinalProfileV1,
 ) -> io::Result<ConsensusTimeMs> {
-    let point = state.last_point().ok_or_else(|| invalid("job offer has no selected parent"))?;
-    let schedule = params.palw_exec_schedule.ok_or_else(|| invalid("job offer lacks adopted SCHEDULE"))?;
+    let point = state.last_point().ok_or_else(|| invalid("cycle/Job has no selected parent"))?;
+    let schedule = params.palw_exec_schedule.ok_or_else(|| invalid("cycle/Job lacks adopted SCHEDULE"))?;
     if !matches!(schedule.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{origin_ms} if origin_ms==profile.origin_ms)
         || Params::fast_final600_schedule_id(&schedule) != profile.carrier_policy
     {
-        return Err(invalid("job offer clock differs from adopted carrier"));
+        return Err(invalid("cycle/Job clock differs from adopted carrier"));
     }
-    let old = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("job offer parent cursor unavailable"))?;
+    let old = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("cycle/Job parent cursor unavailable"))?;
     let header = native.get_header(point.block).map_err(io::Error::other)?;
     if crate::hashing::header::hash(&header) != point.block {
-        return Err(invalid("job offer parent header mismatch"));
+        return Err(invalid("cycle/Job parent header mismatch"));
     }
     let elapsed =
-        schedule.rate_clock.fold_elapsed_ms(Some(old), header.timestamp).ok_or_else(|| invalid("job offer clock before origin"))?;
-    profile.origin_ms.checked_add(elapsed).map(ConsensusTimeMs).ok_or_else(|| invalid("job offer clock overflow"))
+        schedule.rate_clock.fold_elapsed_ms(Some(old), header.timestamp).ok_or_else(|| invalid("cycle/Job clock before origin"))?;
+    profile.consensus_time(elapsed).map_err(invalid)
 }
 
 /// The native caller supplies the actual parent's UTXOs and an independent

@@ -251,6 +251,22 @@
 - `../evidence/execimport01/` の `types01/` にmacOS arm64のRust試験構成メタデータ検査（既存依存70件、終了0、警告0）。追加4試験は型検査のみ。非加速時計・新実行物での正規取込み、残高、再編・IBD、独立監査は未実施。進行中の既存隔離会期は2台5秒間の読取りでEXEC 0件、割当標本0。今回の候補の試験には数えない。
 - `compare.py` は保存した120本の時刻・hashだけを借りた独立Python試算。全件が適格な独立先端で、取込み済み先端が残り毎回8件を取り込める仮定では、旧方式は32件で停止、変更案は15回で120件。順位の4,000比較と独立な適格性の5,000比較が一致。実ノードの再生、取引認証、複合的な容量・会計検査の代用にはしない。GPT APIレビュー1件、入力164、出力6,561（うち推論536）、推定0.263752米ドル。
 
+### 2026-12-26 T13の合意時計とReady直後のJob供給
+
+基準 `a6ad9c9281`、隔離Devnetの最小検証GC2。[RFC-0014 §9.1](docs/rfc/0014-exec-schedule-and-capacity.md#t13-clock-separation)・[ADR-0014](docs/adr/0014-exec-capacity-and-consensus-clock.md#t13-clock-separation)を参照。証跡はworktreeの隣の `../evidence/clocks01/` に保存。署名domain・原期限・DB・wire・公開網・既存会期の設定は変更しない。
+
+| 対象と入口 | 保存・再検査・期待結果 | 判定 |
+|---|---|---|
+| Lease、Job、採掘周期の `fast_jobs::inclusion_clock` と `FastFinalProfileV1::consensus_time` | 選択親のヘッダ、SCHEDULE IDと起点、同一親のcursorを検査。VSSの遷移・復元、Original支払、自然当選窓も経過msから同じ絶対時刻を得る。過去周期の再発行なし | 重複した投影を統合。基準版で周期飛越とundoを試験。新規境界試験は型検査 |
+| TB1の `selected_edges::Clock`、独立Jobの `JobSource::supply` と `selected_offer_ready` | 選択辺は親子1組で1、旧Blue指定は保持。独立Jobでは親で両Readyを確認し `palw_tb1_candidate_clock` の実候補で受付・手数料・期限を判定。初回、保留の復旧、再送の各入口で親と世代を確認、同一親の候補差替えも再検査 | 以前は親Blueを候補に渡しReady直後の1辺が常に不適格だった。隔離v2で修正。署名済み外限内の全段階の収録は未実証 |
+| Fenceと旧期限の `palw_fast_final600_at`、`fast_job_window`、`fast_cycle::sweep` | 元の発効DAA、独立役務の原外限、カバレッジと未決義務を照合。期限切れ時に旧権限を再利用しない | 維持。長期停止での後継同意・資金・容量は要実証 |
+| `court6h::open_native_supply_window`、`current_clock`、`moe3_award/gc2_settlement.rs` | 公開窓の成立、元の枝の時計、正の後続仕事の確認と復元を分離。復旧辺だけで成熟させない | 基準版で窓・未公開・再編・確認を試験。停止中の異議搬送は未実証 |
+| `body_validation_in_context.rs`、`quote_fast_job_economics`、`minimal_review_nominal_reward`、`moe3_order/batch/mdc.rs` | Heartbeat自身の補助金ゼロ。最小検証の名目額は受付時の予算と実CCU。MDC試行は選択時計の上限と元のDAA成熟を区別。旧通常報酬の `calc_block_subsidy` はDAA表 | 発行表は未移行。新しい時間制上限は初期在庫・丸め・移行規則の固定と生成・検証・再生の一致が必要。Heartbeat頻度別の実発行比較は未実証 |
+
+- `selected.json` は稼働中の別の加速隔離会期を読み取り専用で観測。再現手順は `python3 -B scripts/ops/t13_selected_clocks.py --edges 24 42802 42812 42822 42832 42902 42912 42922 42932`。移動中の先端から3辺戻した終点を固定し8台の同一親子列とcoinbaseを比較。Blue 2992→3016、DAA 1495→1507、24辺すべてHeartbeat、DAA不変12辺、自身の申告補助金の和0。ヘッダ差2,880,008 msは壁時間でもSCHEDULE経過値でもない。過去のTB1失効の原因、実発行額、変更後の運転成績はここから判定しない。
+- macOS arm64。保存済み `073ea6d874` のSHA256一致の試験用実行物でcore 58件・consensus 22件合格。`kaspa_consensus.log` の初回stack overflow後、同じ対象を `RUST_MIN_STACK=67108864` で完走（`consensus-retry.log`）。新ソースは `core01`（試験構成・EVM）、`worker01`（非EVMライブラリ・隔離入口）、`worker02`（追加の候補差替えを含む時計試験）で既存依存を用いたRustメタデータ型検査のみ。ライブラリの22警告は前回と同一。新しいRust試験の実行・統合ビルドは未実施。Pythonは `python3 -B -m unittest discover -s scripts/ops -p 'test_t13_*.py'` で29件合格。設計文書検査合格、旧経路33項目は静的照合のみ、文書全体の既知114件は差分なし。
+- 設計と試験のGPT API照会2件完了（`api/usage.json`、21,088トークン、推定0.833408米ドル）。独立実装監査ではない。次の固定候補では `heartbeat_density_does_not_create_cycles`、`independent_round_joint_ready`、`fast_cycle::jobs::clock::tests` を実行し、非加速の疎密2系列で受付直前・直後、停止、復帰、再起動、再編、IBDを比較する。各系列で認証済み経過ms、実際のJob受付、期限別残り容量、Courtと成熟、発行sourceと実出力を照合する。公開発効は対象外。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

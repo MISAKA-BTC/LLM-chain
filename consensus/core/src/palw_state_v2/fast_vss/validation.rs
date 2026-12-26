@@ -54,7 +54,7 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
     let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("cycle lost original native lease"))?;
     let point = state.last_point().ok_or_else(|| invalid("cycle snapshot lacks native selected point"))?;
     let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("cycle snapshot lacks native clock"))?;
-    let now = profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle snapshot clock overflow"))?;
+    let now = profile.consensus_time(elapsed).map_err(invalid)?.0;
     let start = row.ready_deadline(state)?;
     let boundaries = row.phase_bounds(state)?;
     if row.initialized.block == Hash64::default()
@@ -398,7 +398,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
         }
         let row: AcceptedCyclePacketV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
         let cycle = state.fast_vss_cycle(row.cycle).map_err(|_| INVALID)?.ok_or(INVALID)?;
-        if cycle.profile.origin_ms.checked_add(new_elapsed.ok_or(INVALID)?) != Some(row.accepted.clock_ms) {
+        if cycle.profile.consensus_time(new_elapsed.ok_or(INVALID)?).map_err(|_| INVALID)?.0 != row.accepted.clock_ms {
             return Err(INVALID);
         }
         check_packet(state, k, &row, true).map_err(|_| INVALID)?;
@@ -460,8 +460,8 @@ fn check_clock_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
         if k.starts_with(CYCLE) {
             let next: CycleVssStateV1 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
             let prior: Option<CycleVssStateV1> = old.as_ref().map(|v| borsh::from_slice(v)).transpose().map_err(|_| INVALID)?;
-            let old_clock = next.profile.origin_ms.checked_add(old_elapsed).ok_or(INVALID)?;
-            let clock = next.profile.origin_ms.checked_add(new_elapsed).ok_or(INVALID)?;
+            let old_clock = next.profile.consensus_time(old_elapsed).map_err(|_| INVALID)?.0;
+            let clock = next.profile.consensus_time(new_elapsed).map_err(|_| INVALID)?.0;
             if prior.is_none() && next.initialized != PhaseCutV1::at(delta.point, ConsensusTimeMs(clock)) {
                 return Err(INVALID);
             }

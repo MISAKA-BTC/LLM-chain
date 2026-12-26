@@ -392,7 +392,11 @@ testnet-12初回後継のEXEC/PANEL ShareReleaseの署名contextは `MISAKA/TB1/
 後継公開batchのlifecycle payloadは `TB1REL02`、行数(u32 BE)、各行の本文長(u32 BE)・上記ShareRelease本文・3309 B署名の順とする。coinbase markerはASCII `MISAKA/TB1/testnet12/release-batch/v1` と全payloadの連結のSHA3-512。引用はbatch内の行番号順。公開blockのDAA・blueから包含位置を求める。旧batchと後継batchを同じ公開blockで混用しない。
 
 <a id="tb1-generation-clock"></a>
+<a id="t13-first-child"></a>
+
 ### 9.2 世代ごとの日程と時計の分離（2026-12-20 構造採択・公開未発効）
+
+T13の独立Jobでは、両Readyを確定した親の次の実候補を[共通時計規則](0014-exec-schedule-and-capacity.md#t13-clock-separation)で検査する。Readyを含む同一遷移では受付しない。既存の正確なBlue指定、時刻指定、選択辺指定はそれぞれ元契約のまま検証する。
 
 **DESIGN_ACCEPTED_NOT_ACTIVATED**。公開Testnet12の新規割当向けに、次の一世代だけを確定する。既に後継日程を拘束したROLEでは、その日程を最後まで使う。新方式の最初の対象は、後継日程の決定方法をまだ固定していない世代とする。隔離TB1KEY06の形式・係数・権限を公開網に流用しない。
 

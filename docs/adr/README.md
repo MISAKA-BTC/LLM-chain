@@ -25,7 +25,7 @@ ADRは背景、決定、判断理由、比較した選択肢、帰結を記す�
 | [ADR-0011 G14・公開Courtによる合意credit](0011-independent-gate-c-certification.md) | [RFC-0011](../rfc/0011-gate-c-and-consensus-credit.md) |
 | [ADR-0012 用途別bond・予算予約・個別slash](0012-role-bonds-budgets-and-slashing.md) | [RFC-0012](../rfc/0012-bonds-budgets-and-slashing.md) |
 | [ADR-0013 モデル別仕事量・報酬・EXECの接続](0013-model-work-accounting.md) | [RFC-0013](../rfc/0013-model-work-accounting.md) |
-| [ADR-0014 EXEC・共通容量・難易度・合意時計](0014-exec-capacity-and-consensus-clock.md) | [RFC-0014](../rfc/0014-exec-schedule-and-capacity.md) |
+| [ADR-0014 EXEC・共通容量・難易度・合意時計](0014-exec-capacity-and-consensus-clock.md) | [RFC-0014](../rfc/0014-exec-schedule-and-capacity.md) ・ [T13の時計分離](0014-exec-capacity-and-consensus-clock.md#t13-clock-separation) |
 | [ADR-0015 DAG・受賞ブロック・台帳決済](0015-dag-awards-and-settlement.md) | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md) |
 | [ADR-0016 MOE3のPOSITION経済・永久流動性](0016-position-economics-and-permanent-liquidity.md) | [RFC-0016](../rfc/0016-position-market-and-rewards.md) |
 | [ADR-0017 モデル停止・解除・恒久廃止](0017-model-control-and-retirement.md) | [RFC-0017](../rfc/0017-model-stop-and-retirement.md) |

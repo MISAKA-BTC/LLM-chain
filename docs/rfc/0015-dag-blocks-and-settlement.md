@@ -430,6 +430,10 @@ publication に固定する。safe/settled/EVM 公開読者が別の観測集合
 
 確認証明は元Final、選択親、元Job/Work/Attempt、実確認receipt、元manifestと有界な探索位置に結合し、source作成時と直後のAward消費時にそれぞれ最新の選択状態で再検証する。再起動・巻戻し・IBDでもnative accepted linkとstate rootを用い、raw blue深度、現在target、ローカル成功ログから成熟を再構成しない。
 
+<a id="t13-source-clock"></a>
+
+T13で[時計を分離](0014-exec-schedule-and-capacity.md#t13-clock-separation)しても、Heartbeatの受理、DAA前進、EXEC搬送だけでは正の後続Workを追加しない。発行審査は元契約の確認深度、Court、実払いと未消費予約を再検査する。停止を挟んだ再処理でも、同じsourceから二度発行しない。
+
 新しいcoinbase extra-dataは `MNRISS02 || claim[64]` と任意の既存EXEC trailerを使う。payload subsidyは元CCUから認証する名目額Cであり、通常block scheduleの報酬額ではない。名目C、実払いF、精算R、未発行Uの計算は[RFC-0016](0016-position-market-and-rewards.md)に従う。直後の正規AwardだけがC−Uの実出力を消費でき、sourceが未消費又は非選択枝にある場合はCを全額withholdする。新sourceのCへ旧block subsidyの分配・inclusion bounty・validator配分を重ねず、通常取引feeと旧sourceの配分規則は維持する。加算とwithholdには桁あふれしない演算を使い、未認証の申告額が別の枝の支払いを増やさないようにする。
 
 元source、reservation、精算payer、確認証明、未発行額を専用版の会計sidecarで結合し、通常のUTXO・市場・I17の一回処理へ渡す。既存T12/P2のsource marker、貨幣Award、成熟証跡、配分・残余識別子は変更しない。新しい発行額が0になる場合に名目額を切り上げたり、架空の非ゼロsourceを作ったりしない。

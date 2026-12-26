@@ -313,7 +313,7 @@ pub(super) fn advance(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,ela
             let profile=lease.profile;
             let (Some(_),Some(policy))=(profile.economics,profile.retarget) else{continue};
             profile.validate().map_err(|_|INVALID)?;
-            let now=profile.origin_ms.checked_add(elapsed).ok_or(INVALID)?;
+            let now=profile.consensus_time(elapsed).map_err(|_|INVALID)?.0;
             let s=NativeTargetSnapshotV1{version:1,profile:profile.id(),policy,lease_source:lease.id(),sequence:0,
                 accepted:*point,opened_ms:now,target:policy.initial_target,previous:None,update:None,completed_winners:Vec::new()};
             let w=LiveWindow{version:1,profile,lease_source:lease.id(),snapshot:s.id(),last_clock_ms:now,
@@ -324,7 +324,7 @@ pub(super) fn advance(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,ela
         // Ordinary blocks continue, and quote readers report unavailable.
         return Ok(());
     };
-    let now=w.profile.origin_ms.checked_add(elapsed).ok_or(INVALID)?;
+    let now=w.profile.consensus_time(elapsed).map_err(|_|INVALID)?.0;
     let policy=w.profile.retarget.ok_or(INVALID)?;
     if now<w.last_clock_ms{return Err(INVALID);}
     let s=b.state.natural_target_snapshot(w.snapshot).map_err(|_|INVALID)?.ok_or(INVALID)?;
@@ -365,7 +365,7 @@ pub(super) fn record_winner(b:&mut TransitionBuilder<'_>,point:&PalwBlockContext
     let mut w=live(&b.state).map_err(|_|INVALID)?.ok_or(INVALID)?;
     let carrier=b.extras.exec_carrier.as_ref().and_then(|r|r.as_ref().ok())
         .filter(|r|r.block()==point.block).ok_or(INVALID)?;
-    let now=w.profile.origin_ms.checked_add(carrier.inclusion_window().rate_clock_ms).ok_or(INVALID)?;
+    let now=w.profile.consensus_time(carrier.inclusion_window().rate_clock_ms).map_err(|_| INVALID)?.0;
     if now!=w.last_clock_ms{return Err(INVALID);}
     let Some(observation)=winner_source(&b.state,claim,now).map_err(|_|INVALID)? else{return Ok(())};
     if observation.original_block!=point.block{return Err(INVALID);}
@@ -403,7 +403,7 @@ pub(super) fn validate_state(state:&PalwChainStateV2)->io::Result<()> {
         .ok_or_else(||invalid("target observation has no authenticated native clock"))?;
     let tip=state.last_point().ok_or_else(||invalid("target observation lacks selected point"))?;
     if cursor_block==Hash64::default()
-        ||w.last_clock_ms!=w.profile.origin_ms.checked_add(elapsed).ok_or_else(||invalid("target live clock overflow"))? {
+        ||w.last_clock_ms!=w.profile.consensus_time(elapsed).map_err(invalid)?.0 {
         return Err(invalid("target live clock differs from the authenticated selected cursor"));
     }
     let mut snapshots=BTreeMap::new();
@@ -515,7 +515,7 @@ pub(super) fn check_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Resu
         if after.version!=1||after.winners.len()>policy.max_winners_per_window as usize
             ||after.incomplete!=after.hold.is_some()
             ||matches!(after.hold,Some(TargetHoldReasonV1::WindowIncomplete|TargetHoldReasonV1::ExplicitZeroTarget))
-            ||after.last_clock_ms!=after.profile.origin_ms.checked_add(elapsed).ok_or(INVALID)?
+            ||after.last_clock_ms!=after.profile.consensus_time(elapsed).map_err(|_| INVALID)?.0
             ||before.as_ref().is_some_and(|before|before.profile!=after.profile||before.last_clock_ms>after.last_clock_ms)
             ||(i>0&&before.as_ref()!=Some(&live_changes[i-1].1)) {
             return Err(INVALID);

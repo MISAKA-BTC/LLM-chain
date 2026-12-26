@@ -823,7 +823,7 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
         }
         let lease = owner(state, k, raw).map_err(|_| INVALID)?;
         let original = state.fast_cycle_lease(lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
-        let expected_clock = original.profile.origin_ms.checked_add(new_elapsed).ok_or(INVALID)?;
+        let expected_clock = original.profile.consensus_time(new_elapsed).map_err(|_| INVALID)?.0;
         if k.starts_with(FREEZE) {
             let row: FastRoundFreezeReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
             if row.selected_parent != parent.block || row.close != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {

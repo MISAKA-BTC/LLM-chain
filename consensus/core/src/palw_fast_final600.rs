@@ -160,6 +160,12 @@ impl FastFinalProfileV1 {
             .ok_or("FastFinal600 cycle clock overflow")
     }
 
+    /// Convert an authenticated SCHEDULE cursor exactly once. A DAA,
+    /// selected-edge count or local wall time is never an elapsed cursor.
+    pub(crate) fn consensus_time(&self, elapsed_ms: u64) -> Result<ConsensusTimeMs, &'static str> {
+        self.origin_ms.checked_add(elapsed_ms).map(ConsensusTimeMs).ok_or("FastFinal600 absolute clock overflow")
+    }
+
     pub fn cycle_at(&self, clock: ConsensusTimeMs) -> Option<u64> {
         self.validate().ok()?;
         clock.0.checked_sub(self.origin_ms).map(|elapsed| elapsed / EXECUTION_CYCLE_MS)

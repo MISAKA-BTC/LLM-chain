@@ -75,6 +75,12 @@ fn independent_round_joint_ready_requires_both_and_survives_failed_predecessor()
     assert_ne!(ready.rounds[0].round, ready.rounds[1].round);
     assert!(!state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score, at.daa_score).unwrap());
     assert!(state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score + 1, at.daa_score).unwrap());
+    // An actual child can jump Blue without advancing DAA. Neither jump
+    // buys another intake window, nor can a DAA limit be ignored.
+    assert_eq!(state.last_point().unwrap().block, at.block);
+    assert!(state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score + 7, at.daa_score).unwrap());
+    assert!(!state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score + 7,
+        duty.lease.original_service_until_exclusive_daa).unwrap());
     let cut = duty.lease.intake_cut(&duty.profile, 103).unwrap();
     assert!(!state.fast_job_window(&duty, 103, ConsensusTimeMs(cut), at.blue_score + 1, at.daa_score).unwrap());
     assert!(state.fast_vss_freeze(ready.rounds[1].round).unwrap().is_none());

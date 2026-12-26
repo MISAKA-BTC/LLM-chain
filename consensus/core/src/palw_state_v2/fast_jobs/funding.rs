@@ -645,10 +645,10 @@ pub fn validate_offer_payment(state: &PalwChainStateV2, row: &AcceptedJobOfferV1
         let start = lease.profile.cycle_start(row.offer.cycle_sequence).map_err(invalid)?;
         let calendar = crate::palw_fast_final600::CycleCalendarV1::new(start).map_err(invalid)?;
         if !(calendar.original_start_ms..=calendar.original_end_ms).contains(&payment.accepted_clock_ms) {
-            return Err(invalid("Original payment was accepted outside its signed wall-clock window"));
+            return Err(invalid("Original payment was accepted outside its signed consensus-time window"));
         }
         if state.last_point().is_some_and(|p| p.block == payment.accepted.block)
-            && state.selected_rate_clock_ms()?.and_then(|elapsed| lease.profile.origin_ms.checked_add(elapsed))
+            && state.selected_rate_clock_ms()?.and_then(|elapsed| lease.profile.consensus_time(elapsed).ok().map(|t| t.0))
                 != Some(payment.accepted_clock_ms)
         {
             return Err(invalid("Original receipt changed its actual accepted native clock"));

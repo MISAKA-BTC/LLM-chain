@@ -1,6 +1,7 @@
 //! Finite three-owner job supply inside the ordinary resident holder.
 //! Every new trial pins a native economics snapshot before any offer signature.
 use super::*;
+mod clock;
 mod template;
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -417,15 +418,16 @@ impl JobSource {
         native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
     ) -> io::Result<()> {
         view::current(native, tip, epoch)?;
+        let admission = clock::JobClock::read(native, tip, params.is_paid_devnet() && self.minimal.is_some())?;
         let mut proposal = None;
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if called { return Err(bad("job source callback repeated")); }
             called = true;
             let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-            if point.block != tip { return Err(bad("job source is not selected")); }
-            if !(self.terms.not_before_daa..self.terms.expires_daa).contains(&point.daa_score) { return Ok(()); }
-            let profile = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| bad("inactive job source profile"))?;
+            let (blue, daa) = admission.scores(point.block, point.blue_score, point.daa_score)?;
+            if !(self.terms.not_before_daa..self.terms.expires_daa).contains(&daa) { return Ok(()); }
+            let profile = params.palw_fast_final600_at(daa).ok_or_else(|| bad("inactive job source profile"))?;
             if profile.id() != self.terms.profile { return Err(bad("job source adopted profile changed")); }
             let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
             let current = profile.cycle_at(clock).ok_or_else(|| bad("job source precedes clock origin"))?;
@@ -445,7 +447,7 @@ impl JobSource {
                 };
                 let Some(lease) = lease else { continue; };
                 if lease.closed() || lease.profile != profile || !lease.lease.admits_sequence(sequence)
-                    || !state.fast_job_window(&lease,sequence,clock,point.blue_score,point.daa_score)?
+                    || !state.fast_job_window(&lease,sequence,clock,blue,daa)?
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
                 if (lease.lease.independent() && !collected.is_empty()) || collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
@@ -463,7 +465,7 @@ impl JobSource {
                     if self.trials.contains_key(&ordinal) { continue; }
                     let review = self.minimal.as_ref().map(|m| (m.review_fee_inputs[ordinal as usize], m.review.fee_maximum_sompi));
                     if !job_fees_ready(
-                        native, params, point.daa_score, &self.terms.original_fee.payer_key,
+                        native, params, daa, &self.terms.original_fee.payer_key,
                         (self.terms.original_fee_inputs[ordinal as usize], self.terms.original_fee.maximum_fee),
                         review, |p| locked.contains(&p),
                     ) { continue; }
@@ -472,7 +474,7 @@ impl JobSource {
                         return Err(bad("template reward owner differs from actual native Bond"));
                     }
                     let draft = self.draft(lease.id(), tip, sequence, slot, ordinal)?;
-                    if !lease.review_window_possible(&draft.offer, point.daa_score)? { continue; }
+                    if !lease.review_window_possible(&draft.offer, daa)? { continue; }
                     self.retry_sequence = Some(sequence + 1);
                     proposal = Some(draft);
                     return Ok(());
@@ -505,6 +507,7 @@ impl JobSource {
         if !review_preflight(trial.offer.version, trial.offer.review.is_some(),
             || native.palw_fast_job_preflight_v1(tip, &trial.offer))? { return Ok(()); }
         view::current(native, tip, epoch)?;
+        admission.recheck(native, Some(daa))?;
         self.reconcile_preparing(root, authority, false)?;
         if authority.has_job_action(self.id, trial.ordinal)? || trial_records(root, self.id, trial.ordinal)?.is_some() {
             return Err(bad("SigningStateUncertain: job trial already has an un-restored signing record"));
@@ -512,6 +515,7 @@ impl JobSource {
         let frozen = borsh::to_vec(&trial)?;
         stage_unsigned(root, self.id, &frozen)?;
         view::current(native, tip, epoch)?;
+        admission.recheck(native, Some(daa))?;
         authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
         retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &frozen)?;
         // The native source and exact action are already frozen. Once intent is
@@ -687,6 +691,7 @@ fn selected_offer_ready(
     signed: Option<&JobPacket>,
 ) -> io::Result<bool> {
     view::current(native, tip, epoch)?;
+    let admission = clock::JobClock::read(native, tip, params.is_paid_devnet() && body.version == 2)?;
     let mut result = false;
     let mut called = false;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -695,7 +700,8 @@ fn selected_offer_ready(
         }
         called = true;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(()) };
+        let (blue, daa) = admission.scores(point.block, point.blue_score, point.daa_score)?;
+        let Some(profile) = params.palw_fast_final600_at(daa) else { return Ok(()) };
         if profile.id() != body.profile || state.fast_cycle_offer(body.id())?.is_some() {
             return Ok(());
         }
@@ -712,9 +718,9 @@ fn selected_offer_ready(
         let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
         if lease.closed()
             || !lease.lease.admits_sequence(body.cycle_sequence)
-            || !lease.review_window_possible(body, point.daa_score)?
+            || !lease.review_window_possible(body, daa)?
             || lease.profile != profile
-            || !state.fast_job_window(&lease,body.cycle_sequence,clock,point.blue_score,point.daa_score)?
+            || !state.fast_job_window(&lease,body.cycle_sequence,clock,blue,daa)?
             || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
             || !native.is_chain_ancestor_of(body.source_anchor, tip).map_err(io::Error::other)?
         {
@@ -735,7 +741,7 @@ fn selected_offer_ready(
         }
         let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
         if !job_fees_ready(
-            native, params, point.daa_score, &body.original_fee.payer_key,
+            native, params, daa, &body.original_fee.payer_key,
             (body.original_fee.input, body.original_fee.maximum_fee),
             body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)), |p| locked.contains(&p),
         ) { return Ok(()); }
@@ -749,6 +755,7 @@ fn selected_offer_ready(
     if !result { return Ok(false); }
     let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body))?;
     view::current(native, tip, epoch)?;
+    admission.recheck(native, None)?;
     Ok(checked)
 }
 

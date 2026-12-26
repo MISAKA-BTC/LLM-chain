@@ -27,7 +27,7 @@ MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律�
 | RFC-0011 | [G14・公開Courtによる合意credit](0011-gate-c-and-consensus-credit.md) |
 | RFC-0012 | [用途別bond・予算・Court slash](0012-bonds-budgets-and-slashing.md) |
 | RFC-0013 | [MWA1：モデル別仕事量・報酬原資](0013-model-work-accounting.md) |
-| RFC-0014 | [EXEC credit・schedule・共通容量・難易度](0014-exec-schedule-and-capacity.md) |
+| RFC-0014 | [EXEC credit・schedule・共通容量・難易度](0014-exec-schedule-and-capacity.md) ・ [T13の時計分離](0014-exec-schedule-and-capacity.md#t13-clock-separation) |
 | RFC-0015 | [DAG・PALWブロック・台帳決済](0015-dag-blocks-and-settlement.md) |
 | RFC-0016 | [LLMmodel NFT市場（LLMarket）のMOE3・POSITION売買・報酬・永久流動性](0016-position-market-and-rewards.md) |
 | RFC-0017 | [モデル停止・解除・BMR1恒久廃止](0017-model-stop-and-retirement.md) |
