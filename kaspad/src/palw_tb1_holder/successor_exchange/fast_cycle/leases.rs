@@ -2,6 +2,7 @@
 //! This is part of the ordinary holder; native ROLE and the existing eight
 //! CycleLeaseV1 signatures remain the only authority for a new lease.
 use super::*;
+use super::clock::IntakeClock;
 use kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1;
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use misaka_palw_remote::tb1_exposure::resident_authority::{
@@ -38,8 +39,23 @@ fn hex<const N:usize>(s:&str)->io::Result<[u8;N]> {
     let mut out=[0u8;N];faster_hex::hex_decode(s.as_bytes(),&mut out).map_err(bad)?;Ok(out)
 }
 fn key_id(key:&[u8])->Hash64 { kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key) }
+// These are the owner policy's exclusive bounds. Do not borrow the
+// resident worker's separate (inclusive) end of drain.
+const fn lease_time(daa: u64, start: u64, expiry: u64, drain: u64, fresh: bool) -> bool {
+    daa >= start && daa < if fresh { expiry } else { drain }
+}
+
+const _: () = {
+    assert!(!lease_time(0, 1, 10, 20, true));
+    assert!(lease_time(1, 1, 10, 20, true) && lease_time(9, 1, 10, 20, true));
+    assert!(!lease_time(10, 1, 10, 20, true) && lease_time(10, 1, 10, 20, false));
+    assert!(lease_time(19, 1, 10, 20, false) && !lease_time(20, 1, 10, 20, false));
+    assert!(!lease_time(10, 1, 10, 10, false));
+};
+
 trait LocalLeaseTerms {
     fn validate(&self,params:&Params,worker:&MLDSA87VerificationKey)->io::Result<()>;
+    fn allows(&self, daa: u64, fresh: bool) -> bool;
     fn time(&self,daa:u64,fresh:bool)->io::Result<()>;
     fn check_attempt(&self,attempt:&Attempt)->io::Result<()>;
 }
@@ -55,9 +71,11 @@ impl LocalLeaseTerms for Terms {
         }
         Ok(())
     }
+    fn allows(&self, daa: u64, fresh: bool) -> bool {
+        lease_time(daa, self.not_before_daa, self.expires_daa, self.drain_until_daa, fresh)
+    }
     fn time(&self,daa:u64,fresh:bool)->io::Result<()> {
-        let end=if fresh {self.expires_daa}else{self.drain_until_daa};
-        if daa<self.not_before_daa || daa>=end {return Err(bad("lease signing is outside its original finite authority"));}Ok(())
+        if !self.allows(daa, fresh) {return Err(bad("lease signing is outside its original finite authority"));}Ok(())
     }
     fn check_attempt(&self,attempt:&Attempt)->io::Result<()> {
         let l=&attempt.lease;
@@ -114,28 +132,34 @@ impl LeaseSource {
         retain_once(&self.root,&format!("resident-cycle-lease-{}-{index}.intent",self.id),&borsh::to_vec(attempt)?)?;
         self.attempts.push(attempt.clone());Ok(index)
     }
-    fn sign(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
-        attempt:&Attempt,key:&MLDSA87KeyPair)->io::Result<Consent> {
-        let context=self.check_native(native,params,tip,epoch,attempt)?;
-        if !native.palw_fast_cycle_lease_preflight_v1(tip,&attempt.lease)? {return Err(io::ErrorKind::WouldBlock.into());}
+    // Both callers use the exact pair from draft_native. Never combine
+    // peer checks from one candidate with a reservation from another.
+    fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        attempt: &Attempt, context: &native::Context, key: &MLDSA87KeyPair) -> io::Result<Option<Consent>> {
+        if !native.palw_fast_cycle_lease_preflight_v1(tip, &attempt.lease)? { return Ok(None); }
+        context.recheck(native, tip, epoch)?;
         let index=self.reserve(attempt,context.daa)?;
         let name=format!("resident-cycle-lease-{}-{index}.consent",self.id);
         if let Some(raw)=bounded_packet(&self.root.join(&name),MAX_CONSENT)? {
             let saved:Consent=borsh::from_slice(&raw)?;
             if saved.attempt!=*attempt {return Err(bad("SigningStateUncertain: lease consent changed"));}
-            native::verify_seat(&saved,&context)?;return Ok(saved);
+            native::verify_seat(&saved,context)?;
+            context.recheck(native, tip, epoch)?;
+            return Ok(Some(saved));
         }
         // The durable exact intent permits only the same deterministic statement
         // after a crash, never a new source or a different generation.
-        view::current(native,tip,epoch)?;
+        context.recheck(native, tip, epoch)?;
         let message=attempt.lease.message();
-        let proof=Consent{attempt:attempt.clone(),
-            owner_signature:*ml_dsa_87::sign(&self.owner.signing_key,&message,attempt.lease.owner_domain(),[0;32])
-                .map_err(|_|bad("lease owner consent failed"))?.as_ref(),
+        let owner_signature = *ml_dsa_87::sign(&self.owner.signing_key, &message, attempt.lease.owner_domain(), [0;32])
+            .map_err(|_| bad("lease owner consent failed"))?.as_ref();
+        context.recheck(native, tip, epoch)?;
+        let proof=Consent{attempt:attempt.clone(), owner_signature,
             worker_signature:*ml_dsa_87::sign(&key.signing_key,&message,attempt.lease.worker_domain(),[0;32])
                 .map_err(|_|bad("lease worker consent failed"))?.as_ref()};
-        native::verify_seat(&proof,&context)?;
-        retain_once(&self.root,&name,&borsh::to_vec(&proof)?)?;Ok(proof)
+        native::verify_seat(&proof,context)?;
+        retain_once(&self.root,&name,&borsh::to_vec(&proof)?)?;
+        Ok(Some(proof))
     }
     fn peer_name(&self,lease:Hash64,seat:u8)->String {format!("resident-cycle-lease-peer-{}-{lease}-{seat}",self.id)}
     fn retain_peer(&self,proof:&Consent,context:&native::Context)->io::Result<()> {
@@ -158,7 +182,7 @@ impl LeaseSource {
             payload.extend(proof.owner_signature);payload.extend(proof.worker_signature);
         }
         if !native.palw_fast_cycle_lease_preflight_v1(tip,&attempt.lease)? {return Ok(None);}
-        view::current(native,tip,epoch)?;
+        context.recheck(native, tip, epoch)?;
         Ok(Some(LeasePacket{action:attempt.lease.id(),policy:self.id,lease:attempt.lease,payload}))
     }
 }

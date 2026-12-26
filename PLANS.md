@@ -285,6 +285,20 @@
 - 証跡は `../evidence/execdispatch01/`。macOS arm64、private-integration-config、非EVM、既存依存で生成担当の試験・kaspad_lib・隔離入口のmetadata検査と定数評価が合格。Rust新規試験の実行は未実施。既存実行物で署名・再起動・排他等4件、PythonのT13対象46件（観測の合成7件を含む）合格。GPT APIの実装検討1回は21,349トークン、推定0.846696米ドル。独立監査は未実施。
 - 次の候補で `palw_round_producer::realtime::tests` を実行。非加速の隔離網で空を観測した同一秒に注文・取消を送信し、親切替・時計停止・再開・予約直後の再起動を比較する。各担当の `TX09_EXEC_POLL` と生成hash、全台の収録・選択・注文・残高を別々に照合する。Heartbeatなしの供給、毎秒生成、実約定の遅延は未実証。
 
+### 2026-12-26 T13独立Leaseの同意期限とJob復旧時の候補照合
+
+基準 `db5b33f5e1`、[RFC-0006 §9.2](docs/rfc/0006-tb1-randomness-and-release.md#t13-first-child)・[RFC-0014 §9.1](docs/rfc/0014-exec-schedule-and-capacity.md#t13-lease-admission)・[ADR-0014](docs/adr/0014-exec-capacity-and-consensus-clock.md#t13-clock-separation)。証跡は `../evidence/jobresume01/`。公開設定、DB、wire、署名domain、元の時刻・費用・件数と要求署名数は維持する。
+
+| 入口 | 期待結果と保存対象 | 判定 |
+|---|---|---|
+| `fast_cycle/clock.rs` の `IntakeClock`、`LeaseSource::draft_native` | 共通VSSの席・鍵・起点は選択履歴、同意期間は実候補。Blue飛越・同一DAAを許し、同一親でも候補差替えを再検査する | Job専用処理を共通化。新規予約の下限と上限、復旧上限、親子スコアの定数評価が合格 |
+| `LeaseSource::sign`、`poll`、`receive`、`fundable` | 元のintent、同意、他席の署名、送信予算を保持。候補失効時は同意を増やさず、独立Leaseの復旧期間外は履歴起点を要求せず別の費用処理へ進む | 候補9→10の新規予約拒否と同一予約の復旧、19→20で停止、19への再編を新規試験に追加。実行未実施 |
+| `JobSource::dispatch_window`、保留署名、`funded_fast_lease`、`funded_fast_job`、`CandidateGuard::for_resident` | 保留intentでの署名直前、費用予約、支払署名、送信前に再検査。候補世代は一時値。旧v1のtag・記録と公開の経路を維持 | 同一親・同一スコアでの世代更新と旧版の試験を追加。実行未実施 |
+
+- `freeze02` のRust差分。macOS arm64で `rustc --emit=metadata`。非EVMの生成担当・隔離入口と時計試験は `worker02`、EVM・private-integration-clockを含むkaspadライブラリ試験全体は `test06` で型検査合格。後者は `wallet01/rust` の依存記録を照合し、別構成で上書きされたwRPCのメタデータと関連4ライブラリのメタデータを証跡内で再生成した。ログ `missing-env.log` のパッケージ説明不足はCargo.tomlの値を設定して解消。配布ビルドと新規試験実行は未実施。
+- 既存の `4d1a0bc8e8` のkaspad試験実行物（`old.sha256`）で復旧・役務・署名・費用の27件、PythonのT13対象46件合格。GPT APIの実装検討1回、15,134トークン、推定0.597968米ドル。独立監査の合格には含めない。
+- 次の候補で `fast_cycle::clock::tests`、`fast_cycle::leases::tests`、`only_isolated_v2_intake` と既存の対象回帰を実行する。4席で起点と候補の期限をまたぎ、予約直後の再起動、同一親での候補更新、再編、IBD、期限切れ後の別役務の送出を確認する。全署名の一致、費用予約の一回消費、実受理、次の独立Jobを追跡する。最後の確認と外部送出は不可分ではなく、実ノードの無人復旧は未実証。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

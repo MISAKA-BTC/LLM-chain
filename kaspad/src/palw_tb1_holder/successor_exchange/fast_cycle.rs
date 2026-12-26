@@ -1,6 +1,7 @@
 //! The ordinary resident holder's finite repeated-cycle worker. Native accepted
 //! leases, queues and cuts drive progress; no per-cycle process is launched.
 mod authority;
+mod clock;
 mod dispatch;
 mod jobs;
 mod leases;

@@ -838,8 +838,11 @@ impl Exchange {
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
+        let generation = native.palw_producer_read_generation_v1();
         let Some(packet) = worker.fundable_lease(native, tip, epoch)? else { return Ok(None) };
         let worker_policy = packet.policy;
+        let guard = CandidateGuard::for_resident(&packet.payload, generation, config.params.is_paid_devnet())?;
+        guard.check(native)?;
         let Some(fees) = &mut self.fees else { return Ok(None) };
         if !fees.resident_lease_policies.contains(&worker_policy) {
             return Ok(None);
@@ -873,6 +876,9 @@ impl Exchange {
             fees.cap,
             prepared.unsigned_transaction(),
         ))?;
+        let reservation_daa = native.get_virtual_daa_score();
+        handover_votes::current(native, tip, epoch)?;
+        guard.check(native)?;
         policy.reserve(
             &self.root,
             config,
@@ -884,7 +890,7 @@ impl Exchange {
                 &prepared,
                 tip,
                 epoch,
-                native.get_virtual_daa_score(),
+                reservation_daa,
             )?,
         )?;
         let tx = action_journal::sign_reserved(
@@ -903,11 +909,13 @@ impl Exchange {
                 {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native, tip, epoch)
+                handover_votes::current(native, tip, epoch)?;
+                guard.check(native)
             },
         )?;
         handover_votes::current(native, tip, epoch)?;
         policy.note_signed_change(&self.root, action, &tx)?;
+        guard.check(native)?;
         Ok(Some(tx))
     }
 
@@ -920,7 +928,10 @@ impl Exchange {
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
+        let generation = native.palw_producer_read_generation_v1();
         let Some((worker_policy, packet)) = worker.fundable_job(native, tip, epoch)? else { return Ok(None) };
+        let guard = CandidateGuard::for_resident(&packet.payload, generation, config.params.is_paid_devnet())?;
+        guard.check(native)?;
         let Some(fees) = &mut self.fees else { return Ok(None) };
         if !(if packet.offer.version == 2 { &fees.resident_job_policies } else { &fees.resident_policies }).contains(&worker_policy) {
             return Ok(None);
@@ -959,6 +970,9 @@ impl Exchange {
             fees.cap,
             prepared.unsigned_transaction(),
         ))?;
+        let reservation_daa = native.get_virtual_daa_score();
+        handover_votes::current(native, tip, epoch)?;
+        guard.check(native)?;
         policy.reserve(
             &self.root,
             config,
@@ -970,7 +984,7 @@ impl Exchange {
                 &prepared,
                 tip,
                 epoch,
-                native.get_virtual_daa_score(),
+                reservation_daa,
             )?,
         )?;
         let tx = action_journal::sign_reserved(
@@ -989,11 +1003,13 @@ impl Exchange {
                 {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native, tip, epoch)
+                handover_votes::current(native, tip, epoch)?;
+                guard.check(native)
             },
         )?;
         handover_votes::current(native, tip, epoch)?;
         policy.note_signed_change(&self.root, action, &tx)?;
+        guard.check(native)?;
         Ok(Some(tx))
     }
 
@@ -1865,6 +1881,18 @@ impl Exchange {
 pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
 
 impl CandidateGuard {
+    /// Bind only isolated independent intake to the prepared candidate.
+    /// The lease tag is shared with v1. Its Borsh body starts with version.
+    pub(in crate::palw_tb1_holder) fn for_resident(packet: &[u8], generation: Option<u64>, isolated: bool) -> io::Result<Self> {
+        use kaspa_consensus_core::palw_fast_final600::{cycle, offer};
+        let independent = packet.strip_prefix(cycle::LEASE_TAG)
+            .is_some_and(|body| body.starts_with(&cycle::CycleLeaseV1::INDEPENDENT.to_le_bytes()));
+        if isolated && (independent || packet.starts_with(offer::REVIEW_TAG)) {
+            return generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::WouldBlock.into());
+        }
+        Self::for_packet(packet, generation)
+    }
+
     pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
         use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap, common_role::handover, vss_public};
         let clock_bound = [kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG, b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
@@ -1973,6 +2001,25 @@ mod tests {
         assert!(in_phase(3168, 3171, 3171));
         assert!(!in_phase(3168, 3172, 3171));
         assert!(!in_phase(3171, 3171, 3171));
+    }
+
+    #[test]
+    fn only_isolated_v2_intake_pins_the_publication_generation() {
+        use kaspa_consensus_core::palw_fast_final600::{cycle, offer};
+        struct Moved;
+        impl ConsensusApi for Moved {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(8) }
+        }
+        let lease = |version: u16| [cycle::LEASE_TAG.as_slice(), &version.to_le_bytes()].concat();
+        for packet in [lease(cycle::CycleLeaseV1::INDEPENDENT), offer::REVIEW_TAG.to_vec()] {
+            assert!(CandidateGuard::for_resident(&packet, None, false).unwrap().check(&Moved).is_ok());
+            assert!(CandidateGuard::for_resident(&packet, None, true).is_err());
+            assert!(CandidateGuard::for_resident(&packet, Some(7), true).unwrap().check(&Moved).is_err());
+            CandidateGuard::for_resident(&packet, Some(8), true).unwrap().check(&Moved).unwrap();
+        }
+        for packet in [lease(1), offer::TAG.to_vec()] {
+            CandidateGuard::for_resident(&packet, None, true).unwrap().check(&Moved).unwrap();
+        }
     }
 
     #[test]

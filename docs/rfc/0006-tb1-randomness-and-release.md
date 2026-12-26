@@ -396,6 +396,8 @@ testnet-12初回後継のEXEC/PANEL ShareReleaseの署名contextは `MISAKA/TB1/
 
 ### 9.2 世代ごとの日程と時計の分離（2026-12-20 構造採択・公開未発効）
 
+T13隔離Devnetの独立Leaseでは、同意対象の役務・席・鍵・起点を選択履歴から復元し、署名を開始できる期間を[実候補のDAAで判定する](0014-exec-schedule-and-capacity.md#t13-lease-admission)。選択履歴の原資料を候補の値で上書きしない。失効した同意を次の世代へ移さず、再編で同じ権限に復帰した場合も元の予約記録を照合する。
+
 T13の独立Jobでは、両Readyを確定した親の次の実候補を[共通時計規則](0014-exec-schedule-and-capacity.md#t13-clock-separation)で検査する。Readyを含む同一遷移では受付しない。既存の正確なBlue指定、時刻指定、選択辺指定はそれぞれ元契約のまま検証する。
 
 **DESIGN_ACCEPTED_NOT_ACTIVATED**。公開Testnet12の新規割当向けに、次の一世代だけを確定する。既に後継日程を拘束したROLEでは、その日程を最後まで使う。新方式の最初の対象は、後継日程の決定方法をまだ固定していない世代とする。隔離TB1KEY06の形式・係数・権限を公開網に流用しない。

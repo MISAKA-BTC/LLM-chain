@@ -823,7 +823,7 @@ impl HolderService {
                     if announcing.is_some_and(|n| n.id == tx.id() && n.current(api)) {
                         return Ok(None);
                     }
-                    let clock = successor_exchange::funding::CandidateGuard::for_packet(&tx.payload, generation)?;
+                    let clock = successor_exchange::funding::CandidateGuard::for_resident(&tx.payload, generation, config.params.is_paid_devnet())?;
                     clock.check(api)?;
                     Ok::<_, io::Error>(Some((tip, epoch, tx, clock, generation)))
                 })

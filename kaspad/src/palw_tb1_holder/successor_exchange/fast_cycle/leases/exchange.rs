@@ -32,9 +32,11 @@ impl LeaseSource {
         settings:&Settings,key:&MLDSA87KeyPair,new_payload_allowed:bool)->io::Result<()> {
         let Some((attempt,context))=self.draft_native(native,params,tip,epoch)? else{return Ok(())};
         if self.has_current_lease(native,tip,epoch,attempt.lease.role_assignment)?{return Ok(());}
-        if !new_payload_allowed&&!self.attempts.iter().any(|a|a.lease.role_assignment==attempt.lease.role_assignment){return Ok(());}
-        if !native.palw_fast_cycle_lease_preflight_v1(tip,&attempt.lease)?{return Ok(());}
-        let local=self.sign(native,params,tip,epoch,&attempt,key)?;self.retain_peer(&local,&context)?;
+        let fresh = !self.attempts.iter().any(|a| a.lease.role_assignment == attempt.lease.role_assignment);
+        if fresh && !new_payload_allowed { return Ok(()); }
+        if attempt.lease.independent() && !self.terms.allows(context.daa, fresh) { return Ok(()); }
+        let Some(local) = self.sign(native, tip, epoch, &attempt, &context, key)? else { return Ok(()) };
+        self.retain_peer(&local,&context)?;
         if attempt.seat!=0{return Ok(());}
         let peers=match settings {
             Settings::Pinned(p)if p.successor==attempt.lease.role_assignment&&p.slot==0=>p.peers,
@@ -51,12 +53,14 @@ impl LeaseSource {
                 if saved.attempt.lease!=attempt.lease||usize::from(saved.attempt.seat)!=seat{return Err(bad("retained peer consent changes lease or seat"));}
                 continue;
             }
+            context.recheck(native, tip, epoch)?;
             if !self.reserve_exchange(attempt.lease.id(),seat,&borsh::to_vec(&local)?)?{continue;}
             let socket=match TcpStream::connect_timeout(&peers[seat],Duration::from_secs(2)) {
                 Ok(socket)=>socket,Err(e)if matches!(e.kind(),io::ErrorKind::ConnectionRefused|io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock)=>return Ok(()),
                 Err(e)=>return Err(e),
             };
             let mut stream=TimedStream::new(socket,Duration::from_secs(2))?;
+            context.recheck(native, tip, epoch)?;
             stream.write_all(TAG)?;write_frame(&mut stream,&local)?;
             let proof=read_frame(&mut stream)?;
             // Retain valid immutable peer bytes even when the selected tip moves
@@ -75,8 +79,9 @@ impl LeaseSource {
         }
         native::verify_seat(&peer,&context)?;
         if !new_payload_allowed&&!self.attempts.iter().any(|a|a.lease.role_assignment==local.lease.role_assignment){return Err(io::ErrorKind::WouldBlock.into());}
-        let response=self.sign(native,params,tip,epoch,&local,key)?;
+        let response = self.sign(native, tip, epoch, &local, &context, key)?.ok_or(io::ErrorKind::WouldBlock)?;
         self.retain_peer(&peer,&context)?;self.retain_peer(&response,&context)?;
+        context.recheck(native, tip, epoch)?;
         write_frame(stream,&response)
     }
 }

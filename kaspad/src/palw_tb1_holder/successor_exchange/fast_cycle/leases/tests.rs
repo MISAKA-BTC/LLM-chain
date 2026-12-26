@@ -49,7 +49,7 @@ fn resumed_lease_drain_keeps_the_original_source_and_does_not_replenish_owner_bu
 fn peer_consent_binds_both_native_keys_to_the_exact_lease_and_seat() {
     let owners:[MLDSA87KeyPair;4]=std::array::from_fn(|i|ml_dsa_87::generate_key_pair([10+i as u8;32]));
     let workers:[MLDSA87KeyPair;4]=std::array::from_fn(|i|ml_dsa_87::generate_key_pair([20+i as u8;32]));
-    let context=native::Context{daa:5,owners:owners.each_ref().map(|k|*k.verification_key.as_ref()),
+    let context=native::Context{daa:5,clock:IntakeClock::legacy(Hash64::default()),owners:owners.each_ref().map(|k|*k.verification_key.as_ref()),
         workers:workers.each_ref().map(|k|*k.verification_key.as_ref())};
     let a=attempt(&terms(),50);let message=a.lease.message();
     let proof=Consent{attempt:a,owner_signature:*ml_dsa_87::sign(&owners[0].signing_key,&message,cycle::OWNER_DOMAIN,[0;32]).unwrap().as_ref(),
@@ -92,6 +92,7 @@ fn independent_consent_requires_both_v2_domains_for_the_same_message() {
     let worker = ml_dsa_87::generate_key_pair([42; 32]);
     let context = native::Context {
         daa: 5,
+        clock: IntakeClock::legacy(Hash64::default()),
         owners: [*owner.verification_key.as_ref(); 4],
         workers: [*worker.verification_key.as_ref(); 4],
     };
@@ -109,4 +110,37 @@ fn independent_consent_requires_both_v2_domains_for_the_same_message() {
     native::verify_seat(&signed(owner_v2, worker_v2), &context).unwrap();
     assert!(native::verify_seat(&signed(cycle::OWNER_DOMAIN, worker_v2), &context).is_err());
     assert!(native::verify_seat(&signed(owner_v2, cycle::WORKER_DOMAIN), &context).is_err());
+}
+
+#[test]
+fn independent_candidate_controls_both_sides_of_lease_expiry_and_recovery() {
+    struct Child(u64);
+    impl ConsensusApi for Child {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(99) }
+        fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> { Ok((110, self.0)) }
+    }
+    let tip = Hash64::from_u64_word(8);
+    let score = |parent, candidate| {
+        IntakeClock::read(&Child(candidate), tip, true).unwrap().scores(tip, 100, parent).unwrap().1
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = terms();
+    t.version = CycleLeaseV1::INDEPENDENT;
+    let original = attempt(&t, 50);
+    let next = attempt(&t, 51);
+    let mut owner = source(dir.path(), t.clone());
+    assert!(owner.reserve(&original, score(0, 0)).is_err());
+    assert!(owner.reserve(&original, score(9, 10)).is_err());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    assert_eq!(owner.reserve(&original, score(0, 1)).unwrap(), 0);
+    let file = dir.path().join(format!("resident-cycle-lease-{}-0.intent", owner.id));
+    let frozen = std::fs::read(&file).unwrap();
+    let mut resumed = source(dir.path(), t);
+    resumed.attempts.push(borsh::from_slice(&frozen).unwrap());
+    assert_eq!(resumed.reserve(&original, score(9, 10)).unwrap(), 0);
+    assert!(resumed.reserve(&next, score(9, 10)).is_err());
+    assert!(resumed.reserve(&original, score(19, 20)).is_err());
+    assert_eq!(resumed.reserve(&original, score(19, 19)).unwrap(), 0);
+    assert_eq!(std::fs::read(file).unwrap(), frozen);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }

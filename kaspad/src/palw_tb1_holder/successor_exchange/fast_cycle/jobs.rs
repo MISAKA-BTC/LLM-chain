@@ -1,7 +1,7 @@
 //! Finite three-owner job supply inside the ordinary resident holder.
 //! Every new trial pins a native economics snapshot before any offer signature.
 use super::*;
-mod clock;
+use super::clock::IntakeClock;
 mod template;
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -418,7 +418,7 @@ impl JobSource {
         native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
     ) -> io::Result<()> {
         view::current(native, tip, epoch)?;
-        let admission = clock::JobClock::read(native, tip, params.is_paid_devnet() && self.minimal.is_some())?;
+        let admission = IntakeClock::read(native, tip, params.is_paid_devnet() && self.minimal.is_some())?;
         let mut proposal = None;
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -525,12 +525,16 @@ impl JobSource {
         self.reserved_review_fees = review_budget;
         self.pending.insert(trial.ordinal);
         self.trials.insert(trial.ordinal, trial.clone());
-        self.sign_retained(root,authority,&trial)?;
+        self.sign_retained(root, authority, &trial, || {
+            view::current(native, tip, epoch)?;
+            admission.recheck(native, Some(daa))
+        })?;
         self.pending.remove(&trial.ordinal);
         self.retry_sequence = None;
         Ok(())
     }
-    fn sign_retained(&self,root:&Path,authority:&authority::Authority,trial:&Trial)->io::Result<()> {
+    fn sign_retained(&self, root: &Path, authority: &authority::Authority, trial: &Trial,
+        before_sign: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         self.check_trial(trial)?;
         let message=trial.offer.message()?;
         authority.check_job_reservation(self.id,trial.ordinal,trial.offer.cycle_sequence,&message)?;
@@ -547,6 +551,7 @@ impl JobSource {
             return Ok(());
         }
         let domains = trial.offer.signature_domains()?;
+        before_sign()?;
         let signatures=signatures_for_reserved(authority,self.id,trial.ordinal,trial.offer.cycle_sequence,&message,domains,&self.keys)?;
         let payload = trial.offer.payload([signatures[0].as_ref(), signatures[1].as_ref(), signatures[2].as_ref()])?;
         retain_once(root, &trial_name(self.id, trial.ordinal, "signed"), &payload)?;
@@ -555,12 +560,13 @@ impl JobSource {
     fn dispatch_window(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64)
         -> io::Result<std::ops::Range<u64>> {
         view::current(native, tip, epoch)?;
+        let admission = IntakeClock::read(native, tip, params.is_paid_devnet() && self.minimal.is_some())?;
         let mut window = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if window.is_some() { return Err(bad("repeated Job dispatch callback")); }
             let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-            if point.block != tip { return Err(io::ErrorKind::WouldBlock.into()); }
-            let Some(profile) = params.palw_fast_final600_at(point.daa_score).filter(|p| p.id() == self.terms.profile) else {
+            let (_, daa) = admission.scores(point.block, point.blue_score, point.daa_score)?;
+            let Some(profile) = params.palw_fast_final600_at(daa).filter(|p| p.id() == self.terms.profile) else {
                 window = Some(0..0);
                 return Ok(());
             };
@@ -571,6 +577,7 @@ impl JobSource {
             Ok(())
         })?;
         view::current(native, tip, epoch)?;
+        admission.recheck(native, None)?;
         window.ok_or_else(|| io::ErrorKind::WouldBlock.into())
     }
 
@@ -582,9 +589,15 @@ impl JobSource {
             authority.check_job_reservation(self.id,ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
             authority.check_dispatch(native.get_virtual_daa_score())?;
             view::current(native,tip,epoch)?;
-            if !selected_offer_ready(native, params, tip, epoch, &trial.offer, None)? { continue; }
+            let Some(admission) = selected_offer_ready(native, params, tip, epoch, &trial.offer, None)? else { continue };
             // No proposal, repricing or new budget reservation occurs here.
-            self.sign_retained(root,authority,trial)?;
+            self.sign_retained(root, authority, trial, || {
+                if let Some(daa) = admission.candidate_daa() {
+                    authority.check_dispatch(daa)?;
+                }
+                view::current(native, tip, epoch)?;
+                admission.recheck(native, None)
+            })?;
             self.pending.remove(&ordinal);
             return Ok(());
         }Ok(())
@@ -631,7 +644,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
     epoch: u64,
     packet: &JobPacket,
 ) -> io::Result<bool> {
-    selected_offer_ready(native, params, tip, epoch, &packet.offer, Some(packet))
+    Ok(selected_offer_ready(native, params, tip, epoch, &packet.offer, Some(packet))?.is_some())
 }
 
 // The native minimal-review preflight explicitly rejects v1. Its absence
@@ -689,9 +702,9 @@ fn selected_offer_ready(
     epoch: u64,
     body: &JobOfferV1,
     signed: Option<&JobPacket>,
-) -> io::Result<bool> {
+) -> io::Result<Option<IntakeClock>> {
     view::current(native, tip, epoch)?;
-    let admission = clock::JobClock::read(native, tip, params.is_paid_devnet() && body.version == 2)?;
+    let admission = IntakeClock::read(native, tip, params.is_paid_devnet() && body.version == 2)?;
     let mut result = false;
     let mut called = false;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
@@ -752,11 +765,11 @@ fn selected_offer_ready(
     if !called {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    if !result { return Ok(false); }
+    if !result { return Ok(None); }
     let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body))?;
     view::current(native, tip, epoch)?;
     admission.recheck(native, None)?;
-    Ok(checked)
+    Ok(checked.then_some(admission))
 }
 
 #[cfg(test)]
