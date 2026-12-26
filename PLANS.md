@@ -181,6 +181,13 @@
 - GPT API 5件完了。実装・合意はxhigh、試験・障害分析2件はhigh。入力906、出力28,710（推論20,892を含む）、推定1.155648米ドル。仮状態での検査、釣銭衝突と巻き戻しの負例、予約の厳密な境界、試験用署名の型合わせを採用。主担当が現行ソースと照合して実装・試験した。独立監査は未実施。
 - 証跡は `../evidence/ownerfee01/` の `api/usage.json`、`run06/{probe.log,artifacts.json,timings.html,resources.jsonl}`、`{owner03,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`verify.py`。SHA256は順にkaspa-consensus `d913581b6618d407905328d87e97b318ab7f77fa9d9f35487ef6bf06a41f41c9`、kaspa-consensus-core `efa7c285eaedda8440797eef5a230dcabd18b28c53efac343edc05da283e9e3a`、misaka-pq-auth `0c5b932317a311397679c2f0e84b3e1580a9b3d648645ccece7459cba555f074`。Linux、永続化、通常経路と実ノードでの復旧は未確認。
 
+### 2026-12-26 所有者復旧の登録・支払い・プロセス終了後の再開
+
+- [PQ-I04・PQ-14の保存と再生](docs/maintenance/t13-pq.md)。実装 `5f2acc5be9c101eb7d9bda9cf71db775e8f578de`、macOS arm64、rustc 1.93.0。前節と同じ3パッケージ・機能・共有target。run01は試験専用の依存を保存モジュールから直接参照してE0433。隔離用の合意コアから型と長さを取得するよう修正した。run02でGit fixture・HEAD・lock・成果物SHA256を照合。ビルド終了0、約709秒、監視中の実空き最小19.75 GiB。
+- 申請保存直後の終了・再読・取消・確定・逆適用1件（80.08秒）、取引検証等38件、合意コアPQ口座19件、pq-auth全26件、合計84件合格。別枠の旧契約はBftSafetyStopとRuleDisabledの両方で3プロセスの状態・担保復元が一致。初回登録67,119 B、申請7,961 B、取消7,805 B、確定7,877 B。保存前の登録情報と支払許可は独立した入力として扱った。
+- GPT APIの実装案と試験案が各1件完了。入力335・出力28,982（推論17,094を含む）、推定1.161960米ドル。同一バッチへの保存、認証済み原本の再生、全行と原資の照合を採用。手元で既存の署名方式・検証器・DBに統合した。独立監査は未実施。
+- 外部証跡 `../evidence/ownerdb01/` の `run02/{build.json,probe.log,artifacts.json,timings.html,resources.jsonl}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json`、`verified.log`。保存時の試験実行物との一致は `python3 -B ../evidence/ownerdb01/verify.py`、対象試験の再実行は同じソース・実行物で `bash ../evidence/ownerdb01/reproduce.sh`。T13のLinux、実ノードでの登録・再編・IBD、後継支出、独立回と長時間運転は未達。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
