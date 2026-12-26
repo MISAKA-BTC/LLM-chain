@@ -315,6 +315,7 @@ impl PqFenceV1 {
             prior.palw_common_role_release_v2.map(|v| v.activation_daa),
             prior.palw_tb1_generation.map(|v| v.activation_daa),
             prior.palw_first_lead_t12.map(|v| v.activation_daa),
+            prior.palw_t12_g14_roles.map(|v| v.activation_daa),
             prior.palw_t12_model_authority.map(|v| v.activation_daa),
             prior.palw_batch_auction.map(|v| v.activation_daa),
             prior.palw_moe3_burn_only.filter(|f| *f != super::ForkActivation::never()).map(|f| f.daa_score()),

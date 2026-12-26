@@ -8,6 +8,11 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.palw_t12_g14_roles.is_some_and(|s| write_daa < s.activation_daa) {
+            let mut prior = self.clone();
+            prior.palw_t12_g14_roles = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
         if self.palw_t12_model_authority.is_some_and(|s| write_daa < s.activation_daa) {
             let mut prior = self.clone();
             prior.palw_t12_model_authority = None;
@@ -98,6 +103,7 @@ impl Params {
             self.evm_pq_launch = None;
             self.t12_pq_rules = None;
         }
+        self.palw_t12_g14_roles = None;
         self.palw_t12_model_authority = None;
         self.palw_first_lead_t12 = None;
         self.palw_tb1_generation = None;
@@ -1557,6 +1563,7 @@ impl Params {
             palw_public_court: _,
             palw_public_court_predecessor: _,
             palw_first_lead_t12: _,
+            palw_t12_g14_roles: _,
             palw_t12_model_authority: _,
             palw_tb1_generation: _,
             palw_mad2_first: _,
@@ -1954,6 +1961,9 @@ impl Params {
         }
         if let Some(value) = self.palw_mad2_first {
             fences.push(("palw_mad2_first", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_t12_g14_roles {
+            fences.push(("palw_t12_g14_roles", Some(ForkActivation::new(value.activation_daa))));
         }
         if let Some(value) = self.palw_t12_model_authority {
             fences.push(("palw_t12_model_authority", Some(ForkActivation::new(value.activation_daa))));
@@ -2569,6 +2579,10 @@ impl Params {
         }
         if let Some(value) = &self.palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
+        }
+        if let Some(fence) = self.palw_t12_g14_roles {
+            h.write(b"palw_t12_g14_roles_v1");
+            h.write(fence.id().as_byte_slice());
         }
         if let Some(fence) = self.palw_t12_model_authority {
             h.write(b"palw_t12_model_authority_v1");
@@ -3791,6 +3805,7 @@ impl Params {
             palw_public_court,
             palw_public_court_predecessor: _,
             palw_first_lead_t12,
+            palw_t12_g14_roles,
             palw_t12_model_authority,
             palw_tb1_generation,
             palw_mad2_first,
@@ -3807,6 +3822,10 @@ impl Params {
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
         // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_t12_g14_roles {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
         if let Some(stage) = *palw_t12_model_authority {
             let mut at = stage.activation_daa;
             visit(&mut at);
@@ -5595,6 +5614,7 @@ impl Params {
             palw_public_court: _,
             palw_public_court_predecessor: _,
             palw_first_lead_t12: _,
+            palw_t12_g14_roles: _,
             palw_t12_model_authority: _,
             palw_tb1_generation: _,
             palw_mad2_first: _,
@@ -6283,6 +6303,10 @@ impl Params {
         }
         if let Some(value) = palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
+        }
+        if let Some(fence) = self.palw_t12_g14_roles {
+            h.write(b"palw_t12_g14_roles_v1");
+            h.write(fence.id().as_byte_slice());
         }
         if let Some(fence) = self.palw_t12_model_authority {
             h.write(b"palw_t12_model_authority_v1");

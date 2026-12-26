@@ -248,6 +248,7 @@ pub struct Fow1SuccessfulFinalV1 {
 // The two fixed-width prefixes distinguish the acceptance contract from its eventual successful Final.
 const G14_EXCLUDED_ACTORS: &[u8; 8] = b"G14EXCL1";
 pub(super) const WINNER_TRACE_DESCRIPTOR: &[u8; 8] = b"G14WTRC1";
+const EXEC_PANEL_ROLE_POLICY: &[u8; 8] = b"TB1G14P2";
 const WINNER_CLOSE_ASSIGNMENT: &[u8; 8] = b"TB1WCLS1";
 pub(super) const CLOCKS: &[u8; 8] = b"G14CLK01";
 use crate::palw_tb1::panel_material::MaterialPayment;
@@ -1131,6 +1132,10 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(G14_EXCLUDED_ACTORS, claim))
     }
 
+    pub(crate) fn tb1_exec_panel_role_policy(&self, close: Hash64) -> Option<Hash64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(EXEC_PANEL_ROLE_POLICY, close))
+    }
+
     pub(crate) fn tb1_winner_close_assignment(&self, close: Hash64) -> Option<Hash64> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(WINNER_CLOSE_ASSIGNMENT, close))
     }
@@ -1483,7 +1488,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == G14_EXCLUDED_ACTORS.len() + 64 && key.starts_with(G14_EXCLUDED_ACTORS) {
         return <(Hash64, Option<Hash64>)>::scan_native_wire_v1(frame);
     }
-    if key.len() == PUBLIC_ORIGINAL.len() + 64 && (key.starts_with(PUBLIC_ORIGINAL) || key.starts_with(WINNER_TRACE_DESCRIPTOR) || key.starts_with(WINNER_CLOSE_ASSIGNMENT)) {
+    if key.len() == PUBLIC_ORIGINAL.len() + 64 && (key.starts_with(PUBLIC_ORIGINAL) || key.starts_with(WINNER_TRACE_DESCRIPTOR) || key.starts_with(WINNER_CLOSE_ASSIGNMENT)
+        || key.starts_with(EXEC_PANEL_ROLE_POLICY)) {
         return Hash64::scan_native_wire_v1(frame);
     }
     if key.len() == PUBLIC_FINAL.len() + 64 && key.starts_with(PUBLIC_FINAL) {
@@ -1769,7 +1775,7 @@ pub enum Qf1TerminalUpdate {
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
     CommonRoleAssignment(Box<CommonRoleAssignment>, Option<Box<handover::generation::Decision>>),
     Preparation(PreparedExecPanelCandidate),
-    ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
+    ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>, Option<Hash64>),
     ExecCertificate(ExecCertificateReceipt),
     Original(Qf1OriginalAdmission),
     SuccessFinal(Fow1SuccessfulFinalV1),
@@ -4137,7 +4143,7 @@ impl Qf1TerminalUpdate {
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
             | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
-            Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
+            Self::ExecClose(receipt, roots, decisions, _) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
                 && funding.is_some_and(|batch| batch.block == receipt.block
                     && batch.selected_parent == receipt.selected_parent && batch.all_slots_are_winners()),
@@ -4186,7 +4192,7 @@ fn public_fold_rejects_legacy_cases_and_unregistered_claims() {
     };
     let unfunded_close = Qf1TerminalUpdate::ExecClose(
         Moe2ExecCloseReceipt { block: case, selected_parent: claim, preparation: claim, freeze_id: [0; 64] },
-        None, Default::default(),
+        None, Default::default(), None,
     );
     for update in [legacy, unknown_case, old_lease, unrelated_exec, unrelated_panel, unfunded_close] {
         assert!(!update.eligible_on_testnet(&state, false, false, None));
@@ -4412,7 +4418,7 @@ pub(super) fn fold_terminal_court(
             builder.write_kernel_row(TABLE, key(b'I', &cert.close.as_bytes()), Some(intake))?;
             return builder.write_kernel_row(TABLE, key(b'S', &cert.close.as_bytes()), Some(receipt));
         }
-        Qf1TerminalUpdate::ExecClose(close, roots, hex64) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
+        Qf1TerminalUpdate::ExecClose(close, roots, hex64, role_policy) if close.block == point.block && selected_parent == Some(close.selected_parent) => {
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("TB1 EXEC close has no preparation"))?;
             if builder.extras.paid_devnet_rules != super::PaidDevnetTransitionRulesV1::Disabled {
                 if builder.state.tb1_common_preparation_assignment(close.preparation).is_none()
@@ -4428,6 +4434,13 @@ pub(super) fn fold_terminal_court(
                 let assignment = builder.state.tb1_common_preparation_assignment(close.preparation)
                     .ok_or(mismatch("winner EXEC close lacks common-duty preparation"))?;
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(WINNER_CLOSE_ASSIGNMENT, point.block), Some(&assignment))?;
+            }
+            if let Some(policy) = role_policy {
+                if builder.extras.private_moe2_registration || policy != crate::palw_tb1::panel_policy::t12_roles::policy_id()
+                    || builder.state.tb1_exec_panel_role_policy(point.block).is_some() {
+                    return Err(mismatch("invalid or duplicate public G14 role policy"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(EXEC_PANEL_ROLE_POLICY, point.block), Some(&policy))?;
             }
             if let Some(roots) = roots {
                 builder.write_kernel_row(TABLE, key(b'e', &point.block.as_bytes()), Some(borsh::to_vec(&roots).expect("fixed EXEC roots")))?;
@@ -5463,6 +5476,14 @@ mod service_window_restore_tests {
         assert_eq!(panel_policy_for_accepted_exec(&state, id(6), successor), legacy);
         assert_eq!(panel_policy_for_accepted_exec(&state, funded, legacy), legacy);
         assert_eq!(panel_policy_for_accepted_exec(&state, funded, id(9)), id(9));
+        let roles = crate::palw_tb1::panel_policy::t12_roles::policy_id();
+        assert_eq!(panel_policy_for_accepted_exec(&state, id(6), roles), legacy);
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, roles), successor);
+        let marker = (TABLE, public_key(EXEC_PANEL_ROLE_POLICY, funded));
+        state.kernel_route.as_mut().unwrap().aux.insert(marker.clone(), borsh::to_vec(&roles).unwrap());
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, roles), roles);
+        state.kernel_route.as_mut().unwrap().aux.remove(&marker);
+        assert_eq!(panel_policy_for_accepted_exec(&state, funded, roles), successor);
     }
 
     #[test]

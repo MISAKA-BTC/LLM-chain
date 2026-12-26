@@ -1739,7 +1739,9 @@ impl VirtualStateProcessor {
             }
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Moe3Award(Box::new(award)))
         } else if let Some((receipt, roots, hex64)) = exec_receipt {
-            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64))
+            let role_policy = self.native_redemption_params_v33.palw_t12_g14_roles
+                .filter(|stage| header.daa_score >= stage.activation_daa).map(|stage| stage.policy);
+            Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64, role_policy))
         } else {
             let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
             if let Some(input) = template_state.as_ref() {

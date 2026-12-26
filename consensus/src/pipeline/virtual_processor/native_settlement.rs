@@ -75,6 +75,9 @@ impl NativeRulesets {
         let mut cuts = Vec::new();
         // These are independent writer boundaries even when they ship
         // together. A grouped TB1/EXEC fence shares a single predecessor.
+        if let Some(stage) = params.palw_t12_g14_roles {
+            cuts.push(stage.activation_daa);
+        }
         if let Some(stage) = params.palw_t12_model_authority {
             cuts.push(stage.activation_daa);
         }
