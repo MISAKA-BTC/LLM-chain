@@ -286,7 +286,7 @@ def main():
         pin = original["manifestSha256"]
     else:
         (home / "genesis-salt").write_text(secrets.token_hex(32))
-        pin = prepare(home, smollm2=True, short_court=True)
+        pin = prepare(home, smollm2=True, short_court=True, fresh_tb1=True)
     profile = ["devnet-1", str(home / "paid-genesis-short-court.borsh"), pin, str(economics)]
     manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
                                                   cwd=home, env=env, timeout=args.timeout))

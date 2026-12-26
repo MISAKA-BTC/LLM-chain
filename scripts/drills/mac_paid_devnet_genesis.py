@@ -82,7 +82,27 @@ def smollm2_opening():
             + layout + bytes.fromhex(candidate["tokenizerId"]))
 
 
-def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False):
+def predecessor_keys(custody, executable, *, fresh):
+    """Use the holder CLI layout only for a new, exclusively created four-node drill."""
+    seats = [d / "tb1-predecessor" for d in custody]
+    if not fresh:
+        if any(os.path.lexists(path) for path in seats):
+            raise ValueError("refusing a second predecessor layout")
+        return [public_key(d / "predecessor.seed", executable) for d in custody]
+
+    # Check all seats before creating any keys. Never convert a retained signing
+    # directory or publish its contents as an inventory of original journals.
+    if len(custody) != 4 or any(d.is_symlink() or d.parent.is_symlink() or not d.is_dir()
+                                or d.stat().st_mode & 0o077 or any(d.iterdir()) for d in custody):
+        raise ValueError("expected four empty private seat directories")
+    if len({(d.stat().st_dev, d.stat().st_ino) for d in custody}) != 4:
+        raise ValueError("duplicate predecessor custody")
+    for seat in seats:
+        seat.mkdir(mode=0o700)
+    return [public_key(seat / "signing.seed", executable) for seat in seats]
+
+
+def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, fresh_tb1=False):
     if deferred_listing and (not smollm2 or short_court):
         raise ValueError("deferred listing requires the ordinary SmolLM2 devnet")
     custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
@@ -91,7 +111,9 @@ def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False):
     # Only the commitment to the local nonce is part of the public manifest.
     isolation = hashlib.sha3_512(bytes.fromhex((state / "genesis-salt").read_text().strip())).digest()
     executable = check_genesis_openssl()
-    predecessors = [public_key(d / "predecessor.seed", executable) for d in custody]
+    if fresh_tb1 and (os.path.lexists(state / "predecessor-plan.json") or any(state.glob("paid-genesis-*.borsh"))):
+        raise ValueError("expected a fresh predecessor plan and genesis")
+    predecessors = predecessor_keys(custody, executable, fresh=fresh_tb1)
     treasury = public_key(custody[0] / "treasury.seed", executable)
     bonds = []
     for n in range(8):
