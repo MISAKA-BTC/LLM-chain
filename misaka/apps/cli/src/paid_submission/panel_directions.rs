@@ -215,7 +215,7 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         if actor_id(&actor.verification_key) != request.actor || record.pubkey.as_slice() != owner.verification_key.as_slice() {
             return Err(error("PANEL actor or registered bond key differs from local authority"));
         }
-        check_target(&node, authority, &authority_bytes, request.parent).await?
+        check_target(&node, authority, &authority_bytes, request.parent).await?;
         let consent = |key| {
             ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
                 .map_err(|_| error("PANEL payee signature failed"))
