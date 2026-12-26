@@ -35,3 +35,22 @@ python3 -B scripts/ops/testnet12_network_profiles.py "$KASPAD" --sha256 "$EXPECT
 ```
 
 隔離用機能を含む版は拒否する。公開用の合意パラメータ、設定ID、Fence一覧は同じ網の前版と比較する。検査結果は設定の診断に限り、配備許可、合意発効や実台帳の同値性を示さない。
+
+## ROLE の部分再生と配送順の試験
+
+停止済みの隔離8台で、対象の凍結を収録したブロックと検査終点を指定する。終点はその会期で別途確認した選択先の完全なハッシュを使う。例では continuity16 の第2世代で最後に記録した request の親までを調べる。数値 1475 は保存ファイルを引くためだけに使う。
+
+```sh
+export PYTHONPATH=scripts/ops:scripts/drills:scripts/drills/tests:scripts
+trial=$(cd ../continuity16/isolated-316-19ae && pwd -P)
+through=e65c08fc00aa562b22c93a6ab876afe0483dc99b0ca1cb3e770744052eef5410092fd578dd685f02a78123aed0b9ac642ffefef22555b59fa563093480d88f20
+python3 -B scripts/ops/testnet12_tb1_role_rehearsal.py "$trial" --freeze-blue 1475 --through "$through"
+python3 -B -m unittest test_testnet12_tb1_role_rehearsal
+tmp=$(mktemp -d)
+rustc --edition=2024 --test scripts/ops/testnet12_tb1_role_route.rs -o "$tmp/role-route"
+"$tmp/role-route"
+```
+
+- 親を逆にたどり、保存済みの本文と直後の選択子の受理記録から TB1CRF01、TB1SFR01、TB1REL03、TB1CRA01 の順を検査する。最後の親自身にあっても受理子を観測していない取引は数えない。途中の別枝や欠損を補間しない。対象は通常の隔離 TB1 搬送区間であり、未対応の混載取引は拒否する。
+- ファイルの個数は停止時に観測した各席の保管状況。秘密資料を開かず、内容や期限内到着を認定しない。担当席に3件あっても台帳の受理がない限り欠落を報告する。次回以降の EdgeDrive は凍結受理から参照受理まで、担当のファイル一覧が変わった時と制御取引受理時に drive/role-delivery-*.json を記録する。観測できなければ null とし、待機、署名、再送、期限変更の入力にしない。
+- 配送試験は製品の役務宛先関数を読み込み、ローカルTCPで短い識別子だけを送る。1席欠員と送信失敗を分けて確認する。署名、実負荷、役務の稼働、公開ネットワークの速度を再現しない。公開移行前の連続運転は [RFC-0020](../../docs/rfc/0020-devnet-release-and-migration.md) に従う。

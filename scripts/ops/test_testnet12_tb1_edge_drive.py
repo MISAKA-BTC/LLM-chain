@@ -16,6 +16,7 @@ class DriveTest(unittest.TestCase):
         d.incomplete = d.failed = d.finished = False
         d.steps = 0
         d.guard = Mock()
+        d.delivery = Mock()
         d.fleet = Mock()
         d.cuts = None
         d.treasury = {'prior':1}

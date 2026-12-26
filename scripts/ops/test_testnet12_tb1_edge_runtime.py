@@ -112,7 +112,7 @@ class RuntimeTests(unittest.TestCase):
         start = time.monotonic()
         active = dict(peers=observed['peers'],pids=list(range(30,38)),verified=sha256(raw).hexdigest(),end=start+7300)
         retained(self.logs/'active.json',canonical(active))
-        watch = Mock(root=self.root)
+        watch = Mock(root=self.root, aggregate=None)
         watch.authority.started = start
         watch.guard.return_value = watch.authority.check_setup.return_value = True
         result = {}

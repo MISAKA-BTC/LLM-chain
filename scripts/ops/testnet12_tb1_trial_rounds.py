@@ -223,11 +223,13 @@ class RoundCapture:
                 and point['blue'] > self.point['blue'] and (self.point['transactions'] > 1) == (receipts is not None),
                 'non-contiguous observation')
         accepted_opening = False
+        self.accepted_tags = ()
         if receipts is not None:
             body = document(self.directory / f"body-{self.point['blue']}.json")
             require(body['selected'] == self.point, 'receipt for different point')
             transaction = getattr(self.fleet, 'transaction', _transaction)
             records = accepted_records(body, receipts, point, transaction=transaction)
+            self.accepted_tags = tuple(tag for tag, _ in records)
             sponsor = getattr(self.fleet,'sponsor_audit',None)
             if self.balances is not None:
                 require(sponsor is self.balances.sponsor, 'changed funding monitor')

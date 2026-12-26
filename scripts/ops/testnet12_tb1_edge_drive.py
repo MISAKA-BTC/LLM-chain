@@ -8,6 +8,7 @@ import os
 import time
 from copy import deepcopy
 from testnet12_tb1_exchange_inventory import ExchangeObservation
+from testnet12_tb1_role_delivery import DeliveryObservation
 
 from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, retained
@@ -143,6 +144,7 @@ class EdgeDrive:
         self.steps = 0
         self.ready_evidence = ReadyEvidence()
         self.exchange = ExchangeObservation(root,lambda name,row: retained(self.path/name,canonical(row)))
+        self.delivery = DeliveryObservation(root, lambda name, row: retained(self.path/name, canonical(row)))
         self.exchange_until = 0
         plan = progress.document(root/'funded-plan.json')
         start = observed['row']
@@ -287,6 +289,8 @@ class EdgeDrive:
         view = self.committee(child)
         number = self.rounds.generation['generation']
         self.rounds.observe(child,view,receipt)
+        self.delivery.observe(self.rounds.generation, self.rounds.proposal, old, child,
+                              self.rounds.accepted_tags, time.monotonic())
         current = view['currentGeneration']['generation']
         require(current in (number,number+1) and current<=7,'unexpected successor')
         self.pending = following
