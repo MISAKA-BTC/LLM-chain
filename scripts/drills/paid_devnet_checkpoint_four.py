@@ -18,6 +18,7 @@ import socket
 import subprocess
 import time
 
+import paid_native_pq_trial as native_pq
 from mac_paid_devnet_genesis import RELEASE_PROFILE_SHA256, prepare
 from misaka_wrpc_json import WsRpc, WsRpcError
 from palw_devnet_spent import pinned_carriage
@@ -241,7 +242,9 @@ def main():
     parser.add_argument("--node", type=Path, required=True, help="misaka-rfc12-private-node")
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
+    trial = parser.add_mutually_exclusive_group()
+    trial.add_argument("--native-pq-daa", type=int, help="fresh native-only trial with four local recovery seats")
+    trial.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
                         help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
@@ -250,6 +253,8 @@ def main():
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if args.native_pq_daa is not None and (args.reopen_falcon or not 0 < args.native_pq_daa < 2**64-1):
+        parser.error("native PQ requires a fresh genesis and finite positive DAA")
     require(re.fullmatch("[0-9a-f]{40}", args.commit) and 1024 <= args.port_base <= 65501
             and 1 <= args.timeout <= 3600, "invalid build, timeout or ports")
     repo = Path(__file__).resolve().parents[2]
@@ -304,6 +309,15 @@ def main():
                 and all(base[k] == manifest[k] for k in ("network","genesis","manifestSha256","utxoCommitment","build"))
                 and all(base[k] != manifest[k] for k in ("consensusParamsId", "consensusScheduleId")),
                 "Falcon trial changed genesis or missed a consensus binding")
+    if args.native_pq_daa is not None:
+        base = manifest
+        path = home / "paid-native-pq.json"
+        save(path, native_pq.trial_input(base, args.native_pq_daa, stores))
+        profile.extend(["--paid-native-pq", str(path), digest(path)])
+        manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
+                                                      cwd=home, env=env, timeout=args.timeout))
+        native_pq.verify_summary(base, manifest, args.native_pq_daa, profile[-1])
+        save(home / "base-manifest.json", base)
     save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli), nodeStackPrefix=prefix))
     if args.reopen_falcon:
         require(all(original[k] == manifest[k] for k in ("genesis", "manifestSha256", "consensusParamsId",
@@ -399,6 +413,8 @@ def main():
                 readings = list(pool.map(inspect, range(4)))
             check_falcon(manifest, rows["checkpoint"], readings)
             save(home / f"{name}-wallets.json", readings)
+        if args.native_pq_daa is not None:
+            native_pq.verify_pre_activation(rows, args.native_pq_daa)
         save(home / f"{name}-checkpoint.json", rows)
         return rows
 
@@ -435,6 +451,8 @@ def main():
         stop(list(active))
     report = dict(scope="short history, no paid claim, no market, no pruning point crossed",
                   checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
+    if args.native_pq_daa is not None:
+        report["nativePqPreActivation"] = manifest["nativePqTrial"]
     if args.all_archival:
         report["reopenedStorage"] = [dict(node=row["node"], peer=row["peer"], storage=row["storage"], **database)
                                      for row, database in zip(after["nodes"], archival_stores(stores))]
