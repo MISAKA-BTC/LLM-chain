@@ -25,7 +25,7 @@ struct Ballot {
 pub(super) struct Exchange {
     ballots: std::collections::BTreeMap<(Hash64, u64), Ballot>,
     view: Option<(Hash64, u64)>,
-    routes: std::collections::BTreeMap<Hash64, (usize, Instant)>,
+    routes: std::collections::BTreeMap<Hash64, (usize, Instant, bool)>,
 }
 
 impl Exchange {
@@ -98,24 +98,28 @@ impl Exchange {
         check: impl Fn(RecoveryPurpose) -> io::Result<()>,
     ) -> io::Result<()> {
         let prior = self.routes.get(&assignment).copied();
-        if prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
+        if prior.is_some_and(|(_, t, _)| t.elapsed() < Duration::from_secs(1)) {
             return Ok(());
         }
         let routes = if original { 8 } else { 12 };
         let next = (0..routes).find_map(|offset| {
-            let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
+            let route = (prior.map_or(0, |(next, _, _)| next) + offset) % routes;
             let purpose = RecoveryPurpose::ORDERED[route / 4];
             let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
                 .filter(|b| b.view == view && super::role_route::peer(route, epoch_number, 1) != seat)?;
             Some((route, ballot))
         });
         let Some((route, ballot)) = next else { return Ok(()) };
-        self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
+        let charged = Instant::now();
         let peer = super::role_route::peer(route, epoch_number, 1);
         let directory = ballot.directory(root);
         let current = || check(ballot.statement.purpose);
         let quorum = ballot.collect(&directory, keys, &current);
-        current()?;
+        let ready = current();
+        let held = prior.is_some_and(|(_, _, held)| held);
+        let (cursor, held) = super::role_route::after_check(route, routes, held, &ready);
+        self.routes.insert(assignment, (cursor, charged, held));
+        ready?;
         let timeout = Duration::from_millis(500);
         let sent = super::timing::timed("freeze_vote_connect_write_us", ||
             TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
@@ -161,6 +165,38 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, short_freeze::DOMAIN};
     use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn stale_role_before_connect_does_not_skip_the_collector_or_reset_the_rate_limit() {
+        use std::net::TcpListener;
+        let h = Hash64::from_u64_word;
+        let view = (h(9), 11);
+        let assignment = h(14);
+        let statement = ShortFreeze {
+            network: h(1), ruleset: h(2), assignment, purpose: RecoveryPurpose::Role, round: h(22), close: h(61), freeze_id: h(91),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let peers = [listener.local_addr().unwrap(); 4];
+        let keys = [[0; 2592]; 4];
+        let mut exchange = Exchange::default();
+        // The stale gate must run before any socket. No real vote is needed.
+        exchange.reserved(view.0, view.1, statement, vec![0; VOTE_BYTES]);
+        let stale = |_: RecoveryPurpose| Err(io::ErrorKind::WouldBlock.into());
+        let err = exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, stale).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let (next, charged, held) = exchange.routes[&assignment];
+        assert_eq!((next, held), (8, true));
+        assert_eq!(super::super::role_route::peer(next, 2, 1), 2);
+        exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, |_| panic!("bypassed throttle")).unwrap();
+        assert_eq!(exchange.routes[&assignment], (8, charged, true));
+        exchange.routes.get_mut(&assignment).unwrap().1 -= Duration::from_secs(2);
+        assert!(exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, stale).is_err());
+        let (next, _, held) = exchange.routes[&assignment];
+        assert_eq!((next, held), (9, false));
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn each_reserved_purpose_collects_matching_peers_and_recovers_the_first_quorum() {

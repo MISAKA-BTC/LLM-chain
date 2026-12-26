@@ -98,6 +98,7 @@ pub(super) fn receive(
 #[derive(Default)]
 pub(super) struct Exchange {
     next: usize,
+    held_collector: bool,
     role_source: Option<(Hash64, Hash64)>,
     last_send: Option<Instant>,
 }
@@ -109,6 +110,7 @@ impl Exchange {
             // Never inherit the prior assignment's partially traversed ROLE
             // cycle. Preserve the outstanding EXEC/PANEL turn and rate limit.
             self.next = self.next.min(8);
+            self.held_collector = false;
         }
     }
 
@@ -149,9 +151,7 @@ impl Exchange {
             if !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
                 continue;
             }
-            self.next = (index + 1) % routes;
             self.last_send = Some(Instant::now());
-            native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
             let timeout = Duration::from_millis(500);
             let check = || {
                 let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
@@ -161,7 +161,10 @@ impl Exchange {
                 }
                 Ok(())
             };
-            check()?;
+            let ready = native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)
+                .and_then(|()| check());
+            (self.next, self.held_collector) = super::role_route::after_check(index, routes, self.held_collector, &ready);
+            ready?;
             return super::timing::timed("release_connect_write_us", || {
                 let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
                 let (tag, id): (&[u8], &[u8]) = if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
@@ -334,13 +337,17 @@ mod tests {
         let b = Hash64::from_u64_word(2);
         let c = Hash64::from_u64_word(3);
         let sent = Some(Instant::now());
-        let mut relay = Exchange { next: 10, last_send: sent, ..Exchange::default() };
+        let mut relay = Exchange { next: 10, last_send: sent, held_collector: true, ..Exchange::default() };
         relay.observe_role_source(a, b);
         assert_eq!(relay.next, 8);
+        assert!(!relay.held_collector);
+        relay.held_collector = true;
         relay.next = 11;
         relay.observe_role_source(a, b);
         assert_eq!(relay.next, 11);
+        assert!(relay.held_collector);
         relay.observe_role_source(a, c);
+        assert!(!relay.held_collector);
         assert_eq!(relay.next, 8);
         relay.next = 5;
         relay.observe_role_source(b, c);

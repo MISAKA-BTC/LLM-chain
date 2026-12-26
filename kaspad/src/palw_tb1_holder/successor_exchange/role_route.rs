@@ -16,6 +16,18 @@ pub(super) fn peer(route: usize, epoch: u64, stage: usize) -> usize {
     (route % 4 + offset) % 4
 }
 
+/// A stale pre-dial view has not spent a network turn. Keep one priority
+/// turn for the ROLE collector, still charged at the normal polling rate.
+/// A repeat, a hard error or any actual dial always yields to the next
+/// route. No ballot, share, permit or deadline is cached here.
+pub(super) fn after_check(route: usize, routes: usize, held: bool, result: &std::io::Result<()>) -> (usize, bool) {
+    if routes == 12 && route == 8 && !held && result.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+        (route, true)
+    } else {
+        ((route + 1) % routes, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -26,6 +38,28 @@ mod tests {
         assert_eq!(peer(8, 2, 2), 3);
         for local in 0..3 {
             assert_eq!((8..12).map(|r| peer(r, 2, 2)).find(|&p| p != local), Some(3));
+        }
+    }
+
+    #[test]
+    fn stale_before_dial_preserves_one_collector_turn_only() {
+        let stale = Err(std::io::ErrorKind::WouldBlock.into());
+        for stage in [1, 2] {
+            let (next, held) = after_check(8, 12, false, &stale);
+            assert!(held);
+            assert_eq!(peer(next, 2, stage), collector(2, stage).unwrap());
+            assert_eq!(after_check(next, 12, held, &stale), (9, false));
+            assert_eq!(after_check(next, 12, held, &Ok(())), (9, false));
+        }
+        for routes in [8, 12] {
+            for route in 0..routes {
+                let rotate = ((route + 1) % routes, false);
+                assert_eq!(after_check(route, routes, false, &Ok(())), rotate);
+                assert_eq!(after_check(route, routes, false, &Err(std::io::ErrorKind::InvalidData.into())), rotate);
+                if route != 8 {
+                    assert_eq!(after_check(route, routes, false, &stale), rotate);
+                }
+            }
         }
     }
 
