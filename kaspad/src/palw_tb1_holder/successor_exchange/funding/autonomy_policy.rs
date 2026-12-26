@@ -5,6 +5,7 @@ mod change;
 #[path = "income.rs"]
 mod income;
 mod continuation;
+mod cycle;
 mod group;
 #[path = "reservation_limits.rs"]
 mod reservation_limits;
@@ -597,6 +598,8 @@ pub(super) fn priced_reservation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod cycle_recovery;
 
     fn fixture() -> (Config, ml_dsa_87::MLDSA87KeyPair, AutonomousOperationPolicyV1) {
         let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());

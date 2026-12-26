@@ -368,3 +368,6 @@ mod purpose_tests{
         assert!(read_review_permit(root.path(),&base,id,&key.verification_key).is_err());
     }
 }
+
+#[cfg(test)]
+mod recovery_tests;

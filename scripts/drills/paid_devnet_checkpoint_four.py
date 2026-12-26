@@ -23,11 +23,16 @@ from misaka_wrpc_json import WsRpc, WsRpcError
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
 from protected_claim_observation import require
+from testnet12_role_recovery import node_stack_prefix
 
 
 def digest(path):
+    # System Python on macOS may predate hashlib.file_digest.
+    sha = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def save(path, value):
@@ -182,6 +187,51 @@ def check_before_pq(conn, tip):
     return errors
 
 
+def node_argv(node, profile, store, ports, index, all_archival, miner=None):
+    names = ("listen", "rpclisten-json", "rpclisten-borsh", "rpclisten", "evm-rpc-listen")
+    argv = [str(node), "--paid-devnet-node", *profile, "--devnet", "--nodnsseed", "--disable-upnp",
+            "--nologfiles", "--outpeers=0", "--async-threads=2", "--ram-scale=0.25", "--utxoindex",
+            f"--appdir={store}/db", *(f"--{n}=127.0.0.1:{p}" for n, p in zip(names, ports))]
+    if all_archival or index % 2 == 0:
+        argv.append("--archival")
+    if index:
+        argv.append("--unsaferpc")  # loopback addPeer only, never an external listener
+    if miner is not None:
+        require(index == 0, "unexpected heartbeat producer")
+        argv.append("--palw-heartbeat-miner-address=" + miner)
+    return argv
+
+
+def archival_observation(peer, genesis):
+    reply = peer.call("getPalwFenceSchedule", {"view": "pruned-storage", "key": ""})
+    require(reply.get("available") is True and reply.get("found") is True, "missing native storage view")
+    doc = json.loads(reply["viewJson"])
+    require(type(doc) is dict and type(doc.get("version")) is int and doc["version"] == 1
+            and doc.get("kind") == "palwPrunedStorage" and doc.get("isArchival") is True
+            and doc.get("utxoIndex") is True and doc.get("pruningPoint") == genesis,
+            "expected indexed archival node at genesis pruning point")
+    return doc
+
+
+def archival_stores(stores):
+    """Match the four distinct RocksDB identities required by GC2 bootstrap."""
+    require(len(stores) == 4, "expected four independent stores")
+    seen = set()
+    result = []
+    for store in stores:
+        base = store.resolve(strict=True)
+        directory = base / "db/misaka-devnet-1/datadir/consensus"
+        files = list(directory.glob("consensus-*/IDENTITY"))
+        require(len(files) == 1 and files[0].is_file() and files[0].resolve(strict=True) == files[0],
+                "expected one canonical native consensus database")
+        with files[0].open("rb") as stream:
+            identity = stream.read(257)
+        require(0 < len(identity) <= 256 and identity not in seen, "missing or duplicate RocksDB identity")
+        seen.add(identity)
+        result.append(dict(consensusDb=str(files[0].parent), identitySha256=hashlib.sha256(identity).hexdigest()))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True, help="new directory outside checkout")
@@ -190,7 +240,10 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
                         help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
-    parser.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
+    mode.add_argument("--all-archival", action="store_true",
+                      help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
@@ -209,6 +262,7 @@ def main():
             for port in group:
                 stack.enter_context(socket.socket()).bind(("127.0.0.1", port))
     os.umask(0o077)
+    prefix = node_stack_prefix()
     home.mkdir(mode=0o700)
     env = dict(HOME=str(home), PATH=os.defpath, RUST_MIN_STACK="67108864", RAYON_NUM_THREADS="2", RUST_BACKTRACE="1")
     require(args.commit in subprocess.check_output([cli, "--version"], cwd=home, env=env,
@@ -247,7 +301,7 @@ def main():
                 and all(base[k] == manifest[k] for k in ("network","genesis","manifestSha256","utxoCommitment","build"))
                 and all(base[k] != manifest[k] for k in ("consensusParamsId", "consensusScheduleId")),
                 "Falcon trial changed genesis or missed a consensus binding")
-    save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli)))
+    save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli), nodeStackPrefix=prefix))
     if args.reopen_falcon:
         require(all(original[k] == manifest[k] for k in ("genesis", "manifestSha256", "consensusParamsId",
                     "consensusScheduleId", "falconTrial", "premineTxid", "utxoCommitment")), "incompatible prior Falcon trial")
@@ -263,20 +317,11 @@ def main():
         space(home)
         require(i not in active and (i == 0 or not mine), "unexpected node or miner")
         requested.discard(i)
-        names = ("listen", "rpclisten-json", "rpclisten-borsh", "rpclisten", "evm-rpc-listen")
-        argv = [str(node), "--paid-devnet-node", *profile, "--devnet", "--nodnsseed", "--disable-upnp",
-                "--nologfiles", "--outpeers=0", "--async-threads=2", "--ram-scale=0.25", "--utxoindex",
-                f"--appdir={stores[i]}/db", *(f"--{n}=127.0.0.1:{p}" for n,p in zip(names, ports[i]))]
-        if i % 2 == 0:
-            argv.append("--archival")
-        if i:
-            argv.append("--unsaferpc")  # loopback addPeer only, never an external listener
-        if mine:
-            argv.append("--palw-heartbeat-miner-address="+address)
+        argv = node_argv(node, profile, stores[i], ports[i], i, args.all_archival, address if mine else None)
         log = stores[i] / f"{time.time_ns()}.log"
         save(log.with_suffix(".json"), argv)
         with log.open("x") as stream:
-            active[i] = subprocess.Popen(argv, cwd=stores[i], env=env, start_new_session=True,
+            active[i] = subprocess.Popen([*prefix, *argv], cwd=stores[i], env=env, start_new_session=True,
                                          stdout=stream, stderr=subprocess.STDOUT)
 
     def stop(indices):
@@ -306,8 +351,11 @@ def main():
                 peer.call("addPeer", dict(peerAddress=dict(ip="127.0.0.1", port=ports[0][0]), isPermanent=True))
                 requested.add(i)
             connected = [p["id"] for p in peer.call("getConnectedPeerInfo")["peerInfo"]]
-            return dict(peer=info["p2pId"], links=connected, synced=info["isSynced"],
-                        sink=peer.call("getBlockDagInfo")["sink"])
+            row = dict(peer=info["p2pId"], links=connected, synced=info["isSynced"],
+                       sink=peer.call("getBlockDagInfo")["sink"])
+            if args.all_archival and row["synced"]:
+                row["storage"] = archival_observation(peer, manifest["genesis"])
+            return row
 
     def converge(name):
         until = time.monotonic()+args.timeout
@@ -326,14 +374,19 @@ def main():
                         and all(r["links"] == [ids[0]] for r in rows[1:])
                         and sink != manifest["genesis"] and all(r["synced"] and r["sink"] == sink for r in rows)):
                     save(home / f"{name}.json", rows)
-                    return sink
+                    return sink, rows
                 time.sleep(.5)
         raise TimeoutError(name)
 
     def sample(name):
-        block = converge(name)
+        block, observed = converge(name)
         with ExitStack() as stack:
             rows = checkpoint([stack.enter_context(closing(connect(i))) for i in range(4)], block, manifest, address)
+        if args.all_archival:
+            require(len(rows["nodes"]) == len(observed) == 4, "expected four archival observations")
+            for pos, (entry, status_row) in enumerate(zip(rows["nodes"], observed), 1):
+                require(entry["peer"] == status_row["peer"], "peer changed after archival observation")
+                entry.update(node=pos, storage=status_row["storage"])
         if args.falcon_terms:
             def inspect(i):
                 command = [cli, "--network", "devnet-1", "--output", "json", "--rpc", f"127.0.0.1:{ports[i][2]}",
@@ -368,15 +421,22 @@ def main():
         stop([0])
         start(0)
         before = sample("stopped-mining")
-        stop([2,3])
-        start(2)
-        start(3)
-        check_reopen(before, sample("reopened"))
+        followers = [1, 2, 3] if args.all_archival else [2, 3]
+        stop(followers)
+        for i in followers:
+            start(i)
+        after = sample("reopened")
+        check_reopen(before, after)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         stop(list(active))
-    print(json.dumps(dict(scope="short history, no paid claim, no market, no pruning point crossed",
-                          checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])))
+    report = dict(scope="short history, no paid claim, no market, no pruning point crossed",
+                  checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
+    if args.all_archival:
+        report["reopenedStorage"] = [dict(node=row["node"], peer=row["peer"], storage=row["storage"], **database)
+                                     for row, database in zip(after["nodes"], archival_stores(stores))]
+        save(home / "archival-stores.json", report["reopenedStorage"])
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

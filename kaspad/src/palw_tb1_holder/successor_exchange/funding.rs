@@ -1024,75 +1024,18 @@ impl Exchange {
         let authorized=if review{&fees.minimal_randomness_policies}else{&fees.resident_policies};
         if !authorized.contains(&worker_policy){return Ok(None)}
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("resident funding lacks explicit signed monetary authority"))?;
-        let action = action_id(config.params.genesis.hash, worker_policy, &format!("resident-{}", packet.action))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, PacketCost::single(&packet.payload, fees.cap), &|point| spent(point) || worker.protects_job_source(point))? else {
-            return Ok(None);
-        };
-        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
-            config,
-            &fees.payer.verification_key,
-            point,
-            &entry,
-            packet.payload.clone(),
-            fees.cap,
-        )
-        .map_err(io::Error::other)?;
-        let binding = borsh::to_vec(&(
-            b"MISAKA/resident-funded-packet/v1".as_slice(),
-            config.params.genesis.hash,
-            config.params.consensus_params_id(),
-            config.params.consensus_schedule_id(),
-            worker_policy,
-            packet.action,
-            &packet,
-            point,
-            &entry,
-            fees.cap,
-            prepared.unsigned_transaction(),
-        ))?;
-        let record = autonomy_policy::reservation(
-            action,
-            &binding,
-            &[(point, entry.clone())],
-            source_class,
-            &prepared,
-            tip,
-            epoch,
-            native.get_virtual_daa_score(),
-        )?;
-        policy.reserve(&self.root, config, record)?;
-        let tx = action_journal::sign_reserved(
-            &self.root,
-            action,
-            &binding,
-            &format!("resident-funded-{action}.borsh"),
-            &prepared,
-            &fees.payer,
+        policy.fund_cycle_packet(
+            &self.root, native, config, tip, epoch, worker_policy, &packet, &fees.payer, fees.cap,
+            &|point| spent(point) || worker.protects_job_source(point),
             || {
-                handover_votes::current(native, tip, epoch)?;
-                if spent(point)
-                    || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
-                    || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
-                    || packet_disposition(
-                        native,
-                        &config.params,
-                        tip,
-                        epoch,
-                        packet.lease,
-                        packet.sequence,
-                        packet.round,
-                        holder,
-                        &packet.payload,
-                    )? != PacketDispositionV1::Ready
-                {
+                if packet_disposition(
+                    native, &config.params, tip, epoch, packet.lease, packet.sequence, packet.round, holder, &packet.payload,
+                )? != PacketDispositionV1::Ready {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                handover_votes::current(native, tip, epoch)
+                Ok(())
             },
-        )?;
-        handover_votes::current(native, tip, epoch)?;
-        policy.note_signed_change(&self.root, action, &tx)?;
-        Ok(Some(tx))
+        )
     }
 
     pub(in crate::palw_tb1_holder) fn require_operation_policy(
