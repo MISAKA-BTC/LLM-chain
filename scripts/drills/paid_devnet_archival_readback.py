@@ -62,6 +62,18 @@ def verify(manifest, phases, snapshots, stores):
     check_reopen(snapshots["stopped-mining"], snapshots["reopened"])
 
 
+def verify_native_profile(home, manifest, read):
+    data = read_public(home, "paid-native-pq.json", 16384)
+    settings = json.loads(data)
+    activation = unsigned(settings["activation_daa"])
+    base = read("base-manifest")
+    expected = native_pq.settings_for(base, activation, settings["recovery_roster"])
+    require(settings == expected and unsigned(settings["version"]) == unsigned(settings["recovery_generation"]) == 1,
+            "wrong native trial settings")
+    native_pq.verify_summary(base, manifest, activation, hashlib.sha256(data).hexdigest())
+    return activation
+
+
 def readback(home):
     def read(name):
         return json.loads(read_public(home, name + ".json", 1 << 20))
@@ -83,14 +95,7 @@ def readback(home):
     extra = {}
     if "nativePqTrial" in manifest or (home / "paid-native-pq.json").exists():
         require(pinned, "missing native trial shutdown identities")
-        data = read_public(home, "paid-native-pq.json", 16384)
-        settings = json.loads(data)
-        activation = unsigned(settings["activation_daa"])
-        base = read("base-manifest")
-        expected = native_pq.settings_for(base, activation, settings["recovery_roster"])
-        require(settings == expected and unsigned(settings["version"]) == unsigned(settings["recovery_generation"]) == 1,
-                "wrong native trial settings")
-        native_pq.verify_summary(base, manifest, activation, hashlib.sha256(data).hexdigest())
+        activation = verify_native_profile(home, manifest, read)
         if (home/"crossing").exists():
             from paid_native_pq_history import verify_history
             extra["isolatedNativeCrossing"] = verify_history(home, manifest, phases, snapshots, read, verify_phase)

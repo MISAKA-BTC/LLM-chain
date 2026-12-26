@@ -133,22 +133,7 @@ def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None
     clock = progress.decode(read_public(home, "crossing/clock", 1024))
     require(clock == dict(version=1, genesis=manifest["genesis"], timestampMs=events[-1]["requestedMs"]),
             "retained clock differs")
-    for i in range(1, 5):
-        logs = sorted(p for p in (home/f"node-{i}").glob("*.log") if p.stem.isdecimal())
-        require(len(logs) == (1 if interrupted else 2), "wrong number of native sessions")
-        sessions = [(logs[0], events[0]["requestedMs"], ticks)]
-        if not interrupted:
-            sessions.append((logs[1], clock["timestampMs"], []))
-        for log, start, expected in sessions:
-            lines = read_public(home, log.relative_to(home), 64 << 20).splitlines()
-            starts = [int(match[1]) for line in lines if (match := progress.START.fullmatch(line))]
-            acks = []
-            for line in lines:
-                if b"[private-historical-clock]" in line:
-                    match = progress.ACK.fullmatch(line)
-                    require(match and int(match[2]) >= int(match[1]), "invalid native clock acknowledgement")
-                    acks.append(int(match[1]))
-            require(starts == [start] and acks == expected, "live clock history differs")
+    verify_clock_logs(home, events[0]["requestedMs"], clock["timestampMs"], ticks, interrupted)
     if interrupted:
         anchor = read(f"boundary-{len(points)-1:03d}-checkpoint")
         money = anchor["money"]
@@ -200,3 +185,22 @@ def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None
     elif prior:
         report["interruptedPrefix"] = {k: v for k,v in prior.items() if k not in ("checkpoint", "terminal")}
     return report
+
+
+def verify_clock_logs(home, start_ms, stop_ms, ticks, interrupted=False):
+    for i in range(1, 5):
+        logs = sorted(p for p in (home/f"node-{i}").glob("*.log") if p.stem.isdecimal())
+        require(len(logs) == (1 if interrupted else 2), "wrong number of native sessions")
+        sessions = [(logs[0], start_ms, ticks)]
+        if not interrupted:
+            sessions.append((logs[1], stop_ms, []))
+        for log, start, expected in sessions:
+            lines = read_public(home, log.relative_to(home), 64 << 20).splitlines()
+            starts = [int(match[1]) for line in lines if (match := progress.START.fullmatch(line))]
+            acks = []
+            for line in lines:
+                if b"[private-historical-clock]" in line:
+                    match = progress.ACK.fullmatch(line)
+                    require(match and int(match[2]) >= int(match[1]), "invalid native clock acknowledgement")
+                    acks.append(int(match[1]))
+            require(starts == [start] and acks == expected, "live clock history differs")
