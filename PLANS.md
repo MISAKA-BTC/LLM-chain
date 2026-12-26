@@ -7043,3 +7043,8 @@ a80008af22 の独立回と b38af94906 の初回1件の実行・証跡を統合�
 
 - a8144cc6ac の通常版EVM合同回帰で合意154件、kaspad 14件合格。隔離版4実行物のSHA256、node・CLIの埋め込み版を確認。証跡は resume9/tb1-progress/native-g1/{joint,isolated}-a8144cc6ac。完了した合同試験専用の2実行物を整理し、空き25,683,075,072 B。記録は resume9/retry20/test-cleanup.jsonl。
 - 1会期限定の承認を driver/continuity17/trial.py、専用scope、ネイティブ版と固定し、旧親と旧scopeは対象外とする。開始前の限定10試験合格。新規のanchor17、genesis、署名記録と独立した資金で起動し、選択履歴上の第2世代ROLE公開、6交代と後継開始、G14、復元を追跡する。今回の承認だけでは公開Fence発効や公開4台Final達成と判定しない。
+
+### 2026-12-26 T12-EDGE-316 公開用候補（未発効）
+
+- first13 の初回Final保存点 SHA256 611a252127e15afdab808d341af245114d286f16781ddb03edcd923be3b8a97e を再照合。ノード cada652405、隔離専用。continuity18 の a8144cc6ac は別会期で第5世代予約まで到達し、Blue 3045・DAA 1522 で未準備時の固定Blue誤判定により停止。8台正常終了、通し合格に数えない。証跡 ../continuity18/isolated-316-a814/{runtime,paid-worker-runtime}。
+- 入口は scripts/ops/testnet12_tb1_edge_fence.py、公開4台の同一前版・選択点から＋20。テンプレート、初回ROLE、後継、役務予約、署名前の選択時計、元DAA期限を照合する。公開側の未使用枠・UTXO・委任・容量・収録・再起動と同期間の同値検査は別の実証を要する。発効後は実受理された初回の有償JobからG14承認・Finalを同一Claimで公開4台照合。QF1保留を維持。試験ログと対象commitは ../evidence/resume9/public-final55/ に保存する。

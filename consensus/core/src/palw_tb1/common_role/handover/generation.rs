@@ -46,7 +46,7 @@ pub struct Rules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub edge_commitments: Option<[Hash64; 3]>,
-    /// Isolated opt-in only. No positional policy is inferred for historical jobs.
+    /// Signed opt-in only. No positional policy is inferred for historical jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[borsh(skip)]
     pub follow_plan: Option<FollowPlan>,
@@ -167,8 +167,12 @@ impl Rules {
         let public = prior.is_palw_testnet12_genesis()
             && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
         // Public adoption is deliberately separate from contract preflight.
-        // A private build cannot opt the public genesis into selected edges.
-        let allowed = if public { self.close_clock() == CloseClock::FixedBlue } else { self.isolated_predecessor(prior) };
+        // Both builds enforce the same pinned public descriptor.
+        let allowed = if public {
+            self.close_clock() == CloseClock::FixedBlue || self.public_edge_contract(prior)
+        } else {
+            self.isolated_predecessor(prior)
+        };
         allowed && self.preflight_contract(prior).is_some()
     }
 
@@ -221,11 +225,36 @@ impl Rules {
             && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
     }
 
-    /// Ordinary paid devnets deliberately have no GC2 profile. Use the
-    /// predecessor's fixed ordinary supply only for a valid, active, opt-in
-    /// generation on that same private genesis. Never enable GC2 here.
+    /// Exact T12 successor contract. The embedded template has no usable
+    /// activation. Each real activation is independently committed by id().
+    pub(crate) fn public_edge_contract(&self, params: &Params) -> bool {
+        static TEMPLATE: std::sync::OnceLock<Option<Rules>> = std::sync::OnceLock::new();
+        let template = TEMPLATE.get_or_init(|| serde_json::from_slice(
+            include_bytes!("../../common_rebootstrap/g1/edge316.json")
+        ).ok());
+        params.is_palw_testnet12_genesis()
+            && self.activation_daa > 33_520
+            && self.activation_daa.checked_add(7 * 316 + 144).is_some_and(|last| last < u64::MAX)
+            && template.as_ref().is_some_and(|t| t.activation_daa == 0 && *self == Self { activation_daa: self.activation_daa, ..*t })
+            && params.palw_mad2_first.is_some_and(|s| s.activation_daa == 32_101)
+            && params.palw_fast_final600.is_none()
+            && params.isolated_gc2_profile().is_none()
+            && params.palw_common_admission_active_at(self.activation_daa)
+            && params.palw_tb1_stage_capacity_policy().is_some_and(|p| {
+                p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+                    && p.reserves_generation_booking(3246, true, true, 12680)
+            })
+    }
+
+    /// Shared ordinary supply is available only on an installed, active
+    /// opt-in contract. Never infer GC2 or grant a public genesis private access.
+    pub fn public_edge_active_at(params: &Params, daa: u64) -> bool {
+        Self::edge_profile_at(params, daa).is_some_and(|r| r.matches_context(params) && r.public_edge_contract(params))
+    }
+
     pub(crate) fn ordinary_edge_supply_at(params: &Params, daa: u64) -> bool {
-        Self::edge_profile_at(params, daa).is_some_and(|rules| rules.matches_context(params) && rules.isolated_predecessor(params))
+        Self::public_edge_active_at(params, daa)
+            || Self::edge_profile_at(params, daa).is_some_and(|rules| rules.matches_context(params) && rules.isolated_predecessor(params))
     }
 
     pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {

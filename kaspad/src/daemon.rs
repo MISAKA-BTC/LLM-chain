@@ -517,7 +517,7 @@ pub fn inspect_network(args: &Args) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "format": "palw-network-v1",
         "diagnosticOnly": true,
-        "commit": kaspa_utils::git::hash_str(),
+        "commit": revision::hash_str(),
         "privateIntegration": cfg!(feature = "private-integration-config"),
         "privateClock": cfg!(feature = "private-integration-clock"),
         "network": p.network_name(),

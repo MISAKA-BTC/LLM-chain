@@ -132,7 +132,7 @@ def funding(requirements,confirmed,views,protected,aux):
     return cfg,bindings
 
 
-def selectors(committee,cut,proposal,aux):
+def selectors(committee,cut,proposal,aux,*,selected_edges=False):
     """Use current selected cohort, never the earliest recovery or a predicted successor ID."""
     cur=committee['currentGeneration']
     duty,authority=cur['assignment'],cur['authority']
@@ -144,8 +144,10 @@ def selectors(committee,cut,proposal,aux):
             and committee['selectedTip']==cut['sink'] and committee['selectedTipBlueScore']==cut['blue']
             and committee['nowDaa']==cut['daa'] and digest64(cut['sink'])
             and aux[b'TB1COA01'+bytes.fromhex(duty)].hex()==authority, 'wrong selected generation or authority')
-    require(integer(cut['blue'],'selected Blue',1)<integer(window['freezeBlue'],'EXEC Blue',1)
-            ==rounds['EXEC']['vssAndFreezeBlue'][5]
+    blue = integer(cut['blue'],'selected Blue',1)
+    floor = integer(window['freezeBlue'],'EXEC Blue',1)
+    require((blue < floor or (selected_edges and cur['generation'] > 1))
+            and floor == rounds['EXEC']['vssAndFreezeBlue'][5]
             and integer(cut['daa'],'selected DAA',1)<=integer(cut['virtual'],'virtual DAA',1)
             <integer(window['releaseFromDaa'],'release',1)==rounds['EXEC']['releaseFromDaa']
             and cur['roleDeadlineExclusiveDaa']==rounds['ROLE']['deadlineExclusiveDaa'],
@@ -240,8 +242,11 @@ def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clo
     current=committee['currentGeneration']
     from .first_window import enabled, initial
     first=enabled(plan)
-    ass=selectors(committee,cut,proposal,aux)
     meta=native['tb1Generation']
+    rules=meta['rules']
+    selected_edges=(not first and rules.get('edge_commitments') is not None
+                    and rules.get('receipt_calendar') is True and generation_rule_id(rules)==meta['id'])
+    ass=selectors(committee,cut,proposal,aux,selected_edges=selected_edges)
     if first:
         require(predecessor is None and digest64(initial(native,committee,proposal,cut)),
                 'initial Joint Ready required')

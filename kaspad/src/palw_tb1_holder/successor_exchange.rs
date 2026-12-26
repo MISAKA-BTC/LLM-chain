@@ -356,7 +356,9 @@ impl Exchange {
             ready_cuts: [[None; 4]; 3],
             release_journals: SuccessorReleaseJournals::default(),
             common_journals: misaka_palw_remote::tb1_exposure::successor_dealer::common::release::CommonRoleJournals::new(
-                params.is_paid_devnet() && params.palw_tb1_generation.is_some()),
+                (params.is_paid_devnet() && params.palw_tb1_generation.is_some())
+                    || params.palw_tb1_generation.is_some_and(|r|
+                        kaspa_consensus_core::palw_tb1::common_role::handover::generation::Rules::public_edge_active_at(params, r.activation_daa))),
             released: [None; 3],
         }))
     }
