@@ -1,6 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod ingress;
 mod route_progress;
 mod edge_review;
 mod selected_close;
@@ -759,7 +760,7 @@ impl Exchange {
         }
         if ingress_turn == IngressTurn::Early {
             PollTiming::mark(timing, "early-ingress");
-            match self.ingress_turns.accept_early(self.listener.accept())? {
+            match self.ingress_turns.accept_early(ingress::accept(&self.listener))? {
                 Some((socket, _)) => {
                     let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
                     let mut header = [0; 4];
@@ -1048,13 +1049,13 @@ impl Exchange {
         PollTiming::mark(timing, "common-route-selection");
         let mut socket = None;
         let mut can_accept = incoming.is_none();
-        // Try the nonblocking listener at most once after local work. An
+        // Try one bounded drain after local work. An
         // accepted connection uses the sole exchange slot even on failure.
         let mut accept = |next| -> io::Result<bool> {
             if !ingress_turn.accept_after_local(next) || !std::mem::take(&mut can_accept) {
                 return Ok(false);
             }
-            match self.listener.accept() {
+            match ingress::accept(&self.listener) {
                 Ok((s, _)) => { socket = Some(s); Ok(true) }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
                 Err(e) => Err(e),
