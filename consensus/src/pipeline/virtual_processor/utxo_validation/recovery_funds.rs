@@ -1,6 +1,7 @@
 //! Private direct-acceptance funding. A valid signature, an address match
 //! or an ordinary settlement exception alone cannot release an obligation.
 use super::*;
+pub(super) mod preflight;
 use kaspa_consensus_core::{config::params::Params, pq_accounts::native::recovery_fee::transport_v2::Block as RecoveryBlock};
 use std::collections::HashSet;
 
@@ -24,18 +25,19 @@ pub(crate) struct RecoveryFunds<'a> {
 impl<'a> RecoveryFunds<'a> {
     pub(in crate::pipeline::virtual_processor::utxo_validation) fn from_prefix(
         ctx: &'a UtxoProcessingContext<'_>,
-        header: &Header,
+        accepting: BlockHash,
+        daa: u64,
         parent: &'a impl UtxoView,
         dns: &'a ActiveBondView,
         rewards: Option<&'a market_exit::ExitGate>,
     ) -> Self {
         Self {
             parent: ctx.selected_parent(),
-            accepting: header.hash,
+            accepting,
             coins: Box::new(parent.compose(&ctx.mergeset_diff)),
             filter: BondSpendFilter::rooted(
                 Some(dns),
-                header.daa_score,
+                daa,
                 &ctx.palw_v2_locked_bonds,
                 &ctx.palw_v2_bond_burns,
                 &ctx.palw_escrow_locks,
@@ -51,26 +53,33 @@ impl<'a> RecoveryFunds<'a> {
     }
 
     pub(crate) fn check(&self, params: &Params, block: &RecoveryBlock<'_>, tx: &Transaction, entries: &[UtxoEntry]) -> TxResult<()> {
+        if self.parent != block.selected.parent() || self.accepting != block.block || self.filter.daa_score != block.accepting_daa {
+            return Err(TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
+                "isolated recovery funds",
+                "wrong accepting context",
+            )));
+        }
+        self.inputs(params, tx, Some(entries))
+    }
+
+    fn inputs(&self, params: &Params, tx: &Transaction, entries: Option<&[UtxoEntry]>) -> TxResult<()> {
         let filter = self.filter;
         let unavailable = || {
             TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
                 "isolated recovery funds",
-                "wrong accepting context or incomplete native obligations",
+                "incomplete native obligations",
             ))
         };
         let coinbase = self.coinbase.ok_or_else(unavailable)?;
         if self.funding_point != Some((self.parent, self.accepting, filter.daa_score))
-            || self.parent != block.selected.parent()
-            || self.accepting != block.block
-            || filter.daa_score != block.accepting_daa
             || filter.escrow.is_some_and(|locks| locks.assignment_invalid)
         {
             return Err(unavailable());
         }
-        if entries.len() != tx.inputs.len() {
+        if entries.is_some_and(|rows| rows.len() != tx.inputs.len()) {
             return Err(TxRuleError::MissingTxOutpoints);
         }
-        let profile = params.palw_tx_profile_at(block.accepting_daa);
+        let profile = params.palw_tx_profile_at(filter.daa_score);
         let lock = profile.and_then(|p| p.external_lock).map(|p| p.escrow_script());
         let payout = profile.and_then(|p| p.external_payout).map(|p| p.escrow_script());
         let reserved_script =
@@ -78,10 +87,10 @@ impl<'a> RecoveryFunds<'a> {
         if tx.outputs.iter().any(|output| reserved_script(&output.script_public_key)) {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
-        for (index, (input, entry)) in tx.inputs.iter().zip(entries).enumerate() {
+        for (index, input) in tx.inputs.iter().enumerate() {
             let point = &input.previous_outpoint;
             let coin = self.coins.get(point).ok_or(TxRuleError::MissingTxOutpoints)?;
-            if coin != *entry {
+            if entries.is_some_and(|rows| coin != rows[index]) {
                 return Err(TxRuleError::PqInputUnauthorized(index));
             }
             if filter.locks(point) {
@@ -143,7 +152,7 @@ impl FundingFixture {
     }
 
     pub(crate) fn at<'a>(&'a self, parent: &'a impl UtxoView) -> RecoveryFunds<'a> {
-        RecoveryFunds::from_prefix(&self.ctx, &self.header, parent, &self.dns, None)
+        RecoveryFunds::from_prefix(&self.ctx, self.header.hash, self.header.daa_score, parent, &self.dns, None)
     }
     pub(crate) fn lock(&mut self, point: TransactionOutpoint) {
         self.ctx.palw_v2_locked_bonds.insert(point);
@@ -163,7 +172,10 @@ impl FundingFixture {
         let point = tx.tx.inputs[1].previous_outpoint;
         let check = |f: &Self| f.at(coins).check(params, block, tx.tx, &tx.entries);
         assert!(check(self).is_ok());
+        let project = |f: &Self, expected| preflight::check_projection(params, tx.tx, &f.at(coins), expected);
+        project(self, Some(true));
         let saved = self.ctx.recovery_funding_point.take();
+        project(self, None);
         assert!(matches!(check(self), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
         self.ctx.recovery_funding_point = saved;
         let ids = std::mem::take(&mut self.ctx.accepted_tx_ids);
@@ -212,15 +224,18 @@ impl FundingFixture {
         assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
         self.ctx.palw_v2_bond_burns.clear();
         self.ctx.gc2_declared_principal.insert(point);
+        project(self, Some(false));
         assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
         self.ctx.gc2_declared_principal.clear();
         self.ctx.palw_escrow_locks.provisional.insert(point);
+        project(self, Some(false));
         assert!(matches!(check(self),Err(TxRuleError::SpendsLockedPalwEscrow(id)) if id==point));
         self.ctx.palw_escrow_locks.provisional.clear();
         self.ctx.palw_escrow_locks.assignment_invalid = true;
         assert!(matches!(check(self), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
         self.ctx.palw_escrow_locks.assignment_invalid = false;
         self.ctx.mergeset_diff.remove.insert(point, tx.entries[1].clone());
+        project(self, Some(false));
         assert!(matches!(check(self), Err(TxRuleError::MissingTxOutpoints)));
         self.ctx.mergeset_diff.remove.clear();
         self.header.daa_score += 1;

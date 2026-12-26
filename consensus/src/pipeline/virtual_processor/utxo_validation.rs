@@ -82,6 +82,7 @@ use smallvec::SmallVec;
 use std::iter::once;
 
 mod gc2_stage;
+mod bond_declarations;
 mod market_exit;
 #[cfg(feature = "private-integration-config")]
 pub(crate) mod recovery_funds;
@@ -928,7 +929,7 @@ type CheckedSpends<'a> = SmallVec<[(ValidatedTransaction<'a>, u32); 2]>;
 /// funds here. Refund slots, burn and fees consume the ordered result.
 fn ordered_body<'a, A: Send>(
     txs: &'a [Transaction],
-    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+    validate: impl Fn(usize, &'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
     init: impl Fn() -> A + Sync,
     add: impl Fn(&mut A, &ValidatedTransaction<'a>) + Sync,
     combine: impl Fn(&mut A, A) + Sync,
@@ -939,7 +940,7 @@ fn ordered_body<'a, A: Send>(
     for (window, chunk) in txs.get(1..).unwrap_or_default().chunks(WINDOW).enumerate() {
         let offset = 1 + window * WINDOW;
         let mut part = chunk.par_iter().enumerate().fold(empty, |mut acc, (index, tx)| {
-            if let Some(valid) = validate(tx) {
+            if let Some(valid) = validate(offset + index, tx) {
                 add(&mut acc.1, &valid);
                 acc.0.push((valid, (offset + index) as u32));
             }
@@ -967,7 +968,7 @@ fn ordered_spends<'a>(
     txs: &'a [Transaction],
     daa: u64,
     scheme: kaspa_muhash::MuHashScheme,
-    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+    validate: impl Fn(usize, &'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
 ) -> (CheckedSpends<'a>, MuHash) {
     ordered_body(
         txs, validate, || MuHash::new_with_scheme(scheme),
@@ -1472,7 +1473,7 @@ impl VirtualStateProcessor {
         }
         let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
-        let selected_parent_transactions = self.block_transactions_store.get(ctx.selected_parent()).unwrap();
+        let selected_parent_transactions = self.funding_body(ctx.selected_parent())?;
         let validated_coinbase = ValidatedTransaction::new_coinbase(&selected_parent_transactions[0]);
 
         ctx.mergeset_diff.add_transaction(&validated_coinbase, pov_daa_score).unwrap();
@@ -1483,11 +1484,7 @@ impl VirtualStateProcessor {
         // Lane accept-order: the order this block applies its mergeset in — the consensus order, made
         // parents-first past `palw_lane_accept_parents_first` at this block's DAA score. Read once, and
         // by both loops below, so the gate view and the acceptance walk see one order.
-        let acceptance_order = if let Some(order) = ctx.gc2_order() {
-            order.blocks().iter().skip(1).copied().collect::<Vec<_>>()
-        } else {
-            self.acceptance_ordered_mergeset_without_selected_parent(&ctx.ghostdag_data, pov_daa_score)
-        };
+        let acceptance_order = self.funding_order(ctx, pov_daa_score);
 
         // kaspa-pq (ADR-0016 §D.2, bond spend-gate mergeset hardening): above the fence, build the
         // POST-ACCEPTANCE bond view the per-tx spend-skip is evaluated against = the selected-parent
@@ -1510,28 +1507,8 @@ impl VirtualStateProcessor {
             .filter(|p| {
                 pov_daa_score >= p.bond_spend_gate_mergeset_activation_daa_score && pov_daa_score >= p.dns_activation_daa_score
             })
-            .map(|_| {
-                let mut view = selected_parent_bond_view.clone();
-                let (min_bond, unbonding_floor) = self.dns_bond_floors();
-                // The SAME raw block-tx set the acceptance loop below iterates (incl. each block's
-                // coinbase, which is inert here: `bond_mutations_from_accepted_txs` only emits Inserts
-                // for DNS-subnetwork StakeBond txs). This is a deliberately distinct, never-persisted
-                // view used ONLY for the gate decision; the authoritative committed bond mutations are
-                // derived from ACCEPTED txs (`dns_bond_mutations_from_acceptance`, processor.rs). The
-                // two must stay superset-consistent (this raw view ⊇ the accepted-tx bond set).
-                let mergeset_txs: Vec<Transaction> = once(ctx.selected_parent())
-                    .chain(acceptance_order.iter().copied())
-                    .flat_map(|b| (*self.block_transactions_store.get(b).unwrap()).clone())
-                    .collect();
-                let inserts: Vec<BondMutation> = // `false`: this call keeps only `Insert` mutations (see the filter below), so the
-                // unbond-authorization fence has nothing to act on here.
-                bond_mutations_from_accepted_txs(&mergeset_txs, pov_daa_score, min_bond, unbonding_floor, false)
-                    .into_iter()
-                    .filter(|m| matches!(m, BondMutation::Insert(..)))
-                    .collect();
-                view.apply(&inserts);
-                view
-            });
+            .map(|_| self.declared_bonds(selected_parent_bond_view, pov_daa_score, &selected_parent_transactions, &acceptance_order, &[]))
+            .transpose()?;
 
         // ADR-0125: a round block without its permit contributes its coinbase (which carries its
         // payload, read below for the reward row) and nothing else — its transactions are never
@@ -1541,10 +1518,11 @@ impl VirtualStateProcessor {
             .as_ref()
             .map(|verdicts| verdicts.round_blocks.difference(&verdicts.permitted).copied().collect())
             .unwrap_or_default();
-        for (i, (merged_block, transactions_owner)) in once((ctx.selected_parent(), selected_parent_transactions))
-            .chain(acceptance_order.iter().copied().map(|b| (b, self.block_transactions_store.get(b).unwrap())))
+        for (i, (merged_block, transactions_owner)) in once((ctx.selected_parent(), Ok(selected_parent_transactions)))
+            .chain(acceptance_order.iter().copied().map(|b| (b, self.funding_body(b))))
             .enumerate()
         {
+            let transactions_owner = transactions_owner?;
             // Keep the original admitted body alive. A round without a permit
             // needs only a borrowed coinbase view, not another owning render.
             let txs = if i != 0 && unpermitted_rounds.contains(&merged_block) {
@@ -1624,8 +1602,16 @@ impl VirtualStateProcessor {
                 tb1_fees: Some(&ctx.tb1_fees), review_fees: &review_fees, case_spends: Some(&case_spends),
                 ..rooted
             });
-            let (mut validated_transactions, mut inner_multiset) =
-                self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter);
+            #[cfg(feature = "private-integration-config")]
+            let recovery = self.recovery_preflight(
+                ctx, selected_parent_utxo_view, selected_parent_bond_view, bond_gate_view.as_ref(), case_source_state,
+                None, merged_block, pov_daa_score, txs, &mut market_exit,
+            )?;
+            let (mut validated_transactions, mut inner_multiset) = self.validate_transactions_with_muhash_in_parallel(
+                txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter,
+                #[cfg(feature = "private-integration-config")]
+                &recovery,
+            );
 
             let mut staged_locks = Vec::new();
             let mut staged_payouts = Vec::new();
@@ -2936,6 +2922,18 @@ impl VirtualStateProcessor {
         let reply = self.verify_header_pruning_point(header, ctx.ghostdag_data.to_compact())?;
         ctx.pruning_sample_from_pov = Some(reply.pruning_sample);
 
+        // A preflight has no authority to replace a signed operation. The
+        // ordinary UTXO lane cannot charge a standalone recovery payment.
+        #[cfg(feature = "private-integration-config")]
+        {
+            let recovery = self.recovery_preflight(
+                ctx, selected_parent_utxo_view, selected_parent_bond_view, None, parent_state, Some(header),
+                header.hash, header.daa_score, txs, &mut None,
+            ).map_err(LocalNativeCapacityUnavailable)?;
+            if recovery.count() != 0 {
+                return Err(InvalidTransactionsInUtxoContext(recovery.count(), txs.len() - 1));
+            }
+        }
         // Verify all transactions are valid in context
         let current_utxo_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
         let registry = self.native_registry(header.daa_score, parent_state).map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
@@ -4467,7 +4465,7 @@ impl VirtualStateProcessor {
             // stays in verify_expected_utxo_state, outside mergeset acceptance.
             ordered_body(
                 txs,
-                |tx| self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, None).ok(),
+                |_, tx| self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, None).ok(),
                 || (), |_, _| {}, |_, _| {},
             ).0.into_vec()
         })
@@ -4475,7 +4473,7 @@ impl VirtualStateProcessor {
 
     /// Same as validate_transactions_in_parallel except during the iteration this will also
     /// calculate the muhash in parallel for valid transactions
-    pub(crate) fn validate_transactions_with_muhash_in_parallel<'a, V: UtxoView + Sync>(
+    fn validate_transactions_with_muhash_in_parallel<'a, V: UtxoView + Sync>(
         &self,
         txs: &'a [Transaction],
         utxo_view: &V,
@@ -4485,10 +4483,15 @@ impl VirtualStateProcessor {
         // kaspa-pq bond spend-gate (mergeset hardening): forwarded to the per-tx check so a mergeset
         // tx spending a non-releasable bond is SKIPPED (not accepted, not muhashed). `None` ⇒ inert.
         bond_filter: Option<BondSpendFilter>,
+        #[cfg(feature = "private-integration-config")] recovery: &recovery_funds::preflight::Checks,
     ) -> (SmallVec<[(ValidatedTransaction<'a>, u32); 2]>, MuHash) {
         let scheme = self.utxo_commitment_scheme_at(pov_daa_score);
         self.thread_pool.install(|| {
-            ordered_spends(txs, pov_daa_score, scheme, |tx| {
+            ordered_spends(txs, pov_daa_score, scheme, |_index, tx| {
+                #[cfg(feature = "private-integration-config")]
+                if !recovery.ordinary(_index) {
+                    return None;
+                }
                 self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, bond_filter).ok()
             })
         })
@@ -5390,10 +5393,10 @@ mod tests {
             let root = reference.finalize();
             for threads in [1, 2, 4] {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-                let (rows, mut hash) = pool.install(|| ordered_spends(&txs, 99, scheme, checked));
+                let (rows, mut hash) = pool.install(|| ordered_spends(&txs, 99, scheme, |_,tx| checked(tx)));
                 assert_eq!(hash.finalize(), root);
                 assert_eq!(summary(&rows), summary(&expected));
-                let (own, ()) = pool.install(|| ordered_body(&txs, checked, || (), |_, _| {}, |_, _| {}));
+                let (own, ()) = pool.install(|| ordered_body(&txs, |_,tx| checked(tx), || (), |_, _| {}, |_, _| {}));
                 assert_eq!(summary(&own), summary(&expected));
             }
         }
