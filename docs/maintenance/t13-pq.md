@@ -11,7 +11,7 @@
 | PQ-I01 | A/lib.rs の verify は通常ML-DSA-87、独立SLH-DSA-SHAKE-256s、両署名を区別。C/pq_accounts.rs の LaunchRules::validate_pins とFの checked_t12_fence | 版付きcodec全消費先の未知suite拒否と旧bytes固定 |
 | PQ-I02 | A/governance_draft.rs の FrozenDecision::transcript・verify_update と EmergencyPlan::verify_freeze。モデル票は C の MAD2 と別目的 | 正規roster両鍵登録から決定の一回取込、競合journal、undo/redo |
 | PQ-I03 | C/pq_accounts/native.rs の digest・verify、A/account.rs の authorizes_spend、A/evm.rs の authorize | Miner、Panel、GC2、BFT、Court、TB1、Marketで選択親の同一policy世代を生成・受付・復元時に再検査 |
-| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover、A/account/recovery_window.rs の State::plan | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
+| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover、A/account/recovery_window/signed.rs の Terms::enroll・Selected::apply | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
 | PQ-I05 | misaka/evm/core/src/pq_assets.rs の reviewed_contracts・eligible・register_for_mode。旧コントラクトの詳細は[ID29](t13-routes-23-33.md) | 旧session、permit、relay、bridge、proxy、EOA、強制入金と未審査コード全経路 |
 | PQ-I06 | wallet/keys/src/kaspa_pq_wasm.rs の fromMnemonic、C/pq_accounts/wallet.rs、scripts/ops/testnet12_pq_prepare.py の capture と同 follow.py の collect | SDK・Wallet・CLI・Studio・監視RPCで同一の登録、交換、失効、復旧、送金 |
 | PQ-I07 | Fの quorum_cost・relay_budget と R/transport_capacity.rs。scripts/ops/testnet12_pq_archive_probe.py | 最大実測、復旧負荷、長履歴、両OSの同一ソース、移行と独立監査 |
@@ -199,7 +199,7 @@ PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
 | 確定 | 実行可能DAAから期限まで両端を含む。再認証後に申請を消費し後継の世代を一度だけ進める | 実行直前、両端、期限後、資格の取り違え、二重確定 |
 | 適用・巻戻し | 処理位置と変更前後の状態を照合。取消・確定後も最後の位置を保存 | 同じ鍵への確定後に別枝の変更で戻す操作、取消後の逆順の再申請、重複適用・巻戻しを拒否 |
 
-`Authority` の試験実装は操作と位置の照合のみ。実際の独立資格・後継鍵所持の署名検証、選択枝の祖先確認、通常支出と鍵変更の排他、限定fee・イベントとの一括保存、再起動・IBD・実ノードのReorgは未接続。旧署名の流用、稼働中のwire・DB・Fenceの変更はない。**P0継続**。証跡は `../evidence/ownerwindow01/`。
+`40f87091d6` 時点の `Authority` の試験実装は操作と位置の照合のみ。実際の独立資格・後継鍵所持の署名検証、選択枝の祖先確認、通常支出と鍵変更の排他、限定fee・イベントとの一括保存、再起動・IBD・実ノードのReorgは未接続。旧署名の流用、稼働中のwire・DB・Fenceの変更はない。**P0継続**。証跡は `../evidence/ownerwindow01/`。
 
 #### 限定手数料の接続前に照合する値
 
@@ -217,3 +217,31 @@ PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
 | Pの申請支払い後に失効 | 8 | 11・22 | 10・18 | 2 | 1 |
 
 接続後は申請認可・費用認可の片方が失敗した時、どちらを先に検査してもUTXO・釣銭・全nonce・申請・世代・索引・徴収額が不変であることを確認する。再編で申請ごと外れた場合は初期行まで逆順に戻す。再受理時はその枝の新しい受理位置で待機幅と元の期限を再検査する。署名journalは巻き戻さない。
+
+### 独立復旧の実署名（PQ-I04・PQ-14の部分確認）
+
+`c45807c80a` の `crypto/pq-auth/src/account/recovery_window/signed.rs` はNative口座1世代の隔離用SLH後継を扱う。RFC-0001 §11.5.1の申請待機に接続した。`AUTH_RECOVER/V1` と通常の支出署名は従来の契約に限定する。以下の署名対象、資格の条件とdomainは今回の隔離用で、公開profileや取引形式に追加していない。
+
+| 段階 | 照合対象 | 隔離試験で使う署名 |
+|---|---|---|
+| 平時の同意 | network、genesis、plan、後継policy、現owner・世代・鍵commitment・AND条件、独立の取消鍵、待機幅、最大期間 | ML-DSA-87と登録SLHの両署名、別のSLH取消鍵の所持署名 |
+| 申請 | 選択状態の登録ID、停止・後継決議、暗号世代と発効DAA、口座世代、申請nonce、期限、新SLH鍵のcommitment | 登録SLHによる本人認可と新鍵所持。取消資格も健全であること |
+| 取消 | 申請ID、申請を受理したブロック・操作順・DAA | 独立の取消鍵。後継停止や本人復旧資格の喪失後も取消可能。共通依存の障害なら停止 |
+| 確定 | 取消と同じ申請・受理位置、元の期限、後継ACTIVEと本人・取消資格を再確認 | 確定専用の新鍵所持と復旧鍵の再署名。申請時の署名は再使用不可 |
+
+各署名のdomainは `MISAKA/isolated/owner-window/` 以下で分離。復旧鍵の確定時再署名、取消鍵の事前所持確認と確定時の健全性確認は本実験での選択。受理前に知り得ない申請の包含先は申請署名に入れず、受理後の操作を元の位置に拘束する。ホストは同一の選択親と受理済み操作から資格・元口座・決議・有効性を取得し、`Selected::apply` で仮状態に適用する。変更記録を外部から順方向へ再使用する入口は設けない。
+
+**P0継続**。実台帳での障害前の登録と復元、鍵の生成元と保管の分離、決議・祖先の選択状態からの取得、手数料・予約・公開イベントとの一括保存、後継口座からの支出、実ノード間での再起動・再編・IBDの確認が残る。
+
+#### 通常搬送に接続する前の確認
+
+`../evidence/ownerproof01/boundary.py` で固定版から各入口と寸法を抽出した。以下は静的確認。既存の通常経路は変更していない。
+
+| 入口 | 固定版での観測と接続条件 | 受入試験 |
+|---|---|---|
+| `consensus/src/pipeline/virtual_processor/processor.rs` の `validate_mempool_transaction_impl` と `processor/template.rs` の `validate_block_template_transaction` | 事前検査時点で原資・世代・資格と申請位置を照合し、候補順に再検証する。事前検査で台帳に書かない | 選択親や先行取消を変更し、古い合格で受理されないこと。候補破棄後に課金とnonce消費が残らないこと |
+| `consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs` の `check_registered_inputs` と `C/pq_accounts.rs` | 停止中は通常の登録済み支出を拒否する。限定用途・支払認可・本文認可・原期限・資源検査を満たす新しい搬送規則が必要 | 従来の一段階復旧、委員会決議、通常支出との混同を拒否。通常の上限やAND条件を維持 |
+| `utxo_validation.rs` の `pq_authority_carriers` → `processor/palw_candidate_v3.rs` → `C/palw_state_v2.rs` の `pq_authority_change` 呼出部 | 現行リストは受理済み本文の複製で、口座変更に成功した場合だけ行を書く。手数料と申請を一体で検証するには、実際の入力・支払者・受理位置も含む同一の検証済み取引が必要。本文だけをこのリストに追加しない | 同じブロックの先行操作を含めて照合し、認可失敗時の費用・UTXO・全nonce・索引・イベントの変化がゼロであること |
+| `consensus/src/model/stores/palw_state_v2.rs` の `insert_delta_batch`、`set_tip_batch`、`set_pruning_snapshot_batch`、`load_pruning_snapshot` | 選択状態の差分、原登録の根拠、未消費申請と元位置を保持。隔離票専用の `isolated_recovery_v2.rs` やローカルログは所有者資格の根拠にしない | 障害前後の一括性、逆順undo後の別枝再生、Pruned・Archivalの一致を検査。資料不足時は取得・再検査まで保留 |
+
+署名だけで平時登録64,211 B、申請・確定は各59,584 B、取消29,792 B。既存の限定費用witnessと同じ32,488 Bを仮に足すと申請・確定は各92,072 B、取消62,280 B。既存の標準上限120,000 Bとの比較は概算で、旧費用形式は新操作を許可しない。本文全体、鍵、入力・釣銭、Mass、検証量を含む収録可否は未判定。
