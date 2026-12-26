@@ -11,7 +11,7 @@
 | PQ-I01 | A/lib.rs の verify は通常ML-DSA-87、独立SLH-DSA-SHAKE-256s、両署名を区別。C/pq_accounts.rs の LaunchRules::validate_pins とFの checked_t12_fence | 版付きcodec全消費先の未知suite拒否と旧bytes固定 |
 | PQ-I02 | A/governance_draft.rs の FrozenDecision::transcript・verify_update と EmergencyPlan::verify_freeze。モデル票は C の MAD2 と別目的 | 正規roster両鍵登録から決定の一回取込、競合journal、undo/redo |
 | PQ-I03 | C/pq_accounts/native.rs の digest・verify、A/account.rs の authorizes_spend、A/evm.rs の authorize | Miner、Panel、GC2、BFT、Court、TB1、Marketで選択親の同一policy世代を生成・受付・復元時に再検査 |
-| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover、A/account/recovery_window/signed.rs の Terms::enroll・Selected::apply | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
+| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs、transport_v2/owner.rs の Ledger と A/account.rs の recover、A/account/recovery_window/signed.rs の Terms::enroll・Selected::apply | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
 | PQ-I05 | misaka/evm/core/src/pq_assets.rs の reviewed_contracts・eligible・register_for_mode。旧コントラクトの詳細は[ID29](t13-routes-23-33.md) | 旧session、permit、relay、bridge、proxy、EOA、強制入金と未審査コード全経路 |
 | PQ-I06 | wallet/keys/src/kaspa_pq_wasm.rs の fromMnemonic、C/pq_accounts/wallet.rs、scripts/ops/testnet12_pq_prepare.py の capture と同 follow.py の collect | SDK・Wallet・CLI・Studio・監視RPCで同一の登録、交換、失効、復旧、送金 |
 | PQ-I07 | Fの quorum_cost・relay_budget と R/transport_capacity.rs。scripts/ops/testnet12_pq_archive_probe.py | 最大実測、復旧負荷、長履歴、両OSの同一ソース、移行と独立監査 |
@@ -235,7 +235,7 @@ PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
 
 #### 通常搬送に接続する前の確認
 
-`../evidence/ownerproof01/boundary.py` で固定版から各入口と寸法を抽出した。以下は静的確認。既存の通常経路は変更していない。
+`../evidence/ownerproof01/boundary.py` で固定版から各入口と寸法を抽出した。以下は所有者用の有償試験を追加する前の静的確認。既存の通常経路は変更していない。
 
 | 入口 | 固定版での観測と接続条件 | 受入試験 |
 |---|---|---|
@@ -245,3 +245,22 @@ PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
 | `consensus/src/model/stores/palw_state_v2.rs` の `insert_delta_batch`、`set_tip_batch`、`set_pruning_snapshot_batch`、`load_pruning_snapshot` | 選択状態の差分、原登録の根拠、未消費申請と元位置を保持。隔離票専用の `isolated_recovery_v2.rs` やローカルログは所有者資格の根拠にしない | 障害前後の一括性、逆順undo後の別枝再生、Pruned・Archivalの一致を検査。資料不足時は取得・再検査まで保留 |
 
 署名だけで平時登録64,211 B、申請・確定は各59,584 B、取消29,792 B。既存の限定費用witnessと同じ32,488 Bを仮に足すと申請・確定は各92,072 B、取消62,280 B。既存の標準上限120,000 Bとの比較は概算で、旧費用形式は新操作を許可しない。本文全体、鍵、入力・釣銭、Mass、検証量を含む収録可否は未判定。
+
+### 停止と後継有効化の後に所有者が費用を支払う試験（PQ-I04・PQ-14の部分確認）
+
+2026-12-26、隔離試験版。RFC-0001 §11.5.1に対応する申請・取消・確定を、`TransactionValidator::accept_isolated_owner_window` と `R/transport_v2/owner.rs` の `Ledger::open/apply/undo` に接続した。選択親に対して障害前の同意、支払許可、初期nonce、鍵の有効性と両決議の祖先関係を照合する。登録を取得できない場合は拒否する。登録と資格の供給元はこの試験では模擬した。
+
+- 7席から停止・後継の各5票を受け、各決議を1回適用。計12取引で100,000,000 sompiから98,800,000 sompiへ移り、支払nonceは12になった。障害前の同意にML-DSA-87とSLH-DSA-SHAKE-256sの両署名を用い、取消鍵の所持も別に確認した。
+- 所有者と支払者が同一の例で、DAA 84に期限96の申請を受理した。所有者nonceは7から8、支払nonceは12から13になった。DAA 87に同じ申請から取消と確定を別々に試した。各分岐で支払nonceは14、所有者nonceは8、釣銭は98,600,000 sompi。申請以降の費用は各分岐で計200,000 sompi。後継鍵は確定時だけ有効になった。
+- 申請・取消・確定のタグは順に `PQWREQ01`、`PQWCAN01`、`PQWFIN01`。支払用の `PQWFEE01` は `MISAKA/isolated/native/owner-window-fee/v1` で所有者署名を含む未署名取引に拘束する。V2の費用計算と容量検査を共有し、既存の決議・一段階復旧とは別の入口で処理する。通常入口では16,384 Bのスクリプト上限で拒否された。
+- 本文を固定して費用署名だけを変更した場合、所有者の所持署名が不正な場合、Court予約で容量が不足する場合、再送、祖先欠落、原資欠落、釣銭の出力先衝突では残高・口座・索引の不変を確認した。逆順違反や親・ブロック・位置の違うundoも拒否した。正順の巻き戻しでは申請中、次いで両決議適用直後の状態に戻った。
+
+| 操作 | compute mass | transient mass | 検証量 | 予約寸法 B |
+|---|---:|---:|---:|---:|
+| 申請 | 103,183 | 369,892 | 381 | 92,494 |
+| 取消 | 73,459 | 250,996 | 254 | 62,770 |
+| 確定 | 103,315 | 370,420 | 381 | 92,626 |
+
+予約寸法は取引の推定シリアライズ長とBorsh長の大きい方で、3つのバイト枠それぞれに計上した。検証量は試験設定での計上値。試験名は `paid_owner_window_after_both_seven_seat_decisions`。再現条件と証跡は [PLANS](../../PLANS.md) に記録した。
+
+**P0継続**。通常のmempool・候補生成・ブロック受理、障害前の実登録と鍵保管の分離、第三者負担、費用・予約・口座・索引の永続化、後継口座からの支出、実ノードでの障害復旧・再編・IBD、SDKを含む確認が残る。公開発効は行っていない。

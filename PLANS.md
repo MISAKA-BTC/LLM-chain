@@ -170,7 +170,16 @@
 ### 2026-12-26 分担先をGPT APIに統一
 
 - ローカル操作は主担当1名。子エージェントの起動と再開を終了した。開発元と隔離用の両方で `tools/agent_graph.py` の8件の試験に合格し、各用途の依頼本文が異なり、過去の会話やツール実行の指定を付けないことを照合。Graphの変更は同時Agent数と監査用Agent数だけで、独立監査を含むゲートは維持。
-- `review` で分担規約、`investigate` で所有者復旧の受理資料を確認。2件完了、入力290・出力1,057（推論461を含む）、推定0.044600米ドル。利用記録は `../evidence/apionly01/api/usage.json`。API回答を独立監査に数えない。復旧搬送の接続時には、同じ初期状態と同じ本文で支払者署名だけを変え、拒否時に支出・口座変更・受理索引がすべて不変となることを照合する。この差分試験は未実施。
+- `review` で分担規約、`investigate` で所有者復旧の受理資料を確認。2件完了、入力290・出力1,057（推論461を含む）、推定0.044600米ドル。利用記録は `../evidence/apionly01/api/usage.json`。API回答を独立監査に数えない。復旧搬送の接続時には、同じ初期状態と同じ本文で支払者署名だけを変え、拒否時に支出・口座変更・受理索引がすべて不変となることを照合する。この時点で未実施だった差分試験の結果は次節に記録した。
+
+### 2026-12-26 7席の停止・後継決議から有償の所有者復旧へ
+
+- 仕様・入口・会計・拒否時の不変条件・残件は [PQ-I04・PQ-14の試験記録](docs/maintenance/t13-pq.md) に記載。申請本文を固定して支払署名だけを変える差分試験を含む。隔離テスト用の費用witnessは32,480 B。専用タグと署名domainを使い、既存のV1・V2と通常の上限を維持した。
+- Mac arm64、rustc 1.93.0、固定ソース `14cc3382d373715e36eaaff665a375afbe7afe1e`。事前のブランチ・detached HEAD・linked worktree・packed refsと実HEADの照合後、`cargo test --offline --locked -j4 -p misaka-pq-auth -p kaspa-consensus-core -p kaspa-consensus --features kaspa-consensus/private-integration-config,kaspa-consensus/evm --lib --no-run --timings`。既存の隔離targetを再利用し、SLH署名を繰り返す試験用にfips205・keccak・sha3をopt-level 3に設定。全フラグ・版・lockは `../evidence/ownerfee01/run06/build.json`。終了0、約707秒、監視中の実空き最小19.76 GiB。ノード配布版の生成は含まない。
+- 同一版の対象84件が合格。所有者復旧1件（43.00秒）、取引検証等38件、合意コアのPQ口座19件、pq-auth全26件。別枠の `private_moe2_three_process_registration` は通常と `MISAKA_TEST_MAS1_RULE_STOP=1` の2通りで合格。各回3プロセスで3署名の停止理由、市場継続、枝から外れた停止の拒否、巻き戻したtip・rootと担保100,000,000 sompiの復元を照合した。旧契約の互換試験は新規有償Jobの実績には含めない。
+- 失敗と再検証を分けて保存。run01はラベル型、run02はMAS1の削除済み変数参照でビルド失敗。run03は旧予約の期限切れと消費済みの期待理由を修正。run04は旧Court試験でML-DSA-65の署名を現行の固定長へ変換できず失敗。試験用の鍵生成・署名をML-DSA-87に揃えて型で照合し、登録鍵・期間・見積もりの読み戻しを追加。run05は未コミット差分を事前検査が拒否したためコンパイルせず、試験修正を固定したrun06で再確認した。旧契約の受理条件は変更していない。
+- GPT API 5件完了。実装・合意はxhigh、試験・障害分析2件はhigh。入力906、出力28,710（推論20,892を含む）、推定1.155648米ドル。仮状態での検査、釣銭衝突と巻き戻しの負例、予約の厳密な境界、試験用署名の型合わせを採用。主担当が現行ソースと照合して実装・試験した。独立監査は未実施。
+- 証跡は `../evidence/ownerfee01/` の `api/usage.json`、`run06/{probe.log,artifacts.json,timings.html,resources.jsonl}`、`{owner03,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`verify.py`。SHA256は順にkaspa-consensus `d913581b6618d407905328d87e97b318ab7f77fa9d9f35487ef6bf06a41f41c9`、kaspa-consensus-core `efa7c285eaedda8440797eef5a230dcabd18b28c53efac343edc05da283e9e3a`、misaka-pq-auth `0c5b932317a311397679c2f0e84b3e1580a9b3d648645ccece7459cba555f074`。Linux、永続化、通常経路と実ノードでの復旧は未確認。
 
 ### 2026-12-26 保存点再検証
 
