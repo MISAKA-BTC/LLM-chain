@@ -105,12 +105,11 @@ pub(super) async fn exercise(
     let (_, state) = env.chain.tip_state();
     assert!(state.model_market(&class_id).is_some());
     println!(
-        "MAS1 pid={} case={} accepted={} signatures={} assessment={:?} stop={stop:?} market=open",
+        "MAS1 pid={} case={} accepted={} signatures={} stop={stop:?} market=open",
         std::process::id(),
         origin.hash(),
         block.hash(),
         rows.len(),
-        assessment.decision()
     );
     for b in fork {
         arrive(&env.chain, b.clone(), "branch without MAS1 registration or control").await;
