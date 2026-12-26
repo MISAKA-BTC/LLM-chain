@@ -151,3 +151,39 @@ python3 -B scripts/drills/paid_native_pq_spend.py --cli ../evidence/wallet01/nat
 python3 -B scripts/drills/paid_native_pq_reorg_readback.py ../db/accountreorg01 --source ../db/account02 --base ../db/cross05 --empty ../db/emptyfork01 --port-base 44750
 python3 -B ../evidence/accountreorg01/compare.py
 ```
+
+### Native登録・更新の両受理を含む枝の巻戻し（PQ-14の部分確認）
+
+共通祖先はBlue 131・選択DAA 65。選択DAA 67のBlue 136までの保存済み本文を通常のブロック検証で再生した。Blue 136は更新の受理点であり、後続のBlue 137が記録した親状態と、Blue 136自身のヘッダーが記録する親状態を区別した。切替前に3台の選択後口座を照会し、登録・更新の両方について、署名済み本文、受理順と受理IDの根を照合した。
+
+| 対象 | 再生した3台の接続前 | 4台の接続後・再起動後の接続前・再接続後 |
+|---|---|---|
+| 選択点 | Blue 136、DAA 67 | Blue 141、DAA 70。切替対象3台は旧先端を非選択として保持 |
+| 登録・更新 | Blue 133・136で受理、世代1 | 選択経路で両取引の受理なし。未登録、通常認可は有効 |
+| 手数料用出力 | 元の出力41は消費済み。更新の釣銭9,998,152,813 sompi | 元の出力41が10,000,000,000 sompiで復元。両釣銭とも不在 |
+| 担保と主口座 | 元の9出力とworker報酬622,688・1,039,781 sompi | 元の9出力のみ。旧枝のworker報酬2件は不在 |
+| 未承認取引 | 孤立分を含め0件 | 各観測点で0件 |
+
+3台それぞれの除去5件・追加10件を共通点から照合。切替後の各段階で仮想親は空枝の先端だけであり、状態根・UTXO commitment・親状態のデータ・Wallet・手数料出力索引が空枝と一致した。全台停止後の接続前検査では各台の接続数0を確認した。旧枝の中間受理根を3台同時に変更、空枝のヘッダーや経路を4台同時に変更、釣銭の残留、資金の重複、DB・起動引数の差し替え等を含む28件を拒否。
+
+登録・更新の費用付き管理取引を対象とした。復元された原資は再使用していない。署名journalの再編時の動作、旧鍵での実支出、有償Jobの負債とCourt、独立復旧、剪定済み状態からの取込、異常終了は別の試験が必要である。
+
+```sh
+python3 -B scripts/drills/paid_devnet_archival_readback.py ../db/longfork01 --extended-from ../db/cross05
+python3 -B scripts/drills/paid_native_pq_undo.py ../db/accountundo01 --source ../db/account02 --base ../db/cross05 --prefix ../db/prefix02 --extended ../db/longfork01 --port-base 45250 --prefix-port 45150
+PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
+```
+
+### 独立復旧の接続状況（PQ-I04・PQ-14）
+
+`b8375d8bb3` の静的照合。RFC-0001 §11.5〜11.6の通常搬送は **P0・未接続**。今回のNative専用会期では停止命令を送信していない。停止前の通常更新や、合成UTXOでの署名受理を独立復旧の合格には数えない。
+
+| 入口 | 確認した範囲 | 次に必要な通常経路と検証 |
+|---|---|---|
+| `consensus/core/src/config/paid_native_pq.rs` の `install_paid_native_pq` | 専用Genesis、発効点、復旧roster・世代を固定 | 後継plan、事前のowner同意・取消資格、独立した役務鍵と支払資格、検証量・Massを全consumerで照合 |
+| `consensus/core/src/pq_accounts.rs` の `pq_freeze_certificate` と `pq_freeze_delta` | LMCFRZ01は旧停止専用。停止情報は不変 | `crypto/pq-auth/src/governance_draft.rs` の停止と後継の別決議を選択親、前世代、固定plan、発効DAAに結び、停止済みsuiteを再開せず後継だけを有効化 |
+| `consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs` と `misaka/apps/cli/src/paid_submission/falcon/account.rs` の `current` | 通常認可の停止時に一般支出と当該CLI経路を拒否 | 事前登録の独立資格による限定支払いをmempool・template・合意・保存に接続。停止中もWalletから状態と申請を観測 |
+| 同validator配下の `isolated_recovery_v1.rs` と `isolated_recovery_v2.rs` | 専用の受理関数の呼出元は試験。復旧feeの `transport_v2.rs` に投票・後続適用、費用と状態のapply・undoがある | 正規の包含・受理時に署名、原資、nonce、票、効果を同時確定。失敗・再起動・Reorg・両IBDで二重課金と片側だけの確定を拒否 |
+| `crypto/pq-auth/src/account.rs` の `recover` | 旧SLHに加えて後継両鍵の所持を要求。ML停止時の独立復旧を満たさない | `account/isolated_recovery.rs` の事前同意・旧資格・後継所持の照合を起点とし、申請・待機・取消・失効・確定を§11.5.1どおり接続。枝から外れた待機起点を引き継がず、署名journalを保全し、後継世代の通常支出まで確認 |
+
+未採択の後継suiteや待機幅をこの会期の設定に追加しない。試験用の直接適用、既存署名条件の緩和、公開Fenceの変更は行わない。
