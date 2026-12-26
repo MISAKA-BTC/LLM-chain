@@ -1,6 +1,7 @@
 use super::*;
 
 mod journal;
+mod paid_window;
 use fips205::{slh_dsa_shake_256s::KG, traits::{KeyGen, SerDes, Signer}};
 use kaspa_consensus_core::{
     Hash64, config::params::{DEVNET_PARAMS, PqEnforcementMode}, mass::MassCalculator,

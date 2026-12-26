@@ -22,6 +22,8 @@ use misaka_pq_auth::{
 };
 use std::{collections::BTreeMap, io};
 
+pub mod owner;
+
 pub const VOTE_TAG: &[u8] = b"PQVOTE02";
 pub const APPLY_TAG: &[u8] = b"PQAPLY02";
 pub const FEE_TAG: &[u8] = b"PQFEEV02";
@@ -41,6 +43,11 @@ pub trait Selected {
     fn contains(&self, block: Hash64) -> io::Result<bool>;
     fn anchor_daa(&self, block: Hash64, state: Hash64) -> io::Result<Option<u64>>;
     fn payer_account(&self, owner: Hash64) -> io::Result<Option<AccountPolicy>>;
+    /// Authenticated pre-freeze owner registration and current credential status.
+    /// Sources which only support governance carriers cannot admit owner payments.
+    fn owner_registration(&self, _owner: Hash64, _freeze_anchor: Hash64) -> io::Result<Option<owner::Registration>> {
+        Ok(None)
+    }
     fn ordinary_funds(&self, point: &TransactionOutpoint, daa: u64) -> io::Result<Option<UtxoEntry>>;
 }
 
@@ -283,14 +290,22 @@ pub struct FeeWitness<'a> {
 
 impl<'a> FeeWitness<'a> {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
+        self.encode_tagged(FEE_TAG)
+    }
+
+    fn encode_tagged(&self, tag: &[u8; 8]) -> io::Result<Vec<u8>> {
         if self.keys.len() != KEY_PAIR_BYTES || self.signature.len() != SIGNATURE_BYTES {
             return Err(invalid());
         }
-        Ok([FEE_TAG, &self.nonce.to_be_bytes(), &self.expires_daa.to_be_bytes(), &self.fee_limit.to_be_bytes(), self.keys, self.signature].concat())
+        Ok([tag, &self.nonce.to_be_bytes(), &self.expires_daa.to_be_bytes(), &self.fee_limit.to_be_bytes(), self.keys, self.signature].concat())
     }
 
     fn decode(raw: &'a [u8]) -> io::Result<Self> {
-        let raw = raw.strip_prefix(FEE_TAG).filter(|r| r.len() + 8 == WITNESS_BYTES).ok_or_else(invalid)?;
+        Self::decode_tagged(raw, FEE_TAG)
+    }
+
+    fn decode_tagged(raw: &'a [u8], tag: &[u8; 8]) -> io::Result<Self> {
+        let raw = raw.strip_prefix(tag).filter(|r| r.len() + 8 == WITNESS_BYTES).ok_or_else(invalid)?;
         let word = |i| u64::from_be_bytes(raw[i..i+8].try_into().expect("fixed fee witness"));
         let (keys, signature) = raw[24..].split_at(KEY_PAIR_BYTES);
         Ok(Self { nonce: word(0), expires_daa: word(8), fee_limit: word(16), keys, signature })
@@ -300,6 +315,10 @@ impl<'a> FeeWitness<'a> {
     /// a strictly separate V2 domain. The legacy operation here is only a
     /// preimage selector and is neither encoded nor selectable on V2 wire.
     pub fn digest(&self, context: &Context, tx: &Transaction, entry: &UtxoEntry, daa: u64) -> io::Result<Hash64> {
+        self.digest_under(context, tx, entry, daa, FEE_DOMAIN)
+    }
+
+    fn digest_under(&self, context: &Context, tx: &Transaction, entry: &UtxoEntry, daa: u64, domain: &[u8]) -> io::Result<Hash64> {
         let mut unsigned = tx.clone();
         unsigned.inputs.first_mut().ok_or_else(invalid)?.signature_script.clear();
         let input = &unsigned.inputs[0];
@@ -314,12 +333,12 @@ impl<'a> FeeWitness<'a> {
             operation: Operation::CryptoRecoveryActivate, payload: hash(&unsigned), nonce: self.nonce,
             expires_daa: self.expires_daa, fee_limit: self.fee_limit, inputs: &inputs, outputs: &outputs,
         }, daa).map_err(|_| invalid())?;
-        Ok(blake2b_512_keyed(FEE_DOMAIN, body.as_byte_slice()))
+        Ok(blake2b_512_keyed(domain, body.as_byte_slice()))
     }
 }
 
 fn check_capacity(
-    params: &Params, policy: &Policy<'_>, block: &Block<'_>, tx: &impl VerifiableTransaction, votes: u64,
+    params: &Params, policy: &Policy<'_>, block: &Block<'_>, tx: &impl VerifiableTransaction, payload_signatures: u64,
 ) -> io::Result<Resources> {
     let raw = tx.tx();
     let tx_bytes = transaction_estimated_serialized_size(raw).max(borsh::object_length(raw)? as u64);
@@ -339,7 +358,7 @@ fn check_capacity(
     {
         return Err(invalid());
     }
-    let work = policy.slh_verify_work.checked_mul(1 + votes).ok_or_else(invalid)?;
+    let work = policy.slh_verify_work.checked_mul(1 + payload_signatures).ok_or_else(invalid)?;
     let required = Resources([masses.compute_mass, masses.transient_mass, work, tx_bytes, tx_bytes, tx_bytes]);
     let mut available = policy.total;
     for lane in &mut available.0[..2] {
@@ -350,6 +369,12 @@ fn check_capacity(
         available = available.subtract(used).ok_or_else(invalid)?;
     }
     Ok(required)
+}
+
+fn plan_id(policy: &Policy<'_>) -> io::Result<Hash64> {
+    let p = policy.plan;
+    let bytes = borsh::to_vec(&(p.restrictions, p.frozen_policy, p.successor_policy, p.successor_descriptor, p.minimum_notice))?;
+    Ok(blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/plan", &bytes))
 }
 
 fn selected_ballot(
@@ -389,9 +414,7 @@ fn selected_ballot(
         roster.extend_from_slice(seat.keys);
     }
     let roster = blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/roster", &roster);
-    let p = policy.plan;
-    let plan_bytes = borsh::to_vec(&(p.restrictions, p.frozen_policy, p.successor_policy, p.successor_descriptor, p.minimum_notice))?;
-    let enrolment = (policy.enrolled, roster, blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/plan", &plan_bytes));
+    let enrolment = (policy.enrolled, roster, plan_id(policy)?);
     let next_policy = match decision.authority {
         Authority::FreezeMlDsa87 { .. } if state.freeze.is_none() => policy.plan.frozen_policy,
         Authority::ActivateRecovery { freeze_decision, successor_policy, .. }

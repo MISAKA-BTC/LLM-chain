@@ -90,6 +90,10 @@ impl Terms {
 }
 
 impl Enrollment {
+    pub fn terms(&self) -> &Terms {
+        &self.terms
+    }
+
     pub fn id(&self) -> Hash64 {
         self.consent
     }

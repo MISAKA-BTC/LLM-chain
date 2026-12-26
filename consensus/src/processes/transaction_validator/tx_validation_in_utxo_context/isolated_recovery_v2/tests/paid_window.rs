@@ -1,0 +1,373 @@
+use super::*;
+use fips205::slh_dsa_shake_256s::PrivateKey;
+use kaspa_consensus_core::{constants::TX_VERSION, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+use misaka_pq_auth::account::recovery_window::signed;
+use std::{collections::BTreeSet, io};
+
+struct View<'a> {
+    history: &'a BTreeSet<Hash64>,
+    anchor: (Hash64, Hash64, u64),
+    parent: Hash64,
+    active: (Hash64, u64),
+    funds: &'a UtxoCollection,
+    payer: AccountPolicy,
+    registration: Option<owner::Registration>,
+}
+
+impl Selected for View<'_> {
+    fn parent(&self) -> Hash64 {
+        self.parent
+    }
+    fn policy_generation(&self) -> io::Result<(Hash64, u64)> {
+        Ok(self.active)
+    }
+    fn contains(&self, block: Hash64) -> io::Result<bool> {
+        Ok(self.history.contains(&block))
+    }
+    fn anchor_daa(&self, block: Hash64, state: Hash64) -> io::Result<Option<u64>> {
+        Ok(((block, state) == (self.anchor.0, self.anchor.1)).then_some(self.anchor.2))
+    }
+    fn payer_account(&self, owner: Hash64) -> io::Result<Option<AccountPolicy>> {
+        Ok((owner == self.payer.owner).then_some(self.payer))
+    }
+    fn owner_registration(&self, subject: Hash64, anchor: Hash64) -> std::io::Result<Option<owner::Registration>> {
+        Ok(self.registration.filter(|_| subject == self.payer.owner && anchor == h(50)))
+    }
+    fn ordinary_funds(&self, point: &TransactionOutpoint, _: u64) -> io::Result<Option<UtxoEntry>> {
+        Ok(self.funds.get(point).cloned())
+    }
+}
+
+fn paid(
+    params: &Params,
+    policy: &Policy<'_>,
+    keys: &[u8],
+    signer: &PrivateKey,
+    rng: &mut StdRng,
+    point: TransactionOutpoint,
+    entry: &UtxoEntry,
+    payload: Vec<u8>,
+    expires_daa: u64,
+    daa: u64,
+    owner_action: bool,
+) -> Transaction {
+    let mut witness =
+        FeeWitness { nonce: policy.payer.next_nonce, expires_daa, fee_limit: 100_000, keys, signature: &[0; SIGNATURE_BYTES] };
+    let encode = |w: &FeeWitness<'_>| if owner_action { w.encode_owner().unwrap() } else { w.encode().unwrap() };
+    let mut tx = Transaction::new(
+        TX_VERSION,
+        vec![TransactionInput::new(point, encode(&witness), 0, 1)],
+        vec![TransactionOutput::new(entry.amount - 100_000, entry.script_public_key.clone())],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        payload,
+    );
+    let mass = MassCalculator::new_with_consensus_params(params)
+        .calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()]))
+        .unwrap();
+    tx.set_mass(mass.storage_mass);
+    let (message, domain) = if owner_action {
+        (witness.owner_digest(&policy.payer, &tx, entry, daa).unwrap(), owner::DOMAIN)
+    } else {
+        (witness.digest(&policy.payer, &tx, entry, daa).unwrap(), FEE_DOMAIN)
+    };
+    let signature = signer.try_sign_with_rng(rng, message.as_byte_slice(), domain, false).unwrap();
+    witness.signature = &signature;
+    tx.inputs[0].signature_script = encode(&witness);
+    tx
+}
+
+#[test]
+fn paid_owner_window_after_both_seven_seat_decisions() {
+    let pairs = [1u8, 2, 3, 4, 5, 6, 7].map(|n| KG::keygen_from_seed(&[n; 32], &[n + 10; 32], &[n + 20; 32]));
+    let enrolled_keys: &'static [[u8; 64]; 7] = Box::leak(Box::new(pairs.each_ref().map(|(key, _)| key.clone().into_bytes())));
+    let roster = enrolled_keys
+        .iter()
+        .enumerate()
+        .map(|(i, keys)| Seat { id: h(i as u64 + 1), operator: h(i as u64 + 20), keys })
+        .collect::<Vec<_>>();
+    let mut params = DEVNET_PARAMS;
+    params.max_block_mass = 500_000;
+    params.pq_enforcement = PqEnforcementMode::Consensus;
+    params.pq_activation_daa_score = 0;
+    params.evm_pq_launch = Some(LaunchRules {
+        falcon: None,
+        activation_daa: 10,
+        slh_verify_gas: 1.try_into().unwrap(),
+        contracts: &[],
+        legacy_reserved: &[],
+        recovery_roster: enrolled_keys,
+        recovery_generation: 3,
+    });
+    let genesis = params.genesis.hash;
+    let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(genesis));
+    let (payer_public, payer_secret) = KG::keygen_from_seed(&[31; 32], &[32; 32], &[33; 32]);
+    let ml = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([34; 32]);
+    let keys = [ml.verification_key.as_slice(), &payer_public.into_bytes()].concat();
+    let owner = kaspa_hashes::blake2b_512_address_payload(ml.verification_key.as_slice());
+    let (payer, _) = AccountPolicy::prepare(network, owner, None, &keys, true).unwrap();
+    let context = Context {
+        network,
+        genesis,
+        plan: h(100),
+        crypto_generation: 6,
+        account: payer,
+        pre_enrolled: payer,
+        allowed: Operation::CryptoRecoveryActivate,
+        next_nonce: 0,
+        max_fee: 100_000,
+        max_inputs: 1,
+        max_outputs: 1,
+    };
+    let initial_plan = EmergencyPlan {
+        restrictions: h(200),
+        frozen_policy: h(201),
+        successor_policy: h(202),
+        successor_descriptor: h(203),
+        minimum_notice: 3,
+    };
+    // Retain both decisions and the owner operations until the history window closes.
+    let total = Resources([500_000, 500_000, 500_000, 500_000, 500_000, 2 << 20]);
+    let policy = Policy { plan: &initial_plan, enrolled: h(100), payer: context, total, storage_mass: 500_000, slh_verify_work: 127 };
+    let plan = EmergencyPlan { restrictions: policy.restrictions().unwrap(), ..initial_plan };
+    let mut freeze = FrozenDecision {
+        network,
+        genesis,
+        parent: h(50),
+        prerequisite_state: h(51),
+        prior_policy: h(52),
+        generation: 6,
+        roster_generation: 3,
+        roster: &roster,
+        proposal: h(53),
+        opens_daa: 50,
+        expires_daa: 60,
+        activation_daa: 63,
+        minimum_notice: 3,
+        authority: Authority::FreezeMlDsa87 { plan: h(100) },
+    };
+    let enrolled = plan.commitment(&freeze).unwrap();
+    freeze.authority = Authority::FreezeMlDsa87 { plan: enrolled };
+    let mut policy = Policy { plan: &plan, enrolled, payer: Context { plan: enrolled, ..context }, ..policy };
+    let zero = Resources([0; 6]);
+    let mut reserved = Reservations { used: zero, tb1: zero, court: zero, gc2: zero, storage_mass: 0 };
+
+    let mut history = BTreeSet::from([freeze.parent]);
+    let mut parent = freeze.parent;
+    let branch = |parent| Window { genesis, params_id: params.consensus_params_id(), parent, opens_daa: 50, closes_daa: 100 };
+    let mut rng = StdRng::from_seed([38; 32]);
+    let mut validator = TransactionValidator::new_for_tests(4, 4, 16_384, 256, 100, 10, 32, Default::default())
+        .with_lifecycle_undecodable_tolerated_for_tests(false)
+        .with_native_pq_activation(Some(10));
+    validator.pq_enforcement = PqEnforcementMode::Consensus;
+    validator.mass_calculator = MassCalculator::new_with_consensus_params(&params);
+    let (cancellation_key, cancellation) = KG::keygen_from_seed(&[40; 32], &[41; 32], &[42; 32]);
+    let (replacement, successor) = KG::keygen_from_seed(&[43; 32], &[44; 32], &[45; 32]);
+    let new = replacement.into_bytes();
+    let terms = signed::Terms {
+        network,
+        genesis,
+        plan: enrolled,
+        successor_policy: plan.successor_policy,
+        account: payer,
+        cancellation_key: cancellation_key.into_bytes(),
+        wait: 3,
+        max_lifetime: 12,
+    };
+    let consent = terms.consent_id().unwrap();
+    let ml_sig = libcrux_ml_dsa::ml_dsa_87::sign(&ml.signing_key, consent.as_byte_slice(), signed::CONSENT, [46; 32]).unwrap();
+    let sig = payer_secret.try_sign_with_rng(&mut rng, consent.as_byte_slice(), signed::CONSENT, false).unwrap();
+    let both = [ml_sig.as_slice(), &sig].concat();
+    let cancel_key = cancellation.try_sign_with_rng(&mut rng, consent.as_byte_slice(), signed::CANCEL_POSSESSION, false).unwrap();
+    let enrollment = terms.enroll(&keys, &both, &cancel_key).unwrap();
+    let registration = owner::Registration {
+        consent,
+        payment: owner::payment_id(&policy, consent).unwrap(),
+        dependencies_healthy: true,
+        recovery_healthy: true,
+        cancellation_healthy: true,
+        active: true,
+        payer_healthy: true,
+    };
+    let mut funds = UtxoCollection::new();
+    let mut point = TransactionOutpoint::new(h(80), 0);
+    funds.insert(point, UtxoEntry::new(100_000_000, p2pkh_mldsa87_spk(&owner.as_bytes()), 1, false));
+    let mut current = State::new(0);
+    let mut decision = freeze;
+    for phase in [0u64, 1] {
+        let start = 50 + 20 * phase;
+        let ballot = Ballot::new(&decision, &plan, enrolled, start + 1).unwrap();
+        for (index, seat) in [3u8, 0, 6, 1, 4, 255].into_iter().enumerate() {
+            let daa = start + index as u64 + 1;
+            let payload = if seat == 255 {
+                transport_v2::apply_payload(ballot.id(), 0b1011011)
+            } else {
+                let sig =
+                    pairs[seat as usize].1.try_sign_with_rng(&mut rng, ballot.id().as_byte_slice(), ballot.domain(), false).unwrap();
+                vote_payload(ballot.id(), seat, &sig).unwrap()
+            };
+            let entry = funds[&point].clone();
+            let raw = paid(&params, &policy, &keys, &payer_secret, &mut rng, point, &entry, payload, decision.expires_daa, daa, false);
+            let tx = PopulatedTransaction::new(&raw, vec![entry]);
+            let view = View {
+                history: &history,
+                anchor: (decision.parent, decision.prerequisite_state, start),
+                parent,
+                active: (decision.prior_policy, decision.generation),
+                funds: &funds,
+                payer,
+                registration: Some(registration),
+            };
+            let block_id = h(300 + daa);
+            let block =
+                Block { window: branch(parent), block: block_id, containing_daa: daa, accepting_daa: daa, reserved, selected: &view };
+            let effect = validator.accept_isolated_recovery_v2(&params, &current, &policy, &block, &decision, &tx, 0, None).unwrap();
+            reserved.used.0[5] += effect.required.0[5];
+            effect.apply(&mut current, &mut funds).unwrap();
+            policy.payer.next_nonce = current.nonce();
+            point = TransactionOutpoint::new(raw.id(), 0);
+            history.insert(block_id);
+            parent = block_id;
+        }
+        policy.payer.crypto_generation += 1;
+        if phase == 0 {
+            parent = h(70);
+            history.insert(parent);
+            decision = FrozenDecision {
+                parent,
+                prerequisite_state: h(71),
+                prior_policy: plan.frozen_policy,
+                generation: 7,
+                opens_daa: 70,
+                expires_daa: 80,
+                activation_daa: 83,
+                authority: Authority::ActivateRecovery {
+                    plan: enrolled,
+                    freeze_decision: ballot.id(),
+                    successor_policy: plan.successor_policy,
+                    successor_descriptor: plan.successor_descriptor,
+                },
+                ..freeze
+            };
+        }
+    }
+    assert_eq!(current.freeze().unwrap().votes.len(), 5);
+    assert_eq!(current.successor().unwrap().votes.len(), 5);
+    assert_eq!(current.nonce(), 12);
+    assert_eq!(funds[&point].amount, 98_800_000);
+
+    let before_funds = funds.clone();
+    let view = View {
+        history: &history,
+        parent,
+        active: (plan.successor_policy, 8),
+        anchor: (h(70), h(71), 70),
+        funds: &before_funds,
+        payer,
+        registration: Some(registration),
+    };
+    let block = Block { window: branch(parent), block: h(400), containing_daa: 84, accepting_daa: 84, reserved, selected: &view };
+    let open = |b: &Block<'_>| owner::Ledger::open(&params, &policy, b, current.clone(), &enrollment, 7);
+    let missing = View { registration: None, ..view };
+    assert!(open(&Block { selected: &missing, ..block }).is_err());
+    let wrong = View { registration: Some(owner::Registration { payment: h(42), ..registration }), ..view };
+    assert!(open(&Block { selected: &wrong, ..block }).is_err());
+    let mut ledger = open(&block).unwrap();
+    let before = ledger.clone();
+    let expires = 96;
+    let request = ledger.request(&params, &policy, &block, &enrollment, expires, &new).unwrap();
+    let id = request.id;
+    let auth = payer_secret.try_sign_with_rng(&mut rng, id.as_byte_slice(), signed::REQUEST, false).unwrap();
+    let possession = successor.try_sign_with_rng(&mut rng, id.as_byte_slice(), signed::REQUEST_POSSESSION, false).unwrap();
+    let proof = signed::Proof { successor: &new, authorization: &auth, possession: &possession };
+    let payload = owner::payload(owner, signed::Signed::Request { expires, proof }).unwrap();
+    let raw = paid(&params, &policy, &keys, &payer_secret, &mut rng, point, &funds[&point], payload, expires, 84, true);
+    assert!(owner::is_frame(&raw));
+    assert!(!transport_v2::is_frame(&raw));
+    assert!(!kaspa_consensus_core::pq_accounts::native::recovery_fee::is_isolated_v1_frame(&raw));
+    assert_eq!(validator.validate_tx_in_isolation(&raw), Err(TxRuleError::TooBigSignatureScript(0, 16_384)));
+    let accept = |ledger: &mut owner::Ledger,
+                  funds: &mut UtxoCollection,
+                  p: &Policy<'_>,
+                  b: &Block<'_>,
+                  raw: &Transaction,
+                  entry: &UtxoEntry| {
+        let tx = PopulatedTransaction::new(raw, vec![entry.clone()]);
+        validator.accept_isolated_owner_window(&params, ledger, funds, p, b, 2, &enrollment, &tx, 0, None)
+    };
+    let mut bad = raw.clone();
+    *bad.inputs[0].signature_script.last_mut().unwrap() ^= 1;
+    bad.finalize();
+    assert_eq!(bad.payload, raw.payload);
+    assert!(bad.id_is_current() && owner::is_frame(&bad));
+    let mut truncated = raw.clone();
+    truncated.payload.pop();
+    truncated.finalize();
+    assert!(!owner::is_frame(&truncated));
+    let busy = Block { reserved: Reservations { court: Resources([0, 0, 499_999, 0, 0, 0]), ..reserved }, ..block };
+    let mut wrong_body = raw.payload.clone();
+    *wrong_body.last_mut().unwrap() ^= 1;
+    let bad_owner = paid(&params, &policy, &keys, &payer_secret, &mut rng, point, &funds[&point], wrong_body, expires, 84, true);
+    for (test_block, candidate) in [(&block, &bad), (&block, &truncated), (&busy, &raw), (&block, &bad_owner)] {
+        assert!(accept(&mut ledger, &mut funds, &policy, test_block, candidate, &before_funds[&point]).is_err());
+        assert_eq!(ledger, before);
+        assert_eq!(funds, before_funds);
+    }
+    let start = accept(&mut ledger, &mut funds, &policy, &block, &raw, &before_funds[&point]).unwrap();
+    assert_eq!(start.required().0[2], 381);
+    assert_eq!((start.fee(), ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (100_000, 100_000, 13, 8));
+    let pending = ledger.clone();
+    let pending_funds = funds.clone();
+    assert!(accept(&mut ledger, &mut funds, &policy, &block, &raw, &before_funds[&point]).is_err());
+    assert_eq!((&ledger, &funds), (&pending, &pending_funds));
+    reserved.used.0[5] += start.required().0[5];
+    let accepted = start.position();
+    let parent_request = accepted.block;
+    let mut later_history = history.clone();
+    later_history.insert(parent_request);
+    let later = View { history: &later_history, parent: parent_request, funds: &pending_funds, ..view };
+    let at =
+        Block { window: branch(parent_request), block: h(401), containing_daa: 87, accepting_daa: 87, reserved, selected: &later };
+    let change = TransactionOutpoint::new(start.txid(), 0);
+    let entry = &pending_funds[&change];
+    assert_eq!(entry.amount, 98_700_000);
+    let message = signed::settlement(id, accepted);
+    let sig = cancellation.try_sign_with_rng(&mut rng, message.as_byte_slice(), signed::CANCEL, false).unwrap();
+    let release = payer_secret.try_sign_with_rng(&mut rng, message.as_byte_slice(), signed::FINALIZE, false).unwrap();
+    let fresh = successor.try_sign_with_rng(&mut rng, message.as_byte_slice(), signed::FINAL_POSSESSION, false).unwrap();
+    policy.payer.next_nonce = 13;
+    let complete = signed::Proof { successor: &new, authorization: &release, possession: &fresh };
+    for action in
+        [signed::Signed::Cancel { id, accepted, signature: &sig }, signed::Signed::Finalize { id, accepted, proof: complete }]
+    {
+        let cancel = matches!(action, signed::Signed::Cancel { .. });
+        let payload = owner::payload(owner, action).unwrap();
+        let tx = paid(&params, &policy, &keys, &payer_secret, &mut rng, change, entry, payload, expires, 87, true);
+        let stale = View { history: &history, ..later };
+        assert!(accept(&mut ledger, &mut funds, &policy, &Block { selected: &stale, ..at }, &tx, entry).is_err());
+        assert_eq!((&ledger, &funds), (&pending, &pending_funds));
+        let effect = accept(&mut ledger, &mut funds, &policy, &at, &tx, entry).unwrap();
+        assert_eq!(effect.required().0[2], if cancel { 254 } else { 381 });
+        assert_eq!(ledger.owner().successor(), if cancel { None } else { Some((1, request.successor_key)) });
+        assert_eq!(ledger.owner().pending_at(87), Ok(None));
+        assert_eq!((ledger.fees(), ledger.payer_nonce(), ledger.owner().next_nonce()), (200_000, 14, 8));
+        assert_eq!(funds[&TransactionOutpoint::new(tx.id(), 0)].amount, 98_600_000);
+        let done = (ledger.clone(), funds.clone());
+        assert!(ledger.undo(&mut funds, parent, accepted, &start).is_err());
+        assert!(ledger.undo(&mut funds, parent, effect.position(), &effect).is_err());
+        assert_eq!((&ledger, &funds), (&done.0, &done.1));
+        eprintln!(
+            "owner cancel={cancel} resources={:?}, fee={} payer_nonce={} owner_nonce={}",
+            effect.required().0,
+            ledger.fees(),
+            ledger.payer_nonce(),
+            ledger.owner().next_nonce()
+        );
+        ledger.undo(&mut funds, parent_request, effect.position(), &effect).unwrap();
+        assert_eq!((&ledger, &funds), (&pending, &pending_funds));
+    }
+    eprintln!("owner request resources={:?}", start.required().0);
+    ledger.undo(&mut funds, parent, accepted, &start).unwrap();
+    assert_eq!((ledger, funds), (before, before_funds));
+}
