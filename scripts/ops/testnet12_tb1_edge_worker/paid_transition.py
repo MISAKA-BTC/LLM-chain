@@ -7,7 +7,7 @@ from .scope import layout
 from copy import deepcopy
 
 from inspect import signature
-from testnet12_tb1_trial_rounds import accepted_records
+from testnet12_tb1_trial_rounds import accepted_records, check_handover_body
 from . import paid_provider as provider, first_window
 from .paid_observer import parse, same, w
 from .paid_supervisor import Supervisor
@@ -99,7 +99,8 @@ def predecessor(rounds, point, history):
         packet=document(root/f'body-{b}.json')
         receipt=document(root/f'receipts-{b}.json')
         child_point=document(root/f'view-{chain.blue(child)}.json')['row']
-        require(same(packet['block'],chain.blocks[r['selectedBlock']]) and child==child_point['sink']
+        check_handover_body(packet['block'], chain.blocks[r['selectedBlock']], r['selectedBlock'], child)
+        require(child==child_point['sink']
                 and child_point['daa']==chain.daa(child) and child_point['blue']==chain.blue(child)
                 and same(accepted_records(packet,receipt,child_point),[(tag,r)])
                 and (i!=4 or same(cert['acceptedAt'],child_point)) and (i!=5 or same(child_point,point)),

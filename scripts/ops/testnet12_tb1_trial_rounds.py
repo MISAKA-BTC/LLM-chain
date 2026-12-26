@@ -6,13 +6,45 @@ inputs to the continuous audit, never evidence of a release or settlement.
 """
 from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, retained
-from testnet12_public_fence_preflight import require
+from testnet12_public_fence_preflight import digest64, require
 import testnet12_tb1_isolated_publication as publication
 import testnet12_selected_carrier as carrier
 import testnet12_tb1_trial_edge as edge
 from testnet12_tb1_trial_fleet import _transaction, reviewed, verify_selected_body
 from testnet12_tb1_trial_vss import ready_snapshot
 from testnet12_tb1_trial_progress import document
+
+
+HANDOVER_TAGS = ('TB1KEY02', 'TB1HCR01', 'TB1CHO01')
+
+
+def check_handover_body(saved, reread, parent, child):
+    """Compare two selected observations after verifying direct acceptance separately."""
+    require(digest64(parent) and digest64(child) and parent != child, 'invalid handover edge')
+
+    def stable(block, later):
+        meta = block['verboseData'].copy()
+        require(block['header']['hash'] == meta['hash'] == parent and meta['isChainBlock'] is True,
+                'different selected handover parent')
+        # The prefix reader strips derived difficulty. The RPC child index
+        # grows after the tip capture and may be unavailable (empty list).
+        # Neither describes this block's contents. Keep header bits, payloads,
+        # witnesses, transaction order and every other field byte-sensitive.
+        meta.pop('difficulty', None)
+        children = meta.pop('childrenHashes')
+        require(isinstance(children, list) and all(digest64(h) and h != parent for h in children)
+                and len(set(children)) == len(children)
+                and (not later or not children or child in children), 'invalid handover children')
+        return canonical(dict(block, verboseData=meta))
+
+    require(stable(saved, False) == stable(reread, True), 'different selected handover body')
+
+
+def recheck_handover(peer, body, point):
+    from testnet12_tb1_ledger_capture import _read
+    parent = body['selected']['sink']
+    require(point['parent'] == parent, 'different handover parent')
+    check_handover_body(body['block'], _read(peer, parent), parent, point['sink'])
 
 
 def accepted_records(body, receipts, child, transaction=_transaction):
@@ -230,6 +262,8 @@ class RoundCapture:
             transaction = getattr(self.fleet, 'transaction', _transaction)
             records = accepted_records(body, receipts, point, transaction=transaction)
             self.accepted_tags = tuple(tag for tag, _ in records)
+            if any(tag in HANDOVER_TAGS for tag in self.accepted_tags):
+                recheck_handover(self.fleet.peers[0], body, point)
             sponsor = getattr(self.fleet,'sponsor_audit',None)
             if self.balances is not None:
                 require(sponsor is self.balances.sponsor, 'changed funding monitor')
@@ -255,7 +289,7 @@ class RoundCapture:
                 if tag in ('TB1JRD02', 'TB1JRD03'):
                     require((tag == 'TB1JRD03') == bool(self.fleet.edge_current), 'wrong joint version')
                     self.joint(current, point, record['txid'], body['block'])
-                if tag in ('TB1KEY02', 'TB1HCR01', 'TB1CHO01'):
+                if tag in HANDOVER_TAGS:
                     self.records.append(record)
                     if tag == 'TB1HCR01':
                         self.accept_certificate(point, view, record)
