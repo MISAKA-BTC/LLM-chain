@@ -276,6 +276,8 @@ def main():
     mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
     mode.add_argument("--account-ibd", type=Path, help="one rotated account hub, three new stores, no mining")
+    mode.add_argument("--account-reorg", type=Path, nargs=3, metavar=("PAID", "BASE", "EMPTY"),
+                      help="one enrolled hub and three short empty-branch peers without mining or signing")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
     parser.add_argument("--account-custody", type=Path, help="isolated original custody for a paid native registration and rotation")
@@ -286,7 +288,7 @@ def main():
     args = parser.parse_args()
     if args.account_custody and not args.reopen_native_pq:
         parser.error("account payment requires a stopped native crossing")
-    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
+    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_reorg) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
         parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
@@ -316,11 +318,18 @@ def main():
     for store in stores:
         (store / "keys").mkdir(parents=True)
     prior = None
-    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd
+    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_reorg
     ibd = None
-    if args.account_ibd:
-        from paid_native_pq_account_ibd import AccountIbd
-        ibd = AccountIbd(args.account_ibd.resolve(strict=True), home, stores, cli, node)
+    if args.account_ibd or args.account_reorg:
+        if args.account_reorg:
+            from paid_native_pq_account_reorg import AccountReorg
+            sources = [p.resolve(strict=True) for p in args.account_reorg]
+            require(all(not home.is_relative_to(p) for p in sources), "keep fork stores separate")
+            ibd = AccountReorg(*sources, home, stores, cli, node)
+            args.all_archival = True
+        else:
+            from paid_native_pq_account_ibd import AccountIbd
+            ibd = AccountIbd(args.account_ibd.resolve(strict=True), home, stores, cli, node)
         original, fixed_clock, address = ibd.original, ibd.clock, ibd.address
         args.native_pq_daa = original["nativePqTrial"]["activationDaa"]
         pin = original["manifestSha256"]
@@ -510,10 +519,14 @@ def main():
                     for i in range(4):
                         start(i)
                 isolated = ibd.before_links(phase, status, active, args.timeout)
+                if args.account_reorg:
+                    ibd.observe_fork(connect, "disconnected" if phase == "restarted" else "before")
                 if phase == "restarted":
                     ibd.confirm("disconnected", ibd.sink, isolated, connect, manifest, profile, env, ports)
                 block, rows = converge(phase)
                 ibd.confirm(phase, block, rows, connect, manifest, profile, env, ports)
+                if args.account_reorg:
+                    ibd.observe_fork(connect, phase)
                 stop(list(active))
                 ibd.shutdown(phase)
             print(json.dumps(ibd.report()))

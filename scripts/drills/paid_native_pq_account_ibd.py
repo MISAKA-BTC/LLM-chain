@@ -21,9 +21,9 @@ def require_disconnected(rows, genesis, sink, restart):
             "expected disconnected hub and three independent stores")
 
 
-def check_storage(row, i, genesis, virtual):
+def check_storage(row, i, genesis, virtual, *, all_archival=False):
     require(type(row["version"]) is int and row["version"] == 1 and row["kind"] == "palwPrunedStorage"
-            and row["isArchival"] is (i % 2 == 0) and row["utxoIndex"] is True
+            and row["isArchival"] is (all_archival or i % 2 == 0) and row["utxoIndex"] is True
             and row["pruningPoint"] == genesis and unsigned(row["pruningPointDaa"]) == 0
             and unsigned(row["nowDaa"]) == virtual and unsigned(row["pruningDepth"]) > virtual,
             "unexpected storage mode or pruning point")
@@ -59,6 +59,8 @@ def ibd_log(raw, endpoint, checkpoint):
 
 
 class AccountIbd:
+    all_archival = False
+
     def __init__(self, source, home, stores, cli, node):
         def read(path):
             return progress.decode(read_public(source, path, 1 << 20))
@@ -93,7 +95,14 @@ class AccountIbd:
         require(len({self.address, self.payer, self.account}) == 3, "unexpected account overlap")
         copy_stopped_stores(source, home, stores[:1], self.original)
         require(all(not os.path.lexists(s/"db") for s in stores[1:]), "expected three fresh followers")
-        save(home/"source.json", dict(baseline=record, identities=self.old, sink=self.sink, fresh=[2, 3, 4]))
+        self.baseline = record
+        self.followers()
+
+    def followers(self):
+        save(self.home/"source.json", dict(baseline=self.baseline, identities=self.old, sink=self.sink, fresh=[2, 3, 4]))
+
+    def check_start(self, rows, restart):
+        require_disconnected(rows, self.original["genesis"], self.sink, restart)
 
     def before_links(self, phase, status, active, timeout):
         until = time.monotonic()+timeout
@@ -106,7 +115,7 @@ class AccountIbd:
                 time.sleep(1)
                 continue
             save(self.home/(phase+"-before.json"), rows)
-            require_disconnected(rows, self.original["genesis"], self.sink, phase == "restarted")
+            self.check_start(rows, phase == "restarted")
             self.peers = [r["peer"] for r in rows]
             return rows
         raise TimeoutError("disconnected checkpoint")
@@ -140,7 +149,7 @@ class AccountIbd:
                 reply = peer.call("getPalwFenceSchedule", dict(view="pruned-storage", key=""))
                 require(reply["available"] is True and reply["found"] is True, "no storage view")
                 storage = progress.decode(reply["viewJson"])
-                check_storage(storage, i, genesis, virtual)
+                check_storage(storage, i, genesis, virtual, all_archival=self.all_archival)
                 active = fence(peer, virtual, expected["nativeActivation"])
                 require(active["armed"] is True, "inactive native fence")
                 image = pinned_carriage(peer, block)
