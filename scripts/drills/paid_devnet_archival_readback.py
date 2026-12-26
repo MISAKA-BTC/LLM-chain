@@ -22,41 +22,43 @@ def sha(value):
     return value
 
 
-def verify(manifest, phases, snapshots, stores):
+def verify_phase(manifest, rows, record):
     require(manifest["network"] == "devnet-1", "unexpected network")
     genesis = hash64(manifest["genesis"])
     identity = dict(genesis=genesis, params=sha(manifest["consensusParamsId"]),
                     schedule=sha(manifest["consensusScheduleId"]))
+    ids = [r["peer"] for r in rows]
+    require(len(ids) == len(set(ids)) == 4 and all(type(i) is str and i for i in ids), "duplicate or missing peer")
+    require(len(rows[0]["links"]) == 3 and set(rows[0]["links"]) == set(ids[1:])
+            and all(r["links"] == [ids[0]] for r in rows[1:]), "inconsistent peer topology")
+    sink = hash64(rows[0]["sink"])
+    require(sink != genesis and all(r["synced"] is True and r["sink"] == sink for r in rows),
+            "unconverged checkpoint")
+    for row in rows:
+        require_archival(row["storage"], genesis)
+    if record is None:
+        return
+    nodes, point, money, image = (record[k] for k in ("nodes", "checkpoint", "money", "carriage"))
+    require(len(nodes) == 4 and point["block"] == sink and point["utxoCommitment"] == hash64(manifest["utxoCommitment"]),
+            "checkpoint block or treasury commitment changed")
+    require(hash64(point["parentStateRoot"]) == image["root"] and hash64(point["parent"]) == image["parent"]
+            and unsigned(image["bytes"]) > 0, "checkpoint parent state mismatch")
+    sha(image["sha256"])
+    require(unsigned(money["count"]) == 9 and unsigned(money["sompi"]) > 0, "unexpected treasury totals")
+    sha(money["entriesSha256"])
+    require(all(point[k] == value for k, value in identity.items()), "wrong checkpoint profile")
+    for i, (node, row) in enumerate(zip(nodes, rows), 1):
+        require(unsigned(node["node"]) == i and all(node[k] == value for k, value in identity.items())
+                and all(node[k] == row[k] for k in ("peer", "storage", "sink"))
+                and unsigned(node["selectedDaa"]) == unsigned(point["daa"]), "node does not match phase")
+        require_archival(node["storage"], genesis)
+
+
+def verify(manifest, phases, snapshots, stores):
     require(len(stores) == len({r["consensusDb"] for r in stores}) ==
             len({sha(r["identitySha256"]) for r in stores}) == 4, "not four distinct databases")
     for name in PHASES:
-        rows = phases[name]
-        ids = [r["peer"] for r in rows]
-        require(len(ids) == len(set(ids)) == 4 and all(type(i) is str and i for i in ids), "duplicate or missing peer")
-        require(len(rows[0]["links"]) == 3 and set(rows[0]["links"]) == set(ids[1:])
-                and all(r["links"] == [ids[0]] for r in rows[1:]), "inconsistent peer topology")
-        sink = hash64(rows[0]["sink"])
-        require(sink != genesis and all(r["synced"] is True and r["sink"] == sink for r in rows),
-                "unconverged checkpoint")
-        for row in rows:
-            require_archival(row["storage"], genesis)
-        if name == "heartbeat":
-            continue
-        record = snapshots[name]
-        nodes, point, money, image = (record[k] for k in ("nodes", "checkpoint", "money", "carriage"))
-        require(len(nodes) == 4 and point["block"] == sink and point["utxoCommitment"] == hash64(manifest["utxoCommitment"]),
-                "checkpoint block or treasury commitment changed")
-        require(hash64(point["parentStateRoot"]) == image["root"] and hash64(point["parent"]) == image["parent"]
-                and unsigned(image["bytes"]) > 0, "checkpoint parent state mismatch")
-        sha(image["sha256"])
-        require(unsigned(money["count"]) == 9 and unsigned(money["sompi"]) > 0, "unexpected treasury totals")
-        sha(money["entriesSha256"])
-        require(all(point[k] == value for k, value in identity.items()), "wrong checkpoint profile")
-        for i, (node, row) in enumerate(zip(nodes, rows), 1):
-            require(unsigned(node["node"]) == i and all(node[k] == value for k, value in identity.items())
-                    and all(node[k] == row[k] for k in ("peer", "storage", "sink"))
-                    and unsigned(node["selectedDaa"]) == unsigned(point["daa"]), "node does not match phase")
-            require_archival(node["storage"], genesis)
+        verify_phase(manifest, phases[name], None if name == "heartbeat" else snapshots[name])
     check_reopen(snapshots["stopped-mining"], snapshots["reopened"])
 
 
@@ -78,7 +80,7 @@ def readback(home):
         expected = [dict(db, **{k: node[k] for k in ("node", "peer", "storage")})
                     for db, node in zip(stores, snapshots["reopened"]["nodes"])]
         require(read("archival-stores") == expected, "database identity differs from shutdown observation")
-    trial = None
+    extra = {}
     if "nativePqTrial" in manifest or (home / "paid-native-pq.json").exists():
         require(pinned, "missing native trial shutdown identities")
         data = read_public(home, "paid-native-pq.json", 16384)
@@ -89,13 +91,17 @@ def readback(home):
         require(settings == expected and unsigned(settings["version"]) == unsigned(settings["recovery_generation"]) == 1,
                 "wrong native trial settings")
         native_pq.verify_summary(base, manifest, activation, hashlib.sha256(data).hexdigest())
-        for record in snapshots.values():
-            native_pq.verify_pre_activation(record, activation)
-        trial = manifest["nativePqTrial"]
+        if (home/"crossing").exists():
+            from paid_native_pq_history import verify_history
+            extra["isolatedNativeCrossing"] = verify_history(home, manifest, phases, snapshots, read, verify_phase)
+        else:
+            for record in snapshots.values():
+                native_pq.verify_pre_activation(record, activation)
+            extra["nativePqPreActivation"] = manifest["nativePqTrial"]
     return dict(scope="archival checkpoint consistency only", commitment=manifest["utxoCommitment"],
                 build=manifest["build"]["sourceCommit"], checkpoint=snapshots["reopened"]["checkpoint"],
                 money=snapshots["reopened"]["money"], stores=stores, comparedShutdownIdentities=pinned,
-                gc2BootstrapVerified=False, **({"nativePqPreActivation": trial} if trial else {}))
+                gc2BootstrapVerified=False, **extra)
 
 
 if __name__ == "__main__":
