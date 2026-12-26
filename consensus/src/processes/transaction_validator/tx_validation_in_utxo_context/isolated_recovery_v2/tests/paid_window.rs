@@ -293,7 +293,19 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             let block_id = h(300 + daa);
             let block =
                 Block { window: branch(parent), block: block_id, containing_daa: daa, accepting_daa: daa, reserved, selected: &view };
-            let effect = validator.accept_isolated_recovery_v2(&params, &current, &policy, &block, &decision, &tx, 0, None).unwrap();
+            let effect = validator
+                .accept_isolated_recovery_v2(
+                    &params,
+                    &current,
+                    &policy,
+                    &block,
+                    &FundingFixture::new(&block).at(&funds),
+                    &decision,
+                    &tx,
+                    0,
+                    None,
+                )
+                .unwrap();
             originals.push((origin(parent, block_id, 0), raw.clone(), history.clone(), decision, policy.payer, reserved, daa, start));
             reserved.used.0[5] += effect.required.0[5];
             let batch = journal.attach(origin(parent, block_id, 0), &raw, &current, &effect, LIMIT).unwrap();
@@ -375,8 +387,27 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                   raw: &Transaction,
                   entry: &UtxoEntry| {
         let tx = PopulatedTransaction::new(raw, vec![entry.clone()]);
-        validator.accept_isolated_owner_window(&params, ledger, funds, p, b, 2, &enrollment, &tx, 0, None)
+        let selected = funds.clone();
+        validator.accept_isolated_owner_window(
+            &params,
+            ledger,
+            funds,
+            p,
+            b,
+            &FundingFixture::new(b).at(&selected),
+            2,
+            &enrollment,
+            &tx,
+            0,
+            None,
+        )
     };
+    let mut held = FundingFixture::new(&block);
+    held.protect(point);
+    let owner_tx = PopulatedTransaction::new(&raw, vec![before_funds[&point].clone()]);
+    assert!(matches!(validator.accept_isolated_owner_window(&params,&mut ledger,&mut funds,&policy,&block,
+        &held.at(&before_funds),2,&enrollment,&owner_tx,0,None),Err(TxRuleError::SpendsLockedPalwEscrow(id)) if id == point));
+    assert_eq!((&ledger, &funds), (&before, &before_funds));
     let mut bad = raw.clone();
     *bad.inputs[0].signature_script.last_mut().unwrap() ^= 1;
     bad.finalize();
@@ -524,7 +555,17 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             .ok_or_else(|| io::Error::other("missing committee input"))?;
         let populated = PopulatedTransaction::new(signed, vec![entry]);
         validator
-            .accept_isolated_recovery_v2(&params, state, &context, &prior, proposal, &populated, 0, None)
+            .accept_isolated_recovery_v2(
+                &params,
+                state,
+                &context,
+                &prior,
+                &FundingFixture::new(&prior).at(coins),
+                proposal,
+                &populated,
+                0,
+                None,
+            )
             .map_err(|_| io::Error::other("failed committee replay"))
     };
     let replay_full = |journal: &Journal,
@@ -549,8 +590,21 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 };
                 let utxo = coins.get(&signed.inputs[0].previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input"))?;
                 let populated = PopulatedTransaction::new(signed, vec![utxo]);
+                let selected = coins.clone();
                 validator
-                    .accept_isolated_owner_window(&params, staged, coins, p, b, where_.ordinal, prior, &populated, 0, None)
+                    .accept_isolated_owner_window(
+                        &params,
+                        staged,
+                        coins,
+                        p,
+                        b,
+                        &FundingFixture::new(b).at(&selected),
+                        where_.ordinal,
+                        prior,
+                        &populated,
+                        0,
+                        None,
+                    )
                     .map_err(|_| io::Error::other("failed authenticated replay"))
             },
             spends,
@@ -568,6 +622,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                         restored,
                         &policy,
                         at,
+                        &FundingFixture::new(at).at(coins),
                         where_.ordinal,
                         prior,
                         &PopulatedTransaction::new(signed, entries),
@@ -714,6 +769,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     state,
                     &policy,
                     b,
+                    &FundingFixture::new(b).at(&funds),
                     2,
                     &enrollment,
                     &PopulatedTransaction::new(signed, vec![coin.clone()]),

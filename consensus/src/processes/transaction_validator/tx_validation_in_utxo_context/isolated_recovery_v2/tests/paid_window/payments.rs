@@ -97,6 +97,7 @@ pub(super) fn exercise(
             ledger,
             policy,
             block,
+            &FundingFixture::new(block).at(funds),
             2,
             enrollment,
             &PopulatedTransaction::new(signed, entries),
@@ -106,6 +107,32 @@ pub(super) fn exercise(
     };
     let points = [TransactionOutpoint::new(split.id(), 1), TransactionOutpoint::new(split.id(), 2)];
     let merge = make(&a, &coins, &points, 801, 18_400_000, rng);
+    let populated = PopulatedTransaction::new(&merge, lookup(&coins, &merge));
+    let check = |fixture: &FundingFixture, available: &UtxoCollection| {
+        validator.accept_isolated_successor_spend(
+            params,
+            ledger,
+            policy,
+            &a,
+            &fixture.at(available),
+            2,
+            enrollment,
+            &populated,
+            0,
+            None,
+        )
+    };
+    let mut locked = FundingFixture::new(&a);
+    locked.lock(points[1]);
+    assert!(matches!(check(&locked,&coins),Err(TxRuleError::SpendsNonReleasableBond(p)) if p==points[1]));
+    FundingFixture::new(&a).check_second_input(params, &a, &coins, &populated);
+    let wrong_parent = View { parent: h(991), ..shared };
+    let other = Block { selected: &wrong_parent, ..a };
+    assert!(matches!(check(&FundingFixture::new(&other), &coins), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+    let mut different = coins.clone();
+    different.get_mut(&points[1]).unwrap().block_daa_score -= 1;
+    assert!(matches!(check(&FundingFixture::new(&a), &different), Err(TxRuleError::PqInputUnauthorized(1))));
+    assert!(matches!(check(&FundingFixture::new(&b), &coins), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
     let mut duplicate = merge.clone();
     duplicate.inputs[1] = duplicate.inputs[0].clone();
     duplicate.finalize();

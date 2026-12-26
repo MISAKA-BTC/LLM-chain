@@ -83,6 +83,8 @@ use std::iter::once;
 
 mod gc2_stage;
 mod market_exit;
+#[cfg(feature = "private-integration-config")]
+pub(crate) mod recovery_funds;
 mod fast_job;
 mod review_fee;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
@@ -795,6 +797,27 @@ pub(crate) struct BondSpendFilter<'a> {
 }
 
 impl<'a> BondSpendFilter<'a> {
+    /// One projection of the selected locks. A normal settlement may add a
+    /// verified exception for its own purpose. Recovery never inherits one.
+    fn rooted(
+        bond_view: Option<&'a ActiveBondView>,
+        daa_score: u64,
+        palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
+        palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
+        locks: &'a PalwEscrowSpendLocksV1,
+    ) -> Self {
+        Self {
+            bond_view, daa_score, palw_locked, palw_burns,
+            escrow: (!locks.is_empty()).then_some(locks),
+            worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None,
+            review_fees: &[], case_spends: None,
+        }
+    }
+
+    fn has_restrictions(&self) -> bool {
+        self.bond_view.is_some() || !self.palw_locked.is_empty() || !self.palw_burns.is_empty() || self.escrow.is_some()
+    }
+
     /// The PALW half alone, as the chain walk builds it from the selected parent's state (the DNS
     /// view absent) — test-only, so ADR-0152 T23/T05 can hand the block path's per-transaction check
     /// the processor's own locked set and burn obligations at a DAA of their choosing.
@@ -1587,22 +1610,15 @@ impl VirtualStateProcessor {
                 self.review_fee_admissions(state,selected_parent,ctx.fast_job_accepting_point,
                     merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
             }else{Vec::new()};
-            let escrow_locked = !ctx.palw_escrow_locks.is_empty();
-            let bond_filter = (bond_gate_view.is_some()
-                || !ctx.palw_v2_locked_bonds.is_empty()
-                || !ctx.palw_v2_bond_burns.is_empty()
-                || escrow_locked)
-                .then_some(BondSpendFilter {
-                    bond_view: bond_gate_view.as_ref(),
-                    daa_score: pov_daa_score,
-                    palw_locked: &ctx.palw_v2_locked_bonds,
-                    palw_burns: &ctx.palw_v2_bond_burns,
-                    worker_spends: Some(&worker_spends),
-                    gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
-                    fast_job: fast_job.as_ref().map(fast_job::Admission::transfer),
-                    tb1_fees: Some(&ctx.tb1_fees), review_fees: &review_fees, case_spends: Some(&case_spends),
-                    escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
-                });
+            let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), pov_daa_score,
+                &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+            let bond_filter = rooted.has_restrictions().then_some(BondSpendFilter {
+                worker_spends: Some(&worker_spends),
+                gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
+                fast_job: fast_job.as_ref().map(fast_job::Admission::transfer),
+                tb1_fees: Some(&ctx.tb1_fees), review_fees: &review_fees, case_spends: Some(&case_spends),
+                ..rooted
+            });
             let (mut validated_transactions, mut inner_multiset) =
                 self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter);
 
@@ -1865,20 +1881,11 @@ impl VirtualStateProcessor {
                         last_accepted_transaction: ctx.accepted_tx_ids.last().copied(),
                     };
                     let current = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-                    let locked = !ctx.palw_escrow_locks.is_empty();
-                    let filter = (bond_gate_view.is_some()
-                        || !ctx.palw_v2_locked_bonds.is_empty()
-                        || !ctx.palw_v2_bond_burns.is_empty()
-                        || locked)
-                        .then_some(BondSpendFilter {
-                            bond_view: bond_gate_view.as_ref(),
-                            daa_score: point.daa_score,
-                            palw_locked: &ctx.palw_v2_locked_bonds,
-                            palw_burns: &ctx.palw_v2_bond_burns,
-                            worker_spends: Some(&worker_spends),
-                            gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: Some(&case_spends),
-                            escrow: locked.then_some(&ctx.palw_escrow_locks),
-                        });
+                    let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), point.daa_score,
+                        &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+                    let filter = rooted.has_restrictions().then_some(BondSpendFilter {
+                        worker_spends: Some(&worker_spends), case_spends: Some(&case_spends), ..rooted
+                    });
                     ctx.positive_native_carriers.capture(
                         self,
                         &transactions_owner,

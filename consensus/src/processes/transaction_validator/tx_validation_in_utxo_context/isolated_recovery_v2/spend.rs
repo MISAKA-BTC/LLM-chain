@@ -48,6 +48,7 @@ impl TransactionValidator {
         ledger: &owner::Ledger,
         policy: &Policy<'_>,
         block: &Block<'_>,
+        funding: &RecoveryFunds<'_>,
         index: u32,
         enrollment: &owner::Enrollment,
         tx: &(impl VerifiableTransaction + Sync),
@@ -55,7 +56,7 @@ impl TransactionValidator {
         threshold: Option<(u64, f64)>,
     ) -> TxResult<Spent> {
         let (snapshot, entries, fee, parent) =
-            self.isolated_native_inputs(params, block, tx, past_median_time, threshold, owner::spend::is_frame)?;
+            self.isolated_native_inputs(params, block, funding, tx, past_median_time, threshold, owner::spend::is_frame)?;
         let populated = PopulatedTransaction::new(&snapshot, entries);
         let unavailable = || {
             TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(

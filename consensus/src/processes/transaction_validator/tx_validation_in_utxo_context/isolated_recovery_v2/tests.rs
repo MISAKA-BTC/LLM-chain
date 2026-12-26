@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline::virtual_processor::FundingFixture;
 
 mod journal;
 mod paid_window;
@@ -107,12 +108,20 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     let reserved = Reservations { used: zero, tb1: zero, court: zero, gc2: zero, storage_mass: 0 };
     let block = Block { window, block: h(15), containing_daa: 101, accepting_daa: 101, reserved, selected: &parent };
     let state = State::new(0);
+    let coins: UtxoCollection = [(parent.point,parent.funds.clone())].into_iter().collect();
     let call = |raw, block, rbf| {
         let tx = PopulatedTransaction::new(raw, vec![parent.funds.clone()]);
-        validator.accept_isolated_recovery_v2(&params, &state, &policy, block, &decision, &tx, 0, rbf)
+        validator.accept_isolated_recovery_v2(&params, &state, &policy, block, &FundingFixture::new(block).at(&coins), &decision, &tx, 0, rbf)
     };
     assert_eq!(raw.inputs[0].signature_script.len(), 32_480);
     assert_eq!(validator.validate_tx_in_isolation(&raw), Err(TxRuleError::TooBigSignatureScript(0, 16_384)));
+    let mut reserved_fee = FundingFixture::new(&block);
+    reserved_fee.lock(parent.point);
+    let populated = PopulatedTransaction::new(&raw, vec![parent.funds.clone()]);
+    assert!(matches!(
+        validator.accept_isolated_recovery_v2(&params, &state, &policy, &block, &reserved_fee.at(&coins), &decision, &populated, 0, None),
+        Err(TxRuleError::SpendsNonReleasableBond(point)) if point == parent.point
+    ));
     let effect = call(&raw, &block, None).unwrap();
     assert_eq!(effect.fee, 100_000);
     let mass = validator.mass_calculator.calc_non_contextual_masses(&raw).max().max(raw.mass());

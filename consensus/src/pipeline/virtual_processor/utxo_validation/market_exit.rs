@@ -25,6 +25,10 @@ pub(super) struct ExitGate {
 }
 
 impl ExitGate {
+    pub(super) fn holds_coinbase(&self, source: TransactionId, current_coinbase: TransactionId) -> bool {
+        source == current_coinbase || self.pending.as_ref().is_none_or(|ids| ids.contains(&source))
+    }
+
     pub(super) fn validated_bound(&self, processor: &VirtualStateProcessor) -> Result<Option<u64>, NativeCoverageV1> {
         let Some(confirmed) = self.confirmed else { return Ok(None) };
         processor.check_market_commitments_v2(confirmed)
@@ -125,7 +129,7 @@ impl ExitGate {
                     continue;
                 }
                 let source = input.previous_outpoint.transaction_id;
-                if source == current_coinbase || self.pending.as_ref().is_none_or(|ids| ids.contains(&source)) {
+                if self.holds_coinbase(source, current_coinbase) {
                     held += u128::from(entry.amount);
                 }
             }
