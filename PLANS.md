@@ -65,6 +65,10 @@
 - 試験入口は `fast_cycle::authority::recovery_tests` と `funding::autonomy_policy::tests::cycle_recovery`。前者は署名済み有限権限、予約直後の中断、異なる開示集合と上限での復元。後者は第101回の支払いの釣銭を第102回に用い、予約後・署名後の再起動、再採択、手数料・原資・署名バイト、期限と改変拒否を確認する。台帳と送出可否は合成し、実台帳の決済合格と分ける。外部レビューでは元署名の再生成を勧める回答もあったが、元の署名済みバイトだけを復元する。
 - 前身台帳は `scripts/drills/paid_devnet_checkpoint_four.py --all-archival` を使用。T13専用の新規短窓Genesis、4台のDBと隔離鍵、loopback、UTXO index有効。初回 `../db/archival01` はMacのmain stackが8,176 KiBで全4台が起動時に停止。既存の `node_stack_prefix` でMacの子プロセスだけを65,520 KiBへ変更。 `../db/archival02` は保存済み `63dc969a6b` のCLIとノードを再利用し、heartbeat、採掘停止後、全台再開後の3時点を比較する。手数料修正のバイナリ試験、P2の原署名journal・元契約棚卸し、Minimal・SCHEDULEの発効と実Jobはそれぞれ別判定。証跡は `../evidence/funding01`。
 
+- 修正版 `4d36807f90` はmacOS arm64のholder試験用に638.57秒でビルド完了、終了0、最小空き38,508,077,056 B。埋め込みcommitとSHA256 `355e7202cf229a75520669ce5ccd840f1eeaab3a316a5c71930b6a6c118d317f` を照合。標準233件と明示実行3件で固有236件合格。 `../evidence/funding01/verified.log` の4席loopback最大時間はPANEL単独20,157 ms、3用途同時29,292 ms。1席の待受を2,500 ms遅らせた場合は24,230 msと36,815 ms。署名と会計はローカルの実装、選択台帳と送出判定は合成。実台帳での再編後の手数料決済は未実証。
+- 隔離4台は `archival02` で起動・同期し、採掘担当の再開後と他3台の再開後にBlue 1・DAA 0、同じ選択ブロック、親状態42,727 bytes、初期配分9出力（999,999,920,000,000,000 sompi）が一致。全プロセスが終了0。 `python3 -B scripts/drills/paid_devnet_archival_readback.py ../db/archival02` で保存記録を再照合する。4つの異なるDBの識別子は終了後の初回照合 `verified-archives.json` と再読 `readback.json` で一致。今回の起動時にはドリル自身の終了時識別子記録がなく、`comparedShutdownIdentities=false`。以後は `archival-stores.json` も保存する。ドリル・再読の13件と起動・復旧の14件が合格。総合文書検査は基準と同じ114件の指摘が残る。
+- GPT APIは今回6件の回答を取得。指示更新後の5件で入力1,686・出力7,622トークン。 `../evidence/funding01/api/usage.json` を参照。提案された再読手順は、実際のpeer IDと双方向リンクに合わせて修正し、DBパスとIDENTITYの一意性を別々に照合した。再起動のみでGC2導入条件を満たしたとしない。次は各席で通常の署名処理から得た原journal、前身の未決責任と保持資料を4 DBの実行状態に結び付ける。現段階ではP2を発効せず、公開網への切替も行わない。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

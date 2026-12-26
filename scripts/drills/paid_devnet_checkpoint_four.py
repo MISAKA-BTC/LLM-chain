@@ -205,7 +205,10 @@ def node_argv(node, profile, store, ports, index, all_archival, miner=None):
 def archival_observation(peer, genesis):
     reply = peer.call("getPalwFenceSchedule", {"view": "pruned-storage", "key": ""})
     require(reply.get("available") is True and reply.get("found") is True, "missing native storage view")
-    doc = json.loads(reply["viewJson"])
+    return require_archival(json.loads(reply["viewJson"]), genesis)
+
+
+def require_archival(doc, genesis):
     require(type(doc) is dict and type(doc.get("version")) is int and doc["version"] == 1
             and doc.get("kind") == "palwPrunedStorage" and doc.get("isArchival") is True
             and doc.get("utxoIndex") is True and doc.get("pruningPoint") == genesis,
