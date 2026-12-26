@@ -38,3 +38,45 @@ class NetworkProfiles(unittest.TestCase):
         with patch.object(n, 'run') as call, self.assertRaises(ValueError):
             n.inspect(n.RC3, '0'*64, self.revision)
         call.assert_not_called()
+
+    def test_g1_checks_native_identity_and_one_additional_fence(self):
+        from hashlib import sha256
+        from test_testnet12_tb1_g1_fence import capture
+        from pathlib import Path
+        raw = n.fence.canonical(capture())
+        rule = n.fence.review(capture(),profile=n.RC3.read_bytes())
+        prior = self.rows['misaka-testnet-12']
+        prior['tb1Capacity'] = n.fence.g1.tb.ADOPTED_STAGE_POLICY_ID
+        row = dict(prior, params='1'*64, schedule='2'*64, tb1Generation=rule['successorRule'],
+                   fences=prior['fences']+[rule['activationDaa']])
+        release = dict(genesis=n.PRIOR['genesis'], network='testnet-12',
+                       consensus_params_fingerprint=row['params'], consensus_schedule_id=row['schedule'],
+                       external_profile={'profile_sha256':rule['canonicalMergedSha256']})
+        def rehearse(candidate, desc=None):
+            def run(command, **kwargs):
+                self.assertEqual(command[:4],[n.RC3,'--palw-inspect-network','--testnet','--netsuffix=12'])
+                path = Path(command[4].split('=',1)[1])
+                self.assertEqual(n.digest(path),rule['canonicalMergedSha256'])
+                return SimpleNamespace(stdout=json.dumps(candidate).encode())
+            with patch.object(n,'run',side_effect=run), patch.object(n,'inspect',return_value={'profiles':self.rows}):
+                options = {}
+                if desc is not None:
+                    data = n.fence.canonical(desc)
+                    options = dict(release=data, release_sha256=sha256(data).hexdigest())
+                return n.rehearse(n.RC3,n.PROFILE,self.revision,raw,sha256(raw).hexdigest(),**options)['tb1Rehearsal']
+        report = rehearse(row)
+        self.assertFalse(report['releaseIdentityMatched'] or report['deploymentAuthorized']
+                         or report['activationConfirmed'] or report['liveAnchorVerified'])
+        self.assertTrue(rehearse(row,release)['releaseIdentityMatched'])
+        for key, bad in [('params',n.PRIOR['params']), ('tb1Capacity',None), ('privateClock',True),
+                         ('schedule',n.PRIOR['schedule']),('tb1Generation','0'*128),('fences',prior['fences']),
+                         ('commit','b'*40),('privateIntegration',True),('genesis','a'*128)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                rehearse(dict(row,**{key:bad}))
+        with self.assertRaisesRegex(ValueError,'release differs'):
+            rehearse(row,dict(release,consensus_schedule_id='3'*64))
+
+    def test_g1_rejects_moving_capture_before_invocation(self):
+        with patch.object(n,'run') as run, self.assertRaisesRegex(ValueError,'different service capture'):
+            n.rehearse(n.RC3,n.PROFILE,self.revision,b'{}','0'*64)
+        run.assert_not_called()

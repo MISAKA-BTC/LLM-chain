@@ -9,6 +9,7 @@ from subprocess import run, SubprocessError
 from testnet12_mad2_first_preflight import document
 from testnet12_public_fence_preflight import require
 from testnet12_tb1_g1_adoption import PRIOR
+import testnet12_tb1_g1_fence as fence
 from testnet12_tb1_g1_fence import RC3_FENCES
 from testnet12_tb1_rc3 import PROFILE
 
@@ -62,13 +63,82 @@ def inspect(binary, sha, commit):
                 sha256=sha, commit=commit, profiles=reports)
 
 
+
+def check_g1(row, prior, commit, rule, release_identity=None):
+    """Only one new generation cut is permitted. Never infer support from the version."""
+    require(row['network'] == 'misaka-testnet-12' and row['commit'] == commit
+            and row['format'] == 'palw-network-v1' and row['diagnosticOnly'] is True
+            and row['privateClock'] is False and row['privateIntegration'] is False
+            and row['genesis'] == PRIOR['genesis'] and row['tb1Generation'] == rule['successorRule']
+            and row['tb1Capacity'] == prior['tb1Capacity'] == fence.g1.tb.ADOPTED_STAGE_POLICY_ID,
+            'wrong native G1 profile or capacity')
+    require(row['fences'] == [*RC3_FENCES, rule['activationDaa']]
+            and all(type(n) is int for n in row['fences']), 'different native G1 activation')
+    identity = {k:row[k] for k in PRIOR}
+    for field in ('params','schedule'):
+        value = row[field]
+        require(isinstance(value,str) and re.fullmatch('[0-9a-f]{64}',value) and int(value,16)
+                and value != PRIOR[field], 'missing new native identity')
+    if release_identity is not None:
+        require(identity == release_identity, 'release differs from executable')
+    return identity
+
+
+def rehearse(binary, sha, commit, capture, capture_sha256, *, release=None, release_sha256=None):
+    """Inspect the candidate locally. No exported configuration or activation."""
+    from hashlib import sha256
+    from tempfile import TemporaryDirectory
+    from testnet12_tb1_g1_native import release_inputs
+    require(sha256(capture).hexdigest() == capture_sha256, 'different service capture')
+    require((release is None) == (release_sha256 is None), 'incomplete release pin')
+    base = RC3.read_bytes()
+    rule = fence.review(document(capture), profile=base)
+    merged = fence.canonical({**document(base), **rule['overrideDelta']})
+    require(sha256(merged).hexdigest() == rule['canonicalMergedSha256'], 'changed G1 overlay')
+    expected = None
+    if release is not None:
+        expected, _ = release_inputs(base, merged, release, release_sha256, rule['successorRule'])
+    binary = binary.resolve(strict=True)
+    result = inspect(binary, sha, commit)
+    prior = result['profiles']['misaka-testnet-12']
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/'candidate.json'
+        path.write_bytes(merged)
+        proc = run([binary, '--palw-inspect-network', '--testnet', '--netsuffix=12',
+                    f'--override-params-file={path}'], capture_output=True, timeout=60, check=True)
+        require(path.read_bytes() == merged and digest(binary) == sha and RC3.read_bytes() == base,
+                'inputs changed during G1 inspection')
+    identity = check_g1(document(proc.stdout), prior, commit, rule, expected)
+    result['tb1Rehearsal'] = dict(captureSha256=capture_sha256, selectedDaa=rule['selectedDaa'],
+        diagnosticActivationDaa=rule['activationDaa'], ruleId=rule['successorRule'],
+        overlaySha256=rule['canonicalMergedSha256'], identity=identity, releaseSha256=release_sha256,
+        releaseIdentityMatched=expected is not None, liveAnchorVerified=False, deploymentAuthorized=False,
+        activationConfirmed=False, reservationVerified=False)
+    return result
+
+
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('binary', type=Path)
     cli.add_argument('--sha256', required=True)
     cli.add_argument('--commit', required=True)
+    cli.add_argument('--g1-capture', type=Path)
+    cli.add_argument('--capture-sha256')
+    cli.add_argument('--g1-release', type=Path)
+    cli.add_argument('--release-sha256')
     args = cli.parse_args()
+    if ((args.g1_capture is None) != (args.capture_sha256 is None)
+            or (args.g1_release is None) != (args.release_sha256 is None)
+            or (args.g1_release is not None and args.g1_capture is None)):
+        cli.error('G1 needs a pinned service capture and optionally a pinned candidate release')
     try:
-        print(json.dumps(inspect(args.binary, args.sha256, args.commit), indent=2))
+        if args.g1_capture is None:
+            result = inspect(args.binary, args.sha256, args.commit)
+        else:
+            result = rehearse(args.binary, args.sha256, args.commit,
+                              args.g1_capture.read_bytes(), args.capture_sha256,
+                              release=args.g1_release.read_bytes() if args.g1_release else None,
+                              release_sha256=args.release_sha256)
+        print(json.dumps(result, indent=2))
     except (ValueError, KeyError, TypeError, OSError, SubprocessError) as exc:
         cli.error(str(exc))
