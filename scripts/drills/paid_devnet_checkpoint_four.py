@@ -251,9 +251,13 @@ def main():
     mode.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
+    parser.add_argument("--cross-native-pq", action="store_true",
+                        help="fresh four-store private clock drill through the native activation and next child")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
+        parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
     if args.native_pq_daa is not None and (args.reopen_falcon or not 0 < args.native_pq_daa < 2**64-1):
         parser.error("native PQ requires a fresh genesis and finite positive DAA")
     require(re.fullmatch("[0-9a-f]{40}", args.commit) and 1024 <= args.port_base <= 65501
@@ -329,6 +333,10 @@ def main():
             [cli, "--network", "devnet-1", "--output", "json", "key", "address", "--key-stdin"],
             input=key.read_bytes().hex()+"\n", cwd=home, env=env, text=True, timeout=30))["address"]
     require(address.startswith("misakadev:"), "wrong receiver network")
+    crossing = None
+    if args.cross_native_pq:
+        from paid_native_pq_crossing import Crossing, observe_reopen
+        crossing = Crossing(home, manifest, args.timeout, space)
     active, requested = {}, set()
 
     def start(i, mine=False):
@@ -338,8 +346,9 @@ def main():
         argv = node_argv(node, profile, stores[i], ports[i], i, args.all_archival, address if mine else None)
         log = stores[i] / f"{time.time_ns()}.log"
         save(log.with_suffix(".json"), argv)
+        node_env = dict(env, **crossing.environment(i, log, mine)) if crossing else env
         with log.open("x") as stream:
-            active[i] = subprocess.Popen([*prefix, *argv], cwd=stores[i], env=env, start_new_session=True,
+            active[i] = subprocess.Popen([*prefix, *argv], cwd=stores[i], env=node_env, start_new_session=True,
                                          stdout=stream, stderr=subprocess.STDOUT)
 
     def stop(indices):
@@ -375,7 +384,7 @@ def main():
                 row["storage"] = archival_observation(peer, manifest["genesis"])
             return row
 
-    def converge(name):
+    def converge(name, *, genesis=False):
         until = time.monotonic()+args.timeout
         with ThreadPoolExecutor(4) as pool:
             while time.monotonic() < until:
@@ -390,7 +399,8 @@ def main():
                 sink = rows[0]["sink"]
                 if (len(set(ids)) == 4 and set(rows[0]["links"]) == set(ids[1:])
                         and all(r["links"] == [ids[0]] for r in rows[1:])
-                        and sink != manifest["genesis"] and all(r["synced"] and r["sink"] == sink for r in rows)):
+                        and (sink == manifest["genesis"]) == genesis
+                        and all((genesis or r["synced"]) and r["sink"] == sink for r in rows)):
                     save(home / f"{name}.json", rows)
                     return sink, rows
                 time.sleep(.5)
@@ -414,7 +424,10 @@ def main():
                 readings = list(pool.map(inspect, range(4)))
             check_falcon(manifest, rows["checkpoint"], readings)
             save(home / f"{name}-wallets.json", readings)
-        if args.native_pq_daa is not None:
+        if crossing:
+            if not name.startswith("boundary-"):
+                observe_reopen(connect, rows, args.native_pq_daa)
+        elif args.native_pq_daa is not None:
             native_pq.verify_pre_activation(rows, args.native_pq_daa)
         save(home / f"{name}-checkpoint.json", rows)
         return rows
@@ -437,6 +450,9 @@ def main():
                                   source=original["build"]["sourceCommit"], candidate=args.commit,
                                   checkpoint=result["checkpoint"], money=result["money"], carriage=result["carriage"])))
             return
+        if crossing:
+            _, connected = converge("genesis", genesis=True)
+            terminal, treasury = crossing.run(connected, active, connect, sample)
         converge("heartbeat")
         stop([0])
         start(0)
@@ -447,12 +463,17 @@ def main():
             start(i)
         after = sample("reopened")
         check_reopen(before, after)
+        if crossing:
+            require(terminal["sink"] == after["checkpoint"]["block"] and after["money"] == treasury,
+                    "native crossing differs after restart")
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         stop(list(active))
     report = dict(scope="short history, no paid claim, no market, no pruning point crossed",
                   checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
-    if args.native_pq_daa is not None:
+    if crossing:
+        report["isolatedNativeCrossing"] = manifest["nativePqTrial"]
+    elif args.native_pq_daa is not None:
         report["nativePqPreActivation"] = manifest["nativePqTrial"]
     if args.all_archival:
         report["reopenedStorage"] = [dict(node=row["node"], peer=row["peer"], storage=row["storage"], **database)
