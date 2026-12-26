@@ -74,7 +74,7 @@ def verify_native_profile(home, manifest, read):
     return activation
 
 
-def readback(home):
+def readback(home, *, extended_from=None):
     def read(name):
         return json.loads(read_public(home, name + ".json", 1 << 20))
 
@@ -96,13 +96,24 @@ def readback(home):
     if "nativePqTrial" in manifest or (home / "paid-native-pq.json").exists():
         require(pinned, "missing native trial shutdown identities")
         activation = verify_native_profile(home, manifest, read)
-        if (home/"crossing").exists():
+        if extended_from is not None:
+            from paid_native_pq_history import extension_anchor, segment
+            saved = readback(extended_from)
+            require(saved == read("source-readback") and not (home/"interrupted").exists()
+                    and read_public(home, "clock", 1024) == read_public(extended_from, "crossing/clock", 1024)
+                    and read_public(home, "paid-native-pq.json", 16384) == read_public(extended_from, "paid-native-pq.json", 16384)
+                    and [r["identitySha256"] for r in stores] == [r["identitySha256"] for r in saved["stores"]],
+                    "wrong extension source")
+            prior = extension_anchor(extended_from, saved)
+            extra["isolatedEmptyExtension"] = segment(home, manifest, phases, snapshots, read, verify_phase, prior=prior)
+        elif (home/"crossing").exists():
             from paid_native_pq_history import verify_history
             extra["isolatedNativeCrossing"] = verify_history(home, manifest, phases, snapshots, read, verify_phase)
         else:
             for record in snapshots.values():
                 native_pq.verify_pre_activation(record, activation)
             extra["nativePqPreActivation"] = manifest["nativePqTrial"]
+    require(extended_from is None or "isolatedEmptyExtension" in extra, "missing empty extension")
     return dict(scope="archival checkpoint consistency only", commitment=manifest["utxoCommitment"],
                 build=manifest["build"]["sourceCommit"], checkpoint=snapshots["reopened"]["checkpoint"],
                 money=snapshots["reopened"]["money"], stores=stores, comparedShutdownIdentities=pinned,
@@ -112,4 +123,6 @@ def readback(home):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    print(json.dumps(readback(parser.parse_args().directory), indent=2))
+    parser.add_argument("--extended-from", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(readback(args.directory, extended_from=args.extended_from), indent=2))

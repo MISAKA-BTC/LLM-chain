@@ -18,6 +18,9 @@ finally:
     sys.path.pop(0)
 
 
+EMPTY_EXTENSION = 10
+
+
 def fence(peer, virtual, activation):
     reply = peer.call("getPalwFenceSchedule", dict(view="fence-schedule", key=""))
     require(reply["available"] is True and reply["found"] is True, "missing fence schedule")
@@ -146,7 +149,8 @@ class Crossing(Startup):
                         **(dict(priorSha256=self.prior["sha256"]) if self.prior else {}))
             self.observe_fences(point)
             treasury = self.prior["checkpoint"]["money"] if self.prior else None
-            for count in range(1, 3*self.activation+9):
+            extension = self.prior is not None and self.prior.get("extension") is True
+            for count in range(1, (EMPTY_EXTENSION if extension else 3*self.activation+8)+1):
                 before = point
                 # One uninterrupted permit per parent. Allow a longer CPU nonce search within the wall deadline.
                 point = self.beat(before, 240)
@@ -160,7 +164,10 @@ class Crossing(Startup):
                     if treasury is None:
                         treasury = report["money"]
                     require(report["money"] == treasury, "treasury changed at native boundary")
-                if before["daa"] >= self.activation and point["daa"] > self.activation:
+                if extension:
+                    require(before["daa"] >= self.activation and point["blue"] == before["blue"]+1,
+                            "unexpected empty extension")
+                if (count == EMPTY_EXTENSION if extension else before["daa"] >= self.activation and point["daa"] > self.activation):
                     require(not os.path.lexists(self.path), "outstanding heartbeat permit")
                     self.record(stoppedAt=point, count=count, privateClock=True, publicMeasurement=False)
                     return point, report

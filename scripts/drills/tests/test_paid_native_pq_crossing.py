@@ -35,6 +35,32 @@ class NativeCrossing(unittest.TestCase):
             self.events.append(dict(requestedMs=stamp, point=point, fences=fences, importEpochs=[0]*4))
         self.events.append(dict(requestedMs=stamp, stoppedAt=point, count=66, privateClock=True, publicMeasurement=False))
 
+    def test_separate_active_extension(self):
+        base = self.events[-2]
+        point = base["point"]
+        stamp = base["requestedMs"]
+        anchor = dict(extension=True, terminal=point, timestampMs=stamp, originMs=1, epochs=[0]*4, sha256="b"*64)
+        events = [dict(self.events[0], requestedMs=stamp, priorSha256=anchor["sha256"]), base]
+        for blue in range(67, 77):
+            stamp += 120000
+            events.append(dict(requestedMs=stamp, clockAcknowledged=4, permittedParent=point["sink"],
+                               virtualDaa=point["virtual"], whenNs=stamp*1000000))
+            point = dict(point, parent=point["sink"], parents=[point["sink"]], sink=f"{blue+3:0128x}",
+                         blue=blue, daa=blue-1, virtual=blue, timestamp=blue+1)
+            events.append(dict(requestedMs=stamp, point=point, importEpochs=[0]*4,
+                               fences=[dict(activationDaa=64, virtualDaa=blue, armed=True)]*4))
+        events.append(dict(self.events[-1], requestedMs=stamp, stoppedAt=point, count=10))
+        self.assertEqual(history(events, self.manifest, self.ids, prior=anchor)[2], set())
+        for prior in (None, dict(anchor, extension=False), dict(anchor, sha256="a"*64)):
+            with self.assertRaises(ValueError):
+                history(events, self.manifest, self.ids, prior=prior)
+        with self.assertRaises(ValueError):
+            history(events[:-3]+[dict(events[-1], count=9, stoppedAt=events[-4]["point"],
+                                      requestedMs=stamp-120000)], self.manifest, self.ids, prior=anchor)
+        events[3]["point"]["transactions"] = 2
+        with self.assertRaises(ValueError):
+            history(events, self.manifest, self.ids, prior=anchor)
+
     def test_transition_has_distinct_virtual_and_selected_scores(self):
         points, steps, cuts, repairs = history(self.events, self.manifest, self.ids)
         self.assertEqual(len(steps), 66)

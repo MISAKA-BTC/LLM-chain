@@ -5,13 +5,30 @@ import json
 
 from paid_archive_file import read_public
 from paid_devnet_checkpoint_four import check_reopen, require_archival
-from paid_native_pq_crossing import check_terminal, progress
+from paid_native_pq_crossing import EMPTY_EXTENSION, check_terminal, progress
 from protected_claim_observation import hash64, require, unsigned
 
 
 def check_fence(row, score, activation):
     require(unsigned(row["virtualDaa"]) == score and unsigned(row["activationDaa"]) == activation
             and row["armed"] is (score >= activation), "inconsistent native fence")
+
+
+def extension_anchor(source, saved):
+    """A completed, verified original crossing is the only accepted empty extension base."""
+    trial = saved["isolatedNativeCrossing"]
+    raw = read_public(source, "crossing/progress.jsonl", 16 << 20)
+    end = progress.decode(raw.splitlines()[-1])
+    terminal = end["stoppedAt"]
+    clock = progress.decode(read_public(source, "crossing/clock", 1024))
+    checkpoint = progress.decode(read_public(source, "reopened-checkpoint.json", 1 << 20))
+    require(checkpoint["checkpoint"] == saved["checkpoint"] and checkpoint["money"] == saved["money"]
+            and clock["genesis"] == saved["checkpoint"]["genesis"] and clock["timestampMs"] == end["requestedMs"]
+            and trial["publicMeasurement"] is False and saved["comparedShutdownIdentities"] is True,
+            "wrong active parent")
+    check_terminal(checkpoint, trial["activationDaa"], terminal)
+    return dict(extension=True, originMs=trial["originMs"], timestampMs=clock["timestampMs"], terminal=terminal,
+                checkpoint=checkpoint, epochs=[0]*4, sha256=hashlib.sha256(raw).hexdigest())
 
 
 def history(events, manifest, ids, *, interrupted=False, prior=None):
@@ -86,7 +103,12 @@ def history(events, manifest, ids, *, interrupted=False, prior=None):
                 and unsigned(last["requestedMs"]) == stamp and last["stoppedAt"] == points[-1]
                 and last["privateClock"] is True and last["publicMeasurement"] is False
                 and points[-2]["daa"] >= activation and points[-1]["daa"] > activation, "uncommitted final activation")
-        if prior:
+        if prior and prior.get("extension") is True:
+            require(len(points) == EMPTY_EXTENSION+1 and points[0]["daa"] >= activation
+                    and all(b["blue"] == a["blue"]+1 for a,b in zip(points, points[1:])),
+                    "not a complete active empty extension")
+            cuts = set()
+        elif prior:
             cuts = {activation-1, activation, activation+1}
     for key in ("daa", "virtual"):
         require(cuts <= {p[key] for p in points}, "missing activation boundary observations")
@@ -143,7 +165,15 @@ def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None
             check_terminal(record, activation, terminal)
             for node in record["nodes"]:
                 check_fence(node["nativeFence"], terminal["virtual"], activation)
-        if prior:
+        if prior and prior.get("extension") is True:
+            restored = read("restored-checkpoint")
+            verify_phase(manifest, read("restored"), restored)
+            check_reopen(prior["checkpoint"], restored)
+            require(restored["money"] == money and [r["peer"] for r in restored["nodes"]] == ids
+                    and all(n["virtualDaa"] == points[0]["virtual"] for n in restored["nodes"]), "wrong active stores")
+            for node in restored["nodes"]:
+                check_fence(node["nativeFence"], points[0]["virtual"], activation)
+        elif prior:
             resumed = read("resumed-checkpoint")
             cold = read("resumed")
             require(resumed["diagnosticOnly"] is True and [r["peer"] for r in cold] == ids
@@ -182,6 +212,8 @@ def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None
     if interrupted:
         report.update(terminal=terminal, checkpoint=anchor, timestampMs=clock["timestampMs"], sha256=hashlib.sha256(raw).hexdigest(),
                       epochs=events[-61]["importEpochs"])
+    elif prior and prior.get("extension") is True:
+        report.update(extendedFrom=prior["terminal"]["sink"], priorSha256=prior["sha256"])
     elif prior:
         report["interruptedPrefix"] = {k: v for k,v in prior.items() if k not in ("checkpoint", "terminal")}
     return report

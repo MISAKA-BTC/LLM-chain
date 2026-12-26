@@ -280,12 +280,16 @@ def main():
                       help="one enrolled hub and three short empty-branch peers without mining or signing")
     mode.add_argument("--all-archival", action="store_true",
                       help="fresh stores only; verify all four archival nodes on startup and after reopening each DB")
+    parser.add_argument("--extend-native-empty", action="store_true",
+                        help="extend an activated cold copy by ten coinbase-only blocks before stopping")
     parser.add_argument("--account-custody", type=Path, help="isolated original custody for a paid native registration and rotation")
     parser.add_argument("--cross-native-pq", action="store_true",
                         help="fresh four-store private clock drill through the native activation and next child")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
+    if args.extend_native_empty and (not args.reopen_native_pq or args.account_custody):
+        parser.error("empty extension requires an activated restore without custody")
     if args.account_custody and not args.reopen_native_pq:
         parser.error("account payment requires a stopped native crossing")
     if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_reorg) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
@@ -399,7 +403,11 @@ def main():
     if args.account_custody:
         from paid_native_pq_account import AccountRun
         account = AccountRun(home, manifest, args.timeout, space, args.account_custody, cli, env, profile, address)
-    if args.cross_native_pq:
+    if args.extend_native_empty:
+        from paid_native_pq_history import extension_anchor
+        prior = extension_anchor(source_home, json.loads(read_public(home, "source-readback.json", 1 << 20)))
+        check_reopen(prior["checkpoint"], retained)
+    if args.cross_native_pq or args.extend_native_empty:
         from paid_native_pq_crossing import Crossing, observe_reopen
         crossing = Crossing(home, manifest, args.timeout, space, prior=prior)
     active, requested = {}, set()
@@ -413,7 +421,7 @@ def main():
         save(log.with_suffix(".json"), argv)
         driver = crossing or account
         node_env = dict(env, **driver.environment(i, log, mine)) if driver else env
-        if ibd or (args.reopen_native_pq and not account):
+        if ibd or (args.reopen_native_pq and not driver):
             require(not mine, "native restore cannot mine")
             node_env = dict(env, **fixed_clock)
         with log.open("x") as stream:
@@ -495,7 +503,9 @@ def main():
             check_falcon(manifest, rows["checkpoint"], readings)
             save(home / f"{name}-wallets.json", readings)
         if crossing:
-            if not name.startswith("boundary-"):
+            if name == "restored":
+                observe_reopen(connect, rows, args.native_pq_daa, prior["terminal"])
+            elif not name.startswith("boundary-"):
                 observe_reopen(connect, rows, args.native_pq_daa, terminal)
         elif args.reopen_native_pq:
             first = retained["nodes"][0]
@@ -549,7 +559,7 @@ def main():
             save(home/"archival-stores.json", databases)
             print(json.dumps(account.result))
             return
-        if args.reopen_native_pq:
+        if args.reopen_native_pq and not crossing:
             before = sample("restored")
             check_reopen(retained, before)
             inspect_wallets(cli, home, env, ports, profile, args.timeout, manifest, before)
@@ -578,7 +588,11 @@ def main():
                                   checkpoint=result["checkpoint"], money=result["money"], carriage=result["carriage"])))
             return
         if crossing:
-            if prior:
+            if args.extend_native_empty:
+                restored = sample("restored")
+                check_reopen(retained, restored)
+                connected = restored["nodes"]
+            elif prior:
                 from paid_native_pq_restore import resume_probe
                 _, connected = converge("resumed", cold=True)
                 with ExitStack() as stack:
@@ -606,7 +620,9 @@ def main():
         stop(list(active))
     report = dict(scope="short history, no paid claim, no market, no pruning point crossed",
                   checkpoint=before["checkpoint"], money=before["money"], carriage=before["carriage"])
-    if crossing:
+    if args.extend_native_empty:
+        report["isolatedEmptyExtension"] = dict(parent=prior["terminal"]["sink"], tip=terminal["sink"])
+    elif crossing:
         report["isolatedNativeCrossing"] = manifest["nativePqTrial"]
     elif args.native_pq_daa is not None:
         report["nativePqPreActivation"] = manifest["nativePqTrial"]
