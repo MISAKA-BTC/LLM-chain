@@ -14,7 +14,20 @@ Run the Bash blocks in order on Linux x86-64 with glibc 2.39+. Use a fresh direc
 
 ## 1. Download and verify / 配布物を検証する
 
-Bash、curl、GNU coreutils、tar、gzipを使います。GitHubへのログインは不要です。一般ユーザーで新しい作業場所を選び、以下を同じBashで実行してください。エラーが出たら起動せず、確認に失敗したファイルを再取得します。
+Bash、curl、GNU coreutils、tar、gzip、Python 3を使います。GitHubへのログインは不要です。一般ユーザーで新しい作業場所を選び、以下を同じBashで実行してください。エラーが出たら起動せず、確認に失敗したファイルを再取得します。
+
+```bash
+set -euo pipefail
+for cmd in curl sha256sum tar gzip basename chmod getconf uname python3
+do
+  command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }
+done
+uname -m
+getconf GNU_LIBC_VERSION
+python3 --version
+```
+
+表示が `x86_64` と `glibc 2.39` 以上であることを確認してから次へ進みます。必要なコマンドが足りない場合は、利用するLinuxのパッケージ管理ツールで導入してから再確認してください。
 
 ```bash
 set -euo pipefail
@@ -49,7 +62,7 @@ RC4のネットワーク検査でcommit欄がnullの場合も、上記のSHA256�
 
 ## 2. Start / 新規ノードを起動する
 
-Keep this terminal open. Only skip `mkdir data` when restarting this same installation.
+Run this block from the release directory. Keep this terminal open. Only skip `mkdir data` when restarting this same installation.
 
 同じディレクトリで実行します。この例は未使用の保存先を作ります。既存の運用ノードの更新には[移行・復元手順](../operations/releases/release-process.md)を使ってください。
 
@@ -86,7 +99,13 @@ In a second terminal, open the RC4 directory. Python 3 reads the local JSON WebS
 ```bash
 set -euo pipefail
 curl -fsSL --proto '=https' --proto-redir '=https' -o misaka_wrpc_json.py https://raw.githubusercontent.com/MISAKA-BTC/LLM-chain/a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c/scripts/drills/misaka_wrpc_json.py
-echo '257a78875237f8f8b6298ba3837a5dc9d736bbca5d10815f419d5b41a8f8b5f1  misaka_wrpc_json.py' | sha256sum -c -
+```
+
+**Repeatable sync check / 繰り返し使える同期確認**　初回も再確認時も以下を実行してください。接続直後に状態が揃わない場合は、ノードを動かしたまま時間を置き、このブロックだけを再実行します。ファイルの再取得は不要です。ハッシュが違う場合は実行を止め、配布元を確認してください。
+
+```bash
+set -euo pipefail
+echo '257a78875237f8f8b6298ba3837a5dc9d736bbca5d10815f419d5b41a8f8b5f1  misaka_wrpc_json.py' | sha256sum -c - &&
 python3 -I - <<'PY'
 import runpy
 from contextlib import closing
