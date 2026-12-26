@@ -218,8 +218,9 @@ pub(super) async fn check_exec_settlement_rewind(
     let store = vp.palw_state_v2_store.read();
     let (_, close_delta) = store.delta_of(close).unwrap();
     drop(store);
-    use kaspa_consensus_core::palw_tb1::exec_registration::{MOE2_QUOTE_DOMAIN, QF1_LOCAL_CONTEXT_DOMAIN, registration_key};
-    let keys = libcrux_ml_dsa::ml_dsa_65::generate_key_pair([31; 32]);
+    use kaspa_consensus_core::palw_tb1::exec_registration::{ExecRegistration, MOE2_QUOTE_DOMAIN, QF1_LOCAL_CONTEXT_DOMAIN, registration_key};
+    use libcrux_ml_dsa::ml_dsa_87;
+    let keys = ml_dsa_87::generate_key_pair([31; 32]);
     let mut court_registration = QF1_LOCAL_CONTEXT_DOMAIN.to_vec();
     court_registration.extend_from_slice(&[0; 128]); // descriptor and source commitments
     for field in [
@@ -249,6 +250,11 @@ pub(super) async fn check_exec_settlement_rewind(
     }
     court_registration.extend_from_slice(MOE2_QUOTE_DOMAIN);
     borsh::BorshSerialize::serialize(&quote, &mut court_registration).unwrap();
+    let decoded = ExecRegistration::inspect_context(&court_registration).expect("Court registration must round-trip");
+    assert_eq!(decoded.owner.as_slice(), keys.verification_key.as_slice());
+    assert_eq!(decoded.open_daa, close_delta.point.daa_score);
+    assert_eq!(decoded.deadline_exclusive_daa, court_deadline);
+    assert_eq!(decoded.quote, Some(quote));
     let slot = Moe2ExecSlot {
         registration: registration_key(&court_registration),
         slot: 1,
@@ -529,15 +535,14 @@ pub(super) async fn check_exec_settlement_rewind(
         borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
         borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
         let original = signing_id(&chain, &slot.registration, slot.slot, &attempt, &body);
-        let signature = libcrux_ml_dsa::ml_dsa_65::sign(
+        let signature = ml_dsa_87::sign(
             &keys.signing_key,
             original.as_byte_slice(),
             b"MISAKA/private/QF1/local-original-signature/v1",
             [32; 32],
         )
         .unwrap();
-        let original_tx =
-            funded_carrier(Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().unwrap() }.encode(), 1);
+        let original_tx = funded_carrier(Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_ref() }.encode(), 1);
         let source = Moe2AwardReference::for_slot(original, attempt, &slot);
         let original_reference = funded_carrier(source.encode_with_registration(&court_registration).unwrap(), 5);
 
