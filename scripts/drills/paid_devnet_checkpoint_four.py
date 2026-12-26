@@ -276,6 +276,8 @@ def main():
     mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
     mode.add_argument("--account-ibd", type=Path, help="one rotated account hub, three new stores, no mining")
+    mode.add_argument("--account-prefix", type=Path, nargs=2, metavar=("PAID", "BASE"),
+                      help="replay archived blocks through rotation acceptance on three isolated copies")
     mode.add_argument("--account-reorg", type=Path, nargs=3, metavar=("PAID", "BASE", "EMPTY"),
                       help="one enrolled hub and three short empty-branch peers without mining or signing")
     mode.add_argument("--all-archival", action="store_true",
@@ -292,7 +294,7 @@ def main():
         parser.error("empty extension requires an activated restore without custody")
     if args.account_custody and not args.reopen_native_pq:
         parser.error("account payment requires a stopped native crossing")
-    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_reorg) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
+    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
         parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
@@ -322,10 +324,16 @@ def main():
     for store in stores:
         (store / "keys").mkdir(parents=True)
     prior = None
-    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_reorg
+    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg
     ibd = None
-    if args.account_ibd or args.account_reorg:
-        if args.account_reorg:
+    if args.account_ibd or args.account_prefix or args.account_reorg:
+        if args.account_prefix:
+            from paid_native_pq_prefix import AccountPrefix
+            sources = [p.resolve(strict=True) for p in args.account_prefix]
+            require(all(not home.is_relative_to(p) for p in sources), "keep replay stores separate")
+            ibd = AccountPrefix(*sources, home, stores, cli, node)
+            args.all_archival = True
+        elif args.account_reorg:
             from paid_native_pq_account_reorg import AccountReorg
             sources = [p.resolve(strict=True) for p in args.account_reorg]
             require(all(not home.is_relative_to(p) for p in sources), "keep fork stores separate")
@@ -523,6 +531,11 @@ def main():
     try:
         for i in range(4):
             start(i, mine=(not restore or prior is not None or account is not None) and i == 0)
+        if args.account_prefix:
+            ibd.replay(connect, status, active, ports, args.timeout)
+            stop(list(active))
+            print(json.dumps(ibd.finish()))
+            return
         if ibd:
             for phase in ("synced", "restarted"):
                 if phase == "restarted":

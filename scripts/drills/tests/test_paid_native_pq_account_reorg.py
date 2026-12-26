@@ -124,3 +124,17 @@ class Switch(unittest.TestCase):
         self.empty[-2]["virtual"] = self.empty[-1]["daa"] = self.empty[-1]["virtual"] = 66
         with self.assertRaisesRegex(ValueError, "non-shallow"):
             fork.checked_fork(*args, stamp)
+
+    def test_last_shallow_acceptance(self):
+        from paid_native_pq_prefix import replay_prefix
+        for i, p in enumerate(self.paid):
+            p["daa"] = (131+i-1)//2
+            p["virtual"] = (131+i)//2
+        receipts = [dict(acceptingBlock=self.paid[i]["sink"], acceptingDaa=self.paid[i]["daa"],
+                         sources=[self.paid[i-1]["sink"]]) for i in (2,5)]
+        self.assertEqual(replay_prefix(self.paid, receipts), self.paid[:-1])
+        with self.assertRaises(ValueError):
+            replay_prefix(self.paid, receipts[::-1])
+        self.paid[-1]["daa"] = self.paid[-2]["virtual"] = 67
+        with self.assertRaisesRegex(ValueError, "last shallow"):
+            replay_prefix(self.paid, receipts)
