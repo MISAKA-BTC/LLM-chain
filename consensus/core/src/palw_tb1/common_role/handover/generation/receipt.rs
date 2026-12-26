@@ -36,13 +36,7 @@ fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io
         || row.accepted_blue > point.blue_score
         || row.accepted_daa > point.daa_score
         || params.palw_tb1_stage_capacity_policy().is_none_or(|p| p.id() != row.policy || !p.authenticated_handover || !p.short_freeze)
-        || started.assignment != assignment
-        || started.source_round != predecessor_round
-        || result.round != predecessor_round
-        || result.block != decision.source
-        || result.freeze != assignment
-        || result.seats != started.seats
-        || started.opening.commitment() != decision.opening()?.commitment()
+        || !decision.matches_handover(assignment, predecessor_round, &started, &result)?
         || state.tb1_cohort_authority(assignment)?.is_none()
     {
         return Err(invalid());
@@ -52,8 +46,8 @@ fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io
 
 /// The successor's signed profile chooses the calendar. Never authorize
 /// an old Joint packet for a new profile, even at a coinciding Blue score.
-pub fn edge_active(params:&Params,state:&PalwChainStateV2,id:Hash64)->io::Result<bool>{
-    Ok(params.palw_tb1_generation.is_some_and(|r|r.edge_commitments.is_some()) && active(params,state,id)?)
+pub fn edge_active(params: &Params, state: &PalwChainStateV2, id: Hash64) -> io::Result<bool> {
+    Ok(super::Rules::edge_profile(params).is_some() && active(params, state, id)?)
 }
 
 pub(super) fn check_joint_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {

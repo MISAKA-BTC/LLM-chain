@@ -1,0 +1,37 @@
+# 公開 Testnet12 の選択履歴を使う隔離用の差分試験
+
+保存済みの RC3 選択履歴をローカルで読み、親子の順序を保って Blue、DAA、時刻の差分を再生する。RPC、ノード起動、署名、日程の変更は行わない。出力は診断専用で、起動許可や公開移行の合格記録には使えない。
+
+リポジトリのルートで実行する。以下は保存済みの734件を使う例。別の履歴を使う場合は、保存時に独立に記録した SHA256 を指定する。
+
+```sh
+export PYTHONPATH=scripts/ops:scripts/drills:scripts/drills/tests:scripts
+capture=../evidence/resume9/public-final32/chain.json
+pin=4f561f1f4c190b7814730f8ceac937af219a1aff14a404e3c0d8fc4a0f48a751
+tool=scripts/ops/testnet12_tb1_history_rehearsal.py
+python3 -B "$tool" "$capture" --sha256 "$pin"
+python3 -B -m unittest test_testnet12_tb1_history_rehearsal test_testnet12_tb1_carrier_screen test_testnet12_tb1_first_window
+```
+
+差分を取り出して他の隔離試験と照合する場合は、次のように空の作業ディレクトリを使う。再読込時も元の履歴と SHA256 が必要。単独の fixture は受け付けない。
+
+```sh
+out=$(mktemp -d)
+python3 -B "$tool" "$capture" --sha256 "$pin" --emit-fixture > "$out/steps.json"
+python3 -B "$tool" "$capture" --sha256 "$pin" --check-fixture "$out/steps.json"
+```
+
+- `initial` と集計の `first`、`last` は先頭4項目がブロック ID、Blue、DAA、時刻ミリ秒。差分は実際の親子1組に1件。Blue の飛越は補間せず、DAA 据え置きも1辺と数える。時刻は診断専用。
+- `projectedHeartbeat` は選択親を単独親、子の DAA を親の virtual DAA と仮定して隔離用 `verify_child` に渡す。全親と全辺の virtual DAA は元の記録にない。algo 8 以外も順序・時計・占有検査には含める。実ブロック本体、受理、予約、合意の再検証は行わない。
+- `fixedBlueExecPanel` は G1-316 初回の固定 Blue 境界の有無だけを調べる。`hypotheticalCarrierScreen` は既存の選択辺の仮定で ROLE 第1段階までを含める。両者は同じ起点を使う。155 DAA の初回窓だけで切る試験とは起点数が異なる。
+- 上記 SHA256 の例は733辺、Blue 飛越15辺、欠落16スコア、DAA 据え置き366辺、隔離用の親子検査730辺。393起点中73起点で固定境界が欠落する。占有を無視すると393起点が `carrierRoomOnly`、既存取引などとの同居を認めないと393起点が `roleCapacity`。実際の処理容量や成功率は確定しない。
+
+## 同じ配布候補の設定照合
+
+信頼済みのローカル配布候補で、同じ実行ファイルを3回、診断モードで呼び出す。対象は通常Devnet、RC3上書き付きTestnet12、変更なしのMainnet。RC3設定はリポジトリ内の固定資料を使う。Mainnetの起動や接続は行わない。
+
+```sh
+python3 -B scripts/ops/testnet12_network_profiles.py "$KASPAD" --sha256 "$EXPECTED_SHA256" --commit "$EXPECTED_FULL_COMMIT"
+```
+
+隔離用機能を含む版は拒否する。公開用の合意パラメータ、設定ID、Fence一覧は同じ網の前版と比較する。検査結果は設定の診断に限り、配備許可、合意発効や実台帳の同値性を示さない。

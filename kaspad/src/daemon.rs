@@ -493,6 +493,43 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
     create_core_with_runtime_inner(runtime, args, fd_total_budget, None, None)
 }
 
+// Parameter resolution is shared by normal startup and offline inspection.
+// A caller cannot import a devnet overlay or a private constructor into mainnet.
+fn resolve_network_params(args: &Args, private: Option<&kaspa_consensus_core::config::Config>) -> Result<Params, String> {
+    let network = args.network();
+    let params: Params = private.map(|config| config.params.clone()).unwrap_or_else(|| network.into());
+    let Some(path) = &args.override_params_file else { return Ok(params) };
+    if network.is_mainnet() {
+        return Err("Overriding params on mainnet is not allowed.".into());
+    }
+    let content = fs::read_to_string(path).map_err(|err| format!("Failed to read override params file '{path}': {err}"))?;
+    let overlay: OverrideParams =
+        serde_json::from_str(&content).map_err(|err| format!("Failed to parse override params file '{path}': {err}"))?;
+    params.override_params(overlay).map_err(|err| format!("Invalid consensus override configuration: {err}"))
+}
+
+/// RFC-0020. A configuration report cannot authorize a launch or establish
+/// which rules have already activated on a particular selected chain.
+pub fn inspect_network(args: &Args) -> Result<serde_json::Value, String> {
+    let mut config = kaspa_consensus_core::config::Config::new(resolve_network_params(args, None)?);
+    args.apply_to_config(&mut config);
+    let p = config.params.validated_runtime_params()?;
+    Ok(serde_json::json!({
+        "format": "palw-network-v1",
+        "diagnosticOnly": true,
+        "commit": kaspa_utils::git::hash_str(),
+        "privateIntegration": cfg!(feature = "private-integration-config"),
+        "privateClock": cfg!(feature = "private-integration-clock"),
+        "network": p.network_name(),
+        "genesis": p.genesis.hash.to_string(),
+        "params": p.consensus_params_id().to_string(),
+        "schedule": p.consensus_schedule_id().to_string(),
+        "fences": p.fence_schedule_v1(),
+        "tb1Generation": p.palw_tb1_generation.map(|r| r.id().to_string()),
+        "tb1Capacity": p.palw_tb1_stage_capacity_policy().map(|policy| policy.id().to_string()),
+    }))
+}
+
 /// `native_custody` (RFC-0008 PAV3): a wiring hook only the feature-gated private-integration constructor passes; ordinary
 /// kaspad passes `None`, and its producer holds past the monetary fence for want of a provider exchange.
 pub(crate) fn create_core_with_runtime_inner(
@@ -601,31 +638,10 @@ pub(crate) fn create_core_with_runtime_inner(
         args.ram_scale,
     );
 
-    let params = {
-        let params: Params = private_config.as_ref().map(|config| config.params.clone()).unwrap_or_else(|| network.into());
-        match &args.override_params_file {
-            Some(path) => {
-                if network.is_mainnet() {
-                    println!("Overriding params on mainnet is not allowed.");
-                    exit(1);
-                }
-
-                let file_content = fs::read_to_string(path).unwrap_or_else(|err| {
-                    println!("Failed to read override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                let override_params: OverrideParams = serde_json::from_str(&file_content).unwrap_or_else(|err| {
-                    println!("Failed to parse override params file '{}': {}", path, err);
-                    exit(1);
-                });
-                params.override_params(override_params).unwrap_or_else(|err| {
-                    println!("Invalid consensus override configuration: {err}");
-                    exit(1);
-                })
-            }
-            None => params,
-        }
-    };
+    let params = resolve_network_params(args, private_config.as_ref()).unwrap_or_else(|err| {
+        println!("{err}");
+        exit(1);
+    });
 
     // ADR-0042 PR-10: the PALW-RC identity (testnet-12) without its ruleset bundle.
     //
@@ -2879,6 +2895,22 @@ mod tests {
         let mut argv = vec!["kaspad"];
         argv.extend_from_slice(extra);
         Args::parse(argv).expect("args parse")
+    }
+
+    #[test]
+    fn offline_inspection_keeps_the_daemon_network_and_mainnet_guard() {
+        for flags in [vec!["--devnet"], vec!["--testnet", "--netsuffix=12"], vec![]] {
+            let args = parse(&[&["--palw-inspect-network"][..], &flags[..]].concat());
+            assert!(args.palw_inspect_network);
+            let expected: Params = args.network().into();
+            let report = inspect_network(&args).unwrap();
+            assert_eq!(report["network"], expected.network_name());
+            assert_eq!(report["genesis"], expected.genesis.hash.to_string());
+            assert_eq!(report["diagnosticOnly"], true);
+        }
+        let mut main = parse(&["--palw-inspect-network"]);
+        main.override_params_file = Some("do-not-open".into());
+        assert!(inspect_network(&main).unwrap_err().contains("mainnet"));
     }
 
     /// **ADR-0152 v3.1 H-1 (P2-9 review, finding 6): the mining manager's carrier switch is the

@@ -9,7 +9,7 @@ use crate::palw_tb1::{
 use crate::tx::TransactionOutpoint;
 
 pub fn applies(params: &Params, state: &PalwChainStateV2, source: &RoleSource) -> io::Result<bool> {
-    let Some(rules) = params.palw_tb1_generation.filter(|r| r.edge_commitments.is_some()) else { return Ok(false) };
+    let Some(rules) = handover::generation::Rules::edge_profile(params) else { return Ok(false) };
     if !matches!(source, RoleSource::Common(_)) {
         return Ok(false);
     }

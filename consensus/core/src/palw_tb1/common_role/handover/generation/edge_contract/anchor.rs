@@ -82,13 +82,7 @@ pub fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -
         || decision.predecessor == assignment
         || decision.predecessor == Hash64::default()
         || decision.source == Hash64::default()
-        || decision.source != result.block
-        || decision.opening()?.commitment() != hand.opening.commitment()
-        || hand.assignment != assignment
-        || hand.source_round != source
-        || hand.seats != result.seats
-        || result.round != source
-        || result.freeze != assignment
+        || !decision.matches_handover(assignment, source, &hand, &result)?
         || freeze.round != source
         || freeze.id() != assignment
         || freeze.terms.next_schedule != decision.rules
@@ -1023,8 +1017,7 @@ pub fn from_selected(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
 ) -> io::Result<Option<Projection>> {
     use super::book::branch::{Branch, Prefix};
-    let Some(rules) = params.palw_tb1_generation else { return Ok(None) };
-    if rules.edge_commitments.is_none() { return Ok(None); }
+    let Some(rules) = handover::generation::Rules::edge_profile(params) else { return Ok(None) };
     let epoch = stable(native, tip)?;
     let mut live_initial = None;
     let mut snapshot = None;

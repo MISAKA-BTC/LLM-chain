@@ -271,7 +271,7 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
         fleet = control.fleet
         drive = EdgeDrive(root,fleet,control.check,funded_sha256=funded_sha256,
                           duties_sha256=duties_sha256,observed=observed)
-        drive.pace_report = DrivePace(started, deadline,
+        drive.pace_report = DrivePace.for_watch(watch, started, deadline,
                                       lambda name, row: retained(drive.path/name, canonical(row)),
                                       initial=INITIAL_OBSERVATION)
         with ExitStack() as paid_stack:
@@ -293,6 +293,17 @@ def supervise(root, *, commit, genesis, extra_base, funded_sha256, duties_sha256
 
 class DrivePace:
     """Read-only timing of this isolated profile. Never supply a clock or an admission."""
+    @classmethod
+    def for_watch(cls, watch, started, deadline, emit, *, initial):
+        # An approved retry can only shorten the remaining time. The supervisor
+        # still owns the guard, signatures and shutdown. Keep all its limits.
+        from math import isfinite
+        aggregate = getattr(watch, 'aggregate', None)
+        origin = started if aggregate is None else aggregate.start
+        require(type(origin) in (float, int) and isfinite(origin) and 0 < origin <= started,
+                'invalid aggregate wall origin')
+        return cls(origin, min(deadline, origin + DRIVE_SECONDS), emit, initial=initial)
+
     def __init__(self, started, deadline, emit, *, initial=False):
         self.initial = initial
         self.started = started
@@ -327,11 +338,15 @@ class DrivePace:
         # Initial preparation must start on the selected Joint Ready child,
         # strictly before virtual DAA 276. This is a limit, never a ready event.
         target = 275 if self.initial else PREPARE
+        eta = forecast(target)
+        limit = SETUP_SECONDS * 1000
         self.emit(f'pace-{step}.json', dict(
             fromGeneration=prior, generation=generation, steps=step-count, elapsedMs=elapsed,
             intervalMs=dt, fromTip=start['sink'], tip=point['sink'], blue=point['blue'],
             daa=point['daa'], deltaDaa=delta, simulatedMs=point['timestamp']-start['timestamp'],
             setupRemainingMs=SETUP_SECONDS*1000-elapsed, driveRemainingMs=int((self.deadline-now)*1000),
-            prepareDaa=target, projectedPrepareElapsedMs=forecast(target),
+            prepareDaa=target, projectedPrepareElapsedMs=eta,
+            preparationMarginMs=None if eta is None else limit-eta,
+            preparationRisk=None if eta is None else eta >= limit,
             diagnosticOnly=True, qualification=False))
         self.anchor = dict(point), generation, step, elapsed

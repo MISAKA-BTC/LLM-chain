@@ -122,16 +122,18 @@ def first_paid_window(geometry, submitted_daa, openings, *, guard_daa):
                 launchAuthorized=False, signingAuthorized=False)
 
 
-def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms=0):
+def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms=0, prior_elapsed_ms=0):
     """Estimate wall time from one continuous drive, without projecting authority.
 
     Assume the observed selected DAA rate persists. Only savings from work
     already included before the first sample can be subtracted, once.
+    For a retry, charge time consumed before this sample series began.
+    Use zero for series already measured from the aggregate origin.
     """
     def count(n):
         return type(n) is int and n >= 0
 
-    require(all(count(v) for v in (prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms))
+    require(all(count(v) for v in (prepare_daa, terminal_daa, setup_ms, drive_ms, saved_ms, prior_elapsed_ms))
             and 0 < prepare_daa < terminal_daa and 0 < setup_ms < drive_ms and len(samples) >= 2,
             'invalid forecast inputs')
     first, last = samples[0], samples[-1]
@@ -157,11 +159,11 @@ def wall_projection(samples, *, prepare_daa, terminal_daa, setup_ms, drive_ms, s
             return dict(status='daaObserved', estimateMs=None)
         if progress == 0:
             return dict(status='noProgress', estimateMs=None)
-        eta = last['elapsedMs'] - saved_ms + ((daa-last['daa'])*elapsed + progress-1)//progress
+        eta = prior_elapsed_ms + last['elapsedMs'] - saved_ms + ((daa-last['daa'])*elapsed + progress-1)//progress
         return dict(status='budgetRisk' if eta >= limit else 'estimateOnly', estimateMs=eta)
 
     return dict(prepare=milestone(prepare_daa,setup_ms), terminal=milestone(terminal_daa,drive_ms),
-                lastDaa=last['daa'], savedMs=saved_ms, launchAuthorized=False, signingAuthorized=False,
+                lastDaa=last['daa'], savedMs=saved_ms, priorElapsedMs=prior_elapsed_ms, launchAuthorized=False, signingAuthorized=False,
                 qualification=False)
 
 

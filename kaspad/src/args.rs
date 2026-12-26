@@ -262,6 +262,9 @@ pub struct Args {
     pub palw_court_worker_dir: Option<String>,
     /// Enrolled bootstrap holder configuration and release outbox.
     pub palw_tb1_holder_dir: Option<String>,
+    /// CLI only. Resolve the ordinary runtime profile without opening stores or starting services.
+    #[serde(skip)]
+    pub palw_inspect_network: bool,
     /// Provision a new custody journal for an existing roster identity, then exit.
     pub palw_tb1_enroll_dir: Option<String>,
     /// Optional second independent holder in a local, three-node paid rehearsal.
@@ -1037,6 +1040,7 @@ impl Default for Args {
             palw_kernel_export_dir: None,
             palw_court_worker_dir: None,
             palw_tb1_holder_dir: None,
+            palw_inspect_network: false,
             palw_tb1_enroll_dir: None,
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
@@ -3392,6 +3396,11 @@ pub fn cli() -> Command {
                 .help("PALW (lane ROLES): with --palw-kernel-register-class, only log the class id, root and bond; submit nothing."),
         )
         .arg(
+            Arg::new("palw-inspect-network").long("palw-inspect-network")
+                .action(clap::ArgAction::SetTrue).conflicts_with("palw-tb1-enroll-dir")
+                .help("Print the ordinary network and consensus profile as JSON and exit without opening a node."),
+        )
+        .arg(
             Arg::new("palw-tb1-enroll-dir").long("palw-tb1-enroll-dir")
                 .require_equals(true).value_parser(clap::value_parser!(String)).conflicts_with("palw-tb1-holder-dir")
                 .help("Initialize new TB1 custody journals for this network's pinned roster identity and exit. Existing custody is refused."),
@@ -4308,6 +4317,7 @@ impl Args {
             palw_kernel_register_class_dry_run: m.get_flag("palw-kernel-register-class-dry-run"),
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
+            palw_inspect_network: m.get_flag("palw-inspect-network"),
             palw_tb1_enroll_dir: m.get_one::<String>("palw-tb1-enroll-dir").cloned(),
             palw_court_worker_dir: m.get_one::<String>("palw-court-worker-dir").cloned().or(defaults.palw_court_worker_dir),
             palw_tb1_holder_dir: m.get_one::<String>("palw-tb1-holder-dir").cloned().or(defaults.palw_tb1_holder_dir),

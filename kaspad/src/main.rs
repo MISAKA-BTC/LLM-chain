@@ -23,6 +23,16 @@ pub fn main() {
     init_allocator_with_default_settings();
 
     let args = parse_args();
+    if args.palw_inspect_network {
+        match kaspad_lib::daemon::inspect_network(&args) {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("Failed to inspect the network profile: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(directory) = &args.palw_tb1_enroll_dir {
         let mut config = kaspa_consensus_core::config::Config::new(args.network().into());
         args.apply_to_config(&mut config);

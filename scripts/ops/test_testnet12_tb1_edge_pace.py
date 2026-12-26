@@ -51,3 +51,25 @@ class TimingTest(unittest.TestCase):
         self.assertFalse(row['qualification'])
         self.sample(250, 276, 1450)
         self.assertIsNone(self.rows['pace-250.json']['projectedPrepareElapsedMs'])
+
+    @patch('testnet12_tb1_edge_runtime.SETUP_SECONDS', 6600)
+    @patch('testnet12_tb1_edge_runtime.DRIVE_SECONDS', 8955)
+    def test_watch_counts_pre_retry_time_and_preserves_earlier_cut(self):
+        from types import SimpleNamespace
+        watch = SimpleNamespace(aggregate=SimpleNamespace(start=10.0))
+        self.pace = DrivePace.for_watch(watch, 884., 9839., self.rows.__setitem__, initial=False)
+        self.sample(0, 557, 3923)
+        self.sample(100, 607, 4184)
+        row = self.rows['pace-100.json']
+        self.assertEqual(row['elapsedMs'], 4184000)
+        self.assertEqual(row['setupRemainingMs'], 2416000)
+        self.assertEqual(row['driveRemainingMs'], 4771000)
+        self.assertEqual(row['preparationMarginMs'], 2416000 - 5220*847)
+        self.assertTrue(row['preparationRisk'])
+        self.assertIsNone(self.rows['pace-0.json']['preparationRisk'])
+        short = DrivePace.for_watch(watch, 884., 7300., self.rows.__setitem__, initial=True)
+        self.assertEqual(short.deadline, 7300.)
+        for invalid in [885., -1., float('nan'), True]:
+            watch.aggregate.start = invalid
+            with self.assertRaises(ValueError):
+                DrivePace.for_watch(watch, 884., 9839., self.rows.__setitem__, initial=False)

@@ -99,7 +99,31 @@ impl Params {
     }
 }
 
+/// Close positioning selected by the ROLE policy. Receipt tracking alone
+/// does not replace a fixed Blue close with a selected-edge interval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseClock {
+    FixedBlue,
+    SelectedEdges,
+}
+
 impl Rules {
+    fn close_clock(&self) -> CloseClock {
+        if self.edge_commitments.is_some() { CloseClock::SelectedEdges } else { CloseClock::FixedBlue }
+    }
+
+    // Replaying an existing assignment uses its retained decision. Do not
+    // apply a new candidate's clock or infer this mode from receipt tracking.
+    fn edge_profile(params: &Params) -> Option<&Self> {
+        params.palw_tb1_generation.as_ref().filter(|r| r.close_clock() == CloseClock::SelectedEdges)
+    }
+
+    /// Prefix filter for an installed profile. A particular assignment
+    /// still has to match the original decision and retained opening.
+    pub(crate) fn edge_profile_at(params: &Params, daa: u64) -> Option<&Self> {
+        Self::edge_profile(params).filter(|r| r.activation_daa <= daa)
+    }
+
     pub fn id(&self) -> Hash64 {
         let base = self.calendar_id();
         self.restart.map_or(base, |w| w.rules_id(base))
@@ -142,29 +166,43 @@ impl Rules {
     pub(crate) fn valid(&self, prior: &Params) -> bool {
         let public = prior.is_palw_testnet12_genesis()
             && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
-        #[cfg(feature = "private-integration-config")]
-        let network = public || self.isolated_predecessor(prior);
-        #[cfg(not(feature = "private-integration-config"))]
-        let network = public;
-        // Until the signed first-recovery contract and all native writers are
-        // adopted, no public node may install a diagnostic edge profile.
-        network
-            && (self.edge_commitments.is_none() || !public)
-            && prior.genesis.hash == self.genesis
-            && prior.palw_public_gc2.is_none()
-            && prior.palw_public_court.is_none()
-            && prior.t12_pq_rules.is_none()
+        // Public adoption is deliberately separate from contract preflight.
+        // A private build cannot opt the public genesis into selected edges.
+        let allowed = if public { self.close_clock() == CloseClock::FixedBlue } else { self.isolated_predecessor(prior) };
+        allowed && self.preflight_contract(prior).is_some()
+    }
+
+    // Identical before installation and after activation. The predecessor
+    // digests, in contrast, must only be compared before installing the cut.
+    fn matches_context(&self, params: &Params) -> bool {
+        self.genesis == params.genesis.hash
+            && params.palw_public_gc2.is_none()
+            && params.palw_public_court.is_none()
+            && params.t12_pq_rules.is_none()
+            && self.activation_daa != u64::MAX
+            && self.ordered()
+    }
+
+    /// Offline contract and capacity check against an exact predecessor.
+    /// Does not check network adoption, signatures or selected-chain state.
+    /// Only `valid` may accept a generation for installation.
+    pub fn preflight_contract(&self, prior: &Params) -> Option<CloseClock> {
+        (self.matches_context(prior)
             && prior.palw_tb1_generation.is_none()
             && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| {
                 p.authenticated_handover && p.short_freeze && p.fits_generation_vss(prior, &self.blue_after_result)
             })
             && self.prior_params == prior.consensus_params_id()
             && self.prior_schedule == prior.consensus_schedule_id()
-            && self.activation_daa != u64::MAX
             && !prior.fence_schedule_v1().contains(&self.activation_daa)
             && !prior.palw_annual_catalog_activations_v1().contains(&self.activation_daa)
-            && prior.palw_common_role_release_v2.is_none_or(|v| v.activation_daa < self.activation_daa)
-            && self.ordered()
+            && prior.palw_common_role_release_v2.is_none_or(|v| v.activation_daa < self.activation_daa))
+        .then(|| self.close_clock())
+    }
+
+    #[cfg(not(feature = "private-integration-config"))]
+    fn isolated_predecessor(&self, _prior: &Params) -> bool {
+        false
     }
 
     // A paid devnet has its own genesis, predecessor and MAD2 manifest.
@@ -187,25 +225,7 @@ impl Rules {
     /// predecessor's fixed ordinary supply only for a valid, active, opt-in
     /// generation on that same private genesis. Never enable GC2 here.
     pub(crate) fn ordinary_edge_supply_at(params: &Params, daa: u64) -> bool {
-        #[cfg(feature = "private-integration-config")]
-        {
-            params.palw_tb1_generation.is_some_and(|rules| {
-                rules.edge_commitments.is_some()
-                    && rules.activation_daa <= daa
-                    && rules.activation_daa != u64::MAX
-                    && rules.genesis == params.genesis.hash
-                    && params.palw_public_gc2.is_none()
-                    && params.palw_public_court.is_none()
-                    && params.t12_pq_rules.is_none()
-                    && rules.isolated_predecessor(params)
-                    && rules.ordered()
-            })
-        }
-        #[cfg(not(feature = "private-integration-config"))]
-        {
-            let _ = (params, daa);
-            false
-        }
+        Self::edge_profile_at(params, daa).is_some_and(|rules| rules.matches_context(params) && rules.isolated_predecessor(params))
     }
 
     pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {
@@ -218,11 +238,18 @@ impl Rules {
         let [exec, panel, role] = self.blue_after_result;
         let [e, p, r] = self.daa_after_start;
         let before_close = if self.receipt_calendar { 3 } else { 2 };
-        (self.follow_plan.is_none() || self.edge_commitments.is_some())
-            && self.edge_commitments.is_none_or(|ids| {
-            self.receipt_calendar && self.restart.is_some() && !ids.contains(&Hash64::default())
-                && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
-        })
+        let valid_clock = match self.edge_commitments {
+            None => self.follow_plan.is_none(),
+            Some([exec, panel, role]) => {
+                self.receipt_calendar
+                    && self.restart.is_some()
+                    && ![exec, panel, role].contains(&Hash64::default())
+                    && exec != panel
+                    && exec != role
+                    && panel != role
+            }
+        };
+        valid_clock
             && self.max_shift <= MAX_SHIFT
             && self.restart.is_none_or(|w| w.valid() && w.until_offset <= e[0])
             && self.blue_after_result.iter().all(|v| v[0] >= 8 && v.windows(2).all(|w| w[0] < w[1]))
@@ -292,6 +319,24 @@ impl Decision {
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid generation decision")),
         };
         Err(io::Error::new(io::ErrorKind::InvalidData, reason.reason()))
+    }
+
+    /// A receipt and an edge replay must bind the same ROLE result, seats
+    /// and original opening. Each caller also checks its own authority rows.
+    fn matches_handover(
+        &self,
+        assignment: Hash64,
+        predecessor_round: Hash64,
+        started: &super::Handover,
+        result: &CommonRoleAssignment,
+    ) -> io::Result<bool> {
+        Ok(started.assignment == assignment
+            && started.source_round == predecessor_round
+            && result.round == predecessor_round
+            && result.block == self.source
+            && result.freeze == assignment
+            && result.seats == started.seats
+            && started.opening.commitment() == self.opening()?.commitment())
     }
 
     pub(super) fn result(&self, selected: &CommonRoleAssignment) -> io::Result<Hash64> {
@@ -606,6 +651,17 @@ mod tests {
         let result = CommonRoleAssignment {
             block: decision.source, parent: id(110), round: receipt.source_round, freeze: assignment, seats: receipt.seats,
         };
+        let matches = |started, outcome| decision.matches_handover(assignment, receipt.source_round, started, outcome).unwrap();
+        assert!(matches(&receipt, &result));
+        let mut different = receipt.clone();
+        different.opening.rounds[0].vss_and_freeze_blue[5] += 1;
+        assert!(!matches(&different, &result));
+        let mut other = result.clone();
+        other.seats.swap(0, 1);
+        assert!(!matches(&receipt, &other));
+        other = result.clone();
+        other.block = id(999);
+        assert!(!matches(&receipt, &other));
         let role = receipt.round();
         let round = &receipt.plan.rounds[2];
         let blue = round.vss_and_freeze_blue[5] + 5;
@@ -804,6 +860,59 @@ mod tests {
         assert!(next_terms(&CommonRoleTerms { evidence_until_exclusive: u64::MAX, ..terms() }).is_none());
     }
 
+    #[test]
+    fn offline_close_clock_checks_do_not_authorize_public_edges() {
+        use super::super::restart::RestartWindows;
+        let (mut prior, enrollment) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(enrollment).unwrap();
+        let at = enrollment.activation_daa + 100;
+        let fixed = Rules {
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+            genesis: prior.genesis.hash,
+            activation_daa: at,
+            receipt_calendar: true,
+            restart: Some(RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 }),
+            ..carrier_rules()
+        };
+        let edge = Rules { edge_commitments: Some([id(1), id(2), id(3)]), ..fixed };
+        assert_eq!(fixed.preflight_contract(&prior), Some(CloseClock::FixedBlue));
+        assert_eq!(edge.preflight_contract(&prior), Some(CloseClock::SelectedEdges));
+        assert!(fixed.valid(&prior));
+        assert!(!edge.valid(&prior));
+        assert_ne!(fixed.id(), edge.id());
+        for rule in [fixed, edge] {
+            for malformed in [
+                Rules { prior_params: Hash::default(), ..rule },
+                Rules { prior_schedule: Hash::default(), ..rule },
+                Rules { genesis: Hash64::default(), ..rule },
+                Rules { activation_daa: u64::MAX, ..rule },
+                Rules { blue_after_result: rules().blue_after_result, ..rule },
+                Rules { max_shift: MAX_SHIFT + 1, ..rule },
+            ] {
+                assert_eq!(malformed.preflight_contract(&prior), None);
+            }
+        }
+        for malformed in [
+            Rules { receipt_calendar: false, ..edge },
+            Rules { restart: None, ..edge },
+            Rules { edge_commitments: Some([id(1), id(2), id(1)]), ..edge },
+            Rules { edge_commitments: Some([id(1), Hash64::default(), id(3)]), ..edge },
+        ] {
+            assert_eq!(malformed.preflight_contract(&prior), None);
+        }
+
+        // Exercise the candidate prefix filter independently of installation.
+        // Even an injected public edge descriptor cannot fund ordinary supply.
+        prior.palw_tb1_generation = Some(fixed);
+        assert!(Rules::edge_profile_at(&prior, at).is_none());
+        prior.palw_tb1_generation = Some(edge);
+        assert!(Rules::edge_profile_at(&prior, at - 1).is_none());
+        assert_eq!(Rules::edge_profile_at(&prior, at), Some(&edge));
+        assert!(!Rules::ordinary_edge_supply_at(&prior, at));
+        assert!(prior.validate_palw_v2().is_err());
+    }
+
     #[cfg(feature = "private-integration-config")]
     #[test]
     #[ignore = "requires a separate, operator-pinned paid devnet genesis and its release profile"]
@@ -837,6 +946,10 @@ mod tests {
         assert_eq!(Rules::ordinary_edge_supply_at(&next, at), rule.edge_commitments.is_some());
         let mut edge = next.clone();
         let trial = Rules { edge_commitments: Some([id(1), id(2), id(3)]), ..rule };
+        assert_eq!(trial.preflight_contract(&prior), Some(CloseClock::SelectedEdges));
+        let fixed = Rules { edge_commitments: None, follow_plan: None, ..trial };
+        assert_eq!(fixed.preflight_contract(&prior), Some(CloseClock::FixedBlue));
+        assert!(fixed.valid(&prior));
         assert!(trial.valid(&prior));
         edge.palw_tb1_generation = Some(trial);
         assert!(!crate::palw_gc2::shared_court_schedule::selected(&edge, at));

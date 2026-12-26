@@ -169,13 +169,13 @@ class CapitalCalendarTests(TestCase):
 
 
 class WallTime(TestCase):
-    def estimate(self, *, saved=0, **updates):
+    def estimate(self, *, saved=0, prior=0, **updates):
         row = dict(steps=0, fromTip='a', tip='a', elapsedMs=1000, daa=10, intervalMs=0,
                    deltaDaa=0, diagnosticOnly=True, qualification=False, prepareDaa=30)
         last = dict(row, steps=20, tip='b', elapsedMs=4000, daa=20, deltaDaa=10, intervalMs=3000)
         last.update(updates)
         return check.wall_projection([row,last], prepare_daa=30, terminal_daa=40, setup_ms=7000,
-                                     drive_ms=12000, saved_ms=saved)
+                                     drive_ms=12000, saved_ms=saved, prior_elapsed_ms=prior)
 
     def test_strict_limit_and_savings_counted_once(self):
         self.assertEqual(self.estimate()['prepare'], dict(status='budgetRisk', estimateMs=7000))
@@ -187,6 +187,14 @@ class WallTime(TestCase):
     def test_no_progress_or_already_observed_never_forecasts_a_worker_start(self):
         self.assertEqual(self.estimate(daa=10,deltaDaa=0)['prepare']['status'], 'noProgress')
         self.assertEqual(self.estimate(daa=30,deltaDaa=20)['prepare']['status'], 'daaObserved')
+
+    def test_retry_includes_earlier_consumption_once(self):
+        r = self.estimate(saved=500, prior=500)
+        self.assertEqual(r['prepare'], dict(status='budgetRisk', estimateMs=7000))
+        self.assertEqual(r['terminal']['estimateMs'], 10000)
+        for bad in [-1, True, 1.5]:
+            with self.assertRaises(ValueError):
+                self.estimate(prior=bad)
 
     def test_mixed_or_invalid_evidence(self):
         for update in [dict(fromTip='z'), dict(deltaDaa=8), dict(qualification=True),

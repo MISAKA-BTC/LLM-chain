@@ -206,7 +206,7 @@ impl<'a> ExecCloseCarrier<'a> {
     pub fn candidate_hint(block: &'a Block, selected_parent: Hash64, max_bytes: usize, params: &crate::config::params::Params)
         -> Result<(Hash64, [u8; 64]), ExecCloseCarrierError> {
         let h = &block.header;
-        if !params.palw_tb1_generation.is_some_and(|r| r.edge_commitments.is_some() && h.daa_score >= r.activation_daa) {
+        if super::common_role::handover::generation::Rules::edge_profile_at(params, h.daa_score).is_none() {
             return Self::candidate_freeze(block, selected_parent, max_bytes);
         }
         let carrier = Self::header_from_block(block, max_bytes)?;

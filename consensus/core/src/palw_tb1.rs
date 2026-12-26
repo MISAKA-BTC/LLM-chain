@@ -4,6 +4,8 @@
 pub mod split_windows;
 pub mod split_contract;
 pub mod stage_capacity;
+#[cfg(test)]
+mod network_parity;
 pub mod bootstrap;
 pub mod common_role;
 pub mod candidate_carriage;
