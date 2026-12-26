@@ -12,7 +12,7 @@ from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_continuous_audit import check_batch, sponsor
 from testnet12_tb1_trial_progress import document
 from testnet12_tb1_trial_rounds import accepted_records
-from testnet12_tb1_role_delivery import CONTROLS, packet_seats
+from testnet12_tb1_role_delivery import CONTROLS, packet_seats, presence
 
 
 def segment(drive, start, end):
@@ -104,6 +104,7 @@ def replay(root, blue, end):
     return dict(generation=gen, events=events, deadlineExclusiveDaa=deadline, through=end,
                 firstMissingControl=CONTROLS[len(events)] if len(events)<4 else None,
                 batchSeat=seat, batchHolder=holders[seat], releaseFileSeatsAtStop=files,
+                presenceAtStop=presence([i in f for i, f in enumerate(files)], files[seat]),
                 batchFilesShortAtStop=len(files[seat])<3, verifiedShareContents=False,
                 signingAuthorized=False, qualification=False, diagnosticOnly=True)
 

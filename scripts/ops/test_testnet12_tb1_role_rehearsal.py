@@ -144,3 +144,41 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(obs.errors,1)
         obs.observe(self.g,proposal,*self.rows[1:3],['TB1CRA01'],1)
         self.assertIsNone(obs.scope)
+
+    def test_stopped_presence_distinguishes_sender_gap_from_collector_gap(self):
+        self.assertEqual(self.replay()['presenceAtStop'],
+                         dict(localFileBySeat=[True]*4, localOnlySeats=[0,1,2]))
+        self.files[2,1].unlink()
+        self.assertEqual(self.replay()['presenceAtStop'],
+                         dict(localFileBySeat=[True,False,True,True], localOnlySeats=[0,2]))
+
+    def test_observe_sender_then_delivery_without_new_receipt(self):
+        from testnet12_tb1_role_delivery import DeliveryObservation
+        rows = []
+        obs = DeliveryObservation(self.root,lambda name,data: rows.append(data))
+        plan = r.document(self.drive/'generation-2-start.json')['proposal']
+        src = self.files[4,0]
+        src.unlink()
+        obs.observe(self.g,plan,*self.rows[:2],['TB1CRF01'],1)
+        src.write_bytes(b'not a share')
+        obs.observe(self.g,plan,*self.rows[1:3],[],2)
+        (self.files[3,3].parent/src.name).write_bytes(b'not a share')
+        obs.observe(self.g,plan,*self.rows[2:4],[],3)
+        self.assertEqual([x['localOnlySeats'] for x in rows],[[1,2],[0,1,2],[1,2]])
+        self.assertEqual([x['remainingDaaAtNextCandidate'] for x in rows],[16,15,14])
+        self.assertEqual(rows[-1]['releaseFileSeats'], [0,3])
+        self.assertFalse(any(x['qualification'] or x['verifiedShareContents'] for x in rows))
+
+    def test_unknown_sender_or_collector_never_classified_missing(self):
+        from testnet12_tb1_role_delivery import DeliveryObservation
+        rows = []
+        obs = DeliveryObservation(self.root,lambda name,data: rows.append(data))
+        plan = r.document(self.drive/'generation-2-start.json')['proposal']
+        self.files[2,1].parent.rename(self.root/'unreadable')
+        obs.observe(self.g,plan,*self.rows[:2],['TB1CRF01'],1)
+        self.assertEqual(rows[-1]['localFileBySeat'], [True,None,True,True])
+        self.assertEqual(rows[-1]['localOnlySeats'], [0,2])
+        self.files[3,3].parent.rename(self.root/'unreadable-collector')
+        obs.observe(self.g,plan,*self.rows[1:3],[],2)
+        self.assertIsNone(rows[-1]['releaseFileSeats'])
+        self.assertIsNone(rows[-1]['localOnlySeats'])
