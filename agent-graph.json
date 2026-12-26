@@ -4,8 +4,8 @@
   "mode": "declarative_rules_not_executable_runtime",
   "agent_budget": {
     "primary": 1,
-    "max_concurrent": 2,
-    "optional_read_only_auditor": 1,
+    "max_concurrent": 1,
+    "optional_read_only_auditor": 0,
     "nested_delegation": false
   },
   "states": [

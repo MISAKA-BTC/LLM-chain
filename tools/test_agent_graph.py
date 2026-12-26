@@ -114,6 +114,27 @@ class ReviewTest(unittest.TestCase):
                     graph.main()
                     review.assert_called_once_with(stage,digest,body["input"])
 
+    def test_delegation_stages_are_separate_and_stateless(self):
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case"
+            path.write_text("public example")
+            digests = set()
+            for stage, label in [("investigate", "Investigate"), ("review", "Review only"),
+                                 ("implement", "Write concrete"), ("tests", "Write runnable")]:
+                args = ["agent_graph.py", stage, str(path)]
+                with patch.object(graph.sys, "argv", args), redirect_stdout(io.StringIO()) as preview:
+                    graph.main()
+                _, wire, digest = preview.getvalue().splitlines()
+                body = graph.json.loads(wire)
+                self.assertTrue(body["input"].startswith(label))
+                self.assertTrue(body["input"].endswith("public example"))
+                self.assertIs(body["store"], False)
+                for field in ("tools", "previous_response_id", "conversation"):
+                    self.assertNotIn(field, body)
+                self.assertNotIn(digest, digests)
+                digests.add(digest)
+
     def test_old_ledger_preserved_and_empty_text_is_metered(self):
         import hashlib
         with tempfile.TemporaryDirectory() as folder, patch.object(graph, "STATE", Path(folder)), \

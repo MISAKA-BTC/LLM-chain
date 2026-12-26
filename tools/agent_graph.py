@@ -21,7 +21,7 @@ MAX_INPUT_BYTES = 12000
 INPUT_RATE, WRITE_RATE, OUTPUT_RATE = 8, 10, 40
 # Max 30-minute cache write rate, prompt framing allowance and full model output.
 RESERVE = (MAX_INPUT_BYTES + 1000) * WRITE_RATE + 128000 * OUTPUT_RATE
-STAGES = ("rfc", "consensus", "failure", "final", "implement", "tests")
+STAGES = ("rfc", "consensus", "failure", "final", "implement", "tests", "investigate", "review")
 
 
 def effort(stage):
@@ -190,6 +190,14 @@ def main():
         task = "Write concrete implementation code" if args.stage == "implement" else "Write runnable regression tests"
         prompt = (task + " for the following task. Include acceptance criteria and reproducible checks. "
                   "Use Japanese for explanations. Do not claim execution.\n" + data.decode())
+    elif args.stage == "investigate":
+        prompt = ("Investigate the supplied evidence. Separate observations from hypotheses. "
+                  "List missing evidence and reproducible local checks in Japanese. "
+                  "Do not claim access to files or execution.\n" + data.decode())
+    elif args.stage == "review":
+        prompt = ("Review only the supplied material in a fresh context. Identify concrete issues, "
+                  "their severity, evidence and regression checks in Japanese. State what remains unverified. "
+                  "Do not claim execution or independent audit approval.\n" + data.decode())
     digest = hashlib.sha256(wire(args.stage, prompt)).hexdigest()
     if not args.send_approved_sha256:
         print(wire(args.stage, prompt).decode(), digest, sep="\n")
