@@ -11,7 +11,7 @@
 | PQ-I01 | A/lib.rs の verify は通常ML-DSA-87、独立SLH-DSA-SHAKE-256s、両署名を区別。C/pq_accounts.rs の LaunchRules::validate_pins とFの checked_t12_fence | 版付きcodec全消費先の未知suite拒否と旧bytes固定 |
 | PQ-I02 | A/governance_draft.rs の FrozenDecision::transcript・verify_update と EmergencyPlan::verify_freeze。モデル票は C の MAD2 と別目的 | 正規roster両鍵登録から決定の一回取込、競合journal、undo/redo |
 | PQ-I03 | C/pq_accounts/native.rs の digest・verify、A/account.rs の authorizes_spend、A/evm.rs の authorize | Miner、Panel、GC2、BFT、Court、TB1、Marketで選択親の同一policy世代を生成・受付・復元時に再検査 |
-| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
+| PQ-I04 | R/acceptance.rs の verify・apply、ledger.rs、transport_v2.rs と A/account.rs の recover、A/account/recovery_window.rs の State::plan | ML停止中の通常搬送・限定fee・後継発効・復旧支出 |
 | PQ-I05 | misaka/evm/core/src/pq_assets.rs の reviewed_contracts・eligible・register_for_mode。旧コントラクトの詳細は[ID29](t13-routes-23-33.md) | 旧session、permit、relay、bridge、proxy、EOA、強制入金と未審査コード全経路 |
 | PQ-I06 | wallet/keys/src/kaspa_pq_wasm.rs の fromMnemonic、C/pq_accounts/wallet.rs、scripts/ops/testnet12_pq_prepare.py の capture と同 follow.py の collect | SDK・Wallet・CLI・Studio・監視RPCで同一の登録、交換、失効、復旧、送金 |
 | PQ-I07 | Fの quorum_cost・relay_budget と R/transport_capacity.rs。scripts/ops/testnet12_pq_archive_probe.py | 最大実測、復旧負荷、長履歴、両OSの同一ソース、移行と独立監査 |
@@ -33,7 +33,7 @@
 | PQ-11 | Fの market.rs で元支払者への返金、親EVMキューとsystem opsを照合 | CREATE、tip、bridge、market、返金、旧債務の受取資格と総額保存 |
 | PQ-12 | scripts/verify/pq-address-invariance.py で既存アドレス関連35比較、固定値7検査 | 12語の既存復元、24語新規、独立SLHのbackup・別系統復元 |
 | PQ-13 | P/remote/src/tb1_exposure の mad2_ballot・gc2_panel_vote、misaka/pq/signer の署名journal | 役務ごとに停止・更新前の旧責任完結と更新後の新規署名を分離 |
-| PQ-14 | Fの check_retained_state・check_restored_registry と A/market_cache.rs | crash、実reorg、pruned/archival IBD後にroot・資産一致、旧署名journal非巻戻し |
+| PQ-14 | Fの check_retained_state・check_restored_registry と A/market_cache.rs、A/account/recovery_window.rs の Change::undo | crash、実reorg、pruned/archival IBD後にroot・資産一致、旧署名journal非巻戻し |
 | PQ-15 | R/transport_capacity.rs の four_and_seven_seat_recovery_share_the_real_block_mass_limit とFの quorum_cost | 最大同時復旧の実時間・byte・検証量・gas・保存量を採択上限と比較 |
 | PQ-16 | Fの precut/scope.rs の選択親逆差分、旧受取権の目録と署名前の照合 | 実未移行EOA、未決旧契約、境界再送、移行中断の供給保存 |
 | PQ-17 | scripts/verify/pq-utxo-commitment-reference.py の V1/V2参照値、P/tb1-channel の send_record・receive_record | EVM内部hash、LtHash、TB1合成の実装・発効範囲を区別。認可の検査だけからシステム全体の安全性は判定しない |
@@ -187,3 +187,33 @@ PYTHONPATH=scripts/drills python3 -B ../evidence/accountundo01/mutate.py 45250
 | `crypto/pq-auth/src/account.rs` の `recover` | 旧SLHに加えて後継両鍵の所持を要求。ML停止時の独立復旧を満たさない | `account/isolated_recovery.rs` の事前同意・旧資格・後継所持の照合を起点とし、申請・待機・取消・失効・確定を§11.5.1どおり接続。枝から外れた待機起点を引き継がず、署名journalを保全し、後継世代の通常支出まで確認 |
 
 未採択の後継suiteや待機幅をこの会期の設定に追加しない。試験用の直接適用、既存署名条件の緩和、公開Fenceの変更は行わない。
+
+### 所有者の復旧申請と待機期間（PQ-I04・PQ-14の部分確認）
+
+`40f87091d6` の `crypto/pq-auth/src/account/recovery_window.rs` はRFC-0001 §11.5.1の凍結済み1世代を扱う隔離用の状態遷移。事前登録した条件の識別子と正の待機幅・最大期間を使う。入力の正当性と選択親・同ブロックの受理済み操作を確認する責任は呼出側にある。
+
+| 操作 | 受理条件と結果 | 回帰で確認した境界 |
+|---|---|---|
+| 申請 | 元世代・条件・次nonceが一致し有効な申請がない場合に、資格確認後にnonceを消費。受理位置と受理DAA＋待機幅を保存 | 待機幅・期限・最大期間、世代・nonce・DAAの桁あふれ、別枝で再受理した場合の起点 |
+| 取消・失効 | 取消には該当の申請IDと受理位置、取消資格を要求。期限を超えた申請は参照時に失効し、次nonceで置換可能 | 確定との順序、期限を過ぎた操作の拒否、nonceを再利用しないこと |
+| 確定 | 実行可能DAAから期限まで両端を含む。再認証後に申請を消費し後継の世代を一度だけ進める | 実行直前、両端、期限後、資格の取り違え、二重確定 |
+| 適用・巻戻し | 処理位置と変更前後の状態を照合。取消・確定後も最後の位置を保存 | 同じ鍵への確定後に別枝の変更で戻す操作、取消後の逆順の再申請、重複適用・巻戻しを拒否 |
+
+`Authority` の試験実装は操作と位置の照合のみ。実際の独立資格・後継鍵所持の署名検証、選択枝の祖先確認、通常支出と鍵変更の排他、限定fee・イベントとの一括保存、再起動・IBD・実ノードのReorgは未接続。旧署名の流用、稼働中のwire・DB・Fenceの変更はない。**P0継続**。証跡は `../evidence/ownerwindow01/`。
+
+#### 限定手数料の接続前に照合する値
+
+[限定復旧手数料V1](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md)の `R` は `AUTH_RECOVER/V1`、`A` は委員会の有効化に拘束される。`consensus/core/src/pq_accounts/native/recovery_fee/ledger.rs` の `OwnerView::preview` は従来の所有者本文と別に支払者を照合する。同階層の `transport_v2.rs` は票と決議の適用を扱う。次版の申請・取消・確定については、各本文と署名対象、許可する手数料用途、支払資格、費用上限と失効条件を定めてから接続する。既存の2種別での読み替えは行わない。
+
+下表は独立資格を持つ本人Oと別の支払者Pで1操作ごとに仮の費用2を引く場合の**算術例**。手数料の採択値や台帳試験の結果には使わない。各行で残高合計＋徴収累計は30。取消と確定はそれぞれPの申請支払い直後から別々に試す。
+
+| 状態 | 申請の次nonce | O・Pの次の支払nonce | O・Pの残高 | 徴収累計 | 鍵世代 |
+|---|---:|---|---|---:|---:|
+| 初期 | 7 | 11・21 | 10・20 | 0 | 1 |
+| Oが申請費用を負担 | 8 | 12・21 | 8・20 | 2 | 1 |
+| Pが申請費用を負担 | 8 | 11・22 | 10・18 | 2 | 1 |
+| Pが取消費用も負担 | 8 | 11・23 | 10・16 | 4 | 1 |
+| Pが確定費用も負担 | 8 | 11・23 | 10・16 | 4 | 2 |
+| Pの申請支払い後に失効 | 8 | 11・22 | 10・18 | 2 | 1 |
+
+接続後は申請認可・費用認可の片方が失敗した時、どちらを先に検査してもUTXO・釣銭・全nonce・申請・世代・索引・徴収額が不変であることを確認する。再編で申請ごと外れた場合は初期行まで逆順に戻す。再受理時はその枝の新しい受理位置で待機幅と元の期限を再検査する。署名journalは巻き戻さない。
