@@ -1016,6 +1016,13 @@ fn role_occupancy(
 pub fn from_selected(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
 ) -> io::Result<Option<Projection>> {
+    from_selected_inner(params, native, tip, assignment, None)
+}
+
+fn from_selected_inner(
+    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    replay: Option<initial::replay::Guard<'_>>,
+) -> io::Result<Option<Projection>> {
     use super::book::branch::{Branch, Prefix};
     let Some(rules) = handover::generation::Rules::edge_profile(params) else { return Ok(None) };
     let epoch = stable(native, tip)?;
@@ -1058,7 +1065,7 @@ pub fn from_selected(
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
     if let Some(source) = live_initial {
-        initial::verify_live(params, native, tip, assignment, source, epoch)?;
+        initial::verify_live(params, native, tip, assignment, source, epoch, replay)?;
     }
     let Some((fields, base_edge, saved, terms, freeze, charge)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;

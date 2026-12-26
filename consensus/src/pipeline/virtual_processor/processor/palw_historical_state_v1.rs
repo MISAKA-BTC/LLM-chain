@@ -151,6 +151,34 @@ impl VirtualStateProcessor {
         result
     }
 
+    /// Reuse G1 verification only while both ordinary post-states remain
+    /// retained and valid in the same stable import and pruning capture.
+    pub(crate) fn tb1_pair_capture(
+        &self, parent: BlockHash, source: BlockHash,
+    ) -> io::Result<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Capture> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Capture;
+        let a = self.palw_historical_key_checked_v1(parent)?;
+        let b = self.palw_historical_key_checked_v1(source)?;
+        if a.view != b.view || a.pruning_snapshot != b.pruning_snapshot || a.tip != b.tip {
+            return Err(pending("TB1 recovery capture changed"));
+        }
+        let statuses = self.statuses_store.try_read().ok_or_else(|| pending("TB1 recovery status changing"))?;
+        for block in [parent, source] {
+            if block == self.genesis.hash { continue; }
+            let status = statuses.get(block).map_err(reader_store_io_error)?;
+            if status.is_invalid() { return Err(invalid("TB1 recovery block is invalid")); }
+            if status != StatusUTXOValid { return Err(pending("TB1 recovery validation incomplete")); }
+        }
+        Ok(Capture {
+            import: a.view.epoch,
+            pruning: a.view.pruning_point,
+            snapshot: a.pruning_snapshot,
+            tip: a.tip,
+            parent_root: a.root.ok_or_else(|| pending("TB1 parent root unavailable"))?,
+            source_root: b.root.ok_or_else(|| pending("TB1 source root unavailable"))?,
+        })
+    }
+
     pub(crate) fn check_palw_historical_state_v1(&self, owner: &PalwHistoricalStateV1) -> io::Result<()> {
         if self.palw_historical_key_checked_v1(owner.key.target)? != owner.key {
             return Err(pending("historical native point/root or capture identity changed"));

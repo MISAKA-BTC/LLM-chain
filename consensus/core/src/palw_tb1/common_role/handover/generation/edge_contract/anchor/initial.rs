@@ -4,6 +4,7 @@
 //! RFC 0006 §9.2 public G1 parameters are unadopted. Nothing here selects
 //! them, authorizes signing, starts a service, or changes the original cuts.
 
+pub mod replay;
 use super::{accepted_once, stable};
 use crate::{
     Hash, Hash64,
@@ -231,7 +232,7 @@ pub fn accepted(
     assignment: Hash64,
     child: Hash64,
 ) -> io::Result<AcceptedInitial> {
-    accepted_at(super::View::Live, params, native, tip, assignment, child, tip)
+    accepted_at(super::View::Live, params, native, tip, assignment, child, tip, None)
 }
 
 /// Once G2 is selected the live tip no longer describes a G1-only state.
@@ -245,7 +246,7 @@ pub(super) fn check_origin(
     source: Hash64,
     child: Hash64,
 ) -> io::Result<()> {
-    let initial = accepted_at(view, params, native, tip, assignment, child, child)?;
+    let initial = accepted_at(view, params, native, tip, assignment, child, child, None)?;
     if initial.selected.recovery_block != source {
         return Err(invalid());
     }
@@ -260,6 +261,7 @@ fn accepted_at(
     assignment: Hash64,
     child: Hash64,
     observation: Hash64,
+    replay: Option<replay::Guard<'_>>,
 ) -> io::Result<AcceptedInitial> {
     let import_epoch = view.epoch(native, tip)?;
     let (anchor, terms, certificate) = at(native, tip, observation, |state| read(params, state, assignment))?;
@@ -310,56 +312,17 @@ fn accepted_at(
     {
         return Err(invalid());
     }
-    at(native, tip, parent, |state| {
-        check_initial_only(state, assignment)?;
-        let point = state.last_point().ok_or_else(invalid)?;
-        if point.blue_score >= anchor.recovery_blue
-            || point.daa_score > anchor.recovery_daa
-            || palw_committed_state_root_v2(state, params) != block.header.palw_state_root
-            || state.tb1_common_initial_recovery()?.is_some()
-            || state.tb1_bootstrap_prepared_block(parent, terms.predecessor)?.is_some()
-            || state.tb1_cohort_authority(assignment)?.is_some()
-            || state.tb1_cohort_certificate(assignment)?.is_some()
-            || state.tb1_initial_successor_keys(assignment)?.is_some()
-            || state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.is_some()
-            || state.tb1_stage_reservation(assignment)?.is_some()
-        {
-            return Err(invalid());
-        }
-        let original = Allocation::check(
-            params,
-            state,
-            assignment,
-            &terms.plan,
-            anchor.recovery_blue,
-            anchor.recovery_daa,
-            terms.terms.evidence_until_exclusive,
-        )?
-        .ok_or_else(invalid)?;
-        if original.reservation.id() != anchor.reservation {
-            return Err(invalid());
-        }
-        Ok(())
-    })?;
-    at(native, tip, source, |state| {
-        let (original, _, raw) = read(params, state, assignment)?;
-        let expected = SelectedInitial {
-            state_block: source,
-            state_blue: anchor.recovery_blue,
-            state_daa: anchor.recovery_daa,
-            state_root: state.state_root(),
-            ..anchor
-        };
-        if original != expected || raw != certificate || palw_committed_state_root_v2(state, params) != header.palw_state_root {
-            return Err(invalid());
-        }
-        for seat in 0..4 {
-            if state.tb1_common_duty_keys(assignment, seat)?.is_some() || state.tb1_common_key_point(assignment, seat)?.is_some() {
-                return Err(invalid());
-            }
-        }
-        Ok(())
-    })?;
+    let receipt = AcceptedInitial {
+        selected: anchor,
+        transaction_id: tx.id(),
+        signed_hash: crate::hashing::tx::hash(tx),
+        accepting_child: child,
+        accepting_blue: header.blue_score,
+        accepting_daa: header.daa_score,
+        parent_committed_root: block.header.palw_state_root,
+        recovery_committed_root: header.palw_state_root,
+        import_epoch,
+    };
     let data = native.get_block_acceptance_data(child).map_err(io::Error::other)?;
     check_acceptance(
         &data,
@@ -373,17 +336,71 @@ fn accepted_at(
     if view.epoch(native, tip)? != import_epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok(AcceptedInitial {
-        selected: anchor,
-        transaction_id: tx.id(),
-        signed_hash: crate::hashing::tx::hash(tx),
-        accepting_child: child,
-        accepting_blue: header.blue_score,
-        accepting_daa: header.daa_score,
-        parent_committed_root: block.header.palw_state_root,
-        recovery_committed_root: header.palw_state_root,
-        import_epoch,
-    })
+    // Only the two immutable historical predicates are reusable. The selected
+    // state, transaction, parent links, acceptance data and clocks above, and
+    // the four key bindings and live collateral below, are read every time.
+    let verify_pair = || -> io::Result<()> {
+        at(native, tip, parent, |state| {
+            check_initial_only(state, assignment)?;
+            let point = state.last_point().ok_or_else(invalid)?;
+            if point.blue_score >= anchor.recovery_blue
+                || point.daa_score > anchor.recovery_daa
+                || palw_committed_state_root_v2(state, params) != block.header.palw_state_root
+                || state.tb1_common_initial_recovery()?.is_some()
+                || state.tb1_bootstrap_prepared_block(parent, terms.predecessor)?.is_some()
+                || state.tb1_cohort_authority(assignment)?.is_some()
+                || state.tb1_cohort_certificate(assignment)?.is_some()
+                || state.tb1_initial_successor_keys(assignment)?.is_some()
+                || state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.is_some()
+                || state.tb1_stage_reservation(assignment)?.is_some()
+            {
+                return Err(invalid());
+            }
+            let original = Allocation::check(
+                params,
+                state,
+                assignment,
+                &terms.plan,
+                anchor.recovery_blue,
+                anchor.recovery_daa,
+                terms.terms.evidence_until_exclusive,
+            )?
+            .ok_or_else(invalid)?;
+            if original.reservation.id() != anchor.reservation {
+                return Err(invalid());
+            }
+            Ok(())
+        })?;
+        at(native, tip, source, |state| {
+            let (original, _, raw) = read(params, state, assignment)?;
+            let expected = SelectedInitial {
+                state_block: source,
+                state_blue: anchor.recovery_blue,
+                state_daa: anchor.recovery_daa,
+                state_root: state.state_root(),
+                ..anchor
+            };
+            if original != expected || raw != certificate || palw_committed_state_root_v2(state, params) != header.palw_state_root {
+                return Err(invalid());
+            }
+            for seat in 0..4 {
+                if state.tb1_common_duty_keys(assignment, seat)?.is_some() || state.tb1_common_key_point(assignment, seat)?.is_some() {
+                    return Err(invalid());
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    };
+    match replay {
+        Some(guard) if observation == tip && import_epoch.is_some() => guard.verify(receipt, verify_pair)?,
+        Some(_) => return Err(invalid()),
+        None => verify_pair()?,
+    }
+    if view.epoch(native, tip)? != import_epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(receipt)
 }
 
 /// Separate observation for consumers that also need all four owner
@@ -397,6 +414,12 @@ pub fn funded_bindings(
     child: Hash64,
 ) -> io::Result<(AcceptedInitial, [Hash64; 4])> {
     let receipt = accepted(params, native, tip, assignment, child)?;
+    validate_bindings(native, tip, assignment, child, receipt)
+}
+
+fn validate_bindings(
+    native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, child: Hash64, receipt: AcceptedInitial,
+) -> io::Result<(AcceptedInitial, [Hash64; 4])> {
     let anchor = receipt.selected;
     let (epoch, blues) = at(native, tip, tip, |state| {
         if state.state_root() != anchor.state_root {
@@ -469,11 +492,13 @@ pub(super) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash6
 /// contract to the holder, fee and delegated-key workers.
 pub(super) fn verify_live(
     params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, source: Hash64, import: u64,
+    replay: Option<replay::Guard<'_>>,
 ) -> io::Result<()> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let child = accepting_child(source, &path.removed, &path.added)?;
-    let (receipt, _) = funded_bindings(params, native, tip, assignment, child)?;
+    let receipt = accepted_at(super::View::Live, params, native, tip, assignment, child, tip, replay)?;
+    let (receipt, _) = validate_bindings(native, tip, assignment, child, receipt)?;
     if receipt.selected.recovery_block != source || receipt.import_epoch != Some(import)
         || native.palw_producer_read_generation_v1() != Some(generation)
         || stable(native, tip)? != import

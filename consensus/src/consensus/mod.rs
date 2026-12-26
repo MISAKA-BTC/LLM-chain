@@ -176,6 +176,7 @@ pub struct Consensus {
     notification_root: Arc<ConsensusNotificationRoot>,
 
     reorg_material: parking_lot::Mutex<material_reorg::ReorgCache>,
+    tb1_pair: kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Memo,
 
     // Counters
     counters: Arc<ProcessingCounters>,
@@ -641,6 +642,7 @@ impl Consensus {
             pruning_lock,
             notification_root,
             reorg_material: Default::default(),
+            tb1_pair: Default::default(),
             counters,
             config,
             creation_timestamp,
@@ -3144,9 +3146,9 @@ impl ConsensusApi for Consensus {
 
     fn palw_tb1_edge_projection(&self, tip: BlockHash, assignment: BlockHash)
         -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection>> {
-        kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::from_selected(
-            &self.config.params, self, tip, assignment,
-        )
+        self.tb1_pair.project(&self.config.params, self, tip, assignment, &|parent, source| {
+            self.virtual_processor.tb1_pair_capture(parent, source)
+        })
     }
 
     fn palw_tb1_read_schedule_state(&self, tip: BlockHash, block: BlockHash,
