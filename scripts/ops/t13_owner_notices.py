@@ -142,7 +142,7 @@ def changes(previous, current):
             yield after
 
 
-def notify(source, cursor, sink):
+def notify(source, cursor, sink, *, identity):
     # Serialize local readers before opening the source, including first use.
     fd = os.open(cursor.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -150,9 +150,13 @@ def notify(source, cursor, sink):
         require(not cursor.is_symlink() and source.resolve() != cursor.resolve())
         previous = load(cursor) if cursor.exists() else None
         current = load(source)
+        fields(identity, "network genesis owner")
+        require(all(current["history"][key] == value for key, value in identity.items()))
         for event in changes(previous, current):
             event.update(message=LABEL[event["status"]], tip=current["tip"], daa=current["daa"])
-            sink.write(json.dumps(event, ensure_ascii=False) + "\n")
+            line = json.dumps(event, ensure_ascii=False) + "\n"
+            if sink.write(line) != len(line):
+                raise OSError("incomplete notification output")
         sink.flush()
         if previous == current:
             return
@@ -174,8 +178,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("cursor", type=Path, help="dedicated wallet cursor in an existing local directory")
+    parser.add_argument("--identity", type=Path, required=True, help="trusted wallet JSON with network, genesis and owner")
     args = parser.parse_args()
     try:
-        notify(args.snapshot, args.cursor, sys.stdout)
+        require(args.identity.resolve() != args.cursor.resolve())
+        identity = json.loads(args.identity.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        notify(args.snapshot, args.cursor, sys.stdout, identity=identity)
     except (OSError, ValueError, RecursionError) as error:
         parser.exit(1, f"notification failed: {error}\n")

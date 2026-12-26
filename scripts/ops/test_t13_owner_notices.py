@@ -29,12 +29,13 @@ class Notices(unittest.TestCase):
         self.data = json.loads(FIXTURE.read_text())
         self.requests = self.data["history"]["requests"]
         self.r = self.requests[0]
+        self.identity = {key: self.data["history"][key] for key in ("network", "genesis", "owner")}
 
     def poll(self, daa, tip=None, sink=None):
         self.data.update(daa=daa, tip=h(tip or daa))
         self.source.write_text(json.dumps(self.data))
         output = sink or io.StringIO()
-        wallet.notify(self.source, self.cursor, output)
+        wallet.notify(self.source, self.cursor, output, identity=self.identity)
         self.events = [json.loads(x) for x in output.getvalue().splitlines()]
         return [e["status"] for e in self.events]
 
@@ -98,7 +99,7 @@ class Notices(unittest.TestCase):
                 self.assertEqual(saved, self.cursor.read_bytes())
         self.source.write_text('{"daa":1,"daa":2}')
         with self.assertRaises(ValueError):
-            wallet.notify(self.source, self.cursor, io.StringIO())
+            wallet.notify(self.source, self.cursor, io.StringIO(), identity=self.identity)
         self.assertEqual(saved, self.cursor.read_bytes())
 
     def test_scope_and_tip_consistency(self):
@@ -124,6 +125,43 @@ class Notices(unittest.TestCase):
         self.assertEqual(old, self.cursor.read_bytes())
         self.assertEqual(self.poll(87), ["eligible"])
         self.assertEqual(self.poll(87), [])
+
+    def test_wrong_first_source(self):
+        for key in self.identity:
+            out = io.StringIO()
+            with patch.dict(self.identity, {key: h(45)}), self.assertRaises(ValueError):
+                self.poll(84, sink=out)
+            self.assertEqual(out.getvalue(), "")
+            self.assertFalse(self.cursor.exists())
+
+    def test_incomplete_and_duplicate_history(self):
+        self.poll(84)
+        saved = self.cursor.read_bytes()
+        second = deepcopy(self.r)
+        second.update(nonce=8, earliest=100, expires=103)
+        second["accepted"].update(daa=97, txid=h(45), block=h(46))
+        for invalid in (second, {}, None):
+            self.requests[:] = [self.r, invalid]
+            out = io.StringIO()
+            with self.assertRaises(ValueError):
+                self.poll(98, sink=out)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(saved, self.cursor.read_bytes())
+
+    def test_interrupted_replacement_repeats_retraction_then_same_phase(self):
+        self.poll(84)
+        saved = self.cursor.read_bytes()
+        self.r["accepted"].update(block=h(33), daa=86)
+        self.r["earliest"] = 89
+        out = io.StringIO()
+        write = out.write
+        with patch.object(out, "write", side_effect=lambda s: 0 if out.tell() else write(s)), self.assertRaises(OSError):
+            self.poll(86, sink=out)
+        self.assertEqual(json.loads(out.getvalue())["status"], "retracted")
+        self.assertEqual(saved, self.cursor.read_bytes())
+        self.assertEqual(self.poll(86), ["retracted", "waiting"])
+        self.assertEqual(self.events[0], json.loads(out.getvalue()))
+        self.assertEqual(self.poll(86), [])
 
     def test_near_maximum_score(self):
         start = wallet.MAX - 3

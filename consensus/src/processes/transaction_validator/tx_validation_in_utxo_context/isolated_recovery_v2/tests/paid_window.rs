@@ -24,7 +24,7 @@ fn origin(parent: Hash64, block: Hash64, ordinal: u32) -> Origin {
     Origin { parent, accepting: block, carrier: block, ordinal }
 }
 use fips205::slh_dsa_shake_256s::PrivateKey;
-use kaspa_consensus_core::{constants::TX_VERSION, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+use kaspa_consensus_core::{constants::TX_VERSION, header::Header, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 use misaka_pq_auth::account::recovery_window::signed;
 use std::{collections::BTreeSet, io};
 
@@ -635,11 +635,22 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
     };
     let replay_branch =
         |journal: &Journal, request_block: &Block<'_>, settlement_block: &Block<'_>, suffix: &[(Origin, &Transaction)]| {
-            replay_full(journal, request_block, settlement_block, suffix, &[], None, &[]).map(|(ledger, coins, history, _)| {
-                let mut bytes = Vec::new();
+            replay_full(journal, request_block, settlement_block, suffix, &[], None, &[]).map(|(ledger, coins, mut history, _)| {
                 let at = if suffix.len() > 1 { settlement_block } else { request_block };
-                history.write_notices(at.block, at.accepting_daa, &mut bytes).unwrap();
-                let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let mut header = Header::from_precomputed_hash(at.block, vec![at.selected.parent()]);
+                let selected = View { parent: at.block, ..view };
+                if !suffix.is_empty() {
+                    header.daa_score = request_block.accepting_daa - 1;
+                    assert!(history.take_notices(&header, &selected).is_err());
+                    header.daa_score = at.accepting_daa;
+                    let detached = View { parent: h(902), ..view };
+                    let mut other = Header::from_precomputed_hash(detached.parent, vec![]);
+                    other.daa_score = header.daa_score;
+                    assert!(history.take_notices(&other, &detached).is_err());
+                }
+                header.daa_score = at.accepting_daa;
+                let public = history.take_notices(&header, &selected).unwrap();
+                let snapshot = serde_json::to_value(&public).unwrap();
                 let events = snapshot["history"]["requests"].as_array().unwrap();
                 assert_eq!(events.len(), usize::from(!suffix.is_empty()));
                 if let Some(application) = events.first() {
@@ -648,7 +659,6 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                     assert_eq!(application["earliest"], request_block.accepting_daa + 3);
                     assert_eq!(application["expires"], expires);
                     assert_eq!(application["nonce"], 7);
-                    assert!(history.write_notices(at.block, request_block.accepting_daa - 1, io::sink()).is_err());
                     if suffix.len() == 1 {
                         assert!(application["resolution"].is_null());
                     } else {
@@ -657,7 +667,6 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                         assert_eq!(application["resolution"]["at"]["block"], settlement_block.block.to_string());
                     }
                 }
-                assert!(history.write_notices(at.block, at.accepting_daa, &mut [][..]).is_err());
                 (ledger, coins, history.receipts)
             })
         };
@@ -844,7 +853,10 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 };
                 assert!(attach(&transfer, 1).is_err());
                 assert!(attach(&old, LIMIT).is_err());
-                drop(attach(&transfer, LIMIT).unwrap());
+                let (_, _, mut speculative, _) = attach(&transfer, LIMIT).unwrap();
+                let mut header = Header::from_precomputed_hash(at.block, vec![parent_request]);
+                header.daa_score = at.accepting_daa;
+                assert!(speculative.take_notices(&header, &View { parent: at.block, ..view }).is_err());
                 assert_eq!(snapshot(&db), original);
                 let batch = attach(&transfer, LIMIT).unwrap().3.unwrap();
                 eprintln!("successor batch_bytes={}", batch.size_in_bytes());

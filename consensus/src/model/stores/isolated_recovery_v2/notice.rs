@@ -2,7 +2,9 @@
 //! Keep the original signed sources and checkpoint bytes as the durable record.
 use super::*;
 use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::{Enrollment, Ledger, Receipt};
+use kaspa_consensus_core::{header::Header, pq_accounts::native::recovery_fee::transport_v2::Selected};
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
 struct Position {
@@ -55,6 +57,7 @@ struct PublicHistory {
 
 pub(crate) struct OwnerHistory {
     pub receipts: Vec<Receipt>,
+    committed: Option<(Hash64, Option<u64>)>,
     // An unavailable projection is different from a verified empty branch.
     public: Option<PublicHistory>,
 }
@@ -77,7 +80,7 @@ impl OwnerHistory {
             max_lifetime: t.max_lifetime,
             requests: Vec::new(),
         });
-        Self { receipts: Vec::new(), public }
+        Self { receipts: Vec::new(), committed: None, public }
     }
 
     pub(super) fn push(&mut self, ledger: &Ledger, receipt: Receipt) {
@@ -110,30 +113,98 @@ impl OwnerHistory {
         self.receipts.push(receipt);
     }
 
-    /// The host supplies the selected tip and score from the same pinned view
-    /// as the replay. Publish only complete snapshots after successful replay.
-    pub fn write_notices(&self, tip: Hash64, daa: u64, sink: impl io::Write) -> io::Result<()> {
-        #[derive(Serialize)]
-        struct Snapshot<'a> {
-            schema: &'static str,
-            tip: Hash64,
-            daa: u64,
-            history: &'a PublicHistory,
-        }
-        let history = self.public.as_ref().ok_or_else(invalid)?;
-        if tip == Hash64::default() || self.receipts.last().is_some_and(|r| r.position().daa > daa) {
+    /// Called only on read-only replay after checking the persisted payment
+    /// suffix, journal tip and complete UTXO set. Never seal a proposed batch.
+    pub(super) fn seal(&mut self, tip: Hash64, spent_daa: Option<u64>) {
+        self.committed = Some((tip, spent_daa.or_else(|| self.receipts.last().map(|r| r.position().daa))));
+    }
+
+    /// Capture a detached snapshot under the host's selected read guard.
+    /// A descendant without a new payment can still change deadline status.
+    pub fn take_notices(&mut self, header: &Header, selected: &dyn Selected) -> io::Result<Snapshot> {
+        let (last, score) = self.committed.ok_or_else(invalid)?;
+        if header.hash == Hash64::default()
+            || selected.parent() != header.hash
+            || score.is_some_and(|daa| daa > header.daa_score || (last == header.hash && daa != header.daa_score))
+            || (last != header.hash && !selected.contains(last)?)
+        {
             return Err(invalid());
         }
-        serde_json::to_writer(sink, &Snapshot { schema: "isolated-owner-notices-v1", tip, daa, history }).map_err(io::Error::other)
+        Ok(Snapshot {
+            schema: "isolated-owner-notices-v1",
+            tip: header.hash,
+            daa: header.daa_score,
+            history: self.public.take().ok_or_else(invalid)?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Snapshot {
+    schema: &'static str,
+    tip: Hash64,
+    daa: u64,
+    history: PublicHistory,
+}
+
+impl Snapshot {
+    /// Run on the wallet observer, outside the ledger writer. The host owns
+    /// a private directory dedicated to this wallet and network.
+    pub fn stage(&self, directory: &Path) -> io::Result<Staged> {
+        let directory = directory.canonicalize()?;
+        let path = directory.join(format!(".owner-notices-{:032x}.tmp", rand::random::<u128>()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        let staged = Staged { path: Some(path), target: directory.join("owner-notices.json"), tip: self.tip, daa: self.daa };
+        {
+            let mut out = io::BufWriter::new(&mut file);
+            serde_json::to_writer(&mut out, self).map_err(io::Error::other)?;
+            io::Write::flush(&mut out)?;
+        }
+        file.sync_all()?;
+        Ok(staged)
+    }
+}
+
+pub(crate) struct Staged {
+    path: Option<PathBuf>,
+    target: PathBuf,
+    tip: Hash64,
+    daa: u64,
+}
+
+impl Staged {
+    /// Re-pin the current selected header for the rename only. The caller must
+    /// serialize installs. A stale worker cannot replace the current snapshot.
+    pub fn install(mut self, current: &Header) -> io::Result<()> {
+        if (current.hash, current.daa_score) != (self.tip, self.daa) {
+            return Err(io::Error::other("selected tip changed before wallet publication"));
+        }
+        std::fs::rename(self.path.as_ref().ok_or_else(invalid)?, &self.target)?;
+        self.path = None;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
 #[test]
 fn wallet_snapshot_format() {
     let h = |n: u8| Hash64::from_bytes([n; 64]);
-    let history = OwnerHistory {
-        receipts: vec![],
-        public: Some(PublicHistory {
+    let snapshot = Snapshot {
+        schema: "isolated-owner-notices-v1",
+        tip: h(12),
+        daa: 84,
+        history: PublicHistory {
             network: h(1),
             genesis: h(2),
             owner: h(3),
@@ -155,10 +226,23 @@ fn wallet_snapshot_format() {
                 expires: 96,
                 resolution: None,
             }],
-        }),
+        },
     };
-    let mut bytes = Vec::new();
-    history.write_notices(h(12), 84, &mut bytes).unwrap();
+    let directory = kaspa_database::utils::get_kaspa_tempdir();
+    let target = directory.path().join("owner-notices.json");
+    std::fs::write(&target, b"previous").unwrap();
+    let mut header = Header::from_precomputed_hash(h(12), vec![]);
+    header.daa_score = 84;
+    let mut sibling = Header::from_precomputed_hash(h(13), vec![]);
+    sibling.daa_score = 84;
+    drop(snapshot.stage(directory.path()).unwrap());
+    assert!(snapshot.stage(directory.path()).unwrap().install(&sibling).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    let staged = snapshot.stage(directory.path()).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+    staged.install(&header).unwrap();
+    let bytes = std::fs::read(target).unwrap();
     let expected = include_str!("notice.json");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
