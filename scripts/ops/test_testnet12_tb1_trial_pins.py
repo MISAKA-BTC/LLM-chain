@@ -63,6 +63,19 @@ class Pins(TestCase):
 
 
 class Limits(TestCase):
+    def test_first_edge316_is_a_first_job_with_normal_duration(self):
+        import testnet12_tb1_trial_limits as limits
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/first19/trial.py'
+        self.assertEqual(limits._profile(parent, limits.SINGLE), (3000,7200))
+        self.assertEqual(limits.source_commit(parent, limits.SINGLE), '2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40')
+        self.assertFalse(limits.first_edge316(parent, limits.INITIAL_SCOPE))
+        self.assertFalse(limits.first_edge316(parent.with_name('other.py'), limits.SINGLE))
+        with patch.object(limits, 'FIRST_EDGE316', True):
+            self.assertTrue(limits.calendar_matches(limits.successor_windows(True), True))
+            self.assertFalse(limits.calendar_matches(limits.successor_windows(True), False))
+            self.assertFalse(limits.calendar_matches(limits.successor_windows(False), True))
+
+
     def test_initial_observation_uses_original_setup_limit(self):
         import testnet12_tb1_trial_limits as limits
         self.assertEqual(limits._profile('trial.py', 'isolated-first-exec-v1'), (3000, 7200))
