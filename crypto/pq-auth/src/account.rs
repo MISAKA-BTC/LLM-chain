@@ -7,6 +7,7 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
 pub mod isolated_recovery;
 pub mod recovery_fee;
+pub mod recovery_window;
 
 pub const COMMAND_MAGIC: &[u8; 8] = b"LMCAUTH1";
 pub const KEY_PAIR_BYTES: usize = 2592 + slh_dsa_shake_256s::PK_LEN;
