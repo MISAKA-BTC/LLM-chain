@@ -388,6 +388,8 @@ impl VirtualStateProcessor {
         non_daa: &BlockHashSet,
         producer: bool,
     ) -> Result<(), PalwLocalTransitionFaultV1> {
+        #[cfg(feature = "private-integration-config")]
+        { ctx.recovery_funding_point = None; }
         let daa = header.daa_score;
         let point = kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
             block: header.hash,
@@ -395,32 +397,9 @@ impl VirtualStateProcessor {
             blue_score: header.blue_score,
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
-        let fault = |why: &str| {
-            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("candidate funding locks", why)
-        };
         ctx.palw_v2_payout_outputs = state.map(|s| self.palw_v2_payout_outputs(s)).transpose()?.unwrap_or_default();
-        ctx.moe3_reserve_debits = state.map(|s| s.moe3_due_reserve_debits()).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.unwrap_or_default();
-        ctx.moe3_service_debit = state.map(|s| s.moe3_due_service_debit()).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
-        ctx.moe3_market_burn = state.map(|s| s.moe3_due_market_burn(daa)).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
-        let (locked, tb1_inputs) = state.map(|s| self.palw_v2_locks_and_tb1_inputs(s, daa)).transpose()?.unwrap_or_default();
-        ctx.palw_v2_locked_bonds = locked;
-        if let Some(parent_state) = state {
-            let (declared, grants) = self.palw_v2_mergeset_spend_scope(ctx, parent_state, daa)?;
-            ctx.tb1_fees = grants;
-            ctx.tb1_fees.exclude(&declared);
-            ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
-            let fast=self.native_redemption_params_v33.palw_fast_final600
-                .is_some_and(|profile|daa>=profile.activation_daa);
-            if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2) || fast {
-                ctx.gc2_declared_principal = declared;
-                ctx.gc2_stage_accepting_point = Some(point);
-            }
-            if fast { ctx.fast_job_accepting_point=Some(point); }
-        }
-        ctx.gc2_declared_principal.extend(tb1_inputs);
+        let source = if producer { selected_funding::Source::Template(point) } else { selected_funding::Source::Chain(point) };
+        self.populate_selected_funding(ctx, state, source)?;
         ctx.palw_v2_escrow_withheld = state.map(|s| self.palw_v2_escrow_withheld_at(s, ctx.selected_parent(), daa)).unwrap_or(0);
         ctx.palw_v2_unentitled_blues = state
             .map(|s| self.palw_v2_unentitled_blues_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))
@@ -433,28 +412,14 @@ impl VirtualStateProcessor {
             .map(|s| self.palw_v2_merged_escrow_withheld_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))
             .transpose()?
             .unwrap_or_default();
-        ctx.palw_v2_bond_burns = state.map(|s| self.palw_v2_bond_burn_obligations(s, daa)).transpose()?.unwrap_or_default();
-        ctx.palw_escrow_locks.rows = state.map(|s| self.palw_escrow_locked_rows_v1(s, daa)).unwrap_or_default();
-        ctx.palw_escrow_locks.protected_outpoints = state.map(|s| self.palw_protected_escrow_outpoints_v1(s)).unwrap_or_default();
-        ctx.palw_escrow_locks.assignment = state
-            .map(kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_funding_locks_v2)
-            .transpose()
-            .map_err(|why| fault(&format!("{why:?}")))?
-            .unwrap_or_default();
-        ctx.palw_escrow_locks.positive_case = state
-            .map(kaspa_consensus_core::palw_positive_assignment_funds_v2::positive_case_funding_locks_v2)
-            .transpose()
-            .map_err(|why| fault(&format!("{why:?}")))?
-            .unwrap_or_default();
-        ctx.palw_escrow_locks.assignment_prover = state
-            .map(kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_prover_funding_locks_v2)
-            .transpose()
-            .map_err(|why| fault(&format!("{why:?}")))?
-            .unwrap_or_default();
         let permit_view = ctx.annex_fee_view();
         ctx.palw_round_verdicts = state.map(|s| self.palw_round_verdicts_at_v1(
             s, permit_view.as_ref().unwrap_or(&ctx.ghostdag_data), daa, (!producer).then_some(header.hash),
         )).transpose()?.flatten();
+        #[cfg(feature = "private-integration-config")]
+        if state.is_some() && !producer {
+            ctx.recovery_funding_point = Some((ctx.selected_parent(), header.hash, daa));
+        }
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]

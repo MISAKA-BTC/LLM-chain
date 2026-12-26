@@ -1488,6 +1488,7 @@ mod palw;
 mod tx_recovery;
 pub(in crate::pipeline::virtual_processor) mod palw_accept;
 mod palw_candidate_v3;
+mod selected_funding;
 mod pq_enrollment;
 mod palw_evm_asof_v2;
 pub(crate) mod palw_h1_guard;
@@ -4290,89 +4291,8 @@ impl VirtualStateProcessor {
         let virtual_bits = self.window_manager.calculate_difficulty_bits(&virtual_ghostdag_data, &virtual_daa_window);
         let virtual_past_median_time = self.window_manager.calc_past_median_time(&virtual_ghostdag_data)?.0;
 
-        ctx.moe3_reserve_debits = virtual_palw_state.as_ref().map(|s| s.moe3_due_reserve_debits()).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 reserve parent", why))
-                .into_rule_error_v1())?.unwrap_or_default();
-        ctx.moe3_service_debit = virtual_palw_state.as_ref().map(|s| s.moe3_due_service_debit()).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 service parent", why))
-                .into_rule_error_v1())?.flatten();
-        ctx.moe3_market_burn = virtual_palw_state.as_ref().map(|s| s.moe3_due_market_burn(daa)).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))
-                .into_rule_error_v1())?.flatten();
-        let (locked, tb1_inputs) = virtual_palw_state
-            .as_ref()
-            .map(|state| self.palw_v2_locks_and_tb1_inputs(state, virtual_daa_window.daa_score))
-            .transpose()
-            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
-            .unwrap_or_default();
-        ctx.palw_v2_locked_bonds = locked;
-        // …including the bonds this mergeset itself declares, exactly as the candidate walk above
-        // does. The two sides must compute the SAME set or the claim made there — "construction and
-        // validation compute the same set" — is false in the direction that hurts: a template built
-        // from the smaller set includes a spend every validating node refuses, so the block this
-        // node mines is invalid on arrival and the work is thrown away.
-        if let Some(state) = virtual_palw_state.as_ref() {
-            let (declared, grants) = self.palw_v2_mergeset_spend_scope(&ctx, state, virtual_daa_window.daa_score)
-                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
-            ctx.tb1_fees = grants;
-            ctx.tb1_fees.exclude(&declared);
-            ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
-            if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}
-        }
-        ctx.gc2_declared_principal.extend(tb1_inputs);
-        ctx.palw_v2_bond_burns = virtual_palw_state
-            .as_ref()
-            .map(|state| self.palw_v2_bond_burn_obligations(state, virtual_daa_window.daa_score))
-            .transpose()
-            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
-            .unwrap_or_default();
-        // G14 lane escrow-rfc08: virtual locks the funded-escrow rows exactly as the chain walk does.
-        ctx.palw_escrow_locks.rows =
-            virtual_palw_state.as_ref().map(|state| self.palw_escrow_locked_rows_v1(state, daa)).unwrap_or_default();
-        ctx.palw_escrow_locks.protected_outpoints =
-            virtual_palw_state.as_ref().map(|state| self.palw_protected_escrow_outpoints_v1(state)).unwrap_or_default();
-        ctx.palw_escrow_locks.assignment = virtual_palw_state
-            .as_ref()
-            .map(|state| kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_funding_locks_v2(state))
-            .transpose()
-            .map_err(|why| {
-                RuleError::LocalNativeCapacityUnavailable(
-                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "Assignment virtual funding lock projection",
-                        &format!("{why:?}"),
-                    ),
-                )
-            })?
-            .unwrap_or_default();
-        ctx.palw_escrow_locks.positive_case = virtual_palw_state
-            .as_ref()
-            .map(|state| kaspa_consensus_core::palw_positive_assignment_funds_v2::positive_case_funding_locks_v2(state))
-            .transpose()
-            .map_err(|why| {
-                RuleError::LocalNativeCapacityUnavailable(
-                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "Positive virtual Case funding lock projection",
-                        &format!("{why:?}"),
-                    ),
-                )
-            })?
-            .unwrap_or_default();
-        ctx.palw_escrow_locks.assignment_prover = virtual_palw_state
-            .as_ref()
-            .map(|state| kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_prover_funding_locks_v2(state))
-            .transpose()
-            .map_err(|why| {
-                RuleError::LocalNativeCapacityUnavailable(
-                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "Assignment virtual prover funding lock projection",
-                        &format!("{why:?}"),
-                    ),
-                )
-            })?
-            .unwrap_or_default();
+        self.populate_selected_funding(&mut ctx, virtual_palw_state.as_deref(), selected_funding::Source::Virtual(daa))
+            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         // ADR-0125: virtual accepts exactly the round blocks the block built on it will accept.
         ctx.palw_round_verdicts = virtual_palw_state
             .as_ref()

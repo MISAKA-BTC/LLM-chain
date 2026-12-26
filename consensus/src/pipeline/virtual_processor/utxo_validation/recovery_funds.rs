@@ -5,17 +5,20 @@ use kaspa_consensus_core::{config::params::Params, pq_accounts::native::recovery
 use std::collections::HashSet;
 
 /// Borrow the same selected state through validation. The host supplies
-/// the complete post-declaration DNS view, bridge reservations and current
-/// reward id. An unavailable reward prefix never releases market coinbase.
+/// the complete post-declaration DNS view and reward confirmation window.
+/// Resolve bridge locks from actual coins, never from the virtual tip index.
 pub(crate) struct RecoveryFunds<'a> {
     parent: BlockHash,
     accepting: BlockHash,
     coins: Box<dyn UtxoView + 'a>,
     filter: BondSpendFilter<'a>,
     principal: &'a HashSet<TransactionOutpoint>,
-    reserves: &'a HashSet<TransactionOutpoint>,
+    funding_point: Option<(BlockHash, BlockHash, u64)>,
+    reserves: &'a [kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ReserveDebit],
+    service: Option<TransactionOutpoint>,
+    expiry: Option<TransactionOutpoint>,
     rewards: Option<&'a market_exit::ExitGate>,
-    coinbase: TransactionId,
+    coinbase: Option<TransactionId>,
 }
 
 impl<'a> RecoveryFunds<'a> {
@@ -24,9 +27,7 @@ impl<'a> RecoveryFunds<'a> {
         header: &Header,
         parent: &'a impl UtxoView,
         dns: &'a ActiveBondView,
-        reserves: &'a HashSet<TransactionOutpoint>,
         rewards: Option<&'a market_exit::ExitGate>,
-        coinbase: TransactionId,
     ) -> Self {
         Self {
             parent: ctx.selected_parent(),
@@ -40,9 +41,12 @@ impl<'a> RecoveryFunds<'a> {
                 &ctx.palw_escrow_locks,
             ),
             principal: &ctx.gc2_declared_principal,
-            reserves,
+            funding_point: ctx.recovery_funding_point,
+            reserves: &ctx.moe3_reserve_debits,
+            service: ctx.moe3_service_debit.map(|row| row.outpoint),
+            expiry: ctx.moe3_market_burn.map(|row| row.outpoint),
             rewards,
-            coinbase,
+            coinbase: ctx.accepted_tx_ids.first().copied(),
         }
     }
 
@@ -54,7 +58,9 @@ impl<'a> RecoveryFunds<'a> {
                 "wrong accepting context or incomplete native obligations",
             ))
         };
-        if self.parent != block.selected.parent()
+        let coinbase = self.coinbase.ok_or_else(unavailable)?;
+        if self.funding_point != Some((self.parent, self.accepting, filter.daa_score))
+            || self.parent != block.selected.parent()
             || self.accepting != block.block
             || filter.daa_score != block.accepting_daa
             || filter.escrow.is_some_and(|locks| locks.assignment_invalid)
@@ -84,7 +90,10 @@ impl<'a> RecoveryFunds<'a> {
             if filter.escrow.is_some_and(|locks| locks.reserved_for_settlement(point)) {
                 return Err(TxRuleError::SpendsLockedPalwEscrow(*point));
             }
-            if self.reserves.contains(point)
+            if self.reserves.iter().any(|row| row.outpoint == *point)
+                || self.service == Some(*point)
+                || self.expiry == Some(*point)
+                || crate::pipeline::virtual_processor::processor::deposit_lock_record(&coin).is_some()
                 || self.principal.contains(point)
                 || filter.palw_burns.get(point).is_some_and(|amount| *amount > 0)
                 || reserved_script(&coin.script_public_key)
@@ -93,7 +102,7 @@ impl<'a> RecoveryFunds<'a> {
             }
             if coin.is_coinbase
                 && params.palw_tx_profile_at(coin.block_daa_score).is_some()
-                && self.rewards.ok_or_else(unavailable)?.holds_coinbase(point.transaction_id, self.coinbase)
+                && self.rewards.ok_or_else(unavailable)?.holds_coinbase(point.transaction_id, coinbase)
             {
                 return Err(TxRuleError::PqInputUnauthorized(index));
             }
@@ -118,7 +127,6 @@ pub(crate) struct FundingFixture {
     ctx: UtxoProcessingContext<'static>,
     header: Header,
     dns: ActiveBondView,
-    reserves: HashSet<TransactionOutpoint>,
 }
 
 #[cfg(test)]
@@ -126,14 +134,16 @@ impl FundingFixture {
     pub(crate) fn new(block: &RecoveryBlock<'_>) -> Self {
         let parent = block.selected.parent();
         let data = GhostdagData::new_with_selected_parent(parent, 1);
-        let ctx = UtxoProcessingContext::new(std::sync::Arc::new(data).into(), MuHash::new());
+        let mut ctx = UtxoProcessingContext::new(std::sync::Arc::new(data).into(), MuHash::new());
         let mut header = Header::from_precomputed_hash(block.block, vec![parent]);
         header.daa_score = block.accepting_daa;
-        Self { ctx, header, dns: ActiveBondView::new(), reserves: HashSet::new() }
+        ctx.recovery_funding_point = Some((parent, header.hash, header.daa_score));
+        ctx.accepted_tx_ids.push(BlockHash::from_u64_word(9000));
+        Self { ctx, header, dns: ActiveBondView::new() }
     }
 
     pub(crate) fn at<'a>(&'a self, parent: &'a impl UtxoView) -> RecoveryFunds<'a> {
-        RecoveryFunds::from_prefix(&self.ctx, &self.header, parent, &self.dns, &self.reserves, None, TransactionId::default())
+        RecoveryFunds::from_prefix(&self.ctx, &self.header, parent, &self.dns, None)
     }
     pub(crate) fn lock(&mut self, point: TransactionOutpoint) {
         self.ctx.palw_v2_locked_bonds.insert(point);
@@ -153,9 +163,51 @@ impl FundingFixture {
         let point = tx.tx.inputs[1].previous_outpoint;
         let check = |f: &Self| f.at(coins).check(params, block, tx.tx, &tx.entries);
         assert!(check(self).is_ok());
-        self.reserves.insert(point);
+        let saved = self.ctx.recovery_funding_point.take();
+        assert!(matches!(check(self), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+        self.ctx.recovery_funding_point = saved;
+        let ids = std::mem::take(&mut self.ctx.accepted_tx_ids);
+        assert!(matches!(check(self), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+        self.ctx.accepted_tx_ids = ids;
+        let h = BlockHash::from_u64_word;
+        let reference = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference {
+            claim: h(1),
+            attempt: [3; 32],
+            close: h(2),
+            slot: 1,
+            reservation: h(3),
+        };
+        use kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::{MarketBurn, ReserveDebit, ServiceDebit};
+        self.ctx.moe3_reserve_debits.push(ReserveDebit {
+            reference,
+            outpoint: point,
+            input_sompi: 100,
+            source_daa: 3,
+            reserve_sompi: 10,
+        });
         assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
-        self.reserves.clear();
+        self.ctx.moe3_reserve_debits.clear();
+        self.ctx.moe3_service_debit =
+            Some(ServiceDebit { reference, outpoint: point, input_sompi: 100, source_daa: 3, service_sompi: 10 });
+        assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
+        self.ctx.moe3_service_debit = None;
+        self.ctx.moe3_market_burn = Some(MarketBurn {
+            reference,
+            claim: h(1),
+            outpoint: point,
+            input_sompi: 100,
+            source_daa: 3,
+            burned_sompi: 10,
+            deadline: 4,
+        });
+        assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
+        self.ctx.moe3_market_burn = None;
+        let mut deposit = tx.entries.clone();
+        deposit[1].script_public_key =
+            kaspa_txscript::script_class::evm_deposit_lock_script([4; 20], 1000, 1, tx.entries[1].script_public_key.script());
+        self.ctx.mergeset_diff.add.insert(point, deposit[1].clone());
+        assert!(matches!(self.at(coins).check(params, block, tx.tx, &deposit), Err(TxRuleError::PqInputUnauthorized(1))));
+        self.ctx.mergeset_diff.add.clear();
         self.ctx.palw_v2_bond_burns.insert(point, 1);
         assert!(matches!(check(self), Err(TxRuleError::PqInputUnauthorized(1))));
         self.ctx.palw_v2_bond_burns.clear();

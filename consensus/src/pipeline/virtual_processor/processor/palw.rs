@@ -5059,7 +5059,6 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         daa: u64,
     ) -> Result<(std::collections::HashSet<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants), PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
         // Check every source whose ordinary inputs can be accepted on this
         // SecurityParent, including principal declared by an effective GC2 sibling.
         let blocks=if let Some(order)=ctx.gc2_order() {
@@ -5069,27 +5068,21 @@ impl VirtualStateProcessor {
                 .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
                 .collect()
         };
-        let mut mergeset_txs:Vec<_>=blocks.into_iter()
-            .flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
-        // The TB1 fee exception is consulted only for a spend. Scan *all*
-        // inputs before filtering any lifecycle payloads, including all
-        // effective GC2 siblings. Do not infer emptiness from a block tag.
-        let has_inputs = merge_fee_scope::has_spend(&mergeset_txs);
-        // Positive's reserved carrier can never be a legacy BondRegistered.
-        // This raw mergeset scan has no admission clock; do not decode its body
-        // even on a future private Positive branch just to find bond outputs.
-        mergeset_txs.retain(|tx| {
-            tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-                || !kaspa_consensus_core::palw_lifecycle_objects_v2::palw_positive_lifecycle_payload_v2(&tx.payload)
-        });
-        let declared = kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_v2(&mergeset_txs)
-            .objects
-            .iter()
-            .filter_map(|carried| match &carried.object {
-                PalwConsensusObjectV2::BondRegistered { bond, .. } => Some(bond.0),
-                _ => None,
+        let (declared, has_inputs) = merge_fee_scope::scan(blocks, |block| {
+            self.block_transactions_store.get(block).map_err(|why| {
+                use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as C;
+                use kaspa_database::prelude::StoreError;
+                match why {
+                    StoreError::KeyNotFound(_) => PalwLocalTransitionFaultV1::Context(C::HistoryUnavailable),
+                    StoreError::LocalResourceUnavailable(reason) => PalwLocalTransitionFaultV1::Resource(
+                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                            "selected funding body", &reason,
+                        ),
+                    ),
+                    _ => PalwLocalTransitionFaultV1::Context(C::StoreUnreadable),
+                }
             })
-            .collect();
+        })?;
         let grants = if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
         Ok((declared, grants))
     }

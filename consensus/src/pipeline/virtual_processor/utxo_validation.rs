@@ -146,6 +146,9 @@ pub(super) struct UtxoProcessingContext<'a> {
     gc2_order: Option<kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder>,
     pub multiset_hash: MuHash,
     pub mergeset_diff: UtxoDiff,
+    /// Only a populated, selected chain candidate may supply recovery funds.
+    #[cfg(feature = "private-integration-config")]
+    pub(super) recovery_funding_point: Option<(BlockHash, BlockHash, u64)>,
     pub moe3_reserve_debits: Vec<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ReserveDebit>,
     pub moe3_service_debit: Option<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ServiceDebit>,
     pub moe3_market_burn: Option<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::MarketBurn>,
@@ -594,6 +597,8 @@ impl<'a> UtxoProcessingContext<'a> {
         Self {
             ghostdag_data,
             gc2_order: None,
+            #[cfg(feature = "private-integration-config")]
+            recovery_funding_point: None,
             multiset_hash: selected_parent_multiset_hash,
             mergeset_diff: UtxoDiff::default(),
             evm_staged: None,
