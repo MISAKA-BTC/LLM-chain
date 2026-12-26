@@ -182,7 +182,7 @@ impl DealerCustody<'_> {
             if window.is_some() { return Err(invalid("publication repeated native state callback")); }
             let (actual, purpose) = state.fast_vss_round(self.round)?
                 .ok_or_else(|| invalid("publication has no actual native round"))?;
-            if state.last_point() != Some(snapshot.point) || snapshot.point.block != snapshot.tip
+            if state.last_point() != Some(&snapshot.point) || snapshot.point.block != snapshot.tip
                 || cycle.accepted.as_ref() != Some(&actual)
                 || actual.round_refs(state)?[purpose as usize] != round.round
                 || state.fast_vss_freeze(self.round)? != round.freeze
