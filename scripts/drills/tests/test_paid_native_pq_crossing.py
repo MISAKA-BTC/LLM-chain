@@ -57,6 +57,10 @@ class NativeCrossing(unittest.TestCase):
         with self.assertRaises(ValueError):
             history(events[:-3]+[dict(events[-1], count=9, stoppedAt=events[-4]["point"],
                                       requestedMs=stamp-120000)], self.manifest, self.ids, prior=anchor)
+        altered = deepcopy(events)
+        altered[3]["point"]["timestamp"] = altered[3]["requestedMs"]+132_001
+        with self.assertRaisesRegex(ValueError, "observed clock lead"):
+            history(altered, self.manifest, self.ids, prior=anchor)
         events[3]["point"]["transactions"] = 2
         with self.assertRaises(ValueError):
             history(events, self.manifest, self.ids, prior=anchor)

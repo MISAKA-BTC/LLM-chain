@@ -276,6 +276,8 @@ def main():
     mode.add_argument("--resume-native-pq", type=Path, help="continue a verified pre-activation timeout on cold copies")
     mode.add_argument("--reopen-native-pq", type=Path, help="stopped native crossing; read four archival copies without mining")
     mode.add_argument("--account-ibd", type=Path, help="one rotated account hub, three new stores, no mining")
+    mode.add_argument("--account-undo", type=Path, nargs=4, metavar=("PAID", "BASE", "PREFIX", "EMPTY"),
+                      help="follow an empty archival tip from three shallow rotated copies without mining or signing")
     mode.add_argument("--account-prefix", type=Path, nargs=2, metavar=("PAID", "BASE"),
                       help="replay archived blocks through rotation acceptance on three isolated copies")
     mode.add_argument("--account-reorg", type=Path, nargs=3, metavar=("PAID", "BASE", "EMPTY"),
@@ -294,7 +296,7 @@ def main():
         parser.error("empty extension requires an activated restore without custody")
     if args.account_custody and not args.reopen_native_pq:
         parser.error("account payment requires a stopped native crossing")
-    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
+    if (args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg or args.account_undo) and (args.falcon_terms or args.native_pq_daa is not None or args.cross_native_pq):
         parser.error("native restore requires only the previous trial")
     if args.cross_native_pq and (not args.all_archival or args.native_pq_daa is None or not 40 < args.native_pq_daa <= 128):
         parser.error("crossing requires --all-archival and --native-pq-daa in 41..128")
@@ -324,10 +326,16 @@ def main():
     for store in stores:
         (store / "keys").mkdir(parents=True)
     prior = None
-    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg
+    restore = args.reopen_falcon or args.reopen_native_pq or args.resume_native_pq or args.account_ibd or args.account_prefix or args.account_reorg or args.account_undo
     ibd = None
-    if args.account_ibd or args.account_prefix or args.account_reorg:
-        if args.account_prefix:
+    if args.account_ibd or args.account_prefix or args.account_reorg or args.account_undo:
+        if args.account_undo:
+            from paid_native_pq_undo import AccountUndo
+            sources = [p.resolve(strict=True) for p in args.account_undo]
+            require(all(not home.is_relative_to(p) for p in sources), "keep undo stores separate")
+            ibd = AccountUndo(*sources, home, stores, cli, node)
+            args.all_archival = True
+        elif args.account_prefix:
             from paid_native_pq_prefix import AccountPrefix
             sources = [p.resolve(strict=True) for p in args.account_prefix]
             require(all(not home.is_relative_to(p) for p in sources), "keep replay stores separate")
@@ -432,6 +440,8 @@ def main():
         if ibd or (args.reopen_native_pq and not driver):
             require(not mine, "native restore cannot mine")
             node_env = dict(env, **fixed_clock)
+            if args.account_prefix and i:
+                node_env["MISAKA_PAID_DEVNET_CLOCK"] = str(ibd.receiver_clock)
         with log.open("x") as stream:
             active[i] = subprocess.Popen([*prefix, *argv], cwd=stores[i], env=node_env, start_new_session=True,
                                          stdout=stream, stderr=subprocess.STDOUT)
@@ -542,6 +552,8 @@ def main():
                     for i in range(4):
                         start(i)
                 isolated = ibd.before_links(phase, status, active, args.timeout)
+                if args.account_undo and phase == "synced":
+                    ibd.observe(connect, "before", isolated)
                 if args.account_reorg:
                     ibd.observe_fork(connect, "disconnected" if phase == "restarted" else "before")
                 if phase == "restarted":

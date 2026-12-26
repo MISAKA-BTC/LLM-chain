@@ -77,6 +77,8 @@ def history(events, manifest, ids, *, interrupted=False, prior=None):
         require(unsigned(row["requestedMs"]) == stamp and hash64(point["sink"]) not in unique
                 and unsigned(point["daa"]) <= unsigned(point["virtual"]) <= point["daa"]+1
                 and unsigned(point["blue"]) >= 0 and unsigned(point["timestamp"]) > 0, "invalid progress point")
+        if prior and prior.get("extension") is True:
+            require(point["timestamp"] <= stamp + 132_000, "extension header exceeds observed clock lead")
         unique.add(point["sink"])
         current = [unsigned(item) for item in row["importEpochs"]]
         require(len(current) == 4 and (epochs is None or current == epochs), "changed import epoch")

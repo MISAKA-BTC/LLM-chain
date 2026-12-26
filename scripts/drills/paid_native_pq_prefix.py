@@ -25,6 +25,16 @@ def replay_prefix(chain, receipts):
     return chain[:-1]
 
 
+def receiving_time(prefix, events):
+    newest = max(unsigned(p["timestamp"]) for p in prefix)
+    candidates = [unsigned(r["requestedMs"]) for r in events if r.get("clockAcknowledged") == 4
+                  and r.get("permittedParent") == prefix[-2]["sink"] and unsigned(r["requestedMs"]) >= newest]
+    # Isolated two-minute blocks and 264 samples. The node still decides isSynced.
+    require(candidates and min(candidates) < unsigned(prefix[0]["timestamp"]) + 264*120_000//4,
+            "no common historical clock within the freshness window")
+    return min(candidates)
+
+
 def verify_body(body, point, receipts):
     h, meta, txs = body["header"], body["verboseData"], body["transactions"]
     block = point["sink"]
@@ -66,6 +76,11 @@ class AccountPrefix(AccountIbd):
         self.chain = points(source)
         self.prefix = replay_prefix(self.chain, self.receipts)
         same(self.prefix[0], points(base)[-1], "different archive ancestor")
+        events = read_public(source, "crossing/progress.jsonl", 16 << 20).splitlines()
+        stamp = receiving_time(self.prefix, map(progress.decode, events))
+        require(stamp <= self.stamp["timestampMs"], "receiver clock later than archive")
+        self.receiver_clock = self.home/"receiver-clock"
+        progress.issue_once(self.receiver_clock, dict(self.stamp, timestampMs=stamp))
 
     def followers(self):
         copy_stopped_stores(self.base, self.home, self.stores[1:], self.original)
@@ -95,7 +110,8 @@ class AccountPrefix(AccountIbd):
                 target.call("addPeer", dict(peerAddress=dict(ip="127.0.0.1", port=ports[1][0]), isPermanent=True))
 
             def wait_for(point, previous=None):
-                while time.monotonic() < until:
+                deadline = min(until, time.monotonic()+90)
+                while time.monotonic() < deadline:
                     space(self.home)
                     require(len(active) == 4 and all(p.poll() is None for p in active.values()), "node stopped during replay")
                     samples = [progress.sample(p, self.original, self.peers[1:], i) for i, p in enumerate(targets)]

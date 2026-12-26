@@ -138,3 +138,31 @@ class Switch(unittest.TestCase):
         self.paid[-1]["daa"] = self.paid[-2]["virtual"] = 67
         with self.assertRaisesRegex(ValueError, "last shallow"):
             replay_prefix(self.paid, receipts)
+
+    def test_pinned_historical_clock(self):
+        from paid_native_pq_prefix import receiving_time
+        chain = [dict(timestamp=10, sink=h(1)), dict(timestamp=100, sink=h(2))]
+        tick = dict(permittedParent=h(1), clockAcknowledged=4, requestedMs=110)
+        self.assertEqual(receiving_time(chain, [dict(tick, requestedMs=99), tick]), 110)
+        for bad in (dict(tick, permittedParent=h(2)), dict(tick, requestedMs=7920010),
+                    dict(tick, clockAcknowledged=3), dict(tick, requestedMs=99)):
+            with self.assertRaises(ValueError):
+                receiving_time(chain, [bad])
+
+    def test_empty_branch_excludes_old_receipts(self):
+        from paid_native_pq_undo import reversal, no_payments
+        paid = self.paid[:-1]
+        empty = extend(self.paid[0], 10, 2000)
+        paths = reversal(paid, empty)
+        path, groups = [dict(root=h(1))], []
+        for n, block in enumerate(paths["added"]):
+            ids = [h(n+4)]
+            path.append(dict(block=block, root=fork.progress.carrier.chained(path[-1]["root"], ids)))
+            groups.append(dict(acceptingBlockHash=block, acceptedTransactionIds=ids))
+        page = dict(addedChainBlockHashes=paths["added"], removedChainBlockHashes=paths["removed"],
+                    acceptedTransactionIds=groups)
+        no_payments(page, path, paths, [dict(transactionId=h(99))])
+        with self.assertRaisesRegex(ValueError, "unexpected carrier"):
+            no_payments(page, path, paths, [dict(transactionId=h(5))])
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            reversal(self.paid, empty)

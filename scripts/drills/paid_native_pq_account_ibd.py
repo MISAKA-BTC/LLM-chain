@@ -61,7 +61,7 @@ def ibd_log(raw, endpoint, checkpoint):
 class AccountIbd:
     all_archival = False
 
-    def __init__(self, source, home, stores, cli, node):
+    def __init__(self, source, home, stores, cli, node, *, hub=None):
         def read(path):
             return progress.decode(read_public(source, path, 1 << 20))
 
@@ -81,19 +81,20 @@ class AccountIbd:
         self.receipts = [read(f"account/{op}-accepted.json")["receipt"] for op in ("register", "rotate")]
         prior = read("source-readback.json")
         self.begin = prior["checkpoint"]["block"]
+        hub = source if hub is None else hub
         for name, target in [("paid-genesis-short-court.borsh", "paid-genesis-short-court.borsh"),
                              ("paid-native-pq.json", "paid-native-pq.json"), ("crossing/clock", "clock")]:
             with (home/target).open("xb") as stream:
-                stream.write(read_public(source, name, 1 << 20))
+                stream.write(read_public(hub, name, 1 << 20))
         self.clock = dict(KASPA_TEST_CLOCK_ISOLATED="1", MISAKA_PAID_DEVNET_CLOCK=str(home/"clock"),
                           MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(unsigned(prior["isolatedNativeCrossing"]["originMs"])))
-        self.stamp = read("crossing/clock")
+        self.stamp = progress.decode(read_public(hub, "crossing/clock", 1024))
         payer = read_public(home, "paid-genesis-short-court.borsh", 99814)[13236:15828]
         self.payer = dev_address(payer)
         self.script = "000076c440"+keyed("kaspa-pq-v2/address/mldsa87", payer).hex()+"88a6"
         self.account = dev_address(read_public(source, "account/0.pub", 2656)[:2592])
         require(len({self.address, self.payer, self.account}) == 3, "unexpected account overlap")
-        copy_stopped_stores(source, home, stores[:1], self.original)
+        copy_stopped_stores(hub, home, stores[:1], self.original)
         require(all(not os.path.lexists(s/"db") for s in stores[1:]), "expected three fresh followers")
         self.baseline = record
         self.followers()
