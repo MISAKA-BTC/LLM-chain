@@ -422,7 +422,7 @@ def main():
                 row["storage"] = archival_observation(peer, manifest["genesis"])
             return row
 
-    def converge(name, *, genesis=False):
+    def converge(name, *, genesis=False, cold=False):
         until = time.monotonic()+args.timeout
         with ThreadPoolExecutor(4) as pool:
             while time.monotonic() < until:
@@ -439,7 +439,7 @@ def main():
                 if (len(set(ids)) == 4 and set(rows[0]["links"]) == set(ids[1:])
                         and all(r["links"] == [ids[0]] for r in rows[1:])
                         and (sink == manifest["genesis"]) == genesis
-                        and all((genesis or r["synced"]) and r["sink"] == sink for r in rows)):
+                        and all((genesis or cold or r["synced"]) and r["sink"] == sink for r in rows)):
                     save(home / f"{name}.json", rows)
                     return sink, rows
                 time.sleep(.5)
@@ -464,7 +464,7 @@ def main():
             check_falcon(manifest, rows["checkpoint"], readings)
             save(home / f"{name}-wallets.json", readings)
         if crossing:
-            if not name.startswith("boundary-") and name != "resumed":
+            if not name.startswith("boundary-"):
                 observe_reopen(connect, rows, args.native_pq_daa, terminal)
         elif args.reopen_native_pq:
             first = retained["nodes"][0]
@@ -512,9 +512,13 @@ def main():
             return
         if crossing:
             if prior:
-                resumed = sample("resumed")
-                check_reopen(retained, resumed)
-                connected = resumed["nodes"]
+                from paid_native_pq_restore import resume_probe
+                _, connected = converge("resumed", cold=True)
+                with ExitStack() as stack:
+                    resumed = resume_probe([stack.enter_context(closing(connect(i))) for i in range(4)],
+                                           manifest, address, prior)
+                require([r["peer"] for r in connected] == [r["peer"] for r in resumed["nodes"]], "cold peers changed")
+                save(home/"resumed-checkpoint.json", resumed)
             else:
                 _, connected = converge("genesis", genesis=True)
             terminal, boundary = crossing.run(connected, active, connect, sample, ports, prefix)

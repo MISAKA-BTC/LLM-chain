@@ -94,3 +94,32 @@ def prepare_interruption(source, home, cli_digest, node_digest):
         with (home/name).open("xb") as stream:
             stream.write(read_public(source, name, 32768))
     return info
+
+
+def resume_probe(peers, manifest, address, prior):
+    """Inspect an aged local tip without representing it as a synchronized checkpoint."""
+    from paid_devnet_checkpoint_four import archival_observation, initial_money, check_reopen
+    from paid_native_pq_crossing import progress
+    from palw_devnet_spent import pinned_carriage
+    from palw_fleet_pin import selected
+    ids = [p.call("getInfo")["p2pId"] for p in peers]
+    require(len(set(ids)) == len(ids) == 4, "missing cold peers")
+    readings = []
+    for i, peer in enumerate(peers):
+        before = progress.sample(peer, manifest, ids, i)
+        epoch, synced, at, stable = before
+        require(stable and epoch == 0 and at == prior["terminal"], "unexpected cold selection")
+        tip = at["sink"]
+        point = selected(peer, tip)
+        page = peer.call("getPalwStateCarriage", dict(blockHash=tip, offset=0, limitBytes=1024))
+        require(page["available"] is True and page["header"]["hash"] == tip
+                and page["parentHeader"]["hash"] == point["parent"], "inconsistent cold headers")
+        point.update(parentDaa=unsigned(page["parentHeader"]["daaScore"]), parentStateRoot=page["stateRoot"],
+                     genesis=manifest["genesis"], params=manifest["consensusParamsId"], schedule=manifest["consensusScheduleId"])
+        carriage = pinned_carriage(peer, tip)
+        money = initial_money(peer, address, manifest["premineTxid"])
+        check_reopen(prior["checkpoint"], dict(checkpoint=point, money=money, carriage=carriage))
+        storage = archival_observation(peer, manifest["genesis"])
+        require(progress.sample(peer, manifest, ids, i) == before, "cold selection changed")
+        readings.append(dict(peer=ids[i], synced=synced, importEpoch=epoch, sink=tip, virtualDaa=at["virtual"], storage=storage))
+    return dict(checkpoint=point, money=money, carriage=carriage, nodes=readings, diagnosticOnly=True)

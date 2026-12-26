@@ -174,3 +174,38 @@ class NativeCrossing(unittest.TestCase):
             record["carriage"]["sha256"] = "e"*64
         with self.assertRaisesRegex(ValueError, "committed state changed"):
             verify()
+
+    def test_resume_requires_the_exact_interrupted_parent_clock_and_epochs(self):
+        prefix = deepcopy(self.events[:130])
+        start = prefix[-1]
+        terminal = start["point"]
+        terminal.update(virtual=63, sink="f"*128)
+        for row in start["fences"]:
+            row.update(virtualDaa=63, armed=False)
+        stamp = start["requestedMs"]
+        for _ in range(60):
+            stamp += progress.HEARTBEAT_INTERVAL_MS
+            prefix.append(dict(requestedMs=stamp, clockAcknowledged=4, permittedParent=terminal["sink"],
+                               virtualDaa=63, whenNs=stamp*1_000_000))
+        points, _, _, _ = history(prefix, self.manifest, self.ids, interrupted=True)
+        self.assertEqual(points[-1], terminal)
+        for changed in (prefix[:-1], prefix+[prefix[-1]], prefix[:-1]+[dict(prefix[-1], clockAcknowledged=3)]):
+            with self.assertRaises(ValueError):
+                history(changed, self.manifest, self.ids, interrupted=True)
+        prior = dict(originMs=1, timestampMs=stamp, sha256="4"*64, epochs=[0]*4, terminal=terminal)
+        tail = [dict(self.events[0], requestedMs=stamp, priorSha256=prior["sha256"]), dict(start, requestedMs=stamp)]
+        parent = terminal
+        for i in (64, 65, 66):
+            stamp += progress.HEARTBEAT_INTERVAL_MS
+            tail.append(dict(requestedMs=stamp, clockAcknowledged=4, permittedParent=parent["sink"],
+                             virtualDaa=parent["virtual"], whenNs=stamp*1_000_000))
+            event = deepcopy(self.events[2*i+1])
+            event["point"].update(parent=parent["sink"], parents=[parent["sink"]], blue=i+1)
+            tail.append(dict(event, requestedMs=stamp))
+            parent = event["point"]
+        tail.append(dict(self.events[-1], stoppedAt=parent, count=3, requestedMs=stamp))
+        self.assertEqual(len(history(tail, self.manifest, self.ids, prior=prior)[0]), 4)
+        for field, bad in (("originMs", 2), ("timestampMs", 1), ("epochs", [1]*4), ("sha256", "3"*64),
+                           ("terminal", dict(terminal, timestamp=4))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                history(tail, self.manifest, self.ids, prior=dict(prior, **{field:bad}))

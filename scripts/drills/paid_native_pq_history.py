@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from paid_archive_file import read_public
-from paid_devnet_checkpoint_four import check_reopen
+from paid_devnet_checkpoint_four import check_reopen, require_archival
 from paid_native_pq_crossing import check_terminal, progress
 from protected_claim_observation import hash64, require, unsigned
 
@@ -160,7 +160,14 @@ def segment(home, manifest, phases, snapshots, read, verify_phase, *, prior=None
                 check_fence(node["nativeFence"], terminal["virtual"], activation)
         if prior:
             resumed = read("resumed-checkpoint")
-            verify_phase(manifest, read("resumed"), resumed)
+            cold = read("resumed")
+            require(resumed["diagnosticOnly"] is True and [r["peer"] for r in cold] == ids
+                    and all(r["sink"] == points[0]["sink"] and type(r["synced"]) is bool for r in cold),
+                    "missing cold diagnostic")
+            for node in resumed["nodes"]:
+                require(type(node["synced"]) is bool and node["sink"] == points[0]["sink"]
+                        and unsigned(node["importEpoch"]) == 0, "invalid cold import")
+                require_archival(node["storage"], manifest["genesis"])
             check_reopen(prior["checkpoint"], resumed)
             require(resumed["money"] == money and [r["peer"] for r in resumed["nodes"]] == ids
                     and all(n["virtualDaa"] == points[0]["virtual"] for n in resumed["nodes"]), "different resumed stores")
