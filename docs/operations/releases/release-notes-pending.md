@@ -1,5 +1,11 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月26日　Testnet-12 EDGE RC5
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+公開4台で既存DBを引き継ぎ、DAA 36,192で選択ブロックと状態の一致を確認しました。TB1の発効点はDAA 36,205です。ノードとCLIは [2e6e59fbf5](https://github.com/MISAKA-BTC/LLM-chain/commit/2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40)、設定はRC5専用です。クラス宣言とDNS Seederを継続使用します。初回復旧・有償Claim・G14 Finalは公開台帳で別途確認します。
+
 ## 12月26日　Testnet-12 MAD2 RC4
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)

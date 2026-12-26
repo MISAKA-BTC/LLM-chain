@@ -4,11 +4,11 @@
 
 Run the Bash blocks in order on Linux x86-64 with glibc 2.39+. Use a fresh directory as an ordinary user. Keep your node running while checking sync from a second terminal. The example needs no wallet, payment or pool. Do not expose RPC to the public internet.
 
-[Linux x86-64 参加用 MAD2 RC4](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) のノードとCLIは [`a8144cc6ac`](https://github.com/MISAKA-BTC/LLM-chain/commit/a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c) からビルドしました。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) を参照してください。DNS SeederはRC3の `d5390e9316250a653c6dcc225e08e7c2f62485cf` を継続使用し、設定と宣言もRC3と同一です。
+[Linux x86-64 参加用 EDGE RC5](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5) のノードとCLIは [`2e6e59fbf5`](https://github.com/MISAKA-BTC/LLM-chain/commit/2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40) からビルドしました。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) を参照してください。DNS SeederはRC3の `d5390e9316250a653c6dcc225e08e7c2f62485cf` を継続使用し、クラス宣言は従来と同じです。RC5専用の `profile.json` に切り替えてください。
 
 **動作環境**　ノード `kaspad` とCLI `misaka` はLinux x86-64、glibc 2.39以上が必要です。`uname -m` と `getconf GNU_LIBC_VERSION` で確認してください。[ソースからのビルド手順](build.md)も参照できます。
 
-**公開4台は既存DBを使ってRC4に更新し、選択DAA 36,076で一致しました。** MAD2の発効境界はDAA 32,101のままです。今回の更新で新しいTB1 Fenceは発効しません。既存のDBと鍵を保管してください。RC4の空DBからの全履歴同期、公開網での通常LLM採掘、有償ClaimとG14 Finalは未確認です。同期と状態の照合が済むまで署名や送金を控えてください。
+**TB1 Fence は selected DAA 36,205 です。** 公開4台は既存DBを使ってRC5に更新し、DAA 36,192で同じ選択ブロックを確認しました。MAD2の境界はDAA 32,101のままです。空DBからの全履歴同期と公開網での有償Claim・G14 Finalは引き続き検証中です。同期と設定の照合が済むまで署名や送金を控えてください。
 
 <a id="download"></a>
 
@@ -31,32 +31,33 @@ python3 --version
 
 ```bash
 set -euo pipefail
-mkdir testnet12-mad2-32101-rc4
-cd testnet12-mad2-32101-rc4
-base=https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4
+mkdir testnet12-edge-36205-rc5
+cd testnet12-edge-36205-rc5
+base=https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5
 for file in SHA256SUMS kaspad misaka misaka-dnsseeder profile.json release.json class-declarations.tar.gz
 do
   curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output "$file" "$base/$file"
 done
-echo '1043686aff5481a078b30c6038034e1294280822aff5e21ed1e3665e29fd69c6  SHA256SUMS' | sha256sum -c -
+echo 'b76841356bae10d3930470147aaddaf4c454ede64ed4af85586c105000772b26  SHA256SUMS' | sha256sum -c -
 sha256sum -c SHA256SUMS
 tar -xzf class-declarations.tar.gz
 (cd declarations && sha256sum -c SHA256SUMS)
 chmod u+x kaspad misaka misaka-dnsseeder
-test "$(./kaspad --version)" = 'kaspad 1.1.0 a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c'
+test "$(./misaka --version)" = 'misaka 1.1.0 2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40'
+test "$(./kaspad --version)" = 'kaspad 1.1.0 2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40'
 ```
 
-RC4のネットワーク検査でcommit欄がnullの場合も、上記のSHA256と `--version` の両方が一致することを確認してください。
+ノードとCLIの両方でビルド元の40桁のコミットを照合します。
 
 | ファイル | SHA-256 |
 | --- | --- |
-| `SHA256SUMS` | `1043686aff5481a078b30c6038034e1294280822aff5e21ed1e3665e29fd69c6` |
+| `SHA256SUMS` | `b76841356bae10d3930470147aaddaf4c454ede64ed4af85586c105000772b26` |
 | `class-declarations.tar.gz` | `1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3` |
-| `kaspad` | `56773740f9cf72dafb69bfb097d681e88bfbaa4917cd326f2e0859efdbabd48f` |
-| `misaka` | `52b4309fc109f9d562707c56b7af5cae6cf72dd1aa20313de33922b912c3dcb8` |
+| `kaspad` | `c682b10e24ca7f75c4247879a0821481c78fbddd1050dca5650a15a766ee2d63` |
+| `misaka` | `b8fc8c0208dc1f6e439259a831d6eb73393161810fc31389cc5155af69cff334` |
 | `misaka-dnsseeder` | `008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e` |
-| `profile.json` | `4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed` |
-| `release.json` | `2b7763616b0a35d93de81c2236d5f09312218536bda3ffe306e146224709ff30` |
+| `profile.json` | `e3ec33912245c44f2e739a7a95124e12a20ebb9ae4a2b038a0d0c6b73daa0f70` |
+| `release.json` | `b10359eec8332752fb6729aad00bfe3043e1109feca1916db8102214acbe9e74` |
 
 <a id="start"></a>
 
@@ -92,13 +93,13 @@ done
 
 ## 3. Check sync / 同期状態を確認する
 
-In a second terminal, open the RC4 directory. Python 3 reads the local JSON WebSocket on port 26314. Check for `testnet-12`, `isSynced=True`, `pruningImportStable=True` and all three IDs below. A successful connection alone does not mean sync has finished.
+In a second terminal, open the RC5 directory. Python 3 reads the local JSON WebSocket on port 26314. Check for `testnet-12`, `isSynced=True`, `pruningImportStable=True` and all three IDs below. A successful connection alone does not mean sync has finished.
 
-別の端末で、先ほど作った `testnet12-mad2-32101-rc4` に移動します。Python 3の標準ライブラリだけを使う確認ツールを取得し、ハッシュ照合後に読み取り専用の問い合わせを実行します。秘密鍵の入力は不要です。
+別の端末で、先ほど作った `testnet12-edge-36205-rc5` に移動します。Python 3の標準ライブラリだけを使う確認ツールを取得し、ハッシュ照合後に読み取り専用の問い合わせを実行します。秘密鍵の入力は不要です。
 
 ```bash
 set -euo pipefail
-curl -fsSL --proto '=https' --proto-redir '=https' -o misaka_wrpc_json.py https://raw.githubusercontent.com/MISAKA-BTC/LLM-chain/a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c/scripts/drills/misaka_wrpc_json.py
+curl -fsSL --proto '=https' --proto-redir '=https' -o misaka_wrpc_json.py https://raw.githubusercontent.com/MISAKA-BTC/LLM-chain/2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40/scripts/drills/misaka_wrpc_json.py
 ```
 
 **Repeatable sync check / 繰り返し使える同期確認**　初回も再確認時も以下を実行してください。接続直後に状態が揃わない場合は、ノードを動かしたまま時間を置き、このブロックだけを再実行します。ファイルの再取得は不要です。ハッシュが違う場合は実行を止め、配布元を確認してください。
@@ -120,6 +121,12 @@ for row, keys in [(info, ['isSynced', 'isUtxoIndexed']),
                             'consensusScheduleId', 'producerState', 'producerReason'])]:
     for key in keys:
         print(key, row.get(key), sep='=')
+expected = {'genesisHash': 'a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23', 'consensusParamsId': '87cba8afb61a28886787f18ab1f4a7a2e83e49ec32498a869a1587477936a2c8', 'consensusScheduleId': '0e78b8f149e85933ebde93a10b99f4443ccad9c981bd3897dff56888d576d320'}
+if dag.get('network') != 'testnet-12' or any(status.get(k) != v for k, v in expected.items()):
+    raise SystemExit('Check the network and the RC5 profile before continuing.')
+if info.get('isSynced') is not True or status.get('pruningImportStable') is not True:
+    raise SystemExit('Sync in progress. Check again later.')
+print('RC5 network and sync checks passed.')
 PY
 ```
 
@@ -131,10 +138,11 @@ PY
 | --- | --- |
 | Network | `testnet-12` |
 | Genesis | `a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23` |
-| Consensus params | `16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c` |
-| Consensus schedule | `dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd` |
+| Consensus params | `87cba8afb61a28886787f18ab1f4a7a2e83e49ec32498a869a1587477936a2c8` |
+| Consensus schedule | `0e78b8f149e85933ebde93a10b99f4443ccad9c981bd3897dff56888d576d320` |
 | 既存の役務・受付の発効 | DAA 24,618 |
 | MAD2 初回登録の発効境界 | DAA 32,101 |
+| TB1 T12-EDGE-316-v1 | selected DAA 36,205 |
 
 識別子が異なる場合や同期未完了の場合は署名・送信を開始しません。同じ選択ブロックを固定して親、DAA、Blue、PALWとUTXOのcommitmentを照合します。[切替時の4台記録](../evidence/palw/testnet12-candidate-2b67d21/public-fleet-after-cutover.json)と[12月13日の再観測](../evidence/palw/testnet12-staged-preflight-29226.json)は過去の観測点です。現在の先端や将来の発効親に指定しないでください。
 
@@ -142,7 +150,7 @@ PY
 
 ## 4. Upgrade / 既存ノードを更新する
 
-RC3から更新する場合は、署名・送信を止めてからノードを正常終了し、プロセスが終了したことを確認します。DB、鍵、設定、起動引数、署名・支払記録、旧バイナリを退避してください。新しいディレクトリでRC4を検証し、既存のデータ保存先と起動引数を照合します。同じDBを2プロセスで開かないでください。再起動後は手順3を繰り返します。役務を運用している方は[移行・復元手順](../operations/releases/release-process.md)も確認してください。
+RC3・RC4から更新する場合は、署名・送信を止めてからノードを正常終了し、プロセスが終了したことを確認します。DB、鍵、設定、起動引数、署名・支払記録、旧バイナリを退避してください。新しいディレクトリでRC5を検証し、既存のデータ保存先と起動引数を照合します。新しい実行ファイルとRC5の `--override-params-file` を組み合わせ、`--appdir` は停止したノードの保存先に合わせます。古い設定IDを含むチェックポイントを指定している場合は、DAAとブロックを検証した上で手順3の新しいIDに合わせます。同じDBを2プロセスで開かないでください。再起動後は手順3を繰り返します。役務を運用している方は[移行・復元手順](../operations/releases/release-process.md)も確認してください。
 
 <a id="help"></a>
 
@@ -151,7 +159,7 @@ RC3から更新する場合は、署名・送信を止めてからノードを�
 | 状況 | 確認すること |
 | --- | --- |
 | `GLIBC_2.39` が見つからない | 対応するLinux環境か[ソースビルド](build.md)を使います。システムのglibcを手動で置き換えないでください。 |
-| ハッシュやコミットが違う | 実行を止めてRC4の7ファイルを再確認します。別の版の設定やリポジトリ直下のファイルを混ぜないでください。 |
+| ハッシュやコミットが違う | 実行を止めてRC5の7ファイルを再確認します。別の版の設定やリポジトリ直下のファイルを混ぜないでください。 |
 | DNS Seederを解決できない | 手順2の両方の `--addpeer` と外向きTCP 26311を確認します。RPCを外部に開く必要はありません。 |
 | `Connection refused` | ノードが起動中か、JSON RPCが `127.0.0.1:26314` で待ち受けているか確認します。Borsh用の26313ではこのツールを使えません。 |
 | `isSynced=False` | 接続先とDAAの変化を確認し、同期が進む間は待ちます。DBの削除や鍵の再作成は不要です。 |

@@ -108,7 +108,12 @@ class Observations(TestCase):
     def test_only_confirmed_opening_installs_a_sponsor(self):
         self.exercise_handover(True)
 
+    def mock_handover_reads(self):
+        self.fleet.peers = [object()] * 8
+        return self.enterContext(patch.object(rounds, 'recheck_handover'))
+
     def exercise_handover(self, sponsored):
+        reread = self.mock_handover_reads()
         sample = duties.SuccessorTest()
         sample.setUp()
         self.fleet.after.update(sample.installed)
@@ -147,6 +152,7 @@ class Observations(TestCase):
                         rounds, 'accepted_records', return_value=[payload]):
                     capture.observe(point, view, {})
         push(prior, ('TB1HCR01', cert))
+        reread.assert_called_once()
         while capture.point['blue'] < start['blue']-1:
             push(dict(prior, stage='RecheckSuccessorStart'))
         bad = deepcopy(sample.generation)
@@ -256,6 +262,7 @@ class Observations(TestCase):
         self.assertEqual(rounds.document(self.tmp/'generation-1-joint.json')['joint'], joint)
 
     def test_certificate_receipt_at_the_service_boundary_keeps_the_parent_committee(self):
+        self.mock_handover_reads()
         for immediate in (True, False):
             with self.subTest(immediate=immediate):
                 directory = self.tmp / str(immediate)
@@ -305,3 +312,46 @@ class Observations(TestCase):
                         rounds, 'accepted_records', return_value=[('TB1CHO01', start)]):
                     capture.observe(child, view(child, sample.generation), {})
                 self.assertEqual(rounds.document(directory/'generation-2-start.json')['proposal'], sample.proposal())
+
+
+class HandoverReadback(TestCase):
+    def setUp(self):
+        self.parent, self.child = '11'*64, '22'*64
+        self.block = dict(header=dict(hash=self.parent, bits=321),
+                          verboseData=dict(hash=self.parent, isChainBlock=True,
+                                           difficulty=0.25, childrenHashes=[], selectedParentHash='33'*64),
+                          transactions=[dict(signature='01'), dict(signature='02')], evmPayload='00')
+        self.later = deepcopy(self.block)
+        self.later['verboseData'].pop('difficulty')
+        self.later['verboseData']['childrenHashes'] = ['44'*64, self.child]
+
+    def test_tip_and_history_keep_identical_consensus_data(self):
+        body = dict(block=self.block, selected=dict(sink=self.parent))
+        point = dict(parent=self.parent, sink=self.child)
+        before = deepcopy((body, self.later))
+        with patch('testnet12_tb1_ledger_capture._read', return_value=self.later) as read:
+            peer = object()
+            rounds.recheck_handover(peer, body, point)
+            read.assert_called_once_with(peer, self.parent)
+        self.assertEqual(before, (body, self.later))
+        self.later['verboseData']['childrenHashes'] = []
+        rounds.check_handover_body(self.block, self.later, self.parent, self.child)
+
+    def test_changed_contents_or_selection_fail(self):
+        for change in (lambda b: b['header'].update(bits=320),
+                       lambda b: b['transactions'].reverse(),
+                       lambda b: b['transactions'][1].update(signature='03'),
+                       lambda b: b.update(evmPayload='01'),
+                       lambda b: b['verboseData'].update(isChainBlock=False),
+                       lambda b: b['verboseData'].update(selectedParentHash=self.child),
+                       lambda b: b['verboseData'].update(hash=self.child)):
+            changed = deepcopy(self.later)
+            change(changed)
+            with self.assertRaises(ValueError):
+                rounds.check_handover_body(self.block, changed, self.parent, self.child)
+
+    def test_invalid_later_index_fails(self):
+        for children in (None, [self.child]*2, [self.parent], ['cc'*64], ['bad']):
+            self.later['verboseData']['childrenHashes'] = children
+            with self.assertRaises(ValueError):
+                rounds.check_handover_body(self.block, self.later, self.parent, self.child)

@@ -2027,18 +2027,24 @@ fn selected_unready_exec(
     Ok(Some(exec))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingExecClock { Fixed, Receipt, SelectedEdges }
+
 fn check_unready_exec_window(
-    exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64, receipt_calendar: bool,
+    exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64, clock: PendingExecClock,
 ) -> CliResult {
     // Match Tb1MiningRound::registration_open_at without inventing a qualified pair.
     // PAID_WINDOW_EXPIRED advances miner_series to the next job. Missing
     // Joint Ready at the original close must instead stop the whole series.
-    if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
+    // Selected-edge contracts use Blue as a floor. Waiting does not authorize
+    // registration: the actual close still requires the committed pair and
+    // paid_registration::edge::review on the selected branch.
+    if daa >= exec.release_from_daa || (clock != PendingExecClock::SelectedEdges && blue >= exec.vss_and_freeze_blue[5]) {
         return Err(error("selected EXEC registration window closed without joint Ready"));
     }
     // The committing header itself may contain Joint Ready not yet visible
     // in the carriage. Even that earliest receipt needs registration and close.
-    if receipt_calendar && exec.vss_and_freeze_blue[5] - blue < 2 {
+    if clock == PendingExecClock::Receipt && exec.vss_and_freeze_blue[5] - blue < 2 {
         return Err(error("missing committed joint Ready leaves no registration edge before the exact EXEC close"));
     }
     Ok(())
@@ -2237,9 +2243,16 @@ async fn mine_authorized_assignment(
         let ready = view.state.tb1_common_joint_ready(assignment).map_err(error)?;
         if ready.is_none()
             && let Some(exec) = selected_unready_exec(&view.state, view.parent, assignment)?
-            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score,
-                reserved_parent.is_none() && kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::active(
-                    &node.params, &view.state, assignment).map_err(error)?)
+            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score, {
+                use kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt;
+                if receipt::edge_active(&node.params, &view.state, assignment).map_err(error)? {
+                    PendingExecClock::SelectedEdges
+                } else if reserved_parent.is_none() && receipt::active(&node.params, &view.state, assignment).map_err(error)? {
+                    PendingExecClock::Receipt
+                } else {
+                    PendingExecClock::Fixed
+                }
+            })
         {
             if worker_sink(&node).await? != tip { continue; }
             println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":"joint_ready","source":assignment,
@@ -4348,6 +4361,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_joint_ready_selected_edges_wait_past_blue_floor_but_never_past_daa() {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound;
+        let exec = RecoveryRound {
+            vss_and_freeze_blue: [2921, 2973, 2993, 3011, 3027, 3046],
+            release_from_daa: 1561,
+            deadline_exclusive_daa: 1567,
+            freeze_policy: Hash64::default(),
+        };
+        for blue in [3045, 3046, 3049, 3120] {
+            for daa in [1522, 1560] {
+                assert!(check_unready_exec_window(&exec, blue, daa, PendingExecClock::SelectedEdges).is_ok());
+                assert!(check_unready_exec_window(&exec, blue, daa, PendingExecClock::Receipt).is_err());
+            }
+            assert!(check_unready_exec_window(&exec, blue, 1561, PendingExecClock::SelectedEdges).is_err());
+        }
+    }
+
+    #[test]
     fn missing_joint_ready_stops_the_series_at_either_original_exec_limit() {
         use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound;
         let exec = RecoveryRound {
@@ -4356,16 +4387,16 @@ mod tests {
             deadline_exclusive_daa: 1510,
             freeze_policy: Hash64::default(),
         };
-        assert!(check_unready_exec_window(&exec, 2961, 1482, false).is_ok());
+        assert!(check_unready_exec_window(&exec, 2961, 1482, PendingExecClock::Fixed).is_ok());
         // Same DAA on distinct edges. The header at 2960 may itself carry
         // joint Ready. At 2961 the old contract may still proceed, the new one cannot.
-        assert!(check_unready_exec_window(&exec, 2960, 1482, true).is_ok());
-        let short = check_unready_exec_window(&exec, 2961, 1482, true).unwrap_err();
+        assert!(check_unready_exec_window(&exec, 2960, 1482, PendingExecClock::Receipt).is_ok());
+        let short = check_unready_exec_window(&exec, 2961, 1482, PendingExecClock::Receipt).unwrap_err();
         assert_eq!(short.code, exit::GENERIC);
         assert!(short.msg.contains("no registration edge"));
-        assert!(check_unready_exec_window(&exec, 2960, 1483, true).is_err());
+        assert!(check_unready_exec_window(&exec, 2960, 1483, PendingExecClock::Receipt).is_err());
         for (blue, daa) in [(2962, 1482), (2961, 1483), (2962, 1483), (2963, 1484)] {
-            let refusal = check_unready_exec_window(&exec, blue, daa, false).unwrap_err();
+            let refusal = check_unready_exec_window(&exec, blue, daa, PendingExecClock::Fixed).unwrap_err();
             assert_eq!(refusal.code, exit::GENERIC);
             assert_ne!(refusal.code, exit::PAID_WINDOW_EXPIRED);
         }

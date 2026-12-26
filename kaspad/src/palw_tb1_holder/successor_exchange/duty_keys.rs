@@ -194,6 +194,14 @@ impl Worker {
         Ok(())
     }
     pub(super) fn staged_duty(&self) -> bool { matches!(self.terms.version, 3 | 4) }
+    fn edge_binding_allowed(&self, daa: u64) -> bool {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::Rules;
+        self.staged_scope(daa) && (self.isolated_generation() || (
+            self.terms.version == 3 && self.terms.not_before_daa <= daa
+            && Rules::public_edge_active_at(&self.params, self.terms.not_before_daa)
+            && check_profile(&self.params, &self.terms).is_ok()
+        ))
+    }
     fn staged_scope(&self, daa: u64) -> bool {
         match self.terms.version {
             3 => ordinary_scope(&self.params, self.terms.profile, daa),
@@ -480,7 +488,7 @@ impl Worker {
         // booking before creating or replaying a KEY02 intent. No new authority
         // is inferred from the presence of a timing projection.
         if let Some(intent) = &found {
-            if edge_rules.is_some() && !(self.isolated_generation() && self.staged_scope(native.get_virtual_daa_score())) {
+            if edge_rules.is_some() && !self.edge_binding_allowed(native.get_virtual_daa_score()) {
                 return Ok(None);
             }
             if !super::edge_review::successor_binding(native, tip, import, intent.parent_assignment,

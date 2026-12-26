@@ -12,7 +12,7 @@ Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest�
 
 ## Join Testnet-12 · 公開テストネットに参加する
 
-**[Run a node / ノード起動手順](docs/getting-started/run-node.md)** · [RC4 downloads](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) · [File sizes and SHA-256](docs/operations/releases/testnet12-linux-x86_64.json)
+**[Run a node / ノード起動手順](docs/getting-started/run-node.md)** · [RC5 downloads](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5) · [File sizes and SHA-256](docs/operations/releases/testnet12-linux-x86_64.json)
 
 Linux x86-64 with glibc 2.39+ can use the prebuilt node. No wallet, deposit, model weights or mining pool are required to connect and check sync.
 
@@ -20,7 +20,7 @@ Linux x86-64 with glibc 2.39+ can use the prebuilt node. No wallet, deposit, mod
 2. [Start the node](docs/getting-started/run-node.md#start) with two explicit peers and local RPC.
 3. [Check sync and network IDs](docs/getting-started/run-node.md#verify) in a second terminal. [Troubleshooting](docs/getting-started/run-node.md#help)
 
-**2026-12-26** · Four public nodes upgraded their existing databases to [RC4](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) and agreed at selected DAA 36,076. This is an observation, not a checkpoint. Sync from an empty RC4 database remains under test. Public TB1 recovery, paid mining and G14 Final are pending.
+**2026-12-26** · [RC5](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5) schedules the TB1 Fence at **selected DAA 36,205**. Upgrade the node and its profile together. Four public nodes using their existing databases agreed at DAA 36,192. Initial sync from an empty database and the first public paid Claim through G14 Final are still under verification.
 
 **日本語**　[配布版でノードを起動する](docs/getting-started/run-node.md)には鍵や送金は不要です。同期後は[採掘・検証の参加条件](docs/getting-started/mining.md)を確認してください。現在、公開網での有償採掘は準備中です。
 

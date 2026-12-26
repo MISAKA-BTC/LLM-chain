@@ -1,51 +1,51 @@
 {
   "network": "testnet-12",
   "platform": "linux-x86_64",
-  "sourceCommit": "a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c",
-  "tag": "testnet12-mad2-32101-rc4",
+  "sourceCommit": "2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40",
+  "tag": "testnet12-edge-36205-rc5",
   "preRelease": true,
-  "releaseUrl": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4",
+  "releaseUrl": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-edge-36205-rc5",
   "assets": {
     "SHA256SUMS": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/SHA256SUMS",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/SHA256SUMS",
       "size": 479,
-      "sha256": "1043686aff5481a078b30c6038034e1294280822aff5e21ed1e3665e29fd69c6"
+      "sha256": "b76841356bae10d3930470147aaddaf4c454ede64ed4af85586c105000772b26"
     },
     "class-declarations.tar.gz": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/class-declarations.tar.gz",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/class-declarations.tar.gz",
       "size": 7519,
       "sha256": "1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3"
     },
     "kaspad": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/kaspad",
-      "size": 217156824,
-      "sha256": "56773740f9cf72dafb69bfb097d681e88bfbaa4917cd326f2e0859efdbabd48f"
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/kaspad",
+      "size": 217563928,
+      "sha256": "c682b10e24ca7f75c4247879a0821481c78fbddd1050dca5650a15a766ee2d63"
     },
     "misaka": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/misaka",
-      "size": 141804320,
-      "sha256": "52b4309fc109f9d562707c56b7af5cae6cf72dd1aa20313de33922b912c3dcb8"
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/misaka",
+      "size": 141859360,
+      "sha256": "b8fc8c0208dc1f6e439259a831d6eb73393161810fc31389cc5155af69cff334"
     },
     "misaka-dnsseeder": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/misaka-dnsseeder",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/misaka-dnsseeder",
       "size": 73648256,
       "sha256": "008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e"
     },
     "profile.json": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/profile.json",
-      "size": 3502,
-      "sha256": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed"
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/profile.json",
+      "size": 5152,
+      "sha256": "e3ec33912245c44f2e739a7a95124e12a20ebb9ae4a2b038a0d0c6b73daa0f70"
     },
     "release.json": {
-      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-mad2-32101-rc4/release.json",
+      "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-edge-36205-rc5/release.json",
       "size": 1268,
-      "sha256": "2b7763616b0a35d93de81c2236d5f09312218536bda3ffe306e146224709ff30"
+      "sha256": "b10359eec8332752fb6729aad00bfe3043e1109feca1916db8102214acbe9e74"
     }
   },
   "assetSources": {
     "misaka-dnsseeder": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
-    "kaspad": "a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c",
-    "misaka": "a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c"
+    "kaspad": "2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40",
+    "misaka": "2e6e59fbf58ea170c4cf9b20e6190ce03ac59b40"
   },
-  "publishedAt": "2026-12-26T06:08:09Z"
+  "publishedAt": "2026-12-26T11:59:08Z"
 }
