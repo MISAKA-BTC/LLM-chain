@@ -2,6 +2,7 @@
 //! Plans come from an accepted independent preparation or a legacy frozen queue. Local clocks,
 //! proposed offers and a previous generation's Ready cannot create a plan.
 pub mod final_gap;
+pub mod lease_source;
 pub mod minimal_review;
 pub mod producer;
 mod publication;

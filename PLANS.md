@@ -46,6 +46,15 @@
 - 予約済みPANELの期限は選択枝の凍結済みJob、支払済みOriginal、候補集合から `fast_vss/release.rs` で解決する。署名前と再送時に原DAA・時刻のどちらかで打切り。既受理・未受理の判定を分け、証明書受理後に遅れた第4席の新規送出を止める。独立レビューで指摘された3席から4席への追加・逆方向の再編・別の3席は、同じ対象・seedのまま受理された開示集合に応じて固定記録を保持。各候補に通常の署名予算と費用予約を適用し、選択親の全件で再構成した証明書だけ送出可能とする。
 - `../evidence/dispatch01` に固定条件と実測を記録。合成の第103回と実台帳は別判定。MSKPDV09初回世代は新規のDealer付き隔離P2・Minimal・SCHEDULEと併用できない。別Genesis、4席の元Bond・鍵・通番・原期限照合、署名済み権限、実Job受理、G14・GC2、Final、自然受賞・決済、次Job、交代は別途実証する。
 
+- `62ed34eef7` は選択親を参照で比較する箇所で型不一致。修正した `1d5b21db27` をmacOS arm64の専用 `../cargo-target` で再ビルドし、474.58秒、最小空き32,928,260,096 B。従来の共有targetは消失していたため使用せず。 `../evidence/dispatch02` でcore 237、remote 43、holder 233の計513件合格。明示実行4件を含む。4席loopbackの最大所要はPANEL 20,151 ms、3用途同時29,701 ms。1席の待受を2,500 ms遅らせた場合は各24,211 ms、36,784 ms。独立した実ノードの合格には含めない。
+- 追加レビューで、旧名 `certificate` に保存された4席のrootが再編後の3席と異なる場合を検出。同じ回・凍結・締切・seedの旧記録を保持したまま再送対象から外す。別回・別seedの拒否、同一集合の再送、別の3席を回帰対象にする。
+
+### 2026-12-26 4席の未署名入力
+
+- 隔離paid-devnetの `getPalwFenceSchedule` で `minimal-resident-lease-source-v2` と選択ブロックを指定する。取込状態と選択親を読取前後に照合し、通常holderと共通の `lease_source::read` から認証済みROLE、Bond所有者と担当鍵のID、clock、通番、原期限を得る。公開網・未発効・親不一致は拒否する。既存の署名domain、wire、DB形式を保持する。
+- `python3 -B scripts/verify/t13_lease_source.py --views v0 v1 v2 v3 --policies p0 p1 p2 p3 --out NEW_DIR` で同じ選択親を観測した4台分のview_jsonと各席の未署名条件を照合する。4席分を個別に `misaka palw resident-authority prepare --kind native-lease` へ渡し、共通の派生leaseとIDを比較する。保存ファイルだけで観測者の独立性、署名、設定反映、台帳受理を認定しない。
+- `../evidence/dispatch03` に合成入力、4席の既存CLIの照合結果、固定ソース、型検査と回帰を保存する。新規Genesis上の実測は未実施。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。

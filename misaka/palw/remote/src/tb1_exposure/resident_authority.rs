@@ -390,13 +390,7 @@ pub fn freeze_job_economics(offer: &mut kaspa_consensus_core::palw_fast_final600
     }
 }
 
-#[derive(Clone,Serialize,Deserialize,BorshSerialize,BorshDeserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CycleLeaseSourceFactsV1 {
-    pub source_anchor:Hash64,pub source_daa_score:u64,pub source_cycle_sequence:u64,
-    pub role_assignment:Hash64,pub role_epoch:u64,pub operational_keys:[Hash64;4],
-    pub original_service_until_exclusive_daa:u64,pub original_evidence_until_exclusive_daa:u64,
-}
+pub use kaspa_consensus_core::palw_fast_worker_v1::lease_source::CycleLeaseSourceFactsV1;
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialLeasePreviewV1 {

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::io;
 
 mod payout;
+pub(crate) const LEASE_SOURCE_VIEW: &str = "minimal-resident-lease-source-v2";
 const MAX_ROWS: usize = 64;
 const MAX_CONFIRMATIONS: u32 = 64;
 const MAX_JSON_BYTES: usize = 512 * 1024;
@@ -26,6 +27,7 @@ pub(crate) enum Query {
     Payout(kaspa_rpc_core::market_payout::Query),
     Listing { tip: Hash64, model: Hash64 },
     State { tip: Hash64 },
+    LeaseSource { tip: Hash64 },
     Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
     Cycle { tip: Hash64, lease: Hash64, sequence: u64 },
     Claim { tip: Hash64, claim: Hash64 },
@@ -34,7 +36,7 @@ impl Query {
     pub(crate) fn tip(self) -> Hash64 {
         match self {
             Self::Payout(q) => q.tip,
-            Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip }
+            Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip,
         }
     }
@@ -44,6 +46,7 @@ impl Query {
             Self::Listing { .. } => LISTING_VIEW,
             Self::Stop { .. } => "mad2-model-stop-v1",
             Self::State { .. } => "minimal-resident-state-v1",
+            Self::LeaseSource { .. } => LEASE_SOURCE_VIEW,
             Self::Cycle { .. } => "minimal-resident-cycle-v1",
             Self::Claim { .. } => "minimal-resident-claim-v1",
         }
@@ -87,6 +90,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     let query = match view {
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
         "minimal-resident-state-v1" => Query::State { tip },
+        LEASE_SOURCE_VIEW => Query::LeaseSource { tip },
         "minimal-resident-cycle-v1" => {
             let lease = id(p.next().ok_or_else(input)?)?;
             let text = p.next().ok_or_else(input)?;
@@ -382,8 +386,14 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     {
         return Err(bad("listing view requires a paid devnet listing profile"));
     }
+    if matches!(query, Query::LeaseSource { .. }) && !params.is_paid_devnet() {
+        return Err(bad("lease source view requires a genesis-pinned paid devnet"));
+    }
     let tip = query.tip();
     let epoch = import_epoch(native)?;
+    if matches!(query, Query::LeaseSource { .. }) {
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+    }
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, epoch)?;
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
@@ -435,6 +445,21 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         let body = match query {
             Query::Payout(_) | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::State { .. } => Some(resident_state(state)?),
+            Query::LeaseSource { .. } => {
+                if native_activation.is_none() || params.palw_fast_final600_at(p.daa_score).and_then(|f| f.review).is_none() {
+                    return Err(pending("lease source requires active native Minimal adoption"));
+                }
+                let source = kaspa_consensus_core::palw_fast_worker_v1::lease_source::read(native, params, state, tip)?;
+                let owners = source.owners.each_ref().map(|k| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(k));
+                Some(json!({
+                    "currentRole": epoch_view(&source.epoch),
+                    "ownerKeyIds": owners,
+                    "profileId": source.profile.id(),
+                    "profile": serde_json::to_value(source.profile)?,
+                    "source": source.facts,
+                    "inclusionClockMs": source.clock.0.to_string(),
+                }))
+            }
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
             Query::Claim { claim:id,.. } => claim(state,id)?,
         };
@@ -453,6 +478,9 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         Ok(())
     })?;
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+    if matches!(query, Query::LeaseSource { .. }) {
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+    }
     result.ok_or_else(||pending("resident observation native callback unavailable"))
 }
 
@@ -498,6 +526,23 @@ mod tests {
         }
         assert!(parse(name,&key.replace("/42","/042")).is_err());
     }
+    #[test]
+    fn lease_source_needs_a_pinned_paid_genesis_before_native_reads() {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        struct NoReads;
+        impl ConsensusApi for NoReads {}
+        let tip = h(19);
+        let query = parse(LEASE_SOURCE_VIEW, &tip.to_string()).unwrap();
+        assert_eq!(query, Query::LeaseSource { tip });
+        assert_eq!(query.tip(), tip);
+        assert_eq!(query.kind(), LEASE_SOURCE_VIEW);
+        assert!(parse(LEASE_SOURCE_VIEW, &format!("{tip}/1")).is_err());
+        assert!(parse(LEASE_SOURCE_VIEW, &Hash64::default().to_string()).is_err());
+        let public = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let err = inspect(&NoReads, &public, query).unwrap_err();
+        assert!(err.to_string().contains("genesis-pinned paid devnet"));
+    }
+
     #[test]
     fn resident_query_is_exact_bounded_and_namespace_specific() {
         let tip=h(1);let lease=h(2);let claim=h(3);

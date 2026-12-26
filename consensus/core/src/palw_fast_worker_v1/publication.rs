@@ -65,7 +65,9 @@ pub(super) fn disposition(
                 // Keep the old action immutable and never fund a different root.
                 if releases.len() == 3 && (header.0, header.1, header.2, header.3.seed)
                     == (round, freeze.close.block, freeze.freeze, recovered.seed)
-                    && matches!(name, "certificate-012" | "certificate-013" | "certificate-023" | "certificate-123" | "certificate-4")
+                    // Older journals have no holder-mask suffix. A different
+                    // root can only retire their action, never authorize it.
+                    && matches!(name, "certificate" | "certificate-012" | "certificate-013" | "certificate-023" | "certificate-123" | "certificate-4")
                     && name != wire::certificate_slot_name(&packets)?
                 {
                     if name != "certificate-4" || certificate.is_some() || row.reclaimed_at.is_some() || lease.closed()

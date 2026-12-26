@@ -157,6 +157,22 @@ fn worker_address_survives_ready_short_share_and_certificate_replay() {
     assert_eq!(extension(&state).unwrap(), Status::Ready);
     assert_eq!(extension(&before).unwrap(), Status::Waiting);
     assert_eq!(preview(&before, addresses[0], &cert).unwrap(), Status::Ready);
+    // An old unlabelled outbox may first have observed all four holders,
+    // or a different group of three. Never mark either variant accepted.
+    let legacy = |s: &PalwChainStateV2, packet: &[u8]| {
+        packet_at_parent(&coins, s, &lease, 103, round, addresses[0], clock, "certificate", packet)
+    };
+    let alternate =
+        wire::certificate_payload(round, close.block, freeze.freeze, wire::reconstruct(&q, freeze.freeze, &all[1..]).unwrap());
+    assert_eq!(legacy(&before, &extended).unwrap(), Status::Expired);
+    assert_eq!(legacy(&before, &alternate).unwrap(), Status::Expired);
+    assert_eq!(legacy(&before, &cert).unwrap(), Status::Ready);
+    assert_eq!(legacy(&state, &extended).unwrap(), Status::Ready);
+    for offset in [8, 72, 136, 264] {
+        let mut changed = extended.clone();
+        changed[offset] ^= 1;
+        assert!(legacy(&before, &changed).is_err());
+    }
     for offset in [8, 72, 136, 200, 264] {
         let mut changed = cert.clone();
         changed[offset] ^= 1;

@@ -41,35 +41,12 @@ impl LeaseSource {
         let mut result=None;called=false;
         native.palw_tb1_read_schedule_state(tip,source,&mut|state|{
             if called{return Err(bad("lease source callback repeated"));}called=true;
-            if state.last_point().is_none_or(|p|p.block!=source){return Err(bad("lease source state identity differs"));}
-            let epoch=CommonVssEpoch::from_state(state)?.ok_or_else(||bad("lease source has no certified role"))?;
-            if epoch.assignment!=assignment||epoch.epoch_number!=generation||epoch.authority_id.is_none()
-                ||key_id(&epoch.keys[seat])!=self.terms.worker {
+            let view::lease_source::NativeLeaseSource { epoch, owners, profile, facts, .. } =
+                view::lease_source::read(native, params, state, source)?;
+            if epoch.assignment!=assignment||epoch.epoch_number!=generation||key_id(&epoch.keys[seat])!=self.terms.worker {
                 return Err(bad("lease source role or original key differs"));
             }
-            let duty=state.tb1_common_service_duty(assignment).map_err(io::Error::other)?
-                .ok_or_else(||bad("lease source has no funded native role duty"))?;
-            let mut owners=[[0u8;2592];4];
-            for i in 0..4 {
-                let binding=state.tb1_common_duty_keys(assignment,i as u8)?.ok_or_else(||bad("lease owner key binding missing"))?;
-                let (operator,bond)=duty.seats[i];
-                let backing=state.bond(&bond).ok_or_else(||bad("lease native owner Bond missing"))?;
-                if binding.operator!=operator||binding.bond!=bond||binding.signing_key!=epoch.keys[i]
-                    ||backing.operator_id!=operator {return Err(bad("lease source owner or role binding differs"));}
-                owners[i]=backing.pubkey.as_slice().try_into().map_err(|_|bad("lease Bond owner is not ML-DSA-87"))?;
-            }
             if key_id(&owners[seat])!=self.terms.owner{return Err(bad("lease policy cannot use another owner's Bond"));}
-            let profile=params.palw_fast_final600.ok_or_else(||bad("lease profile disappeared"))?;
-            let clock=kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params,native,state,&profile)?;
-            let sequence=profile.cycle_at(clock).ok_or_else(||bad("lease source precedes consensus clock"))?;
-            let source_point=state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-            let facts=misaka_palw_remote::tb1_exposure::resident_authority::CycleLeaseSourceFactsV1{
-                source_anchor:source,source_daa_score:source_point.daa_score,source_cycle_sequence:sequence,
-                role_assignment:assignment,role_epoch:generation,
-                operational_keys:epoch.keys.map(|key|kaspa_consensus_core::palw_fast_final600::permit::owner_key_commitment(&key)),
-                original_service_until_exclusive_daa:duty.service_until_exclusive,
-                original_evidence_until_exclusive_daa:duty.evidence_until_exclusive,
-            };
             let Some(lease)=self.terms.from_source(&profile,&facts)? else{return Ok(())};
             let attempt=Attempt{lease,seat:seat as u8};self.terms.check_attempt(&attempt)?;
             result=Some((attempt,Context{daa,owners,workers:epoch.keys}));Ok(())
