@@ -108,12 +108,14 @@ class AccountIbd:
             save(self.home/(phase+"-before.json"), rows)
             require_disconnected(rows, self.original["genesis"], self.sink, phase == "restarted")
             self.peers = [r["peer"] for r in rows]
-            return
+            return rows
         raise TimeoutError("disconnected checkpoint")
 
     def confirm(self, phase, block, rows, connect, manifest, profile, env, ports):
         require(block == self.sink and self.peers == [r["peer"] for r in rows], "IBD resolved to different peers or tip")
         self.hub_endpoint = f"127.0.0.1:{ports[0][0]}"
+        if phase == "disconnected":
+            require_disconnected(rows, manifest["genesis"], self.sink, True)
         genesis = manifest["genesis"]
         expected = self.expected
         virtual = expected["virtualDaa"]
@@ -151,14 +153,16 @@ class AccountIbd:
                     return peer.call("getUtxosByAddresses", dict(addresses=[address]))["entries"]
                 entries = sorted(outputs(self.address), key=lambda r: (r["outpoint"]["transactionId"], r["outpoint"]["index"]))
                 same(entries, expected["treasury"], "changed treasury, bond or fee")
-                change = one_coin(outputs(self.payer), expected["feeOutput"]["transactionId"], 0,
+                change_rows = outputs(self.payer)
+                change = one_coin(change_rows, expected["feeOutput"]["transactionId"], 0,
                                   expected["remaining"], self.script)
-                require(change["blockDaaScore"] == expected["feeDaa"], "wrong change age")
+                require(change_rows[0]["address"] == self.payer and change["blockDaaScore"] == expected["feeDaa"],
+                        "different change address or age")
                 page = peer.call("getUtxosByAddressPage", dict(address=self.account, cursor="", limit=1000))
                 require(page["entries"] == outputs(self.account) == [] and page["nextCursor"] == "",
                         "unexpected native owner funds")
                 report.setdefault("observations", []).append(dict(storage=storage, fence=active, carriage=image,
-                            receipts=proofs, treasury=entries, change=change, ownerPage=page))
+                            receipts=proofs, treasury=entries, change=change_rows[0], ownerPage=page))
             with ThreadPoolExecutor(4) as pool:
                 wallets = list(pool.map(wallet, range(4)))
             same(wallets, [self.state]*4, "different selected wallet policy")
@@ -189,6 +193,6 @@ class AccountIbd:
             if store != self.stores[0]:
                 counts.append(ibd_log(read_public(store, logs[0].name, 64 << 20), self.hub_endpoint,
                                       self.expected["checkpoint"]))
-        return dict(scope="shallow native account IBD and cold restart only", sink=self.sink,
+        return dict(disconnectedStateVerified=True, scope="shallow native account IBD and cold restart only", sink=self.sink,
                     processedBodies=counts, generation=self.state["selectedPostState"]["account"]["generation"],
                     pruningPointImport=False, publicMeasurement=False)

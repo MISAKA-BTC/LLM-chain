@@ -509,7 +509,9 @@ def main():
                 if phase == "restarted":
                     for i in range(4):
                         start(i)
-                ibd.before_links(phase, status, active, args.timeout)
+                isolated = ibd.before_links(phase, status, active, args.timeout)
+                if phase == "restarted":
+                    ibd.confirm("disconnected", ibd.sink, isolated, connect, manifest, profile, env, ports)
                 block, rows = converge(phase)
                 ibd.confirm(phase, block, rows, connect, manifest, profile, env, ports)
                 stop(list(active))

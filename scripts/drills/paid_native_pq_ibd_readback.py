@@ -5,17 +5,17 @@ from pathlib import Path
 
 from paid_archive_file import read_public
 from paid_devnet_checkpoint_four import archival_stores, node_argv
-from paid_native_pq_account import keyed, progress
+from paid_native_pq_account import dev_address, keyed, progress
 from paid_native_pq_account_ibd import check_storage, check_stores, require_disconnected, ibd_log
 from paid_native_pq_account_readback import audit, same
 from paid_native_pq_history import check_fence, verify_clock_logs
 from protected_claim_observation import require, unsigned
 
 
-def verify_rows(before, rows, report, expected, state, receipts, script, restart):
+def verify_rows(before, rows, report, expected, state, receipts, script, address, phase):
     at = expected["checkpoint"]
     block = at["block"]
-    require_disconnected(before, at["genesis"], block, restart)
+    require_disconnected(before, at["genesis"], block, phase != "synced")
     ids = [r["peer"] for r in before]
     require([r["peer"] for r in rows] == ids and [n["peer"] for n in report["nodes"]] == ids
             and len(report["observations"]) == 4, "missing or changed peers")
@@ -23,8 +23,9 @@ def verify_rows(before, rows, report, expected, state, receipts, script, restart
     same(report["wallets"], [state]*4, "different selected policy")
     virtual = expected["virtualDaa"]
     for i, (row, node, observed) in enumerate(zip(rows, report["nodes"], report["observations"], strict=True)):
+        links = [] if phase == "disconnected" else (ids[1:] if not i else ids[:1])
         require(row["synced"] is True and row["sink"] == block
-                and sorted(row["links"]) == sorted(ids[1:] if not i else ids[:1]), "unconverged topology")
+                and sorted(row["links"]) == sorted(links), "unconverged topology")
         require(node["sink"] == block and unsigned(node["virtualDaa"]) == virtual
                 and unsigned(node["selectedDaa"]) == at["daa"] and unsigned(node["importEpoch"]) == 0
                 and all(node[k] == at[k] for k in ("genesis", "params", "schedule")), "wrong imported profile")
@@ -33,7 +34,9 @@ def verify_rows(before, rows, report, expected, state, receipts, script, restart
         same(observed["receipts"], receipts, "missing selected signed carrier")
         same(observed["carriage"], expected["carriage"], "different parent state")
         same(observed["treasury"], expected["treasury"], "different bonds, treasury or fee income")
-        change = observed["change"]
+        same(observed["change"]["outpoint"], expected["feeOutput"], "wrong change outpoint")
+        require(observed["change"]["address"] == address, "wrong change address")
+        change = observed["change"]["utxoEntry"]
         require(change["scriptPublicKey"] == script and change["isCoinbase"] is False
                 and unsigned(change["amount"]) == expected["remaining"]
                 and unsigned(change["blockDaaScore"]) == expected["feeDaa"], "different fee change")
@@ -64,9 +67,18 @@ def readback(home, source, base):
     actions = [read(source, f"account/{op}-accepted") for op in ("register", "rotate")]
     receipts = [action["receipt"] for action in actions]
     previous = None
-    for phase in ("synced", "restarted"):
-        verify_rows(read(home, phase+"-before"), read(home, phase), read(home, phase+"-observations"),
-                    expected, actions[-1]["state"], receipts, script, phase == "restarted")
+    baseline = None
+    for phase in ("synced", "disconnected", "restarted"):
+        before = read(home, ("synced" if phase == "synced" else "restarted")+"-before")
+        report = read(home, phase+"-observations")
+        rows = before if phase == "disconnected" else read(home, phase)
+        verify_rows(before, rows, report, expected, actions[-1]["state"], receipts, script, dev_address(payer), phase)
+        if baseline is None:
+            baseline = report["observations"]
+        else:
+            same(report["observations"], baseline, "post-sync observations changed")
+        if phase == "disconnected":
+            continue
         current = read(home, phase+"-stores")
         check_stores(current, old, previous)
         previous = current
@@ -88,7 +100,7 @@ def readback(home, source, base):
                 counts.append(ibd_log(raw, f"127.0.0.1:{base}", at))
             else:
                 require(b"IBD started with peer" not in raw, "unexpected hub or restart IBD")
-    return dict(scope="shallow IBD and startup observations only", processedBodies=counts,
+    return dict(disconnectedStateVerified=True, scope="shallow IBD and startup observations only", processedBodies=counts,
                 selectedDaa=at["daa"], virtualDaa=expected["virtualDaa"], generation=record["generation"],
                 freshArchival=1, freshPruned=2, pruningPointImport=False, publicMeasurement=False)
 
