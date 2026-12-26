@@ -6,6 +6,7 @@ use misaka_pq_auth::account::recovery_window::{self as window, signed};
 use std::collections::BTreeSet;
 
 mod frame;
+pub mod spend;
 pub use frame::{DOMAIN, is_frame, payload};
 pub use signed::{Enrollment, Terms};
 pub const REGISTRATION_KEY_BYTES: usize = KEY_PAIR_BYTES;
@@ -44,13 +45,7 @@ pub struct Grant {
     pub initial_nonce: u64,
 }
 
-fn selected<'a>(
-    params: &Params,
-    policy: &Policy<'_>,
-    block: &Block<'_>,
-    state: &State,
-    enrollment: &'a Enrollment,
-) -> io::Result<(signed::Selected<'a>, Grant)> {
+fn check_decisions(params: &Params, policy: &Policy<'_>, block: &Block<'_>, state: &State, enrollment: &Enrollment) -> io::Result<()> {
     let freeze = state.freeze().ok_or_else(invalid)?;
     let activation = state.successor().ok_or_else(invalid)?;
     let (plan, _, descriptor) = state.enrolment.ok_or_else(invalid)?;
@@ -80,10 +75,29 @@ fn selected<'a>(
         || terms.genesis != params.genesis.hash
         || terms.plan != plan
         || terms.successor_policy != activation.policy
-        || view.payer_account(terms.account.owner)? != Some(terms.account)
         || payer.network != network
         || payer.genesis != terms.genesis
         || payer.plan != plan
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn selected<'a>(
+    params: &Params,
+    policy: &Policy<'_>,
+    block: &Block<'_>,
+    state: &State,
+    enrollment: &'a Enrollment,
+) -> io::Result<(signed::Selected<'a>, Grant)> {
+    check_decisions(params, policy, block, state, enrollment)?;
+    let freeze = state.freeze().ok_or_else(invalid)?;
+    let activation = state.successor().ok_or_else(invalid)?;
+    let view = block.selected;
+    let terms = enrollment.terms();
+    let payer = policy.payer;
+    if view.payer_account(terms.account.owner)? != Some(terms.account)
         || payer.account != payer.pre_enrolled
         || payer.crypto_generation != activation.generation
         || payer.next_nonce != state.nonce
@@ -313,7 +327,7 @@ impl Ledger {
             return Err(invalid());
         }
         let resolved = PopulatedTransaction::new(&raw, vec![entry.clone()]);
-        let required = check_capacity(params, policy, block, &resolved, signatures)?;
+        let required = check_capacity(params, policy, block, &resolved, 1 + signatures)?;
         let fee = entry.amount.checked_sub(raw.outputs.first().map_or(0, |o| o.value)).ok_or_else(invalid)?;
         let total = self.fees.checked_add(fee).ok_or_else(invalid)?;
         let digest = witness.owner_digest(&payer, &raw, &entry, daa)?;

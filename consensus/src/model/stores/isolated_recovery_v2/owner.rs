@@ -85,8 +85,10 @@ impl Journal {
         initialize: impl FnOnce(&Enrollment, State) -> io::Result<Ledger>,
         suffix: &[(Origin, &Transaction)],
         mut replay: impl FnMut(&Enrollment, &mut Ledger, &mut UtxoCollection, Origin, &Transaction) -> io::Result<Receipt>,
-    ) -> io::Result<(Ledger, UtxoCollection, Vec<Receipt>)> {
-        let (enrollment, state, mut funds) = self.replay_committee(source, suffix, committee)?;
+        spends: &[(Origin, &Transaction)],
+        mut verify_spend: impl FnMut(&Enrollment, &Ledger, &UtxoCollection, Origin, &Transaction) -> io::Result<Spent>,
+    ) -> io::Result<(Ledger, UtxoCollection, Vec<Receipt>, Vec<Spent>)> {
+        let (enrollment, state, mut funds) = self.replay_committee(source, suffix, spends, committee)?;
         let mut previous = state.successor().ok_or_else(invalid)?.block;
         let mut ledger = initialize(&enrollment, state.clone())?;
         if ledger.grant() != source.grant
@@ -116,10 +118,35 @@ impl Journal {
             previous = origin.accepting;
             receipts.push(receipt);
         }
+        let mut transfers = Vec::new();
+        for &(origin, tx) in spends {
+            if origin.parent != previous
+                || !kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner::spend::is_frame(tx)
+            {
+                return Err(invalid());
+            }
+            let spent = verify_spend(&enrollment, &ledger, &funds, origin, tx)?;
+            if ledger.finalized() != Some(spent.active()) {
+                return Err(invalid());
+            }
+            self.spend_row(origin, tx, &spent, true)?;
+            for (point, entry) in &spent.diff().remove {
+                if funds.remove(point).as_ref() != Some(entry) {
+                    return Err(invalid());
+                }
+            }
+            for (point, entry) in &spent.diff().add {
+                if funds.insert(*point, entry.clone()).is_some() {
+                    return Err(invalid());
+                }
+            }
+            previous = origin.accepting;
+            transfers.push(spent);
+        }
         if self.tip()? != Some(previous) {
             return Err(invalid());
         }
         self.check_funds(&funds)?;
-        Ok((ledger, funds, receipts))
+        Ok((ledger, funds, receipts, transfers))
     }
 }

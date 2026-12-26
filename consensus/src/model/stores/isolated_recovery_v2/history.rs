@@ -72,15 +72,17 @@ impl Journal {
         &self,
         source: RegisteredHistory<'_>,
         suffix: &[(Origin, &Transaction)],
+        spends: &[(Origin, &Transaction)],
         mut validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
     ) -> io::Result<(Enrollment, State, UtxoCollection)> {
         let prefix = source.committee;
-        let head = suffix.last().or_else(|| prefix.last()).map(|(origin, _)| origin.accepting);
+        let head = spends.last().or_else(|| suffix.last()).or_else(|| prefix.last()).map(|(origin, _)| origin.accepting);
         if self.tip()? != head {
             return Err(invalid());
         }
         self.exact_keys(RECORD, prefix.iter().chain(suffix).map(|(o, _)| row_key(o.accepting)))?;
         self.exact_keys(owner::OWNER, suffix.iter().map(|(o, _)| owner::key(o.accepting)))?;
+        self.exact_keys(spend::SPEND, spends.iter().map(|(o, _)| spend::key(o.accepting)))?;
         let enrollment = self.match_enrollment(source)?;
         let mut funds = source.funding.clone();
         let mut state = State::new(source.payer_nonce);
@@ -111,7 +113,7 @@ impl Journal {
         validate: impl FnMut(&State, &UtxoCollection, Origin, &Transaction) -> io::Result<Effect>,
         limit: u64,
     ) -> io::Result<WriteBatch> {
-        let (_, _, current) = self.replay_committee(source, &[], validate)?;
+        let (_, _, current) = self.replay_committee(source, &[], &[], validate)?;
         self.check_funds(&current)?;
         let mut batch = WriteBatch::default();
         batch.delete(registration::REGISTRY);

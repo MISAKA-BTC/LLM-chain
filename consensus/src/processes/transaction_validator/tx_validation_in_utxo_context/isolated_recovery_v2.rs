@@ -8,11 +8,14 @@ use kaspa_consensus_core::{
 
 use kaspa_consensus_core::{Hash64, tx::{Transaction, UtxoEntry}, utxo::utxo_collection::UtxoCollection};
 
+mod spend;
+pub(crate) use spend::Spent;
+
 impl TransactionValidator {
     fn isolated_native_inputs(
         &self, params: &Params, block: &Block<'_>, tx: &(impl VerifiableTransaction + Sync), past_median_time: u64,
-        mass_and_feerate_threshold: Option<(u64, f64)>, owner_frame: bool,
-    ) -> TxResult<(Transaction, UtxoEntry, u64, Hash64)> {
+        mass_and_feerate_threshold: Option<(u64, f64)>, frame: fn(&Transaction) -> bool,
+    ) -> TxResult<(Transaction, Vec<UtxoEntry>, u64, Hash64)> {
         let selected = block.selected.parent();
         if params.net.network_type != NetworkType::Devnet
             || !self.recovery_native_active_v1(
@@ -22,17 +25,16 @@ impl TransactionValidator {
         {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
-        if owner_frame {
-            self.check_isolated_owner_window_shape(tx.tx())?;
-        } else {
-            self.check_isolated_recovery_shape_v2(tx.tx())?;
-        }
-        let snapshot = tx.tx().clone();
+        let raw = tx.tx();
+        self.check_isolated_recovery_shape_v2(raw, frame)?;
+        let snapshot = raw.clone();
         self.validate_tx_in_header_context_with_args(&snapshot, block.containing_daa, past_median_time)?;
-        let entry = tx.utxo(0).cloned().ok_or(TxRuleError::MissingTxOutpoints)?;
-        let populated = PopulatedTransaction::new(&snapshot, vec![entry.clone()]);
+        let entries = (0..snapshot.inputs.len()).map(|i| tx.utxo(i).cloned().ok_or(TxRuleError::MissingTxOutpoints))
+            .collect::<TxResult<Vec<_>>>()?;
+        let populated = PopulatedTransaction::new(&snapshot, entries);
         let fee = self.recovery_native_fee_v1(params, &populated, block.accepting_daa, mass_and_feerate_threshold)?;
-        Ok((snapshot, entry, fee, selected))
+        let entries = populated.entries;
+        Ok((snapshot, entries, fee, selected))
     }
 
     /// Private owner window only. Native and owner checks share the frozen
@@ -43,8 +45,8 @@ impl TransactionValidator {
         block: &Block<'_>, index: u32, enrollment: &owner::Enrollment, tx: &(impl VerifiableTransaction + Sync),
         past_median_time: u64, mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<owner::Receipt> {
-        let (snapshot, entry, fee, selected) = self.isolated_native_inputs(
-            params, block, tx, past_median_time, mass_and_feerate_threshold, true,
+        let (snapshot, entries, fee, selected) = self.isolated_native_inputs(
+            params, block, tx, past_median_time, mass_and_feerate_threshold, owner::is_frame,
         )?;
         let unavailable = || TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
             "isolated owner recovery", "selected owner state changed or unavailable",
@@ -52,7 +54,7 @@ impl TransactionValidator {
         if block.selected.parent() != selected || tx.tx().mass() != snapshot.mass() {
             return Err(unavailable());
         }
-        let populated = PopulatedTransaction::new(&snapshot, vec![entry]);
+        let populated = PopulatedTransaction::new(&snapshot, entries);
         ledger.apply(funds, params, policy, block, index, enrollment, &populated, fee).map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidData { TxRuleError::PqInputUnauthorized(0) } else { unavailable() }
         })
@@ -65,10 +67,10 @@ impl TransactionValidator {
         &self, params: &Params, state: &State, policy: &Policy<'_>, block: &Block<'_>, decision: &FrozenDecision<'_>,
         tx: &(impl VerifiableTransaction + Sync), past_median_time: u64, mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<Effect> {
-        let (snapshot, entry, fee, selected) = self.isolated_native_inputs(
-            params, block, tx, past_median_time, mass_and_feerate_threshold, false,
+        let (snapshot, entries, fee, selected) = self.isolated_native_inputs(
+            params, block, tx, past_median_time, mass_and_feerate_threshold, transport_v2::is_frame,
         )?;
-        let populated = PopulatedTransaction::new(&snapshot, vec![entry]);
+        let populated = PopulatedTransaction::new(&snapshot, entries);
         let unavailable = || TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
             "isolated recovery V2", "selected recovery state changed or unavailable",
         ));

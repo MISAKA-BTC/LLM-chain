@@ -116,6 +116,16 @@ impl State {
         self.successor
     }
 
+    /// A successor is spendable only under the independently selected
+    /// successor profile. A pending or cancelled request has no such key.
+    pub fn finalized_key(&self, key: &[u8; 64]) -> Option<(u64, Position)> {
+        let (generation, commitment) = self.successor?;
+        if *key == [0; 64] || super::isolated_recovery::slh_commitment(key) != commitment {
+            return None;
+        }
+        Some((generation, self.last?))
+    }
+
     /// The host must reject conflicting key changes and normal use while live.
     pub fn pending_at(&self, daa: u64) -> Result<Option<Pending>, Error> {
         if self.last.is_some_and(|last| daa < last.daa) {

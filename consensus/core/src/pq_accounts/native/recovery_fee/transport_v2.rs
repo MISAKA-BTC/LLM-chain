@@ -48,6 +48,12 @@ pub trait Selected {
     fn owner_registration(&self, _owner: Hash64, _freeze_anchor: Hash64) -> io::Result<Option<owner::Registration>> {
         Ok(None)
     }
+    /// Only return the finalized account selected for ordinary SLH spending
+    /// while legacy ML is frozen and the successor and its dependencies are
+    /// healthy. A governance-only view must leave this disabled.
+    fn active_successor(&self, _owner: Hash64) -> io::Result<Option<owner::spend::Active>> {
+        Ok(None)
+    }
     fn ordinary_funds(&self, point: &TransactionOutpoint, daa: u64) -> io::Result<Option<UtxoEntry>>;
 }
 
@@ -338,18 +344,18 @@ impl<'a> FeeWitness<'a> {
 }
 
 fn check_capacity(
-    params: &Params, policy: &Policy<'_>, block: &Block<'_>, tx: &impl VerifiableTransaction, payload_signatures: u64,
+    params: &Params, policy: &Policy<'_>, block: &Block<'_>, tx: &impl VerifiableTransaction, signatures: u64,
 ) -> io::Result<Resources> {
     let raw = tx.tx();
     let tx_bytes = transaction_estimated_serialized_size(raw).max(borsh::object_length(raw)? as u64);
-    if tx_bytes > PALW_STANDARD_TX_BYTES || policy.total.0.contains(&u64::MAX) || policy.storage_mass == u64::MAX
+    if signatures == 0 || tx_bytes > PALW_STANDARD_TX_BYTES || policy.total.0.contains(&u64::MAX) || policy.storage_mass == u64::MAX
         || policy.slh_verify_work == 0 || params.mass_per_tx_byte == 0
     {
         return Err(invalid());
     }
     tx_bytes.checked_mul(params.mass_per_tx_byte)
         .and_then(|a| a.checked_add(tx_bytes.checked_mul(params.mass_per_script_pub_key_byte)?))
-        .and_then(|a| a.checked_add(params.mass_per_sig_op)).ok_or_else(invalid)?;
+        .and_then(|a| a.checked_add(params.mass_per_sig_op.checked_mul(raw.inputs.len() as u64)?)).ok_or_else(invalid)?;
     let calc = MassCalculator::new_with_consensus_params(params);
     let masses = calc.calc_non_contextual_masses(raw);
     let storage = calc.calc_contextual_masses(tx).ok_or_else(invalid)?.storage_mass;
@@ -358,7 +364,7 @@ fn check_capacity(
     {
         return Err(invalid());
     }
-    let work = policy.slh_verify_work.checked_mul(1 + payload_signatures).ok_or_else(invalid)?;
+    let work = policy.slh_verify_work.checked_mul(signatures).ok_or_else(invalid)?;
     let required = Resources([masses.compute_mass, masses.transient_mass, work, tx_bytes, tx_bytes, tx_bytes]);
     let mut available = policy.total;
     for lane in &mut available.0[..2] {
@@ -473,7 +479,7 @@ pub fn preview(
         return Err(invalid());
     }
     let populated = PopulatedTransaction::new(raw, vec![funds.clone()]);
-    let required = check_capacity(params, policy, block, &populated, if matches!(action, Action::Vote(..)) { 1 } else { 0 })?;
+    let required = check_capacity(params, policy, block, &populated, if matches!(action, Action::Vote(..)) { 2 } else { 1 })?;
     match action {
         Action::Vote(seat, signature) => {
             let pending = after.pending.get_or_insert_with(|| Pending { ballot: ballot.id(), expires: decision.expires_daa, votes: BTreeMap::new() });

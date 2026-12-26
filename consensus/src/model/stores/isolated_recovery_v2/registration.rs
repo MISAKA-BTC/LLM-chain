@@ -36,6 +36,7 @@ impl Journal {
         }
         verify(grant, terms, keys, both, cancellation)?;
         self.exact_keys(RECORD, std::iter::empty())?;
+        self.exact_keys(spend::SPEND, std::iter::empty())?;
         self.exact_keys(owner::OWNER, std::iter::empty())?;
         let mut row = borsh::to_vec(&grant)?;
         row.extend_from_slice(keys);

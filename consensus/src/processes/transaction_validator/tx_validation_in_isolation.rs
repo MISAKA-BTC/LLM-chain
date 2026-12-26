@@ -215,22 +215,9 @@ impl TransactionValidator {
     }
 
     #[cfg(feature = "private-integration-config")]
-    pub(super) fn check_isolated_recovery_shape_v2(&self, tx: &Transaction) -> TxResult<()> {
-        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::is_frame;
-
+    pub(super) fn check_isolated_recovery_shape_v2(&self, tx: &Transaction, frame: fn(&Transaction) -> bool) -> TxResult<()> {
         self.check_transaction_inputs_count(tx)?;
-        if !is_frame(tx) {
-            return Err(TxRuleError::PqInputUnauthorized(0));
-        }
-        self.check_isolation_fields(tx)?;
-        check_transaction_version(tx)
-    }
-
-    #[cfg(feature = "private-integration-config")]
-    pub(super) fn check_isolated_owner_window_shape(&self, tx: &Transaction) -> TxResult<()> {
-        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::owner;
-        self.check_transaction_inputs_count(tx)?;
-        if !owner::is_frame(tx) {
+        if !frame(tx) {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
         self.check_isolation_fields(tx)?;

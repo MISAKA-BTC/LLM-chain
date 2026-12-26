@@ -22,6 +22,7 @@ struct View<'a> {
     funds: &'a UtxoCollection,
     payer: AccountPolicy,
     registration: Option<owner::Registration>,
+    successor: Option<owner::spend::Active>,
 }
 
 impl Selected for View<'_> {
@@ -42,6 +43,9 @@ impl Selected for View<'_> {
     }
     fn owner_registration(&self, subject: Hash64, anchor: Hash64) -> std::io::Result<Option<owner::Registration>> {
         Ok(self.registration.filter(|_| subject == self.payer.owner && anchor == h(50)))
+    }
+    fn active_successor(&self, subject: Hash64) -> io::Result<Option<owner::spend::Active>> {
+        Ok(self.successor.filter(|_| subject == self.payer.owner))
     }
     fn ordinary_funds(&self, point: &TransactionOutpoint, _: u64) -> io::Result<Option<UtxoEntry>> {
         Ok(self.funds.get(point).cloned())
@@ -262,6 +266,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
                 funds: &funds,
                 payer,
                 registration: Some(registration),
+                successor: None,
             };
             let block_id = h(300 + daa);
             let block =
@@ -316,6 +321,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         funds: &before_funds,
         payer,
         registration: Some(registration),
+        successor: None,
     };
     let block = Block { window: branch(parent), block: h(400), containing_daa: 84, accepting_daa: 84, reserved, selected: &view };
     let open = |b: &Block<'_>| owner::Ledger::open(&params, &policy, b, current.clone(), &enrollment);
@@ -469,6 +475,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             funds: coins,
             payer,
             registration: Some(registration),
+            successor: None,
         };
         let prior = Block {
             window: branch(where_.parent),
@@ -490,22 +497,60 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             .accept_isolated_recovery_v2(&params, state, &context, &prior, proposal, &populated, 0, None)
             .map_err(|_| io::Error::other("failed committee replay"))
     };
-    let replay_branch = |journal: &Journal,
-                         request_block: &Block<'_>,
-                         settlement_block: &Block<'_>,
-                         suffix: &[(Origin, &Transaction)]| {
+    let replay_full = |journal: &Journal,
+                       request_block: &Block<'_>,
+                       settlement_block: &Block<'_>,
+                       suffix: &[(Origin, &Transaction)],
+                       spends: &[(Origin, &Transaction)],
+                       transfer: Option<&Block<'_>>| {
         let initial =
             |prior: &owner::Enrollment, verified| owner::Ledger::open(&params, &request_policy, request_block, verified, prior);
-        journal.resume_owner(source, committee, initial, suffix, |prior, staged, coins, where_, signed| {
-            let (p, b) =
-                if where_.accepting == request_block.block { (&request_policy, request_block) } else { (&policy, settlement_block) };
-            let utxo = coins.get(&signed.inputs[0].previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input"))?;
-            let populated = PopulatedTransaction::new(signed, vec![utxo]);
-            validator
-                .accept_isolated_owner_window(&params, staged, coins, p, b, where_.ordinal, prior, &populated, 0, None)
-                .map_err(|_| io::Error::other("failed authenticated replay"))
-        })
+        journal.resume_owner(
+            source,
+            committee,
+            initial,
+            suffix,
+            |prior, staged, coins, where_, signed| {
+                let (p, b) = if where_.accepting == request_block.block {
+                    (&request_policy, request_block)
+                } else {
+                    (&policy, settlement_block)
+                };
+                let utxo = coins.get(&signed.inputs[0].previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input"))?;
+                let populated = PopulatedTransaction::new(signed, vec![utxo]);
+                validator
+                    .accept_isolated_owner_window(&params, staged, coins, p, b, where_.ordinal, prior, &populated, 0, None)
+                    .map_err(|_| io::Error::other("failed authenticated replay"))
+            },
+            spends,
+            |prior, restored, coins, where_, signed| {
+                let entries = signed
+                    .inputs
+                    .iter()
+                    .map(|i| coins.get(&i.previous_outpoint).cloned().ok_or_else(|| io::Error::other("missing input")))
+                    .collect::<io::Result<Vec<_>>>()?;
+                let at = transfer.ok_or_else(|| io::Error::other("missing spend view"))?;
+                validator
+                    .accept_isolated_successor_spend(
+                        &params,
+                        restored,
+                        &policy,
+                        at,
+                        where_.ordinal,
+                        prior,
+                        &PopulatedTransaction::new(signed, entries),
+                        0,
+                        None,
+                    )
+                    .map_err(|_| io::Error::other("failed transfer replay"))
+            },
+        )
     };
+    let replay_branch =
+        |journal: &Journal, request_block: &Block<'_>, settlement_block: &Block<'_>, suffix: &[(Origin, &Transaction)]| {
+            replay_full(journal, request_block, settlement_block, suffix, &[], None)
+                .map(|(ledger, coins, receipts, _)| (ledger, coins, receipts))
+        };
     let replay = |journal: &Journal, suffix: &[(Origin, &Transaction)]| replay_branch(journal, &block, &at, suffix);
     {
         let db = reconnect();
@@ -560,6 +605,7 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
         funds = coins;
     }
     let complete = signed::Proof { successor: &new, authorization: &release, possession: &fresh };
+    let mut cancelled = None;
     for action in
         [signed::Signed::Cancel { id, accepted, signature: &sig }, signed::Signed::Finalize { id, accepted, proof: complete }]
     {
@@ -583,6 +629,124 @@ fn paid_owner_window_after_both_seven_seat_decisions() {
             let batch = journal.attach_owner(last, &tx, &effect, LIMIT).unwrap();
             eprintln!("owner cancel={cancel} batch_bytes={}", batch.size_in_bytes());
             db.write(batch).unwrap();
+        }
+        assert!(pending.finalized().is_none());
+        if cancel {
+            assert!(ledger.finalized().is_none());
+            cancelled = Some(ledger.clone());
+        } else {
+            use owner::spend;
+            let active = ledger.finalized().unwrap();
+            let input = TransactionOutpoint::new(tx.id(), 0);
+            let coin = funds[&input].clone();
+            let mut chain = later_history.clone();
+            chain.insert(at.block);
+            let selected =
+                View { history: &chain, parent: at.block, successor: Some(active), registration: None, funds: &funds, ..view };
+            let mut remaining = reserved;
+            remaining.used.0[5] += effect.required().0[5];
+            let pay = Block {
+                window: branch(at.block),
+                block: h(402),
+                containing_daa: 90,
+                accepting_daa: 90,
+                reserved: remaining,
+                selected: &selected,
+            };
+            let mut transfer = Transaction::new(
+                TX_VERSION,
+                vec![TransactionInput::new(input, spend::witness(&new, &[0; SIGNATURE_BYTES]).unwrap(), 0, 1)],
+                vec![
+                    TransactionOutput::new(30_000_000, p2pkh_mldsa87_spk(&h(800).as_bytes())),
+                    TransactionOutput::new(68_500_000, coin.script_public_key.clone()),
+                ],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            );
+            let mass =
+                validator.mass_calculator.calc_contextual_masses(&PopulatedTransaction::new(&transfer, vec![coin.clone()])).unwrap();
+            transfer.set_mass(mass.storage_mass);
+            let digest = ledger
+                .spend_digests(&params, &policy, &pay, &enrollment, &PopulatedTransaction::new(&transfer, vec![coin.clone()]))
+                .unwrap()[0];
+            let attempt = |state: &owner::Ledger, b: &Block<'_>, signed: &Transaction| {
+                validator.accept_isolated_successor_spend(
+                    &params,
+                    state,
+                    &policy,
+                    b,
+                    2,
+                    &enrollment,
+                    &PopulatedTransaction::new(signed, vec![coin.clone()]),
+                    0,
+                    None,
+                )
+            };
+            let wrong = successor.try_sign_with_rng(&mut rng, digest.as_byte_slice(), owner::DOMAIN, false).unwrap();
+            transfer.inputs[0].signature_script = spend::witness(&new, &wrong).unwrap();
+            assert!(attempt(&ledger, &pay, &transfer).is_err());
+            let signature = successor.try_sign_with_rng(&mut rng, digest.as_byte_slice(), spend::DOMAIN, false).unwrap();
+            transfer.inputs[0].signature_script = spend::witness(&new, &signature).unwrap();
+            assert_eq!(validator.validate_tx_in_isolation(&transfer), Err(TxRuleError::TooBigSignatureScript(0, 16_384)));
+            assert!(attempt(&pending, &pay, &transfer).is_err());
+            assert!(attempt(cancelled.as_ref().unwrap(), &pay, &transfer).is_err());
+            let mut redirected = transfer.clone();
+            redirected.outputs.swap(0, 1);
+            redirected.finalize();
+            assert!(attempt(&ledger, &pay, &redirected).is_err());
+            let mut old = transfer.clone();
+            old.inputs[0].signature_script = spend::witness(keys.last_chunk::<64>().unwrap(), &signature).unwrap();
+            assert!(attempt(&ledger, &pay, &old).is_err());
+            for successor in [None, Some(spend::Active { history: h(999), ..active }), Some(spend::Active { generation: 0, ..active })]
+            {
+                let stale = View { successor, ..selected };
+                assert!(attempt(&ledger, &Block { selected: &stale, ..pay }, &transfer).is_err());
+            }
+            let excluded = View { funds: &pending_funds, ..selected };
+            assert!(attempt(&ledger, &Block { selected: &excluded, ..pay }, &transfer).is_err());
+            let full = Reservations { court: policy.total, ..remaining };
+            assert!(attempt(&ledger, &Block { reserved: full, ..pay }, &transfer).is_err());
+            let spent = attempt(&ledger, &pay, &transfer).unwrap();
+            let pos = origin(at.block, pay.block, 2);
+            let suffix = [(first, &raw), (last, &tx)];
+            let audit =
+                |journal: &Journal, signed: &Transaction| replay_full(journal, &block, &at, &suffix, &[(pos, signed)], Some(&pay));
+            {
+                let db = reconnect();
+                let mut journal = Journal::new(db.clone());
+                assert!(journal.attach_spend(pos, &transfer, &spent, 1).is_err());
+                assert!(journal.attach_spend(pos, &old, &spent, LIMIT).is_err());
+                drop(journal.attach_spend(pos, &transfer, &spent, LIMIT).unwrap());
+                assert_eq!(replay(&journal, &suffix).unwrap().1, funds);
+                let batch = journal.attach_spend(pos, &transfer, &spent, LIMIT).unwrap();
+                eprintln!("successor batch_bytes={}", batch.size_in_bytes());
+                db.write(batch).unwrap();
+                assert!(journal.attach_spend(pos, &transfer, &spent, LIMIT).is_err());
+                assert!(journal.detach_owner(last, &tx, &effect, LIMIT).is_err());
+            }
+            {
+                let db = reconnect();
+                let mut journal = Journal::new(db.clone());
+                assert!(replay(&journal, &suffix).is_err());
+                assert!(audit(&journal, &redirected).is_err());
+                let key = [b"isolated/PQ02/spend/".as_slice(), pay.block.as_byte_slice()].concat();
+                let saved = db.get(&key).unwrap().unwrap();
+                db.put(&key, &saved[1..]).unwrap();
+                assert!(audit(&journal, &transfer).is_err());
+                db.put(&key, &saved).unwrap();
+                let (recovered, coins, _, mut verified) = audit(&journal, &transfer).unwrap();
+                assert_eq!(recovered, ledger);
+                assert_eq!(coins.len(), 2);
+                let amount = |index| coins[&TransactionOutpoint::new(transfer.id(), index)].amount;
+                let fee = coin.amount - amount(0) - amount(1);
+                assert_eq!((amount(0), amount(1), fee), (30_000_000, 68_500_000, 100_000));
+                eprintln!("successor daa=90 recipient={} change={} fee={fee} restart=true", amount(0), amount(1));
+                let replayed = verified.pop().unwrap();
+                db.write(journal.detach_spend(pos, &transfer, &replayed, LIMIT).unwrap()).unwrap();
+                assert_eq!(replay(&journal, &suffix).unwrap().1, funds);
+            }
         }
         {
             let db = reconnect();

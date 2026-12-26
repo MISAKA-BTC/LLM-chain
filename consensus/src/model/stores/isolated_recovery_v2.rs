@@ -4,6 +4,8 @@
 mod history;
 mod owner;
 mod registration;
+mod spend;
+use crate::processes::transaction_validator::tx_validation_in_utxo_context::isolated_recovery_v2::Spent;
 pub(crate) use history::RegisteredHistory;
 
 use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
@@ -139,6 +141,7 @@ impl Journal {
         check(origin, tx, effect)?;
         if self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
             || self.owner_link(origin.accepting)?.is_some()
+            || self.db.get_pinned(spend::key(origin.accepting)).map_err(io::Error::other)?.is_some()
         {
             return Err(invalid());
         }
