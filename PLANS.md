@@ -188,6 +188,13 @@
 - GPT APIの実装案と試験案が各1件完了。入力335・出力28,982（推論17,094を含む）、推定1.161960米ドル。同一バッチへの保存、認証済み原本の再生、全行と原資の照合を採用。手元で既存の署名方式・検証器・DBに統合した。独立監査は未実施。
 - 外部証跡 `../evidence/ownerdb01/` の `run02/{build.json,probe.log,artifacts.json,timings.html,resources.jsonl}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json`、`verified.log`。保存時の試験実行物との一致は `python3 -B ../evidence/ownerdb01/verify.py`、対象試験の再実行は同じソース・実行物で `bash ../evidence/ownerdb01/reproduce.sh`。T13のLinux、実ノードでの登録・再編・IBD、後継支出、独立回と長時間運転は未達。
 
+### 2026-12-26 旧枝の全決議の再生と登録の巻き戻し
+
+- [PQ-I04・PQ-14の登録と枝変更](docs/maintenance/t13-pq.md)。固定版 `4e256c716495c6094739e78f20f276a474cf990f`、macOS arm64、rustc 1.93.0。前節の3パッケージ・機能・共有targetを継続使用。事前のGit fixtureとHEAD照合後、ビルド終了0、約707秒、監視中の実空き最小19.73 GiB。kaspa-consensus試験実行物のSHA256は `02675f573a8a1eff67304e603430e21e09a98a6ff7caa2501ce4d0924a3fb065`。
+- 申請保存直後の終了、投票前からの再実行、別枝の待機期間と確定、登録解除を同じ試験で確認（91.11秒）。計12取引と登録を巻き戻すバッチは1,407 B。1 B不足、署名違い、欠落・順序違いで拒否し、バッチ破棄後も全行が一致。100,000,000 sompiの復元と他の行の保持を確認した。取引検証等38件・合意コアPQ口座19件・pq-auth全26件と合わせ84件合格。別枠の旧契約はBftSafetyStop・RuleDisabled両方の3プロセスで一致。
+- GPT APIは実装案・回帰試験案各1件完了。入力323・出力17,366（推論12,772を含む）、推定0.697224米ドル。元の選択状態からの再検証、異常時のDB全行の比較、別枝の署名・期限境界を採用。支払署名の対象は現行ソースと照合し、同一の署名済み申請を両枝で使用した。独立監査は未実施。
+- 証跡は `../evidence/ownerbranch01/` の `run01/{build.json,probe.log,artifacts.json,resources.jsonl,timings.html}`、`{owner01,consensus3,core3,auth3,registration3,registration_rule}/{config.json,test.log,exit}`、`api/usage.json` と `verified.log`。保存試験実行物は `python3 -B ../evidence/ownerbranch01/verify.py`、再試験は固定ソースで `bash ../evidence/ownerbranch01/reproduce.sh`。実ノードによる枝選択・Reorg・IBD・後継口座の支出は引き続き未達。
+
 ### 2026-12-26 保存点再検証
 
 - Mac arm64、rustc 1.93.0。対象回帰の固定版 `0699f924d52fe322c2cdbfa0f093fdd42b63487a` はRust 11実行物で616件合格、3件除外（要実モデルの保持再生、測定、表出力）。合意コア270件と、独立復旧・凍結・鍵世代・4席と7席の認可を含むpq-auth 18件を含む。全workspaceの回帰ではない。追加のRust 17件とOpenSSLの結果は上のPQ表を参照。
