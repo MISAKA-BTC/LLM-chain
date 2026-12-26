@@ -77,6 +77,19 @@ class Test(unittest.TestCase):
                 self.l.review_ready(dict(self.row,parent=h(5000)))
             self.assertTrue(self.l.review_ready(self.row))
 
+    def test_accepted_model_uses_real_parent_even_when_blue_jumps(self):
+        self.waves()
+        self.step(self.packet('binding'))
+        cut = self.row
+        child = dict(cut, blue=cut['blue']+6, parent=cut['sink'], sink=h(9100))
+        with self.assertRaisesRegex(ValueError, 'detached'):
+            self.l.review_ready(dict(child, parent=h(5000)))
+        self.assertTrue(self.l.review_ready(child))
+        self.assertTrue(self.l.review_ready(child))
+        with self.assertRaisesRegex(ValueError, 'detached'):
+            self.l.review_ready(dict(child, blue=child['blue']+1, sink=h(9101)))
+        self.assertTrue(self.l.review_ready(dict(child, blue=child['blue']+2, parent=child['sink'], sink=h(9102))))
+
     def test_partial(self):
         self.waves()
         self.step(self.packet('binding'))

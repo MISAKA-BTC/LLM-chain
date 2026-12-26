@@ -9,7 +9,7 @@ import testnet12_tb1_trial_local as local
 import testnet12_tb1_trial_progress as progress
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_tb1_trial_limits import SETUP_SECONDS, DRIVE_SECONDS, INITIAL_OBSERVATION
-from testnet12_public_fence_preflight import require, uint
+from testnet12_public_fence_preflight import digest64, require, uint
 from testnet12_tb1_trial_fleet import Fleet
 
 
@@ -132,6 +132,7 @@ class ExchangePace:
     def __init__(self):
         self.generation = 0
         self.last = None
+        self.edge_duty = None
 
     def opening_limit(self, generation):
         return self.active[2]+80 if self.generation==generation and hasattr(self,'active') else 0
@@ -145,6 +146,23 @@ class ExchangePace:
         if rounds.predecessor is not None:
             require(self.generation+1==n,'unexpected predecessor')
             return
+        # Selected-edge successors have no fixed PANEL Blue target. The
+        # authenticated opening starts one allowance; ExchangeObservation
+        # uses its remaining time after booking, subject to the outer guard.
+        current = getattr(getattr(rounds, 'fleet', None), 'edge_current', None)
+        if current is not None:
+            duty = current['assignment'], rounds.opening_child
+            require(current == rounds.generation and all(map(digest64, duty)),
+                    'unbound selected opening')
+            if n != self.generation:
+                require(2 <= n <= 6 and n == self.generation + 1 and row['sink'] == duty[1],
+                        'missing first selected opening')
+                self.generation = n
+                self.edge_duty = duty
+                self.active = None, None, time.monotonic()
+            require(self.edge_duty == duty and time.monotonic() < deadline, 'changed or expired selected opening')
+            return
+        require(self.edge_duty is None, 'lost selected opening')
         cut = rounds.proposal['rounds']['PANEL']['vssAndFreezeBlue'][0]
         if n!=self.generation:
             require(1<=n<=6 and n==self.generation+1 and blue<cut,'no pre-cut period')

@@ -32,6 +32,20 @@ class DrivePace(unittest.TestCase):
         self.assertFalse(result['sixthRoleOpens']['exceedsDriverBudgetAtObservedRate'])
         self.assertTrue(result['seventhServiceFrom']['exceedsDriverBudgetAtObservedRate'])
 
+    def test_blue_gaps_count_real_edges_only(self):
+        expected = self.measure()
+        self.rows[1][0]['blue'] = 1000
+        self.rows[2][0]['blue'] = self.sample['view']['selectedTipBlueScore'] = 2300
+        self.assertEqual(self.measure(), dict(expected, blue=2300))
+        self.rows[1][0]['virtual'] += 1
+        with self.assertRaises(ValueError):
+            self.measure()
+
+    def test_repeated_block_with_increasing_blue(self):
+        self.rows[0][0]['sink'] = self.rows[1][0]['parent'] = self.rows[2][0]['sink']
+        with self.assertRaises(ValueError):
+            self.measure()
+
     def test_wrong_network_or_clock(self):
         for key, value in [('network', 'testnet-12'), ('selectedTipBlueScore', 312), ('nowDaa', 155)]:
             with self.subTest(key=key), unittest.mock.patch.dict(self.sample['view'], {key: value}), self.assertRaises(ValueError):

@@ -37,10 +37,13 @@ def measure(plan, requests, sample, seconds):
     first, started = requests[0]
     last, ended = requests[-1]
     require(point == last, 'snapshot not bound to the measured parent')
+    seen = {first['sink']}
     for (a, t), (b, u) in zip(requests, requests[1:]):
         require(digest64(a['sink']) and digest64(b['sink']) and b['parent'] == a['sink']
-                and b['blue'] == a['blue'] + 1 and uint(a['daa']) and uint(b['daa'])
+                and b['sink'] not in seen and uint(a['blue']) and uint(b['blue']) and b['blue'] > a['blue']
+                and uint(a['daa']) and uint(b['daa']) and b['daa'] == a['virtual']
                 and a['daa'] <= b['daa'] and t < u, 'changed branch, clock or file order')
+        seen.add(b['sink'])
     delta = last['daa'] - first['daa']
     require(delta > 0, 'no DAA progress')
     elapsed = ended - started
@@ -68,16 +71,22 @@ def inspect(root, seconds):
     # request files. A snapshot may precede the next request by several seconds.
     before = sample['row']
     rows = [(before, path.stat().st_mtime_ns)]
-    while before['blue'] > 308:
+    anchor = document(root / 'standby' / 'accepted-7.json')['child']
+    require(digest64(anchor['sink']) and uint(anchor['blue']) and anchor['virtual'] == 154,
+            'unexpected starting point')
+    seen = set()
+    while before['sink'] != anchor['sink']:
+        require(uint(before['blue']) and before['blue'] > anchor['blue'] and before['sink'] not in seen,
+                'orphaned or cyclic selected edge')
+        seen.add(before['sink'])
         parent = before['parent']
         require(digest64(parent), 'invalid parent')
         path = drive / f'request-{parent}.json'
         before = document(path)['before']
-        require(before['sink'] == parent and before['blue'] + 1 == rows[-1][0]['blue'],
+        require(before['sink'] == parent and uint(before['blue']) and before['blue'] < rows[-1][0]['blue'],
                 'missing or changed selected edge')
         rows.append((before, path.stat().st_mtime_ns))
-    require(before == document(root / 'standby' / 'accepted-7.json')['child']
-            and before['blue'] == 308 and before['virtual'] == 154, 'unexpected starting point')
+    require(before == anchor, 'unexpected starting point')
     return measure(document(root / 'plan.json'), rows[::-1], sample, seconds)
 
 

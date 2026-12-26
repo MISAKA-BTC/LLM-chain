@@ -39,6 +39,22 @@ class CarrierAudit(unittest.TestCase):
     def check_capture(self):
         return review(*(raw(v) for v in (self.chain, self.subnets, self.carriers, self.summary)))
 
+    def test_joint_carriers_need_history_covering_the_first_role_phase(self):
+        self.assertIsNone(self.check_capture()['sharedFirstJobScreen'])
+        for i in range(311,342):
+            self.rows.append([digest(i+2), i+20, i//2, i, digest(i+1), 1, 8])
+            self.blocks.append(dict(block=digest(i+2), extraLen=0, marker="empty", tx=[]))
+        self.subnets['subnets']['341'] = self.subnets['subnets'].pop('310')
+        for _, point, parents in self.chain['anchors'][1]:
+            last = self.rows[-1]
+            point.update(block=last[0], blue=last[1], daa=last[2], parent=last[4])
+            parents[:] = [last[0]]
+        self.carriers['source'] = sha256(raw(self.chain)).hexdigest()
+        report = self.check_capture()['sharedFirstJobScreen']
+        self.assertEqual(report['origins'], 1)
+        self.assertEqual(report['outcomes']['exclusiveControlsWithStageMass'], {'carrierRoomOnly':1})
+        self.assertFalse(report['reserved'] or report['signingAuthorized'])
+
     def test_vss_capacity_on_fixed_g1_preserves_exclusive_opening(self):
         def evaluate():
             return self.check_capture()["fixedBlueTimingOnly"]["trials"]["common"]

@@ -91,6 +91,23 @@ class Checkpoint(TestCase):
         def check():
             return ck.recheck(self.root,raw,ck.sha(raw),check_worker=True)
         self.assertEqual(check(),snap)
+        from tempfile import TemporaryDirectory
+        import pathlib
+        with TemporaryDirectory() as folder:
+            target = pathlib.Path(folder).resolve() / 'saved.json'
+            result = ck.save_stage(self.root, 'PANEL', self.child['PANEL'], target)
+            pinned = target.read_bytes()
+            self.assertEqual(ck.replay_stage(self.root, pinned, result['sha256'], 'PANEL'), snap)
+            with self.assertRaisesRegex(ValueError, 'different stage'):
+                ck.replay_stage(self.root, pinned, result['sha256'], 'G14')
+            with self.assertRaisesRegex(ValueError, 'independent digest'):
+                ck.replay_stage(self.root, pinned, '0'*64, 'PANEL')
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                ck.save_stage(self.root, 'PANEL', self.child['PANEL'], drive/'bad.json')
+            path.write_bytes(canonical(dict(worker, note='changed after capture')))
+            with self.assertRaisesRegex(ValueError, 'changed worker'):
+                ck.replay_stage(self.root, pinned, result['sha256'], 'PANEL')
+            path.write_bytes(canonical(worker))
         for change in (dict(assignment='af'*64),dict(claim='aa'*64),dict(steps=steps[:-1]),
                        dict(planSha256='ab'*32),dict(steps=[dict(steps[0],child='ab'*64),*steps[1:]])):
             path.write_bytes(canonical(dict(worker,**change)))

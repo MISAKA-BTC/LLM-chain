@@ -153,6 +153,7 @@ def _fixed_window(chain, masses):
 
 
 def review(chain_raw, subnet_raw, carrier_raw, summary_raw):
+    from testnet12_tb1_carrier_screen import compare
     source = sha256(chain_raw).hexdigest()
     subnets, carriers = document(subnet_raw), document(carrier_raw)
     chain = document(chain_raw)
@@ -161,6 +162,7 @@ def review(chain_raw, subnet_raw, carrier_raw, summary_raw):
     return dict(diagnosticOnly=True, signingAuthorized=False, admissionProven=False, publicRuleSelected=False,
                 source=source, subnetSha256=sha256(subnet_raw).hexdigest(), carrierSha256=sha256(carrier_raw).hexdigest(),
                 fixedBlueTimingOnly=_fixed_window(chain, masses),
+                sharedFirstJobScreen=compare(chain, masses=masses) if len(rows) >= 342 else None,
                 observed=observed, unsignedEdgeTimingOnly=_sensitivity(rows, masses),
                 limits=["Compact observations only. No body replay or current UTXO availability check.",
                         "Single-lifecycle recovery, keys, Joint Ready and short freeze still need exclusive room.",

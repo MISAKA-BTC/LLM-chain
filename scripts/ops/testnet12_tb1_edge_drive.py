@@ -387,7 +387,7 @@ class EdgeDrive:
                 pace.before(self.rounds,point,self.pending[:3] if self.pending else None,self.guard,deadline)
             if self.cuts is None:
                 require(generation==1,'missed first setup generation')
-                if prep.lane.active is None and self.pending is None and prep.lane.review_ready(point) and room(point,self.rounds):
+                if prep.lane.active is None and prep.lane.review_ready(point) and self.pending is None and room(point,self.rounds):
                     try:
                         empty = self.fleet.pending(point) is None
                     except PendingPropagation:

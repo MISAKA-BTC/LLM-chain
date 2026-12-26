@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-from testnet12_mad2_payments import canonical
+from testnet12_mad2_payments import canonical, retained
 from testnet12_public_fence_preflight import require, uint
 from testnet12_tb1_first_receipt import ORDER, fleet, review
 from testnet12_tb1_isolated_rules import generation_bytes, isolated_id
@@ -111,7 +111,8 @@ def _check_worker(root, current):
 
     plan = 'runtime/approved-paid-plan.json'
     require(pinned(plan).get('observation') == receipts.SINGLE, 'not a single Final plan')
-    worker = progress.decode(read(f'runtime/drive/first-job-{stage}.json'))
+    worker_raw = read(f'runtime/drive/first-job-{stage}.json')
+    worker = progress.decode(worker_raw)
     stages = ORDER[:ORDER.index(stage)+1]
     require(worker['assignment'] == evidence['assignment'] and worker['claim'] == evidence['claim']
             and [s['stage'] for s in worker['steps']] == list(stages), 'different worker, claim or stage')
@@ -124,6 +125,38 @@ def _check_worker(root, current):
     receipts.verify(worker, lambda b: pinned(f'runtime/drive/receipts-{b}.json'),
                     body=lambda b: pinned(f'runtime/drive/body-{b}.json'),
                     genesis=evidence['genesis'], plan_sha=pins[plan], selected=selected)
+    return sha(worker_raw)
+
+
+BUNDLE = 'isolated-single-job-stage-v1'
+
+
+def stage_record(root, stage, child_blue=None):
+    # Do not infer a child from inclusion Blue + 1, or require a later Job.
+    current = snapshot(root, stage, child_blue)
+    require(current['jobCount'] == 1, 'not a single Job')
+    worker_sha = None if stage == 'JointReady' else _check_worker(root, current)
+    return dict(version=BUNDLE, workerSha256=worker_sha, checkpoint=current)
+
+
+def save_stage(root, stage, child_blue, output):
+    require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
+            and not output.is_relative_to(root), 'save outside the trial')
+    record = stage_record(root, stage, child_blue)
+    raw = canonical(record) + b'\n'
+    retained(output, raw)
+    return dict(stage=stage, sha256=sha(raw), signingAuthorized=False, qualification=False)
+
+
+def replay_stage(root, raw, trusted_digest, expected):
+    require(sha(raw) == trusted_digest, 'checkpoint differs from independent digest')
+    record = progress.decode(raw)
+    require(record['version'] == BUNDLE and record['checkpoint']['stage'] == expected
+            and expected in STAGES, 'different stage or checkpoint version')
+    blue = None if expected == 'JointReady' else record['checkpoint']['accepted']['blue']
+    current = stage_record(root, expected, blue)
+    require(canonical(current) + b'\n' == raw, 'changed worker, execution or receipt prefix')
+    return current['checkpoint']
 
 
 def recheck(root, raw, trusted_digest, *, check_worker=False):
@@ -148,14 +181,21 @@ def main():
     parser.add_argument('--sha256')
     parser.add_argument('--check-worker', action='store_true',
                         help='also reconcile this single paid stage against its saved worker file')
+    parser.add_argument('--save', type=Path, help='persist a single-Job stage outside the session')
+    parser.add_argument('--expect-stage', choices=STAGES, help='recheck a saved single-Job stage and worker')
     args = parser.parse_args()
     if args.recheck:
         require(args.child_blue is None and re.fullmatch('[0-9a-f]{64}',args.sha256 or ''),
                 'recheck needs an independent checkpoint hash')
-        data = recheck(args.session, progress.read(args.recheck,private=True),args.sha256,check_worker=args.check_worker)
+        require(args.save is None and not (args.expect_stage and args.check_worker), 'ambiguous verification')
+        raw = progress.read(args.recheck, private=True)
+        data = (replay_stage(args.session, raw, args.sha256, args.expect_stage) if args.expect_stage
+                else recheck(args.session, raw, args.sha256, check_worker=args.check_worker))
     else:
         require(args.sha256 is None and not args.check_worker, 'use --sha256 and --check-worker with --recheck')
-        data = snapshot(args.session,args.stage,args.child_blue)
+        require(args.expect_stage is None, 'use --expect-stage with --recheck')
+        data = (save_stage(args.session, args.stage, args.child_blue, args.save) if args.save
+                else snapshot(args.session, args.stage, args.child_blue))
     sys.stdout.buffer.write(canonical(data)+b'\n')
 
 

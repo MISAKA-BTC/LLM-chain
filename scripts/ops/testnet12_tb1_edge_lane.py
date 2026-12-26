@@ -79,14 +79,16 @@ class Lane:
         if not self.stages or self.stages[-1]['kind']!='model':
             return True
         cut=self.stages[-1]['accepted']
-        require(point['blue']>=cut['blue'],'rewound model acceptance')
-        if point['blue']==cut['blue']:
-            require(point['sink']==cut['sink'],'replaced model acceptance')
-            return False
-        # The driver walks every selected child, including busy TB1 steps.
-        if point['blue']==cut['blue']+1:
-            require(point['parent']==cut['sink'],'detached model acceptance')
-        return True
+        previous = self.review_point
+        # A Blue jump is still one edge. Follow every observed parent even
+        # when another duty occupies the first child after model acceptance.
+        if point['sink'] == previous['sink']:
+            require(point['blue'] == previous['blue'], 'changed selected score')
+        else:
+            require(point['blue'] > previous['blue'] and point['parent'] == previous['sink']
+                    and point['sink'] != cut['sink'], 'detached model acceptance')
+            self.review_point = dict(blue=point['blue'], sink=point['sink'])
+        return point['sink'] != cut['sink']
 
     def arm(self,point,bundle):
         require(not self.sealed and self.active is None and len(self.stages)<len(self.steps),'repeated setup')
@@ -183,6 +185,7 @@ class Lane:
                 self.outputs[purpose]=f'{tid}:0'
         if a['kind']=='model':
             a['accepted']=dict(blue=point['blue'],sink=point['sink'])
+            self.review_point = a['accepted']
         self.stages.append(a)
         self.active=None
         self.sealed=False

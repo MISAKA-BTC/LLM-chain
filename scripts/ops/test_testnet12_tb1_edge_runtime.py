@@ -81,6 +81,29 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'changed PANEL'):
             pace.before(rounds,row,True,Mock(),time.monotonic()+200)
 
+    def test_selected_opening_anchors_allowance_without_a_panel_blue(self):
+        pace = rt.ExchangePace()
+        pace.generation = 1
+        row = dict(blue=1100, sink='11'*64)
+        duty = dict(generation=2, assignment='22'*64)
+        rounds = SimpleNamespace(point=row, opening_child=row['sink'], generation=duty,
+                                 predecessor=None, fleet=SimpleNamespace(edge_current=duty))
+        with patch.object(rt.time, 'monotonic', return_value=10):
+            pace.before(rounds,row,None,Mock(),200)
+        self.assertEqual(pace.opening_limit(2),90)
+        row.update(blue=1700,sink='33'*64)
+        with patch.object(rt.time,'monotonic',return_value=55):
+            pace.before(rounds,row,None,Mock(),200)
+        self.assertEqual(pace.opening_limit(2),90)
+        rounds.opening_child = '44'*64
+        row['blue'] += 1
+        with self.assertRaisesRegex(ValueError,'changed or expired'):
+            pace.before(rounds,row,None,Mock(),200)
+        rounds.fleet.edge_current = None
+        row['blue'] += 1
+        with self.assertRaisesRegex(ValueError,'lost selected'):
+            pace.before(rounds,row,None,Mock(),200)
+
     def test_runtime_order(self):
         events = []
         observed = dict(peers=list(range(8)),origin=1,initial={})

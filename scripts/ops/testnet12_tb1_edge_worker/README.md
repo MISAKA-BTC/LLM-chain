@@ -140,3 +140,25 @@ children. It recomputes the acceptance batches from the retained bodies.
 It reads no later stage. A successful check emits the original checkpoint
 unchanged. Use the observer-only mode for Joint Ready. A receipt check does
 not perform inference or establish payment.
+
+### Preserve one stage for a targeted regression
+
+For a private single Job, identify the actual accepting child from the selected
+view and the worker's child hash. Use that child's observed Blue as a file index.
+Do not add one to the inclusion score. Keep the destination outside the session.
+
+```sh
+python3 -B scripts/ops/testnet12_tb1_first_checkpoint.py "$SESSION" \
+  --stage PANEL --child-blue "$ACCEPTING_BLUE" --save "$PANEL_BUNDLE"
+python3 -B scripts/ops/testnet12_tb1_first_checkpoint.py "$SESSION" \
+  --recheck "$PANEL_BUNDLE" --expect-stage PANEL --sha256 "$TRUSTED_BUNDLE_SHA256"
+```
+
+Retain the SHA256 printed by the first command independently. The bundle
+binds the observer inputs and the exact worker record. JointReady omits
+`--child-blue` and has no paid worker record. Select the last accepted stage
+before the fault. Recheck the affected stage once its own receipt exists.
+If the worker did not finish, replaying its predecessor only confirms the
+inputs. Do not count a stored receipt as a fresh run, a current canonical
+block, an approval to sign again, or a public result. Use the separate
+continuity trial for handover evidence.

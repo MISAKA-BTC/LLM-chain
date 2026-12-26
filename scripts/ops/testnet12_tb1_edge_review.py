@@ -97,8 +97,10 @@ def compare_openings(trace, rates, origins, *, respect_busy, occupied_indices=No
     """
     from collections import Counter
     from testnet12_tb1_cut_bodies import intake
+    from testnet12_tb1_carrier_screen import screen
 
     counts = {name: Counter() for name in ("EXEC", "PANEL", "ROLE", "paidTiming")}
+    shared = Counter()
     require(type(respect_busy) is bool and origins and len(set(origins)) == len(origins), "bad comparison")
     if occupied_indices is not None:
         require(respect_busy and type(occupied_indices) in (set, frozenset)
@@ -111,13 +113,21 @@ def compare_openings(trace, rates, origins, *, respect_busy, occupied_indices=No
         if occupied_indices is not None:
             busy = {n for n in range(len(rows)) if i+n in occupied_indices}
         base = rows[0][2]
-        plan = {}
+        plan, positions, windows, role_phases = {}, {}, {}, []
         for name, begin, lo, hi in (("PANEL",36,144,152), ("EXEC",135,136,143), ("ROLE",287,284,316)):
             lane = Lane(begin, (48,16,16,16), base+lo-2, base+lo, base+hi, 800)
+            if name == "ROLE":
+                start = begin + 1
+                for width, rate, records in zip(lane.phase_edges, rates[name], LOADS["independentMaxima"], strict=True):
+                    require(type(rate) is int and rate > 0, "invalid ROLE rate")
+                    role_phases.append((start, start+width, (records+rate-1)//rate))
+                    start += width
             test = project(rows, rows[0][0], lane, rates[name], busy=busy)
             counts[name][test["status"]] += 1
             if test["status"] == "timingOnly":
                 edges = test["phaseEdges"] + [test["freezeEdge"]]
+                positions[name] = edges
+                windows[name] = (base+lo, base+hi)
                 plan[name] = dict(vssAndFreezeBlue=[rows[j][1]-rows[0][1] for j in edges],
                                   releaseFromDaa=lo, deadlineExclusiveDaa=hi)
         status = "noFreeze"
@@ -125,7 +135,17 @@ def compare_openings(trace, rates, origins, *, respect_busy, occupied_indices=No
             status = intake([x[:4] for x in rows], 0, {}, plan, Counter(), rates, 16,
                             occupied=busy, local_packets=True, fresh_registration=True)
         counts["paidTiming"][status] += 1
-    return dict(origins=len(origins), respectBusy=respect_busy, outcomes=counts, signingAuthorized=False,
+        if status != 'timingOnly':
+            shared[status] += 1
+            continue
+        # Protect ROLE demand even when its future freeze is not yet observable.
+        paid = ("EXEC", "PANEL")
+        report = screen(rows, {k: positions[k] for k in paid}, rates,
+                        {k: windows[k] for k in paid}, occupied=busy,
+                        protected=set(range(role_phases[-1][1], len(rows))), role_phases=role_phases,
+                        final_width=16)
+        shared[report["status"]] += 1
+    return dict(origins=len(origins), respectBusy=respect_busy, outcomes=counts, sharedCarrierScreen=shared, signingAuthorized=False,
                 occupancy="explicitSensitivity" if occupied_indices is not None else
                 ("conservativeHeader" if respect_busy else "ignoreOccupancy"))
 
