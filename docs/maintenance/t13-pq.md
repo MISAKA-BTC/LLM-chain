@@ -373,3 +373,12 @@ python3 -B -m unittest discover -s scripts/ops -p test_t13_owner_notices.py -v
 共通fixtureは `consensus/src/model/stores/isolated_recovery_v2/notice.json`。Pythonで12件合格。旧ファイルと別枝の先端、同一hashと異なるDAA、欠落した先端情報を拒否し、ホストと一致する過去の先端には戻れた。合成例では同じ申請をDAA 84から86へ移した場合、実行可能DAAを87から89へ変更し、元期限96とnonce 7を保持した。4プロセス同時実行で通知1件、再起動後0件。24件の申請から空の選択枝に移った場合は24件を逆順に撤回し、再開時は無通知。ファイル欠落・途中切断では前回記録を維持した。Rustの `wallet_snapshot_format` と `paid_owner_window_after_both_seven_seat_decisions` にファイル置換・別枝・未確定バッチ・署名履歴の確認を追加し、試験構成の型検査まで実施した。
 
 未確認事項はRust実行時の一致、実ノードでの履歴再生と最新先端への追従、通知の自動配信、標準ウォレットUI、複数ノード・IBD・障害復旧。試験ホストの呼出しとCLIを実ノードからの自動通知実績に含めない。
+
+### 候補本体と後続の受理時点での原資検査（PQ-I04・PQ-08、型検査まで）
+
+`4ec0d06785`。RFC-0001 §11.6と[復旧票搬送V2](../rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md)の原資条件を対象とした。通常の受付追加と発効は別判定。
+
+- `utxo_validation/bond_declarations.rs` は選択親から既存のGC2順または通常の受理順に各ブロックを読み、DNSのInsertだけを親のコピーに適用する。通常経路の既存の発効点を維持する。後続ブロック取得失敗で途中の集合を返さない。実際の台帳に書くBond変化は引き続き受理済み取引から求める。
+- `verify_expected_utxo_rules_from_body_v1` と `calculate_utxo_state_with_funded_candidates_v1` から隔離構成の `recovery_preflight` を呼ぶ。前者は自身の宣言を含め、後者は各本体の直前までに受理したUTXO差分を使う。入力が市場対象のcoinbaseなら選択親の `ExitGate` を参照し、未確認の報酬を取り除く。通常決済の例外は使わない。
+- 原資の可否は観測用。復旧専用形式の送金を通常の署名省略や通常決済に通さない。実受理点を持たない仮想・生産試行では独立した手数料消費を認めない。収録と受理が異なる操作を既存の直接受理journalへ書き込まない。原資が足りても所有者・支払者・委員の認可と不可分の適用が必要。
+- 追加試験はDNSの重複・下限・読取途中の欠落と、実際の隔離署名試験における第2入力の消費・原資拘束・受理点不在、128件の並列処理境界をまたぐ除外位置の保持。型検査だけでは動作、資源量、実台帳の同一性を判定できない。
