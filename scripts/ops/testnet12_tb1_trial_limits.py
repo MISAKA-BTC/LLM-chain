@@ -12,8 +12,8 @@ def continuity_candidate(driver, scope):
     # Exactly one reviewed two-Job supervisor. Never accept caller
     # supplied commits, arbitrary worktrees, or a scope flag on its own.
     root = Path(__file__).resolve().parents[3]
-    return (scope == 'approved-continuity16-6600-9000'
-            and Path(driver).resolve() == root / 'driver/continuity16/trial.py')
+    return (scope == 'approved-continuity17-8100-11100'
+            and Path(driver).resolve() == root / 'driver/continuity17/trial.py')
 
 
 def successor_windows(continuity):
@@ -25,7 +25,7 @@ def successor_windows(continuity):
 
 def source_commit(driver, scope):
     if continuity_candidate(driver, scope):
-        return '19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9'
+        return 'a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c'
     return 'cada65240507aecae911cebb31ca8ae23443291b'
 
 
@@ -38,7 +38,7 @@ def _profile(driver, scope, *, preflight=False, fresh=False):
         # before starting the single fresh session. No attach or resume.
         if (preflight, fresh) not in ((True, False), (False, True)):
             raise ValueError("continuity trial requires exactly one explicit mode")
-        return 6600, 9000
+        return 8100, 11100
     # Only the reviewed one-shot parent has this exception. Its supervisor
     # separately binds the nonce, original start, source pins and exclusive
     # session path before creating a genesis. Neither flag grants authority.

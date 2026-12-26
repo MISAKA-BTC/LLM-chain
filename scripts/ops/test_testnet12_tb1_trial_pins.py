@@ -69,17 +69,21 @@ class Limits(TestCase):
 
     def test_continuity_pair_has_only_one_reviewed_native_commit(self):
         import testnet12_tb1_trial_limits as limits
-        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity16/trial.py'
-        scope = 'approved-continuity16-6600-9000'
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity17/trial.py'
+        scope = 'approved-continuity17-8100-11100'
         for path, flag in ((parent, None), (parent.with_name("other.py"), scope),
                            (parent, "approved-edge163-6600-9000")):
             self.assertEqual(limits._profile(path, flag), (5400, 7200))
             self.assertEqual(limits.source_commit(path, flag), 'cada65240507aecae911cebb31ca8ae23443291b')
-        self.assertEqual(limits.source_commit(parent, scope), '19aecb932a155d63bcc13cbbb1a4c0b5bcb282e9')
-        self.assertEqual(limits._profile(parent, scope, preflight=True), (6600, 9000))
-        self.assertEqual(limits._profile(parent, scope, fresh=True), (6600, 9000))
+        self.assertEqual(limits.source_commit(parent, scope), 'a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c')
+        self.assertEqual(limits._profile(parent, scope, preflight=True), (8100, 11100))
+        self.assertEqual(limits._profile(parent, scope, fresh=True), (8100, 11100))
         self.assertEqual(limits._profile(parent.with_name('copy.py'), scope, fresh=True), (5400, 7200))
         self.assertEqual(limits._profile(parent, None, fresh=True), (5400, 7200))
+        old = parent.parents[1] / 'continuity16/trial.py'
+        for path, legacy in ((parent, 'approved-continuity16-6600-9000'), (old, scope), (old, 'approved-continuity16-6600-9000')):
+            self.assertFalse(limits.continuity_candidate(path, legacy))
+            self.assertEqual(limits._profile(path, legacy, fresh=True), (5400, 7200))
         for flag in (True, False):
             with self.assertRaisesRegex(ValueError, "exactly one explicit mode"):
                 limits._profile(parent, scope, preflight=flag, fresh=flag)
@@ -87,8 +91,8 @@ class Limits(TestCase):
     def test_continuity_calendar_only_moves_successor_panel_opening(self):
         import json
         import testnet12_tb1_trial_limits as limits
-        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity16/trial.py'
-        scope = 'approved-continuity16-6600-9000'
+        parent = Path(limits.__file__).resolve().parents[3] / 'driver/continuity17/trial.py'
+        scope = 'approved-continuity17-8100-11100'
         folder = Path(limits.__file__).parent / 'testnet12_tb1_edge_worker'
         old = json.loads((folder / 'trial.json').read_bytes())
         new = json.loads((folder / 'trial-continuity.json').read_bytes())
