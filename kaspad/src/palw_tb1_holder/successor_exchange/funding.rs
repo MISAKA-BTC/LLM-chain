@@ -1423,6 +1423,11 @@ impl Exchange {
         close_row: Option<usize>,
     ) -> io::Result<Option<(Hash64, u64, Transaction)>> {
         let fees = self.fees.as_ref().ok_or_else(|| invalid("fee authority disappeared"))?;
+        // A resident-only mandate has already had its independent turn.
+        // No named row can consume another full historical edge projection.
+        if fees.rows.is_empty() && close_row.is_none() {
+            return Ok(None);
+        }
         let head = native.get_header(tip).map_err(io::Error::other)?;
         let common_active = config.params.palw_tb1_common_roles_active_at(head.daa_score);
         let gc2_active = config.params.isolated_gc2_profile_at(head.daa_score).is_some();

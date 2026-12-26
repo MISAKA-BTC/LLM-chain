@@ -7,7 +7,7 @@
 // One local sponsor per ROLE control. The signature quorum still comes
 // from the full committee. Only the fee is assigned to this seat.
 pub(super) fn role_sponsor(epoch: u64, stage: usize, seat: usize) -> bool {
-    stage < 4 && epoch.checked_sub(1).is_some_and(|n| seat == ((n % 4) as usize + stage) % 4)
+    super::super::super::role_route::collector(epoch, stage) == Some(seat)
 }
 
 pub(super) fn scheduled(

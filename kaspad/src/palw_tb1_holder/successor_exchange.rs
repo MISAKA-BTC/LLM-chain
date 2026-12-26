@@ -17,6 +17,7 @@ mod successor_scope;
 mod duty_keys;
 mod schedule;
 mod release_packets;
+mod role_route;
 mod handover_votes;
 mod timing;
 
@@ -228,6 +229,15 @@ fn initial_handover_opening(root: &Path, generation: u64) -> io::Result<Option<[
         return Ok(None);
     }
     handover_votes::read_record(&root.join("initial-successor-schedule.borsh"))
+}
+
+// Claim exactly the already accepted current-cohort share. Other headers
+// still belong to their original handler and consume the same ingress turn.
+fn take_early_release<S>(incoming: &mut Option<(S, [u8; 4])>) -> Option<S> {
+    if incoming.as_ref().is_some_and(|(_, tag)| tag == release_packets::TAG) {
+        return incoming.take().map(|(stream, _)| stream);
+    }
+    None
 }
 
 impl Exchange {
@@ -523,6 +533,18 @@ impl Exchange {
         Ok(closes)
     }
 
+    fn current_closes(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        selected_edges: bool,
+    ) -> io::Result<[Option<release_packets::Close>; 3]> {
+        if selected_edges && !epoch.has_selected_joint() {
+            Ok([None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?])
+        } else {
+            self.relay_closes(native, tip, epoch, false)
+        }
+    }
+
     fn serve_mining_requests(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor)
             else { return Ok(()) };
@@ -617,7 +639,7 @@ impl Exchange {
             }
             _ => return Ok(()),
         };
-        let freeze = self.freeze_exchange.poll(&self.root, view, id, seat, &peers, &epoch.keys, true,
+        let freeze = self.freeze_exchange.poll(&self.root, view, id, epoch.epoch_number, seat, &peers, &epoch.keys, true,
             |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
         let closes = self.relay_closes(native, view.0, &epoch, true)?;
         let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes);
@@ -900,6 +922,15 @@ impl Exchange {
         if resumed {
             for history in &mut self.transfer_history { history.interrupted = true; }
         }
+        // The early socket deadline started before selected history replay.
+        // Verify and retain the peer's share on this authenticated view before
+        // a local ballot, Ready review or outbound attempt can lose that view.
+        // A bad peer must not cancel local work. Reopen the gates independently
+        // for outbound traffic; the receive outcome conveys no signing authority.
+        let early_release = take_early_release(&mut incoming).map(|mut stream| {
+            let closes = self.current_closes(native, tip, epoch, exchange.is_some())?;
+            release_packets::receive(&mut stream, &self.root, native, (tip, status.epoch), epoch, slot, false, &closes)
+        });
         let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
         let current = || handover_votes::current(native, tip, status.epoch);
         let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
@@ -995,7 +1026,7 @@ impl Exchange {
         }
         PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
+        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, epoch.epoch_number, slot, &peers, &epoch.keys, false, check_round);
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot
             && let Some((parent, import, generation)) = self.last_ballot_tip
@@ -1005,12 +1036,12 @@ impl Exchange {
             result = result.and(timing::timed("handover_vote_exchange_us", ||
                 self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
         }
-        let closes = if exchange.is_some() && !epoch.has_selected_joint() {
-            [None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?]
-        } else {
-            self.relay_closes(native, tip, epoch, false)?
-        };
+        let closes = self.current_closes(native, tip, epoch, exchange.is_some())?;
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
+        if let Some(received) = early_release {
+            // The early peer already used this poll's sole exchange slot.
+            return result.and(received);
+        }
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
         let mut socket = None;
@@ -1295,6 +1326,18 @@ pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::retai
 mod common_peer_tests {
     use super::*;
     use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
+
+    #[test]
+    fn early_release_consumes_one_current_share_and_never_steals_another_route() {
+        let mut incoming = Some((7, *release_packets::TAG));
+        assert_eq!(take_early_release(&mut incoming), Some(7));
+        assert_eq!(take_early_release(&mut incoming), None);
+        for tag in [*release_packets::ORIGINAL_TAG, *freeze_votes::TAG, *handover_votes::TAG, [2, 0, 1, 3]] {
+            incoming = Some((9, tag));
+            assert_eq!(take_early_release(&mut incoming), None);
+            assert_eq!(incoming, Some((9, tag)));
+        }
+    }
 
     #[test]
     fn isolated_relay_rechecks_the_candidate_even_on_the_same_selected_parent() {

@@ -98,9 +98,20 @@ pub(super) fn receive(
 #[derive(Default)]
 pub(super) struct Exchange {
     next: usize,
+    role_source: Option<(Hash64, Hash64)>,
     last_send: Option<Instant>,
 }
 impl Exchange {
+    fn observe_role_source(&mut self, assignment: Hash64, close: Hash64) {
+        let source = (assignment, close);
+        if self.role_source != Some(source) {
+            self.role_source = Some(source);
+            // Never inherit the prior assignment's partially traversed ROLE
+            // cycle. Preserve the outstanding EXEC/PANEL turn and rate limit.
+            self.next = self.next.min(8);
+        }
+    }
+
     pub fn poll(
         &mut self,
         root: &Path,
@@ -116,10 +127,13 @@ impl Exchange {
             return Ok(());
         }
         let dir = directory(root, epoch.assignment);
+        if !original_mining && let Some(close) = closes[RecoveryPurpose::Role.ordinal() as usize] {
+            self.observe_role_source(epoch.assignment, close.block);
+        }
         let routes = if original_mining { 8 } else { 12 };
         for offset in 0..routes {
             let index = (self.next + offset) % routes;
-            let peer = index % 4;
+            let peer = super::role_route::peer(index, epoch.epoch_number, 2);
             if peer == seat {
                 continue;
             }
@@ -313,6 +327,26 @@ pub(super) fn reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_role_resets_only_its_own_partial_turn() {
+        let a = Hash64::from_u64_word(1);
+        let b = Hash64::from_u64_word(2);
+        let c = Hash64::from_u64_word(3);
+        let sent = Some(Instant::now());
+        let mut relay = Exchange { next: 10, last_send: sent, ..Exchange::default() };
+        relay.observe_role_source(a, b);
+        assert_eq!(relay.next, 8);
+        relay.next = 11;
+        relay.observe_role_source(a, b);
+        assert_eq!(relay.next, 11);
+        relay.observe_role_source(a, c);
+        assert_eq!(relay.next, 8);
+        relay.next = 5;
+        relay.observe_role_source(b, c);
+        assert_eq!(relay.next, 5);
+        assert_eq!(relay.last_send, sent);
+    }
 
     #[test]
     fn damaged_fourth_share_does_not_block_three_candidates_or_replace_a_pinned_seat() {

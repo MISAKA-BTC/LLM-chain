@@ -90,6 +90,7 @@ impl Exchange {
         root: &Path,
         view: (Hash64, u64),
         assignment: Hash64,
+        epoch_number: u64,
         seat: usize,
         peers: &[SocketAddr; 4],
         keys: &[[u8; 2592]; 4],
@@ -105,12 +106,12 @@ impl Exchange {
             let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
             let purpose = RecoveryPurpose::ORDERED[route / 4];
             let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
-                .filter(|b| b.view == view && route % 4 != seat)?;
+                .filter(|b| b.view == view && super::role_route::peer(route, epoch_number, 1) != seat)?;
             Some((route, ballot))
         });
         let Some((route, ballot)) = next else { return Ok(()) };
         self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
-        let peer = route % 4;
+        let peer = super::role_route::peer(route, epoch_number, 1);
         let directory = ballot.directory(root);
         let current = || check(ballot.statement.purpose);
         let quorum = ballot.collect(&directory, keys, &current);
