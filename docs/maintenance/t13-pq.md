@@ -21,7 +21,7 @@
 | ID | 観測入口と部分試験 | 完了に必要な差分 |
 |---|---|---|
 | PQ-01 | Fの check_candidate_parent・prepare_step と C/pq_accounts/native.rs | RPC、mempool、P2P、block、merge-setで旧EC取引の新規拒否と境界前の再生 |
-| PQ-02 | A/account.rs の enroll・rotate。consensus/core/tests/pq_policy_lifecycle.rs | 実UTXOとEVMで別owner、nonce再利用、旧鍵、世代競合を拒否 |
+| PQ-02 | A/account.rs の enroll・rotate、consensus/core/tests/pq_policy_lifecycle.rs、下記の隔離4台での登録・更新 | 実UTXOとEVMで別owner、nonce再利用、旧鍵、世代競合を拒否 |
 | PQ-03 | consensus/core/tests/pq_mad2_auth.rs と A/governance_draft/transport.rs の4席・7席 | モデル決定と暗号決定を分けて各定足数未満、重複・矛盾票の永続状態を確認 |
 | PQ-04 | A/governance_draft/tests.rs の same_seat_and_message_for_both_signatures_and_separate_emergency_decisions | 別chain・別rosterとモデル票を正規暗号決議へ転用できないこと |
 | PQ-05 | A/governance_draft.rs の check_indices、R の isolated_witness_rejects_partial_oversized_unknown_and_mixed_frames | 全codecの長さ上限、改変descriptor、未配布方式、代替受付なし |
@@ -78,8 +78,32 @@ cargo --config 'profile.test.package.fips205.opt-level=3' --config 'profile.test
 | 130 | 64 | 65 | 4/4 |
 | 131 | 65 | 65 | 4/4 |
 
-最終ブロックは親DAA 64。採掘停止と全DB再開を経て、親状態、親の状態データのSHA256、9出力の内容と総額が一致。専用時計、1台のheartbeat、起動用RPC復旧を使用した。PQ-14とPQ-16の一部であり、EVM PQは無効。旧資産の移行、実署名による登録・更新の台帳反映、独立復旧、Reorg、両IBD、全経路共通の専用Fenceは別途検証が必要。
+最終ブロックは親DAA 64。採掘停止と全DB再開を経て、親状態、親の状態データのSHA256、9出力の内容と総額が一致。専用時計、1台のheartbeat、起動用RPC復旧を使用した。PQ-14とPQ-16の一部であり、EVM PQは無効。旧資産の移行、独立復旧、Reorg、両IBD、全経路共通の専用Fenceは別途検証が必要。
 
 ### 口座照会の分離
 
 `paid-native-pq-account-v1` は隔離用のNativePqV1を検査してから読む。既存の `paid-pq-account-v1` は従来のFalconプロファイルを要求する。4台の冷間複製で同じ未登録ownerを照会し、選択ブロック・親状態、network、内部アドレス、残高、保留中の権利、DBの同一性を確認した。CLIの登録・更新は共通の二署名済みpacketと手数料検査を使用する。未登録口座の照会、オフライン署名の往復、実台帳での認可は個別に判定する。
+
+
+### Native口座の登録・鍵更新と再起動（PQ-02・14の部分確認）
+
+2026-12-26、隔離devnet-1の同じGenesis。macOS上の4台は別々のArchival DBを使い、1台の専用時計付き採掘で進めた。起点は上のBlue 131。ノードとCLIは `4d1a0bc8e8`、試験は `3fc3c4522b`、読取検査は `e313315cad`。EVM PQは無効。登録・更新の管理署名はML-DSA-87とSLH-DSA-SHAKE-256s。更新では新鍵の所持署名も検証した。
+
+| 操作 | 収録Blue | 受理Blue / DAA | 親状態を確認したBlue | 世代 | 支出の両署名条件 | 手数料 sompi | 釣銭 sompi |
+|---|---:|---:|---:|---:|---|---:|---:|
+| 登録 | 132 | 133 / 66 | 134 | 0 | 任意 | 691,875 | 9,999,308,125 |
+| 更新 | 135 | 136 / 67 | 137 | 1 | 必須 | 1,155,312 | 9,998,152,813 |
+
+- 取引ごとに4台の選択本文、署名を含むハッシュ、受理一覧のroot、親状態と選択後の口座、手数料原資を照合。登録は専用出力41を使い、更新は登録釣銭だけを使用した。元の担保8件と主口座1件の計999,999,920,000,000,000 sompiは内容も一致。
+- 当該試験の通常手数料について、`dns_finality::split_normal_tx_fees` のvalidator 1,000 bps切り捨て、service 0の残額と、観測したworker出力622,688・1,039,781 sompiが一致。残る184,718 sompiの最終分配、成熟、PALW自然受賞はこの観測では判定しない。
+- 時計の進行71回を各4台で記録。採掘担当を停止し採掘なしで再起動、残る3台の自動再接続を確認した。その後3台も再起動し、各段階で口座、受領記録、残高が一致。4台のDB識別子も起点と一致した。ノードが異なるホストで独立に運転されたとの評価はしない。
+- 保存時の親を変えた両操作の再開を拒否。更新後に1台の読取専用CLIで元の2つの管理命令を再検査し、既登録と無効な鍵更新の理由で原資の読込前に拒否した。新たな署名・送信はない。再起動後の旧鍵による実支出、EVMのnonce再利用、ML停止・独立復旧、Reorg・IBDは未確認。
+
+停止済みのローカル記録で再検査する。旧来の試験資金を再使用しない。
+
+```sh
+python3 -B scripts/drills/paid_native_pq_account_readback.py ../db/account02
+python3 -B scripts/drills/paid_native_pq_account_replay.py ../db/account02 --cli ../evidence/wallet01/native/bin/misaka
+```
+
+前者は公開観測記録の整合を検査する。後者は固定CLIで2つの管理命令を再構成し、所有者、署名domain、支出条件、SLH署名、世代、鍵、所持署名、登録署名の転用を変えた12件を理由付きで拒否した。いずれも台帳実行や再送は行わない。
