@@ -1,4 +1,4 @@
-//! Exact FastFinal protocol packets, including randomized inner and outer
+//! Exact paid protocol packets, including randomized inner and outer
 //! liability signatures and funded transaction bytes. Bare intent is a stop.
 use super::Funding;
 use kaspa_consensus_core::Hash64;
@@ -137,6 +137,18 @@ pub(super) fn once(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_original_restart_before_outbox_save_keeps_each_slot_independent() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = |slot: u64| serde_json::json!({"network":1,"registration":2,"slot":slot,"role":"original"});
+        let request = |fee: u64| serde_json::json!({"cycle":null,"claim":9,"certificate":11,"fees":[fee,6,7]});
+        let packet = serde_json::json!({"claim":9,"transactions":["signed-owner","signed-consent","signed-fee"]});
+        once(root.path(), &scope(1), &request(5), || Ok(packet.clone())).unwrap();
+        let other = serde_json::json!({"claim":10,"transactions":["other"]});
+        once(root.path(), &scope(2), &serde_json::json!({"cycle":null,"claim":10,"fees":[8,9,10]}), || Ok(other)).unwrap();
+        assert_eq!(once(root.path(), &scope(1), &request(5), || panic!("must not sign twice")).unwrap(), packet);
+        assert!(once(root.path(), &scope(1), &request(8), || panic!("must not replace the payer")).is_err());
+    }
     #[test]
     fn random_inner_outer_and_funded_bytes_are_replayed_without_signing() {
         let root = tempfile::tempdir().unwrap();

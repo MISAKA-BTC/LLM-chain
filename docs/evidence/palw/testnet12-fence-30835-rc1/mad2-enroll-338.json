@@ -1,0 +1,161 @@
+{
+  "hostChecks": {
+    "checked": "2026-12-18T19:29:11+09:00",
+    "probeSha256": "f8dd8b29a333483603517eb6d6f621746eb7cdeac63f097b28ce86b845fb5711",
+    "samples": [
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          0
+        ],
+        "result": {
+          "elapsedMs": 1559,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe",
+            "blue": 130520,
+            "daa": 31962,
+            "palwCommitment": "fa7c8f51704f89b33c47005a4fca6ed647c60f69e1ef95b7b3cc03108827d021a43799c18ea720bc16f7ba0dbe50345bf5dcd39a1497a96c4cbe2475785572b9",
+            "parent": "4f061cae33446188b2c079d24861ba8f944a86155b1a60bf7eef7e41f83658dde931a87aafd950129ff1ecffb7c03cf9dcfd38ec0607280e6bc610ecae77ad8e",
+            "parentDaa": 31961,
+            "utxoCommitment": "e15fd6636808b67432c34e875bdc1d21a3280caea7cb7b9200b449e1d52dc461e04010b987810c83478db87149eb8599b48677afa1052ac18e29756e2cdd0c28"
+          },
+          "virtual": 31962
+        },
+        "sameService": true,
+        "slot": 0,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "result": {
+          "elapsedMs": 670,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe",
+            "blue": 130520,
+            "daa": 31962,
+            "palwCommitment": "fa7c8f51704f89b33c47005a4fca6ed647c60f69e1ef95b7b3cc03108827d021a43799c18ea720bc16f7ba0dbe50345bf5dcd39a1497a96c4cbe2475785572b9",
+            "parent": "4f061cae33446188b2c079d24861ba8f944a86155b1a60bf7eef7e41f83658dde931a87aafd950129ff1ecffb7c03cf9dcfd38ec0607280e6bc610ecae77ad8e",
+            "parentDaa": 31961,
+            "utxoCommitment": "e15fd6636808b67432c34e875bdc1d21a3280caea7cb7b9200b449e1d52dc461e04010b987810c83478db87149eb8599b48677afa1052ac18e29756e2cdd0c28"
+          },
+          "virtual": 31962
+        },
+        "sameService": true,
+        "slot": 2,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          1
+        ],
+        "result": null,
+        "sameService": true,
+        "slot": 1,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [],
+        "result": {
+          "elapsedMs": 1310,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe",
+            "blue": 130520,
+            "daa": 31962,
+            "palwCommitment": "fa7c8f51704f89b33c47005a4fca6ed647c60f69e1ef95b7b3cc03108827d021a43799c18ea720bc16f7ba0dbe50345bf5dcd39a1497a96c4cbe2475785572b9",
+            "parent": "4f061cae33446188b2c079d24861ba8f944a86155b1a60bf7eef7e41f83658dde931a87aafd950129ff1ecffb7c03cf9dcfd38ec0607280e6bc610ecae77ad8e",
+            "parentDaa": 31961,
+            "utxoCommitment": "e15fd6636808b67432c34e875bdc1d21a3280caea7cb7b9200b449e1d52dc461e04010b987810c83478db87149eb8599b48677afa1052ac18e29756e2cdd0c28"
+          },
+          "virtual": 31962
+        },
+        "sameService": true,
+        "slot": 3,
+        "watchRunning": true
+      }
+    ]
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "isolated": "Synthetic owner keys, simulated RPC, issuer replies and heartbeat. Four reviews before four consents. One fee request and one mailbox installation. Rejected changed service between reservation and handoff, missing template, prior fee intent and repeated attempt. No block acceptance tested.",
+  "ledger": {
+    "authorization": 0,
+    "block": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe",
+    "checked": "2026-12-18T19:29:45+09:00",
+    "committee": null,
+    "daa": 31962,
+    "ledgerBindingPresent": true,
+    "ledgerFirstAttempt": false,
+    "match": {
+      "checkedSeats": 4,
+      "consentVerified": false,
+      "distinctPublicKeys": 16,
+      "enrollmentVerified": false,
+      "manifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "ownerHosts": 3,
+      "votesVerified": false
+    },
+    "matched": 3,
+    "models": 7,
+    "rosterReadOnlyReferenceDaa": 31885,
+    "unchanged": true,
+    "voting": 0
+  },
+  "macTests": 300,
+  "network": "testnet-12",
+  "operations": "6e1527e056dca39d35ecde5380f8528e8b9efab6",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Read-only ordinary service, seat file metadata, live bonds and existing public key fingerprints. 31885 is an old roster comparison parameter only. No public signatures, transfers, enrollment, votes or deployment.",
+  "watch": {
+    "checked": "2026-12-18T19:29:14+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31962,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe"
+      },
+      {
+        "daa": 31962,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31962,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "b2ff41f970683522ccc8355c9c5dbcdff1472472b395e843ccca5bc360f1ca426de766e3961b0b938516a71f24f88c0187b7329a0a2fd61313f07884f36afffe"
+      }
+    ]
+  }
+}

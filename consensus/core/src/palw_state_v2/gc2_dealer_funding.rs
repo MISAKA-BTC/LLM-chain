@@ -495,6 +495,7 @@ pub(super) fn fold_dealer_funding(
         { return Err(invalid); }
         builder.write_kernel_row_encoded_v1(TABLE, &row_key(consent::AUTHORIZATION_KEY, authorization.reservation), Some(authorization))?;
     }
+    bmr1::qf1::bind_service(builder, funding.capacity.reservation, point.daa_score)?;
     super::gc2_dealer_economic::bind_original_dealer_lots(builder, &funding.record)?;
     builder.write_kernel_row_encoded_v1(
         TABLE,

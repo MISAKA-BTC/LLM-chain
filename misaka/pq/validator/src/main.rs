@@ -5,7 +5,7 @@ use kaspa_consensus_core::config::params::Params;
 use kaspa_consensus_core::mass::MassCalculator;
 use kaspa_consensus_core::network::{EndpointKind, NetworkId, NetworkType};
 use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
-use kaspa_core::{info, warn};
+use kaspa_core::info;
 use kaspa_pq_validator_core::{VALIDATOR_SEED_LEN, ValidatorKey, is_spendable, load_validator_seed, parse_stake_bond_ref};
 use kaspa_rpc_core::{GetStakeBondRequest, RpcTransaction, api::rpc::RpcApi};
 use kaspa_wrpc_client::{
@@ -31,9 +31,6 @@ enum Command {
     /// Begin unbonding a StakeBond: build + submit a signed StakeUnbondRequest for the given
     /// bond outpoint (its locked stake becomes spendable after the unbonding window elapses).
     Unbond(UnbondArgs),
-    /// Load generator: continuously spend mature UTXOs at the funding address into fan-out
-    /// NATIVE transfers, flooding the node's mempool with valid ML-DSA transactions.
-    Spam(SpamArgs),
     /// One-shot headless balance: query the node's `getBalancesByAddresses` for one or more
     /// `misaka:`/`misakatest:` addresses over wRPC and print each balance, then exit (no
     /// interactive wallet needed). The node must run --utxoindex.
@@ -95,36 +92,6 @@ struct UnbondArgs {
 }
 
 #[derive(Parser, Debug)]
-struct SpamArgs {
-    /// Local node wRPC (borsh) endpoint, host:port. The node must run --utxoindex.
-    #[arg(long = "node-wrpc-borsh", visible_alias = "node-rpc", env = "KASPA_PQ_NODE_RPC")]
-    node_rpc: Option<String>,
-    /// ML-DSA validator key (32-byte seed, hex) whose funding address holds the coins to spam.
-    /// Mine to its `funding_address` first (e.g. `misaminer --wallet <addr>`).
-    #[arg(long, env = "KASPA_PQ_VALIDATOR_KEY")]
-    validator_key: String,
-    /// Outputs per split tx (fan-out). Each becomes a fresh spendable UTXO, so a chain of these
-    /// grows the UTXO set and the tx rate. 2-4 is a good sustained load.
-    #[arg(long, default_value_t = 3)]
-    fanout: usize,
-    /// Flat fee (sompi) per tx; must cover the tx's mass at the relay rate.
-    #[arg(long, default_value_t = 50_000)]
-    fee: u64,
-    /// Max txs to submit per round (per UTXO-set scan).
-    #[arg(long, default_value_t = 300)]
-    max_per_round: usize,
-    /// Milliseconds to sleep between rounds.
-    #[arg(long, default_value_t = 200)]
-    interval_ms: u64,
-    /// Skip UTXOs smaller than this (sompi) — keeps splits above the dust floor.
-    #[arg(long, default_value_t = 1_000_000)]
-    min_utxo: u64,
-    /// Expected node network id; refuse on mismatch.
-    #[arg(long, visible_alias = "network-id", env = "KASPA_PQ_NETWORK")]
-    network: Option<String>,
-}
-
-#[derive(Parser, Debug)]
 struct BalanceArgs {
     /// Node wRPC (borsh) endpoint, host:port. The node must run --utxoindex.
     #[arg(long = "node-wrpc-borsh", visible_alias = "node-rpc", env = "KASPA_PQ_NODE_RPC")]
@@ -146,10 +113,6 @@ async fn main() -> ExitCode {
         Command::Unbond(args) => {
             kaspa_core::log::init_logger(None, "info");
             unbond(args).await
-        }
-        Command::Spam(args) => {
-            kaspa_core::log::init_logger(None, "info");
-            spam(args).await
         }
         Command::Balance(args) => {
             kaspa_core::log::init_logger(None, "info");
@@ -321,66 +284,6 @@ async fn unbond(args: UnbondArgs) -> Result<(), String> {
     println!("(once accepted the bond enters Unbonding; its locked stake is spendable after unbonding_period_blocks more blocks)");
     let _ = client.disconnect().await;
     Ok(())
-}
-
-/// Load generator (devnet stress): continuously scan mature UTXOs at the key's funding address
-/// and spend each into a fan-out NATIVE transfer back to self, flooding the node's mempool with
-/// valid ML-DSA transactions. Each fan-out output becomes a fresh spendable UTXO, so the UTXO
-/// set (and the tx rate) grows until the mempool saturates. Submit errors (mempool full, already
-/// spent, orphan) are expected under load and ignored. Runs until killed.
-async fn spam(args: SpamArgs) -> Result<(), String> {
-    let key = ValidatorKey::from_seed(load_validator_seed(&args.validator_key)?);
-    let client = connect(&resolve_node_rpc(&args.network, &args.node_rpc)).await?;
-    let server = client.get_server_info().await.map_err(|e| format!("getServerInfo failed: {e}"))?;
-    let node_network = server.network_id.to_string();
-    if let Some(expected) = args.network.as_deref()
-        && node_network != expected
-    {
-        return Err(format!("network mismatch: node is '{node_network}' but --network is '{expected}'"));
-    }
-    let prefix = prefix_for(server.network_id.network_type);
-    let funding_addr = key.funding_address(prefix);
-    let params = Params::from(server.network_id);
-    // The EFFECTIVE spend maturity (floor ∨ ADR-0018 settlement) — the floor alone selects
-    // coinbases the node refuses (issue #81).
-    let coinbase_maturity = params.coinbase_spend_maturity();
-    let storage_mass_parameter = params.storage_mass_parameter;
-    info!(
-        "[{VALIDATOR}] SPAM: flooding {node_network} from {funding_addr} (fanout={}, fee={}, interval={}ms). Fund it via `misaminer --wallet {funding_addr}`.",
-        args.fanout, args.fee, args.interval_ms
-    );
-
-    let mut total: u64 = 0;
-    loop {
-        let virtual_daa = client.get_server_info().await.map(|s| s.virtual_daa_score).unwrap_or(0);
-        let spendable =
-            match top_mature_funding_paged(&client, &funding_addr, virtual_daa, coinbase_maturity, args.max_per_round, None).await {
-                Ok((u, _)) => u,
-                Err(e) => {
-                    warn!("[{VALIDATOR}] SPAM: getUtxosByAddressPage failed: {e}");
-                    tokio::time::sleep(Duration::from_millis(args.interval_ms)).await;
-                    continue;
-                }
-            };
-
-        let mut round = 0u64;
-        for e in spendable.into_iter().filter(|e| e.entry.amount >= args.min_utxo).take(args.max_per_round) {
-            let funding_outpoint = e.outpoint;
-            let funding_entry = e.entry;
-            let Ok(tx) = key.build_funded_split_tx(funding_outpoint, &funding_entry, args.fee, args.fanout, storage_mass_parameter)
-            else {
-                continue;
-            };
-            if client.submit_transaction(RpcTransaction::from(&tx), false).await.is_ok() {
-                round += 1;
-                total += 1;
-            }
-        }
-        if round > 0 {
-            info!("[{VALIDATOR}] SPAM: +{round} txs this round (total {total}, vDAA {virtual_daa})");
-        }
-        tokio::time::sleep(Duration::from_millis(args.interval_ms)).await;
-    }
 }
 
 /// kaspa-pq: one-shot headless balance. Resolves each address, queries the node's
@@ -581,6 +484,17 @@ fn parse_prefix(s: &str) -> Result<Prefix, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn validator_cli_preserves_recovery_commands_without_load_generation() {
+        use clap::{CommandFactory, Parser};
+
+        let command = super::Cli::command();
+        for name in ["keygen", "status", "unbond", "balance"] {
+            assert!(command.find_subcommand(name).is_some(), "{name}");
+        }
+        assert!(super::Cli::try_parse_from(["kaspa-pq-validator", "spam"]).is_err());
+    }
+
     use super::*;
     #[test]
     fn parse_prefix_known_and_unknown() {

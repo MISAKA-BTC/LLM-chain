@@ -207,7 +207,6 @@ impl HandleRelayInvsFlow {
                 );
                 if self.ctx.claim_ibd_summary_request(self.router.key()) {
                     if let Err(e) = self.request_ibd_candidate_summary().await {
-                        self.ctx.note_ibd_summary_failure(self.router.key());
                         record_stage(
                             RecoveryStage::Rejected,
                             None,
@@ -347,6 +346,7 @@ impl HandleRelayInvsFlow {
                 continue;
             }
 
+            let heartbeat_trace = crate::heartbeat_trace::Trace::begin(&session, &block);
             let BlockValidationFutures { block_task, mut virtual_state_task } = session.validate_and_insert_block(block.clone());
 
             let ancestor_batch = match block_task.await {
@@ -432,6 +432,9 @@ impl HandleRelayInvsFlow {
                     .await;
             }
 
+            if let Some(trace) = heartbeat_trace {
+                trace.finish("relay", broadcast, &session);
+            }
             // We spawn post-processing as a separate task so that this loop
             // can continue processing the following relay blocks
             let ctx = self.ctx.clone();
@@ -512,7 +515,6 @@ impl HandleRelayInvsFlow {
         if self.ctx.claim_ibd_summary_request(self.router.key())
             && let Err(e) = self.request_ibd_candidate_summary().await
         {
-            self.ctx.note_ibd_summary_failure(self.router.key());
             record_stage(
                 RecoveryStage::Rejected,
                 None,
@@ -532,6 +534,18 @@ impl HandleRelayInvsFlow {
     /// be asked again after the cooldown. Failing to learn about a chain must never take down a
     /// connection — that would make the coordinator itself an attack surface.
     async fn request_ibd_candidate_summary(&mut self) -> Result<(), ProtocolError> {
+        let result = self.exchange_ibd_candidate_summary().await;
+        // A refused enqueue keeps the provisional per-peer cooldown. Nothing
+        // reached the peer, so do not grow its failure backoff.
+        if let Err(error) = &result
+            && !matches!(error, ProtocolError::LocalTransportCapacityUnavailable(_))
+        {
+            self.ctx.note_ibd_summary_failure(self.router.key());
+        }
+        result
+    }
+
+    async fn exchange_ibd_candidate_summary(&mut self) -> Result<(), ProtocolError> {
         record_stage(
             RecoveryStage::SummaryRequested,
             None,
@@ -549,9 +563,9 @@ impl HandleRelayInvsFlow {
         // Which is precisely what the recovery trace showed: SummaryRequested=8, SummaryReceived=0,
         // and not one rejection. Requests going out, nothing coming back, and no error to explain
         // it — the signature of a reply with nowhere to go.
-        self.router
-            .enqueue(make_request!(Payload::RequestIbdCandidateSummary, RequestIbdCandidateSummaryMessage {}, self.summary_route.id()))
-            .await?;
+        let request =
+            make_request!(Payload::RequestIbdCandidateSummary, RequestIbdCandidateSummaryMessage {}, self.summary_route.id());
+        crate::v7::control_admission::enqueue(|| self.router.enqueue(request.clone())).await?;
         let msg = dequeue_with_timeout!(self.summary_route, Payload::IbdCandidateSummary, IBD_CANDIDATE_SUMMARY_TIMEOUT)?;
         let summary: IbdCandidateSummary = Versioned(self.header_format, msg).try_into()?;
 

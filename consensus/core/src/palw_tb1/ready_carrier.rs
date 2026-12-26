@@ -100,6 +100,21 @@ pub fn verify_successor_ready<'a>(
         |slot| receipt.holders.get(slot).map(|h| &h.key))
 }
 
+/// Identify the release record of an already checked local common Ready.
+/// Decoding alone authenticates neither a signature nor a selected VSS end.
+pub fn common_ready_custody_target(
+    payload: &[u8], assignment: crate::Hash64, holder: usize,
+) -> Option<(crate::Hash64, usize, Tb1VssEnd)> {
+    let row = decode(payload, 0, COMMON_READY_TAG, SIGNATURE_BYTES)?;
+    if holder >= 4 || row.holder_slot != holder || row.dealer_slot >= 4 {
+        return None;
+    }
+    let round = super::rebootstrap::RecoveryPurpose::ORDERED.into_iter()
+        .map(|purpose| super::vss_public::successor_ready::common_round_ref(assignment, purpose))
+        .find(|id| id.as_byte_slice() == row.round_ref)?;
+    Some((round, row.dealer_slot, row.end))
+}
+
 /// Preflight for funding a locally produced packet. Native admission separately
 /// resolves the selected dealer transcript and checks its end at inclusion.
 pub fn check_common_ready_packet_at(
@@ -117,7 +132,7 @@ pub(crate) fn verify_operational_ready<'a, 'key>(
     position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 1952]>,
 ) -> Option<Tb1Ready<'a>> {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
-    let row = checked_ready(payload, round, scores, dealer, end, position, SUCCESSOR_TAG, 3309)?;
+    let row = checked_ready(payload, round, [scores[3], scores[4]], dealer, end, position, SUCCESSOR_TAG, 3309)?;
     let key = MLDSA65VerificationKey::new(*key_for(row.holder_slot)?);
     let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
     portable::verify(&key, message, SUCCESSOR_READY_CONTEXT, &MLDSA65Signature::new(row.signature.try_into().ok()?)).ok()?;
@@ -128,14 +143,23 @@ pub(crate) fn verify_common_ready<'a, 'key>(
     payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
     position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
 ) -> Option<Tb1Ready<'a>> {
-    let row = checked_ready(payload, round, scores, dealer, end, position, COMMON_READY_TAG, SIGNATURE_BYTES)?;
+    verify_common_ready_window(payload, round, [scores[3], scores[4]], dealer, end, position, key_for)
+}
+
+/// Ready depends on the consistency and Ready cuts only. A future freeze
+/// score is neither known nor needed for the selected-edge projection.
+pub(crate) fn verify_common_ready_window<'a, 'key>(
+    payload: &'a [u8], round: crate::Hash64, window: [u64; 2], dealer: usize, end: Tb1VssEnd,
+    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
+) -> Option<Tb1Ready<'a>> {
+    let row = checked_ready(payload, round, window, dealer, end, position, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key_for(row.holder_slot)?);
     let message = payload.get(..8 + READY_MESSAGE_BYTES)?;
     super::signatures::verify(&key, row.signature, message, COMMON_READY_CONTEXT).then_some(row)
 }
 
 fn checked_ready<'a>(
-    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
+    payload: &'a [u8], round: crate::Hash64, window: [u64; 2], dealer: usize, end: Tb1VssEnd,
     position: u64, tag: &[u8; 8], signature_bytes: usize,
 ) -> Option<Tb1Ready<'a>> {
     let row = decode(payload, position, tag, signature_bytes)?;
@@ -143,8 +167,8 @@ fn checked_ready<'a>(
         || dealer >= 4
         || row.dealer_slot != dealer
         || row.end != end
-        || position <= scores[3]
-        || position > scores[4]
+        || position <= window[0]
+        || position > window[1]
     {
         return None;
     }

@@ -32,11 +32,13 @@ kaspa-wallet-core.workspace = true
 kaspa-wallet-keys.workspace = true
 kaspa-wrpc-client.workspace = true
 kaspa-wrpc-wasm.workspace = true
+misaka-pq-auth.workspace = true
 num.workspace = true
 wasm-bindgen.workspace = true
 workflow-log.workspace = true
 workflow-core.workspace = true
 workflow-wasm.workspace = true
+zeroize.workspace = true
 
 [features]
 wasm32-sdk = [

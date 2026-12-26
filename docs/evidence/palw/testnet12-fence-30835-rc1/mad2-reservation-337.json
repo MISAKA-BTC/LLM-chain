@@ -1,0 +1,212 @@
+{
+  "hostFees": {
+    "checked": "2026-12-18T19:24:29+09:00",
+    "probeSha256": "9b010e40a7de417755b1bed64b98525300f735d51750333b857c6cb0c83b0f4b",
+    "samples": [
+      {
+        "modulesLoaded": true,
+        "result": {
+          "elapsedMs": 1274,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17",
+            "blue": 130514,
+            "daa": 31960,
+            "palwCommitment": "1c22d86ba3ebba117094333ee00efc4434b848fb3b0a7cfe13b38e2cdf00331056266b0148d96a6d20e14c8065d7d371b5c007d4564dc8d3ae0d315632565b31",
+            "parent": "df178bdf6ab0d0c82871987e1df68c90f07ebb5f13083109e5e459bda14ce8e23cdec66d338163a108a0b498a85d04f16f82b5f6522dff85f45fca14bbc0a513",
+            "parentDaa": 31959,
+            "utxoCommitment": "619f375e2f07b38e2d5b6c4506fe6ab656699be38b4000c9011ee0ee0e4be1ba1da88a5407a862a5894b61a70084f7ecdb72affbb55147c9b617f0052ca6fbca"
+          },
+          "virtual": 31960
+        },
+        "sameService": true,
+        "slot": 0,
+        "watchRunning": true
+      },
+      {
+        "modulesLoaded": true,
+        "result": {
+          "elapsedMs": 705,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17",
+            "blue": 130514,
+            "daa": 31960,
+            "palwCommitment": "1c22d86ba3ebba117094333ee00efc4434b848fb3b0a7cfe13b38e2cdf00331056266b0148d96a6d20e14c8065d7d371b5c007d4564dc8d3ae0d315632565b31",
+            "parent": "df178bdf6ab0d0c82871987e1df68c90f07ebb5f13083109e5e459bda14ce8e23cdec66d338163a108a0b498a85d04f16f82b5f6522dff85f45fca14bbc0a513",
+            "parentDaa": 31959,
+            "utxoCommitment": "619f375e2f07b38e2d5b6c4506fe6ab656699be38b4000c9011ee0ee0e4be1ba1da88a5407a862a5894b61a70084f7ecdb72affbb55147c9b617f0052ca6fbca"
+          },
+          "virtual": 31960
+        },
+        "sameService": true,
+        "slot": 2,
+        "watchRunning": true
+      },
+      {
+        "modulesLoaded": true,
+        "result": null,
+        "sameService": true,
+        "slot": 1,
+        "watchRunning": true
+      },
+      {
+        "modulesLoaded": true,
+        "result": {
+          "elapsedMs": 1239,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17",
+            "blue": 130514,
+            "daa": 31960,
+            "palwCommitment": "1c22d86ba3ebba117094333ee00efc4434b848fb3b0a7cfe13b38e2cdf00331056266b0148d96a6d20e14c8065d7d371b5c007d4564dc8d3ae0d315632565b31",
+            "parent": "df178bdf6ab0d0c82871987e1df68c90f07ebb5f13083109e5e459bda14ce8e23cdec66d338163a108a0b498a85d04f16f82b5f6522dff85f45fca14bbc0a513",
+            "parentDaa": 31959,
+            "utxoCommitment": "619f375e2f07b38e2d5b6c4506fe6ab656699be38b4000c9011ee0ee0e4be1ba1da88a5407a862a5894b61a70084f7ecdb72affbb55147c9b617f0052ca6fbca"
+          },
+          "virtual": 31960
+        },
+        "sameService": true,
+        "slot": 3,
+        "watchRunning": true
+      }
+    ]
+  },
+  "integratedSourcePending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "isolated": {
+    "binarySha256": "6bbef294eedf26ac12fc487bf5aca840c35efd620329b9e9999bcb7a4c0ef204",
+    "detectedSignatureChanges": 2,
+    "interrupted": 2,
+    "matchedHashes": 2,
+    "matchedIds": 2,
+    "onlyJournalFixture": true,
+    "pairSha256": "e0bb66b9491df3990fef13e06033759e59d36a29039cfec90a2fccf77ce441e9",
+    "publication": false,
+    "reopensPerRole": 2,
+    "scope": "Isolated CLI journal test with synthetic grants and local test keys. No integrated CLI or network. Forced exit 71 after each signature. Two restarts each, unchanged originals. Rust seal compared with Python hashes.",
+    "sha256OfSeal": "663453b7c1bec2a341bc1a4c50859234bbebefe4684c6530daead4b48405ac10",
+    "sourceBase": "0c3e53928b8c99fa1494cb3d9a866542124dd6a7",
+    "sourceFixtureSha256": "e369e5b38eb35a05583a20c0ec321816fce9034d21d4dc00337b3b0a5ba3d958"
+  },
+  "live": {
+    "at": "2026-12-18T19:24:42+09:00",
+    "block": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 31960,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 295,
+  "network": "testnet-12",
+  "nodeSource": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "operations": "210461dfdb0d6199a0bc8ff19ec1b69d2dabab8b",
+  "scope": "Four VPS module loads and service checks. No first signing pair or dispatch on issuer. Read-only ordinary RPC on three. No new signatures, votes, funds, reservations, submissions or activation on public network.",
+  "storage": {
+    "action": "Transparent compression of idle test executables, content SHA256 unchanged",
+    "afterBytes": 13382668288,
+    "beforeBytes": 13031624704,
+    "files": [
+      {
+        "allocatedAfter": 34668544,
+        "allocatedBefore": 86028288,
+        "sha256": "68da5540a1d07208ff01fc801c2da8e2d2f423c1cc9e5206ad6ea91ad0af832e",
+        "test": "producer329/quote"
+      },
+      {
+        "allocatedAfter": 33583104,
+        "allocatedBefore": 89010176,
+        "sha256": "ca39be3dea39e7b69e1bf1c11541573375fca11e0d1fcb1c7d5d04e9854e75ca",
+        "test": "commit298/process-test"
+      },
+      {
+        "allocatedAfter": 40898560,
+        "allocatedBefore": 122650624,
+        "sha256": "ad034617e497d3f13e8fa4c7f17f67bc21515b5dc0d16ad119c302d10be4fe41",
+        "test": "anchors311/ready/audit"
+      },
+      {
+        "allocatedAfter": 39849984,
+        "allocatedBefore": 120561664,
+        "sha256": "a4ad76a5af6c617f8163cc03ca45e950004fdd2f927241e7f34d3ea7fbc52f14",
+        "test": "cap317/readiness"
+      },
+      {
+        "allocatedAfter": 40955904,
+        "allocatedBefore": 122748928,
+        "sha256": "bf33e502a51cbb1d474224596776598449c2ef1a68518d5cc774948d08fc77f5",
+        "test": "cap317/audit-lead"
+      }
+    ]
+  },
+  "watch": {
+    "checked": "2026-12-18T19:24:33+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31960,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17"
+      },
+      {
+        "daa": 31960,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31960,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "ce65ea77006c8b0d43f0219fab9849fe4bba7dc3015ac69adb3c0098cd61513b30fa018b2611b5f8c8a4091e56849f2a981834bf2feaf5391767a564a0977c17"
+      }
+    ]
+  }
+}

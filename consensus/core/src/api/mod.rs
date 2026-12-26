@@ -563,6 +563,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
     }
 
+    /// Read one owner on the selected paid trial. Does not authorize enrollment or a spend.
+    fn paid_pq_account_v1(&self, _tip: BlockHash, _owner: BlockHash) -> std::io::Result<crate::pq_accounts::wallet::Snapshot> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "isolated account reader unavailable"))
+    }
+
     fn pq_evm_simulation_state(&self, _block: BlockHash, _execution_daa: u64) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "historical PQ simulation authority unavailable"))
     }
@@ -739,6 +744,21 @@ pub trait ConsensusApi: Send + Sync {
 
     /// Published template (Blue score, DAA) at the named selected parent.
     /// A merge can advance Blue by more than one even at an unchanged DAA.
+    fn palw_tb1_selected_exec_clock(&self, _tip: BlockHash, _preparation: BlockHash)
+        -> std::io::Result<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::ExecEdge> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_original_clock(&self, _tip: BlockHash, _close: BlockHash, _slot: u64)
+        -> std::io::Result<crate::palw_tb1::qf1_original_carrier::clock::Review> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_tb1_follow_clock(&self, _tip: BlockHash, _close: BlockHash, _slot: u64, _claim: BlockHash, _final_stage: bool)
+        -> std::io::Result<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::FollowClock> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_tb1_candidate_clock(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -838,6 +858,13 @@ pub trait ConsensusApi: Send + Sync {
         &self, _tip: BlockHash, _assignment: BlockHash, _seat: usize, _initial_opening: Option<&[u8]>,
     ) -> std::io::Result<Option<(crate::palw_tb1::common_role::handover::authorization::Statement, crate::palw_tb1::common_role::handover::ScheduleOpening)>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 handover authorization unavailable"))
+    }
+
+    /// A present edge contract must never fall back to Blue-based signing.
+    /// Implementations unable to read the selected state must return an error.
+    fn palw_tb1_edge_projection(&self, _tip: BlockHash, _assignment: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::common_role::handover::generation::edge_contract::anchor::Projection>> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     /// Inspect an exact selected PALW state in this consensus instance. Worker signatures
@@ -1131,6 +1158,21 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_bmr1_review_collateral(
         &self, _parent: BlockHash, _case_id: BlockHash,
     ) -> std::io::Result<Option<crate::palw_bmr1::ReviewCollateral>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Selected, display-only MAD2 assignment. An unavailable assignment never
+    /// blocks normal PALW processing.
+    fn palw_model_metadata_scope(
+        &self, _parent: BlockHash, _model: BlockHash, _anchor: BlockHash,
+    ) -> std::io::Result<Option<crate::palw_tb1::mad2_admission::metadata::Scope>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Verify an off-chain display packet at this exact selected parent.
+    fn palw_verify_model_metadata(
+        &self, _parent: BlockHash, _model: BlockHash, _bundle: &crate::palw_tb1::mad2_admission::metadata::Bundle,
+    ) -> std::io::Result<BlockHash> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

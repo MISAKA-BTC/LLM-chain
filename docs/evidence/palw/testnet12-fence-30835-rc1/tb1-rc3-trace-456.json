@@ -1,0 +1,1965 @@
+{
+  "addedBodies": 326,
+  "addedHeaders": 214,
+  "adopted": false,
+  "bodies": 1880,
+  "captureRecordedJst": "2026-12-19T03:21:27+09:00",
+  "checkedSha256": "ccaa171e81749597bf94a221092d69a8338aaa1ea41a433d67850eb62b8d294b",
+  "clock": {
+    "answersSha256": "95e4e5e40f540993b146539e29c5ed93d2c529901c45136b04e32622c4c945e5",
+    "assumesAllRecentMembersInWindow": true,
+    "attemptTicks": [
+      true
+    ],
+    "distinctInputs": 2002,
+    "excludedFirstScore": 2,
+    "historicalMatches": 1132
+  },
+  "clockAgreement": true,
+  "committeeRegistered": false,
+  "crossing": [
+    "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+    130976,
+    32101,
+    1797613279973
+  ],
+  "end": [
+    "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b",
+    131037,
+    32130,
+    1797618028880
+  ],
+  "extensionPeers": 4,
+  "extensionSha256": "d747a527543963aa91e55214111d5c03ea21c0a7b8da8617cedcec020fc8b4d2",
+  "headers": 1135,
+  "laterObservation": {
+    "assetsSha256": "22c26925bb50dc073f24169cfd1216c5f3f546c17fc32a2330db9cf48fb80a45",
+    "authorized": 0,
+    "checkedAtJst": "2026-12-19T03:29:32+09:00",
+    "committee": false,
+    "matchingPeers": 4,
+    "models": 7,
+    "parents": [
+      "c4bc9dcf86960896b0c3ef6e9ac677ac3b4d0090c2c124be60e5caa0afcb37381ff69681b08c2839845e512ef86bc0a32999f1094376657dd0204cf9e95d66b7"
+    ],
+    "point": {
+      "block": "c4bc9dcf86960896b0c3ef6e9ac677ac3b4d0090c2c124be60e5caa0afcb37381ff69681b08c2839845e512ef86bc0a32999f1094376657dd0204cf9e95d66b7",
+      "blue": 131043,
+      "daa": 32133,
+      "nowDaa": 32134,
+      "palwCommitment": "83c0833e2da06d8654a6c2e6c186535b877fe60c1e4f4e03d804f8ea7188df1cbc53a03b38494689c1df0fe68230a38942d63276f22644cea5a4ed7f31ebdba1",
+      "parent": "bdd31f44edd85838925b3906900cc413d99fd6e2577f71ae2b1bdd785ac052d7566da8467df1b373d595229fd69a7a51bde96e61eafd644a9a5bd1fcb2ae105d",
+      "utxoCommitment": "21f5449142eaae541e6a770190754ee60293cb2881bc96b11fc9525fc23f7b91965a0491f624634d043584a3f7bb8838829687d5bf38ad62ea0b1ebe7a38f9d4",
+      "virtualDaa": 32133
+    },
+    "trackedBalancesUnchanged": true,
+    "viewSha256": "e3c27576fbef2364c3d4e92c75974ad998df042b04f7f3e435436378ce7c6508"
+  },
+  "miningAuthorized": 0,
+  "nativeSha256": "0ff9cc367a11f3ca2089f3c3cfc485a85abf83dda20a2ff67981b9e283f9dce2",
+  "network": "testnet-12",
+  "observation": {
+    "assetsSha256": "6516e95380941caf192d7edf19d5ffbbee553a57e360f32c49403260d4c6920f",
+    "authorized": 0,
+    "committee": false,
+    "models": 7,
+    "parents": [
+      "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b"
+    ],
+    "point": {
+      "block": "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b",
+      "blue": 131037,
+      "daa": 32130,
+      "nowDaa": 32131,
+      "palwCommitment": "e370ccd978f61459de9b9c9a7bddda5487f520cca7ac8a82c9b3cd52aef87742079247ef5947fec0574495624193e4a2b108411b6e0146bfad6bef75fb731f64",
+      "parent": "b751418b02a8bbecb20cc54ab40e47b6cdab482efd99e751bfd7475d10317faa63952b4a2d268eb60c85bfd37e4c14c2ae20d0b82cc48bb2a6d47999c3ee80ad",
+      "utxoCommitment": "6eff71031ff9710027d7326f95b020e05a3e557ab67023dfd522f300c9e29f4bc65765d1113b1a10504e30e9b57ba6f995a41a8f4f59a89dc8492675c74d132d",
+      "virtualDaa": 32130
+    },
+    "viewSha256": "b983df6d57bbd7cfa20c569c69c4d2d364ff2c90b8664830a8828551bf7fa37b"
+  },
+  "periodicSensitivity": {
+    "blueDelta": 61,
+    "daaDelta": 29,
+    "phases": 58,
+    "scenarios": {
+      "compact": {
+        "closePair": [
+          392,
+          410
+        ],
+        "insideBoth": 0,
+        "maxPending": 1,
+        "observedRanges": {
+          "EXEC": [
+            398,
+            416
+          ],
+          "PANEL": [
+            412,
+            437
+          ]
+        }
+      },
+      "dense": {
+        "closePair": [
+          645,
+          675
+        ],
+        "insideBoth": 0,
+        "maxPending": 1,
+        "observedRanges": {
+          "EXEC": [
+            398,
+            416
+          ],
+          "PANEL": [
+            412,
+            437
+          ]
+        }
+      },
+      "lead": {
+        "closePair": [
+          645,
+          675
+        ],
+        "insideBoth": 0,
+        "maxPending": 1,
+        "observedRanges": {
+          "EXEC": [
+            398,
+            416
+          ],
+          "PANEL": [
+            412,
+            437
+          ]
+        }
+      },
+      "ready": {
+        "closePair": [
+          645,
+          675
+        ],
+        "insideBoth": 0,
+        "maxPending": 1,
+        "observedRanges": {
+          "EXEC": [
+            398,
+            416
+          ],
+          "PANEL": [
+            412,
+            437
+          ]
+        }
+      }
+    },
+    "scope": "Cyclic repetition of score pairs only. Necessary close ranges only, without clock replay, slot availability, signing or adoption. Not an observation or probability."
+  },
+  "postCrossingHeaders": 59,
+  "postCrossingSteps": {
+    "byDaaAndBlue": [
+      {
+        "blue": 1,
+        "count": 28,
+        "daa": 0
+      },
+      {
+        "blue": 2,
+        "count": 1,
+        "daa": 0
+      },
+      {
+        "blue": 1,
+        "count": 27,
+        "daa": 1
+      },
+      {
+        "blue": 2,
+        "count": 2,
+        "daa": 1
+      }
+    ],
+    "longestUnitBlueRun": 55
+  },
+  "prefixSha256": "c16c577555488ad263f8e75b96bd5c9f03d05bd250b34c6fe06a8b6fc516ca82",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "rc3": {
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c",
+    "schedule": "dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd"
+  },
+  "rc3ProfileSha256": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed",
+  "releaseSha256": "706af6a39ed4db5d5d5843407142670c78d873bf0d93cc9ed4090aad91cf50eb",
+  "scope": "Historical prefix and four RC3 reads. Fixed trial schedules and conditional empty-side deferrals only. No live TB1 assignment, adoption, authorization or signing.",
+  "signingInput": false,
+  "start": [
+    "d53579ccc9ad9f12eaa80b5b617b22ab3c2647943b867048ba68cf014450f482bba4a15fdd9cd8c475c85b93d0cd0259ec4cf695a4f350bb14582fb2692e19a1",
+    129202,
+    31563,
+    1797525356753
+  ],
+  "traceSha256": "f01c04f16582350481e5eb9e33b408d8f4fa216888de8f9980bb1f2a922593fc",
+  "trackedBalancesUnchanged": true,
+  "trials": {
+    "dense": {
+      "lead": {
+        "blue": {
+          "max": 1217,
+          "median": 1210,
+          "min": 1172
+        },
+        "complete": 400,
+        "latestBlue": 1244,
+        "withinLead": 400
+      },
+      "throughActivation": [
+        {
+          "clockChanged": 12,
+          "clockConsistentWithDeferral": 36,
+          "complete": 400,
+          "exactObserved": 0,
+          "fits_allReady": 35,
+          "fits_fourContestedDealers": 29,
+          "fits_independentMaxima": 27,
+          "fits_minimum": 36,
+          "fits_oneContestedDealer": 35,
+          "headroom": {
+            "approvalMs": {
+              "max": 558015,
+              "median": 346464,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 3,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 737687,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 35,
+          "initial_fourContestedDealers": 29,
+          "initial_independentMaxima": 27,
+          "initial_minimum": 36,
+          "initial_oneContestedDealer": 35,
+          "mixedOrIneligible": 345,
+          "projectedExact": 48,
+          "projectedWithDeferral": 48,
+          "releaseReached": 7,
+          "suffixPending": 0,
+          "timingOnly": 36,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 355007,
+              "finalDaaSpare": 2,
+              "originIndex": 39,
+              "originalMs": 585359
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 328473,
+              "finalDaaSpare": 2,
+              "originIndex": 56,
+              "originalMs": 675672
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 214688,
+              "finalDaaSpare": 1,
+              "originIndex": 66,
+              "originalMs": 452715
+            },
+            {
+              "approvalMs": 328064,
+              "finalDaaSpare": 2,
+              "originIndex": 119,
+              "originalMs": 754802
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 306706,
+              "finalDaaSpare": 2,
+              "originIndex": 126,
+              "originalMs": 731821
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 294574,
+              "finalDaaSpare": 2,
+              "originIndex": 178,
+              "originalMs": 629076
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            },
+            {
+              "approvalMs": 431202,
+              "finalDaaSpare": 2,
+              "originIndex": 267,
+              "originalMs": 780945
+            },
+            {
+              "approvalMs": 535338,
+              "finalDaaSpare": 2,
+              "originIndex": 278,
+              "originalMs": 774955
+            },
+            {
+              "approvalMs": 482951,
+              "finalDaaSpare": 2,
+              "originIndex": 302,
+              "originalMs": 802888
+            },
+            {
+              "approvalMs": 427179,
+              "finalDaaSpare": 2,
+              "originIndex": 323,
+              "originalMs": 826309
+            },
+            {
+              "approvalMs": 477366,
+              "finalDaaSpare": 3,
+              "originIndex": 340,
+              "originalMs": 799259
+            },
+            {
+              "approvalMs": 478769,
+              "finalDaaSpare": 3,
+              "originIndex": 352,
+              "originalMs": 746156
+            },
+            {
+              "approvalMs": 484839,
+              "finalDaaSpare": 3,
+              "originIndex": 369,
+              "originalMs": 770295
+            },
+            {
+              "approvalMs": 471412,
+              "finalDaaSpare": 3,
+              "originIndex": 379,
+              "originalMs": 746783
+            },
+            {
+              "approvalMs": 477828,
+              "finalDaaSpare": 3,
+              "originIndex": 381,
+              "originalMs": 768934
+            },
+            {
+              "approvalMs": 558015,
+              "finalDaaSpare": 2,
+              "originIndex": 385,
+              "originalMs": 775724
+            }
+          ]
+        },
+        {
+          "clockChanged": 9,
+          "clockConsistentWithDeferral": 29,
+          "complete": 354,
+          "exactObserved": 0,
+          "fits_allReady": 29,
+          "fits_fourContestedDealers": 23,
+          "fits_independentMaxima": 22,
+          "fits_minimum": 29,
+          "fits_oneContestedDealer": 29,
+          "headroom": {
+            "approvalMs": {
+              "max": 535338,
+              "median": 336175,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 3,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 731821,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 29,
+          "initial_fourContestedDealers": 23,
+          "initial_independentMaxima": 22,
+          "initial_minimum": 29,
+          "initial_oneContestedDealer": 29,
+          "mixedOrIneligible": 309,
+          "projectedExact": 38,
+          "projectedWithDeferral": 38,
+          "releaseReached": 7,
+          "suffixPending": 0,
+          "timingOnly": 29,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 355007,
+              "finalDaaSpare": 2,
+              "originIndex": 39,
+              "originalMs": 585359
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 328473,
+              "finalDaaSpare": 2,
+              "originIndex": 56,
+              "originalMs": 675672
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 328064,
+              "finalDaaSpare": 2,
+              "originIndex": 119,
+              "originalMs": 754802
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 306706,
+              "finalDaaSpare": 2,
+              "originIndex": 126,
+              "originalMs": 731821
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 294574,
+              "finalDaaSpare": 2,
+              "originIndex": 178,
+              "originalMs": 629076
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            },
+            {
+              "approvalMs": 431202,
+              "finalDaaSpare": 2,
+              "originIndex": 267,
+              "originalMs": 780945
+            },
+            {
+              "approvalMs": 535338,
+              "finalDaaSpare": 2,
+              "originIndex": 278,
+              "originalMs": 774955
+            },
+            {
+              "approvalMs": 482951,
+              "finalDaaSpare": 2,
+              "originIndex": 302,
+              "originalMs": 802888
+            },
+            {
+              "approvalMs": 427179,
+              "finalDaaSpare": 2,
+              "originIndex": 323,
+              "originalMs": 826309
+            },
+            {
+              "approvalMs": 477366,
+              "finalDaaSpare": 3,
+              "originIndex": 340,
+              "originalMs": 799259
+            },
+            {
+              "approvalMs": 478769,
+              "finalDaaSpare": 3,
+              "originIndex": 352,
+              "originalMs": 746156
+            }
+          ]
+        },
+        {
+          "clockChanged": 7,
+          "clockConsistentWithDeferral": 23,
+          "complete": 305,
+          "exactObserved": 0,
+          "fits_allReady": 23,
+          "fits_fourContestedDealers": 18,
+          "fits_independentMaxima": 17,
+          "fits_minimum": 23,
+          "fits_oneContestedDealer": 23,
+          "headroom": {
+            "approvalMs": {
+              "max": 535338,
+              "median": 328473,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 665163,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 23,
+          "initial_fourContestedDealers": 19,
+          "initial_independentMaxima": 18,
+          "initial_minimum": 23,
+          "initial_oneContestedDealer": 23,
+          "mixedOrIneligible": 270,
+          "projectedExact": 30,
+          "projectedWithDeferral": 30,
+          "releaseReached": 5,
+          "suffixPending": 0,
+          "timingOnly": 23,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 355007,
+              "finalDaaSpare": 2,
+              "originIndex": 39,
+              "originalMs": 585359
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 328473,
+              "finalDaaSpare": 2,
+              "originIndex": 56,
+              "originalMs": 675672
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 306706,
+              "finalDaaSpare": 2,
+              "originIndex": 126,
+              "originalMs": 731821
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            },
+            {
+              "approvalMs": 431202,
+              "finalDaaSpare": 2,
+              "originIndex": 267,
+              "originalMs": 780945
+            },
+            {
+              "approvalMs": 535338,
+              "finalDaaSpare": 2,
+              "originIndex": 278,
+              "originalMs": 774955
+            },
+            {
+              "approvalMs": 482951,
+              "finalDaaSpare": 2,
+              "originIndex": 302,
+              "originalMs": 802888
+            }
+          ]
+        },
+        {
+          "clockChanged": 7,
+          "clockConsistentWithDeferral": 20,
+          "complete": 288,
+          "exactObserved": 0,
+          "fits_allReady": 20,
+          "fits_fourContestedDealers": 15,
+          "fits_independentMaxima": 14,
+          "fits_minimum": 20,
+          "fits_oneContestedDealer": 20,
+          "headroom": {
+            "approvalMs": {
+              "max": 535338,
+              "median": 336175,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 639871,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 20,
+          "initial_fourContestedDealers": 16,
+          "initial_independentMaxima": 15,
+          "initial_minimum": 20,
+          "initial_oneContestedDealer": 20,
+          "mixedOrIneligible": 259,
+          "projectedExact": 27,
+          "projectedWithDeferral": 27,
+          "releaseReached": 2,
+          "suffixPending": 0,
+          "timingOnly": 20,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 355007,
+              "finalDaaSpare": 2,
+              "originIndex": 39,
+              "originalMs": 585359
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            },
+            {
+              "approvalMs": 431202,
+              "finalDaaSpare": 2,
+              "originIndex": 267,
+              "originalMs": 780945
+            },
+            {
+              "approvalMs": 535338,
+              "finalDaaSpare": 2,
+              "originIndex": 278,
+              "originalMs": 774955
+            }
+          ]
+        },
+        {
+          "clockChanged": 6,
+          "clockConsistentWithDeferral": 17,
+          "complete": 272,
+          "exactObserved": 0,
+          "fits_allReady": 17,
+          "fits_fourContestedDealers": 12,
+          "fits_independentMaxima": 11,
+          "fits_minimum": 17,
+          "fits_oneContestedDealer": 17,
+          "headroom": {
+            "approvalMs": {
+              "max": 431202,
+              "median": 324527,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 639871,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 17,
+          "initial_fourContestedDealers": 13,
+          "initial_independentMaxima": 12,
+          "initial_minimum": 17,
+          "initial_oneContestedDealer": 17,
+          "mixedOrIneligible": 249,
+          "projectedExact": 23,
+          "projectedWithDeferral": 23,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 17,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            },
+            {
+              "approvalMs": 431202,
+              "finalDaaSpare": 2,
+              "originIndex": 267,
+              "originalMs": 780945
+            }
+          ]
+        },
+        {
+          "clockChanged": 5,
+          "clockConsistentWithDeferral": 13,
+          "complete": 255,
+          "exactObserved": 0,
+          "fits_allReady": 13,
+          "fits_fourContestedDealers": 10,
+          "fits_independentMaxima": 9,
+          "fits_minimum": 13,
+          "fits_oneContestedDealer": 13,
+          "headroom": {
+            "approvalMs": {
+              "max": 382737,
+              "median": 324527,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 852139,
+              "median": 639871,
+              "min": 443196
+            }
+          },
+          "initial_allReady": 13,
+          "initial_fourContestedDealers": 10,
+          "initial_independentMaxima": 9,
+          "initial_minimum": 13,
+          "initial_oneContestedDealer": 13,
+          "mixedOrIneligible": 237,
+          "projectedExact": 18,
+          "projectedWithDeferral": 18,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 13,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 346464,
+              "finalDaaSpare": 2,
+              "originIndex": 5,
+              "originalMs": 619680
+            },
+            {
+              "approvalMs": 382737,
+              "finalDaaSpare": 2,
+              "originIndex": 19,
+              "originalMs": 621663
+            },
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 179377,
+              "finalDaaSpare": 1,
+              "originIndex": 38,
+              "originalMs": 443196
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 324837,
+              "finalDaaSpare": 2,
+              "originIndex": 136,
+              "originalMs": 639871
+            },
+            {
+              "approvalMs": 317788,
+              "finalDaaSpare": 2,
+              "originIndex": 141,
+              "originalMs": 770958
+            },
+            {
+              "approvalMs": 324527,
+              "finalDaaSpare": 2,
+              "originIndex": 246,
+              "originalMs": 852139
+            }
+          ]
+        }
+      ],
+      "throughExpiry": {
+        "clockChanged": 12,
+        "clockConsistentWithDeferral": 41,
+        "complete": 448,
+        "exactObserved": 0,
+        "fits_allReady": 35,
+        "fits_fourContestedDealers": 29,
+        "fits_independentMaxima": 27,
+        "fits_minimum": 36,
+        "fits_oneContestedDealer": 35,
+        "mixedOrIneligible": 388,
+        "projectedExact": 53,
+        "projectedWithDeferral": 53,
+        "releaseReached": 7,
+        "suffixPending": 0,
+        "timingOnly": 36,
+        "traceUnsupported": 0,
+        "unobservedActivation": 5
+      }
+    },
+    "lead": {
+      "lead": {
+        "blue": {
+          "max": 1217,
+          "median": 1210,
+          "min": 1172
+        },
+        "complete": 400,
+        "latestBlue": 1352,
+        "withinLead": 400
+      },
+      "throughActivation": [
+        {
+          "clockChanged": 15,
+          "clockConsistentWithDeferral": 32,
+          "complete": 400,
+          "exactObserved": 0,
+          "fits_allReady": 31,
+          "fits_fourContestedDealers": 27,
+          "fits_independentMaxima": 24,
+          "fits_minimum": 32,
+          "fits_oneContestedDealer": 31,
+          "headroom": {
+            "approvalMs": {
+              "max": 558015,
+              "median": 427179,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 3,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 948891,
+              "median": 756180,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 31,
+          "initial_fourContestedDealers": 27,
+          "initial_independentMaxima": 24,
+          "initial_minimum": 32,
+          "initial_oneContestedDealer": 31,
+          "mixedOrIneligible": 346,
+          "projectedExact": 47,
+          "projectedWithDeferral": 47,
+          "releaseReached": 7,
+          "suffixPending": 0,
+          "timingOnly": 32,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 328473,
+              "finalDaaSpare": 2,
+              "originIndex": 56,
+              "originalMs": 675672
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 218442,
+              "finalDaaSpare": 1,
+              "originIndex": 106,
+              "originalMs": 531205
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            },
+            {
+              "approvalMs": 339342,
+              "finalDaaSpare": 2,
+              "originIndex": 214,
+              "originalMs": 756180
+            },
+            {
+              "approvalMs": 465377,
+              "finalDaaSpare": 2,
+              "originIndex": 236,
+              "originalMs": 753631
+            },
+            {
+              "approvalMs": 449564,
+              "finalDaaSpare": 2,
+              "originIndex": 247,
+              "originalMs": 948891
+            },
+            {
+              "approvalMs": 312062,
+              "finalDaaSpare": 2,
+              "originIndex": 264,
+              "originalMs": 909423
+            },
+            {
+              "approvalMs": 468975,
+              "finalDaaSpare": 2,
+              "originIndex": 286,
+              "originalMs": 759159
+            },
+            {
+              "approvalMs": 482951,
+              "finalDaaSpare": 2,
+              "originIndex": 302,
+              "originalMs": 802888
+            },
+            {
+              "approvalMs": 445757,
+              "finalDaaSpare": 2,
+              "originIndex": 318,
+              "originalMs": 856747
+            },
+            {
+              "approvalMs": 427179,
+              "finalDaaSpare": 2,
+              "originIndex": 323,
+              "originalMs": 826309
+            },
+            {
+              "approvalMs": 477366,
+              "finalDaaSpare": 3,
+              "originIndex": 340,
+              "originalMs": 799259
+            },
+            {
+              "approvalMs": 481687,
+              "finalDaaSpare": 3,
+              "originIndex": 343,
+              "originalMs": 803257
+            },
+            {
+              "approvalMs": 478769,
+              "finalDaaSpare": 3,
+              "originIndex": 352,
+              "originalMs": 746156
+            },
+            {
+              "approvalMs": 484839,
+              "finalDaaSpare": 3,
+              "originIndex": 369,
+              "originalMs": 770295
+            },
+            {
+              "approvalMs": 477828,
+              "finalDaaSpare": 3,
+              "originIndex": 381,
+              "originalMs": 768934
+            },
+            {
+              "approvalMs": 558015,
+              "finalDaaSpare": 2,
+              "originIndex": 385,
+              "originalMs": 775724
+            }
+          ]
+        },
+        {
+          "clockChanged": 11,
+          "clockConsistentWithDeferral": 20,
+          "complete": 288,
+          "exactObserved": 0,
+          "fits_allReady": 20,
+          "fits_fourContestedDealers": 16,
+          "fits_independentMaxima": 14,
+          "fits_minimum": 20,
+          "fits_oneContestedDealer": 20,
+          "headroom": {
+            "approvalMs": {
+              "max": 468975,
+              "median": 321226,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 948891,
+              "median": 737687,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 20,
+          "initial_fourContestedDealers": 16,
+          "initial_independentMaxima": 14,
+          "initial_minimum": 20,
+          "initial_oneContestedDealer": 20,
+          "mixedOrIneligible": 256,
+          "projectedExact": 31,
+          "projectedWithDeferral": 31,
+          "releaseReached": 1,
+          "suffixPending": 0,
+          "timingOnly": 20,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 218442,
+              "finalDaaSpare": 1,
+              "originIndex": 106,
+              "originalMs": 531205
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            },
+            {
+              "approvalMs": 339342,
+              "finalDaaSpare": 2,
+              "originIndex": 214,
+              "originalMs": 756180
+            },
+            {
+              "approvalMs": 465377,
+              "finalDaaSpare": 2,
+              "originIndex": 236,
+              "originalMs": 753631
+            },
+            {
+              "approvalMs": 449564,
+              "finalDaaSpare": 2,
+              "originIndex": 247,
+              "originalMs": 948891
+            },
+            {
+              "approvalMs": 312062,
+              "finalDaaSpare": 2,
+              "originIndex": 264,
+              "originalMs": 909423
+            },
+            {
+              "approvalMs": 468975,
+              "finalDaaSpare": 2,
+              "originIndex": 286,
+              "originalMs": 759159
+            }
+          ]
+        },
+        {
+          "clockChanged": 10,
+          "clockConsistentWithDeferral": 15,
+          "complete": 242,
+          "exactObserved": 0,
+          "fits_allReady": 15,
+          "fits_fourContestedDealers": 12,
+          "fits_independentMaxima": 10,
+          "fits_minimum": 15,
+          "fits_oneContestedDealer": 15,
+          "headroom": {
+            "approvalMs": {
+              "max": 465377,
+              "median": 321226,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 756180,
+              "median": 665163,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 15,
+          "initial_fourContestedDealers": 12,
+          "initial_independentMaxima": 10,
+          "initial_minimum": 15,
+          "initial_oneContestedDealer": 15,
+          "mixedOrIneligible": 217,
+          "projectedExact": 25,
+          "projectedWithDeferral": 25,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 15,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            },
+            {
+              "approvalMs": 339342,
+              "finalDaaSpare": 2,
+              "originIndex": 214,
+              "originalMs": 756180
+            },
+            {
+              "approvalMs": 465377,
+              "finalDaaSpare": 2,
+              "originIndex": 236,
+              "originalMs": 753631
+            }
+          ]
+        },
+        {
+          "clockChanged": 9,
+          "clockConsistentWithDeferral": 14,
+          "complete": 226,
+          "exactObserved": 0,
+          "fits_allReady": 14,
+          "fits_fourContestedDealers": 11,
+          "fits_independentMaxima": 9,
+          "fits_minimum": 14,
+          "fits_oneContestedDealer": 14,
+          "headroom": {
+            "approvalMs": {
+              "max": 385532,
+              "median": 320921,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 756180,
+              "median": 649371,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 14,
+          "initial_fourContestedDealers": 11,
+          "initial_independentMaxima": 9,
+          "initial_minimum": 14,
+          "initial_oneContestedDealer": 14,
+          "mixedOrIneligible": 203,
+          "projectedExact": 23,
+          "projectedWithDeferral": 23,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 14,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            },
+            {
+              "approvalMs": 339342,
+              "finalDaaSpare": 2,
+              "originIndex": 214,
+              "originalMs": 756180
+            }
+          ]
+        },
+        {
+          "clockChanged": 6,
+          "clockConsistentWithDeferral": 13,
+          "complete": 208,
+          "exactObserved": 0,
+          "fits_allReady": 13,
+          "fits_fourContestedDealers": 10,
+          "fits_independentMaxima": 8,
+          "fits_minimum": 13,
+          "fits_oneContestedDealer": 13,
+          "headroom": {
+            "approvalMs": {
+              "max": 385532,
+              "median": 320921,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 746083,
+              "median": 649371,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 13,
+          "initial_fourContestedDealers": 10,
+          "initial_independentMaxima": 8,
+          "initial_minimum": 13,
+          "initial_oneContestedDealer": 13,
+          "mixedOrIneligible": 189,
+          "projectedExact": 19,
+          "projectedWithDeferral": 19,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 13,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            }
+          ]
+        },
+        {
+          "clockChanged": 4,
+          "clockConsistentWithDeferral": 12,
+          "complete": 192,
+          "exactObserved": 0,
+          "fits_allReady": 12,
+          "fits_fourContestedDealers": 10,
+          "fits_independentMaxima": 8,
+          "fits_minimum": 12,
+          "fits_oneContestedDealer": 12,
+          "headroom": {
+            "approvalMs": {
+              "max": 385532,
+              "median": 320921,
+              "min": 164735
+            },
+            "finalDaaSpare": {
+              "max": 2,
+              "median": 2,
+              "min": 1
+            },
+            "originalMs": {
+              "max": 746083,
+              "median": 649371,
+              "min": 528735
+            }
+          },
+          "initial_allReady": 12,
+          "initial_fourContestedDealers": 10,
+          "initial_independentMaxima": 8,
+          "initial_minimum": 12,
+          "initial_oneContestedDealer": 12,
+          "mixedOrIneligible": 176,
+          "projectedExact": 16,
+          "projectedWithDeferral": 16,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 12,
+          "traceUnsupported": 0,
+          "windows": [
+            {
+              "approvalMs": 300580,
+              "finalDaaSpare": 2,
+              "originIndex": 30,
+              "originalMs": 665163
+            },
+            {
+              "approvalMs": 164735,
+              "finalDaaSpare": 1,
+              "originIndex": 36,
+              "originalMs": 528735
+            },
+            {
+              "approvalMs": 321226,
+              "finalDaaSpare": 2,
+              "originIndex": 47,
+              "originalMs": 602870
+            },
+            {
+              "approvalMs": 385532,
+              "finalDaaSpare": 2,
+              "originIndex": 64,
+              "originalMs": 608723
+            },
+            {
+              "approvalMs": 311085,
+              "finalDaaSpare": 2,
+              "originIndex": 79,
+              "originalMs": 746083
+            },
+            {
+              "approvalMs": 320921,
+              "finalDaaSpare": 2,
+              "originIndex": 111,
+              "originalMs": 649371
+            },
+            {
+              "approvalMs": 336175,
+              "finalDaaSpare": 2,
+              "originIndex": 123,
+              "originalMs": 737687
+            },
+            {
+              "approvalMs": 305471,
+              "finalDaaSpare": 2,
+              "originIndex": 185,
+              "originalMs": 621437
+            }
+          ]
+        }
+      ],
+      "throughExpiry": {
+        "clockChanged": 17,
+        "clockConsistentWithDeferral": 36,
+        "complete": 448,
+        "exactObserved": 0,
+        "fits_allReady": 31,
+        "fits_fourContestedDealers": 27,
+        "fits_independentMaxima": 24,
+        "fits_minimum": 32,
+        "fits_oneContestedDealer": 31,
+        "mixedOrIneligible": 388,
+        "projectedExact": 53,
+        "projectedWithDeferral": 53,
+        "releaseReached": 7,
+        "suffixPending": 0,
+        "timingOnly": 32,
+        "traceUnsupported": 0,
+        "unobservedActivation": 4
+      }
+    },
+    "ready": {
+      "lead": {
+        "blue": {
+          "max": 1217,
+          "median": 1210,
+          "min": 1172
+        },
+        "complete": 400,
+        "latestBlue": 1272,
+        "withinLead": 400
+      },
+      "throughActivation": [
+        {
+          "clockChanged": 10,
+          "clockConsistentWithDeferral": 44,
+          "complete": 400,
+          "exactObserved": 0,
+          "fits_allReady": 43,
+          "fits_minimum": 43,
+          "fits_oneContestedDealer": 43,
+          "initial_allReady": 43,
+          "initial_minimum": 43,
+          "initial_oneContestedDealer": 43,
+          "lateClose": 1,
+          "mixedOrIneligible": 340,
+          "projectedExact": 54,
+          "projectedWithDeferral": 54,
+          "releaseReached": 6,
+          "suffixPending": 0,
+          "timingOnly": 43,
+          "traceUnsupported": 0
+        },
+        {
+          "clockChanged": 9,
+          "clockConsistentWithDeferral": 32,
+          "complete": 337,
+          "exactObserved": 0,
+          "fits_allReady": 31,
+          "fits_minimum": 31,
+          "fits_oneContestedDealer": 31,
+          "initial_allReady": 31,
+          "initial_minimum": 31,
+          "initial_oneContestedDealer": 31,
+          "lateClose": 1,
+          "mixedOrIneligible": 290,
+          "projectedExact": 41,
+          "projectedWithDeferral": 41,
+          "releaseReached": 6,
+          "suffixPending": 0,
+          "timingOnly": 31,
+          "traceUnsupported": 0
+        },
+        {
+          "clockChanged": 7,
+          "clockConsistentWithDeferral": 26,
+          "complete": 303,
+          "exactObserved": 0,
+          "fits_allReady": 25,
+          "fits_minimum": 25,
+          "fits_oneContestedDealer": 25,
+          "initial_allReady": 25,
+          "initial_minimum": 25,
+          "initial_oneContestedDealer": 25,
+          "lateClose": 1,
+          "mixedOrIneligible": 266,
+          "projectedExact": 33,
+          "projectedWithDeferral": 33,
+          "releaseReached": 4,
+          "suffixPending": 0,
+          "timingOnly": 25,
+          "traceUnsupported": 0
+        },
+        {
+          "clockChanged": 7,
+          "clockConsistentWithDeferral": 20,
+          "complete": 288,
+          "exactObserved": 0,
+          "fits_allReady": 20,
+          "fits_minimum": 20,
+          "fits_oneContestedDealer": 20,
+          "initial_allReady": 20,
+          "initial_minimum": 20,
+          "initial_oneContestedDealer": 20,
+          "mixedOrIneligible": 260,
+          "projectedExact": 27,
+          "projectedWithDeferral": 27,
+          "releaseReached": 1,
+          "suffixPending": 0,
+          "timingOnly": 20,
+          "traceUnsupported": 0
+        },
+        {
+          "clockChanged": 7,
+          "clockConsistentWithDeferral": 19,
+          "complete": 275,
+          "exactObserved": 0,
+          "fits_allReady": 19,
+          "fits_minimum": 19,
+          "fits_oneContestedDealer": 19,
+          "initial_allReady": 19,
+          "initial_minimum": 19,
+          "initial_oneContestedDealer": 19,
+          "mixedOrIneligible": 249,
+          "projectedExact": 26,
+          "projectedWithDeferral": 26,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 19,
+          "traceUnsupported": 0
+        },
+        {
+          "clockChanged": 5,
+          "clockConsistentWithDeferral": 14,
+          "complete": 255,
+          "exactObserved": 0,
+          "fits_allReady": 14,
+          "fits_minimum": 14,
+          "fits_oneContestedDealer": 14,
+          "initial_allReady": 14,
+          "initial_minimum": 14,
+          "initial_oneContestedDealer": 14,
+          "mixedOrIneligible": 236,
+          "projectedExact": 19,
+          "projectedWithDeferral": 19,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "timingOnly": 14,
+          "traceUnsupported": 0
+        }
+      ],
+      "throughExpiry": {
+        "clockChanged": 12,
+        "clockConsistentWithDeferral": 52,
+        "complete": 448,
+        "exactObserved": 0,
+        "fits_allReady": 43,
+        "fits_minimum": 43,
+        "fits_oneContestedDealer": 43,
+        "lateClose": 1,
+        "mixedOrIneligible": 378,
+        "projectedExact": 64,
+        "projectedWithDeferral": 64,
+        "releaseReached": 6,
+        "suffixPending": 0,
+        "timingOnly": 43,
+        "traceUnsupported": 0,
+        "unobservedActivation": 8
+      }
+    }
+  }
+}

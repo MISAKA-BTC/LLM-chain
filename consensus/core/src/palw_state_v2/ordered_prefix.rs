@@ -473,6 +473,9 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
 
     let mut builder =
         TransitionBuilder::try_new(parent, params, unavailable_abstains, capability_bound, uncertified_weightless, da_court, extras)?;
+    if let Some(booking) = &extras.tb1_booking {
+        booking.apply(&mut builder, ctx)?;
+    }
     builder = builder.with_native_original_parent_v19(parent);
     builder.claim_local_lock_point_v6 = params.claim_local_settlement_active_at(ctx.daa_score).then_some(*ctx);
     // Data-only observations must begin before object/deadline execution:

@@ -182,13 +182,20 @@ impl Controller {
         // unlinked their payload. Discovery still checks live files on every poll.
         let mut work = self.pending_claims.clone();
         work.extend(live.iter().map(|(claim, (pair, _))| (*claim, *pair)));
+        let lane = super::claim_scan::Lane::Archive;
+        if self.after.is_none() {
+            self.after = lane.resume(&self.root, self.id, native, native.get_sink())?;
+        }
         let selected = work
             .range((std::ops::Bound::Excluded(self.after.unwrap_or_default()), std::ops::Bound::Unbounded))
             .next()
             .or_else(|| work.first_key_value())
             .map(|(claim, pair)| (*claim, *pair));
         let Some((claim, pair)) = selected else { return Ok(()) };
-        self.after = Some(claim);
+        if self.after != Some(claim) {
+            self.after = Some(claim);
+            lane.save(&self.root, self.id, native.get_sink(), self.after)?;
+        }
         let Some((_, Some(json))) = native.palw_court_state_v1(PalwCourtTargetV1::ArchiveRelease { claim })? else { return Ok(()) };
         let value: serde_json::Value = serde_json::from_str(&json)?;
         // No public-window opener, pending timely case/supply obligation or

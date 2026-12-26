@@ -1,0 +1,1676 @@
+{
+  "adopted": false,
+  "cadence": {
+    "adopted": false,
+    "commonPairAndStrideCounts": {
+      "afterAttempts": {
+        "earlier": 457,
+        "following": 258,
+        "recent": 0
+      },
+      "earlier": {
+        "following": 0,
+        "recent": 0
+      },
+      "following": {
+        "recent": 0
+      },
+      "fromBoundary": {
+        "afterAttempts": 0,
+        "earlier": 0,
+        "following": 0,
+        "recent": 0
+      }
+    },
+    "commonPairs": 0,
+    "scope": "Repeated score increments without deferral. Counts are overlapping rotations. Paired closes exclude preparation, seats and mass. No live success or probability.",
+    "signingInput": false,
+    "windows": {
+      "afterAttempts": {
+        "blue": 94,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 1174,
+        "pairs": 140,
+        "ranges": {
+          "EXEC": [
+            395,
+            405
+          ],
+          "PANEL": [
+            409,
+            423
+          ]
+        },
+        "rotations": 92,
+        "startDaa": 32102,
+        "strides": [
+          744,
+          745,
+          746,
+          747,
+          748,
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757,
+          758,
+          759,
+          760
+        ]
+      },
+      "earlier": {
+        "blue": 57,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32130,
+        "pairAndStrideCount": 1011,
+        "pairs": 134,
+        "ranges": {
+          "EXEC": [
+            393,
+            403
+          ],
+          "PANEL": [
+            408,
+            421
+          ]
+        },
+        "rotations": 56,
+        "startDaa": 32102,
+        "strides": [
+          742,
+          743,
+          744,
+          745,
+          746,
+          747,
+          748,
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757
+        ]
+      },
+      "following": {
+        "blue": 37,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 978,
+        "pairs": 124,
+        "ranges": {
+          "EXEC": [
+            397,
+            406
+          ],
+          "PANEL": [
+            412,
+            425
+          ]
+        },
+        "rotations": 36,
+        "startDaa": 32130,
+        "strides": [
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757,
+          758,
+          759,
+          760,
+          761,
+          762,
+          763,
+          764
+        ]
+      },
+      "fromBoundary": {
+        "blue": 98,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              21,
+              0
+            ],
+            "timingOnlyOrigins": [
+              55,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 1497,
+        "pairs": 165,
+        "ranges": {
+          "EXEC": [
+            403,
+            414
+          ],
+          "PANEL": [
+            417,
+            432
+          ]
+        },
+        "rotations": 94,
+        "startDaa": 32101,
+        "strides": [
+          758,
+          759,
+          760,
+          761,
+          762,
+          763,
+          764,
+          765,
+          766,
+          767,
+          768,
+          769,
+          770,
+          771,
+          772,
+          773,
+          774,
+          775
+        ]
+      },
+      "recent": {
+        "blue": 12,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              12,
+              12
+            ],
+            "timingOnlyOrigins": [
+              12,
+              12
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 749,
+        "pairs": 105,
+        "ranges": {
+          "EXEC": [
+            387,
+            395
+          ],
+          "PANEL": [
+            401,
+            413
+          ]
+        },
+        "rotations": 12,
+        "startDaa": 32142,
+        "strides": [
+          729,
+          730,
+          731,
+          732,
+          733,
+          734,
+          735,
+          736,
+          737,
+          738,
+          739,
+          740,
+          741,
+          742,
+          743
+        ]
+      }
+    }
+  },
+  "cases": {
+    "local": {
+      "392": {
+        "2": [
+          {
+            "continuing": 70,
+            "entering": 222,
+            "outcomes": {
+              "lateFinal": 68,
+              "missingCutByServiceEnd": 19,
+              "noIntakeRoom": 3,
+              "occupiedExecClose": 48,
+              "occupiedRecovery": 14,
+              "timingAndSlots": 70
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 70,
+            "outcomes": {
+              "missingCutByServiceEnd": 3,
+              "noIntakeRoom": 48,
+              "occupiedExecClose": 19
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "94": [
+          {
+            "continuing": 82,
+            "entering": 130,
+            "outcomes": {
+              "lateFinal": 2,
+              "occupiedExecClose": 30,
+              "occupiedRecovery": 16,
+              "timingAndSlots": 82
+            }
+          },
+          {
+            "continuing": 60,
+            "entering": 82,
+            "outcomes": {
+              "lateFinal": 2,
+              "occupiedExecClose": 20,
+              "timingAndSlots": 60
+            }
+          },
+          {
+            "continuing": 48,
+            "entering": 60,
+            "outcomes": {
+              "lateFinal": 2,
+              "occupiedExecClose": 10,
+              "timingAndSlots": 48
+            }
+          },
+          {
+            "continuing": 47,
+            "entering": 48,
+            "outcomes": {
+              "lateFinal": 1,
+              "timingAndSlots": 47
+            }
+          }
+        ],
+        "once": {
+          "byExtraBlue": {
+            "0": [
+              {
+                "continuing": 7,
+                "entering": 13,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 4,
+                  "occupiedRecovery": 1,
+                  "timingAndSlots": 7
+                }
+              },
+              {
+                "continuing": 7,
+                "entering": 7,
+                "outcomes": {
+                  "timingAndSlots": 7
+                }
+              },
+              {
+                "continuing": 6,
+                "entering": 7,
+                "outcomes": {
+                  "occupiedExecClose": 1,
+                  "timingAndSlots": 6
+                }
+              },
+              {
+                "continuing": 4,
+                "entering": 6,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 1,
+                  "timingAndSlots": 4
+                }
+              }
+            ],
+            "1": [
+              {
+                "continuing": 14,
+                "entering": 23,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 6,
+                  "occupiedRecovery": 2,
+                  "timingAndSlots": 14
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 14,
+                "outcomes": {
+                  "lateFinal": 2,
+                  "occupiedExecClose": 3,
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 6,
+                "entering": 9,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 2,
+                  "timingAndSlots": 6
+                }
+              },
+              {
+                "continuing": 5,
+                "entering": 6,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "timingAndSlots": 5
+                }
+              }
+            ],
+            "2": [
+              {
+                "continuing": 31,
+                "entering": 56,
+                "outcomes": {
+                  "lateFinal": 9,
+                  "missingCutByServiceEnd": 2,
+                  "occupiedExecClose": 12,
+                  "occupiedRecovery": 2,
+                  "timingAndSlots": 31
+                }
+              },
+              {
+                "continuing": 18,
+                "entering": 31,
+                "outcomes": {
+                  "lateFinal": 6,
+                  "occupiedExecClose": 7,
+                  "timingAndSlots": 18
+                }
+              },
+              {
+                "continuing": 4,
+                "entering": 18,
+                "outcomes": {
+                  "lateFinal": 8,
+                  "occupiedExecClose": 6,
+                  "timingAndSlots": 4
+                }
+              },
+              {
+                "continuing": 2,
+                "entering": 4,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 1,
+                  "timingAndSlots": 2
+                }
+              }
+            ]
+          },
+          "prefixSteps": 92,
+          "suffixBlue": 130,
+          "suffixDaa": 65,
+          "suffixSteps": 130
+        }
+      },
+      "394": {
+        "2": [
+          {
+            "continuing": 109,
+            "entering": 222,
+            "outcomes": {
+              "lateFinal": 20,
+              "missingCutByServiceEnd": 21,
+              "noIntakeRoom": 3,
+              "occupiedExecClose": 46,
+              "occupiedRecovery": 23,
+              "timingAndSlots": 109
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 109,
+            "outcomes": {
+              "missingCutByServiceEnd": 7,
+              "noIntakeRoom": 70,
+              "occupiedExecClose": 32
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "94": [
+          {
+            "continuing": 77,
+            "entering": 130,
+            "outcomes": {
+              "occupiedExecClose": 30,
+              "occupiedRecovery": 23,
+              "timingAndSlots": 77
+            }
+          },
+          {
+            "continuing": 57,
+            "entering": 77,
+            "outcomes": {
+              "occupiedExecClose": 20,
+              "timingAndSlots": 57
+            }
+          },
+          {
+            "continuing": 47,
+            "entering": 57,
+            "outcomes": {
+              "occupiedExecClose": 10,
+              "timingAndSlots": 47
+            }
+          },
+          {
+            "continuing": 41,
+            "entering": 47,
+            "outcomes": {
+              "occupiedExecClose": 6,
+              "timingAndSlots": 41
+            }
+          }
+        ],
+        "once": {
+          "byExtraBlue": {
+            "0": [
+              {
+                "continuing": 6,
+                "entering": 13,
+                "outcomes": {
+                  "occupiedExecClose": 4,
+                  "occupiedRecovery": 3,
+                  "timingAndSlots": 6
+                }
+              },
+              {
+                "continuing": 5,
+                "entering": 6,
+                "outcomes": {
+                  "occupiedExecClose": 1,
+                  "timingAndSlots": 5
+                }
+              },
+              {
+                "continuing": 4,
+                "entering": 5,
+                "outcomes": {
+                  "occupiedExecClose": 1,
+                  "timingAndSlots": 4
+                }
+              },
+              {
+                "continuing": 4,
+                "entering": 4,
+                "outcomes": {
+                  "timingAndSlots": 4
+                }
+              }
+            ],
+            "1": [
+              {
+                "continuing": 14,
+                "entering": 23,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedExecClose": 4,
+                  "occupiedRecovery": 4,
+                  "timingAndSlots": 14
+                }
+              },
+              {
+                "continuing": 10,
+                "entering": 14,
+                "outcomes": {
+                  "occupiedExecClose": 4,
+                  "timingAndSlots": 10
+                }
+              },
+              {
+                "continuing": 8,
+                "entering": 10,
+                "outcomes": {
+                  "occupiedExecClose": 2,
+                  "timingAndSlots": 8
+                }
+              },
+              {
+                "continuing": 8,
+                "entering": 8,
+                "outcomes": {
+                  "timingAndSlots": 8
+                }
+              }
+            ],
+            "2": [
+              {
+                "continuing": 36,
+                "entering": 56,
+                "outcomes": {
+                  "missingCutByServiceEnd": 2,
+                  "occupiedExecClose": 12,
+                  "occupiedRecovery": 6,
+                  "timingAndSlots": 36
+                }
+              },
+              {
+                "continuing": 28,
+                "entering": 36,
+                "outcomes": {
+                  "occupiedExecClose": 8,
+                  "timingAndSlots": 28
+                }
+              },
+              {
+                "continuing": 21,
+                "entering": 28,
+                "outcomes": {
+                  "lateFinal": 2,
+                  "occupiedExecClose": 5,
+                  "timingAndSlots": 21
+                }
+              },
+              {
+                "continuing": 19,
+                "entering": 21,
+                "outcomes": {
+                  "occupiedExecClose": 2,
+                  "timingAndSlots": 19
+                }
+              }
+            ]
+          },
+          "prefixSteps": 92,
+          "suffixBlue": 130,
+          "suffixDaa": 65,
+          "suffixSteps": 130
+        }
+      },
+      "shared": [
+        75,
+        0,
+        0,
+        0
+      ]
+    },
+    "upper": {
+      "392": {
+        "2": [
+          {
+            "continuing": 119,
+            "entering": 222,
+            "outcomes": {
+              "lateFinal": 49,
+              "missingCutByServiceEnd": 19,
+              "occupiedRecovery": 35,
+              "timingAndSlots": 119
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 119,
+            "outcomes": {
+              "missingCutByServiceEnd": 5,
+              "noIntakeRoom": 114
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "94": [
+          {
+            "continuing": 100,
+            "entering": 130,
+            "outcomes": {
+              "occupiedRecovery": 30,
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          }
+        ],
+        "once": {
+          "byExtraBlue": {
+            "0": [
+              {
+                "continuing": 9,
+                "entering": 13,
+                "outcomes": {
+                  "occupiedRecovery": 4,
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              }
+            ],
+            "1": [
+              {
+                "continuing": 16,
+                "entering": 23,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "occupiedRecovery": 6,
+                  "timingAndSlots": 16
+                }
+              },
+              {
+                "continuing": 15,
+                "entering": 16,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "timingAndSlots": 15
+                }
+              },
+              {
+                "continuing": 14,
+                "entering": 15,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "timingAndSlots": 14
+                }
+              },
+              {
+                "continuing": 13,
+                "entering": 14,
+                "outcomes": {
+                  "lateFinal": 1,
+                  "timingAndSlots": 13
+                }
+              }
+            ],
+            "2": [
+              {
+                "continuing": 41,
+                "entering": 56,
+                "outcomes": {
+                  "lateFinal": 4,
+                  "missingCutByServiceEnd": 2,
+                  "occupiedRecovery": 9,
+                  "timingAndSlots": 41
+                }
+              },
+              {
+                "continuing": 39,
+                "entering": 41,
+                "outcomes": {
+                  "lateFinal": 2,
+                  "timingAndSlots": 39
+                }
+              },
+              {
+                "continuing": 35,
+                "entering": 39,
+                "outcomes": {
+                  "lateFinal": 4,
+                  "timingAndSlots": 35
+                }
+              },
+              {
+                "continuing": 32,
+                "entering": 35,
+                "outcomes": {
+                  "lateFinal": 3,
+                  "timingAndSlots": 32
+                }
+              }
+            ]
+          },
+          "prefixSteps": 92,
+          "suffixBlue": 130,
+          "suffixDaa": 65,
+          "suffixSteps": 130
+        }
+      },
+      "394": {
+        "2": [
+          {
+            "continuing": 146,
+            "entering": 222,
+            "outcomes": {
+              "lateFinal": 11,
+              "missingCutByServiceEnd": 21,
+              "occupiedRecovery": 44,
+              "timingAndSlots": 146
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 146,
+            "outcomes": {
+              "missingCutByServiceEnd": 9,
+              "noIntakeRoom": 137
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "94": [
+          {
+            "continuing": 100,
+            "entering": 130,
+            "outcomes": {
+              "occupiedRecovery": 30,
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          },
+          {
+            "continuing": 100,
+            "entering": 100,
+            "outcomes": {
+              "timingAndSlots": 100
+            }
+          }
+        ],
+        "once": {
+          "byExtraBlue": {
+            "0": [
+              {
+                "continuing": 9,
+                "entering": 13,
+                "outcomes": {
+                  "occupiedRecovery": 4,
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              },
+              {
+                "continuing": 9,
+                "entering": 9,
+                "outcomes": {
+                  "timingAndSlots": 9
+                }
+              }
+            ],
+            "1": [
+              {
+                "continuing": 17,
+                "entering": 23,
+                "outcomes": {
+                  "occupiedRecovery": 6,
+                  "timingAndSlots": 17
+                }
+              },
+              {
+                "continuing": 17,
+                "entering": 17,
+                "outcomes": {
+                  "timingAndSlots": 17
+                }
+              },
+              {
+                "continuing": 17,
+                "entering": 17,
+                "outcomes": {
+                  "timingAndSlots": 17
+                }
+              },
+              {
+                "continuing": 17,
+                "entering": 17,
+                "outcomes": {
+                  "timingAndSlots": 17
+                }
+              }
+            ],
+            "2": [
+              {
+                "continuing": 42,
+                "entering": 56,
+                "outcomes": {
+                  "missingCutByServiceEnd": 2,
+                  "occupiedRecovery": 12,
+                  "timingAndSlots": 42
+                }
+              },
+              {
+                "continuing": 42,
+                "entering": 42,
+                "outcomes": {
+                  "timingAndSlots": 42
+                }
+              },
+              {
+                "continuing": 42,
+                "entering": 42,
+                "outcomes": {
+                  "timingAndSlots": 42
+                }
+              },
+              {
+                "continuing": 42,
+                "entering": 42,
+                "outcomes": {
+                  "timingAndSlots": 42
+                }
+              }
+            ]
+          },
+          "prefixSteps": 92,
+          "suffixBlue": 130,
+          "suffixDaa": 65,
+          "suffixSteps": 130
+        }
+      },
+      "shared": [
+        75,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "children": 4,
+  "historyDigest": "515e9cd654ed14f28c7e8ca4f4d702b2a3bca31879fcc2531c4da9a1e9ee3e5b",
+  "inputs": {
+    "tb1-rc3-history-478.json": "14477d2dc616048b3334b7fa3e707b23ed4dfd9836d0b271269304bddfe5f58b",
+    "tb1-rc3-room-510.json": "4984a037486cf83b8c98a29659208cb9ab4b2f8eca35ce4adad1157982b09311",
+    "tb1-rc3-room-517.json": "cdf8be3e7cbc9dd0f39d7521fdb0dc32b4bcb59714783b08c85e7b28f19c85ce",
+    "tb1-rc3-room-550.json": "515e9cd654ed14f28c7e8ca4f4d702b2a3bca31879fcc2531c4da9a1e9ee3e5b",
+    "tb1-shift-519.json": "f9018d434afce4f7b745e754000b9195f5507bbc35921ec28c6d168c6fe05f56",
+    "tb1-worker-traffic-512.json": "e87cbfe7b522b303f3044f0224dc6e2d33511d2af044b948a985e281bb19c1c8"
+  },
+  "scope": "RC3 observed increments repeated at fixed origin. CLI observes PANEL and approval on separate children. Local packet slots also exclude occupied G14 and Final blocks. No reserved mass, future timing, eligibility or successful execution inferred.",
+  "shared": {
+    "noConflicts": [
+      45,
+      0,
+      0,
+      0
+    ],
+    "observedLifecycle": [
+      45,
+      0,
+      0,
+      0
+    ]
+  },
+  "shifted": {
+    "compact": {
+      "afterOnePass": {
+        "byExtraBlue": {
+          "0": [
+            {
+              "continuing": 9,
+              "entering": 13,
+              "outcomes": {
+                "occupiedRecovery": 4,
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            }
+          ],
+          "1": [
+            {
+              "continuing": 17,
+              "entering": 23,
+              "outcomes": {
+                "lateFinal": 1,
+                "occupiedRecovery": 5,
+                "timingAndSlots": 17
+              }
+            },
+            {
+              "continuing": 17,
+              "entering": 17,
+              "outcomes": {
+                "timingAndSlots": 17
+              }
+            },
+            {
+              "continuing": 16,
+              "entering": 17,
+              "outcomes": {
+                "lateFinal": 1,
+                "timingAndSlots": 16
+              }
+            },
+            {
+              "continuing": 15,
+              "entering": 16,
+              "outcomes": {
+                "lateFinal": 1,
+                "timingAndSlots": 15
+              }
+            }
+          ],
+          "2": [
+            {
+              "continuing": 41,
+              "entering": 56,
+              "outcomes": {
+                "lateFinal": 3,
+                "missingCutByServiceEnd": 2,
+                "occupiedRecovery": 10,
+                "timingAndSlots": 41
+              }
+            },
+            {
+              "continuing": 38,
+              "entering": 41,
+              "outcomes": {
+                "lateFinal": 3,
+                "timingAndSlots": 38
+              }
+            },
+            {
+              "continuing": 34,
+              "entering": 38,
+              "outcomes": {
+                "lateFinal": 4,
+                "timingAndSlots": 34
+              }
+            },
+            {
+              "continuing": 32,
+              "entering": 34,
+              "outcomes": {
+                "lateFinal": 2,
+                "timingAndSlots": 32
+              }
+            }
+          ]
+        },
+        "prefixSteps": 92,
+        "suffixBlue": 84,
+        "suffixDaa": 42,
+        "suffixSteps": 84
+      },
+      "repeated": {
+        "increment": {
+          "blue": 14,
+          "daa": 7,
+          "generations": [
+            {
+              "continuing": 11,
+              "entering": 14,
+              "outcomes": {
+                "occupiedRecovery": 3,
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            }
+          ],
+          "phases": 14
+        },
+        "recent": {
+          "blue": 84,
+          "daa": 42,
+          "generations": [
+            {
+              "continuing": 66,
+              "entering": 84,
+              "outcomes": {
+                "occupiedRecovery": 18,
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            }
+          ],
+          "phases": 84
+        },
+        "recurring": {
+          "blue": 178,
+          "daa": 88,
+          "generations": [
+            {
+              "continuing": 65,
+              "entering": 176,
+              "outcomes": {
+                "lateFinal": 60,
+                "missingCutByServiceEnd": 23,
+                "noIntakeRoom": 2,
+                "occupiedRecovery": 26,
+                "timingAndSlots": 65
+              }
+            },
+            {
+              "continuing": 0,
+              "entering": 65,
+              "outcomes": {
+                "missingCutByServiceEnd": 4,
+                "noIntakeRoom": 61
+              }
+            },
+            {
+              "continuing": 0,
+              "entering": 0,
+              "outcomes": {}
+            },
+            {
+              "continuing": 0,
+              "entering": 0,
+              "outcomes": {}
+            }
+          ],
+          "phases": 176
+        }
+      }
+    },
+    "rc3-exec-394": {
+      "afterOnePass": {
+        "byExtraBlue": {
+          "0": [
+            {
+              "continuing": 9,
+              "entering": 13,
+              "outcomes": {
+                "occupiedRecovery": 4,
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            },
+            {
+              "continuing": 9,
+              "entering": 9,
+              "outcomes": {
+                "timingAndSlots": 9
+              }
+            }
+          ],
+          "1": [
+            {
+              "continuing": 17,
+              "entering": 23,
+              "outcomes": {
+                "occupiedRecovery": 6,
+                "timingAndSlots": 17
+              }
+            },
+            {
+              "continuing": 17,
+              "entering": 17,
+              "outcomes": {
+                "timingAndSlots": 17
+              }
+            },
+            {
+              "continuing": 17,
+              "entering": 17,
+              "outcomes": {
+                "timingAndSlots": 17
+              }
+            },
+            {
+              "continuing": 17,
+              "entering": 17,
+              "outcomes": {
+                "timingAndSlots": 17
+              }
+            }
+          ],
+          "2": [
+            {
+              "continuing": 42,
+              "entering": 56,
+              "outcomes": {
+                "missingCutByServiceEnd": 2,
+                "occupiedRecovery": 12,
+                "timingAndSlots": 42
+              }
+            },
+            {
+              "continuing": 42,
+              "entering": 42,
+              "outcomes": {
+                "timingAndSlots": 42
+              }
+            },
+            {
+              "continuing": 42,
+              "entering": 42,
+              "outcomes": {
+                "timingAndSlots": 42
+              }
+            },
+            {
+              "continuing": 42,
+              "entering": 42,
+              "outcomes": {
+                "timingAndSlots": 42
+              }
+            }
+          ]
+        },
+        "prefixSteps": 92,
+        "suffixBlue": 84,
+        "suffixDaa": 42,
+        "suffixSteps": 84
+      },
+      "repeated": {
+        "increment": {
+          "blue": 14,
+          "daa": 7,
+          "generations": [
+            {
+              "continuing": 11,
+              "entering": 14,
+              "outcomes": {
+                "occupiedRecovery": 3,
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            },
+            {
+              "continuing": 11,
+              "entering": 11,
+              "outcomes": {
+                "timingAndSlots": 11
+              }
+            }
+          ],
+          "phases": 14
+        },
+        "recent": {
+          "blue": 84,
+          "daa": 42,
+          "generations": [
+            {
+              "continuing": 66,
+              "entering": 84,
+              "outcomes": {
+                "occupiedRecovery": 18,
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            },
+            {
+              "continuing": 66,
+              "entering": 66,
+              "outcomes": {
+                "timingAndSlots": 66
+              }
+            }
+          ],
+          "phases": 84
+        },
+        "recurring": {
+          "blue": 178,
+          "daa": 88,
+          "generations": [
+            {
+              "continuing": 97,
+              "entering": 176,
+              "outcomes": {
+                "lateFinal": 19,
+                "missingCutByServiceEnd": 23,
+                "noIntakeRoom": 2,
+                "occupiedRecovery": 35,
+                "timingAndSlots": 97
+              }
+            },
+            {
+              "continuing": 0,
+              "entering": 97,
+              "outcomes": {
+                "missingCutByServiceEnd": 3,
+                "noIntakeRoom": 94
+              }
+            },
+            {
+              "continuing": 0,
+              "entering": 0,
+              "outcomes": {}
+            },
+            {
+              "continuing": 0,
+              "entering": 0,
+              "outcomes": {}
+            }
+          ],
+          "phases": 176
+        }
+      }
+    }
+  },
+  "signingInput": false,
+  "stride": [
+    736,
+    368
+  ],
+  "width": 16,
+  "windows": {
+    "additional": {
+      "blue": 22,
+      "daa": 11,
+      "generations": [
+        {
+          "continuing": 19,
+          "entering": 22,
+          "outcomes": {
+            "occupiedRecovery": 3,
+            "timingAndSlots": 19
+          }
+        },
+        {
+          "continuing": 19,
+          "entering": 19,
+          "outcomes": {
+            "timingAndSlots": 19
+          }
+        },
+        {
+          "continuing": 19,
+          "entering": 19,
+          "outcomes": {
+            "timingAndSlots": 19
+          }
+        },
+        {
+          "continuing": 19,
+          "entering": 19,
+          "outcomes": {
+            "timingAndSlots": 19
+          }
+        }
+      ],
+      "phases": 22
+    },
+    "full": {
+      "blue": 164,
+      "daa": 81,
+      "generations": [
+        {
+          "continuing": 46,
+          "entering": 162,
+          "outcomes": {
+            "lateFinal": 77,
+            "missingCutByServiceEnd": 21,
+            "noIntakeRoom": 2,
+            "occupiedRecovery": 16,
+            "timingAndSlots": 46
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 46,
+          "outcomes": {
+            "missingCutByServiceEnd": 8,
+            "noIntakeRoom": 38
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 162
+    },
+    "recent": {
+      "blue": 70,
+      "daa": 35,
+      "generations": [
+        {
+          "continuing": 55,
+          "entering": 70,
+          "outcomes": {
+            "occupiedRecovery": 15,
+            "timingAndSlots": 55
+          }
+        },
+        {
+          "continuing": 55,
+          "entering": 55,
+          "outcomes": {
+            "timingAndSlots": 55
+          }
+        },
+        {
+          "continuing": 55,
+          "entering": 55,
+          "outcomes": {
+            "timingAndSlots": 55
+          }
+        },
+        {
+          "continuing": 55,
+          "entering": 55,
+          "outcomes": {
+            "timingAndSlots": 55
+          }
+        }
+      ],
+      "phases": 70
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "files": 855,
+  "bytes": 6161453315,
+  "manifest": "48c96156dc3655b4c24c7fe8fcbfc2e18b2355236c459925464dca33687bb877",
+  "receipt": "626d5de1a5996cb29b5afea85676533d2be8d9c91a6f3cd58ee99f2e489f7c65",
+  "elapsed": 39.544,
+  "unit": "misaka-t12-seat5.service",
+  "checked": "2026-12-18T23:57:22.654447+09:00",
+  "scope": "archived-file-hashes-only"
+}

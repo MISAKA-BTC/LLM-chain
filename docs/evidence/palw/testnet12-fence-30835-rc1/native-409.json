@@ -1,0 +1,38 @@
+{
+  "attempts": [
+    {
+      "operations": "8809622660462ef637178dac1aca89c5878bec3a",
+      "activationCandidate": 32090,
+      "intentSha256": "1b97bc4d63bb349b316705828e570e6a7f1d350f4edcbbaad47c6d8d94b61134",
+      "profileSha256": "2c7754e5aef777ff44fe00260381599ab7e095e51fb33104da171ce7e49c5df4",
+      "responses": {
+        "misaka-t12-seat7.service": 5502
+      },
+      "rejections": {},
+      "receipt": false,
+      "stopped": false
+    },
+    {
+      "operations": "8eeb06e9e0fa0f4f39ad136638d6f4c02afdda33",
+      "activationCandidate": 32091,
+      "intentSha256": "0008245e1a8b31c4f7bbd52c310e7763b30f95f58a252f5ad36b35b8d4a20b44",
+      "profileSha256": "69cb6f31d32a6935bc14fa56bbed63c1d1df1e9605c9ad554e67665ac2af2d00",
+      "responses": {
+        "misaka-t12-node0.service": 7767,
+        "misaka-t12-seat5.service": 7347,
+        "misaka-t12-seat7.service": 5603
+      },
+      "rejections": {
+        "kaspad-t12.service": "stage"
+      },
+      "receipt": false,
+      "stopped": false
+    }
+  ],
+  "host95Snapshot": {
+    "requested": 7491124906,
+    "available": 7416803998,
+    "at": "2026-12-19T01:17:01+09:00",
+    "deferred": true
+  }
+}

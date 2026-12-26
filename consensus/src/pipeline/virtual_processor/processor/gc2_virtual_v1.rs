@@ -224,7 +224,7 @@ impl VirtualStateProcessor {
         // as a successful generation or continue after a failed durable write.
         self.write_pruning_import_barrier(batch);
         writer.state.publish_gc2_committed(pending).expect("GC2 durable virtual publication must rebind its committed bytes");
-        if self.evm_pq_launch.is_some() && let Some(owners)=self.pq_deposit_owners.lock().as_mut(){owners.apply(&diff);}
+        if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners)=self.pq_deposit_owners.lock().as_mut(){owners.apply(&diff);}
         drop(evm_store);drop(native_store);drop(selected);drop(writer);drop(archive);drop(_pruning);
         self.notification_root.notify(Notification::NewBlockTemplate(NewBlockTemplateNotification{})).expect("open notifications");
         self.notification_root.notify(Notification::UtxosChanged(UtxosChangedNotification::new(Arc::new(diff),Arc::new(next.parents.clone())))).expect("open notifications");

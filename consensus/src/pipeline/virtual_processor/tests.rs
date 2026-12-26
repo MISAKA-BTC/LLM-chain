@@ -74,6 +74,7 @@ async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {
     // Only this fixture has a registry fence. Neither the running Devnet nor its profile changes.
     let mut params = DEVNET_PARAMS;
     params.evm_pq_launch = Some(kaspa_consensus_core::pq_accounts::LaunchRules {
+        falcon: None,
         activation_daa: 11,
         slh_verify_gas: 100u64.try_into().unwrap(),
         contracts: &[],

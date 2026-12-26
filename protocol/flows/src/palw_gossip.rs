@@ -134,10 +134,9 @@ pub struct PalwGossipCenter {
     /// the party holding a retention directory (its own captures AND, since the pull transport,
     /// every foreign material it heard). `None` on the majority of nodes, which then simply never
     /// answer a request. The closure does disk I/O; callers hold no lock while invoking it.
-    material_resolver: Mutex<Option<std::sync::Arc<dyn Fn(Hash64) -> Option<Vec<u8>> + Send + Sync>>>,
-    /// Serve throttle: a claim answered within the last window is not answered again — one
-    /// request refills every peer (the serve is a broadcast), so immediate repeats are pure
-    /// amplification. Keyed by claim, bounded by [`SERVED_RECENTLY_CAP`], evicted oldest-first.
+    material_resolver: Mutex<Option<MaterialResolver>>,
+    material_reads: MaterialReads,
+    /// Serve throttle per peer and claim, bounded by [`SERVED_RECENTLY_CAP`], evicted oldest-first.
     served_recently: Mutex<ServeThrottle>,
     /// What this node has ASKED for and not yet received, with the time it asked.
     ///
@@ -152,6 +151,108 @@ pub struct PalwGossipCenter {
     /// that the lane's bookkeeping can be read, reviewed and changed without touching the
     /// material lane's. See [`PalwOpeningLane`].
     openings: PalwOpeningLane,
+}
+
+type MaterialResolver = std::sync::Arc<dyn Fn(Hash64) -> Option<Vec<u8>> + Send + Sync>;
+type MaterialResult = (Vec<u8>, MaterialSlot);
+type MaterialReply = (tokio::sync::oneshot::Sender<MaterialResult>, MaterialSlot);
+type MaterialOwners = std::sync::Arc<Mutex<Vec<(PeerKey, Hash64)>>>;
+const MATERIAL_READ_SLOTS: usize = SERVE_BUDGET_BYTES_PER_WINDOW as usize / PALW_MATERIAL_MAX_BYTES;
+const PEER_READ_SLOTS: usize = SERVE_BUDGET_BYTES_PER_PEER as usize / PALW_MATERIAL_MAX_BYTES;
+
+#[derive(Clone, Default)]
+struct MaterialReads {
+    flights: std::sync::Arc<Mutex<HashMap<Hash64, (MaterialResolver, Vec<MaterialReply>)>>>,
+    owners: MaterialOwners,
+}
+
+// Retain both limits through fan-out and oneshot delivery. There is at
+// most one live slot per (peer, claim), even after a budget window rolls.
+struct MaterialSlot {
+    owners: MaterialOwners,
+    key: (PeerKey, Hash64),
+}
+
+impl MaterialSlot {
+    fn reserve(owners: &MaterialOwners, peer: PeerKey, claim: Hash64) -> Option<Self> {
+        let mut held = owners.lock().unwrap();
+        let key = (peer, claim);
+        if held.len() >= MATERIAL_READ_SLOTS || held.contains(&key)
+            || held.iter().filter(|(reader, _)| *reader == peer).count() >= PEER_READ_SLOTS
+        {
+            return None;
+        }
+        held.push(key);
+        Some(Self { owners: owners.clone(), key })
+    }
+}
+
+impl Drop for MaterialSlot {
+    fn drop(&mut self) {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|key| *key != self.key);
+    }
+}
+
+// Each authorized requester still reserves its own egress. Share only a
+// pending read, never a cached result across writes or resolver replacement.
+struct MaterialRead {
+    reads: MaterialReads,
+    claim: Hash64,
+    finished: bool,
+}
+
+impl MaterialRead {
+    fn take(&mut self) -> Vec<MaterialReply> {
+        self.finished = true;
+        self.reads.flights.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.claim).map(|(_, replies)| replies).unwrap_or_default()
+    }
+
+    fn start(
+        reads: &MaterialReads,
+        peer: PeerKey,
+        claim: Hash64,
+        resolver: MaterialResolver,
+    ) -> Option<tokio::sync::oneshot::Receiver<MaterialResult>> {
+        // Removing a completed flight is not a memory refund. Count each
+        // copy until its requester takes it or drops the reply channel.
+        let slot = MaterialSlot::reserve(&reads.owners, peer, claim)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut flights = reads.flights.lock().unwrap();
+            if let Some((active, replies)) = flights.get_mut(&claim) {
+                if !std::sync::Arc::ptr_eq(active, &resolver) {
+                    return None;
+                }
+                replies.push((tx, slot));
+                return Some(rx);
+            }
+            flights.insert(claim, (resolver.clone(), vec![(tx, slot)]));
+        }
+        let mut job = Self { reads: reads.clone(), claim, finished: false };
+        let _worker = tokio::task::spawn_blocking(move || {
+            let Some(bytes) = resolver(claim).filter(|b| b.len() <= PALW_MATERIAL_MAX_BYTES) else { return };
+            // Copy on the blocking pool, outside the lock. Move the original
+            // vector to the last recipient, including the single-reader case.
+            let mut replies = job.take();
+            if let Some((last, last_slot)) = replies.pop() {
+                for (reply, slot) in replies {
+                    if !reply.is_closed() {
+                        let _ = reply.send((bytes.clone(), slot));
+                    }
+                }
+                let _ = last.send((bytes, last_slot));
+            }
+        });
+        Some(rx)
+    }
+}
+
+impl Drop for MaterialRead {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.take();
+        }
+    }
 }
 
 struct ServeBudget {
@@ -374,6 +475,7 @@ impl Default for PalwGossipCenter {
             drill_receipt_loopback: std::sync::atomic::AtomicBool::new(false),
             hasher: RandomState::new(),
             material_resolver: Mutex::new(None),
+            material_reads: Default::default(),
             served_recently: Mutex::new(ServeThrottle::default()),
             outstanding_pulls: Mutex::new(HashMap::new()),
             serve_budget: Mutex::new(ServeBudget {
@@ -404,24 +506,28 @@ impl PalwGossipCenter {
         }
     }
 
-    /// Reserve `bytes` of this window's serve allowance for `peer`. `false` means refuse.
+    fn reserve_serve_budget(&self, peer: PeerKey, bytes: u64) -> bool {
+        self.reserve_window(peer, bytes).is_some()
+    }
+
+    /// Reserve bytes and retain the exact window that paid for the read.
     ///
     /// Reserved BEFORE the disk read and refunded afterwards (audit3 H6): the read is the expensive
     /// step and the budget used to sit behind it, so the ceiling bounded egress while bounding
     /// neither disk I/O nor the worker the read blocks.
-    fn reserve_serve_budget(&self, peer: PeerKey, bytes: u64) -> bool {
+    fn reserve_window(&self, peer: PeerKey, bytes: u64) -> Option<std::time::Instant> {
         let mut budget = self.serve_budget.lock().unwrap();
         Self::roll_serve_window(&mut budget, std::time::Instant::now());
         let peer_used = budget.per_peer.get(&peer).copied().unwrap_or(0);
         if peer_used.saturating_add(bytes) > SERVE_BUDGET_BYTES_PER_PEER {
-            return false;
+            return None;
         }
         if budget.bytes_served.saturating_add(bytes) > SERVE_BUDGET_BYTES_PER_WINDOW {
-            return false;
+            return None;
         }
         budget.per_peer.insert(peer, peer_used + bytes);
         budget.bytes_served += bytes;
-        true
+        Some(budget.window_started)
     }
 
     /// **The pruning-point sidecar lanes spend the same window the material pull spends** (mainnet
@@ -461,16 +567,24 @@ impl PalwGossipCenter {
         budget.bytes_served = budget.bytes_served.saturating_add(extra);
     }
 
-    /// Give back the part of a reservation that was not sent.
-    fn refund_serve_budget(&self, peer: PeerKey, bytes: u64) {
-        if bytes == 0 {
-            return;
+    // A late read cannot refund a different peer's or a later window's
+    // reservation. Price the outgoing bytes again if the read crossed a cut.
+    fn settle_window(&self, peer: PeerKey, window: std::time::Instant, held: u64, actual: u64) -> bool {
+        if actual > held {
+            return false;
         }
         let mut budget = self.serve_budget.lock().unwrap();
-        budget.bytes_served = budget.bytes_served.saturating_sub(bytes);
-        if let Some(used) = budget.per_peer.get_mut(&peer) {
-            *used = used.saturating_sub(bytes);
+        Self::roll_serve_window(&mut budget, std::time::Instant::now());
+        if budget.window_started != window {
+            drop(budget);
+            return actual == 0 || self.reserve_serve_budget(peer, actual);
         }
+        let refund = held - actual;
+        budget.bytes_served = budget.bytes_served.saturating_sub(refund);
+        if let Some(used) = budget.per_peer.get_mut(&peer) {
+            *used = used.saturating_sub(refund);
+        }
+        true
     }
 
     /// The material behind `claim`, if this node holds it, has allowance for `peer`, and has not
@@ -509,9 +623,7 @@ impl PalwGossipCenter {
         }
         // Reserve the worst case; the difference comes back once the real size is known.
         let reservation = PALW_MATERIAL_MAX_BYTES as u64;
-        if !self.reserve_serve_budget(peer, reservation) {
-            return None;
-        }
+        let window = self.reserve_window(peer, reservation)?;
         // **The window is written by a request this node's own budget ADMITTED, and that is what
         // makes the map unfloodable** (audit 2026-09-02 round 3).
         //
@@ -533,13 +645,20 @@ impl PalwGossipCenter {
         // unrecorded path is the peer's own exhausted share, which costs this node two mutex
         // acquisitions and no I/O, and which the peer cannot escape until the window turns.
         //
-        // The check and the write are no longer one critical section, so two requests for the same
-        // fresh claim arriving together can both proceed. Each pays the floor, so the duplicate is
-        // bounded by the budget — which the doc above already names as the bound that survives the
-        // claim throttle being defeated at all.
-        {
+        // A different flow may have admitted this same peer after the
+        // optimistic throttle read. Do not fan out the same bytes twice.
+        let duplicate = {
             let mut served = self.served_recently.lock().unwrap();
-            served.record((peer, claim), std::time::Instant::now());
+            let now = std::time::Instant::now();
+            let recent = served.recorded_at(&(peer, claim)).is_some_and(|at| now.duration_since(at) < SERVE_THROTTLE);
+            if !recent {
+                served.record((peer, claim), now);
+            }
+            recent
+        };
+        if duplicate {
+            self.settle_window(peer, window, reservation, SERVE_ATTEMPT_FLOOR_BYTES);
+            return None;
         }
         // **Past the reservation every exit costs the asker [`SERVE_ATTEMPT_FLOOR_BYTES`].** The
         // refund used to return the reservation minus the bytes actually sent, and the whole
@@ -547,7 +666,7 @@ impl PalwGossipCenter {
         // does not hold, made the read free and the per-peer share bounded nothing that costs
         // this node anything. The floor is what makes the share a bound on READS, and it is the
         // one that still holds when the claim throttle above has been flushed.
-        let settle = |served: u64| self.refund_serve_budget(peer, reservation.saturating_sub(served.max(SERVE_ATTEMPT_FLOOR_BYTES)));
+        let settle = |served: u64| self.settle_window(peer, window, reservation, served.max(SERVE_ATTEMPT_FLOOR_BYTES));
         // **The disk read happens with NO lock held and NOT on an async worker.** The closure reads
         // up to 16 MiB synchronously; holding the global resolver mutex across it (as this did
         // until audit M2-2) serialises every serve on the slowest one, and running it inline on the
@@ -558,17 +677,19 @@ impl PalwGossipCenter {
             settle(0);
             return None;
         };
-        let read = tokio::task::spawn_blocking(move || resolver(claim)).await;
-        let Some(bytes) = read.ok().flatten() else {
+        let Some(read) = MaterialRead::start(&self.material_reads, peer, claim, resolver.clone()) else {
             settle(0);
             return None;
         };
-        if bytes.len() > PALW_MATERIAL_MAX_BYTES {
-            settle(0); // never serve what the transport would refuse
+        let Ok((bytes, _slot)) = read.await else {
+            settle(0);
+            return None;
+        };
+        if !self.material_resolver.lock().unwrap().as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, &resolver)) {
+            settle(0);
             return None;
         }
-        settle(bytes.len() as u64);
-        Some(bytes)
+        settle(bytes.len() as u64).then_some(bytes)
     }
 
     /// **DRILL ONLY**: loop this node's own broadcast receipts back into its inbox (several seat identities in one process).
@@ -1122,7 +1243,7 @@ struct PalwOpeningLane {
     /// another opener for the same pair while the first was still running, and the executor
     /// thrashed instead of answering (devnet runs 8 and 10). A re-ask while one is in flight is
     /// refused as `Throttled`; the answer in flight is the answer.
-    in_flight: Mutex<std::collections::HashSet<(Hash64, u32)>>,
+    in_flight: std::sync::Arc<Mutex<HashSet<(Hash64, u32)>>>,
 }
 
 /// **The in-flight mark is cleared whatever happens to the serving future.**
@@ -1133,14 +1254,14 @@ struct PalwOpeningLane {
 /// was refused as `Throttled` — which is logged at debug, so the lane went silent rather than
 /// wrong — and a seat asked into it for forty minutes. Nothing but a restart could clear it, and a
 /// restart also threw away the openings the node had already computed.
-struct InFlightMark<'a> {
-    lane: &'a PalwOpeningLane,
+struct InFlightMark {
+    active: std::sync::Arc<Mutex<HashSet<(Hash64, u32)>>>,
     key: (Hash64, u32),
 }
 
-impl Drop for InFlightMark<'_> {
+impl Drop for InFlightMark {
     fn drop(&mut self) {
-        self.lane.in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
     }
 }
 
@@ -1154,7 +1275,7 @@ impl Default for PalwOpeningLane {
             peer_rate: Mutex::new(OpeningPeerRateWindow { started: std::time::Instant::now(), per_peer: HashMap::new() }),
             outstanding: Mutex::new(HashMap::new()),
             slots: Mutex::new(HashMap::new()),
-            in_flight: Mutex::new(std::collections::HashSet::new()),
+            in_flight: Default::default(),
         }
     }
 }
@@ -1341,32 +1462,41 @@ impl PalwGossipCenter {
             served.insert((peer, claim, interval_index), now);
         }
         let reservation = PALW_INTERVAL_OPENING_MAX_BYTES as u64;
-        if !self.reserve_serve_budget(peer, reservation) {
-            return Err(PalwServeRefusalV1::NoAllowance);
-        }
+        let window = self.reserve_window(peer, reservation).ok_or(PalwServeRefusalV1::NoAllowance)?;
         let resolver = { self.openings.resolver.lock().unwrap().clone() };
         let Some(resolver) = resolver else {
-            self.refund_serve_budget(peer, reservation);
+            self.settle_window(peer, window, reservation, 0);
             return Err(PalwServeRefusalV1::NotHeld);
         };
-        if !self.openings.in_flight.lock().unwrap().insert((claim, interval_index)) {
-            self.refund_serve_budget(peer, reservation);
+        let key = (claim, interval_index);
+        let admitted = {
+            let mut active = self.openings.in_flight.lock().unwrap();
+            active.len() < SERVE_BUDGET_BYTES_PER_WINDOW as usize / PALW_INTERVAL_OPENING_MAX_BYTES && active.insert(key)
+        };
+        if !admitted {
+            self.settle_window(peer, window, reservation, 0);
             return Err(PalwServeRefusalV1::Throttled);
         }
-        // Cleared however this future ends — see `InFlightMark`. The blocking task itself is not
-        // cancellable, so the opening still finishes and still reaches the panel's own cache.
-        let _mark = InFlightMark { lane: &self.openings, key: (claim, interval_index) };
+        // A disconnected flow cannot cancel a running blocking job. Hold the
+        // mark until that job exits, including panic or cancellation before start.
+        let mark = InFlightMark { active: self.openings.in_flight.clone(), key };
         let leaf_index = request.leaf_index;
-        let opened = tokio::task::spawn_blocking(move || resolver(claim, interval_index, leaf_index)).await;
+        let opened = tokio::task::spawn_blocking(move || {
+            let _mark = mark;
+            resolver(claim, interval_index, leaf_index)
+        })
+        .await;
         let Some(bytes) = opened.ok().flatten() else {
-            self.refund_serve_budget(peer, reservation);
+            self.settle_window(peer, window, reservation, 0);
             return Err(PalwServeRefusalV1::NotHeld);
         };
         if bytes.len() > PALW_INTERVAL_OPENING_MAX_BYTES {
-            self.refund_serve_budget(peer, reservation); // never serve what the transport would refuse
+            self.settle_window(peer, window, reservation, 0); // never serve what the transport would refuse
             return Err(PalwServeRefusalV1::Oversized);
         }
-        self.refund_serve_budget(peer, reservation.saturating_sub(bytes.len() as u64));
+        if !self.settle_window(peer, window, reservation, bytes.len() as u64) {
+            return Err(PalwServeRefusalV1::NoAllowance);
+        }
         Ok(bytes)
     }
 
@@ -1483,6 +1613,104 @@ impl PalwGossipCenter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stale_disk_read_cannot_refund_the_new_window() {
+        let center = PalwGossipCenter::default();
+        let held = PALW_MATERIAL_MAX_BYTES as u64;
+        center.reserve_window(peer(1), held).unwrap();
+        let previous = {
+            let mut budget = center.serve_budget.lock().unwrap();
+            budget.window_started -= SERVE_BUDGET_WINDOW;
+            budget.window_started
+        };
+        assert!(center.reserve_serve_budget(peer(1), SERVE_BUDGET_BYTES_PER_PEER));
+        assert!(!center.settle_window(peer(1), previous, held, 1));
+        assert!(center.settle_window(peer(1), previous, held, 0));
+        let current = center.serve_budget.lock().unwrap();
+        assert_eq!(current.bytes_served, SERVE_BUDGET_BYTES_PER_PEER);
+        assert_eq!(current.per_peer[&peer(1)], SERVE_BUDGET_BYTES_PER_PEER);
+    }
+
+    #[tokio::test]
+    async fn completed_material_replies_still_own_the_read_budget() {
+        let reads = MaterialReads::default();
+        let resolver: MaterialResolver = std::sync::Arc::new(|_| Some(vec![7]));
+        let mut held = Vec::new();
+        for i in 0..MATERIAL_READ_SLOTS {
+            let requester = peer(1 + (i / PEER_READ_SLOTS) as u128);
+            held.push(MaterialRead::start(&reads, requester, h64(i as u64), resolver.clone()).unwrap().await.unwrap());
+            if i + 1 == PEER_READ_SLOTS {
+                assert!(MaterialRead::start(&reads, peer(1), h64(99), resolver.clone()).is_none());
+            }
+        }
+        assert!(reads.flights.lock().unwrap().is_empty());
+        assert!(MaterialRead::start(&reads, peer(99), h64(99), resolver.clone()).is_none());
+        drop(held);
+        assert!(reads.owners.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replaced_resolver_cannot_serve_an_old_read() {
+        let center = PalwGossipCenter::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let started = Mutex::new(Some(started));
+        let (send, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        center.set_material_resolver(std::sync::Arc::new(move |_| {
+            started.lock().unwrap().take()?.send(()).ok()?;
+            wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).ok()?;
+            Some(vec![1])
+        }));
+        let (old, ()) = tokio::join!(center.resolve_material_bytes(peer(1), h64(1)), async {
+            ready.await.unwrap();
+            center.set_material_resolver(std::sync::Arc::new(|_| Some(vec![2])));
+            send.send(()).unwrap();
+        });
+        assert!(old.is_none());
+        assert_eq!(center.resolve_material_bytes(peer(2), h64(1)).await, Some(vec![2]));
+    }
+
+    #[tokio::test]
+    async fn shared_disk_read_is_bounded_and_survives_a_disconnected_requester() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let reads = MaterialReads::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let (send, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let claim = h64(1);
+        let resolver: MaterialResolver = {
+            let count = count.clone();
+            Arc::new(move |id| {
+                if id == claim {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).ok()?;
+                }
+                Some(vec![1, 2])
+            })
+        };
+        drop(MaterialRead::start(&reads, peer(1), claim, resolver.clone()).unwrap());
+        let independent = MaterialRead::start(&reads, peer(1), h64(2), resolver.clone()).unwrap();
+        assert_eq!(independent.await.unwrap().0, vec![1, 2]);
+        let mut others = Vec::new();
+        assert!(MaterialRead::start(&reads, peer(1), claim, resolver.clone()).is_none());
+        for n in 1..MATERIAL_READ_SLOTS {
+            others.push(MaterialRead::start(&reads, peer(1 + n as u128), claim, resolver.clone()).unwrap());
+        }
+        assert!(MaterialRead::start(&reads, peer(99), claim, resolver.clone()).is_none());
+        send.send(()).unwrap();
+        for rx in others {
+            assert_eq!(rx.await.unwrap().0, vec![1, 2]);
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(reads.flights.lock().unwrap().is_empty());
+        let miss = MaterialRead::start(&reads, peer(1), claim, Arc::new(|_| None)).unwrap();
+        assert!(miss.await.is_err());
+        assert!(reads.flights.lock().unwrap().is_empty());
+    }
 
     /// **A node with no PALW role keeps no copies.**
     ///

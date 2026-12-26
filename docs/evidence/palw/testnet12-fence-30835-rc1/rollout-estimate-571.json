@@ -1,0 +1,24 @@
+{
+  "baseline": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "comparison": "bb3180197c8946c6261c59c3c4e99d7b2b832288",
+  "elapsedSeconds": 16147.724692,
+  "first": "mad2-frontier-448.json",
+  "last": "mad2-frontier-571.json",
+  "linuxBaseline": "linux-release-398.json",
+  "linuxBuildSecondsByCount": {
+    "1": 20045,
+    "2": 40090,
+    "3": 60135,
+    "4": 80180
+  },
+  "projectedSecondsPer100Daa": 16647,
+  "rustPathsExcludingOps": {
+    "consensus": 2,
+    "core": 1,
+    "kaspad": 16,
+    "misaka": 10,
+    "protocol": 4
+  },
+  "scope": "Planning estimate for a reused Linux build and separate conditional fence waits. Excludes fixes, regressions, deployment and live validation. No activation or source freeze.",
+  "selectedDaaIncrease": 97
+}

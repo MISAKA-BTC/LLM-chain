@@ -210,6 +210,13 @@ impl fmt::Debug for MemoryBudget {
         self.snapshot().fmt(f)
     }
 }
+// A full transport trace records every lease. Surface a bounded sample of
+// refusals even when tracing is off, using the original admission probe.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_refusal_sample(next: &AtomicU64, now_secs: u64) -> bool {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |at| (now_secs >= at).then(|| now_secs.saturating_add(10))).is_ok()
+}
+
 impl MemoryBudget {
     #[doc(hidden)]
     pub fn trace_id(&self) -> u64 {
@@ -227,6 +234,14 @@ impl MemoryBudget {
     }
     fn charge(&self, class: MemoryClass, bytes: u64, pending: bool) -> Result<(u64, u64), MemoryBudgetError> {
         self.charge_observed(class, bytes, pending, |refusal| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if class == MemoryClass::Transport && log::log_enabled!(target: TRANSPORT_TRACE, log::Level::Warn) {
+                static START: OnceLock<std::time::Instant> = OnceLock::new();
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                if take_refusal_sample(&NEXT, START.get_or_init(std::time::Instant::now).elapsed().as_secs()) {
+                    log::warn!(target: TRANSPORT_TRACE, "transport admission refused bank={} seq={} {refusal}", self.trace_id, refusal.seq);
+                }
+            }
             if log::log_enabled!(target: TRANSPORT_TRACE, log::Level::Debug) {
                 let event = if class == MemoryClass::Native { "native_refused" } else { "budget_refused" };
                 transport_trace(format_args!("event={event} bank={} {refusal} class={class:?} seq={}", self.trace_id, refusal.seq));
@@ -564,6 +579,15 @@ pub fn global_memory_budget() -> &'static Arc<MemoryBudget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn refusal_sample_does_not_repeat_or_rewind() {
+        let next = AtomicU64::new(0);
+        for (time, expected) in [(0, true), (0, false), (9, false), (10, true), (8, false), (19, false), (21, true)] {
+            assert_eq!(take_refusal_sample(&next, time), expected);
+        }
+    }
+
     #[test]
     fn transport_budget_override_is_bounded() {
         assert_eq!(configured_transport_budget(None), 1536 * MIB);

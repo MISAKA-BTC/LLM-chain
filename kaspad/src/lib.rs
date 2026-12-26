@@ -3,6 +3,7 @@
 pub mod args;
 pub mod chain_participation_store;
 pub mod daemon;
+pub mod revision;
 pub mod gc2_bootstrap;
 #[cfg(feature = "evm")]
 pub mod eth_rpc;

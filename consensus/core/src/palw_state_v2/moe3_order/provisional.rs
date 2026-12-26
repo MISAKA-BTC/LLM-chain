@@ -69,7 +69,7 @@ pub fn accounting_root(state: &super::PalwChainStateV2) -> Option<Hash64> {
 
 pub fn is_order(tx: &Transaction) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        && (tx.payload.starts_with(TAG) || tx.payload.starts_with(POSITION_TAG))
+        && (tx.payload.starts_with(TAG) || tx.payload.starts_with(POSITION_TAG) || tx.payload.starts_with(super::batch::TAG))
 }
 
 #[derive(Clone, Copy)]
@@ -104,7 +104,7 @@ impl Charge {
         Some(Self {
             model: order.model,
             accounts: [Some(signer), other, third],
-            cash: matches!(order.side, Side::Buy { .. } | Side::Sell { .. }),
+            cash: matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }),
         })
     }
 }

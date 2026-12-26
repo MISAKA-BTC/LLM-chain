@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import paid_autonomous_four as launch
@@ -66,14 +66,21 @@ class PaidFourFixture(unittest.TestCase):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
+                if 'paidFalcon' in self.manifest:
+                    f = self.manifest['paidFalcon']
+                    self.assertEqual(cmd[6:9], [launch.FALCON_FLAG, f['path'], f['sha256']])
                 if 'roleReleaseV2' in self.manifest:
                     role = self.manifest['roleReleaseV2']
-                    self.assertEqual(cmd[-3:], [launch.ROLE_RELEASE_FLAG, role['path'], role['sha256']])
+                    pos = cmd.index(launch.ROLE_RELEASE_FLAG)
+                    self.assertEqual(cmd[pos:pos+3], [launch.ROLE_RELEASE_FLAG, role['path'], role['sha256']])
+                if 'tb1Generation' in self.manifest:
+                    gen = self.manifest['tb1Generation']
+                    self.assertEqual(cmd[-3:], [launch.GENERATION_FLAG, gen['path'], gen['sha256']])
                 return json.dumps(self.pin)
             if '--version' in cmd:
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
-                return '--paid-devnet-profile --common-role-release-v2'
+                return '--paid-devnet-profile --paid-falcon --common-role-release-v2 --tb1-generation-rules'
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
@@ -109,6 +116,42 @@ class PaidFourFixture(unittest.TestCase):
         commands = self.prepare()[3]
         for i in (1, 4):
             self.assertEqual(commands[i][commands[i].index('--rpc')+1], '127.0.0.1:38023')
+
+    def test_award_followers_share_a_pinned_session_and_live_producer(self):
+        def bind(index, **changes):
+            worker = self.manifest['workers'][index]
+            worker['node'] = self.manifest['sourceProducer']
+            request = launch.read(worker['request']['path'])
+            request['operation']['source_authority'] = dict(
+                dict(directory=str(self.source), max_requests=3, session_max_requests=3,
+                     expected_producer_peer='current'), **changes)
+            worker['request'] = self.file(f'{index}.json', request)
+
+        bind(1)
+        with self.assertRaisesRegex(ValueError, 'award followers disagree'):
+            self.prepare()
+        for changes in (dict(expected_producer_peer='stale'), dict(session_max_requests=6),
+                        dict(session_max_requests=3.0), dict(max_requests=True)):
+            bind(4, **changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.prepare()
+        bind(4)
+        args = self.prepare()
+        self.assertEqual(args[0]['awardSource'], dict(node=2, peer='current', maxRequests=[3, 3], sessionMaxRequests=3))
+
+        def rpc(node, method):
+            if method == 'getPalwNodeStatus':
+                return dict(self.pin, genesisHash=self.pin['genesis'])
+            self.assertEqual(method, 'getInfo')
+            return dict(p2pId=str(node['ports']['json']))
+
+        with (patch.object(launch.signal, 'signal'), patch.object(launch, 'rpc', side_effect=rpc),
+              patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)),
+              patch.object(launch.subprocess, 'Popen') as spawn):
+            spawn.return_value.poll.return_value = None
+            with self.assertRaisesRegex(ValueError, 'running source producer'):
+                launch.supervise(*args, report=None)
+            self.assertEqual(spawn.call_count, 4)
 
     def relative_series(self, selectors=None):
         selectors = selectors or ['4' * 128, {'successor_of_job': 0}]
@@ -263,6 +306,30 @@ class PaidFourFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another series'):
             self.prepare()
 
+    def test_pipeline_requires_explicit_job_limits_and_known_version(self):
+        doc = self.relative_series(['4'*128, dict(successor_of_job=0)])
+        goal = doc['follow_on']
+        series = self.root / 'series'
+        goal['pipeline_version'] = 1
+        with self.assertRaises(ValueError):
+            launch.series_selectors(series, doc, self.root)
+        goal['funding_limits_sompi'] = [100, 200]
+        self.assertEqual(len(launch.series_selectors(series, doc, self.root)), 2)
+        for invalid in (0, True, 2, '1'):
+            goal['pipeline_version'] = invalid
+            with self.assertRaises(ValueError):
+                launch.series_selectors(series, doc, self.root)
+
+    def test_owner_limits_follow_original_manifest_slots(self):
+        doc = self.relative_series(['4' * 128, dict(successor_of_job=0)])
+        doc['follow_on']['funding_limits_sompi'] = [100, 200]
+        series = self.root / 'series'
+        self.assertEqual(len(launch.series_selectors(series, doc, self.root)), 2)
+        for limits in ([100], [0, 1], [1, 2**64-1], [1, True], [10, -1]):
+            doc['follow_on']['funding_limits_sompi'] = limits
+            with self.assertRaises(ValueError):
+                launch.series_selectors(series, doc, self.root)
+
     def test_chained_successor_requires_native_registration_binding(self):
         doc = self.relative_series(['4' * 128, dict(successor_of_job=0), dict(successor_of_job=1)])
         directory = self.root / 'successor-of-job-0'
@@ -275,6 +342,133 @@ class PaidFourFixture(unittest.TestCase):
         self.file(path, dict(pin, predecessor='8' * 128))
         with self.assertRaisesRegex(ValueError, 'selected successor'):
             launch.series_selectors(self.root / 'series', doc, self.root)
+
+    def falcon_fixture(self):
+        descriptor = dict(version=1, genesis=self.pin['genesis'], prior_params_id='4'*64,
+                          prior_schedule_id='5'*64, activation_daa=41, register_from=42, spend_from=48,
+                          generation=4, suite=42, slh_verify_gas=500000, recovery_generation=1,
+                          recovery_roster=[str(i)*128 for i in range(1,5)])
+        pin = self.file('falcon.json', descriptor)
+        flags = [launch.FALCON_FLAG, pin['path'], pin['sha256']]
+        self.manifest['paidFalcon'] = pin
+        topology = launch.read(self.manifest['topology']['path'])
+        topology['paidFalcon'] = pin
+        for node in topology['node']:
+            node['argv'][5:5] = flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.pin['falconTrial'] = dict(genesis=self.pin['genesis'], inputSha256=pin['sha256'], priorParamsId='4'*64,
+                                       priorScheduleId='5'*64, activationDaa=41, registerFrom=42, spendFrom=48, generation=4,
+                                       suite=42, slhVerifyGas=500000, recoveryGeneration=1, recoverySeats=4, publicDeployment=False)
+        return flags, topology
+
+    def test_falcon_precedes_role_and_generation_for_all_participants(self):
+        role, _ = self.role_release_fixture()
+        gen, _ = self.generation_fixture()
+        flags, _ = self.falcon_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        for argv in [*(spec[0] for spec in specs), *workers, review]:
+            self.assertEqual(argv.count(flags[0]), 1)
+            offset = argv.index(flags[0])
+            self.assertEqual(argv[offset:offset+3], flags)
+            self.assertLess(offset, min(argv.index(role[0]), argv.index(gen[0])))
+
+    def test_falcon_refuses_unpinned_or_inconsistent_worker_profile(self):
+        flags, topology = self.falcon_fixture()
+        argv = topology['node'][-1]['argv']
+        for replacement in ([], flags*2, [flags[0]+'='+flags[1], flags[2]], flags[:2]+['1'*64]):
+            topology['node'][-1]['argv'] = argv[:5] + replacement + argv[8:]
+            self.manifest['topology'] = self.file('nodes', topology)
+            with self.assertRaisesRegex(ValueError, 'Falcon profile'):
+                self.prepare()
+        topology['node'][-1]['argv'] = argv
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.pin['falconTrial']['spendFrom'] += 1
+        with self.assertRaisesRegex(ValueError, 'native Falcon metadata'):
+            self.prepare()
+        self.file('falcon.json', {})
+        with self.assertRaisesRegex(ValueError, 'Falcon descriptor digest'):
+            self.prepare()
+        self.manifest.pop('paidFalcon')
+        with self.assertRaisesRegex(ValueError, 'Falcon pins'):
+            self.prepare()
+        topology.pop('paidFalcon')
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'Falcon profile'):
+            self.prepare()
+
+    def generation_fixture(self):
+        rules = dict(genesis=self.pin['genesis'], prior_params='4'*64, prior_schedule='5'*64,
+                     activation_daa=141, max_shift=15,
+                     blue_after_result=[[321,385,409,433,457,474], [161,225,249,273,297,491],
+                                        [573,637,661,685,709,740]],
+                     daa_after_start=[[180,187],[188,196],[312,344]])
+        pin = self.file('generation.json', rules)
+        flags, metadata = launch.generation_pin(pin, self.pin['genesis'])
+        self.pin['tb1Generation'] = metadata
+        self.manifest['tb1Generation'] = pin
+        topology = launch.read(self.manifest['topology']['path'])
+        topology['tb1Generation'] = pin
+        for node in topology['node']:
+            node['argv'].extend(flags)
+        self.manifest['topology'] = self.file('nodes', topology)
+        return flags, topology
+
+    def test_spawn_preserves_arguments_and_isolates_shell_environment(self):
+        argv = [self.root / 'private node', '--appdir=one two']
+        env = dict(BASH_ENV='unexpected', ENV='unexpected', MISAKA_PAID_DEVNET_CLOCK='pin')
+        with patch.object(launch, 'node_stack_prefix', side_effect=[['mac-launcher'], []]), \
+                patch.object(launch.subprocess, 'Popen') as popen:
+            launch.spawn_node(argv, env)
+            popen.assert_called_once_with(['mac-launcher', *argv], env=dict(MISAKA_PAID_DEVNET_CLOCK='pin'))
+            launch.spawn_node(argv, env)
+            popen.assert_called_with(argv, env=env)
+        self.assertIn('BASH_ENV', env)
+
+    def test_generation_pins_every_node_worker_review_and_inspection(self):
+        role, _ = self.role_release_fixture()
+        flags, _ = self.generation_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        for argv in [*(spec[0] for spec in specs), *workers, review]:
+            for expected in [flags, role]:
+                self.assertEqual(argv.count(expected[0]), 1)
+                offset = argv.index(expected[0])
+                self.assertEqual(argv[offset:offset+3], expected)
+
+    def test_generation_argv_rejects_missing_extra_or_mixed_profiles(self):
+        flags, topology = self.generation_fixture()
+        argv = topology['node'][-1]['argv']
+        base = argv[:-3]
+        for extra in ([], flags*2, [flags[0]+'='+flags[1], flags[2]], flags+['--gc2-isolated-profile=x']):
+            argv[:] = base + extra
+            self.manifest['topology'] = self.file('nodes', topology)
+            with self.assertRaises(ValueError):
+                self.prepare()
+        argv[:] = base + flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.manifest.pop('tb1Generation')
+        with self.assertRaisesRegex(ValueError, 'generation pins differ'):
+            self.prepare()
+        topology.pop('tb1Generation')
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'node argv'):
+            self.prepare()
+
+    def test_generation_rejects_mismatched_native_rule_and_modified_file(self):
+        flags, _ = self.generation_fixture()
+        self.pin['tb1Generation']['id'] = '0'*128
+        with self.assertRaisesRegex(ValueError, 'generation metadata'):
+            self.prepare()
+        Path(flags[1]).write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'digest differs'):
+            self.prepare()
+
+    def test_generation_rejects_cross_network_and_excess_shift(self):
+        self.generation_fixture()
+        with self.assertRaisesRegex(ValueError, 'genesis'):
+            launch.generation_pin(self.manifest['tb1Generation'], '9'*128)
+        rules = self.pin['tb1Generation']['rules']
+        with self.assertRaisesRegex(ValueError, 'generation envelope'):
+            launch.generation_pin(self.file('invalid', dict(rules, max_shift=16)))
 
     def role_release_fixture(self):
         descriptor = dict(genesis=self.pin['genesis'], prior_params_id='4'*64,
@@ -734,6 +928,65 @@ class PaidFourFixture(unittest.TestCase):
                 self.assertEqual(confirm.call_count, count)
                 self.assertEqual(popen.call_count, 4)
 
+    def test_released_builder_finishes_independently_and_cannot_supply_a_missing_pair(self):
+        # A delayed worker can finish without ever submitting a packet.
+        # In fleet mode, two different models can each have one award.
+        for delayed in (True, False):
+            models = [None]*2 if delayed else ['a'*128]*2 + ['b'*128]*2
+            report = self.root / ('delayed.json' if delayed else 'mixed.json')
+            pin = dict(self.pin, awardJobs={str(i): dict(slot=0, model=m) for i, m in enumerate(models)})
+            if not delayed:
+                pin.update(modelDecisions=dict.fromkeys(models), modelJobCounts=dict.fromkeys(models, 2))
+            nodes = [dict(ports=dict(json=i, p2p=i)) for i in range(4)]
+            delay = MagicMock(index=0, endpoint='loopback') if delayed else None
+            commands = [['worker', '--rpc', 'peer'] for _ in models]
+            children = []
+            slept = []
+
+            def rpc(node, method, *args):
+                return {'getPalwNodeStatus': dict(pin, genesisHash=pin['genesis']),
+                        'getInfo': dict(p2pId=str(node['ports']['json'])), 'addPeer': {},
+                        'getServerInfo': dict(isSynced=True), 'getBlockDagInfo': dict(sink='b'*128)}[method]
+
+            def spawn(command, stdout):
+                i = len(children)
+                self.assertLess(i, len(models), 'unexpected award review')
+                result = dict(claim=f'{i+1:0128x}', slot=0, reservation=f'{i+100:0128x}')
+                if i % 2:
+                    result.update(outcome='palw_awarded')
+                else:
+                    result.update(outcome='unawarded_reservation_released', expiresAt=88, stateDaa=88, released=0)
+                stdout.write(json.dumps(result).encode()+b'\n')
+                proc = Mock()
+                proc.poll.side_effect = lambda: None if delayed and i == 1 and not slept else 0
+                children.append(proc)
+                return proc
+
+            def sleep(seconds):
+                self.assertTrue(delayed and not slept, 'waited for an impossible pair')
+                slept.append(seconds)
+
+            node = Mock()
+            node.poll.return_value = None
+            with (self.subTest(delayed=delayed), patch.object(launch.signal, 'signal'),
+                  patch.object(launch, 'rpc', side_effect=rpc), patch.object(launch, 'WsRpc'),
+                  patch.object(launch, 'confirm_decisions'), patch.object(launch, 'spawn_node', return_value=node),
+                  patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)),
+                  patch.object(launch.subprocess, 'Popen', side_effect=spawn),
+                  patch.object(launch.time, 'sleep', side_effect=sleep), patch('builtins.print')):
+                with self.assertRaisesRegex(ValueError, 'delayed builder ended' if delayed else 'remaining model'):
+                    launch.supervise(pin, nodes, [([], {}, self.root)]*4, commands, set(range(len(models))),
+                                     [], report, delay=delay)
+            self.assertEqual(len(slept), int(delayed))
+            for child in children:
+                child.terminate.assert_not_called()
+            if delayed:
+                self.assertFalse(report.exists())
+            else:
+                result = launch.read(report)
+                self.assertFalse(result['qualification'])
+                self.assertEqual(result['missingModels'], sorted(set(models)))
+
     def test_fatal_exit_during_startup_saves_missing_models_without_counting_cleanup(self):
         models = [f'{i:0128x}' for i in range(1, 7)]
         pin = dict(self.pin, fleetRoots={}, minerIndices=list(range(6)), modelDecisions=dict.fromkeys(models),
@@ -867,6 +1120,44 @@ class PaidFourFixture(unittest.TestCase):
             self.assertEqual(native.call_count, 1)
             self.assertEqual(watch.count, 2)
             self.assertFalse(launch.read(watch.base / '001.json')['qualification'])
+
+    def test_attached_watch_records_one_award_and_one_release_without_a_pair_review(self):
+        watch, start = self.start_watch()
+        watch.external_review = True
+        cp = dict(genesis=watch.profile['genesis'], block='2'*128, daa=211, parentDaa=210, parent='3'*128,
+                  palwCommitment='4'*128, parentStateRoot='5'*128)
+        released = 'unawardedReservationReleased'
+        jobs = [dict(index=0, slot=0, claim='6'*128, reservation='8'*128, status='awarded'),
+                dict(index=1, slot=1, claim='7'*128, reservation='9'*128, status=released)]
+        claims = [dict(claim='7'*128, originalBlock='b'*128, reservation='9'*128, status=released,
+                       expiresAt='210', releasedSompi='0'),
+                  dict(claim='6'*128, originalBlock='a'*128, status='awarded', awardBlock='c'*128,
+                       awardSompi='99', gc2Reward=dict(status='marketFilled'))]
+        quote = dict(genesis=cp['genesis'], sink=cp['block'], stateParent=cp['parent'], stateParentDaa='210',
+                     stateRoot=cp['palwCommitment'], innerStateRoot=cp['parentStateRoot'], profileChecked=True,
+                     seriesAuthorityPresent=True, seriesManifest=watch.series_digest, seriesJobs=jobs, claims=claims)
+        with (patch('paid_session_rewards.rpc', return_value=dict(sink=cp['block'])),
+              patch('paid_session_rewards.selected', return_value=dict(blue=45)),
+              patch('paid_model_settlement.PaidPeerRpc'),
+              patch('paid_model_settlement.pin', return_value=dict(checkpoint=cp, nodes=start['nodes'])),
+              patch.object(watch, 'read_only', return_value=json.dumps(quote)) as native):
+            watch.tick()
+            watch.pending.result(timeout=3)
+            watch._collect()
+            self.assertEqual(native.call_count, 4)
+            self.assertTrue(all('--inspect-rewards' in c.args[0] for c in native.call_args_list))
+            watch.window = dict(deadlineNs=1)
+            watch.next_read = 0
+            watch.tick()
+            self.assertIsNone(watch.pending)
+        row = launch.read(watch.base/'000.json')
+        self.assertEqual([j['status'] for j in row['jobOutcomes']], ['awarded', released])
+        self.assertEqual(row['jobOutcomes'][0]['awardBlock'], 'c'*128)
+        self.assertEqual(row['jobOutcomes'][1]['releasedSompi'], '0')
+        self.assertEqual((row['jobStatusCounts']['awarded'], row['jobStatusCounts'][released]), (1, 1))
+        self.assertEqual(row['settlement'], 'NOT_CHECKED')
+        self.assertFalse(row['qualification'] or watch.settled)
+        self.assertNotIn('settledClaims', row)
 
     def test_external_reward_window_pins_native_boot_blue_and_controller_deadline(self):
         import time
@@ -1007,6 +1298,7 @@ class PaidFourFixture(unittest.TestCase):
         self.assertTrue(watch.poll_pair(frontier))
         frontier.assert_not_called()
         snapshot = dict(scope='pair', checkpoint=dict(daa=2034), settledClaims=2, additionalClaims=[],
+                        models={watch.model: [dict(status='marketFilled', settled=True) for _ in range(2)]},
                         nativeReadings=[dict(series=watch.series_digest, quote=dict(seriesJobs=[], claims=[]))])
         with (patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
               patch('paid_session_rewards.inspect_prepared', return_value=snapshot)):
@@ -1026,6 +1318,52 @@ class PaidFourFixture(unittest.TestCase):
             watch._sample(watch.pending, watch.supplied)
             self.assertFalse(watch.poll_pair(frontier))
             self.assertTrue(watch.settled)
+
+    def test_released_reservation_ends_only_its_own_settlement_wait(self):
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        watch.supply_pair(dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                               evidence={}, peers=[]), 10**10)
+        released = 'unawardedReservationReleased'
+
+        def record(other, settled, count, review):
+            pair = [dict(claim='a'*128, status=released, settled=False),
+                    dict(claim='b'*128, status=other, settled=settled)]
+            quote = dict(seriesJobs=[dict(claim=c['claim'], status=c['status']) for c in pair], claims=pair)
+            watch._record(dict(scope='pair', qualification=False, awardReview=review, settledClaims=count,
+                               models={watch.model: pair}, additionalClaims=[], nativeReadings=[dict(quote=quote)]))
+
+        with patch.object(watch, 'tick') as tick:
+            record(released, False, 0, 'NOT_CHECKED')
+            self.assertTrue(watch.poll_pair(lambda: False))
+            record('pending', False, 0, watch.supplied)
+            self.assertTrue(watch.poll_pair(lambda: False))
+            self.assertEqual(tick.call_count, 2)
+        # A contradictory aggregate cannot convert the release into a settlement.
+        record('marketFilled', True, 2, watch.supplied)
+        self.assertFalse(watch.poll_pair(lambda: False))
+        self.assertFalse(watch.settled)
+        self.assertFalse(watch.observe_pair(Mock(), lambda: False))
+        watch.tick()
+        self.assertIsNone(watch.pending)
+        record(released, False, 0, watch.supplied)
+        self.assertFalse(watch.poll_pair(lambda: False))
+        self.assertFalse(watch.settled)
+
+    def test_terminal_custody_failure_ends_wait_only_after_other_job_finishes(self):
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        watch.supply_pair(dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                               evidence={}, peers=[]), 10**10)
+        for first in ('workerForfeited', 'marketExpired', 'marketRetained'):
+            for second in ('courtRefuted', 'matured', 'marketFilled'):
+                pair = [dict(status=first, settled=False), dict(status=second, settled=second == 'marketFilled')]
+                quote = dict(seriesJobs=[], claims=pair)
+                watch._record(dict(scope='pair', qualification=False, awardReview=watch.supplied, settledClaims=1,
+                                   models={watch.model: pair}, additionalClaims=[], nativeReadings=[dict(quote=quote)]))
+                with self.subTest(first=first, second=second), patch.object(watch, 'tick'):
+                    self.assertEqual(watch.poll_pair(lambda: False), second != 'marketFilled')
+                    self.assertFalse(watch.settled)
 
     def test_attach_retries_only_a_changed_common_cut_before_start(self):
         from paid_session_rewards import attach_observer, TipMoved

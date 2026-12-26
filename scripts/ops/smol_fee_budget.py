@@ -204,7 +204,11 @@ def check_funded_enrollment(packet):
 
 def heartbeat_packet(db, stage):
     """Recover an exact, previously reserved submission for the local heartbeat miner."""
-    packet = lookup_packet(db, stage)
+    return render_heartbeat(stage, lookup_packet(db, stage))
+
+
+def render_heartbeat(stage, packet):
+    """Use the same native schema on the controller and on the issuer with its verified original."""
     parent = packet.get("templateParent")
     if not isinstance(parent, str) or not TXID.fullmatch(parent) or parent == packet["selectedParent"]:
         raise ValueError("saved packet has no reviewed template parent")

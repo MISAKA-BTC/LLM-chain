@@ -1,0 +1,49 @@
+{
+  "operations": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "nodeSource": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "selectedBeforeStop": 32100,
+  "plannedBoundary": 32101,
+  "registrationVerified": false,
+  "postStartAgreementVerified": false,
+  "units": {
+    "kaspad-t12.service": {
+      "backupBytes": 6842134190,
+      "isolatedOpenMs": 133946,
+      "planSha256": "4404aa8a606210d4c05fc800c2846d8db0972cdcc05613e12457fc3637fd4380",
+      "started": true
+    },
+    "misaka-t12-node0.service": {
+      "backupBytes": 6187889461,
+      "isolatedOpenMs": 60727,
+      "planSha256": "83f76597ecbc2ead1739face14f89cb3409c2deb623e7a00c09bfffddb0d653e",
+      "started": true
+    },
+    "misaka-t12-seat5.service": {
+      "backupBytes": 5563463064,
+      "isolatedOpenMs": 65434,
+      "planSha256": "a13b0eae9e8e9733b7e7336e2dcec882d42872c5d15fa7bb426b31df6cfedd2c",
+      "started": true
+    },
+    "misaka-t12-seat7.service": {
+      "backupBytes": 5977597548,
+      "isolatedOpenMs": 51003,
+      "planSha256": "bb8b293cd897219047474dc887278b38600c83c160893b01a769aa46212c297d",
+      "started": true
+    }
+  },
+  "receiptsSha256": {
+    "guards": "82032196645e7857d7fa14fd8e5fe10c3f9e02b48dcd29b02fee6768839f698c",
+    "cold/capture": "add6f233a3788d475e265cf605c984eb2cc7aaaa841fafddea76c8221ad3f859",
+    "cold/recheck": "add6f233a3788d475e265cf605c984eb2cc7aaaa841fafddea76c8221ad3f859",
+    "cold": "6b71d0406b2555f339e78ea8af0371baea1b516af370b31326835a436a58a0cd",
+    "preview": "ee72a21a59b3e8b43a53f74de9ad7a565b0004176360ea6c20bf9f932bf2c7fb",
+    "apply": "84baad4649107b6a1196c3070af45f7d18d94e1cfead978fe2c1f050bb1f508f",
+    "start/checks": "fa705fa18d7f3de4af67328bc03f3688a6d8bc6664e033fa028d8477316f8fc3",
+    "start": "391fa87cd468e42e5c91b889e4159c92d2a738cac4a5943b8679c514d7d48bc9"
+  },
+  "localHelpersSha256": {
+    "resume418": "207f4a50bde39b23856422e3ed3b7b6c6ff7a06868d0c91f75b5ec0210b449bb",
+    "start419": "9fd3718d0d95c6d7b68ee3e838258cebed8906d4c5fd3b5e986a8527609af4fc"
+  },
+  "selectedBlockBeforeStop": "cf037d76b00131ad8165befcf4d2055a526fd7bc03a1ec1e3d6d4fdb1507a174c01768efca877fd90061e313ee316461b7430d44ffd1f46516cb7ab2887bb144"
+}

@@ -1,0 +1,148 @@
+{
+  "build": {
+    "nodeStopped": true,
+    "observed": "2026-12-18T17:58:41+09:00",
+    "phase": "compiling regressions",
+    "releaseReady": false,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+  },
+  "isolated": {
+    "issuerProbeSha256": "7ab67b139bd061b665ed9e30d10f9ebb63e9be5f314dc0ab71501180fffdc239",
+    "logSha256": "ded79926543d47733f936c8fc789d52055bf115b2d50b0d27dab1637244d7279",
+    "macTests": 213
+  },
+  "issuerIsolatedTestAndReadOnlyRpc": {
+    "actualInboxEmpty": true,
+    "duplicateRejected": true,
+    "observed": "2026-12-18T17:58:11+09:00",
+    "overwriteRejected": true,
+    "selectedDaa": 31927,
+    "syntheticInstall": true,
+    "templateDaa": 31927,
+    "unspentInputs": 2,
+    "virtual": 31927
+  },
+  "issuerPreparation": {
+    "created": true,
+    "empty": true,
+    "heartbeatInputEnabled": false,
+    "observed": "2026-12-18T17:50:20+09:00",
+    "ordinaryNodeStable": true,
+    "packetInstalled": false,
+    "privateDirectoryConfirmed": true,
+    "source": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+  },
+  "network": "testnet-12",
+  "opsCommit": "e3f2a12167a80deea9876eafd6878fa7ea485ea8",
+  "pending": [
+    "verified release and four-node transition",
+    "selected first boundary",
+    "four owner consents and original pair",
+    "public submission and selected acceptance",
+    "per-model BFT votes and mining authorization"
+  ],
+  "public": {
+    "additionalSignatures": 0,
+    "additionalSpendSompi": 0,
+    "observations": [
+      {
+        "amounts": [
+          243264334061,
+          6081608351
+        ],
+        "authority": null,
+        "daa": 31924,
+        "miningAuthorized": 0,
+        "models": 7,
+        "observed": "2026-12-18T17:51:53+09:00",
+        "parentDaa": 31923,
+        "peers": 3,
+        "tip": "3274ecd401236bd6ed62e950863eb5f414a3d644b669aa51d9d7eb840ab343499354bd93e3060e28c4abbfa6c844c0eccde023544822a167c4e13d6b3e4bc79f",
+        "unspent": true,
+        "virtual": 31924
+      },
+      {
+        "amounts": [
+          243264334061,
+          6081608351
+        ],
+        "authority": null,
+        "candidate": {
+          "blue": 130399,
+          "daa": 31925,
+          "palwStateRoot": "5a837f8cb568b6b48e6ec314153c0451563b507c813e8f722e0174cbd582abb4dc987c37977e5ca7affcf483731389e3f3c4caadf300a1169aa5d15578b8d001",
+          "parents": [
+            "816bfd57a1d41d7197fe543339ef71fb6de03fcb954559a7f61fdfa1aff89509eeacb8d8783c7a83ab4def959be0bc6cd0be1c9346e65facf868ba44054ff1d8"
+          ]
+        },
+        "daa": 31925,
+        "miningAuthorized": 0,
+        "models": 7,
+        "observed": "2026-12-18T17:53:28+09:00",
+        "parentDaa": 31924,
+        "peers": 3,
+        "tip": "816bfd57a1d41d7197fe543339ef71fb6de03fcb954559a7f61fdfa1aff89509eeacb8d8783c7a83ab4def959be0bc6cd0be1c9346e65facf868ba44054ff1d8",
+        "unspent": true,
+        "virtual": 31925
+      }
+    ],
+    "readOnlyWatchers": 4,
+    "registered": false,
+    "restarts": 0,
+    "runningNodes": 3,
+    "serviceCheck": "2026-12-18T17:58:26+09:00",
+    "trackedUtxosAndReservesUnchanged": true,
+    "votes": 0
+  },
+  "watchInspection": {
+    "authenticatedHostMapping": true,
+    "checked": "2026-12-18T18:01:12+09:00",
+    "configMatches": true,
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "newKeyInspection": false,
+    "nonRoot": true,
+    "priorCustodyMapMatches": true,
+    "programMatches": true,
+    "publicVotes": 0,
+    "readOnly": true,
+    "rows": [
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      },
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      }
+    ],
+    "slotsZeroBased": true,
+    "unavailableSlot": 1
+  }
+}

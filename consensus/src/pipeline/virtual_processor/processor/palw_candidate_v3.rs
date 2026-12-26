@@ -8,6 +8,63 @@ use super::*;
 use kaspa_consensus_core::palw_court_observation_v1::WorkClassRefusalV1;
 use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
 
+/// Check the pinned prefix on each branch's first crossing, before deriving
+/// any EXEC reservation. Unavailable local history is not a block refusal.
+fn first_exec_history_matches<E>(
+    activation: u64,
+    through: u64,
+    anchor: BlockHash,
+    parent: BlockHash,
+    child_daa: u64,
+    daa: impl Fn(BlockHash) -> Result<u64, E>,
+    ancestor: impl FnOnce(BlockHash, BlockHash) -> Result<bool, E>,
+) -> Result<bool, E> {
+    if child_daa < activation {
+        return Ok(true);
+    }
+    let parent_daa = daa(parent)?;
+    if parent_daa >= activation {
+        return Ok(true);
+    }
+    if anchor == parent {
+        return Ok(through == parent_daa);
+    }
+    Ok(through <= parent_daa && daa(anchor)? == through && ancestor(anchor, parent)?)
+}
+
+#[test]
+fn first_exec_history_checks_the_exact_crossing_parent_on_every_branch() {
+    let h = BlockHash::from_u64_word;
+    let check = |parent, child_daa, through, anchor| {
+        first_exec_history_matches(
+            100,
+            through,
+            h(anchor),
+            h(parent),
+            child_daa,
+            |block| match block {
+                b if b == h(1) || b == h(2) => Ok(97),
+                b if b == h(3) => Ok(99),
+                b if b == h(4) => Ok(100),
+                _ => Err("missing header"),
+            },
+            |block, at| {
+                if block == at {
+                    panic!("the selected parent is its own ancestor");
+                }
+                Ok(block == h(1) && at == h(3))
+            },
+        )
+    };
+    assert_eq!(check(3, 100, 99, 3), Ok(true));
+    assert_eq!(check(3, 102, 97, 1), Ok(true));
+    assert_eq!(check(3, 100, 98, 1), Ok(false));
+    assert_eq!(check(3, 100, 97, 2), Ok(false));
+    assert_eq!(check(3, 100, 97, 5), Err("missing header"));
+    assert_eq!(check(5, 99, 97, 5), Ok(true));
+    assert_eq!(check(4, 101, 97, 5), Ok(true));
+}
+
 // Read the same semantic partition as the fold, including rounds rejected by policy.
 fn merged_work_color(view: &kaspa_consensus_core::palw_mergeset_v1::ClassifiedMergesetV1, member: &BlockHash) -> &'static str {
     if view.genuine_reds().contains(member) {
@@ -348,9 +405,12 @@ impl VirtualStateProcessor {
             PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
         ctx.moe3_market_burn = state.map(|s| s.moe3_due_market_burn(daa)).transpose().map_err(|why|
             PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
-        ctx.palw_v2_locked_bonds = state.map(|s| self.palw_v2_locked_bond_outpoints(s, daa)).transpose()?.unwrap_or_default();
-        if state.is_some() {
-            let declared = self.palw_v2_bonds_declared_in_mergeset(ctx);
+        let (locked, tb1_inputs) = state.map(|s| self.palw_v2_locks_and_tb1_inputs(s, daa)).transpose()?.unwrap_or_default();
+        ctx.palw_v2_locked_bonds = locked;
+        if let Some(parent_state) = state {
+            let (declared, grants) = self.palw_v2_mergeset_spend_scope(ctx, parent_state, daa)?;
+            ctx.tb1_fees = grants;
+            ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             let fast=self.native_redemption_params_v33.palw_fast_final600
                 .is_some_and(|profile|daa>=profile.activation_daa);
@@ -360,6 +420,7 @@ impl VirtualStateProcessor {
             }
             if fast { ctx.fast_job_accepting_point=Some(point); }
         }
+        ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_escrow_withheld = state.map(|s| self.palw_v2_escrow_withheld_at(s, ctx.selected_parent(), daa)).unwrap_or(0);
         ctx.palw_v2_unentitled_blues = state
             .map(|s| self.palw_v2_unentitled_blues_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))
@@ -473,6 +534,27 @@ impl VirtualStateProcessor {
                 stage: "state root",
                 why: format!("committed {}, this chain is at {}", header.palw_state_root, parent_root),
             });
+        }
+        if let Some(fence) = self.native_redemption_params_v33.palw_first_lead_t12
+            && let Some(pin) = fence.exec_history
+        {
+            let unavailable = || PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            );
+            if !first_exec_history_matches(
+                fence.activation_daa,
+                pin.through_daa,
+                pin.selected_block,
+                ctx.selected_parent(),
+                header.daa_score,
+                |hash| self.headers_store.get_daa_score(hash).map_err(|_| unavailable()),
+                |anchor, parent| self.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(|_| unavailable()),
+            )? {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "Testnet12 first EXEC",
+                    why: "history census is not anchored at the selected ancestor and DAA".into(),
+                });
+            }
         }
         let point = kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
             block: current,
@@ -1127,6 +1209,46 @@ impl VirtualStateProcessor {
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
+            {
+                use kaspa_consensus_core::{
+                    palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    palw_state_v2::tb1_booking_carrier as booking,
+                    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                };
+                let params = &*self.native_redemption_params_v33;
+                if !projecting && booking::enabled(params, point.daa_score) {
+                    let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+                    let body = if let Some(input) = template_state.as_ref() {
+                        input.candidate.transactions.clone()
+                    } else {
+                        self.block_transactions_store.get(header.hash).map_err(|_| missing())?
+                    };
+                    let mut markers = body.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+                    if let Some(tx) = markers.clone().find(|tx| tx.payload.starts_with(booking::TAG)) {
+                        let refused = |why: String| PalwCandidateResultV3::Refused { stage: "TB1 booking", why };
+                        if markers.nth(1).is_some() || state.last_point().map(|p| p.block) != Some(selected_parent) {
+                            return Ok(refused("nonexclusive or misplaced TB1 booking".into()));
+                        }
+                        let spent = body.iter().flat_map(|t| t.inputs.iter().map(|i| i.previous_outpoint))
+                            .collect::<std::collections::HashSet<_>>();
+                        let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        let result = self.with_carrier_history(state, |history| {
+                            booking::verify(params, history, state, &point, tx, |out| {
+                                let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unavailable TB1 fee input");
+                                if spent.contains(&out) { return Err(bad()); }
+                                let entry = selected_parent_utxo_view.get(&out).ok_or_else(bad)?;
+                                if after.get(&out).as_ref() != Some(&entry) { return Err(bad()); }
+                                Ok(entry)
+                            })
+                        });
+                        match result {
+                            Ok(checked) => extras.tb1_booking = Some(checked),
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(refused(e.to_string())),
+                            Err(_) => return Err(missing()),
+                        }
+                    }
+                }
+            }
             if let Some(policy) = extras.exec_schedule_policy {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
@@ -1244,6 +1366,8 @@ impl VirtualStateProcessor {
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.external_locks.clone_from(&ctx.external_locks);
             extras.external_payouts.clone_from(&ctx.external_payouts);
+            extras.batch_protected_before = ctx.batch_protected_before;
+            extras.batch_auction = self.native_redemption_params_v33.palw_batch_auction.filter(|p|point.daa_score>=p.activation_daa);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {
@@ -1590,7 +1714,7 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
         let moe3 = if projecting { None } else {
@@ -1768,6 +1892,33 @@ impl VirtualStateProcessor {
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
+                // A migrated journal must account for every payable subsidy, including
+                // non-parent blue and red sources. Fees, previously funded payouts and
+                // round blocks do not create a new source. Never trim a signed output.
+                if !projecting {
+                    let journal = match next.mdc24_new_issuance(state) {
+                        Ok(value) => value,
+                        Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "MDC-24", why: e.to_string() }),
+                    };
+                    if let Some(issued) = journal {
+                        let annex = ctx.annex_fee_view();
+                        let dag = annex.as_ref().unwrap_or(&ctx.ghostdag_data);
+                        let gross = crate::processes::coinbase::CoinbaseManager::mdc24_subsidy_bound(
+                            dag,
+                            &ctx.mergeset_rewards,
+                            merged_non_daa,
+                            &self.palw_round_blocks_of(dag),
+                            &ctx.palw_v2_unentitled_blues,
+                            ctx.palw_v2_escrow_withheld,
+                            &ctx.palw_v2_merged_escrow_withheld,
+                        )?;
+                        if gross != Some(issued) {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "MDC-24", why: "mergeset subsidy is duplicated, missing or differs from journalled issuance".into(),
+                            });
+                        }
+                    }
+                }
                 let log_refusals = || {
                     WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
                         .visit(&merged_preskips, &merged_skips, &class_refusals, |line| {

@@ -255,6 +255,7 @@ pub fn execute_block_evm_with_retained_market_v2(
 /// Values resolved from the selected parent when executing the PQ ruleset.
 #[derive(Clone)]
 pub struct PqExecutionAuthority<'a> {
+    pub falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>,
     pub registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     pub legacy_reserved: &'static [[u8; 20]],
     pub fixed_contracts: std::sync::Arc<crate::pq_assets::FixedContracts>,
@@ -285,13 +286,22 @@ impl<'a> PqExecutionAuthority<'a> {
         Ok(())
     }
 
+    /// Recheck a pooled envelope on this template's parent. Even a valid
+    /// signature can have lost its binding since relay or after a reorg.
+    /// A stale candidate can be skipped. A registry read failure must fail
+    /// the template, just as it would fail local execution.
+    pub fn template_priority_fee(&self, raw: &[u8], daa: u64) -> Result<Option<u128>, EvmExecError> {
+        let tx = decode_profile_candidate(raw, Some(self), kaspa_consensus_core::evm::EVM_CHAIN_ID, daa)?;
+        Ok(tx.ok().and_then(|tx| tx.gas_priority_fee).map(|fee| fee.to::<u128>()))
+    }
+
     pub fn from_profile(
         registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
         rules: &kaspa_consensus_core::pq_accounts::LaunchRules,
         genesis: kaspa_hashes::Hash64,
     ) -> Option<Self> {
         let fixed_contracts = std::sync::Arc::new(crate::pq_assets::reviewed_contracts(rules.contracts)?);
-        Some(Self { registry, fixed_contracts, legacy_reserved: rules.legacy_reserved, slh_verify_gas: rules.slh_verify_gas, genesis })
+        Some(Self { falcon: rules.falcon, registry, fixed_contracts, legacy_reserved: rules.legacy_reserved, slh_verify_gas: rules.slh_verify_gas, genesis })
     }
 }
 
@@ -301,9 +311,9 @@ pub(crate) fn decode_profile_candidate(
     let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
     let normal_active = auth.registry.pq_normal_active(daa).map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?;
     let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
-        Some((owner, sender)) => auth.registry.pq_account(owner, sender)
+        Some((owner, sender)) => auth.registry.evm_binding(owner, sender, auth.falcon)
             .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
-            .map(|policy| misaka_pq_auth::evm::SpendContext { genesis: auth.genesis, chain_id, daa, sender, policy, normal_active }),
+            .map(|(policy, falcon_key)| misaka_pq_auth::evm::SpendContext { falcon: auth.falcon, falcon_key, genesis: auth.genesis, chain_id, daa, sender, policy, normal_active }),
         None => None,
     };
     Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
@@ -2454,6 +2464,7 @@ mod tests {
         let key = [b"PQ/account/v1/".as_slice(), address.as_slice()].concat();
         registry.aux.insert((212, key), borsh::to_vec(&(owner, 0u64, genesis, false)).unwrap());
         let auth = PqExecutionAuthority {
+            falcon: None,
             legacy_reserved: &[],
             registry: &registry,
             genesis,

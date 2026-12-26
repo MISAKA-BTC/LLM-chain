@@ -139,7 +139,7 @@ B = D + J                // 一括購入原価70%
 
 市場はRFC-0016の `X=V+r`、`q=floor(B_i U/(X+B_i))`、`L=floor(q J_i/B_i)`、`M=q-L`、`r'=r+B_i+A_i`、`U'=U-M`、holder `H'=H+M` を使用する。V・seedの既存制約、POSITION atoms、小額dust、quote、期限、一回消費、checked広幅整数を維持。名目2/7は実購入予算比と一致する場合だけ。旧MOE2のreserve比LPや余剰burn、外部LP引出し、virtual reserve換金を追加しない。MをMiner側に配る際は同model内の認証済み採掘配分plan・責任hold・成熟に従う。市場失敗に伴うP/Fの横取り禁止、役務費用不足は別途診断・受付制御する。5%枠がPanel再実行費用を賄えることは実測前に保証しない。
 
-BMR1の個別Court slashは実回収額Sの累積に対する `floor(490*S/1000)` の差分を有効な選出内外の発見・立証者へ一度、残差をburn。BFT恒久廃止の100%burn/失効と混ぜない。全検証bondはBFT廃止から保護し、個別責任は維持。恒久廃止は対象marketの現存real reserveと用途別lot等に限定する。新規未発行の取消と既発行資産burnを二重計数しない。
+BMR1の個別Court slashは実回収額Sの累積に対する `floor(400*S/1000)` の差分を有効な選出内外の発見・立証者へ一度、残差をburn。BFT恒久廃止の100%burn/失効と混ぜない。全検証bondはBFT廃止から保護し、個別責任は維持。恒久廃止は対象marketの現存real reserveと用途別lot等に限定する。新規未発行の取消と既発行資産burnを二重計数しない。
 
 ## 6. EXEC credit（1 BPSと10分確定目標）
 
@@ -185,7 +185,7 @@ reorgはcanonical branchのjournalをundoし、source残高、model cap、予約
 2. 固定小型Dense、大型Dense、active MoE、Attention長、EOS、QF1 stage、prefix、分岐の手計算とnative meterが一致する。宣言膨張・leaf粒度・inactive expert・再包装・偽originに増額しない。
 3. BFT YES/NOは共通meterを使用し、BFTの任意係数や未知kernelを拒否。測定UNKNOWNをPASSにしない。既存停止・QF1 hold維持。
 4. FOW1の唯一target、境界・0/2^256、事後変更拒否、落選・Final前・異議期間満了前のmint拒否。予算不足を試行前に検出。整数floorとモデル間条件付き期待原資を参照式で確認。
-5. MOE3同一Cの5leg、複数model結合按分・実予算比LP・8桁POSITION・dust・quote・P/F保護、BMR1の独立49/51と100%burnが原子的に一致。
+5. MOE3同一Cの5leg、複数model結合按分・実予算比LP・8桁POSITION・dust・quote・P/F保護、BMR1の独立40/60と100%burnが原子的に一致。
 6. EXEC creditの一回発行・同一用途二重消費拒否、future seed freeze、丸め・上限、global 1 BPS/保護枠、落選仕事のcredit不可、再起動/reorgで状態一致。
 7. 既存のコードと短時間fixtureで全経路を先に接続。その後実LLMの一貫したclaimで公開Courtを経たFinal/当選・報酬・EXECを3ピアで確認。Pruned Node/Archival Node一致、IBD、物理保存容量、連続1 BPS供給条件と600秒frontier目標を長時間試験で測る。
 

@@ -1,0 +1,56 @@
+{
+  "archiveSha256": "92f877fd051596d097a151bd448de90d1749714ab14e6050eb4cb2c51b254a6b",
+  "auditorCommit": "9ae54db2ec1120f9a288dd502eb226126771303d",
+  "deadlineExclusive": 36197,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "measuredAtJST": "2026-12-19T09:45:05.178821",
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "priorReceiptSha256": null,
+  "receiptSha256": "bede7a761910be8f5dbc24e068a7fabf679097e519d356a298b0caaa8415866b",
+  "resendAuthorized": false,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32270,
+    "tip": "ba9486185a4802704c091c3fdc01611b2e027a105d837d75c6930f7318017c855a9e811cc75f5d1af592c01a801c686c17333b9ae17ebd18751c007b33a5e292",
+    "trail": {
+      "acceptedIdsChecked": 375,
+      "bodies": 303,
+      "bodyTips": 1,
+      "chainSha256": "e61cee549af0678ec96f88fd1a156bb47264689138f8d096239f93a483810590",
+      "edges": 298,
+      "frontierSha256": "b7334744eef64a43a2a15695b129d0a064fda2b187d149ef0408a8de30c7b120",
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "priorJunctions": 0,
+      "resendAuthorized": false,
+      "segmentBodies": 303,
+      "segmentEdges": 298,
+      "segmentStart": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "sideBodies": 0,
+      "sideSha256": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+      "tip": "ba9486185a4802704c091c3fdc01611b2e027a105d837d75c6930f7318017c855a9e811cc75f5d1af592c01a801c686c17333b9ae17ebd18751c007b33a5e292",
+      "tipCommitment": "0b5bb6263655ec765aa0f83e3f8d034b7a38ff00cc94bcdf6a87072fe536e2d2"
+    },
+    "viewSha256": "1d1af1bb57a866d7d9005c2107519a64e4cd2eb78b57965de17f714f07c496bb",
+    "virtualDaa": 32270
+  },
+  "scope": "Fresh traversal from the original parent with v3 merge boundary checks. No authorization to resend.",
+  "scopeSha256": "ce9e6b05549f372558f0512495ff8cb054286ca6be6ae6da2d685a60843f7942",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}

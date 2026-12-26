@@ -56,7 +56,7 @@ impl VirtualStateProcessor {
         // Market projection and execution-round gas are independent consumers
         // of the same exact parent. A dormant market must not erase round gas.
         if !self.palw_evm_market_fences_at(child_daa).evm_active && self.palw_execution_lane_at(child_daa).is_none()
-            && !self.evm_pq_launch.is_some_and(|p| child_daa >= p.activation_daa) {
+            && !self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| child_daa >= p.activation_daa) {
             return Ok(None);
         }
         let params = self.palw_state_params_v2.as_ref().ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;

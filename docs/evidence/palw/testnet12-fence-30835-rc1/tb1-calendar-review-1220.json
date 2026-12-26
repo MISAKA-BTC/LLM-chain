@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "context": "T12 RC3 / unsigned G1 parameter trials / isolated acceptance outstanding",
+  "adoption": "structureOnly",
+  "initialRecovery": {
+    "daa": 32787,
+    "blue": 132367,
+    "block": "6865b17f9729f40a879a40645a1cfc1ea0f5087379637bc67b32aa4da1a99a91df6908491a4b0776b0f0357c0d2712bda23244969cb2857c9c114dcd3f304750",
+    "promote": 33520,
+    "auth": true,
+    "recovery": {
+      "state": "absent"
+    },
+    "matchingPeers": 4
+  },
+  "observedFrom": "2026-12-19T23:53:27.296927+00:00",
+  "observedUntil": "2026-12-19T23:54:23.913014+00:00",
+  "sourceSha256": "85fdf0941936646012c4dff3e31ee3922984f9df3f463b21eb565de8ed94cc3a",
+  "sevenModelDaa": 32780,
+  "miningAuthorized": 3,
+  "stage": "ReviewInitialRecovery",
+  "reason": "ExpiredUnusedBootstrap",
+  "candidateBlue": 132368,
+  "candidateDaa": 32787,
+  "poolSize": 24,
+  "checkedFeeInputs": 5,
+  "priorTotalFeeCapSompi": 3162273,
+  "holderMetadataSha256": "90fa4fa9f8a90a57cf3586c4e5dfdc2ae028fa04b1002f13aee551a8d2735668",
+  "routingMatches": 4,
+  "seatSetup": [
+    {
+      "seat": 0,
+      "bond": 7,
+      "splitOwner": false,
+      "missing": [
+        "autonomous-operation-policy-v1.json",
+        "common-fees.json",
+        "initial-role-terms.borsh",
+        "managed-court-archives-v1.json",
+        "ready-fee.seed",
+        "resident-duty-key-policy-v1.json",
+        "resident-duty-owner-87.seed"
+      ],
+      "initialFeeCapSompi": 652062
+    },
+    {
+      "seat": 1,
+      "bond": 0,
+      "splitOwner": false,
+      "missing": [
+        "autonomous-operation-policy-v1.json",
+        "common-fees.json",
+        "initial-role-terms.borsh",
+        "managed-court-archives-v1.json",
+        "ready-fee.seed",
+        "resident-duty-key-policy-v1.json",
+        "resident-duty-owner-87.seed"
+      ],
+      "initialFeeCapSompi": 652062
+    },
+    {
+      "seat": 2,
+      "bond": 5,
+      "splitOwner": false,
+      "missing": [
+        "autonomous-operation-policy-v1.json",
+        "common-fees.json",
+        "initial-role-terms.borsh",
+        "managed-court-archives-v1.json",
+        "ready-fee.seed",
+        "resident-duty-key-policy-v1.json",
+        "resident-duty-owner-87.seed"
+      ],
+      "initialFeeCapSompi": 652062
+    },
+    {
+      "seat": 3,
+      "bond": 6,
+      "splitOwner": true,
+      "missing": [
+        "autonomous-operation-policy-v1.json",
+        "common-fees.json",
+        "initial-role-terms.borsh",
+        "managed-court-archives-v1.json",
+        "ready-fee.seed",
+        "resident-duty-key-policy-v1.json",
+        "resident-duty-owner-87.seed"
+      ],
+      "initialFeeCapSompi": 652062
+    }
+  ],
+  "calendarSha256": "321988da7176b15d79274c28c8b0eca01c9885514425643c14d59e6426bc2c8d",
+  "reviewedStatePointsPerPeer": [
+    5,
+    5,
+    5,
+    5
+  ],
+  "trials": {
+    "reference": {
+      "suite": "3b93dbbef8a5a0a9e3a8a10283900ec0326c1dc7bf01bfbb73b6ae2fec4ace98562545e2651e5c1a685d1b5920983b2a201281a958d457d1b20638f48b2fa271",
+      "panelPolicy": "2160d76da08d1659b04e1baa9050f86b27c4691e9ed2255a926dcd9294909f689151242f4e3e9913a9828dde723bd6dfc7ef6e7fb7b298739213ebebb77d7781",
+      "execPolicy": "06d0353c16ddced226ab76538adb2681e61f7ba973f09ee1c811f1be6c14b4da56c1d08ba84ebde69732564773bc2423770d08c5c80d78ca0e0696b9384c470b",
+      "rolePolicy": "1886128e32ff581bd40567886415cb51604ef4f9a2fb08cd789db34962298f886cb02ad9869f60246d2690c125b9fa02a61e74acbcd22cc3475d8bdcd9365a8b",
+      "roleTermsSha256": "8f7c2f29564672d3689ce9c8c2976d472275cad155a9027919825dfebc35c313",
+      "ruleId": "301335e589051eaa3a0ff2f75615363abe955cbd206abbbc5e72c1ca3152eb826d002a5e82c5d9b691df4e0f7fda4941cad137a12597692e4022c3a423f0bce6",
+      "initialQuorum": 3,
+      "initialMinimumBlocks": 5,
+      "reviewPacketSha256": "cf9f0192a2718540550719d89b3ffcbbed5337a8f61c7d01a2da79acd075cf96",
+      "roleBytes": 1042285,
+      "remainingBytes": 6291,
+      "history": {
+        "registration": {
+          "throughFour": 0,
+          "headerRoomMsMinMedianMax": null,
+          "shiftChecks": 1392
+        },
+        "allocation": {
+          "throughFour": 35,
+          "headerRoomMsMinMedianMax": [
+            293454,
+            476270,
+            652063
+          ],
+          "shiftChecks": 10128
+        },
+        "joined": {
+          "throughFour": 18,
+          "headerRoomMsMinMedianMax": [
+            151268,
+            397444.5,
+            604170
+          ],
+          "shiftChecks": 9616
+        }
+      }
+    },
+    "paired": {
+      "suite": "3b93dbbef8a5a0a9e3a8a10283900ec0326c1dc7bf01bfbb73b6ae2fec4ace98562545e2651e5c1a685d1b5920983b2a201281a958d457d1b20638f48b2fa271",
+      "panelPolicy": "2160d76da08d1659b04e1baa9050f86b27c4691e9ed2255a926dcd9294909f689151242f4e3e9913a9828dde723bd6dfc7ef6e7fb7b298739213ebebb77d7781",
+      "execPolicy": "06d0353c16ddced226ab76538adb2681e61f7ba973f09ee1c811f1be6c14b4da56c1d08ba84ebde69732564773bc2423770d08c5c80d78ca0e0696b9384c470b",
+      "rolePolicy": "060a3352fa586a988416c60fe74bebbe22f5e5cd2bafb0e728329c8bfc467149fb7bb799571ae67ecae236844e39f0d809cf7cfd8dab2dfb33430355a05f62e7",
+      "roleTermsSha256": "4c8bd54a9b36906e54d5943199abb69b891c64726bcd448a9408ec1d55914629",
+      "ruleId": "d1ee6c6e22f470608010a0c0275a5837622040d5eeb0c595a90a82a07235640434e42fec1987dbf3dcb530a0438c7d8f1037baa5f6b761cd71dcf09aca0df1e9",
+      "initialQuorum": 3,
+      "initialMinimumBlocks": 5,
+      "reviewPacketSha256": "7ef6a55c46ee78cf39a3a5303dcf243226066a3de4f1cf6875adf8eec3d44200",
+      "roleBytes": 1042285,
+      "remainingBytes": 6291,
+      "history": {
+        "registration": {
+          "throughFour": 1,
+          "headerRoomMsMinMedianMax": [
+            71569,
+            71569,
+            71569
+          ],
+          "shiftChecks": 1568
+        },
+        "allocation": {
+          "throughFour": 3,
+          "headerRoomMsMinMedianMax": [
+            293454,
+            461689,
+            589040
+          ],
+          "shiftChecks": 8560
+        },
+        "joined": {
+          "throughFour": 13,
+          "headerRoomMsMinMedianMax": [
+            309044,
+            438317,
+            610617
+          ],
+          "shiftChecks": 10656
+        }
+      }
+    },
+    "early": {
+      "suite": "3b93dbbef8a5a0a9e3a8a10283900ec0326c1dc7bf01bfbb73b6ae2fec4ace98562545e2651e5c1a685d1b5920983b2a201281a958d457d1b20638f48b2fa271",
+      "panelPolicy": "2160d76da08d1659b04e1baa9050f86b27c4691e9ed2255a926dcd9294909f689151242f4e3e9913a9828dde723bd6dfc7ef6e7fb7b298739213ebebb77d7781",
+      "execPolicy": "06d0353c16ddced226ab76538adb2681e61f7ba973f09ee1c811f1be6c14b4da56c1d08ba84ebde69732564773bc2423770d08c5c80d78ca0e0696b9384c470b",
+      "rolePolicy": "820e9370d3865835ee418f628858d6f3d7e85b9568e6bbb2744e1c29d2dbf285eb33585cd9390a773d8fcc0cf00a5b2c8200a90e4a24b61a7b951a82d718d7b8",
+      "roleTermsSha256": "ba263e5deb83e1550120bfd34fe6dd8984077fa0f2a95c4b1703c71f653318d2",
+      "ruleId": "4ac390eea66fa5670c2e5fbb869951b2ec9dc3a5d015d806975bef1ba854e53d7063fc0efcfb2220cba24a1bb5ce840242193c8e60db067ff3cb42af1c85475e",
+      "initialQuorum": 3,
+      "initialMinimumBlocks": 5,
+      "reviewPacketSha256": "c4336230010d0559a7dcb0f0d99ddfbbe69367f8acc8ce795cf27800080d85ed",
+      "roleBytes": 1042285,
+      "remainingBytes": 6291,
+      "history": {
+        "registration": {
+          "throughFour": 4,
+          "headerRoomMsMinMedianMax": [
+            6132,
+            41426.0,
+            140005
+          ],
+          "shiftChecks": 1744
+        },
+        "allocation": {
+          "throughFour": 33,
+          "headerRoomMsMinMedianMax": [
+            310940,
+            491142,
+            655366
+          ],
+          "shiftChecks": 9120
+        },
+        "joined": {
+          "throughFour": 17,
+          "headerRoomMsMinMedianMax": [
+            295645,
+            318561,
+            577248
+          ],
+          "shiftChecks": 9760
+        }
+      }
+    },
+    "weighted": {
+      "suite": "3b93dbbef8a5a0a9e3a8a10283900ec0326c1dc7bf01bfbb73b6ae2fec4ace98562545e2651e5c1a685d1b5920983b2a201281a958d457d1b20638f48b2fa271",
+      "panelPolicy": "2160d76da08d1659b04e1baa9050f86b27c4691e9ed2255a926dcd9294909f689151242f4e3e9913a9828dde723bd6dfc7ef6e7fb7b298739213ebebb77d7781",
+      "execPolicy": "06d0353c16ddced226ab76538adb2681e61f7ba973f09ee1c811f1be6c14b4da56c1d08ba84ebde69732564773bc2423770d08c5c80d78ca0e0696b9384c470b",
+      "rolePolicy": "ee050107f94c3072435d3fc643d83aed01b86def2308b2cd4237ca19ff97c998d5daad7faf47a0aee8aa221501f3d17698dd2d92e31aad7c65cc708d33b652f9",
+      "roleTermsSha256": "80688d3ac7855e2e13ac8f24db2b85af7fd6b100601533783dd1f3203706cc84",
+      "ruleId": "9ef4c85061bd4aba8982aad35b7e80962017ac86a0c52410c00603d28cc15c89da622e93f74182f4958ec3be70847d6c0b770788f57a50421afdc8e32eab039a",
+      "initialQuorum": 3,
+      "initialMinimumBlocks": 5,
+      "reviewPacketSha256": "7b74531d170c37ec4ff9deefd5140aa5b9402596532bc78d5ac528d7fd14b5a5",
+      "roleBytes": 1042285,
+      "remainingBytes": 6291,
+      "history": {
+        "registration": {
+          "throughFour": 0,
+          "headerRoomMsMinMedianMax": null,
+          "shiftChecks": 1520
+        },
+        "allocation": {
+          "throughFour": 98,
+          "headerRoomMsMinMedianMax": [
+            623,
+            141938.0,
+            321829
+          ],
+          "shiftChecks": 12480
+        },
+        "joined": {
+          "throughFour": 2,
+          "headerRoomMsMinMedianMax": [
+            6132,
+            30614.0,
+            55096
+          ],
+          "shiftChecks": 9968
+        }
+      }
+    }
+  },
+  "remoteLib": {
+    "commit": "1df8da4a0d524fdfc6001a1a362a8aba14a916ef",
+    "passed": 317,
+    "failed": 0,
+    "ignored": 4,
+    "exitCode": 0,
+    "binarySha256": "3ccb54cb3d360105d74b73120fc5e62f453f59dc41d4d0eed48b73583d4512e5",
+    "logSha256": "ca319d9f85a91da24a658e3f1cdcc75fa0ecdec7c66367c9c5f4ed1c246b0ec1"
+  },
+  "signingAuthorized": false,
+  "submitted": false,
+  "publicActivation": false,
+  "ledgerRunConfirmed": false,
+  "ops": {
+    "passed": 741,
+    "exitCode": 0,
+    "logSha256": "b115523e23918c00677293e262ede13e47376e77dbf645f7a9ca6c15fa9da4d3"
+  },
+  "tb1Drills": {
+    "passed": 73,
+    "exitCode": 0,
+    "logSha256": "119c047532801f2b9f96d3f4ad28f746fdf5a9080e23981fa7e0c845e58d4c1d"
+  }
+}

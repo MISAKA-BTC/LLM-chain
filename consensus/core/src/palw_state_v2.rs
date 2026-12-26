@@ -2131,6 +2131,11 @@ pub struct PalwStateParamsV2 {
     /// preset, and validation refuses both armed.
     #[borsh(skip)]
     bond_budget: Option<crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1>,
+    /// Runtime mirror of the authenticated allocation schedule. Legacy state bytes do not change.
+    #[borsh(skip)]
+    pub(crate) first_lead_policy: Option<crate::palw_bond_budget_v1::first_lead::Policy>,
+    #[borsh(skip)]
+    pub(crate) first_lead_testnet12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
     /// **ADR-0176 amendment (ユーザー判断 2026-10-15: bond式の再設計): `Params::palw_bond_formula_v2`, mirrored by
     /// `Params::sync_palw_bond_formula_v2`.** `None` on every shipped preset; validation refuses it armed.
     #[borsh(skip)]
@@ -2234,14 +2239,10 @@ pub struct PalwStateParamsV2 {
     /// protocol-derived holding obligation at their original acceptance.
     #[borsh(skip)]
     model_panel_one_retention_v1_from_daa: Option<u64>,
-    /// **Lane F03k2: a TEST-ONLY external gain bound** for the Panel=1 class censorship relation. Fixtures only; `None` everywhere else,
-    /// so the fold falls back to `palw_g14_values_v1` (typed-missing today).
+    /// Only cross-crate integration fixtures override the pinned Panel gain bound.
+    #[cfg(any(test, feature = "private-integration-config"))]
     #[borsh(skip)]
     kernel_panel_one_test_only_external_gain_bound_v1: Option<u64>,
-    /// **G14 stages S1/S2: a TEST-ONLY kernel-route court admission schedule.** Fixtures only; `None` everywhere else, so the
-    /// processor folds with `PALW_KERNEL_COURT_ADMISSION_SCHEDULE_V1` (typed-missing in production).
-    #[borsh(skip)]
-    kernel_court_admission_test_only_v1: Option<crate::palw_kernel_court_admission_v1::KernelCourtAdmissionScheduleV1>,
     /// **G14 U06/U07 (lane g14p/court-clock): `Params::palw_court_clock_v2`'s height**, mirrored by `Params::sync_palw_g14_gates_v1`
     /// (`crate::palw_court_clock_v2`). `None` on every shipped preset.
     #[borsh(skip)]
@@ -12045,6 +12046,7 @@ pub mod gc2_dealer_lifecycle;
 pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
+pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
@@ -16293,6 +16295,12 @@ fn apply_palw_transition_v7_inner(
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
     };
+    if extras.t12_model_authority_cut.is_some_and(|cut| ctx.daa_score >= cut) {
+        common_admission::check_migrated_authority(private_qf1_court.as_ref())?;
+    }
+    if extras.autonomous_genesis_models.is_some() {
+        common_admission::check_autonomous_authority(private_qf1_court.as_ref())?;
+    }
     let mut retirement_witness = None;
     let (review, retirement, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None, None),
@@ -16318,6 +16326,11 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    // Classes from the authenticated genesis object list now exist. Install
+    // their markets exactly once, including when the first active DAA is skipped.
+    if let Some(models) = &extras.autonomous_genesis_models {
+        common_admission::activate_genesis_models(&mut builder, parent, ctx, models)?;
+    }
     mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
     if let Some(step) = extras.pq_t12_step {
         if let Some(row) = step.insertion(parent, ctx, extras.pq_authority_profile).map_err(PalwStateV2Error::DeltaMismatch)? {
@@ -16401,6 +16414,12 @@ fn apply_palw_transition_v7_inner(
         _ => None,
     };
     if let Some(court) = private_qf1_court {
+        if let Qf1TerminalUpdate::SelectedJoint(checked) = &court {
+            checked.check_parent(parent).map_err(|_| PalwStateV2Error::DeltaMismatch("Joint parent changed"))?;
+        }
+        if let Qf1TerminalUpdate::SelectedRoleFreeze(checked) = &court {
+            checked.check_parent(parent).map_err(|_| PalwStateV2Error::DeltaMismatch("ROLE freeze parent changed"))?;
+        }
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
             let fault = gc2_fault_receipt::prepare(parent, *ctx, &court)?;
             bmr1::qf1::before_court(&mut builder, ctx, &court)?;
@@ -16440,6 +16459,7 @@ fn apply_palw_transition_v7_inner(
         gc2_certification::fold(&mut builder,parent,*ctx,receipt)?;
         gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,receipt,evidence.as_ref())?;
     }
+    common_admission::finish_listings(&mut builder, ctx)?;
     gc2_panel_v2::sweep_one(&mut builder, parent, ctx.daa_score)?;
     // G14 lane court-f02 (RFC-0026 F02 / ADR-0192 A): this accepting block's actual reserved court service supply, after every
     // object (so the block's own unreserved court spend is known). Dormant: past `palw_tir_public_conviction_v1` with a pinned
@@ -17145,12 +17165,16 @@ fn apply_palw_transition_v7_inner(
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
+    moe3_order::batch::mdc::history::begin(&mut builder, parent, ctx)?;
     if extras.private_common_admission {
         if extras.current_protocol_cut.is_some_and(|cut| ctx.daa_score >= cut) {
             moe3_migration::advance(&mut builder, ctx)?;
             moe3_order::drain_refunds(&mut builder)?;
         }
-        for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
+        if let Some(profile) = extras.batch_auction {
+            moe3_order::batch::advance(&mut builder,ctx,profile)?;
+        }
+        moe3_order::batch::venue::fold_orders(&mut builder,ctx,&extras.private_moe3_orders)?;
         moe3_award::retry_market(&mut builder, ctx)?;
         moe3_award::market_expiry::advance(&mut builder, parent, ctx)?;
     }
@@ -20261,6 +20285,9 @@ fn sweep_reward_reveals(builder: &mut TransitionBuilder<'_>, ctx: &PalwBlockCont
                     )?
                 };
                 if !once.pays() {
+                    if bmr1::qf1::has_court_reserve(&builder.state, offence_key) {
+                        return Err(PalwStateV2Error::DeltaMismatch("Court reserve already consumed before reporter sweep"));
+                    }
                     continue;
                 }
                 if !builder.award_native_reporter_v1(ctx.daa_score, offence_key, winner, pending.amount)? {
@@ -22134,12 +22161,19 @@ pub struct PalwTransitionExtrasV1 {
     pub common_role_release_v2: bool,
     /// First DAA requiring an explicit genesis or MAD2 decision for new work.
     pub current_protocol_cut: Option<u64>,
+    /// Ordinary order admission only. Old payouts and award purchases retain their contracts.
+    pub moe3_burn_only: bool,
     /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
     /// reserved lots from genesis. `None` with `private_common_admission` means this
     /// transition itself is under that profile and every reservation it releases was
     /// taken under it. A public fence uses its own height, so a reservation bound
     /// before the fence stays on the ordinary exposure ledger.
     pub common_admission_from_daa: Option<u64>,
+    /// Prospective authority restriction on the existing Testnet12 registry.
+    pub t12_model_authority_cut: Option<u64>,
+    /// Only an active, genesis-bound autonomous governance card supplies
+    /// this immutable roster. Never sourced from a transaction or RPC.
+    pub autonomous_genesis_models: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
     pub model_review_limit_daa: Option<u64>,
     pub model_evidence_window_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
@@ -22151,6 +22185,7 @@ pub struct PalwTransitionExtrasV1 {
     pub gc2_dealer_activation: Option<gc2_dealer_fold::DealerFoldInput>,
     /// Exactly one GC2 native funding carrier at a selected transition.
     pub gc2_dealer_funding: Option<gc2_dealer_funding::AcceptedDealerFunding>,
+    pub tb1_booking: Option<CheckedBooking>,
     pub gc2_dealer_plan: Option<gc2_dealer_lifecycle::AcceptedDealerPlan>,
     pub gc2_dealer_stage: Option<gc2_dealer_publication::VerifiedGc2DealerStageV1>,
     pub gc2_dealer_stage_transfer: Option<gc2_dealer_publication::VerifiedGc2StageTransfer>,
@@ -22190,6 +22225,8 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
+    pub batch_protected_before: Option<u64>,
+    pub batch_auction: Option<moe3_order::batch::Profile>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
@@ -24632,6 +24669,11 @@ pub(crate) fn apply_delta_prefix_v2(
         private_moe2_settlement::check_exec_settlement_debit_v1(entry, delta.point, &entries[..index])?;
         apply_delta_entry(&mut state, entry, false)?;
     }
+    // A booking is one atomic kernel row. Do not expose an unchecked
+    // replacement through a retained prefix or inspect its unapplied suffix.
+    qf1_terminal_court::restart_receipts::check_start(&state, delta.point, entries)?;
+    qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
+    qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
     palw_claim_local_context_gc_v3::settle_state_v3(&mut state).map_err(palw_claim_local_paid_archive_v2::state_error)?;
     palw_panel_v3_fold_v1::refresh_derived_v1(&mut state)?;
@@ -24862,7 +24904,11 @@ fn check_delta_before_replay_v2(
     exec_carrier::tx_budget::check_delta(delta)?;
     external_lock::check_delta(delta)?;
     external_payout::check_delta(delta)?;
-    if revert { exec_carrier::tx_budget::check_replayed_issuance(state, delta)?; }
+    if revert {
+        exec_carrier::tx_budget::check_replayed_issuance(state, delta)?;
+        qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
+        qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
+    }
     fast_cycle::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
     Ok(())
@@ -24875,6 +24921,11 @@ fn check_delta_after_replay_v2(
 ) -> Result<(), PalwStateV2Error> {
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
+    if !revert {
+        qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
+        qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
+    }
+    qf1_terminal_court::edge_booking::finish_delta(state, &delta.entries)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;
     fast_jobs::finish_delta(state, delta)?;
@@ -28104,6 +28155,8 @@ impl PalwStateCarriageV2 {
         fast_cycle::validate_state(&state)
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
+        bmr1::qf1::validate_recoveries(&state)?;
+        moe3_order::batch::mdc::history::validate_state(&state)?;
         fast_jobs::validate_state(&state)?;
         minimal_review_fee::validate_state(&state)?;
         fast_vss::validate_restored_state(&state)?;
@@ -29836,6 +29889,14 @@ pub use palw_actual_fp_carrier_observation_v1::{
 mod positive_assignment_tests;
 
 impl PalwChainStateV2 {
+    /// Selected-state portion of the enrollment guard. Candidate changes are
+    /// still checked by the authority fold at acceptance.
+    pub fn pq_position_or_settlement(&self, address: crate::evm::EvmAddress) -> bool {
+        let holder = crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &address);
+        self.model_positions.iter().any(|((_, who), units)| *who == holder && *units != 0)
+            || self.evm_settlements.values().any(|settlement| settlement.account == address)
+    }
+
     /// Borrow actual registry data for the concrete P source reader. This
     /// iterator does not authenticate current lineage or create a role token.
     pub(crate) fn bonds_for_positive_p_source_v2(&self) -> impl Iterator<Item = (&PalwBondKeyV2, &PalwBondStateV2)> {

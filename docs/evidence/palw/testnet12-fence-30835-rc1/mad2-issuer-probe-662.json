@@ -1,0 +1,16 @@
+{
+  "auditor": "9d32508a634f0b5ff8d58c298486aa8c565f8ed6",
+  "files": 112,
+  "measuredAtJST": "2026-12-19T11:09:42.552107",
+  "mining": {
+    "blue": 131384,
+    "candidateSha256": "eda19ba004eea0e4ccfb186a16690c9b79193d9d036cb0b1601a803c7ba555a8",
+    "occupied": false,
+    "originalParentMatches": false,
+    "selectedDaa": 32302,
+    "submissionAuthorized": false,
+    "virtualDaa": 32302
+  },
+  "operations": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "readOnly": true
+}

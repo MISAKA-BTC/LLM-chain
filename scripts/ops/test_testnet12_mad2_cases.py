@@ -122,3 +122,30 @@ class EnrollmentCoverage(unittest.TestCase):
         self.assertEqual(len(combined), 327)
         self.assertEqual(len(combined), pinned(PHASE, PHASE_SHA)["combinedDistinct"])
         self.assertTrue(prior_names() < combined)
+
+    def test_exclusive_consensus_replaces_previous_group_only_on_next_source(self):
+        from testnet12_mad2_cases import EXCLUSIVE, EXCLUSIVE_SHA, INVENTORY, LINUX_SHA, PHASE_SHA, pinned
+        record = pinned(EXCLUSIVE, EXCLUSIVE_SHA)
+        self.assertEqual(record["basePhaseSha256"], PHASE_SHA)
+        target = "kaspa_consensus"
+        previous = expected("combined-consensus")[target]
+        kind = "exclusive-consensus"
+        cases = expected(kind)[target]
+        self.assertEqual(cases, sorted(set(cases)))
+        self.assertTrue(set(previous) < set(cases))
+        self.assertEqual(len(cases)-len(previous), 5)
+        self.assertTrue(any(n.endswith("::common_recovery_needs_the_only_lifecycle_slot_even_on_refill") for n in cases))
+        self.assertTrue(any(n.endswith("::scratch_read_refusal_cannot_become_an_unknown_parent") for n in cases))
+        log = sample(target, cases).encode()
+        self.assertEqual(verify(kind, log)["replaces"], "combined-consensus")
+        with self.assertRaises(ValueError):
+            verify(kind, sample(target, previous).encode())
+        with self.assertRaises(ValueError):
+            verify("combined-consensus", log)
+        base = pinned(INVENTORY.with_name("linux-scope-286.json"), LINUX_SHA)
+        all_cases = base["wallet"] + base["regression"] + cases
+        for other in ("cli", "core", "node", "remote"):
+            for rows in expected("combined-"+other).values():
+                all_cases.extend(rows)
+        self.assertEqual(len(all_cases), len(set(all_cases)))
+        self.assertEqual(len(all_cases), record["combinedDistinct"])

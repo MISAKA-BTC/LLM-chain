@@ -1,0 +1,201 @@
+{
+  "build": {
+    "artifactsVerified": false,
+    "before": {
+      "block": "f48b9096c82744b4d0502f4d53409775367c12ebb26b4fb5a36b1be334a71f7bdc35b04486f4a4a7bef4bee96ac2decc58958821149be0f54bd34b913b3c1a6e",
+      "blue": 130308,
+      "daa": 31898,
+      "palwCommitment": "8713e892849bb9ddd9de98aceb757b13cfb41f27c80339df410a930bc8c0d9fd2746e28f4482d8e0d3fbf6480330e285bca744f4138d0ac361cd079e80b3207e",
+      "parent": "01875a46d45b95723252236ee739da0d54cced7e54a23b975c237268824983ea81e85ec2e2da6c566b0bf061acef316e598fd755657244fc739dccacbd12135f",
+      "utxoCommitment": "3928e5467bc3ef202f7ee968afed3fc78abce7efef32f1e4817464672ed8199553edd3dd519a42048e947a738d2e84783b6fd0d4d9ddbaa18b8913da0235632e"
+    },
+    "beforeMatched": 4,
+    "fileSha256": {
+      "before.json": "cc6b8bac0ea4fa98034d6d1034a1c980a95dbaa86db3c122329c817d651034fd",
+      "inputs322": "fe393b077d2192530fb900ad39f1b7346f55f3a83087a66ad4702047167e8488",
+      "precheck": "0bc82315351721c067fe693c63cf014aed7431d734821ac811cbad37fc6586e3",
+      "prepared": "d972d5b9ab417b390042e13bb0119e7b319f75d0ab82546e3334360110d8275e",
+      "tests.json": "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
+    },
+    "host": "seat5",
+    "installed": false,
+    "nodeStopped": true,
+    "scope": {
+      "cli": 65,
+      "consensus": 19,
+      "core": 7,
+      "node": 31,
+      "regression": 101,
+      "remote": 32,
+      "wallet": 72
+    },
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+    "stage": "cargo check",
+    "started": "2026-12-18T16:42:28+09:00",
+    "trackedSha256": "49ae09db3727f59ff34f064be3026f1f61ba670fd1b6927f035b7a9fc1bcc7c4"
+  },
+  "guest": {
+    "inCurrentBuild": false,
+    "initialSyncVerified": false,
+    "isolatedDatabase": true,
+    "isolatedTestCount": 1,
+    "liveRetest": false,
+    "macTestMetadata": true,
+    "nodeLogSha256": "3810e765ecc5733d6250c542cfb0f45184e99df0bf75e5ede6e8410e445b57ac",
+    "panicOnShutdown": true,
+    "rpcLogSha256": "73b880448b5961d37ca5cb7b0ba756437779b1d5c4e71d4653b47a3ab3340229",
+    "scratchHandling": "45c800ecdc",
+    "source": "26398fcac8",
+    "transportBudgetExhausted": true
+  },
+  "network": "testnet-12",
+  "neverUsePreview": true,
+  "observed": "2026-12-18T16:52:00+09:00",
+  "ownerIntegration": {
+    "bundle": "8b7a3c0fbf",
+    "logSha256": "272af9e24892000de360b0abf398ce3a598653228aa09e854f2fba092562be73",
+    "macTests": 65,
+    "ownerConsent": false,
+    "source": "ed8d46e60c",
+    "votes": false
+  },
+  "previewLaunchers": [
+    "06af40bf712f5d1f2e86597846f4b9c82237b12443815c91cc4093a073c37389",
+    "1a1af6154830524d46d08cb83c6de54613499483ac061e99ce82200a9cf74310",
+    "84176e356203ffd868214b8f39be8a2e1b9a6126fbb70358d1280dfe0b295ed3",
+    "c6009f2ae4a7b326aa82df5bf93682c3db1380434f948ee91cea80522264f229"
+  ],
+  "running": {
+    "authorized": 0,
+    "daa": 31902,
+    "enrolled": false,
+    "matching": 3,
+    "models": 7,
+    "priorObservedHeaders": [
+      {
+        "block": "b9b277a88ea004f84856a6dce8af07a3dfedf93f249f9d6b565413cbc31ceefbe64cacd04c944e1346417e90517b78bb4cc53ecb7748e7cd9441fc0f96d67a20",
+        "blue": 130320,
+        "daa": 31901,
+        "onChain": true
+      },
+      {
+        "block": "d58bb74023fbfdfff9f972c1ec794e2ba5b17c7da5a240286fe99e0e0631d2feb7e66d5ab947046da99f3a2756b891bbd0ba5082f536fb5bebf9771aed1597e9",
+        "blue": 130318,
+        "daa": 31901,
+        "onChain": true
+      }
+    ],
+    "selected": "bfcd8bd315190a532ea84a8718e13e3c1e57987258c173c266f0d87d94b7b02235eae192247ee73790187ac122ca5bd23ab8548e983f0ebddf543e914674f14b"
+  },
+  "supersededPreview": {
+    "activationAllowed": false,
+    "activationDaa": 31896,
+    "atomicSnapshot": false,
+    "binarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+    "crossingVerified": false,
+    "deploymentAuthorized": false,
+    "diagnosticOnly": true,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "matchedUnits": 4,
+    "nativeSha256": "1b80c745cbac5136abe5dfe8f50acb39c5eff422a6e332f63270c2f749dd656c",
+    "params": "c246a10b3502af45bed59c3d6635e5dd373a14b2a77397ec6a4c5d13409cafed",
+    "profileSha256": "2701397c62268e9b7f06d06c76f84dc439beba20e4e50861f4327b26cf4b6661",
+    "schedule": "16cb93c5721508f39a33151867a6f338f19ea4aed8b482718f45260bc4ed4bff",
+    "seederSha256": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38",
+    "selectedBlock": "c2c129fa426549ffac745439e95af6bbb333b12aae866f65ba32d1a68adea95f23609d3d5ab5f011c9db8b6718b997f04bf9d0ba77e76a5baafcceb0a87eb713",
+    "signingAuthorized": false,
+    "sourceCommit": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+    "tipSha256": "1030d959e532166bd9c3ac581a35809def74b04a424ff0b47bc9459d1312d7b4"
+  },
+  "templateFitProven": false,
+  "unsignedQuotes": {
+    "daa": 31895,
+    "massFields": [
+      0
+    ],
+    "matchingNodes": 4,
+    "nativeSha256": "6b8a2807d545ed6a4953135a016ea30f6cbdc28db681e134d9cc1bc2f42fb3ee",
+    "point": {
+      "block": "85f7091467acd06a38ad7322294364a84510299f98a0a1158efef11b7137da3ba6563ed8f60d784047c8145f6ec12b9fb5dea8ca8ea47e41348586e50182f1a8",
+      "blue": 130302,
+      "daa": 31896,
+      "palwCommitment": "2e4eb7ce85a48bb652efe64c14e89f7e49f97b08f8cf97967ddb75372292f65eeb725f33d843de52da7d31218ea0bc3473249a5c21c9397a6f9ff237167c004f",
+      "parent": "c2c129fa426549ffac745439e95af6bbb333b12aae866f65ba32d1a68adea95f23609d3d5ab5f011c9db8b6718b997f04bf9d0ba77e76a5baafcceb0a87eb713",
+      "utxoCommitment": "10a0aa220ad17ab264fe86d94af5f4ef080564441850fe46dcf99cafc21f1ce2c3fc309c4a43d2f33a77568566cd45dca0446bccdcd81e64776b5c12a730f46d"
+    },
+    "quotes": {
+      "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": {
+        "bothNonDust": true,
+        "combinedFeeSompi": 1211324,
+        "combinedMass": {
+          "computeMass": 96906,
+          "storageMass": 0,
+          "transientMass": 301944
+        },
+        "consent": {
+          "bytes": 39524,
+          "computeMass": 57725,
+          "feeSompi": 721562,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 577250,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 188060
+        },
+        "enrollment": {
+          "bytes": 20980,
+          "computeMass": 39181,
+          "feeSompi": 489762,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 391810,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 113884
+        },
+        "pairAloneWithinMass": true
+      },
+      "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d:0": {
+        "bothNonDust": true,
+        "combinedFeeSompi": 1211324,
+        "combinedMass": {
+          "computeMass": 96906,
+          "storageMass": 0,
+          "transientMass": 301944
+        },
+        "consent": {
+          "bytes": 39524,
+          "computeMass": 57725,
+          "feeSompi": 721562,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 577250,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 188060
+        },
+        "enrollment": {
+          "bytes": 20980,
+          "computeMass": 39181,
+          "feeSompi": 489762,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 391810,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 113884
+        },
+        "pairAloneWithinMass": true
+      }
+    },
+    "signed": false,
+    "sources": {
+      "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1": 243264334061,
+      "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1": 6081608351,
+      "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d:0": 6081138664
+    },
+    "templateTransactionCount": 1,
+    "virtual": 31896
+  }
+}

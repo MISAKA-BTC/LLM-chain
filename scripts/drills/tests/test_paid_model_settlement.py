@@ -65,6 +65,49 @@ class Settlement(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_unsubmitted_and_local_markers_never_prove_a_loss_or_settlement(self):
+        run = (h(6), [self.model]*2, [self.q]*4)
+        self.q['claims'].pop()
+        for status in ('missingOriginal', 'expiryRecorded', 'missRecorded'):
+            self.q['seriesJobs'][1] = dict(index=1, status=status)
+            result = observe_series(self.view, [run])
+            self.assertEqual(result['jobOutcomes'][1], dict(series=h(6), index=1, status=status))
+            self.assertEqual({k: v for k, v in result['jobStatusCounts'].items() if v}, {'awarded': 1, status: 1})
+            self.assertEqual(result['settlement'], 'NOT_CHECKED')
+            self.assertNotIn('settledClaims', result)
+        for status in ('awaitingOriginal', 'awaitingAward'):
+            self.q['seriesJobs'][1] = dict(index=1, slot=1, claim=h(11), reservation=h(31), status=status)
+            claim = dict(claim=h(11), status=status)
+            if status == 'awaitingAward':
+                claim.update(originalBlock=h(101))
+            self.q['claims'] = [self.q['claims'][0], claim]
+            result = observe_series(self.view, [run])
+            self.assertEqual(result['jobStatusCounts'][status], 1)
+            self.assertEqual(result['jobStatusCounts']['unawardedReservationReleased'], 0)
+            self.assertEqual(result['jobStatusCounts']['missRecorded'], 0)
+            self.assertFalse(result['qualification'])
+
+    def test_release_is_bound_to_selected_parent_and_cannot_also_be_an_award(self):
+        run = (h(6), [self.model]*2, [self.q]*4)
+        status = 'unawardedReservationReleased'
+        self.q['seriesJobs'][1]['status'] = status
+        release = dict(claim=h(11), originalBlock=h(101), reservation=h(31), status=status,
+                       expiresAt='210', releasedSompi='0')
+        self.q['claims'][1] = release
+        self.assertEqual(self.check()['settledClaims'], 1)
+        for changes in (dict(reservation=h(30)), dict(expiresAt='211'), dict(releasedSompi='-1'),
+                        dict(expiresAt='0210'), dict(releasedSompi=0), dict(gc2Settlement={}),
+                        dict(awardBlock=h(91)), dict(awardSompi='99')):
+            self.q['claims'][1] = dict(release, **changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                observe_series(self.view, [run])
+            with self.assertRaises(ValueError):
+                self.check()
+        self.q['claims'][1] = dict(release, reservation=h(30))
+        self.q['seriesJobs'][1]['reservation'] = h(30)
+        with self.assertRaisesRegex(ValueError, 'repeated reservation'):
+            observe_series(self.view, [run])
+
     def test_single_record_rejects_cross_model_or_inconsistent_claims(self):
         run = (h(6), [self.model]*2, [self.q]*4)
         with self.assertRaisesRegex(ValueError, 'one paid model'):
@@ -77,6 +120,12 @@ class Settlement(unittest.TestCase):
         self.q['claims'][1]['status'] = 'awaitingOriginal'
         with self.assertRaisesRegex(ValueError, 'status differs'):
             observe_series(self.view, [run])
+
+    def test_stopped_replay_rejects_release_in_awarded_receipt(self):
+        award = self.reviews[self.model]['evidence']['first']
+        claim = dict(self.q['claims'][0], releasedSompi='0', expiresAt='210')
+        with self.assertRaisesRegex(ValueError, 'unexpected release'):
+            reader.compare_award(self.q['seriesJobs'][0], claim, award, 210, seen={})
 
     def test_two_accounted_claims_do_not_qualify_the_run(self):
         result = self.check()

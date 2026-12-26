@@ -17,7 +17,7 @@ impl TransactionValidator {
         let selected = block.selected.parent();
         if params.net.network_type != NetworkType::Devnet
             || !self.recovery_native_active_v1(
-                params.evm_pq_launch.map(|p| p.activation_daa), block.containing_daa, block.accepting_daa,
+                params.native_pq_launch().map(|p| p.activation_daa), block.containing_daa, block.accepting_daa,
             )
             || !block.window.allows(params, selected, block.containing_daa, block.accepting_daa)
         {

@@ -128,6 +128,12 @@ class FirstFollow(unittest.TestCase):
             self.rpc.call.return_value = dict(available=True, found=True, nowDaa=30205, viewJson=json.dumps(value))
             return follow.model_status(self.rpc,key,self.child,30204)[1]
         self.assertTrue(read()["miningAuthorized"])
+        digest = read()["modelViewSha256"]
+        with patch.dict(model, latestDecision={"marker": "cc"*64}):
+            self.assertNotEqual(digest, read()["modelViewSha256"])
+        for change in (dict(authorized=False), dict(stopped=True), dict(burnPaused=True)):
+            with patch.dict(model, change), self.assertRaisesRegex(ValueError, "contradictory_model_authorization"):
+                read()
         self.assertIsNone(read()["selectedEpochAllocation"])
         model["selectedEpochAllocation"] = dict(epoch=7,epochStartDaa=30000,availableSompi=1,availableBlockUnits=None)
         self.assertIsNone(read()["selectedEpochAllocation"]["availableBlockUnits"])

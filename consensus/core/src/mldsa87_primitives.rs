@@ -103,6 +103,13 @@ pub(crate) fn authenticated_payer_key_at(tx: &impl crate::tx::VerifiableTransact
         return None;
     }
     let hash = calc_mldsa87_signature_hash(tx, index, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
+    // A payload-scoped hit substitutes only the cryptographic operation.
+    // Ownership, sighash, outputs, nonce, validity and script costs are rechecked.
+    if let Some(network) = tx.tx().payload.strip_prefix(crate::palw_state_v2::moe3_order::batch::TAG)
+        .and_then(|raw| raw.get(..64)) {
+        return misaka_pq_auth::market_cache::verify_input(Hash64::from_slice(network),key,hash,
+            &signature[..MLDSA87_SIGNATURE_LEN]).valid().then_some((owner,key));
+    }
     let verifier = MLDSA87VerificationKey::new(*key);
     let signature = MLDSA87Signature::new(signature[..MLDSA87_SIGNATURE_LEN].try_into().ok()?);
     ml_dsa_87::portable::verify(&verifier, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;

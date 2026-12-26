@@ -103,7 +103,7 @@ serde.workspace = true
 sysinfo.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt", "macros", "rt-multi-thread", "net", "io-util", "time", "sync"] }
 workflow-log.workspace = true
 serde_json.workspace = true
 
@@ -115,7 +115,7 @@ serde_with = "3.7.0"
 positive-miner-client = ["misaka-palw-remote/positive-miner-rocksdb"]
 # Library construction boundary used only by the unpublished private integration
 # helper. No public Args flag selects it; ordinary kaspad always uses its presets.
-private-integration-config = ["misaka-palw-remote/tb1-recovery-rpc", "kaspa-consensus/private-integration-config", "dep:misaka-palw-tir-artifact", "dep:kaspa-wrpc-client", "misaka-palw-sdk/native-rpc"]
+private-integration-config = ["misaka-palw-remote/private-tb1-generation", "misaka-palw-remote/tb1-recovery-rpc", "kaspa-consensus/private-integration-config", "dep:misaka-palw-tir-artifact", "dep:kaspa-wrpc-client", "misaka-palw-sdk/native-rpc"]
 # Explicit process-local historical clock for isolated protected integration.
 # Neither ordinary Args nor private-integration-config alone can activate it.
 private-integration-clock = ["private-integration-config", "misaka-palw-remote/private-tb1-tir", "kaspa-core/test-clock", "dep:sha3", "dep:kaspa-math", "sysinfo/linux-tmpfs"]
@@ -143,6 +143,7 @@ palw-tir-metal = ["misaka-palw-sdk/metal"]
 workspace = true
 
 [dev-dependencies]
+kaspa-consensus-core = { workspace = true, features = ["test-lattice-windows"] }
 misaka-cli = { path = "../misaka/apps/cli", features = ["private-paid-fixture"] }
 # Only the test dependency graph includes the explicit process-local wall clock.
 kaspa-core = { workspace = true, features = ["test-clock"] }
@@ -164,4 +165,8 @@ required-features = ["private-integration-clock"]
 
 [[example]]
 name = "tb1-ready-fixture"
+required-features = ["private-integration-clock"]
+
+[[example]]
+name = "tb1-isolated-split"
 required-features = ["private-integration-clock"]

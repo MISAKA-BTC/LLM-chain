@@ -1,0 +1,125 @@
+//! Keep manual v2 JobOffer and automatic EXEC spending in the same inventory.
+use super::{
+    error, grant_inventory, persist_new,
+    signing_journal::{Journal, Step, digest},
+};
+use crate::CliError;
+use kaspa_consensus_core::{
+    Hash64,
+    tx::{Transaction, TransactionOutpoint},
+};
+use std::{io::Write, path::Path};
+
+const MAX_BYTES: usize = 128 << 10;
+const STEP: &str = "job-offer-v2";
+
+pub(crate) fn sign_or_restore(
+    output: &Path,
+    genesis: Hash64,
+    job: Hash64,
+    sequence: u64,
+    inputs: [TransactionOutpoint; 3],
+    terms: impl serde::Serialize,
+    sign: impl FnOnce() -> Result<Transaction, CliError>,
+) -> Result<Transaction, CliError> {
+    let binding = digest(&(STEP, genesis, job, sequence, inputs, terms))?;
+    let bytes =
+        retain(&grant_inventory::root()?, output, genesis, job, sequence, inputs, binding, || borsh::to_vec(&sign()?).map_err(error))?;
+    let tx: Transaction = borsh::from_slice(&bytes).map_err(error)?;
+    if !tx.id_is_current()
+        || tx.inputs.len() != 1
+        || tx.inputs[0].previous_outpoint != inputs[0]
+        || borsh::to_vec(&tx).map_err(error)? != bytes
+    {
+        return Err(error("retained Job carrier differs from its original payment"));
+    }
+    Ok(tx)
+}
+
+fn retain(
+    root: &Path,
+    output: &Path,
+    genesis: Hash64,
+    job: Hash64,
+    sequence: u64,
+    inputs: [TransactionOutpoint; 3],
+    binding: Hash64,
+    sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
+) -> Result<Vec<u8>, CliError> {
+    let mut name = output.as_os_str().to_owned();
+    name.push(".job-signatures");
+    let journal = Journal::open(Path::new(&name), binding)?;
+    let saved = journal.inspect::<Vec<u8>>(STEP, &binding, MAX_BYTES * 5)?;
+    let exists = match output.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => true,
+        Ok(_) => return Err(error("Job output must be a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(error(e)),
+    };
+    if exists && saved.is_none() {
+        return Err(error("existing Job output has no matching original journal"));
+    }
+    let prepared = grant_inventory::prepare_at(root, genesis, output, job, Some(sequence), binding, inputs, saved.is_some())?;
+    let bytes = match saved {
+        Some(bytes) => {
+            prepared.commit().map_err(error)?;
+            bytes
+        }
+        None => {
+            let Step::Fresh(pending) = journal.begin::<Vec<u8>>(STEP, &binding, MAX_BYTES * 5)? else {
+                return Err(error("Job journal changed while reserving inputs"));
+            };
+            prepared.commit().map_err(error)?;
+            let bytes = sign()?;
+            if bytes.len() > MAX_BYTES {
+                return Err(error("signed Job carrier exceeds journal bound"));
+            }
+            pending.complete(&bytes)?;
+            bytes
+        }
+    };
+    if exists {
+        if crate::natural_target::read_bounded(output, MAX_BYTES)? != bytes {
+            return Err(error("existing Job output differs from the original signed bytes"));
+        }
+    } else {
+        persist_new(output, |file| file.write_all(&bytes).map_err(error))?;
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manual_job_recovers_exact_bytes_and_excludes_automatic_workers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let path = tmp.path().join("job");
+        let h = Hash64::from_u64_word;
+        let inputs = [1, 2, 3].map(|n| TransactionOutpoint::new(h(n), 0));
+        let retry = || retain(&root, &path, h(4), h(5), 1, inputs, h(6), || panic!("cannot sign again"));
+        retain(&root, &path, h(4), h(5), 1, inputs, h(6), || Ok(vec![1, 2, 3])).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(retry().unwrap(), vec![1, 2, 3]);
+        assert_eq!(retry().unwrap(), vec![1, 2, 3]);
+        for input in inputs {
+            assert!(grant_inventory::prepare_at(&root, h(4), &tmp.path().join("miner"), h(7), Some(0), h(8), [input], false).is_err());
+        }
+        std::fs::write(&path, [9]).unwrap();
+        assert!(retry().is_err());
+        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(7), || panic!()).is_err());
+    }
+
+    #[test]
+    fn manual_job_interrupted_during_signing_cannot_reissue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let path = tmp.path().join("job");
+        let h = Hash64::from_u64_word;
+        let inputs = [1, 2, 3].map(|n| TransactionOutpoint::new(h(n), 0));
+        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(6), || Err(error("interrupted"))).is_err());
+        assert!(retain(&root, &path, h(4), h(5), 1, inputs, h(6), || panic!()).is_err());
+        assert!(!path.exists());
+    }
+}

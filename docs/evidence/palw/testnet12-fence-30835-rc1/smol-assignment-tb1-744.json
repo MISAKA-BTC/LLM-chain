@@ -1,0 +1,117 @@
+{
+  "network": "testnet-12",
+  "model": "SmolLM2-1.7B",
+  "observedJst": "2026-12-19T20:59:59+09:00",
+  "matchingPeers": 4,
+  "assignment": {
+    "transactionId": "a3ea25aa3ef45b8424134746074cb55bbd09cbad5a75a19379c39b6c3592dd110673dbaf31ce5dba0f3c2b9eb5d2ad795882f2a915da88586a6ad389aeafd507",
+    "feeSompi": 287337,
+    "amountSompi": 20165333013,
+    "signedDaa": 32517,
+    "deliveryDaa": 32520,
+    "acceptingDaa": 32521,
+    "promotionDaa": 33520,
+    "phase": "pending",
+    "allocationMode": "bootstrap",
+    "producerFloorShortfallSompi": 0
+  },
+  "tb1": {
+    "initialRecovery": "absent",
+    "bootstrapPreparation": "absent",
+    "originalExecWindow": "expired",
+    "signed": false
+  },
+  "trials": [
+    {
+      "selectedDaa": 32522,
+      "candidateBlue": 131832,
+      "previewOnly": true,
+      "reviewedBindings": 4,
+      "execBlue": 400,
+      "panelBlue": 418,
+      "blueStride": 752,
+      "projections": [
+        {
+          "startDaa": 32444,
+          "endDaa": 32523,
+          "phases": 157,
+          "continuing": [
+            27,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "startDaa": 32506,
+          "endDaa": 32522,
+          "phases": 32,
+          "continuing": [
+            5,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "startDaa": 32101,
+          "endDaa": 32259,
+          "phases": 316,
+          "continuing": [
+            70,
+            0,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "selectedDaa": 32524,
+      "candidateBlue": 131835,
+      "previewOnly": true,
+      "reviewedBindings": 4,
+      "execBlue": 404,
+      "panelBlue": 421,
+      "blueStride": 759,
+      "projections": [
+        {
+          "startDaa": 32444,
+          "endDaa": 32523,
+          "phases": 157,
+          "continuing": [
+            49,
+            16,
+            9,
+            3
+          ]
+        },
+        {
+          "startDaa": 32506,
+          "endDaa": 32522,
+          "phases": 32,
+          "continuing": [
+            12,
+            12,
+            12,
+            12
+          ]
+        },
+        {
+          "startDaa": 32101,
+          "endDaa": 32259,
+          "phases": 316,
+          "continuing": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "jobVerified": false,
+  "claimVerified": false,
+  "finalVerified": false
+}

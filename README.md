@@ -10,13 +10,19 @@ The native token is **LLMarket coin**, ticker **LMC**.
 Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is named
 `kaspad` and upstream crates keep their `kaspa-*` names.
 
-## Testnet-12
+## Join Testnet-12 · 公開テストネットに参加する
 
-**[Download MAD2 RC3 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)** · [Start a node](docs/getting-started/run-node.md) · [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
+**[Run a node / ノード起動手順](docs/getting-started/run-node.md)** · [RC4 downloads](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) · [File sizes and SHA-256](docs/operations/releases/testnet12-linux-x86_64.json)
 
-All four public nodes run MAD2 RC3. At selected DAA 32,114, all four confirmed the boundary at DAA 32,101. The ordinary RC3 profile is obsolete. Use all seven files from the MAD2 release, including its updated profile.json, release.json and SHA256SUMS. The three binaries are unchanged from [RC3](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf). Linux x86-64 requires glibc 2.39 or later.
+Linux x86-64 with glibc 2.39+ can use the prebuilt node. No wallet, deposit, model weights or mining pool are required to connect and check sync.
 
-Preserve existing databases and keys. Verify sync and the selected chain before signing or sending funds. Full sync from an empty database, ordinary LLM mining and paid claims remain under test.
+1. [Download and verify all seven files](docs/getting-started/run-node.md#download). Use the release assets together, including the public profile.
+2. [Start the node](docs/getting-started/run-node.md#start) with two explicit peers and local RPC.
+3. [Check sync and network IDs](docs/getting-started/run-node.md#verify) in a second terminal. [Troubleshooting](docs/getting-started/run-node.md#help)
+
+**2026-12-26** · Four public nodes upgraded their existing databases to [RC4](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) and agreed at selected DAA 36,076. This is an observation, not a checkpoint. Sync from an empty RC4 database remains under test. Public TB1 recovery, paid mining and G14 Final are pending.
+
+**日本語**　[配布版でノードを起動する](docs/getting-started/run-node.md)には鍵や送金は不要です。同期後は[採掘・検証の参加条件](docs/getting-started/mining.md)を確認してください。現在、公開網での有償採掘は準備中です。
 
 [Build from source](docs/getting-started/build.md) · [Release history](docs/operations/releases/release-notes-pending.md)
 
@@ -27,15 +33,17 @@ Preserve existing databases and keys. Verify sync and the selected chain before 
 - Each admitted model has coefficient 1.0 and one MOE3 market. The issuance budget funds miner POSITION purchases (50%), permanent LP POSITION purchases (20%), LP cash (20%), Panel service (5%) and BFT service (5%). Use the RFC's integer formulas and eight-decimal POSITION units for reconciliation. [Markets and rewards](docs/rfc/0016-position-market-and-rewards.md)
 - Before upgrading, verify the selected ledger, release digests and [restore procedure](docs/operations/releases/release-process.md). [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
 
-## Quick start
+## More ways to participate
 
-| Step | Guide |
+| Goal | Guide |
 | --- | --- |
-| 1. Build from source | [docs/getting-started/build.md](docs/getting-started/build.md) |
-| 2. Run & sync a node | [docs/getting-started/run-node.md](docs/getting-started/run-node.md) |
-| 3. Mine (PALW producer & Panel) | [docs/getting-started/mining.md](docs/getting-started/mining.md) |
-| 4. Panel verification and model governance | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
-| 5. Benchmarks and tests | [docs/getting-started/testing.md](docs/getting-started/testing.md) |
+| Prepare for PALW mining | [Producer requirements](docs/getting-started/mining.md) |
+| Learn about independent re-execution | [G14 Panel and model governance](docs/getting-started/validator.md) |
+| Build and test locally | [Build](docs/getting-started/build.md) · [Tests and benchmarks](docs/getting-started/testing.md) |
+
+### Mainnet synchronization requirements (pending activation)
+
+For the initial release, obtain a recent authenticated checkpoint using the published network procedure. Match the network, genesis, profile, block, state and index roots, unresolved obligations and retention commitments. An untrusted peer cannot select its own trust anchor. A joining node trusts that accepted history through the checkpoint is valid. It must authenticate the imported rows against those roots, retain open obligations and verify subsequent transitions under their original contracts. Archival storage alone does not re-execute every historical Work. Stop sync and external settlement if the checkpoint is stale, unapproved or missing required material. See [RFC-0018](docs/rfc/0018-storage-pruning-and-ibd.md) and the [release plan](docs/maintenance/mainnet-initial-1220.md).
 
 ## Documentation
 

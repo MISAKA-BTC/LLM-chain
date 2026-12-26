@@ -9,7 +9,6 @@ param(
   [ValidateSet(
     "auto-node",
     "status",
-    "auto-validator",
     "stop-all",
     "logs",
     "prepare",
@@ -23,8 +22,6 @@ param(
     "miner-start",
     "miner-stop",
     "balance",
-    "bond",
-    "validator-start",
     "validator-stop",
     "clean",
     "web",
@@ -33,8 +30,6 @@ param(
   [string]$Command = "auto-node",
 
   [string]$Distro = "",
-
-  [string]$Amount = "10MSK",
 
   [switch]$InstallUbuntu,
 
@@ -408,9 +403,6 @@ try {
   }
 
   $scriptArgs = @($Command)
-  if ($Command -eq "bond") {
-    $scriptArgs += $Amount
-  }
 
   if ($Command -eq "web") {
     $bashCommand = @'
@@ -431,11 +423,7 @@ scripts/misaka-desktop-web.sh
 set -e
 cd "$MISAKA_SHARE_DIR"
 chmod +x scripts/misaka-desktop-node.sh
-if [ "$MISAKA_DESKTOP_COMMAND" = "bond" ]; then
-  scripts/misaka-desktop-node.sh bond "$MISAKA_DESKTOP_AMOUNT"
-else
-  scripts/misaka-desktop-node.sh "$MISAKA_DESKTOP_COMMAND"
-fi
+scripts/misaka-desktop-node.sh "$MISAKA_DESKTOP_COMMAND"
 '@
 
   Write-Section "Run"
@@ -445,7 +433,6 @@ fi
   $bashCommand = New-BashScriptWithEnv -Vars @{
     MISAKA_SHARE_DIR = $wslShareDir
     MISAKA_DESKTOP_COMMAND = $Command
-    MISAKA_DESKTOP_AMOUNT = $Amount
   } -Body $bashCommand
   Invoke-WslBashScript -DistroName $selectedDistro -ScriptText $bashCommand
 } finally {

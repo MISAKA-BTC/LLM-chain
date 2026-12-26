@@ -637,6 +637,291 @@ mod tests {
     }
 
     #[test]
+    fn restart_certificate_snapshot_and_one_shot_delta_on_either_branch() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
+        use handover::{
+            authorization as auth, generation,
+            restart::ledger::{self, Record, RestartWindows},
+        };
+        use libcrux_ml_dsa::ml_dsa_87;
+        let ScheduleFixture { mut state, parent, mut freeze, mut selected, mut original, mut bindings, .. } = schedule_fixture();
+        let windows = RestartWindows { normal_until_offset: 4, from_offset: 6, until_offset: 10 };
+        let mut profile = crate::config::params::palw_t12_shipped_params();
+        let rules = generation::Rules {
+            prior_params: Default::default(),
+            prior_schedule: Default::default(),
+            genesis: profile.genesis.hash,
+            activation_daa: 500,
+            edge_commitments: None,
+            follow_plan: None,
+            receipt_calendar: true,
+            restart: Some(windows),
+            max_shift: 3,
+            blue_after_result: original.rounds.each_ref().map(|r| r.vss_and_freeze_blue.map(|v| v - 5000)),
+            daa_after_start: original.rounds.each_ref().map(|r| [r.release_from_daa - 2650, r.deadline_exclusive_daa - 2650]),
+        };
+        profile.palw_tb1_generation = Some(rules);
+        freeze.terms.next_schedule = rules.id();
+        selected.freeze = freeze.id();
+        original.blue_stride = 0;
+        let decision: generation::Decision = borsh::from_slice(
+            &borsh::to_vec(&(selected.block, parent.assignment, freeze.terms.next_schedule, 0x80u8, &original)).unwrap(),
+        )
+        .unwrap();
+        let (role_result, plan) = ledger::fixture_plan(&decision, &selected, &freeze.terms);
+        let route = state.kernel_route.as_mut().unwrap();
+        put(route, row_key(COMMON_ROLE_FREEZE, parent.round()), &freeze);
+        put(route, row_key(COMMON_ROLE_ASSIGNMENT, parent.round()), &selected);
+        put(route, row_key(generation::ROW, selected.freeze), &decision);
+        let keys = [14, 15, 16, 17].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
+        for (i, b) in bindings.iter_mut().enumerate() {
+            b.assignment = selected.freeze;
+            b.network = profile.genesis.hash;
+            let mut old = b.clone();
+            old.assignment = parent.assignment;
+            old.signing_key = keys[i].verification_key.as_slice().try_into().unwrap();
+            put(route, common_keys_row(old.assignment, old.seat), &old);
+            put(route, common_keys_row(b.assignment, b.seat), b);
+            put(route, common_key_point_row(b.assignment, b.seat), &(h(921), 123u64));
+        }
+        let s = auth::Statement {
+            genesis: profile.genesis.hash,
+            policy: stage_capacity::TESTNET12_INITIAL_POLICY.id(),
+            parent_assignment: parent.assignment,
+            parent_authority: h(40),
+            role_round: parent.round(),
+            freeze: selected.freeze,
+            role_result,
+            generation: parent.epoch_number + 1,
+            key_commitments: bindings.each_ref().map(|b| b.successor_key_commitment()),
+            plan: plan.commitments().unwrap().0,
+            schedule: original.commitment(),
+            deadline_exclusive_daa: 2649,
+        };
+        let mut cert = s.message();
+        cert.extend_from_slice(auth::TAG);
+        borsh::to_writer(&mut cert, &original).unwrap();
+        for i in [0, 2, 3] {
+            cert.push(i as u8);
+            cert.extend_from_slice(ml_dsa_87::sign(&keys[i].signing_key, &s.message(), auth::DOMAIN, [0; 32]).unwrap().as_slice());
+        }
+        let public = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
+        let votes = s.verify_packet(&original, &public, &cert[s.message().len()..]).unwrap();
+        let (key, row) = Record::authorize(&profile, &state, &s, h(922), 2648, votes).unwrap().unwrap();
+        assert!(Record::authorize(&profile, &state, &s, h(922), 2649, votes).is_err());
+        assert!(ledger::admission(&profile, &state, &s, 2656).is_err());
+        assert_eq!(key, ledger::consumption_key(&s));
+        let route = state.kernel_route.as_mut().unwrap();
+        let encoded = borsh::to_vec(&row).unwrap();
+        assert_eq!(encoded.len(), ledger::BYTES);
+        for n in [0, ledger::BYTES - 1, ledger::BYTES] {
+            let mut reader = NativeWireReaderV1::new(&encoded[..n], n as u64);
+            assert_eq!(super::super::scan_row(&row_key(ledger::ROW, key), &mut reader).is_ok(), n == ledger::BYTES);
+        }
+        put(route, row_key(auth::AUTHORITY, s.freeze), &s.id());
+        put(route, row_key(auth::SUCCESSOR, s.parent_authority), &[s.freeze, s.id(), row.certified_block]);
+        put(route, row_key(COHORT_CERTIFICATE, s.freeze), &cert);
+        put(route, row_key(ledger::ROW, key), &row);
+        // Before the new service, the previous generation still owes evidence until 2990.
+        let prior = stage_capacity::Reservation::make(
+            &stage_capacity::TESTNET12_INITIAL_POLICY, parent.assignment, &parent.plan, 4590, 2310,
+            2990, profile.mergeset_size_limit_history().upper_bound(),
+        ).unwrap();
+        put(route, row_key(stage_capacity::RECORD, parent.assignment), &prior);
+        put(route, stage_capacity::ACTIVE.to_vec(), &vec![parent.assignment]);
+        let state = roundtrip(&state);
+        for (daa, allowed) in
+            [(2649, false), (2650, true), (2653, true), (2654, false), (2655, false), (2656, true), (2659, true), (2660, false)]
+        {
+            assert_eq!(row.allows(&s, daa).unwrap(), allowed);
+            assert_eq!(ledger::admission(&profile, &state, &s, daa).unwrap().is_some(), allowed);
+        }
+        assert!(Record::authorize(&profile, &state, &s, h(923), 2648, votes).is_err());
+        let mut incompatible = profile.clone();
+        incompatible.palw_tb1_generation = None;
+        assert!(ledger::admission(&incompatible, &state, &s, 2656).is_err());
+        assert!(Record { service_from: u64::MAX, ..row }.allows(&s, u64::MAX).is_err());
+        assert!(Record { voters: 3, ..row }.allows(&s, 2656).is_err());
+        for daa in [2649, 2654, 2655, 2660] {
+            assert!(row.consume(h(923), daa).is_err());
+        }
+        for missing in [row_key(ledger::ROW, key), row_key(COHORT_CERTIFICATE, s.freeze), common_keys_row(s.freeze, 1)] {
+            let mut altered = state.kernel_route().unwrap().clone();
+            altered.aux.remove(&(TABLE, missing));
+            assert!(super::super::restart_receipts::validate_snapshot(&altered).is_err());
+        }
+        for bad in [
+            Record { certified_at: 2649, ..row },
+            Record { voters: 7, ..row },
+            Record { calendar: h(900), ..row },
+            Record { consumed_at: 2656, consumed_block: h(923), ..row },
+        ] {
+            let mut altered = state.kernel_route().unwrap().clone();
+            put(&mut altered, row_key(ledger::ROW, key), &bad);
+            assert!(super::super::restart_receipts::validate_snapshot(&altered).is_err());
+        }
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        for daa in [2650, 2656] {
+            let point = PalwBlockContextV2 { block: h(daa), daa_score: daa, blue_score: 5270, subsidy: 0 };
+            let used = row.consume(point.block, daa).unwrap();
+            let receipt = Handover {
+                epoch_number: s.generation,
+                block: point.block,
+                parent: h(923),
+                source_round: s.role_round,
+                assignment: s.freeze,
+                plan: plan.clone(),
+                seats: selected.seats,
+                opening: original.clone(),
+            };
+            let reservation = stage_capacity::Reservation::make(
+                &stage_capacity::TESTNET12_INITIAL_POLICY, s.freeze, &plan, point.blue_score, daa,
+                freeze.terms.evidence_until_exclusive, profile.mergeset_size_limit_history().upper_bound(),
+            ).unwrap();
+            let reservation_key = row_key(stage_capacity::RECORD, s.freeze);
+            let start_key = row_key(handover::RECORD, receipt.round());
+            let validate = super::super::restart_receipts::validate_snapshot;
+            let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+            builder.write_kernel_row_encoded_v1(TABLE, &row_key(ledger::ROW, key), Some(&used)).unwrap();
+            builder.write_kernel_row_encoded_v1(TABLE, &reservation_key, Some(&reservation)).unwrap();
+            assert!(validate(builder.state.kernel_route().unwrap()).is_err());
+            let mut active = vec![parent.assignment, s.freeze];
+            active.sort_unstable();
+            builder.write_kernel_row_encoded_v1(TABLE, stage_capacity::ACTIVE, Some(&active)).unwrap();
+            builder.write_kernel_row_encoded_v1(TABLE, &row_key(handover::RECORD, receipt.round()), Some(&receipt)).unwrap();
+            builder.write_kernel_row_encoded_v1(TABLE, handover::CURRENT, Some(&receipt.round())).unwrap();
+            let delta = PalwStateDeltaV2 { point, entries: builder.entries.clone() };
+            let restored = roundtrip(&builder.state);
+            let snapshot = restored.kernel_route().unwrap();
+            validate(snapshot).unwrap();
+            // A sorted index containing the new assignment is not sufficient.
+            // Neither a stale undo pointer nor a dropped / invented obligation may survive.
+            let mut lost = delta.clone();
+            let mut phantom = delta.clone();
+            let mut extra = active.clone();
+            extra.push(h(998));
+            extra.sort_unstable();
+            for (bad, ids) in [(&mut lost, vec![s.freeze]), (&mut phantom, extra.clone())] {
+                for entry in &mut bad.entries {
+                    if let PalwDeltaEntryV2::KernelRouteRow { key, new, .. } = entry {
+                        if key == stage_capacity::ACTIVE {
+                            *new = Some(borsh::to_vec(&ids).unwrap());
+                        }
+                    }
+                }
+            }
+            let mut undo = delta.clone();
+            for entry in &mut undo.entries {
+                if let PalwDeltaEntryV2::KernelRouteRow { key, old, .. } = entry {
+                    if key == handover::CURRENT {
+                        *old = Some(borsh::to_vec(&h(998)).unwrap());
+                    }
+                }
+            }
+            let mut dropped = snapshot.clone();
+            put(&mut dropped, stage_capacity::ACTIVE.to_vec(), &vec![s.freeze]);
+            let mut dangling = snapshot.clone();
+            put(&mut dangling, stage_capacity::ACTIVE.to_vec(), &extra);
+            let accepted = [
+                apply_delta_v2(&state, &lost, &params).is_ok(),
+                apply_delta_v2(&state, &phantom, &params).is_ok(),
+                revert_delta_v2(&restored, &undo, &params).is_ok(),
+                validate(&dropped).is_ok(),
+                validate(&dangling).is_ok(),
+            ];
+            assert_eq!(accepted, [false; 5], "lost, phantom, undo pointer, lost snapshot, phantom snapshot");
+            // An expired service can leave the index. Its unresolved Court
+            // evidence cannot. A later case closure need not edit the index.
+            let retired = h(996);
+            let past = stage_capacity::Reservation::make(
+                &stage_capacity::TESTNET12_INITIAL_POLICY, retired, &parent.plan, 4590, 2310,
+                2650, profile.mergeset_size_limit_history().upper_bound(),
+            ).unwrap();
+            let mut historical = snapshot.clone();
+            put(&mut historical, row_key(stage_capacity::RECORD, retired), &past);
+            validate(&historical).unwrap();
+            let case = h(997);
+            let case_key = [crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE, retired.as_byte_slice(), &[0], case.as_byte_slice()].concat();
+            put(&mut historical, case_key.clone(), &case);
+            assert!(validate(&historical).is_err());
+            let mut held_ids = active.clone();
+            held_ids.push(retired);
+            held_ids.sort_unstable();
+            put(&mut historical, stage_capacity::ACTIVE.to_vec(), &held_ids);
+            validate(&historical).unwrap();
+            historical.aux.remove(&(TABLE, case_key));
+            validate(&historical).unwrap();
+            let mut missing = snapshot.clone();
+            missing.aux.remove(&(TABLE, reservation_key.clone()));
+            assert!(validate(&missing).is_err());
+            for index in [stage_capacity::ACTIVE, handover::CURRENT] {
+                let mut missing = snapshot.clone();
+                missing.aux.remove(&(TABLE, index.to_vec()));
+                assert!(validate(&missing).is_err());
+                let mut orphan = delta.clone();
+                orphan.entries.retain(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow { key, .. } if key == index));
+                assert_eq!(orphan.entries.len(), 1);
+                assert!(apply_delta_v2(&state, &orphan, &params).is_err());
+                assert!(revert_delta_v2(&restored, &orphan, &params).is_err());
+            }
+            let mut stale_head = snapshot.clone();
+            put(&mut stale_head, handover::CURRENT.to_vec(), &receipt.source_round);
+            assert!(validate(&stale_head).is_err());
+            let mut stale_index = snapshot.clone();
+            put(&mut stale_index, stage_capacity::ACTIVE.to_vec(), &Vec::<Hash64>::new());
+            assert!(validate(&stale_index).is_err());
+            // Both starts are legal separately. They cannot be spliced.
+            let other_daa = if daa == 2650 { 2656 } else { 2650 };
+            let mut changed = snapshot.clone();
+            put(&mut changed, row_key(ledger::ROW, key), &row.consume(point.block, other_daa).unwrap());
+            assert!(validate(&changed).is_err());
+            let mut wrong_blue = reservation.clone();
+            wrong_blue.accepted_blue += 1;
+            let mut wrong_policy = reservation.clone();
+            wrong_policy.policy = h(900);
+            for bad in [wrong_blue, wrong_policy] {
+                let mut changed = snapshot.clone();
+                put(&mut changed, reservation_key.clone(), &bad);
+                assert!(validate(&changed).is_err());
+            }
+            let mut swapped = receipt.clone();
+            swapped.seats.swap(0, 1);
+            let mut shifted = receipt.clone();
+            shifted.plan.rounds[0].release_from_daa += 1;
+            for bad in [swapped, shifted] {
+                let mut changed = snapshot.clone();
+                put(&mut changed, start_key.clone(), &bad);
+                assert!(validate(&changed).is_err());
+            }
+            for index in 0..delta.entries.len() {
+                let mut torn = delta.clone();
+                torn.entries.remove(index);
+                assert!(apply_delta_v2(&state, &torn, &params).is_err(), "forward omission {index}");
+                assert!(revert_delta_v2(&restored, &torn, &params).is_err(), "undo omission {index}");
+                if index != 0 {
+                    assert!(crate::palw_state_v2::apply_delta_prefix_v2(&state, &delta, index, &params).is_err());
+                }
+            }
+            let mut stale = delta.clone();
+            stale.point.daa_score = other_daa;
+            assert!(apply_delta_v2(&state, &stale, &params).is_err());
+            stale.point = PalwBlockContextV2 { blue_score: point.blue_score + 1, ..point };
+            assert!(apply_delta_v2(&state, &stale, &params).is_err());
+            let held = restored.tb1_restart_record(key).unwrap().unwrap();
+            assert!(!held.allows(&s, 2658).unwrap());
+            assert!(ledger::admission(&profile, &restored, &s, 2658).unwrap().is_none());
+            assert!(held.consume(h(924), 2658).is_err());
+            assert!(apply_delta_v2(&restored, &delta, &params).is_err());
+            let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
+            assert_eq!(reverted, state);
+            assert_eq!(reverted.tb1_restart_record(key).unwrap(), Some(row));
+            assert_eq!(apply_delta_v2(&reverted, &delta, &params).unwrap(), restored);
+        }
+    }
+
+    #[test]
     fn selected_schedule_native_row_scan_consumes_complete_proposal() {
         use crate::palw_native_resource_v1::NativeWireReaderV1;
         let fixture = schedule_fixture();

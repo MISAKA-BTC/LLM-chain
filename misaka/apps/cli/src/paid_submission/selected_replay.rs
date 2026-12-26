@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
-use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, FinalNotReady};
+use misaka_cli::paid_hex64::{ApprovalClockWait, AssignmentClaimAuthorization, FinalNotReady, worker_timing::WorkerTiming};
 use std::{fs::File, path::Path, time::Duration};
 
 /// Short-freeze profiles retain a direct round-to-close index. Other common
@@ -127,6 +127,43 @@ fn revisit_after_pin(waiting: bool, pending: impl FnOnce() -> Result<bool, CliEr
     Ok(waiting && !pending()?)
 }
 
+// G14, Final and Award reconcile a signed group through the selected
+// receipt. Reopen the complete review, never the send alone.
+#[derive(Default)]
+pub(super) struct SignedRetry {
+    tip: Option<Hash64>,
+    attempts: usize,
+    due: Option<std::time::Instant>,
+}
+
+impl SignedRetry {
+    pub(super) fn await_selected(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
+        // A consensus duplicate can precede a committed receipt. Pending
+        // Court review has the same disposition. Only a new tip can resolve
+        // either case, even if a previous transport retry was scheduled.
+        if code == crate::exit::NOT_READY {
+            self.due = None;
+            return true;
+        }
+        if !matches!(code, crate::exit::PAID_SUBMISSION_UNCONFIRMED | crate::exit::CONNECTION) {
+            return false;
+        }
+        if self.tip != Some(tip) {
+            self.tip = Some(tip);
+            self.attempts = 0;
+        }
+        // After the bounded same-tip budget, keep watching for a new branch
+        // or child. Never manufacture another signature or extend the grant.
+        self.due = [2, 5, 15].get(self.attempts).map(|&s| now + Duration::from_secs(s));
+        self.attempts = self.attempts.saturating_add(1);
+        true
+    }
+
+    pub(super) fn take_due(&mut self, tip: Hash64, now: std::time::Instant) -> bool {
+        self.due.take_if(|due| self.tip == Some(tip) && now >= *due).is_some()
+    }
+}
+
 pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::Selector,
     auth: AssignmentClaimAuthorization, output: &Path, until: u64) -> CliResult {
     let slot = auth.slot;
@@ -143,6 +180,12 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
     let mut inspected_duty = None;
     let mut last_tip = None;
     let mut waiting_for_pin = false;
+    let mut retry = SignedRetry::default();
+    let mut replay_started = None;
+    let mut replay_timing = None;
+    let mut final_timing = None;
+    let mut replay_attempted = saved.is_some();
+    let mut final_attempted = saved.is_some();
     loop {
         let tip = match worker_sink(&node).await {
             Ok(tip) => tip,
@@ -154,19 +197,27 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 last_tip = None;
                 cached_close = None;
                 inspected_duty = None;
+                replay_started = None;
+                replay_timing = None;
+                final_timing = None;
+                replay_attempted = true;
+                final_attempted = true;
                 continue;
             }
             Err(e) => return Err(e),
         };
         if last_tip == Some(tip) {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))? {
+            if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))?
+                || (saved.is_some() && retry.take_due(tip, std::time::Instant::now()))
+            {
                 // Re-fetch the tip and its authenticated carriage, including
-                // the original watch deadline, before acting on the new pin.
+                // the original watch deadline, before acting on a new pin or retrying.
                 last_tip = None;
             }
             continue;
         }
+        retry.due = None;
         let (view, head) = selected_carriage(&node, tip).await?;
         last_tip = Some(tip);
         if head.daa_score >= until {
@@ -225,7 +276,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     "deadlineExclusive":schedule.exec().deadline_exclusive_daa,"sink":tip,"stateRoot":view.committed_root}));
                 return Ok(());
             }
-            if point.blue_score >= schedule.panel().close_blue_score
+            let selected = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
+                .is_some_and(|e| e.has_selected_joint());
+            if ((selected && point.daa_score >= schedule.panel().release_from_daa)
+                || (!selected && point.blue_score >= schedule.panel().close_blue_score))
                 && view.state.qf1_panel_intake(close, point.block).is_some()
             {
                 if worker_sink(&node).await? != tip { continue; }
@@ -240,17 +294,17 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         };
         selector.verify_claim(&node, &view, assignment, close, claim, intake.original_block).await?;
-        if auth.award && let Some((reservation, expires_at, released)) = view.state.qf1_expired_award(claim) {
+        if auth.award && view.state.qf1_expired_award(claim).is_some() {
             let body = qf1_source_body(&node, &view.state, intake.original_block).await?;
             let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|why| error(why.reason()))?;
-            if (job.claim, job.close, job.slot, job.reservation) != (claim, close, slot, reservation)
-                || view.parent_daa < expires_at || view.state.moe3_award_receipt(claim).is_some()
-                || view.state.moe3_consumed_slot(reservation).map_err(error)?.is_some() {
-                return Err(error("unawarded expiry receipt differs from the registered job or its Ticket"));
+            if (job.claim, job.close, job.slot) != (claim, close, slot) {
+                return Err(error("expired award differs from selected assignment"));
             }
+            let (expires_at, released) = super::selected_award::selected_release(&view, &job)?
+                .ok_or_else(|| error("missing unawarded release receipt"))?;
             if worker_sink(&node).await? != tip { continue; }
             println!("{}", serde_json::json!({"outcome":"unawarded_reservation_released","claim":claim,
-                "execClose":close,"slot":slot,"reservation":reservation,"expiresAt":expires_at,"released":released,
+                "execClose":close,"slot":slot,"reservation":job.reservation,"expiresAt":expires_at,"released":released,
                 "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root}));
             return Ok(());
         }
@@ -274,7 +328,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Ok(());
         }
         let Some(draw) = view.state.qf1_bound_panel_draw(chain, claim, view.parent) else {
-            if head.daa_score >= intake.deadline {
+            if view.parent_daa >= intake.deadline {
                 if worker_sink(&node).await? != tip {
                     continue;
                 }
@@ -301,6 +355,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 intake.original_block,
                 output,
                 &mut saved,
+                &mut retry,
             )
             .await?
             {
@@ -309,7 +364,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         let Some(actor) = auth.actor else {
-            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved).await? {
+            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry,
+                &mut final_timing, &mut final_attempted).await? {
                 return Ok(());
             }
             continue;
@@ -332,6 +388,15 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Ok(());
         }
         let duty = (claim, intake.original_block, draw.duty);
+        if !replay_attempted {
+            replay_attempted = true;
+            replay_started = WorkerTiming::start().map(|clock| (duty, clock));
+        } else if replay_started.as_ref().is_some_and(|(key, _)| *key != duty) {
+            replay_started = None;
+        }
+        if replay_timing.as_ref().is_some_and(|(recorded, _)| *recorded != duty) {
+            replay_timing = None;
+        }
         if saved.is_none() && inspected_duty != Some(duty) {
             if auth.retained_court_handoff(claim, intake.original_block, &draw.duty).map_err(error)?.is_some() {
                 court_handoff = Some(duty);
@@ -340,7 +405,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         }
         if court_handoff == Some(duty) {
             let end = view.state.qf1_hard_end(claim).unwrap_or(draw.deadline);
-            if head.daa_score >= end {
+            // The head's decision becomes visible only in a committed parent.
+            if view.parent_daa >= end {
+                if worker_sink(&node).await? != tip { continue; }
                 return Err(error("G14 Court handoff reached its adjudication deadline without a selected refutation"));
             }
             continue;
@@ -356,9 +423,11 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 return Err(error("G14 duty is closed without an approval receipt"));
             }
             if saved.is_none() {
-                let packet = match auth.prepare(&node.client, &node.params, &view.state, &head, close, intake.original_block).await {
+                let mut clock = replay_started.take().map(|(_, clock)| clock);
+                let packet = match auth.prepare_timed(&node.client, &node.params, &view.state, &head, close,
+                    intake.original_block, clock.as_mut()).await {
                     Ok(packet) => packet,
-                    Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue,
+                    Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() || e.is::<ApprovalClockWait>() => continue,
                     Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                         eprintln!("{e}");
                         // The local model fetch can finish while the selected tip is unchanged.
@@ -381,6 +450,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 };
                 save(output, tip, &node.params, &packet)?;
                 saved = Some(serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?);
+                replay_timing = clock.map(|clock| (duty, clock));
             }
         }
         if let Some(stage) = &saved {
@@ -409,16 +479,25 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     continue;
                 }
                 if let Err(e) = submit_selected_claim(ctx, stage, tip, view.parent).await {
+                    replay_timing = None;
+                    if retry.await_selected(tip, e.code, std::time::Instant::now()) {
+                        eprintln!("G14 awaiting selected reconciliation: {}", e.msg);
+                        continue;
+                    }
                     if worker_sink(&node).await? != tip {
                         continue;
                     }
                     return Err(e);
                 }
+                if let Some((_, clock)) = replay_timing.as_mut() { clock.submitted(); }
                 continue;
             }
         }
         if worker_sink(&node).await? != tip {
             continue;
+        }
+        if let (Some((_, clock)), Some(block)) = (replay_timing.take(), approval) {
+            clock.selected("approval", node.params.genesis.hash, claim, intake.original_block, Some(block), tip);
         }
         println!(
             "{}",
@@ -427,6 +506,35 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         );
         return Ok(());
     }
+}
+
+// Recheck the saved group on a new tip after a candidate-only G14
+// deadline crossing or a pending Final review. Neither permits a send.
+pub(super) fn claim_review_error(e: Box<dyn std::error::Error>) -> CliError {
+    if e.is::<FinalNotReady>() || e.is::<ApprovalClockWait>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() {
+        CliError::new(crate::exit::NOT_READY, e.to_string())
+    } else {
+        error(e)
+    }
+}
+
+fn selected_marker(post: Option<Hash64>, attempt: Option<Hash64>) -> Result<Option<Hash64>, CliError> {
+    if let Some(expected) = post && attempt != Some(expected) {
+        return Err(error("selected Final subject differs from attempt ownership"));
+    }
+    Ok(attempt)
+}
+
+// The committing tip may already carry a different payer's request for
+// this exact Original. This only defers local signing/submission for one
+// tip. Only the selected parent receipt below can complete the watch.
+fn final_in_tip(txs: &[Transaction]) -> Option<Moe2AwardReference> {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure}};
+    let mut requests = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG);
+    requests.next()?;
+    if requests.next().is_some() { return None; }
+    work_disclosure(txs).ok()?;
+    Moe2AwardReference::from_transactions(txs).ok()
 }
 
 async fn follow_final(
@@ -441,9 +549,22 @@ async fn follow_final(
     draw: &kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty,
     output: &Path,
     saved: &mut Option<SignedStage>,
+    retry: &mut SignedRetry,
+    timing: &mut Option<((Hash64, Hash64, Hash64), WorkerTiming)>,
+    attempted: &mut bool,
 ) -> Result<bool, CliError> {
     let state = &view.state;
     let approval = state.qf1_panel_approval_block(claim);
+    let timing_key = approval.map(|block| (claim, original, block));
+    if timing.as_ref().is_some_and(|(key, _)| Some(*key) != timing_key) {
+        *timing = None;
+    }
+    if !*attempted && saved.is_none() {
+        if let Some(key) = timing_key {
+            *attempted = true;
+            *timing = WorkerTiming::start().map(|clock| (key, clock));
+        }
+    }
     let mut marker = state.qf1_post_final_subject(claim);
     if let Some(stage) = saved.as_ref() {
         let terms = stage.public_final.ok_or_else(|| error("saved packet lacks public Final terms"))?;
@@ -457,10 +578,34 @@ async fn follow_final(
         {
             return Err(error("saved Final differs from selected Original"));
         }
-        marker = Some(terms.marker);
+        // A saved request is never evidence of acceptance. Use only the
+        // selected branch's full attempt owner, including GC2 bindings.
+        marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
+        if marker.is_some_and(|id| id != terms.marker) {
+            return Err(error("selected Final owner differs from the signed marker"));
+        }
+    } else {
+        // Another authorized watcher may have succeeded. Reconcile GC2 from
+        // retained source metadata, including after the bodies were pruned.
+        let owner = state.gc2_final_owner_at_slot(claim, original, close, auth.slot).map_err(error)?;
+        if owner.is_some() {
+            marker = selected_marker(marker, owner)?;
+        } else if marker.is_none() && approval.is_some() && !state.qf1_has_post_final_contract(claim)
+            && matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::ReplayVerified))
+        {
+            // Older contracts do not create a post-Final subject row.
+            let body = qf1_source_body(node, state, original).await?;
+            let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+            if (job.claim, job.close, job.slot) != (claim, close, auth.slot) {
+                return Err(error("Final attempt differs from selected assignment"));
+            }
+            marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
+        }
     }
-    if let Some((id, receipt)) = marker.and_then(|id| state.fow1_public_final_receipt(&id.as_bytes()).map(|row| (id, row))) {
+    if let Some(id) = marker {
+        let receipt = state.fow1_public_final_receipt(&id.as_bytes()).ok_or_else(|| error("Final owner missing selected receipt"))?;
         if receipt.claim != claim
+            || receipt.final_daa > view.parent_daa
             || Some(receipt.approval) != approval
             || receipt.duty != draw.duty
             || draw.selected.as_slice() != [receipt.actor]
@@ -470,6 +615,9 @@ async fn follow_final(
         }
         if worker_sink(node).await? != head.hash {
             return Ok(false);
+        }
+        if let Some((_, clock)) = timing.take() {
+            clock.selected("final", node.params.genesis.hash, claim, original, None, head.hash);
         }
         println!(
             "{}",
@@ -482,12 +630,33 @@ async fn follow_final(
         return Err(error("selected Court outcome prevents Final"));
     }
     if approval.is_none() {
+        if saved.as_ref().and_then(|s| s.public_final).is_some_and(|t| view.parent_daa >= t.deadline_exclusive)
+            && worker_sink(node).await? == head.hash
+        {
+            return Err(error("signed Final reservation expired without a selected approval"));
+        }
+        return Ok(false);
+    }
+    let tip = qf1_source_body(node, state, head.hash).await?;
+    if let Some(candidate) = final_in_tip(&tip.transactions)
+        && (candidate.claim, candidate.close, candidate.slot) == (claim, close, auth.slot)
+    {
+        let body = qf1_source_body(node, state, original).await?;
+        let expected = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+        if candidate == expected {
+            return Ok(false);
+        }
+    }
+    if worker_sink(node).await? != head.hash {
         return Ok(false);
     }
     if saved.is_none() {
         let packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
             Ok(packet) => packet,
-            Err(e) if e.is::<FinalNotReady>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => return Ok(false),
+            Err(e) if e.is::<FinalNotReady>() || e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => {
+                *timing = None;
+                return Ok(false);
+            }
             Err(e) => return Err(error(e)),
         };
         save(output, head.hash, &node.params, &packet)?;
@@ -496,7 +665,6 @@ async fn follow_final(
     let stage = saved.as_ref().ok_or_else(|| error("missing signed Final"))?;
     let terms = stage.public_final.ok_or_else(|| error("missing Final terms"))?;
     let group = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
-    let tip = qf1_source_body(node, state, head.hash).await?;
     if contains_signed_group(&tip.transactions, &group) {
         return Ok(false);
     }
@@ -504,9 +672,16 @@ async fn follow_final(
         return Err(error("signed Final reservation expired"));
     }
     if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
+        *timing = None;
+        if retry.await_selected(head.hash, e.code, std::time::Instant::now()) {
+            eprintln!("Final awaiting selected reconciliation: {}", e.msg);
+            return Ok(false);
+        }
         if worker_sink(node).await? == head.hash {
             return Err(e);
         }
+    } else if let Some((_, clock)) = timing.as_mut() {
+        clock.submitted();
     }
     Ok(false)
 }
@@ -514,6 +689,87 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn competing_final_is_a_tip_local_wait_and_never_a_receipt() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG}};
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim: h(1), close: h(2), slot: 3, reservation: h(4), attempt: [5; 32] };
+        let tx = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let mut tip = vec![tx(FINAL_TAG.to_vec()), tx(reference.encode().to_vec())];
+        assert_eq!(final_in_tip(&tip), None);
+        tip.push(tx([TAG.as_slice(), &[1]].concat()));
+        assert_eq!(final_in_tip(&tip), Some(reference));
+        assert_eq!(selected_marker(None, None).unwrap(), None);
+        assert_eq!(final_in_tip(&[]), None); // sibling without the competing request
+        tip.push(tx(FINAL_TAG.to_vec()));
+        assert_eq!(final_in_tip(&tip), None);
+        assert_eq!(selected_marker(Some(h(7)), Some(h(7))).unwrap(), Some(h(7)));
+    }
+
+    #[test]
+    fn final_recovery_uses_selected_ownership_and_defers_only_pending_review() {
+        let id = Hash64::from_u64_word;
+        assert_eq!(selected_marker(None, None).unwrap(), None);
+        assert_eq!(selected_marker(None, Some(id(1))).unwrap(), Some(id(1)));
+        assert_eq!(selected_marker(Some(id(1)), Some(id(1))).unwrap(), Some(id(1)));
+        assert!(selected_marker(Some(id(1)), None).is_err());
+        assert!(selected_marker(Some(id(1)), Some(id(2))).is_err());
+        assert_eq!(claim_review_error(Box::new(FinalNotReady)).code, crate::exit::NOT_READY);
+        assert_ne!(claim_review_error("invalid disclosure".into()).code, crate::exit::NOT_READY);
+    }
+
+    #[test]
+    fn g14_late_template_preserves_both_original_approval_bounds() {
+        use misaka_cli::paid_hex64::check_approval_clock;
+        for (hard, duty) in [(20, 24), (24, 20), (20, 20)] {
+            let check = |tip, candidate| check_approval_clock(tip, candidate, hard, duty);
+            let pending = check(Some(19), 20).unwrap_err();
+            assert!(pending.is::<ApprovalClockWait>());
+            assert_eq!(claim_review_error(pending).code, crate::exit::NOT_READY);
+            // A later selected child may have the same DAA, including on
+            // replay of a saved packet. Neither clock moves the deadline.
+            assert_eq!(check(Some(19), 19).unwrap(), 20);
+            assert_ne!(claim_review_error(check(Some(20), 19).unwrap_err()).code, crate::exit::NOT_READY);
+            for tip in [Some(20), Some(21), None] {
+                assert_ne!(claim_review_error(check(tip, 21).unwrap_err()).code, crate::exit::NOT_READY);
+            }
+        }
+    }
+
+    #[test]
+    fn g14_and_final_consensus_duplicates_wait_for_a_new_tip_without_resending() {
+        let mut retry = SignedRetry::default();
+        let now = std::time::Instant::now();
+        let tip = Hash64::from_u64_word(1);
+        assert!(retry.await_selected(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
+        assert!(retry.await_selected(tip, crate::exit::NOT_READY, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        assert!(!retry.await_selected(tip, crate::exit::PAID_WINDOW_EXPIRED, now));
+        assert!(!retry.await_selected(tip, crate::exit::GENERIC, now));
+    }
+
+    #[test]
+    fn signed_reconciliation_is_bounded_and_requires_transport_uncertainty() {
+        let mut retry = SignedRetry::default();
+        let now = std::time::Instant::now();
+        let tip = Hash64::from_u64_word(1);
+        let other = Hash64::from_u64_word(2);
+        assert!(retry.await_selected(tip, crate::exit::NOT_READY, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        for seconds in [2, 5, 15] {
+            let due = now + Duration::from_secs(seconds);
+            assert!(retry.await_selected(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
+            assert!(!retry.take_due(other, due));
+            assert!(!retry.take_due(tip, now));
+            assert!(retry.take_due(tip, due));
+            assert!(!retry.take_due(tip, due));
+        }
+        assert!(retry.await_selected(tip, crate::exit::CONNECTION, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        assert!(retry.await_selected(other, crate::exit::CONNECTION, now));
+        assert!(retry.take_due(other, now + Duration::from_secs(2)));
+    }
 
     #[test]
     fn same_tip_reopens_only_the_unsigned_predecessor_wait() {

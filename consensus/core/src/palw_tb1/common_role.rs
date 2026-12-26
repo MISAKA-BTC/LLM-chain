@@ -146,12 +146,24 @@ impl CommonRoleFreeze {
         daa: u64,
         unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> Result<Self, &'static str> {
+        if ready.round != source.round() || !source.schedule().accepts_role_freeze_at(blue, daa) {
+            return Err("ROLE freeze differs from original clock or round");
+        }
+        Self::from_qualified_parent(params, state, source, ready, terms, block, daa, unspent)
+    }
+
+    // Only the legacy clock above and the pinned selected-edge reader may
+    // enter here. The qualification digest always binds the actual VSS round.
+    fn from_qualified_parent(
+        params: &Params, state: &PalwChainStateV2, source: &RoleSource, ready: &SuccessorReadyCut,
+        terms: CommonRoleTerms, block: Hash64, daa: u64,
+        unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    ) -> Result<Self, &'static str> {
         let point = state.last_point().ok_or("missing ROLE parent")?;
         let schedule = source.schedule();
         if !params.palw_tb1_common_roles_active_at(daa)
-            || ready.round != source.round()
             || schedule.freeze_policy != terms.policy_root()
-            || !schedule.accepts_role_freeze_at(blue, daa)
+            || daa >= schedule.release_from_daa
             || terms.service_from_daa < schedule.deadline_exclusive_daa
             || terms.service_from_daa >= terms.service_until_exclusive
             || terms.service_until_exclusive > terms.evidence_until_exclusive
@@ -163,6 +175,15 @@ impl CommonRoleFreeze {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
 
+        if let Some(rules) = handover::generation::Rules::selected(params, state, source, &terms, daa)
+            .map_err(|_| "invalid generation origin")?
+        {
+            if terms.next_suite != source.plan().suite
+                || !rules.fits(&terms) || !params.palw_tb1_stage_capacity_policy().is_some_and(|p|
+                    p.reserves_generation_with_restart(terms.max_candidates, params.palw_common_role_release_v2.is_some(), rules.restart.is_some())) {
+                return Err("generation rule outside signed service, activation or storage bounds");
+            }
+        }
         terms.check_candidate_storage(params)?;
         terms.check_release_storage_at(params, daa)?;
         let qual_root = qualification_root(ready)?;
@@ -171,7 +192,7 @@ impl CommonRoleFreeze {
         Ok(Self {
             block,
             parent: point.block,
-            round: ready.round,
+            round: source.round(),
             ready_cut: ready.cut,
             qual_root,
             qualified_dealer_mask: ready.qualified_dealers().fold(0, |mask, dealer| mask | (1 << dealer)),

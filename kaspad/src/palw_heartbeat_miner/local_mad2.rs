@@ -1,4 +1,4 @@
-//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions, funded EXEC closes and winning Originals.
+//! Operator-local, selected-parent-pinned input for MAD2 enrollment, proposals, quorum decisions, funded EXEC closes, winning Originals, G14 and Final.
 //! Opt in on a public heartbeat miner by setting MISAKA_HEARTBEAT_MAD2_PACKET
 //! to a path in an operator-owned directory. Atomically install the reviewed heartbeat packet at that .json path. This is permission to mine those exact signed carriers
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
@@ -11,7 +11,7 @@ use first_submission::Enrollment;
 use borsh::BorshDeserialize;
 use kaspa_consensus_core::{
     BlockHash, Hash64,
-    config::params::Params,
+    config::{Config, params::Params},
     block::BlockTemplate,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     hashing::tx::hash,
@@ -24,6 +24,7 @@ use std::{
     fs,
     io::{self, Read},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Deserialize)]
@@ -129,6 +130,9 @@ impl PaidPacket {
             if self.public_final.is_some() || self.g14_approval.is_some() || transactions.len() != 2
                 || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
+            }
+            if params.palw_t12_model_authority.is_some_and(|f| daa >= f.activation_daa) {
+                return Err(io::Error::other("first enrollment closed at the T12 authority boundary"));
             }
             let profile = mad2_first::carrier_profile(params, daa)
                 .ok_or_else(|| io::Error::other("funded MAD2 profile is inactive or enrollment is closed"))?;
@@ -327,12 +331,13 @@ fn check_stop(payload: &[u8], parent: Hash64, deadline: u64) -> io::Result<()> {
 // Keep the full authorization identity through PoW. Transaction matching alone
 // does not bind packet-only fields such as payerPolicy or deadlineExclusive.
 pub(super) struct Publication {
+    pub(super) path: std::path::PathBuf,
     first: Option<Enrollment>,
     digest: blake2b_simd::Hash,
     epoch: u64,
 }
 
-async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
+pub(super) async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
     session.clone().spawn_blocking(|native| {
         let (status, stable) = native.pruning_import_status().ok()?;
         (stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported).then_some(status.epoch)
@@ -340,22 +345,64 @@ async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Optio
 }
 
 impl Publication {
+    pub(super) fn import_epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn matches(&self, digest: Option<blake2b_simd::Hash>, epoch: Option<u64>, parents_current: bool) -> bool {
         parents_current && epoch == Some(self.epoch) && digest.as_ref() == Some(&self.digest)
     }
 
     pub(super) async fn current(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, params: &Params,
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, reader: &PacketReader,
         parent: BlockHash, block: &kaspa_consensus_core::block::Block,
     ) -> io::Result<bool> {
-        let digest = LocalMad2::read_bytes(path, params, block.header.daa_score)?.as_deref().map(blake2b_simd::blake2b);
+        let digest = reader.inspect_packet(path, block.header.daa_score, |bytes, _, _| {
+            Ok(Some(blake2b_simd::blake2b(bytes)))
+        }).await?;
         let epoch = stable_epoch(session).await;
         let parents_current = crate::palw_producer::local_template_current(session, parent, block.header.direct_parents()).await;
         Ok(self.matches(digest, epoch, parents_current))
     }
 }
 
+pub(super) struct PacketReader {
+    config: Arc<Config>,
+    slot: Arc<tokio::sync::Semaphore>,
+}
+
+impl PacketReader {
+    pub(super) fn new(config: Arc<Config>) -> Self {
+        Self { config, slot: Arc::new(tokio::sync::Semaphore::new(1)) }
+    }
+
+    // Never run a large packet read, JSON decode or digest on the
+    // asynchronous heartbeat executor. The entire owned buffer stays with
+    // one blocking operation. Its output carries no publication authority.
+    async fn inspect_packet<T: Send + 'static>(
+        &self, path: &Path, daa: u64,
+        inspect: impl FnOnce(&[u8], &Params, u64) -> io::Result<Option<T>> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let path = path.to_owned();
+        let config = Arc::clone(&self.config);
+        // An interrupted mailbox watch can cancel its future but cannot
+        // cancel a blocking filesystem operation. The permit follows the
+        // operation, preventing overlapping reads of the same local slot.
+        let permit = self.slot.clone().acquire_owned().await.map_err(io::Error::other)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let Some(bytes) = LocalMad2::read_bytes(&path, &config.params, daa)? else { return Ok(None) };
+            inspect(&bytes, &config.params, daa)
+        }).await.map_err(io::Error::other)?
+    }
+
+    pub(super) async fn reread(&self, path: &Path, daa: u64) -> io::Result<Option<LocalMad2>> {
+        self.inspect_packet(path, daa, LocalMad2::decode).await
+    }
+}
+
 impl LocalMad2 {
+    #[cfg(test)]
     pub fn read(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Self>> {
         let Some(bytes) = Self::read_bytes(path, params, daa)? else { return Ok(None) };
         Self::decode(&bytes, params, daa)
@@ -391,7 +438,15 @@ impl LocalMad2 {
     }
 
     fn decode(bytes: &[u8], params: &Params, daa: u64) -> io::Result<Option<Self>> {
-        let packet = match serde_json::from_slice::<AdmissionPacket>(bytes)? {
+        Self::decode_for(bytes, params, daa, None)
+    }
+
+    fn decode_for(bytes: &[u8], params: &Params, daa: u64, resident: Option<bool>) -> io::Result<Option<Self>> {
+        let decoded = serde_json::from_slice::<AdmissionPacket>(bytes)?;
+        if resident.is_some_and(|expected| expected != matches!(&decoded, AdmissionPacket::Resident(_))) {
+            return Err(io::Error::other("packet belongs to another local publication authority"));
+        }
+        let packet = match decoded {
             AdmissionPacket::Resident(packet) => return packet.into_local(params,daa).map(Some),
             AdmissionPacket::Paid(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Proposal(packet) => packet,
@@ -399,7 +454,7 @@ impl LocalMad2 {
                 use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
                 let tx = Transaction::try_from(packet.transaction).map_err(|e| io::Error::other(e.to_string()))?;
                 let (tag, deadline) = match (packet.stage, packet.deadline_exclusive) {
-                    (SingleStage::Enrollment, None) => (mad2_authority::TAG, u64::MAX),
+                    (SingleStage::Enrollment, None) if params.palw_t12_model_authority.is_none_or(|f| daa < f.activation_daa) => (mad2_authority::TAG, u64::MAX),
                     (SingleStage::Vote, Some(end)) if end > 0 => (QUORUM_TAG, end),
                     (SingleStage::Stop, Some(end)) if daa < end && params.public_model_profile_at(daa).is_some() => {
                         use kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG;
@@ -590,13 +645,24 @@ impl super::PalwHeartbeatMinerService {
         ordinary: &BlockTemplate,
         miner_data: kaspa_consensus_core::coinbase::MinerData,
     ) -> Result<Option<(BlockTemplate, u64, Option<Publication>)>, String> {
+        if let Some(path) = self.local_resident_path.as_deref() {
+            if let Some(candidate) = self.local_packet_at(session, ordinary, miner_data.clone(), path, Some(true)).await? {
+                return Ok(Some(candidate));
+            }
+        }
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
+        self.local_packet_at(session, ordinary, miner_data, path, self.local_resident_path.as_ref().map(|_| false)).await
+    }
+
+    async fn local_packet_at(
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, ordinary: &BlockTemplate,
+        miner_data: kaspa_consensus_core::coinbase::MinerData, path: &Path, resident: Option<bool>,
+    ) -> Result<Option<(BlockTemplate, u64, Option<Publication>)>, String> {
         let params = &self.flow_context.config.params;
         let daa = ordinary.block.header.daa_score;
-        let loaded = LocalMad2::read_bytes(path, params, daa).and_then(|bytes| {
-            let Some(bytes) = bytes else { return Ok(None) };
-            Ok(LocalMad2::decode(&bytes, params, daa)?.map(|packet| (packet, blake2b_simd::blake2b(&bytes))))
-        });
+        let loaded = self.packet_reader.inspect_packet(path, daa, move |bytes, params, daa| {
+            Ok(LocalMad2::decode_for(bytes, params, daa, resident)?.map(|packet| (packet, blake2b_simd::blake2b(bytes))))
+        }).await;
         let (packet, digest) = match loaded {
             Ok(Some(pair)) => pair,
             Ok(None) => return Ok(None),
@@ -620,7 +686,7 @@ impl super::PalwHeartbeatMinerService {
         match attempt.await {
             Ok(Some((candidate, earliest, first))) => {
                 let epoch = epoch.ok_or("local packet import view is unstable")?;
-                return Ok(Some((candidate, earliest, Some(Publication { digest, epoch, first }))));
+                return Ok(Some((candidate, earliest, Some(Publication { path: path.to_owned(), digest, epoch, first }))));
             }
             Ok(None) => {}
             Err(reason) => kaspa_core::warn!("[{}] local MAD2 packet deferred: {reason}", super::PALW_HEARTBEAT),
@@ -677,10 +743,12 @@ impl super::PalwHeartbeatMinerService {
         if !packet.matches(&candidate) {
             return Err("signed carriers, parent, deadline or native coinbase admission marker mismatch".into());
         }
+        let _ = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
+            None, packet.parent, packet.deadline, &packet.transactions);
         Ok(Some((candidate, earliest)))
     }
 
-    async fn checked_local_template(
+    pub(super) async fn checked_local_template(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &BlockTemplate,
@@ -762,7 +830,7 @@ mod tests {
     fn dag_local_publication_requires_exact_authority_epoch_and_parents() {
         let digest = blake2b_simd::blake2b;
         let bytes = br#"{"payerPolicy":1,"deadlineExclusive":42,"transactions":[1]}"#;
-        let publication = Publication { digest: digest(bytes), epoch: 7, first: None };
+        let publication = Publication { path: Default::default(), digest: digest(bytes), epoch: 7, first: None };
         assert!(publication.matches(Some(digest(bytes)), Some(7), true));
         assert!(!publication.matches(None, Some(7), true));
         let changed_policy = br#"{"payerPolicy":2,"deadlineExclusive":42,"transactions":[1]}"#;
@@ -795,8 +863,44 @@ mod tests {
         assert!(check_stop(&stop[..stop.len()-1],h(4),42).is_err());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn canceled_packet_watch_does_not_detach_its_io_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        fs::write(&path, b"only the blocking callback reads this").unwrap();
+        let reader = Arc::new(PacketReader::new(Arc::new(Config::new(palw_t12_shipped_params()))));
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let other = reader.clone();
+        let watcher = tokio::spawn(async move {
+            other.inspect_packet(&path, 8, move |_, _, _| {
+                started.send(()).unwrap();
+                hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Ok(Some(()))
+            }).await
+        });
+        ready.await.unwrap();
+        watcher.abort();
+        assert!(watcher.await.unwrap_err().is_cancelled());
+        assert_eq!(reader.slot.available_permits(), 0);
+        release.send(()).unwrap();
+        let _permit = tokio::time::timeout(std::time::Duration::from_secs(5), reader.slot.acquire()).await.unwrap().unwrap();
+    }
+
     #[test]
-    fn single_vote_packet_requires_exact_signed_carrier_and_open_deadline() {
+    fn local_worker_and_model_journals_require_separate_paths() {
+        use crate::palw_heartbeat_miner::same_mailbox;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let packet = root.join("worker.json");
+        fs::create_dir(root.join("sub")).unwrap();
+        assert!(same_mailbox(&packet, &root.join("sub/../worker.json")));
+        assert!(same_mailbox(&packet, &root.join("worker.submitted-child")));
+        assert!(!same_mailbox(&packet, &root.join("model.json")));
+    }
+
+    #[tokio::test]
+    async fn single_vote_packet_requires_exact_signed_carrier_and_open_deadline() {
         use kaspa_consensus_core::palw_tb1::mad2_admission::QUORUM_TAG;
         let mut vote = carrier(QUORUM_TAG);
         vote.inputs.push(TransactionInput::new(Default::default(), vec![1], 0, 0));
@@ -810,15 +914,22 @@ mod tests {
             "marker":marker, "deadlineExclusive":9, "transactionId":vote.id(),
             "transaction":kaspa_rpc_core::RpcTransaction::from(&vote)
         });
-        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let packet = LocalMad2::read(&path, &palw_t12_shipped_params(), 8).unwrap().unwrap();
+        let bytes = serde_json::to_vec(&json).unwrap();
+        let params = palw_t12_shipped_params();
+        assert!(LocalMad2::decode_for(&bytes, &params, 8, Some(true)).is_err());
+        assert!(LocalMad2::decode_for(&bytes, &params, 8, Some(false)).unwrap().is_some());
+        fs::write(&path, bytes).unwrap();
+        let reader = PacketReader::new(Arc::new(Config::new(palw_t12_shipped_params())));
+        let packet = reader.reread(&path, 8).await.unwrap().unwrap();
         assert!(packet.matches_admission(parent, 8, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 9, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 8, None, std::slice::from_ref(&vote)));
         json["stage"] = serde_json::json!("enrollment");
         json.as_object_mut().unwrap().remove("deadlineExclusive");
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(LocalMad2::read(&path, &palw_t12_shipped_params(), 8).is_err());
+        assert!(reader.reread(&path, 8).await.is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(reader.reread(&path, 8).await.unwrap().is_none());
     }
 
     #[test]
@@ -896,12 +1007,40 @@ mod tests {
         assert!(stage(body.clone()).into_local(&params, activation_daa - 1).is_err());
         let packet = stage(body.clone()).into_local(&params, activation_daa).unwrap();
         assert_eq!(packet.deadline, activation_daa + 4_096);
+        let mut migrated = params.clone();
+        let at = activation_daa + 100;
+        migrated.palw_t12_model_authority = Some(kaspa_consensus_core::palw_tb1::mad2_profile::t12::Fence {
+            genesis: params.genesis.hash, activation_daa: at,
+            prior_params: params.consensus_params_id(), prior_schedule: params.consensus_schedule_id(),
+        });
+        assert!(stage(body.clone()).into_local(&migrated, at - 1).is_ok());
+        assert!(stage(body.clone()).into_local(&migrated, at).is_err());
+        assert!(Enrollment::for_packet(&migrated, at, &packet).is_err());
+        // Closing the committee enrollment lane cannot consume or block
+        // an independent G14 publication at this same boundary.
+        let (terms, group) = g14_group(at + 1);
+        let transactions = group.into_iter().enumerate().map(|(i, mut tx)| {
+            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(terms.claim, i as u32);
+            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+            tx.finalize();
+            kaspa_rpc_core::RpcTransaction::from(&tx)
+        }).collect();
+        let approval = PaidPacket {
+            genesis: migrated.genesis.hash, pinned_block: parent, source_parent: Hash64::from_u64_word(1),
+            g14_approval: Some(terms), public_final: None, model_admission: None, fresh_commitment: None, transactions,
+        }.into_local(&migrated, at).unwrap();
+        assert!(Enrollment::for_packet(&migrated, at, &approval).unwrap().is_none());
+        assert!(approval.matches_admission(parent, at, Some(terms.marker.as_bytes()), &approval.transactions));
+        assert!(!approval.matches_admission(parent, at + 1, Some(terms.marker.as_bytes()), &approval.transactions));
+        // The same Claim's Final still travels via the operator path with
+        // both mailboxes configured after the original service term ends.
+        check_final_after_service(&migrated, packet.deadline, terms.claim, &approval.transactions[1]);
         let intent = Enrollment::for_packet(&params, activation_daa, &packet).unwrap().unwrap();
         assert!(Enrollment::for_packet(&params, packet.deadline, &packet).is_err());
         assert!(Enrollment::for_packet(&params, activation_daa - 1, &packet).unwrap().is_none());
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("packet.json");
-        let sent = Publication { first: Some(intent), digest: blake2b_simd::blake2b(b"reviewed"), epoch: 5 };
+        let sent = Publication { path: Default::default(), first: Some(intent), digest: blake2b_simd::blake2b(b"reviewed"), epoch: 5 };
         sent.reserve_first(&path, parent, Hash64::from_u64_word(99)).unwrap();
         let record: serde_json::Value = serde_json::from_slice(
             &fs::read(tmp.path().join("testnet12-mad2-first-submit.json")).unwrap()
@@ -957,21 +1096,50 @@ mod tests {
         assert!(packet(0).into_local(&palw_t12_shipped_params(), 8).is_err());
     }
 
-    #[test]
-    fn g14_packet_binds_the_one_seat_reply_to_its_claim() {
+    fn g14_group(deadline_exclusive: u64) -> (kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms, [Transaction; 2]) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_tb1::panel_reply_carrier::{G14PacketTerms, PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG}};
         let job = Moe2AwardReference { claim: Hash64::from_u64_word(5), attempt: [7; 32],
             close: Hash64::from_u64_word(8), slot: 0, reservation: Hash64::from_u64_word(9) };
-        let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive: 20 };
+        let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive };
         let mut reply = TAG.to_vec();
         reply.resize(TAG.len() + PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES, 0);
         // Envelope checks only. The selected duty verifies the signature before producing its native marker.
-        let group = [carrier(&reply), carrier(&job.encode())];
+        (terms, [carrier(&reply), carrier(&job.encode())])
+    }
+
+    fn check_final_after_service(params: &Params, daa: u64, claim: Hash64, reference: &Transaction) {
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FinalPacketTerms, FINAL_TAG, TAG};
+        let parent = Hash64::from_u64_word(112);
+        let terms = FinalPacketTerms { claim, marker: Hash64::from_u64_word(113), deadline_exclusive: daa + 1 };
+        let group = [carrier(FINAL_TAG), carrier(&reference.payload), carrier(&[TAG.as_slice(), &[1]].concat())];
+        let transactions: Vec<_> = group.into_iter().enumerate().map(|(index, mut tx)| {
+            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index as u32);
+            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+            tx.finalize();
+            kaspa_rpc_core::RpcTransaction::from(&tx)
+        }).collect();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "genesis": params.genesis.hash, "pinned_block": parent, "source_parent": Hash64::from_u64_word(111),
+            "public_final": terms, "transactions": transactions,
+        })).unwrap();
+        assert!(LocalMad2::decode_for(&bytes, params, daa, Some(true)).is_err());
+        let packet = LocalMad2::decode_for(&bytes, params, daa, Some(false)).unwrap().unwrap();
+        assert!(Enrollment::for_packet(params, daa, &packet).unwrap().is_none());
+        let matches = |at, marker| packet.matches_admission(parent, at, marker, &packet.transactions);
+        assert!(matches(daa, Some(terms.marker.as_bytes())));
+        assert!(!matches(daa, None));
+        assert!(!matches(terms.deadline_exclusive, Some(terms.marker.as_bytes())));
+    }
+
+    #[test]
+    fn g14_packet_binds_the_one_seat_reply_to_its_claim() {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{G14PacketTerms, TAG};
+        let (terms, group) = g14_group(20);
         assert!(terms.check_group(&group).is_ok());
         assert!(terms.check_group(&group[..1]).is_err());
         assert!(G14PacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
-        assert!(terms.check_group(&[carrier(TAG), carrier(&job.encode())]).is_err());
+        assert!(terms.check_group(&[carrier(TAG), group[1].clone()]).is_err());
     }
 
     #[test]

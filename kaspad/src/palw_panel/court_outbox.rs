@@ -46,6 +46,8 @@ struct CourtMoveStampV1 {
 #[derive(Default)]
 pub(crate) struct CourtOutboxV1 {
     pending: Vec<CourtMoveV1>,
+    // Only one local audit batch may be pending. Bind its signed message to the last checked view.
+    pub(super) audit: Option<(Hash64, super::audit_view::AuditView)>,
     due: HashMap<CourtMoveKeyV1, u64>,
     submitted: HashMap<CourtMoveKeyV1, CourtMoveStampV1>,
     // Pending payloads drop before the tickets that authorize their storage.
@@ -460,6 +462,7 @@ impl CourtOutboxV1 {
             rider_guards: CourtRoutingV2::default(),
             source_guards: CourtSourceResponsesV1::default(),
             provider_da_guards: ProviderDaGuardsV1::default(),
+            audit: None,
             rider_due_frame: None,
             pending_frame: None,
             flight_frame: None,

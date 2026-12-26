@@ -1,0 +1,128 @@
+{
+  "archiveSha256": "1b93f9cbc887a57eb9b81e968f457ece7192c9b55167fa115a1cc00f3f724eba",
+  "auditorCommit": "1bb87e12ed8e26dc389127cfbcd2e1b6ef4b15c7",
+  "deadlineExclusive": 36197,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "measuredAtJST": "2026-12-19T04:08:47.496692",
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "previous": "mad2-frontier-468.json",
+  "priorTipDaaByHost": {
+    "Host95": [
+      18422,
+      18423,
+      18930,
+      18935,
+      18936
+    ],
+    "IBM": [
+      18422,
+      18423,
+      18930,
+      18935,
+      18936
+    ],
+    "seat5": [
+      18422,
+      18423,
+      18930,
+      18935,
+      18936,
+      31493
+    ],
+    "seat7": [
+      18422,
+      18423,
+      18930,
+      18935,
+      18936
+    ]
+  },
+  "receiptSha256": "14310af344d4b72653afd5fb579b94ef3e3282de212437ab7f7de7ab8e83a7f1",
+  "resendAuthorized": false,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32146,
+    "tip": "4762a1cfa55ff629ff03f8090d5fe8ca3b219aefafa9b57477553b9de175c93fbd753efe7f0cb665137c1b2daad42e158619318a3e6c75da3108a2660c5758d1",
+    "trail": {
+      "acceptedIdsChecked": 64,
+      "bodies": 53,
+      "bodyTips": 1,
+      "edges": 50,
+      "frontierSha256": "f469f828625395c33df6b4d28d3912ed5370a6725ce23141afec8184a0c8adb2",
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "priorJunctions": 0,
+      "resendAuthorized": false,
+      "sideBodies": 0,
+      "sideSha256": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+      "tip": "4762a1cfa55ff629ff03f8090d5fe8ca3b219aefafa9b57477553b9de175c93fbd753efe7f0cb665137c1b2daad42e158619318a3e6c75da3108a2660c5758d1"
+    },
+    "viewSha256": "7a18fabdc3734120dcbdb7a0dca4f8610a21c4c0810161ada0e8298e3fb3c023",
+    "virtualDaa": 32146
+  },
+  "scope": "Four managed endpoints at read time. Original fee inputs, exact packet and existing branch inventory only. No delivery or resubmission.",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "tests": {
+    "cache": "Both library checks use cached dependencies of the private-integration-config graph from c8f0f051d2. No exact ordinary dependency check, linking or full node build.",
+    "candidate": "54d740dcd9a3e8719dd9d45038f54368bf70b8d4",
+    "clockRefresh": 6,
+    "clockRefreshLogSha256": "60ff5c98be759070ff7d6f0c3275fab69710346c956447e2eaddebf9b00f9c1f",
+    "deployed": false,
+    "kaspadLib": [
+      "default + evm",
+      "default + evm + private-integration-config"
+    ],
+    "linuxTested": false,
+    "metadataOnly": true,
+    "metadataSha256": {
+      "node-ordinary-check.rmeta": "0fafa778f9fb50d2e4456deac51a609a9782aa793eaf6af9721e7dac6aee35f7",
+      "node-private.rmeta": "46e1acb05be7de1ebba4625998dcfe5151223223d8f6d67322d4d52d95c85100"
+    },
+    "native": 17,
+    "nativeLogSha256": "c8c3fe5d8c75cce60d4dff614826c944a472722805b091e9bc10148169453a68",
+    "nativeScope": "Extracted nonce loop, template refresh, first submission, child journal. Mocked template eligibility and nonce solution. No live submissions or keys.",
+    "platform": "macOS",
+    "testCommit": "92a155b8c13e20a2d045f08220a27c6a64538e1f",
+    "typeLogSha256": "4369dd9a4024b0d8b9eafbe062f14fec5016f5c1bd6bc5e93b3ee9d9a40bd646",
+    "warningsPerConfiguration": 24
+  },
+  "timing": {
+    "checkedAtJst": "2026-12-19T04:11:12.484261",
+    "child": "50c594ee7cbf9753c346c437f369454b48a47ee69b486ddb09416691fe0087c9432158b71379d7cdee96c5063c5bb74ce4c2016e2331db42803618b942fc7618",
+    "childBlue": 131019,
+    "childHeaderTime": "2026-12-19T02:59:22.167000+09:00",
+    "controllerAckFileMtime": "2026-12-19T02:58:20.082465+09:00",
+    "ibmLog": "2026-12-19T03:00:24.120108+09:00",
+    "ibmLogSha256": "792f1d48f1d4e0dbe432d7c955a224093a23cfa89f7b0b4349e5853aab0edb98",
+    "ibmObservedGapUs": 124202633,
+    "mailboxChanged": "2026-12-19T02:58:19.917475+09:00",
+    "mailboxModified": "2026-12-19T02:58:17.715411+09:00",
+    "ntpAtReadTime": [
+      "yes",
+      "yes"
+    ],
+    "originBlue": 131018,
+    "parentHeaderTime": "2026-12-19T02:56:00.969000+09:00",
+    "scope": "Clock readings, not a propagation measurement. Journal matches use the recorded child prefix. No observation of the IBM nonce window or evidence of an eligible local template.",
+    "seat7MinerLog": "2026-12-19T03:00:22.979714+09:00",
+    "seat7MinerLogMinusIbmChangeUs": 123062239,
+    "seat7MinerLogSha256": "9315858dd9cc791c5383c613e86b5ad6b06326bfab6e185cc9d422aca1435b08",
+    "sourceSha256": "a6229cd507b4bd0780bdff05dcaa578d7a360dcba165760a72db05fc837c4b98"
+  }
+}

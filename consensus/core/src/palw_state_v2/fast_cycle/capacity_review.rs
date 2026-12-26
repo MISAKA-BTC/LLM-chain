@@ -57,9 +57,15 @@ fn cycle_usage(state: &PalwChainStateV2) -> io::Result<CycleUsage> {
         let remaining = available_retained_stock(state, id)?;
         active_used = active_used.checked_add(used).ok_or_else(|| invalid("native active cycle stock overflow"))?;
         active_signed = add(active_signed, row.lease.resources)?;
-        leases.push(json!({"id": id, "retainedUsedBytes": used.to_string(),
+        let mut entry = json!({"id": id, "retainedUsedBytes": used.to_string(),
             "protectedRemainingBytes": protected.to_string(), "availableRetainedBytes": remaining.to_string(),
-            "signedResources": resources(row.lease.resources)}));
+            "signedResources": resources(row.lease.resources)});
+        if row.lease.independent() {
+            let held = super::super::fast_vss::prepared_stock(state, id)?;
+            entry["preparationReservedBytes"] = json!(held.to_string());
+            entry["nextPreparationFloorBytes"] = json!(super::super::fast_vss::independent_stock_floor().to_string());
+        }
+        leases.push(entry);
     }
     let closed = total.checked_sub(active_used).ok_or_else(|| invalid("native cycle total is below active retained stock"))?;
     Ok(CycleUsage { active_signed, closed, view: json!({
@@ -159,6 +165,7 @@ pub fn native_capacity_review_v1(
             "courtService": "native compute Mass, transient Mass and verification units under the retained Court accounting interval"},
         "courtAtSource": court(state, params, point.daa_score)?,
         "courtAtNextCandidate": court(state, params, candidate_daa)?,
+        "liveCourtScopes": state.fast_court_scope_review()?,
         "cycleStock": cycle.view, "legacyTb1": tb1_usage(state, params)?, "schedule": schedule,
         "qualification": "One checked source state only. Candidate-DAA accounting does not predict intervening blocks. No hypothetical profile capacity, signing, reservation or admission is performed."
     }))
@@ -169,6 +176,25 @@ mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
     use crate::palw_state_v2::palw_court_capacity_fold_v1::{WINNER_MATERIAL_BYTES, WINNER_SERVICE_WINDOW};
+
+    #[test]
+    fn independent_round_capacity_accounts_for_prepared_packets_once() {
+        use crate::palw_state_v2::fast_vss;
+        use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+        let keys = std::array::from_fn(|i| [1 + i as u8; 2592]);
+        let (params, prior, id, extras) = super::super::tests::independent_fixture(keys);
+        let mut b = TransitionBuilder::new(&prior, &params, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 { block: Hash64::from_u64_word(122), blue_score: 122, daa_score: 122, subsidy: 0 };
+        fast_vss::advance(&mut b, &point, 100 * EXECUTION_CYCLE_MS + 10).unwrap();
+        let usage = cycle_usage(&b.state).unwrap();
+        let lease = &usage.view["activeLeases"][0];
+        let read = |name: &str| lease[name].as_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(read("nextPreparationFloorBytes"), fast_vss::independent_stock_floor());
+        assert_eq!(read("preparationReservedBytes"), fast_vss::prepared_stock(&b.state, id).unwrap());
+        assert!(read("preparationReservedBytes") > 0);
+        assert_eq!(read("retainedUsedBytes") + read("protectedRemainingBytes") + read("preparationReservedBytes")
+            + read("availableRetainedBytes"), usage.active_signed.0[5]);
+    }
 
     fn legacy_window(first: u64, last: u64, deadline: u64, bytes: u64) -> PalwChainStateV2 {
         let h = Hash64::from_u64_word;

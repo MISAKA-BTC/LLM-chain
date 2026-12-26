@@ -1,0 +1,75 @@
+{
+  "fullBlockHashesMatched": true,
+  "limits": "Read-only RC3 history. Wall-clock log offsets are not network latency or solve timestamps. Clock sync reported at query time. Neither sibling pair concerns the first enrollment at DAA 32121. No claim of avoiding simultaneous discoveries.",
+  "local": {
+    "cachedMetadataCheckSha256": "4369dd9a4024b0d8b9eafbe062f14fec5016f5c1bd6bc5e93b3ee9d9a40bd646",
+    "implementation": "b1e723b01bd8e9888bb2409b07e0f79b8b9f04f0",
+    "scope": "Mac rustc with cached dependencies, two node metadata modes and a focused Rust test harness. No Linux build or deployment.",
+    "tests": "74aad5bd28f29a5c0462d93f539c597c4c1e8975",
+    "testsPassed": 24,
+    "testsSha256": "3ed8ac376713d2be29a91c96f3ad498c79118b33e1e8f47e4cdd5e25790299b4"
+  },
+  "logReceiptSha256": "bac9f51c95f6d169cd2a73de43c3d195ee4edfc603cebb53f62545b64b672bec",
+  "mergeHistorySha256": "e8a977fb4383d6a4a536b85491286aff48e080f55ac599d74f0060b6702f50eb",
+  "observedJST": "2026-12-19T06:04:01.517556",
+  "pairs": [
+    {
+      "child": {
+        "daa": 32130,
+        "hash": "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b",
+        "headerMs": 1797618028880,
+        "logTimeUs": 1797618042175443,
+        "producer": "peer"
+      },
+      "lifecyclePerSibling": 0,
+      "parent": "ac7de255923d89930a7f2a350dc82d98a3d138f34dd7efff734d30c9e69e050818729526e089a28a33d0376c3e464d6b0f73c87f67d976605067c1ce73af022e",
+      "sameNonCoinbaseTransactions": true,
+      "selected": {
+        "daa": 32129,
+        "hash": "b751418b02a8bbecb20cc54ab40e47b6cdab482efd99e751bfd7475d10317faa63952b4a2d268eb60c85bfd37e4c14c2ae20d0b82cc48bb2a6d47999c3ee80ad",
+        "headerMs": 1797617995940,
+        "logTimeUs": 1797618028344185,
+        "producer": "peer"
+      },
+      "side": {
+        "daa": 32129,
+        "hash": "48ac88f315d17dae1e073bd74986521de51ab0cc5964a7874c31634b2c46d0d50768be948e9a988147dc0ebc6021bfd4437a1c4657c787a9252adf7cd967ad05",
+        "headerMs": 1797617995944,
+        "logTimeUs": 1797618028449662,
+        "producer": "mailbox"
+      },
+      "sideMinusSelectedHeaderMs": 4,
+      "sideMinusSelectedLogUs": 105477
+    },
+    {
+      "child": {
+        "daa": 32141,
+        "hash": "20241e3819d4f03e21853efe93f639e6532a144be7f3c945f3b3e8ea2d502d385ce235c579d0771c6da87fda111000aef71e46c48b10fb5f2ec96dd20e28f959",
+        "headerMs": 1797620001446,
+        "logTimeUs": 1797620003533812,
+        "producer": "peer"
+      },
+      "lifecyclePerSibling": 1,
+      "parent": "80abd791cff55f3b412f82244afda9adc72faf2e43763edba99688a75d9805511a2762c1499a2751e7c2cc3f191af85c5f23434ad7b1a4665a7bd69a0d5ee79c",
+      "sameNonCoinbaseTransactions": true,
+      "selected": {
+        "daa": 32141,
+        "hash": "faaa8dd318f3eef60f0033a37e2a2937ce70c9ecbfda1b964353a1f8f6fba60c06ded77d91fb52e9d02ccd4f08c89077b6c1eab529d0b1e8034df53b59fe78fc",
+        "headerMs": 1797619861440,
+        "logTimeUs": 1797619926842666,
+        "producer": "mailbox"
+      },
+      "side": {
+        "daa": 32141,
+        "hash": "d99f204f50581ef87d08e0024532f184836cfee2c04e465359c6bcb39375dd7964c3f2e2e52c52d6cfc7cd1af1cc17df3a40eed5b34e6540d15bd8b9f7b0c9e8",
+        "headerMs": 1797619924232,
+        "logTimeUs": 1797619926690261,
+        "producer": "peer"
+      },
+      "sideMinusSelectedHeaderMs": 62792,
+      "sideMinusSelectedLogUs": -152405
+    }
+  ],
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}

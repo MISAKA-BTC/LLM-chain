@@ -563,9 +563,15 @@ impl VirtualStateProcessor {
                 if 4 + raw.len() > budget {
                     continue;
                 }
-                let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
-                let fee = match pq {
-                    Some((genesis, daa)) => kaspa_evm::tx::checked_priority_fee(&raw, genesis, daa),
+                // Reuse the execution authority pinned to the template's
+                // selected parent. Do not carry an old key across a cut.
+                let fee = match market.pq.as_ref() {
+                    Some(auth) => match auth.template_priority_fee(&raw, header.daa_score)
+                        .map_err(|e| RuleError::EvmTemplateExecutionFailed(e.to_string()))?
+                    {
+                        Some(cap) => Ok(cap),
+                        None => continue,
+                    },
                     None => kaspa_evm::tx::admit_tx(&raw).map(|_| 0),
                 };
                 match fee {

@@ -3836,7 +3836,7 @@ function pagePosition() {
       <label>Owner payload <input name="owner" required pattern="[0-9a-fA-F]{128}"></label>
       <label>Allowance spender payload <input name="spender" required pattern="[0-9a-fA-F]{128}"></label>
       <button>Read wallet balance and allowance</button>
-    </form><pre id="positionResult" role="status"></pre>
+    </form><div id="positionModelNft"></div><pre id="positionResult" role="status"></pre>
     <h2>Prepare a native wallet action</h2>
     <form id="positionAction">
       <label>Operation <select name="operation"><option>transfer</option><option>approve</option><option>transferFrom</option></select></label>
@@ -3873,10 +3873,13 @@ function pagePosition() {
   });
   const output = $('#positionResult');
   const accountForm = $('#positionAccount');
+  const artwork = $('#positionModelNft');
+  accountForm.addEventListener('input', () => artwork.replaceChildren());
   const beginRead = window.MisakaPositionRead.track(accountForm, output);
   accountForm.addEventListener('submit', async event => {
     event.preventDefault();
     const current = beginRead();
+    artwork.replaceChildren();
     const params = Object.fromEntries(new FormData(event.target));
     output.textContent = 'Reading selected parent…';
     try {
@@ -3903,6 +3906,7 @@ function pagePosition() {
         'Allowance  ' + quantity(view.allowanceAtoms) + ' POSITION',
         'Next owner nonce  ' + view.nextNonce, 'Parent  ' + parent, 'State root  ' + view.root,
       ].join('\n');
+      if (current()) void window.MisakaModelNft?.show(artwork, rpc, view.model, parent, current);
     } catch (err) {
       if (current()) output.textContent = window.MisakaPositionRead.describe(err);
     }

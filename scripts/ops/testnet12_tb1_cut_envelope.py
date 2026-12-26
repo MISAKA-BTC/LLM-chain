@@ -29,7 +29,7 @@ def pending_bound(max_jump, cuts):
     return lag
 
 
-def close_ranges(trace, plan, final_width):
+def close_ranges(trace, plan, final_width, *, origin_count=None):
     """Only consider origins with coverage up to PANEL release.
 
     EXEC closes strictly before its release. Even instantaneous processing
@@ -50,7 +50,9 @@ def close_ranges(trace, plan, final_width):
             "invalid or infeasible paid deadlines")
     scores = [row[2] for row in trace]
     windows = []
-    for _, origin_blue, daa, _ in trace:
+    if origin_count is not None:
+        require(uint(origin_count) and 0 < origin_count <= len(trace), "invalid origin count")
+    for _, origin_blue, daa, _ in trace[:origin_count]:
         if daa + panel > scores[-1]:
             break
         lo, mid, hi = (bisect_left(scores, daa + n) for n in (panel-final_width, ex, panel))

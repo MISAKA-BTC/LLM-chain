@@ -1,11 +1,14 @@
-//! One local wait for an authorized duty at its exact selected close. There is
-//! no on-chain reservation, and peer arrivals can still win this position.
+//! Detect a prepared duty at its signed close. Only private test mining can
+//! wait for it. There is no on-chain reservation.
+#[cfg(any(test, feature = "private-integration-clock"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(test, feature = "private-integration-clock"))]
 use std::time::Duration;
 
 // The paid miner retained three directions and funded the group in 786 ms
 // in the first round. The group was included 3.559 s after the parent.
 // Return early on a better template or a change of virtual parents.
+#[cfg(any(test, feature = "private-integration-clock"))]
 pub(super) const MAX_WAIT: Duration = Duration::from_secs(4);
 
 use kaspa_consensus_core::{
@@ -32,6 +35,7 @@ pub(super) enum Traffic {
     OtherService,
 }
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 impl Traffic {
     pub(super) fn ends_wait(self, purpose: RecoveryPurpose) -> bool {
         match self {
@@ -71,6 +75,16 @@ fn at_close(schedule: &RecoveryRound, blue: u64, daa: u64) -> bool {
         && schedule.release_from_daa < schedule.deadline_exclusive_daa
 }
 
+// A merge can advance Blue by more than one. The selected parent must
+// already cover Ready. The history reader still has to find that exact cut.
+fn role_ready_span(schedule: &RecoveryRound, parent_blue: u64, blue: u64, daa: u64) -> Option<u64> {
+    let cuts = &schedule.vss_and_freeze_blue;
+    if !schedule.accepts_role_freeze_at(blue, daa) || !(cuts[4]..blue).contains(&parent_blue) {
+        return None;
+    }
+    parent_blue.checked_sub(cuts[0])
+}
+
 fn role_ready(round: Hash64, ready: &SuccessorReadyCut) -> bool {
     ready.round == round && qualification_root(ready).is_ok()
 }
@@ -81,12 +95,30 @@ pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa
     let RoleSource::Common(epoch) = api.palw_tb1_role_source(tip).ok()?? else { return None };
     let role = RecoveryPurpose::Role;
     let schedule = &epoch.plan.rounds[role.ordinal() as usize];
+    if let Some(projection) = api.palw_tb1_edge_projection(tip, epoch.assignment).ok()? {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status;
+        let (candidate_blue, candidate_daa, next) = projection.next_service_clock(api).ok()??;
+        if (candidate_blue, candidate_daa) != (blue, daa) {return None;}
+        if next[2] == Some(Status::TimingOnly) {
+            return projection.ready_dealers(api, role).ok().filter(|dealers| dealers.len() >= 3).map(|_| role);
+        }
+        if !epoch.has_selected_joint() {return None;}
+        let ready = api.palw_tb1_joint_ready(tip).ok()??;
+        if !ready.matches_common(&epoch) {return None;}
+        match next {
+            [Some(Status::TimingOnly), Some(Status::Pending), _] => return Some(RecoveryPurpose::Exec),
+            [None, Some(Status::TimingOnly), _] => {
+                let [_, close, _] = api.palw_tb1_short_freeze(tip, epoch.round_ref(RecoveryPurpose::Exec)).ok()??;
+                let intake = api.palw_tb1_common_panel_intake(tip, close, daa, &[]).ok()?;
+                return (intake.tip == tip && intake.close == close && intake.target_blue == blue
+                    && intake.edge.is_some_and(|e| e.due && e.daa == daa && e.blue == blue)).then_some(RecoveryPurpose::Panel);
+            }
+            _ => return None,
+        }
+    }
     if at_close(schedule, blue, daa) {
         let parent_blue = api.get_header_blue_score(tip).ok()?;
-        if parent_blue.checked_add(1) != Some(blue) {
-            return None;
-        }
-        let span = parent_blue.checked_sub(schedule.vss_and_freeze_blue[0])?;
+        let span = role_ready_span(schedule, parent_blue, blue, daa)?;
         let ready = selected_role_ready_cut(api, tip, span).ok()??;
         return role_ready(epoch.round_ref(role), &ready).then_some(role);
     }
@@ -108,9 +140,11 @@ pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa
     Some(purpose)
 }
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 #[derive(Default)]
 pub(super) struct CloseWait(AtomicU64);
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 impl CloseWait {
     /// Never keep a position open across retries or a reorg. The high-water
     /// mark affects only whether this worker sleeps, never block eligibility.
@@ -151,6 +185,25 @@ mod tests {
             release_from_daa: release,
             deadline_exclusive_daa: end,
             freeze_policy: Hash64::default(),
+        }
+    }
+
+    #[test]
+    fn role_merge_may_land_on_the_signed_close_but_cannot_skip_ready_or_the_close() {
+        // Observed T12 parent and child clocks with a synthetic ROLE schedule.
+        let mut role = schedule(131_037, 32_131, 32_145);
+        role.vss_and_freeze_blue = [131_020, 131_022, 131_024, 131_026, 131_035, 131_037];
+        assert_eq!(role_ready_span(&role, 131_035, 131_037, 32_130), Some(15));
+        assert_eq!(role_ready_span(&role, 131_036, 131_037, 32_130), Some(16));
+        for (parent, blue, daa) in [
+            (131_034, 131_037, 32_130),
+            (131_035, 131_036, 32_130),
+            (131_036, 131_038, 32_130),
+            (131_037, 131_037, 32_130),
+            (131_038, 131_037, 32_130),
+            (131_035, 131_037, 32_131),
+        ] {
+            assert_eq!(role_ready_span(&role, parent, blue, daa), None);
         }
     }
 

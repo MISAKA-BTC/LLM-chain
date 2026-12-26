@@ -1,9 +1,10 @@
 //! Authenticated minimal replay collector. Receipt previews grant no signing authority.
 use super::timing;
+use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,ReplayVerdictV1}};
-use std::{io::{self,Read},path::{Path,PathBuf}};
+use std::{io::{self,Read,Write},path::{Path,PathBuf}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Disposition{Waiting,Ready,Complete,Obsolete}
 pub(super) const TAG:&[u8;4]=b"MNR3";
@@ -12,7 +13,8 @@ use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettin
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
-pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:usize,credit_cursor:usize,
+pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:Option<usize>,credit_cursor:Option<usize>,
+    params: Box<Params>,
     // Parallel to the bounded journal. Never persisted or used for admission.
     observations: std::collections::BTreeMap<Hash64, Observation>,
 }
@@ -102,6 +104,41 @@ impl Observation {
 
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
+// Journal entries are append-only. Restore by authenticated action identity,
+// never by a raw file index. Missing anchors wrap to the first retained row.
+fn resume_index(rows:&[Pending],after:Option<Hash64>)->usize{
+    after.and_then(|a|rows.iter().position(|r|r.action==a)).map_or(0,|i|i+1)
+}
+// A retained statement may be for an earlier selected allocation. Only
+// native allocation history can establish succession. A missing history row
+// on a sibling is a wait, never authority to move the old signature.
+fn replaced_duty(
+    retained: bool,
+    previous: impl FnOnce() -> io::Result<Option<(u16, Option<Hash64>)>>,
+    position: u16,
+    panel: Hash64,
+) -> io::Result<Disposition> {
+    if !retained {
+        return Err(invalid("incoming minimal approval is not for the current allocation"));
+    }
+    match previous()? {
+        None => Ok(Disposition::Waiting),
+        Some(old) if old == (position, Some(panel)) => Ok(Disposition::Obsolete),
+        Some(_) => Err(invalid("retained approval differs from its original seat")),
+    }
+}
+
+// Candidate-only failures must not retire an authenticated approval. The
+// same selected parent may later publish another template after a merge.
+fn candidate_disposition(candidate: io::Result<Option<u64>>) -> io::Result<Disposition> {
+    match candidate {
+        Ok(Some(_)) => Ok(Disposition::Ready),
+        Ok(None) => Ok(Disposition::Waiting),
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Unsupported) => Ok(Disposition::Waiting),
+        Err(error) => Err(error),
+    }
+}
+
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
@@ -114,7 +151,7 @@ impl Worker{
         cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
-        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:0,credit_cursor:0,observations:Default::default()};
+        let mut me=Self{root:root.into(),id,settings:cfg,params:Box::new(params.clone()),max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
         for kind in ["approval","credit"]{
             let mut missing=false;
             for i in 0..me.settings.maximum_packets{
@@ -149,7 +186,7 @@ impl Worker{
             Ok((row.id(),row.claim))
         }else{let(row,_)=review::decode_approval(payload)?;Ok((row.id(),row.claim))}
     }
-    fn miner_disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8])->io::Result<Disposition>{
+    fn miner_disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
         let body=review::miner::MinimalMinerAdmissionV1::decode(payload,self.max_facts)?;
         let row=body.unverified_statement()?;let mut result=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
@@ -162,37 +199,59 @@ impl Worker{
                 ||review::miner::verify_miner_work(&body.signed_statement,&scope.owner)?!=row{
                 return Err(invalid("owner accounting changes exact Original signing key or result"));
             }
-            row.check_node_work(&state.verify_retained_canonical_job_work(row.claim,&body.facts)?)?;
-            result=Some(Disposition::Ready);Ok(())
+            let checked=state.verify_retained_canonical_job_work(row.claim,&body.facts)?;
+            row.check_node_work(&checked)?;
+            // Preserve valid signed bytes while full. Defer new owner funding
+            // only, so pending approvals can release their own native slots.
+            result=Some(if funding && !state.minimal_review_funding_room(&checked,&body)? {
+                Disposition::Waiting
+            }else{Disposition::Ready});Ok(())
         })?;
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
     }
-    pub(super) fn disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8])->io::Result<Disposition>{
+    pub(super) fn disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
         handover_votes::current(native,tip,epoch)?;
-        if payload.starts_with(review::miner::MINER_ADMISSION_TAG){return self.miner_disposition(native,tip,epoch,payload)}
+        if payload.starts_with(review::miner::MINER_ADMISSION_TAG){return self.miner_disposition(native,tip,epoch,payload,funding)}
         let(row,_)=review::decode_approval(payload)?;
         let mut result=None;
-        native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
+        let read = misaka_palw_remote::tb1_exposure::minimal_review_vote::read_replay_state(native,tip,epoch,&mut|state|{
             if let Some(old)=state.minimal_review_signed_approval(row.claim,row.role)?{
                 result=Some(if old==payload{Disposition::Complete}else{Disposition::Obsolete});return Ok(());
             }
             let Some(set)=state.minimal_review_candidate_set(row.claim)? else{result=Some(Disposition::Waiting);return Ok(())};
-            let Some(allocation)=state.minimal_review_allocation(row.claim,row.role)? else{result=Some(Disposition::Waiting);return Ok(())};
+            let Some((allocation, allocated_ms))=state.minimal_review_allocation_with_clock(row.claim,row.role)? else{result=Some(Disposition::Waiting);return Ok(())};
             if set.source.profile!=self.settings.profile||!row.matches_source(&set.source)||row.verdict!=ReplayVerdictV1::Matches
-                ||allocation.id()!=row.allocation||allocation.position!=row.selected_position||allocation.selected()!=Some(row.panel_id){
-                return Err(invalid("minimal approval changes its actual source or assigned role"));
+            {
+                return Err(invalid("minimal approval changes its actual source or verdict"));
             }
             let candidate=set.candidates.iter().find(|c|c.panel_id==row.panel_id).ok_or_else(||invalid("minimal candidate missing"))?;
             if candidate.operator_id!=row.operator_id||review::verify_approval(payload,&candidate.signing_key)?!=row{
                 return Err(invalid("minimal approval changes its selected signer"));
             }
+            if allocation.id() != row.allocation {
+                result = Some(replaced_duty(funding, || {
+                    let Some(old) = state.minimal_review_allocation_by_id(row.allocation)? else { return Ok(None) };
+                    review::check_replacement_scope(&set.policy, &old, &allocation)?;
+                    Ok(Some((old.position, old.selected())))
+                }, row.selected_position, row.panel_id)?);
+                return Ok(());
+            }
+            if allocation.position != row.selected_position || allocation.selected() != Some(row.panel_id) {
+                return Err(invalid("minimal approval changes its assigned seat"));
+            }
             result=Some(if kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,row.claim,row.role,row.allocation)?.is_some(){
-                Disposition::Ready
+                candidate_disposition(misaka_palw_remote::tb1_exposure::minimal_review_vote::replay_candidate_daa(
+                    native, &self.params, state, &allocation, allocated_ms, set.policy.response_timeout_ms,
+                ))?
             }else{Disposition::Obsolete});Ok(())
-        })?;
-        handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
+        });
+        match read {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Disposition::Waiting),
+            Err(error) => Err(error),
+            Ok(()) => result.ok_or(io::ErrorKind::WouldBlock.into()),
+        }
     }
-    pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut impl Read)->io::Result<()>{
+    pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut (impl Read+Write))->io::Result<()>{
         let mut n=[0;4];stream.read_exact(&mut n)?;let n=u32::from_le_bytes(n)as usize;
         let maximum=if header==MINER_TAG{self.max_facts as usize+review::MAX_APPROVAL_BYTES+12}else{review::MAX_APPROVAL_BYTES};
         if n==0||n>maximum{return Err(invalid("oversized minimal statement transport"));}
@@ -200,10 +259,10 @@ impl Worker{
         timing::timed("minimal_material_read_us", || stream.read_exact(&mut payload))?;
         timing::sample("minimal_material_bytes", n as u128);
         if (header==MINER_TAG)!=payload.starts_with(review::miner::MINER_ADMISSION_TAG){return Err(invalid("minimal transport signing purpose differs"));}
-        if self.disposition(native,tip,epoch,&payload)?!=Disposition::Ready{return Ok(());}
+        if self.disposition(native,tip,epoch,&payload,false)?!=Disposition::Ready{return Ok(());}
         let(action,_)=self.identity(&payload)?;
         if let Some(old)=self.rows.iter().find(|p|p.action==action){
-            return if old.payload==payload{Ok(())}else{Err(invalid("minimal approval action changed original bytes"))};
+            return if old.payload==payload{stream.write_all(&[super::super::gateway_delivery::RETAINED])}else{Err(invalid("minimal approval action changed original bytes"))};
         }
         if self.rows.len()>=self.settings.maximum_packets as usize{return Err(invalid("minimal collector packet authority exhausted"));}
         let new_bytes=self.bytes.checked_add(n as u64).filter(|n|*n<=self.settings.maximum_bytes).ok_or_else(||invalid("minimal collector bytes exhausted"))?;
@@ -211,25 +270,43 @@ impl Worker{
         if timing::enabled() {
             self.observations.insert(action, Observation::queued(epoch));
         }
-        self.rows.push(Pending{action,payload});self.bytes=new_bytes;Ok(())
+        self.rows.push(Pending{action,payload});self.bytes=new_bytes;
+        stream.write_all(&[super::super::gateway_delivery::RETAINED])
+    }
+    fn next_index(&self,lane:Lane,cursor:Option<usize>,native:&dyn ConsensusApi,tip:Hash64)->io::Result<usize>{
+        let next=match cursor {
+            Some(index)=>index,
+            None=>resume_index(&self.rows,lane.resume(&self.root,self.id,native,tip)?),
+        }%self.rows.len();
+        if self.rows.len()>1 {
+            lane.save(&self.root,self.id,tip,Some(self.rows[next].action))?;
+        }
+        Ok(next)
     }
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
-        if self.rows.is_empty(){return Ok(None)}
-        self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
-        let result = self.disposition(native,tip,epoch,&row.payload);
-        if let Some(sample) = self.observations.get_mut(&row.action)
-            && sample.observe_scan(epoch, &result)
-        {
-            self.observations.remove(&row.action);
+        // Keep the last examined action as the restart cursor. A full owner
+        // queue or a superseded seat must yield to independent live approvals.
+        for _ in 0..self.rows.len().min(8) {
+            let index = self.next_index(Lane::Collector, self.cursor, native, tip)?;
+            self.cursor = Some(index + 1);
+            let row = &self.rows[index];
+            let result = self.disposition(native, tip, epoch, &row.payload, true);
+            if let Some(sample) = self.observations.get_mut(&row.action)
+                && sample.observe_scan(epoch, &result)
+            {
+                self.observations.remove(&row.action);
+            }
+            if result? == Disposition::Ready {
+                return Ok(Some(row.clone()));
+            }
         }
-        let state = result?;
-        Ok((state==Disposition::Ready).then_some(row))
+        Ok(None)
     }
     // Only the last examined row can be returned for dispatch. Bind the
     // attempt to exact bytes. Retrying must not reset the first start.
     pub(super) fn observe_submit(&mut self, payload: &[u8], epoch: u64) {
         if !timing::enabled() { return; }
-        let Some(index) = self.cursor.checked_sub(1).or_else(|| self.rows.len().checked_sub(1)) else { return };
+        let Some(index) = self.cursor.and_then(|i|i.checked_sub(1)) else { return };
         let Some(row) = self.rows.get(index).filter(|row| row.payload.as_slice() == payload) else { return };
         let sample = self.observations.entry(row.action).or_insert_with(|| Observation { epoch, ..Default::default() });
         if sample.epoch != epoch {
@@ -240,8 +317,9 @@ impl Worker{
     }
     pub(super) fn poll_credit(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()>{
         if self.rows.is_empty(){return Ok(())}
-        self.credit_cursor%=self.rows.len();let(_,claim)=self.identity(&self.rows[self.credit_cursor].payload)?;
-        self.credit_cursor=(self.credit_cursor+1)%self.rows.len();
+        let index=self.next_index(Lane::Credit,self.credit_cursor,native,tip)?;
+        self.credit_cursor=Some(index+1);
+        let(_,claim)=self.identity(&self.rows[index].payload)?;
         let mut credit=None;
         timing::timed("court_credit_read_us", || native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
             if let Some(proof)=state.minimal_confirmed_credit(claim)?{credit=Some((proof.original_block(),proof.frame_bytes()?));}Ok(())
@@ -273,6 +351,39 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn collector_defers_unavailable_or_closed_candidates_without_retiring_the_seat() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Unsupported] {
+            assert_eq!(candidate_disposition(Err(kind.into())).unwrap(), Disposition::Waiting);
+        }
+        assert_eq!(candidate_disposition(Ok(None)).unwrap(), Disposition::Waiting);
+        assert_eq!(candidate_disposition(Ok(Some(100))).unwrap(), Disposition::Ready);
+        assert!(candidate_disposition(Err(invalid("wrong clock profile"))).is_err());
+    }
+
+    #[test]
+    fn retired_seat_never_transfers_an_approval_to_a_replacement() {
+        let seat = Hash64::from_u64_word(1);
+        let history = || Ok(Some((0, Some(seat))));
+        assert_eq!(replaced_duty(true, history, 0, seat).unwrap(), Disposition::Obsolete);
+        assert_eq!(replaced_duty(true, || Ok(None), 0, seat).unwrap(), Disposition::Waiting);
+        assert!(replaced_duty(false, || panic!("remote stale packet"), 0, seat).is_err());
+        assert!(replaced_duty(true, history, 1, seat).is_err());
+        assert!(replaced_duty(true, history, 0, Hash64::from_u64_word(2)).is_err());
+        assert!(replaced_duty(true, || Err(invalid("changed original deadline")), 0, seat).is_err());
+    }
+
+    #[test]
+    fn collector_resumes_after_exact_action_across_append_and_wrap() {
+        let h=Hash64::from_u64_word;
+        let rows=[4,1,3].map(|i|Pending{action:h(i),payload:vec![]});
+        assert_eq!(resume_index(&rows,None),0);
+        assert_eq!(resume_index(&rows,Some(h(12))),0);
+        let next=resume_index(&rows[..2],Some(h(1)));
+        assert_eq!(next%2,0);
+        assert_eq!(rows[next%rows.len()].action,h(3));
+    }
 
     fn queued_observation() -> Observation {
         let mut wait = timing::Wait::default();

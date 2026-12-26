@@ -18,6 +18,8 @@ use std::{
 
 #[path = "tb1-ready-fixture/legacy_duty.rs"]
 mod legacy_duty;
+#[path = "tb1-ready-fixture/public_profile.rs"]
+mod public_profile;
 #[path = "tb1-ready-fixture/recovery_signing.rs"]
 mod recovery_signing;
 
@@ -54,16 +56,28 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return Err("expected CONFIG PROFILE CARRIAGE BLOCK ROOT".into());
     };
     let mut rest = rest;
+    let mut profile_sha256 = None;
     let params = if matches!(command, "--read-t12-handover" | "--t12-common-role-control" | "--t12-fund-short-freeze" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-service" | "--read-t12-queue" | "--read-t12-sell-payout" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
         if profile == "devnet-1" {
             let [manifest, digest, economics, remaining @ ..] = rest else {
                 return Err("expected MANIFEST SHA256 RELEASE_PROFILE before command-specific arguments".into());
             };
             rest = remaining;
-            kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?
+            let mut private = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?;
+            if command == "--read-t12-hex64-final" {
+                if let [flag, rules, pin, tail @ ..] = rest {
+                    if flag == "--tb1-generation-rules" {
+                        private.install_isolated_tb1_generation_file(std::path::Path::new(rules), pin)?;
+                        rest = tail;
+                    }
+                }
+            }
+            private
         } else {
             if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
-            kaspa_consensus_core::config::params::palw_t12_shipped_params()
+            let (params, digest) = public_profile::resolve(command, config.as_ref())?;
+            profile_sha256 = digest;
+            params
         }
     } else {
         fixture_params(&PalwDrillSaltV1::from_bytes([31; 32]).unwrap(), config.as_ref(), profile)?
@@ -81,6 +95,13 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     let weightless = params.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score));
     let state = carriage.into_state_v3(&bundle.state, Some(root.parse()?), weightless, params.palw_canonical_work_daa())?;
+    if profile_sha256.is_some() {
+        state.check_gc2_configured_state(&params)?;
+        state.check_moe3_funding_policy(&params)?;
+        if params.palw_first_lead_t12.is_some_and(|f| !f.exec_checkpoint_matches(point.daa_score, state.bond_budget())) {
+            return Err("public Testnet12 first EXEC allocation differs from the selected checkpoint".into());
+        }
+    }
     let committed = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(&state, &params)
         .ok_or("missing state commitment opening")?
         .committed_root();
@@ -350,7 +371,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return paid_qf1::inspect(&params, &state, rest);
     }
     if command == "--read-t12-hex64-final" {
-        return paid_qf1::inspect_public_final(&params, &state, committed, rest);
+        return paid_qf1::inspect_public_final(&params, &state, committed, rest, profile_sha256.as_deref());
     }
     if command == "--execute-t12-hex64" {
         let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
@@ -374,7 +395,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return moe3_award::public_position(&state, &params, committed, rest);
     }
     if matches!(command, "--read-moe3-market" | "--read-t12-market") {
-        return moe3_award::market(&state, committed, rest);
+        return moe3_award::market(&state, &params, committed, rest);
     }
     if command == "--read-moe3-award" {
         return moe3_award::observe(&state, &params, committed, rest);

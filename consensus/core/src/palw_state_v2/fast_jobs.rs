@@ -8,7 +8,10 @@ use crate::{
     api::ConsensusApi,
     config::params::Params,
     mldsa87_primitives::p2pkh_mldsa87_payload,
-    palw_bond_budget_v1::{PalwBudgetAskV1, PalwBudgetOriginV1},
+    palw_bond_budget_v1::{
+        PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetAskV1, PalwBudgetDimV1,
+        PalwBudgetOriginV1, PalwBudgetRefusalV1, PalwBudgetVectorV1, PalwBudgetWriteV1,
+    },
     palw_fast_final600::{
         ConsensusTimeMs, EXEC_RELEASE_END_MS, FastFinalProfileV1, ORIGINAL_WINDOW_MS, PREPARED_CYCLES_AHEAD,
         offer::{self, JobOfferV1},
@@ -27,6 +30,7 @@ pub(super) const OFFER: &[u8] = b"FastJob/v1/offer/";
 const QUEUE: &[u8] = b"FastJob/v1/queue/";
 const COLLECT: &[u8] = b"FastJob/v1/collect/";
 const GLOBAL: &[u8] = b"FastJob/v1/global/";
+const ASSIGNED: &[u8] = b"FastJob/v1/independent-job/";
 const FUNDING: &[u8] = b"FastJob/v1/funding/";
 const PUBLIC_CONTRACT: &[u8] = b"FastJob/v1/public-minimal/";
 const ACTIVE: &[u8] = b"FastJob/v1/active/";
@@ -43,7 +47,7 @@ fn queue_key(lease: Hash64, sequence: u64) -> Vec<u8> {
     [QUEUE, lease.as_byte_slice(), &sequence.to_be_bytes()].concat()
 }
 fn fee_payer(key: &[u8]) -> Hash64 { kaspa_hashes::blake2b_512_address_payload(key) }
-fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
+pub(super) fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
     [FEE_LOCK, &borsh::to_vec(&input).expect("fixed outpoint")].concat()
 }
 
@@ -165,6 +169,26 @@ impl PalwChainStateV2 {
         Ok(stored)
     }
 
+    /// Shared by assignment, unsigned preflight, selected acceptance and replay.
+    /// For an independent intake only the one contractual sequence can win.
+    pub fn fast_job_window(&self, duty: &super::fast_cycle::FastCycleLeaseReceipt,
+        sequence: u64, clock: ConsensusTimeMs, blue: u64, daa: u64) -> io::Result<bool> {
+        let lease = &duty.lease;
+        if !lease.admits_sequence(sequence) || clock.0 >= lease.intake_cut(&duty.profile, sequence).map_err(invalid)? {
+            return Ok(false);
+        }
+        if !lease.independent() { return Ok(true); }
+        if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence(&duty.profile, clock).map_err(invalid)? != sequence
+            || daa >= lease.original_service_until_exclusive_daa { return Ok(false); }
+        let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else { return Ok(false); };
+        let refs = crate::palw_fast_final600::cycle::CyclePlanV1::independent(lease, sequence)
+            .and_then(|plan| plan.round_refs(lease, &duty.profile)).map_err(invalid)?;
+        Ok(ready.lease == duty.id() && ready.cycle_sequence == sequence
+            && ready.accepted.blue_score < blue && ready.accepted.daa_score <= daa
+            && ready.accepted.clock_ms <= clock.0
+            && ready.rounds.iter().zip(refs).all(|(q, r)| q.round == r.id()))
+    }
+
     pub fn fast_cycle_offer(&self, id: Hash64) -> io::Result<Option<AcceptedJobOfferV1>> {
         self.kernel_route.as_ref().map(|route| offer_from_route(route, id)).transpose().map(Option::flatten)
     }
@@ -172,6 +196,16 @@ impl PalwChainStateV2 {
         &self,
         terms: &crate::palw_fast_final600::CycleTermsV1,
     ) -> io::Result<Option<AcceptedJobOfferV1>> {
+        Ok(self.fast_cycle_offer_and_slot_for_terms(terms)?.map(|(offer, _)| offer))
+    }
+
+    /// Resolve both the immutable funding index and the actual frozen slot.
+    /// The round source is the signed lease anchor for independent rounds.
+    /// The later collection still owns the registration set and slot order.
+    fn fast_cycle_offer_and_slot_for_terms(
+        &self,
+        terms: &crate::palw_fast_final600::CycleTermsV1,
+    ) -> io::Result<Option<(AcceptedJobOfferV1, u64)>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(FUNDING, terms.funding_reservation)))) else {
             return Ok(None);
         };
@@ -187,14 +221,15 @@ impl PalwChainStateV2 {
             || row.offer.network != terms.network
             || row.offer.cycle_sequence != terms.cycle_sequence
             || row.offer.job.gc2.resource_envelope != terms.resource_envelope
-            || queue.source_anchor != terms.source_anchor
-            || queue.inner_offer_ids.binary_search(&id).is_err()
+            || (if lease.lease.independent() { lease.lease.source_anchor } else { queue.source_anchor }) != terms.source_anchor
             || lease.lease.role_assignment != terms.role_assignment
             || lease.lease.role_epoch != terms.role_epoch
         {
             return Err(invalid("signed execution terms change the original frozen job authority"));
         }
-        Ok(Some(row))
+        let slot = queue.inner_offer_ids.binary_search(&id).ok().and_then(|i| u64::try_from(i).ok())
+            .ok_or_else(|| invalid("funded offer has no frozen registration slot"))?;
+        Ok(Some((row, slot)))
     }
     pub fn fast_cycle_queue(&self, lease: Hash64, sequence: u64) -> io::Result<Option<FrozenCycleQueueV1>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, queue_key(lease, sequence)))) else {
@@ -280,7 +315,109 @@ pub fn verify_admission(
     Ok(proof)
 }
 
-/// Read-only native funding, Court capacity and exact initial-byte preflight for
+/// Only selected-ledger capacity holds are retryable on another pass.
+/// Invalid contracts, missing proofs and arithmetic faults remain errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimCapacityHold {
+    #[error("legacy Court marker held; wait for selected release")]
+    Legacy,
+    #[error("Court phases full: used={used} limit={limit} need=1; wait for selected release")]
+    Count { used: usize, limit: u16 },
+    #[error("{scope} shortage: compute={compute} transient={transient} verification={verification}; wait for selected release")]
+    Service { scope: &'static str, compute: u64, transient: u64, verification: u64 },
+    #[error("insufficient winner material stock: missing={bytes} bytes")]
+    Material { bytes: u128 },
+    #[error("original lease has no room for protected fault and terminal receipts: lease={lease} retained={retained} review={review}")]
+    Lease { lease: Hash64, retained: u64, review: u64 },
+    #[error("FastJob reward capacity unavailable: {reason}")]
+    Reward { reason: PalwBudgetRefusalV1 },
+    #[error("wait for the selected allocation epoch before quoting a FastJob reward")]
+    AllocationRoll,
+    #[error("review slots full: pending={pending} active={active} limit={limit}")]
+    Reviews { pending: u32, active: u32, limit: u32 },
+    #[error("independent Job cannot reach both review rounds before its original deadline")]
+    ReviewWindow,
+}
+
+impl ClaimCapacityHold {
+    pub fn into_error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::WouldBlock, self)
+    }
+}
+
+struct RewardReservation {
+    capital: u64,
+    claim: Hash64,
+    bond: PalwBondKeyV2,
+    model: Hash64,
+    daa: u64,
+    ask: PalwBudgetAskV1,
+    origin: PalwBudgetOriginV1,
+}
+
+impl RewardReservation {
+    fn new(row: &AcceptedJobOfferV1, offer: Hash64, capital: u64, ask: PalwBudgetAskV1) -> Option<Self> {
+        let quote = &row.offer.job.quote;
+        Some(Self {
+            capital,
+            claim: row.reward_reservation,
+            bond: quote.funding_bond,
+            model: quote.model,
+            daa: row.accepted.daa_score,
+            ask,
+            origin: PalwBudgetOriginV1::FastJobOffer {
+                expires_at: quote.deadline.checked_add(1)?,
+                offer,
+                source_anchor: row.offer.source_anchor,
+            },
+        })
+    }
+
+    fn reserve(
+        &self,
+        budget: &mut PalwBondBudgetStateV1,
+        policy: &PalwBondBudgetPolicyV1,
+        writes: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        if budget
+            .reserve_first_exec_v1(policy, self.capital, self.claim, self.bond, self.model, self.daa, self.ask, self.origin, writes)?
+            .is_some()
+        {
+            return Ok(budget.claim_row(&self.claim).expect("just reserved EXEC").reserved);
+        }
+        budget.reserve_claim_v1(policy, self.capital, self.claim, self.bond, Some(self.model), self.daa, self.ask, self.origin, writes)
+    }
+
+    fn preview(&self, budget: &PalwBondBudgetStateV1, mirror: &PalwBondBudgetMirrorV1) -> io::Result<()> {
+        if !mirror.active_at(self.daa) || mirror.policy.digest() != budget.header.policy_digest {
+            return Err(invalid("inactive or mismatched FastJob budget"));
+        }
+        // The selected parent cannot attest the next epoch's assignment or income.
+        if mirror.allocation_epoch_at(self.daa) != budget.header.allocation.map(|epoch| epoch.index) {
+            return Err(ClaimCapacityHold::AllocationRoll.into_error());
+        }
+        let grant = budget
+            .preview_fast_job_reward(self.bond, self.model, self.claim, |scratch| {
+                self.reserve(scratch, &mirror.policy, &mut Vec::new())
+            })
+            .map_err(|reason| {
+                use PalwBudgetRefusalV1::*;
+                match reason {
+                    Exhausted { .. } | OpenClaims | LiabilityExceedsCapital | UnsettledWeight | Burst { .. } => {
+                        ClaimCapacityHold::Reward { reason }.into_error()
+                    }
+                    _ => io::Error::new(io::ErrorKind::InvalidData, reason.to_string()),
+                }
+            })?;
+        if grant.reward_sompi != self.ask.reward_sompi {
+            let reason = PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward };
+            return Err(ClaimCapacityHold::Reward { reason }.into_error());
+        }
+        Ok(())
+    }
+}
+
+/// Read-only native funding, reward reservation, Court capacity and exact initial-byte preflight for
 /// one prospective Job at its exact selected source. This returns no admission
 /// token, reserves no funds and cannot prove a multi-Job or future horizon.
 pub fn preflight_unsigned(
@@ -296,8 +433,8 @@ pub fn preflight_unsigned(
     // Zero is a non-authoritative sizing sentinel for the not-yet-existing
     // accepting block. validate() and bind() cannot accept this projection.
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
-    let (row,_,_,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
-    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref())?;
+    let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)
+        .map_err(unsigned_hold)?;
     let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
     let policy=lease.profile.court;
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
@@ -305,7 +442,27 @@ pub fn preflight_unsigned(
     // No signature/admission receipt is synthesized and no capacity is reserved.
     let supply=params.palw_winner_service_capacity_at(point.daa_score)
         .ok_or_else(||invalid("missing actual native Court supply"))?;
-    super::court6h::check_job_capacity(state,point.daa_score,policy,supply).map_err(io::Error::other)
+    // Check count before sizing the book: a full phase table would
+    // otherwise fail free_phase() as an invalid row and stall the worker.
+    if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
+        return Err(hold.into_error());
+    }
+    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(unsigned_hold)?;
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(invalid("missing FastJob consensus bundle"));
+    };
+    let mirror = bundle.state.bond_budget().ok_or_else(|| invalid("missing FastJob budget policy"))?;
+    let budget = state.bond_budget().ok_or_else(|| invalid("missing selected FastJob budget"))?;
+    RewardReservation::new(&row, row.id(), capital, ask).ok_or_else(|| invalid("FastJob deadline overflow"))?.preview(budget, mirror)
+}
+
+// Only unsigned callers may skip a locally unavailable Job. A validator
+// must still reject it, never interpret a signed refusal as missing history.
+fn unsigned_hold(error: io::Error) -> io::Error {
+    match error.get_ref().and_then(|cause| cause.downcast_ref::<ClaimCapacityHold>()).copied() {
+        Some(hold) => hold.into_error(),
+        None => error,
+    }
 }
 
 fn project_offer(
@@ -317,6 +474,10 @@ fn project_offer(
     let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
     let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
+    let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
+    if !lease.review_window_possible(&body, point.daa_score)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ReviewWindow));
+    }
     let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
         let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
             .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
@@ -373,10 +534,8 @@ fn project_offer(
         }
         state.check_current_fast_job_target(&profile, given.target_snapshot)?;
     }
-    let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
+
     let clock = inclusion_clock(params, native, state, &profile)?;
-    let start = profile.cycle_start(body.cycle_sequence).map_err(invalid)?;
-    let preparation = lease.lease.phases.absolute(start).map_err(invalid)?[0];
     let current = profile.cycle_at(clock).ok_or_else(|| invalid("job queue precedes adopted origin"))?;
     let last = current.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| invalid("job lookahead overflow"))?;
     let input = body.original_fee.input;
@@ -391,7 +550,11 @@ fn project_offer(
         || lease.closed()
         || lease.lease.profile != profile.id()
         || !lease.lease.admits_sequence(body.cycle_sequence)
-        || clock.0 >= preparation
+        || !state.fast_job_window(&lease, body.cycle_sequence, clock, point.blue_score, point.daa_score)?
+        || (lease.lease.independent() && (!params.is_paid_devnet() || body.version != 2 || !global.is_empty()
+            || state.fast_vss_ready(body.lease, body.cycle_sequence)?.is_none_or(|ready|
+                !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score))
+            || route.aux.contains_key(&(TABLE, key(ASSIGNED, body.job.id())))))
         || body.cycle_sequence < current
         || body.cycle_sequence > last
         || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
@@ -404,7 +567,7 @@ fn project_offer(
         || state.bond(&PalwBondKeyV2(input)).is_some()
         || fee.amount < body.original_fee.maximum_fee
         || p2pkh_mldsa87_payload(&fee.script_public_key) != Some(payer)
-        || fee.is_coinbase && fee.block_daa_score.checked_add(params.coinbase_maturity()).is_none_or(|m| m > point.daa_score)
+        || fee.is_coinbase && fee.block_daa_score.checked_add(lease.original_fee_maturity(params)).is_none_or(|m| m > point.daa_score)
         || funding_coin.amount < funding.collateral
         || candidate_spends(&body.job.quote.funding_bond.0)
         || params.palw_post_final_policy_at(point.daa_score) != Some(body.job.post_final)
@@ -457,6 +620,11 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     if offer.review.is_none(){return Ok(())}
     let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
     let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
+    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
+    if duty.lease.independent() {
+        super::minimal_review_fee::ownership::check_free(state, offer)?;
+    }
+    super::minimal_review_fee::check_review_slots(state, Some(&duty))?;
     let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
     let mut total=initial_review;
     let mut add=|n:u64|->io::Result<()>{total=total.checked_add(n).ok_or_else(||invalid("Job initial stock overflow"))?;Ok(())};
@@ -469,6 +637,9 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     let id=row.id();
     add(frame(key(OFFER,id),borsh::object_length(row)?)?)?;
     let hash_bytes=borsh::object_length(&id)?;
+    if duty.lease.independent() {
+        add(frame(key(ASSIGNED,offer.job.id()),hash_bytes)?)?;
+    }
     if public_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
     for k in [collection::collect_key(offer.lease,offer.cycle_sequence,id),
         collection::global_offer_key(offer.profile,offer.cycle_sequence,id),key(FUNDING,row.reward_reservation),
@@ -519,6 +690,11 @@ pub(super) fn bind(
         || builder.state.last_point().is_none_or(|p| p.block != proof.expected_parent)
         || builder.state.fast_cycle_offer(id).map_err(|_| INVALID)?.is_some()
         || builder.state.fast_cycle_queue(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_some()
+        || !lease.review_window_possible(offer, point.daa_score).map_err(|_| INVALID)?
+        || (lease.lease.independent() && (!global.is_empty() || offer.version != 2
+            || !builder.state.fast_job_window(&lease,offer.cycle_sequence,ConsensusTimeMs(row.accepted_clock_ms),
+                point.blue_score,point.daa_score).map_err(|_| INVALID)?
+            || builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE,key(ASSIGNED,offer.job.id())))))
         || global.len() as u64 >= lease.profile.max_jobs_per_cycle
         || global.contains(&id)
         || global
@@ -540,25 +716,9 @@ pub(super) fn bind(
         _ => return Err(INVALID),
     }
     let policy = builder.params.bond_budget().ok_or(INVALID)?.policy.clone();
-    let origin = PalwBudgetOriginV1::FastJobOffer {
-        expires_at: offer.job.quote.deadline.checked_add(1).ok_or(INVALID)?,
-        offer: id,
-        source_anchor: offer.source_anchor,
-    };
+    let reservation = RewardReservation::new(row, id, proof.capital, proof.ask).ok_or(INVALID)?;
     let reserved = builder
-        .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| {
-            budget.reserve_claim_v1(
-                &policy,
-                proof.capital,
-                row.reward_reservation,
-                offer.job.quote.funding_bond,
-                Some(offer.job.quote.model),
-                point.daa_score,
-                proof.ask,
-                origin,
-                writes,
-            )
-        })?
+        .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, writes| reservation.reserve(budget, &policy, writes))?
         .ok_or(INVALID)?
         .map_err(|why| PalwStateV2Error::BondBudgetRefused(why.to_string()))?;
     if reserved.reward_sompi != row.reserved_reward_sompi {
@@ -567,6 +727,7 @@ pub(super) fn bind(
     if let Some(contract) = public_offer_contract(&builder.state, row).map_err(|_| INVALID)? {
         write(builder, offer.lease, key(PUBLIC_CONTRACT, id), Some(&contract))?;
     }
+    if lease.lease.independent() { write(builder,offer.lease,key(ASSIGNED,offer.job.id()),Some(&id))?; }
     write(builder, offer.lease, key(OFFER, id), Some(row))?;
     match (&offer.review, &proof.review_fee) {
         (None, None) => (),
@@ -689,7 +850,7 @@ pub(crate) fn scan_row<R: io::Read>(k: &[u8], reader: &mut NativeWireReaderV1<R>
     if let Some(shape) = funding::scan_row(k, reader)? {
         return Ok(shape);
     }
-    if [ACTIVE, PUBLIC_CONTRACT].iter().any(|&tag| k.strip_prefix(tag).is_some_and(|v| v.len() == 64)) {
+    if [ACTIVE, PUBLIC_CONTRACT, ASSIGNED].iter().any(|&tag| k.strip_prefix(tag).is_some_and(|v| v.len() == 64)) {
         return Hash64::scan_native_wire_v1(reader);
     }
     if k.strip_prefix(OFFER).is_some_and(|v| v.len() == 64) {
@@ -728,6 +889,7 @@ crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;expected_par
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 
 mod collection;
+mod intake;
 pub(in crate::palw_state_v2) use collection::freeze_due;
 mod validation;
 pub use validation::retained_bytes;
@@ -735,6 +897,113 @@ pub(super) use validation::{check_delta, finish_delta, validate_state};
 
 pub mod funding;
 pub mod execution;
+
+#[cfg(test)]
+mod reward_tests {
+    use super::*;
+    use crate::palw_bond_budget_v1::{
+        PalwHoldViewV1, first_exec, palw_bond_hold_shadow_bond_v1, palw_bond_hold_shadow_claim_v1,
+        palw_model_bond_allocation_estimate_v1,
+    };
+
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
+
+    fn fixture() -> (PalwBondBudgetMirrorV1, PalwBondBudgetStateV1, RewardReservation) {
+        let policy = crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1();
+        let allocation = palw_model_bond_allocation_estimate_v1();
+        let mut budget = PalwBondBudgetStateV1::new(0, &policy);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(h(100), 1));
+        budget.assign(&allocation, bond, &[(h(1), 7000)], 1, 14000, 0, |_| true, &mut vec![]).unwrap();
+        budget.roll_epoch_v3(&allocation, 2, 1440, |_| (14000, true), &Default::default(), |_, a| a, &mut vec![]);
+        let mirror = PalwBondBudgetMirrorV1 { from_daa: 0, policy, allocation: Some((0, allocation)) };
+        let request = RewardReservation {
+            capital: crate::constants::MAX_SOMPI,
+            claim: h(21),
+            bond,
+            model: h(1),
+            daa: 1441,
+            ask: PalwBudgetAskV1 { reward_sompi: 5, liability_sompi: 20, ..Default::default() },
+            origin: PalwBudgetOriginV1::FastJobOffer { expires_at: 2500, offer: h(42), source_anchor: h(13) },
+        };
+        (mirror, budget, request)
+    }
+
+    fn hold(result: io::Result<()>) -> ClaimCapacityHold {
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        *err.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>().unwrap()
+    }
+
+    #[test]
+    fn unsigned_fast_job_requires_full_ordinary_grant_and_current_epoch() {
+        let (mirror, mut budget, mut request) = fixture();
+        budget.accrue(4, &mut vec![]);
+        let before = budget.clone();
+        assert_eq!(budget.model_available(&request.model), 4);
+        assert_eq!(
+            hold(request.preview(&budget, &mirror)),
+            ClaimCapacityHold::Reward { reason: PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward } }
+        );
+        assert_eq!(budget, before);
+        budget.accrue(1, &mut vec![]);
+        let funded = budget.clone();
+        request.daa = 2160;
+        assert_eq!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::AllocationRoll);
+        request.daa = 2159;
+        request.preview(&budget, &mirror).unwrap();
+        let expired = RewardReservation {
+            origin: PalwBudgetOriginV1::FastJobOffer { expires_at: request.daa, offer: h(42), source_anchor: h(13) },
+            ..request
+        };
+        assert_eq!(expired.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(budget, funded);
+        request.reserve(&mut budget, &mirror.policy, &mut vec![]).unwrap();
+        assert_eq!(budget.claim_row(&request.claim).unwrap().model, Some((request.model, 2)));
+        assert_eq!(budget.model_available(&request.model), 0);
+        assert_eq!(request.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn unsigned_fast_job_previews_first_exec_once_without_spending_or_lending_it() {
+        let (mirror, mut budget, mut request) = fixture();
+        first_exec::prefunded_listing_for_test(&mut budget, h(8), 5);
+        let before = budget.clone();
+        assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
+        request.model = h(8);
+        request.preview(&budget, &mirror).unwrap();
+        request.preview(&budget, &mirror).unwrap();
+        assert_eq!(budget, before);
+        request.reserve(&mut budget, &mirror.policy, &mut vec![]).unwrap();
+        assert_eq!(budget.claim_row(&request.claim).unwrap().model, Some((request.model, u64::MAX)));
+        request.claim = h(22);
+        let spent = budget.clone();
+        assert!(matches!(hold(request.preview(&budget, &mirror)), ClaimCapacityHold::Reward { .. }));
+        assert_eq!(budget, spent);
+    }
+
+    #[test]
+    fn unsigned_fast_job_checks_first_exec_liability_and_shadow_conflicts() {
+        let (mirror, mut budget, mut request) = fixture();
+        request.model = h(8);
+        first_exec::prefunded_listing_for_test(&mut budget, request.model, 5);
+        let liability = palw_bond_hold_shadow_bond_v1(PalwHoldViewV1::Liability, &request.bond);
+        budget.bonds.entry(liability).or_default().open_liability_sompi = u128::from(request.capital);
+        assert_eq!(
+            hold(request.preview(&budget, &mirror)),
+            ClaimCapacityHold::Reward { reason: PalwBudgetRefusalV1::LiabilityExceedsCapital }
+        );
+        budget.bonds.remove(&liability);
+        let mut accepted = budget.clone();
+        request.reserve(&mut accepted, &mirror.policy, &mut vec![]).unwrap();
+        let shadow = palw_bond_hold_shadow_claim_v1(PalwHoldViewV1::Burst, &request.claim);
+        budget.claims.insert(shadow, accepted.claims[&shadow]);
+        let before = budget.clone();
+        assert_eq!(request.preview(&budget, &mirror).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(budget, before);
+    }
+}
 
 #[cfg(test)]
 mod payer_tests {

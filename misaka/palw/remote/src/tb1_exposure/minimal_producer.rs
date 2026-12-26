@@ -151,8 +151,11 @@ impl Running {
     }
 
     fn start(&mut self, scope: Hash64, work: ProducerWorkV1, model: PathBuf, root: PathBuf, cap: u64,
-             writer: std::fs::File) -> io::Result<()> {
+             writer: std::fs::File, poll_started: std::time::Instant, resuming: bool) -> io::Result<()> {
         let observation = super::runtime_events::producer(&work);
+        observation.event("original_worker_admitted", None,
+            serde_json::json!({"resuming":resuming,"local_admission_ns":poll_started.elapsed().as_nanos().to_string()}),
+            concat!(file!(), "::Running::start"));
         self.job = Some(std::thread::Builder::new().name("palw-natural-original".into()).spawn(move || {
             // Keep exclusive ownership of this root through durable numerical publication.
             let _writer = writer;
@@ -184,20 +187,41 @@ pub fn poll_selected_original(
 pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
     poll_inner(native,params,tip,root,|_, _| Ok(Some(offer)),None::<fn(u64)->io::Result<bool>>)
 }
+// Separate numerical work (safe to resume) from the first irreversible
+// signing call. The existing per-authority writer lock covers both files.
+fn signing_status(root: &Path, scope: Hash64, binding: Hash64, completed: bool) -> io::Result<String> {
+    let name = format!("minimal-original-{scope}.signing");
+    if let Some(bytes) = optional_file(&root.join(&name), 64)? {
+        if !completed || bytes.as_slice() != binding.as_byte_slice() {
+            return Err(invalid("SigningStateUncertain: reconcile Original signing intent with the retained outcome"));
+        }
+    }
+    // Complete pre-marker outcomes still use the original binding checks.
+    Ok(name)
+}
+
+fn original_open(daa: u64, policy: &Terms, deadline: u64) -> io::Result<()> {
+    if !(policy.not_before_daa..policy.expires_exclusive_daa.min(deadline)).contains(&daa) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "Original deadline closed; retain duty and outcome"));
+    }
+    Ok(())
+}
+
 fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     select:impl FnOnce(&[u8], &[Job])->io::Result<Option<Hash64>>,
     admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
+    let poll_started = std::time::Instant::now();
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
     let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
     let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
     let Some(offer) = select(keys[0].verification_key.as_slice(), &cfg.jobs)? else { return Ok(None) };
-    let dynamic;
-    let job=if let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer){job}else{
-        dynamic=template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?;
-        let Some(job)=dynamic.as_ref() else{return Ok(None)};job
-    };
+    let fixed = cfg.jobs.iter().find(|j| j.offer == offer);
+    let dynamic = if fixed.is_none() {
+        template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?
+    } else { None };
+    let Some(job) = fixed.or_else(|| dynamic.as_ref().map(|selected| &selected.job)) else { return Ok(None) };
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
     if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
         return Err(invalid("production keys differ from original Job and producer Bond"))
@@ -236,12 +260,35 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         None => false,
     };
     let output_name=format!("minimal-original-{scope}.outcome");
+    let original_deadline = registration.deadline_exclusive_daa;
+    let check_open = || {
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+        let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+        original_open(daa.max(native.get_virtual_daa_score()).max(candidate), &auth.terms, original_deadline)
+    };
     if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
         let prior:Outcome=borsh::from_slice(&bytes)?;
         if !resuming || prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
+        signing_status(root, scope, binding, prior.packet.is_some())?;
+        if let Some(packet) = &prior.packet {
+            if packet.offer != offer || packet.registration != registration_id
+                || packet.lease != work.offer.offer.lease || packet.deadline_exclusive != registration.deadline_exclusive_daa
+                || packet.original_fee_input != work.offer.offer.original_fee.input
+                || packet.original_fee_payer != work.offer.offer.original_fee.payer_key
+                || packet.original_fee_maximum != work.offer.offer.original_fee.maximum_fee
+                || packet.response_inputs != funding.inputs || packet.payloads.len() != 4
+                || !registration.ticket_qualifies(&prior.ticket).map_err(invalid)? {
+                return Err(invalid("SigningStateUncertain: retained Original no longer matches its duty"));
+            }
+            check_open()?;
+        }
         return Ok(prior.packet)
     }
+    let signing = signing_status(root, scope, binding, false)?;
+    check_open()?;
     let Some(admit) = admit else { return Ok(None) };
+    template::check_new_sources(root, authority, &cfg.jobs, job, dynamic.as_ref(),
+        work.offer.offer.original_fee.input, work.offer.offer.review.as_ref().map(|r| r.fee_input))?;
     let numeric_name = format!("minimal-original-{scope}.numerical");
     let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
         if !resuming {
@@ -276,7 +323,7 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
             reserve(root, authority, &auth.terms, &duty)?;
             retain_once(root, &started, binding.as_byte_slice())?;
         }
-        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer)?;
+        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer, poll_started, resuming)?;
         return Ok(None);
     };
     // Reopen current native bindings after every potentially long replay.
@@ -290,12 +337,19 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:None})?)?;
         return Ok(None)
     }
+    let observation = super::runtime_events::producer(&work);
+    check_open()?;
+    retain_once(root, &signing, binding.as_byte_slice())?;
+    check_open()?;
+    let phase = observation.begin("original_sign_started", "original_sign_finished", concat!(file!(), "::poll_inner"));
     let packet=execution::sign(&work,&numeric,&job.prompt,&keys,terms,funding,supplier_actor)?;
     if packet.registration!=registration_id||borsh::to_vec(&packet)?.len()>duty.signed_bytes as usize{
         return Err(invalid("Original packet exceeds finite signing authority"))
     }
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+    // Preserve the exact signed result even if the view changed while signing.
     retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:Some(packet.clone())})?)?;
+    phase.finish("ok", Some(packet.claim), None);
+    check_open()?;
     Ok(Some(packet))
 }
 
@@ -323,7 +377,27 @@ mod tests{
         assert!(slot.idle().is_err());
         assert!(slot.idle().unwrap());
     }
-    fn terms()->Terms{
+    #[test]
+    fn original_expiry_and_interrupted_signing_keep_the_same_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let t = terms();
+        let path = signing_status(root.path(), h(1), h(2), false).unwrap();
+        original_open(49, &t, 50).unwrap();
+        retain_once(root.path(), &path, h(2).as_byte_slice()).unwrap();
+        assert!(signing_status(root.path(), h(1), h(2), false).is_err());
+        assert!(signing_status(root.path(), h(1), h(3), true).is_err());
+        for daa in [50, 51, 100] {
+            assert_eq!(original_open(daa, &t, 50).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert!(original_open(100, &t, 120).is_err());
+        // Reorg may reopen the window but never a second signature.
+        original_open(49, &t, 50).unwrap();
+        assert!(signing_status(root.path(), h(1), h(2), false).is_err());
+        assert_eq!(signing_status(root.path(), h(1), h(2), true).unwrap(), path);
+        assert_eq!(std::fs::read(root.path().join(path)).unwrap(), h(2).as_byte_slice());
+    }
+    pub(super) fn terms()->Terms{
         let h=Hash64::from_u64_word;
         Terms{version:2,genesis:h(1),profile:h(2),params:Default::default(),schedule:Default::default(),configuration:h(3),
             owner:h(4),producer:h(5),supplier:h(6),not_before_daa:1,expires_exclusive_daa:100,maximum_jobs:2,

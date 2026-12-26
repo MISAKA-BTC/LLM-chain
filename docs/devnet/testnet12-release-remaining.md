@@ -2,6 +2,94 @@
 
 以下は公開準備時の作業記録です。参加者向けの配布物・起動設定は[ノードの起動ガイド](../getting-started/run-node.md)、その後の発効は[リリース履歴](../operations/releases/release-notes-pending.md)を参照してください。
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](../maintenance/testnet12-palw-sessions-1218.md#award368)　即時受賞の時計は停止、分離契約は公開未発効。MAD2と別に追跡。
+
+[12月18日 23:17 JST　旧Panel報酬と担保](../maintenance/testnet12-palw-sessions-1218.md#income367)　旧契約の成熟、実支払と出金保留解消を追跡。期限変更なし。
+
+[12月18日 23:04 JST　1.7Bの配賦と担保](../maintenance/testnet12-palw-sessions-1218.md#owner366)　[配賦後の確認手順](../maintenance/testnet12-mad2-first-1217.md#owner366)を追加。採掘・決済と保留解消は未実証。
+
+[12月18日 22:57 JST　Linux配布記録の検査](../maintenance/testnet12-palw-sessions-1218.md#receipt365)　[配布条件](../maintenance/testnet12-mad2-first-1217.md#artifacts343)を更新。完成後の照合と4台比較が残る。
+
+[12月18日 22:50 JST　MAD2の署名前検査](../maintenance/testnet12-palw-sessions-1218.md#room364)　[初回登録の競合検査](../maintenance/testnet12-mad2-first-1217.md#room364)を追加。発効時の再照合と4台の受理確認が残る。
+
+[12月18日 22:41 JST　TB1初回復旧の取引競合](../maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[復旧証明書](../maintenance/testnet12-palw-sessions-1218.md#preview362)と鍵4件の処理枠を再計算。競合修正の公開実証と実日程は未了。
+
+[12月18日 22:28 JST　TB1の未署名復旧案](../maintenance/testnet12-palw-sessions-1218.md#preview362)　[通常版の履歴](../maintenance/testnet12-palw-sessions-1218.md#successor361)と今後の実日程を区別する。未署名の試算だけでは復旧・採掘を開始できない。
+
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](../maintenance/testnet12-palw-sessions-1218.md#successor361)　[受付枠の比較](../maintenance/testnet12-palw-sessions-1218.md#room317)を延長。実日程と受賞、4台の収録・交代は未実証。
+
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](../maintenance/testnet12-palw-sessions-1218.md#channels360)　既存の紐付けによる変更出力のみ実測。登録・提案の実収録後にそれぞれの変更出力を再照合する。
+
+[12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](../maintenance/testnet12-palw-sessions-1218.md#resolve359)　子の記録は送信前に作られる。提案・投票の公開実証とその後の実効認可を引き続き確認する。
+
+[12月18日 21:56 JST　初回提案と署名依頼の保全](../maintenance/testnet12-palw-sessions-1218.md#terms358)　提案の条件と費用依頼の復旧を隔離環境で検査。初回登録、提案、正規投票、実効認可の実証は残る。
+
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](../maintenance/testnet12-palw-sessions-1218.md#receipts357)　登録後の全件照会を隔離検査。4台での実収録、投票、採掘認可は未確認。
+
+[12月18日 21:42 JST　初回登録前の照会](../maintenance/testnet12-palw-sessions-1218.md#inputs356)　旧版での測定を記録。初回委員登録とモデル別の実効認可は引き続き公開4台で確認する。
+
+[12月18日 21:35 JST　初回登録の接続準備](../maintenance/testnet12-palw-sessions-1218.md#once355)　登録に必要な10操作の事前接続を模擬検査。初回登録、採択・発効、各モデルの採掘認可を実機で確認する。
+
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](../maintenance/testnet12-palw-sessions-1218.md#rollout354)　[反復照合](../maintenance/testnet12-mad2-first-1217.md#service354)の実4台での実測、発効・登録・全モデルの認可は未実施。
+
+[12月18日 21:18 JST　初回登録前の照合](../maintenance/testnet12-palw-sessions-1218.md#recheck353)　[初回登録前の照合](../maintenance/testnet12-mad2-first-1217.md#recheck353)を短縮。実4台での発効・委員登録は未実施。
+
+[12月18日 21:11 JST　停止中の設定反映](../maintenance/testnet12-palw-sessions-1218.md#install352)　[起動設定](../maintenance/testnet12-mad2-first-1217.md#install352)は4台ともメモリ上で検査済み。実機への反映、発効、登録とモデル投票は未了。
+
+[12月18日 21:07 JST　停止保存後の検査](../maintenance/testnet12-palw-sessions-1218.md#stopped351)　[停止後の照合](../maintenance/testnet12-mad2-first-1217.md#stopped351)は旧保存DB2台で予行済み。新規4台の切替と初回発効は未実施。
+
+[12月18日 20:53 JST　切替記録の復元](../maintenance/testnet12-palw-sessions-1218.md#capture350)　[4台の切替記録](../maintenance/testnet12-mad2-first-1217.md#capture350)は模擬環境で復元済み。実機での保存・停止と初回発効は未実施。
+
+[12月18日　切替直前の資産確認](../maintenance/testnet12-palw-sessions-1218.md#funds349)　[実際の切替前の支払い元確認](../maintenance/testnet12-mad2-first-1217.md#native347)に4台の復帰が必要。
+
+[12月18日 20:37 JST　起動検査の短縮](../maintenance/testnet12-palw-sessions-1218.md#native348)　[VPS 3台での予行](../maintenance/testnet12-mad2-first-1217.md#native347)は同じ親で完了。配布と4席の実登録は未実施。
+
+[12月18日　初回設定のVPS検査](../maintenance/testnet12-palw-sessions-1218.md#native347)　[3台の予行](../maintenance/testnet12-mad2-first-1217.md#native347)完了。4台の停止保存と初回発効は未了。
+
+[12月18日 20:20 JST　初回発効候補の観測](../maintenance/testnet12-palw-sessions-1218.md#window346)　[通過候補](../maintenance/testnet12-mad2-first-1217.md#window346)の条件を稼働3台で確認。統合版4台の設定照合・実切替・初回登録を追跡する。
+
+[12月18日 20:11 JST　監視設定と7モデルの照合](../maintenance/testnet12-palw-sessions-1218.md#watch345)　[監視引き継ぎ](../maintenance/testnet12-mad2-first-1217.md#watch345)の模擬試験済み。公開4台の統合版への移行、登録、投票、モデルごとの認可を追跡。
+
+[12月18日 20:05 JST　CLI検査前後の資産照合](../maintenance/testnet12-palw-sessions-1218.md#balances344)　通常版3台の追跡資産を照合。残る[新旧比較と配布](../maintenance/testnet12-mad2-first-1217.md#balances344)は4台復帰後。
+
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](../maintenance/testnet12-palw-sessions-1218.md#artifacts343)　[配布と再検査](../maintenance/testnet12-mad2-first-1217.md#artifacts343)の準備済み。統合版の実機検査・登録・認可が残る。
+
+[12月18日 19:50 JST　4席の呼び出しと投票手順](../maintenance/testnet12-palw-sessions-1218.md#transport342)　初回モデル提案と投票の接続は隔離確認済み。統合版での4台復帰、実登録、投票、採掘認可を追跡する。
+
+[12月18日 19:39 JST　初回登録と提案の手数料照合](../maintenance/testnet12-palw-sessions-1218.md#index340)　既存の1.7B紐付けと提案原資を3台で確認。提案・開示・集約票の新規取引は未発行。
+
+[12月18日 19:29 JST　4席の同意と初回登録依頼](../maintenance/testnet12-palw-sessions-1218.md#enroll338)　4席の審査・同意と初回登録依頼の接続は隔離試験済み。公開4台での登録受理と実投票は未確認。
+
+[12月18日 19:24 JST　初回署名後の復旧](../maintenance/testnet12-palw-sessions-1218.md#resume337)　初回署名後の予約復旧は隔離試験済み。実機での新任期発効、初回登録とモデル投票は未実施。
+
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](../maintenance/testnet12-palw-sessions-1218.md#fees336)　未使用の登録・同意入力2件が成熟済み。統合版の同一台帳での実機比較、初回登録、認可は未実証。
+
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](../maintenance/testnet12-palw-sessions-1218.md#inbox335)　Linux327件成功、統合版作成中。初回登録、実投票、採掘認可、公開有償Claimは未実証。
+
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](../maintenance/testnet12-palw-sessions-1218.md#cutover334)　通常版の停止保存と再照合の模擬試験が完了。統合版の実機移行と4台一致は未確認。
+
+[12月18日 18:50 JST　初回配賦の受理確認](../maintenance/testnet12-palw-sessions-1218.md#receipt333)　初回配賦の送信と受理確認を模擬検査。公開4台での配賦・有償Job・Claimは未実証。
+
+[12月18日 18:38 JST　Linux回帰](../maintenance/testnet12-palw-sessions-1218.md#coverage332)　Linux回帰295/327件に合格。リモート採掘32件と配布バイナリ、実履歴での復帰が残る。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
+
+[12月18日 18:35 JST　初回配賦の記録と復旧](../maintenance/testnet12-palw-sessions-1218.md#assignment331)　配賦の署名依頼と応答消失の模擬試験が成功。統合版での実取引の準備・受理・実効化は未検証。
+
+[12月18日 18:21 JST　1.7Bの登録者担保と配賦](../maintenance/testnet12-palw-sessions-1218.md#producer329)　1.7B配賦の手数料見積は上限287,337 sompi。委員未登録、市場未成立。配賦用取引は未作成。
+
+**12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](../maintenance/testnet12-palw-sessions-1218.md#model328)。1.7Bの署名済み取引を受け渡す運用処理を追加。公開の委員登録・提案・集約票の受理から採掘までは未実証。
+
+**12月18日 17:58 JST**　[初回登録の受け渡しと復旧](../maintenance/testnet12-palw-sessions-1218.md#dispatch327)。初回登録の受信先準備済み。公開登録、3席の賛成決定と採掘認可、通常採掘は未実証。
+
+**12月18日 17:46 JST**　[初回委員の任期と決定後の4台照合](../maintenance/testnet12-palw-sessions-1218.md#decision326)。委員未登録、認可0/7。公開4台の初回登録、提案・開示、集約票の受理、採掘認可と資本配賦を順に確認する。
+
+**12月18日 17:36 JST**　[1.7Bの提案・開示・集約票の費用と紐付け受理の確認](../maintenance/testnet12-palw-sessions-1218.md#fees325)。委員未登録、公開投票0件、採掘認可0/7。統合版で公開4台を確認し、登録後に提案と投票を実証する。
+
+**12月18日 17:21 JST**　[4台に1.7Bの投票資料を配置、隔離鍵の3席全4通りを検証](../maintenance/testnet12-palw-sessions-1218.md#ballots324)。Linux型検査成功、回帰用ビルド中。公開稼働3台で選択DAA 31,913一致。MAD2未登録、投票0件、採掘認可0/7。
+
+**12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](../maintenance/testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。
+
+**12月18日 16:52 JST**　[4台の初回切替予行とLinux統合版の開始](../maintenance/testnet12-palw-sessions-1218.md#build322)。seat5停止中。稼働3台の選択DAA 31,902、MAD2未登録、認可0/7。実署名・配備・投票は未了。別DBのRC2で初期同期中の停止時に異常終了。
+
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](../maintenance/testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
 
 **12月18日 16:03 JST**　[参加用Linux RC2を公開](../maintenance/testnet12-palw-sessions-1218.md#main320)。main 8924d9f1a2、配布元 26398fcac8。7件の取得・照合と2台への接続を確認。初期同期は検証中。公開4台は7ad4e4638、DAA 31,883一致、採掘認可0/7。

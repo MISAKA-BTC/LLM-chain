@@ -4,6 +4,334 @@
 
 **12月20日 文書整理**　ルート直下とコンポーネントを含む全Markdownを[用途別一覧](docs/maintenance/markdown-inventory.md)でたどれること、公開参加手順が現行配布版を指すこと、文書検査でRFC・ADR各20本とdocs内参照が通ることを完了条件とする。
 
+[LLMarket-T12-AUTONOMY-P0](GOAL_T12_AUTONOMY.md) は [Agent Graph](AGENT_GRAPH.md) の13項目で個別に判定する。以下の初回公開条件の達成だけでは自律運転を完了としない。
+
+[隔離検証結果と阻害条件](docs/maintenance/t12-autonomy-review.md)。2026-12-25の候補 cada652405 は空ブロックでの8台の枝交代と4台再起動まで確認。保存済み旧RC3のDAA 33,501で認可3/7を再照合。空き容量を回復し、有償試行paid01は隔離第3世代まで進行。前任結果の遅延でROLE確定のBlue下限に届かず停止。公開未配備。12月26日23時 JST の公開Finalを目標に、新規隔離会期の事前検査と再試験を優先する。
+
+## P0　G14完全再実行・Final成立で公開（2026-12-25）
+
+2026-12-26　[初回有償Jobの隔離実証](docs/maintenance/t12-first-final-20261226.md)。後続Job・世代交代を待たずに、8台で同一ClaimのG14とFinalを確認。保存点から対象工程まで独立に再照合できる。公開4台のFinalと自律運転全体は未達。
+
+公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)に従う。
+
+12月20日 [Mainnet必須機能の統合表](docs/maintenance/testnet12-mainnet-integration.md)。公開Testnet12で初回配賦DAA 33,520の両枠予約と最初の有償Finalを優先し、後続の経済・市場・認証を同じ網で実証する。両更新とも未配備。
+
+[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い104件を照合。Blue 1,644でDAA 821となりROLE確定条件を満たさず停止。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
+
+[公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証し、4台で初回復旧と4席の鍵登録を確認。全候補の費用・継続委任と8台の同期、第1世代の共同Readyを照合済み。署名状態不明の4入力は予約を保持。公開Finalと無人6世代は未達。
+
+[TB1継続運転](docs/maintenance/parallel-1220.md) は `86432780fb` の6世代無人・第7世代準備を適用。旧隔離版で第2世代の共同Readyまで確認。新候補の実走、公開条件採択と公開4台の実証は未完了。
+
+## 2026-12-20 Testnet12 次回通常Fenceの統合
+
+[引き継ぎ指示書](docs/maintenance/tb1-next-fence-1220.md)に従い、TB1担当が統合と公開検証を一元管理する。TB1側 `ed4862d6d4` と市場側 `e01efdd7d7`（実装 `d1d60494bb`）が統合元。EVMのPQ移行だけを除外し、既存EVM署名・残高・nonce・入出金を維持する。UTXO、市場、独立したネイティブAccountの対象署名は含める。Mainnet発効は対象外。
+
+同じ通常FenceにTB1復旧・ROLE世代交代、MAD2・全7モデルの認可、初回配賦保護、低活動時の成熟・拘束回復、上場15合意分×40回・10合意時間後の連続板、市場高速化8項目、MDC-24、旧DB移行、Pruned／Archival同期と再編復元を含める。旧債務・原期限・定足数・支出journalを保護する。独立したMAD2初回発効点は流用しない。公開規則の採択、資産・互換性・回帰検査と隔離実証後に候補を固定し、Linux配布版を一括作成。公開4台の同期・切替準備を確認し、正規selected DAA＋100を基準に発効前後を照合する。現時点で発効点未設定、公開配備・公開初回復旧署名なし。
+
+## 2026-12-20 Mainnet初回公開
+
+[隔離v6の起動前検査](docs/maintenance/listing-clob-1220.md#capacity)と[実行記録](docs/evidence/palw/mainnet-v6-capacity-1220.json)。`3b397f4cab` のmarket-capacityと `3083a80eaa` の検査器。Rust 3件合格、合成設定18件で成功3・想定どおりの拒否15。64注文・MDCありの上限で署名128回、変更4,888キー。実採用親への適用と本番性能は未実証。
+
+[隔離v6の上場と連続板の履歴照合](docs/maintenance/listing-clob-1220.md#stage-audit)。`1925243d61` は指定注文の予約、予想価格・数量、返却、後続の約定から判明する優先順違反を検査。Python回帰201件合格。既存の第40回出力と合成観測を使用。実注文の4台間照合は未実証。
+
+[口座登録・交代の通常入口と検査手順](docs/maintenance/mainnet-initial-1220.md#account-carrier)と[結果](docs/evidence/palw/mainnet-account-1220.json)。本体 `cad21c2d1f`、検査 `91d667e0af`。隔離4台で発効前の旧版DBを再開、選択枝・資金が一致。合成支払入力での登録・交代と復元を含むRust 2件、Python 195件合格。発効済み口座の送信・選択、通常支出と復旧は未実証。
+
+[上場15分×40回からの連続板](docs/maintenance/listing-clob-1220.md#priority)の価格・時間優先の照合を強化。4台の観測器 `c40199e0cb` は同値の逆順、優先注文の飛ばし、部分約定後の不正な再約定を検出。Python 193件合格。実注文の4台一致・同時推論は未実証。
+
+[隔離Falcon設定と手順](docs/maintenance/mainnet-initial-1220.md#falcon-trial)と[結果](docs/evidence/palw/mainnet-falcon-1220.json)。Mac隔離ビルド `15845020c1` 終了0。新規devnet-1の4台で発効前のCLI・親状態・初期資金9出力がDB再開前後で一致。`f9301ccf6d` で正常4件と拒否10件、`3e0a8b96bb` で登録・交代・復旧のオフライン署名を確認。次は口座登録の資金付き送信と発効後の取引・独立復旧。公開配備・Fenceは実施していない。
+
+[連続板の売却可能量と内部購入単価](docs/maintenance/listing-clob-1220.md#depth)。`68d083d3e2` の合成試算で30ロット中12ロットの部分約定と、同量の買いが5件に分かれ対向上限4件で全体拒否となる場合を区別。4台の観測を入力するCLIを含めPython 189件合格。実需、発効後の実売買と同時負荷は未実証。
+
+[初回配賦・4台のDB再開](docs/maintenance/mainnet-initial-1220.md#four-reopen)と[検査記録](docs/evidence/palw/mainnet-four-1220.json)。Rust `951c0da491`、上場・連続板の履歴照合 `49060a24ba`、隔離起動器 `d1973928cc`。core 207件、旧台帳移行とMDC長期各1件、Python 185件合格。隔離4台で別Genesisの2回ともArchivalとPrunedのDB再開前後に親状態・初期資金9出力が一致。容量監視でCargo終了−2のため、署名とcommitを確認した実行物を診断に限定した。配賦と市場は未発効。実売買・有償Job・長期同期・配布版は未合格。
+
+[上場清算・返金・MDC計上](docs/maintenance/listing-clob-1220.md#v6-pay)と[再現記録](docs/evidence/palw/mainnet-v6-settlement-1220.json)。Rust `7496b937f3`、照合器 `07af05155b`。第40回の清算、返金100・売却代金9,025 sompiのキュー消費、Burn 975からCredit 780、次の120秒で追加予算1、巻戻しと再適用を確認。連続板復元時の両側手数料内訳と順位を検査。容量監視でリンク後にCargo中断、同一試験実行物の直接実行206件、旧DAA 22933移行とMDC 60日各1件、Python 181件合格。4台のRPC・Coinbase・UTXOは模擬。実ノードでの支払い、追加発行、両同期と公開発効は未達。
+
+[隔離v6の実装・検査](docs/maintenance/listing-clob-1220.md#v6)と[コマンド・ログ指紋](docs/evidence/palw/mainnet-v6-checks-1220.json)。Rust `3eaa4ff311`、照会器 `53a6e26b2b`。BFT新設市場の第40回清算・予約解放・空板への移行、取消優先と価格・時間優先、復元、最適化8項目を対象に検査。core 206件、MDC長期と旧台帳移行各1件、CLI 45件、EVM 2件、Python 172件と型検査が合格。64注文の合成負荷で清算p99 5.7685→0.4880 ms、連続板照合0.2010→0.1755 ms。連続板DBは0.2625→0.7463 ms。乱数欠落時の750秒受付終了を使用。認証済み乱数、既存市場の明示移行、実推論、実ノード4台・両同期の確認は未達。公開配備・発効は行わない。
+
+[現行の市場計画](docs/maintenance/listing-clob-1220.md)を `dc61764c97` に更新。市場ごとに上場15分×40回から価格・時間優先の連続板へ移行する。最適化8項目は両段階で必須。以下の6分版の数値は旧契約の記録に限定する。
+
+[隔離v5の実装・再現手順と実測](docs/maintenance/mainnet-market-1220.md#mdc-rolling)。Rust `4cb13cbe74` と照会器 `df5579fc6a`。MDC-24の累計件数制限を世代管理・時刻別集計へ変更。core 201件、旧台帳移行、型検査とPython 164件合格。市場の清算p99は6.180 → 0.628 ms。4台照会は模擬。実モデル併走・実ノード・発効は未達。
+
+[候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
+
+[旧6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は旧版の検査記録。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
+
+[LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
+
+## 2026-12-20 公開Testnet12のTB1
+
+12月20日 [隔離v4の支払元分離](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)。新規委任の席別原資と共同搬送原資を分離。旧台帳Blue 741は上限3件、模擬分離後12件、2席の再編後6件。運用197件合格。新規隔離4台で分割4件受理。Blue 92で再起動後にHolder 4席と69出力を照合。Blue 293・DAA 146で初回復旧、4鍵登録、計9件の会計を4台照合。Blue 628で共同Ready成立。共同用の不確定予約1件を保全、ROLE Ready支払い上限12件。隔離台帳のBlue 878でROLE Ready 16件と4台の定足数成立を確認。隔離版 `7a95936a64` でBlue 902・DAA 450のROLE freezeを4台で確認。支払いは1件、250,000 sompi。Blue 908・DAA 453で短期freezeを1件収録。統合版 `9c6c51e718` で隔離4台を再起動。Blue 909でrelease、910でROLE publicationと後継日程導出を確認。Blue 912で後継鍵2/4。追加4台をIBDし、Blue 922で4/4、923で前任認証を8台で確認。旧候補が残るためef4193a1c6で選択枝の検査を追加。後継開始と無人4世代は未達。公開署名・配備なし。
+
+12月20日 [ROLE入口の支払元検査](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-role-bound-1220.json)。隔離4台はBlue 741・DAA 370で正常停止。3席の予約により3ディーラーへのReadyは最大3/必要9件。`721ebd4ad5` は原資上限と短期freeze重複候補の検査を追加。原本保全、4世代と公開署名は未達。
+
+12月20日 [共同Readyの候補選別検査](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-producer-1220.json)。`fded1ab5af` の隔離4台でBlue 627・629・630の追加支払い候補は計0/36。`fb11a5c381` で再編の受理履歴を照合。支払済み役務の復元と無人4世代は未達。配布・公開署名保留。 同じ隔離版の再接続で3台が各333・334・338本文をIBDし、4台一致。合流後は支払い1件・役務未成立が再現。
+
+12月20日 [再編後の追加支払い保留](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-joint-fee-guard-1220.json)。`c4c5718ef9` はHolderの署名前・送信前検査を追加。単体3件と型検査を確認。4台の実動と支払済み役務の回復は未達。公開保留。
+
+[隔離4台の共同Readyと再編](docs/maintenance/tb1-generation-1220.md)。第1世代でPANEL・EXEC各16件と共同Readyが成立。再編後の合流で支払い1件に対し役務受理なし。P0未解決。無人4世代・公開初回復旧は未達。
+
+[隔離初回受理](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-admission-1220.json)。前任3席の承認と後継4席の鍵が受理された。支払後の復元、空DBからの短履歴同期、3用途のVSS交換まで確認。無人4世代と公開実受理は未達。
+
+[新規の世代日程、通常運転・復旧、送信の一回性](docs/maintenance/tb1-generation-1220.md)を検証する。公開実受理は未成立。
+
+[隔離実動の記録](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-runtime-1220.json)。専用4席で役務・費用の委任を作成し、ノードで読込と再開を確認。短い履歴でDB復元、新規同期、再編、17出力の保全を確認。公開4台はDAA 32,808で初回復旧権未使用。4世代の連続受理、実際の支出と決済、公開規則の確定は残る。 隔離DAA 141・Blue 283で4台の実候補（DAA 141・Blue 284）の署名前検査に合格。復旧取引の受理は未成立。
+
+隔離用Holder委任v4を `841b52a4c4` に追加。公開の初回復旧・署名・配備は未実施。次は実際の4席と支払元、資料保管、後継引継ぎを専用台帳で接続する。
+
+隔離用の規則読込を `82f71f332e` に実装。公開4台の再接続検査ではDAA 32,798・Blue 132,389で初回復旧権未使用。
+
+12月20日、TB1の構造採択を `3f9728138d` に反映。公開RC3の4台でDAA 32,787、初回未使用、配賦は33,520待ち。登録後と配賦後の両履歴で4世代に届く起点はearly案で4/157・33/462。実台帳4世代、保管先をまたぐ無人運転、正式パラメータ採択と公開実証は未完了。初回復旧の署名を保留。
+
+## 2026-12-19 11:18 JST MAD2 登録候補
+
+IBM単体のDAA 32,305で初回親と不一致。公開採掘への投入は未実施。
+
+## 2026-12-19 11:15 JST MAD2 受領後の再照合
+
+委員未登録、認可0/7。公開4台の選択DAA 32,304、Blue 131,388。
+
+## 2026-12-19 11:14 JST Testnet12 DNS
+
+seeder1・3 の名前解決を復旧。採掘認可は別途追跡する。
+
+**12月19日**　[IBMへの転送と採掘候補の読取](docs/maintenance/testnet12-mad2-first-1217.md#probe662)。隔離65件合格。IBM単体DAA 32,302、公開登録未実施。
+
+**12月19日**　[退避後の候補を管理端末とIBMで照合](docs/maintenance/testnet12-mad2-first-1217.md#handover659)。隔離60件合格。候補受領まで。公開退避と登録は未実施。
+
+**12月19日 11:01 JST**　[4台から初回署名時点を復元](docs/maintenance/testnet12-mad2-first-1217.md#issue656)。DAA 32,299、4席の同意と2入力の予約が当初の記録に一致。未確定のため退避未実施。
+
+**12月19日**　[退避後の4台照合と登録候補の再審査](docs/maintenance/testnet12-mad2-first-1217.md#held651)。隔離54件合格。RC3の公開4台では10:55 JST、DAA 32,297で委員未登録、認可0/7。
+
+**12月19日**　[初回登録の未送信原本の退避](docs/maintenance/testnet12-mad2-first-1217.md#hold649)。隔離試験済み、公開未適用。32,293の保存記録では退避不可。再発行・登録は未実施。
+
+**12月19日 10:45 JST**　[初回委員登録の親と最初の選択子の確定判定](docs/maintenance/testnet12-mad2-first-1217.md#child648)。公開4台の選択DAA 32,293で両方未確定。委員未登録、認可0/7。
+
+**12月19日 10:41 JST**　[初回署名前の仮想親集合の再照合](docs/maintenance/testnet12-mad2-first-1217.md#parents647)。運用コードの修正は未配備。4台の選択DAA 32,291、認可0/7。
+
+**12月19日 10:39 JST**　[初回登録履歴の合流重複を検査](docs/maintenance/testnet12-mad2-first-1217.md#merge646)。4台のDAA 32,290で側枝5件に重複なし。委員未登録、認可0/7。
+
+**12月19日 10:35 JST**　[公開4台と7モデルの確認](docs/maintenance/testnet12-palw-sessions-1218.md#materials644)。DAA 32,289で委員未登録、認可0/7。資料検査を強化。
+
+**12月19日**　[Heartbeatの送信記録前後に選択状態を再確認](docs/maintenance/testnet12-mad2-first-1217.md#guard641)。e7c4b6f377は未配備。2構成の型検査と関連35件合格。
+
+**12月19日**　[Heartbeat検証投入直前の親再確認](docs/maintenance/testnet12-mad2-first-1217.md#guard640)。2754d6de68は未配備。2構成の型検査、関連34件と模擬3条件合格。
+
+**12月19日 10:25:41 JST**　[初回委員登録と検証席の準備取引の受理IDを照合](docs/maintenance/testnet12-mad2-first-1217.md#sources639)。公開4台の選択DAA 32,285で委員未登録、認可0/7。
+
+**12月19日**　[Heartbeatの送信・中継時の先端観測](docs/maintenance/testnet12-palw-sessions-1218.md#trace638)。P2PのEVM有効型検査と関連5件合格。未配備。
+
+**12月19日**　[Heartbeat合流2件の生成元を照合](docs/maintenance/testnet12-palw-sessions-1218.md#siblings637)。同じ親集合でseat7が選択側、IBMが側枝。関連12件合格。
+
+**12月19日 10:13 JST**　[公開4台の合流と検証席の準備取引](docs/maintenance/testnet12-palw-sessions-1218.md#traffic636)。DAA 32,280で委員未登録、認可0/7。追加42区間でHeartbeat合流2件。
+
+**12月19日**　[TB1の解放前倒しと予約容量](docs/maintenance/testnet12-palw-sessions-1218.md#early635)。現行期限で早期解放15通りも第3世代の共通候補なし。関連97件合格。
+
+**12月19日**　[TB1第3世代の解放時刻の制約](docs/maintenance/testnet12-palw-sessions-1218.md#release634)。公開履歴2区間の反復では解放を遅らせても共通日程なし。関連96件合格。
+
+**12月19日**　[TB1初回引継ぎの固定間隔を検査](docs/maintenance/testnet12-palw-sessions-1218.md#calendar633)。7種類の候補を照合し関連95件合格。第3世代の共通日程は未解決。
+
+**12月19日**　[SmolLM2の4世代の日程試算](docs/maintenance/testnet12-palw-sessions-1218.md#rolling632)。2履歴共通の候補は第2世代まで139通り、第3世代まで0通り。関連78件合格。
+
+**12月19日 10:03:24 JST**　[初回登録の手数料予約を照合](docs/maintenance/testnet12-mad2-first-1217.md#fees631)。4台の選択DAA 32,276で初回登録未成立、認可0/7。
+
+**12月19日 10:01:07 JST**　[公開4台とLlama復元資料の照合](docs/maintenance/testnet12-palw-sessions-1218.md#materials630)。選択DAA 32,275で委員未登録、認可0/7。ファイル照合試験6件合格。
+
+**12月19日**　[無人推論間隔の実行枠照合](docs/maintenance/testnet12-palw-sessions-1218.md#cadence624)。模擬検査159件合格。公開の推論間隔は未実測。
+
+**12月19日**　[SmolLM2の実行時間を含むTB1試算](docs/maintenance/testnet12-palw-sessions-1218.md#smol623)。保存した公開履歴とMacの同一98位置の入力を使用。公開の推論開始間隔・受賞は未実測。
+
+**12月19日**　[TB1のEXEC締切からFinalまでの枠](docs/maintenance/testnet12-palw-sessions-1218.md#slots622)。公開履歴284区間で比較。期限経過の判定を修正し118件合格。実際のClaim・受賞は未確認。
+
+**12月19日**　[TB1の第3世代の締切](docs/maintenance/testnet12-palw-sessions-1218.md#service621)。実測2区間の反復では世代間隔だけの調整で両方に対応できない。原期限・署名・公開設定の変更なし。
+
+**12月19日 09:45:05 JST**　[初回登録の合流元の親を再検査](docs/maintenance/testnet12-mad2-first-1217.md#merge620)。公開4台の選択DAA 32,270で委員未登録、認可0/7。
+
+**12月19日 09:42:33 JST**　[初回登録の履歴と受理IDを再照合](docs/maintenance/testnet12-mad2-first-1217.md#receipt619)。公開4台の選択DAA 32,269で対象2取引未観測。委員未登録・認可0/7。
+
+**12月19日 09:39:10 JST**　[SmolLM2配賦前の資金照合](docs/maintenance/testnet12-palw-sessions-1218.md#capital616)。公開4台で選択DAA 32,268、未配賦、認可0/7。
+
+**12月19日 09:35:22 JST**　[初回登録の部分署名と別の親への依頼防止](docs/maintenance/testnet12-mad2-first-1217.md#partial614)。MAD2回帰474件成功。4台の選択DAA 32,266、委員未登録、認可0/7。
+
+**12月19日 09:28:53 JST**　[元の親と確定点](docs/maintenance/testnet12-mad2-first-1217.md#anchor611)を4台で確認。選択DAA 32,264、認可0/7。元の親は選択枝上で未確定。再送なし。
+
+**12月19日 09:26:10 JST**　[履歴再開時の合流元](docs/maintenance/testnet12-mad2-first-1217.md#anchor608)を公開4台で照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
+
+**12月19日 09:24:01 JST**　[初回登録の手数料入力](docs/maintenance/testnet12-mad2-first-1217.md#fees607)を公開4台で前後照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
+
+**12月19日 09:18 JST**　公開4台はDAA 32,260で初回委員未登録・認可0/7。[公開範囲と日程の確認](docs/maintenance/testnet12-palw-sessions-1218.md#status605)。
+
+**12月19日 09:11 JST**　公開4台で未登録、認可0/7。TB1の候補変更と専用枠の競合を検出する修正は未配備。[TB1復旧候補の検査](docs/maintenance/testnet12-palw-sessions-1218.md#recovery602)。
+
+**12月19日 08:58 JST**　RC3の4台がDAA 32,253で一致。初回委員未登録、認可0/7。[公開4台の検査](docs/maintenance/testnet12-mad2-first-1217.md#review597)と[残りの配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout598)。
+
+**12月19日 08:51 JST**　公開4台の初回委員未登録、認可0/7。合流時の通常採掘とPANELの再取得を修正。実際の役務収録は未実証。[EXEC・PANELの検査](docs/maintenance/testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit591)。
+
+**12月19日 08:41 JST**　公開4台は選択DAA 32,244で初回委員未登録、認可0/7。全7件の認可、6有償モデルの実証と横断検査が残る。[次回候補と残りの配備](docs/maintenance/testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit588)。
+
+**12月19日 08:28 JST**　公開4台は選択DAA 32,241で初回委員未登録、採掘認可0/7。提案・投票に進む前の収録記録の照合を修正。[登録の追跡とモデル署名前の照合](docs/maintenance/testnet12-mad2-first-1217.md#prior585)。
+
+**12月19日 08:17 JST**　RC3の4台で初回委員未登録、認可0/7。TB1のBlue幅744は未採用。[登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](docs/maintenance/testnet12-palw-sessions-1218.md#timing581)。
+
+**12月19日 08:03 JST**　RC3の公開4台で委員未登録、採掘認可0/7。SmolLM2 1.7Bの開示は有効な決議がなく照合未成立。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](docs/maintenance/testnet12-palw-sessions-1218.md#batch577)。
+
+**12月19日 07:48 JST**　委員未登録、採掘認可0/7。最初の公開実証はSmolLM2 1.7Bから次Jobの無人開始まで。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout571)。
+
+**12月19日 07:29 JST**　4台で採掘認可0/7。登録宣言の受理と有償実行を分け、旧Qwenの3件に必要な移行条件を確認。[委員登録](docs/maintenance/testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](docs/maintenance/testnet12-palw-sessions-1218.md#materials560)。
+
+**12月19日 07:17 JST**　公開4台で選択DAA 32,215が一致。委員未登録、採掘認可0/7。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout553)。
+
+**12月19日 07:09 JST**　公開4台は選択DAA 32,212で一致。初回委員未登録、認可0/7。隔離で後続台帳の元契約と担保を確認。[公開状態と台帳再現](docs/maintenance/testnet12-mad2-first-1217.md#audit548)と[第2回の条件](docs/maintenance/testnet12-palw-sessions-1218.md#terms546)。
+
+**12月19日 07:00 JST**　公開4台は選択DAA 32,209で一致、初回委員未登録、採掘認可0/7。隔離で認可4件のうち2件が有効なYESと開示資料の照合に成功。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout541)。
+
+**12月19日 06:42 JST**　公開4台は選択DAA 32,202で一致、認可0/7。試験委員が1.7Bと135Mを可決した隔離分岐は4/7。公開Job未実証。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](docs/maintenance/testnet12-palw-sessions-1218.md#models531)。
+
+**12月19日 06:29 JST**　公開4台は選択DAA 32,195で一致、委員未登録、認可0/7。BFTの可決・否決と資本配賦を隔離で検査。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](docs/maintenance/testnet12-palw-sessions-1218.md#capital527)。
+
+**12月19日 06:15 JST**　公開4台は選択DAA 32,192で一致。初回委員未登録、採掘認可0/7。競合が続く想定ではTB1後継の受付時間を確保できていない。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#shift519)。
+
+**12月19日 06:05 JST**　RC3の4台が選択DAA 32,188で一致。初回委員未登録、認可0/7。次の配備前に登録の収録条件とTB1の日程を確認。[初回登録](docs/maintenance/testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](docs/maintenance/testnet12-palw-sessions-1218.md#siblings515)。
+
+**12月19日 05:56 JST**　公開4台は選択DAA 32,185で一致。初回委員未登録、採掘認可0/7。短い日程は直近区間の試算で成立する起点あり。発効後の長い区間では2世代目が成立せず。[初回委員の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](docs/maintenance/testnet12-palw-sessions-1218.md#worker512)。
+
+**12月19日 05:45 JST**　RC3の公開4台は選択DAA 32,180で一致。委員未登録、採掘認可0/7。第2回は候補固定前。残り2回を目標に予備込み2〜4回。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](docs/maintenance/testnet12-palw-sessions-1218.md#quorum506)。
+
+**12月19日 05:36 JST**　選択DAA 32,178で公開4台が一致。初回委員未登録、認可0/7。[4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](docs/maintenance/testnet12-palw-sessions-1218.md#opening504)。
+
+**12月19日 05:29 JST**　公開4台は選択DAA 32,174で委員未登録、認可0/7。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。
+
+**12月19日 05:24 JST**　公開4台で選択DAA 32,172が一致。初回委員未登録、認可0/7。残り2回を目標に2〜4回を見込む。[更新計画と4台の履歴](docs/maintenance/testnet12-palw-sessions-1218.md#handover500)。
+
+**12月19日 05:18 JST**　[4台で選択DAA 32,171](docs/maintenance/testnet12-mad2-first-1217.md#audit499)。初回委員未登録、採掘認可0/7。[旧BASEの追加監査を担える稼働構成は0件](docs/maintenance/testnet12-palw-sessions-1218.md#roles498)。担当の確保と送信前の再確認を分けて追う。
+
+**12月19日 05:08 JST**　[公開4台](docs/maintenance/testnet12-mad2-first-1217.md#pair495)は選択DAA 32,166で初回委員未登録、採掘認可0/7。[残り2回を目標に2〜4回](docs/maintenance/testnet12-palw-sessions-1218.md#plan497)。初回登録の収録とPALW-BASE-0の旧Claim 15件の監査を並行する。
+
+**12月19日 04:54 JST**　[04:48の公開4台](docs/maintenance/testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](docs/maintenance/testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。
+
+**12月19日 04:40 JST**　[公開4台](docs/maintenance/testnet12-mad2-first-1217.md#audit490)は選択DAA 32,157で一致。初回委員未登録、採掘認可0/7。RC3発効済み。[残りの更新計画とTB1後継鍵の検査](docs/maintenance/testnet12-palw-sessions-1218.md#ordinary489)を更新。次のLinux配布版は未ビルド。
+
+**12月19日 04:28 JST**　[初回登録の差分・全件照合](docs/maintenance/testnet12-mad2-first-1217.md#audit486)は公開4台で選択DAA 32,153まで一致。委員未登録、認可0/7。 [TB1の未署名検査](docs/maintenance/testnet12-palw-sessions-1218.md#window485)は4台で成立。後継の時刻条件は未解決。既存RC3で観測し、配備・発効・署名・再送なし。
+
+**12月19日 04:20 JST**　[公開4台の履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-478.json)を04:15に選択DAA 32,148まで照合。RC3発効済み、初回委員未登録、採掘認可0/7。[残り2回を目標に2〜4回の配備を想定](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。[TB1の2世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#cadence479)で進み方による締切のずれを確認。日程未採択。第2回のLinuxビルドは未開始。
+
+**12月19日 04:08 JST**　[初回登録と先着ブロックの記録](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-474.json)。公開4台で選択DAA 32,146が一致。本文53件と受理ID 64件に元の取引はなく、委員未登録、採掘認可0/7。 [空のHeartbeat採掘中の新着監視](docs/maintenance/testnet12-mad2-first-1217.md#late475)は修正済み・未配備。元の親のままの初回登録は未解決。
+
+**12月19日 04:05 JST**　[公開4台の履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-471.json)は03:59に選択DAA 32,143まで一致。委員未登録、認可0/7。[1.7Bの通常有償Jobの容量検査](docs/evidence/palw/testnet12-fence-30835-rc1/smol-ordinary-limits-473.json)で入力1〜415トークンのうち1のみ下限検査を通過。CLIの事前検査修正725b03a223は未配備。
+
+**12月19日 03:50 JST**　[RC3の4台・7モデル照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-models-470.json)。選択DAA 32,140で初回委員未登録、採掘認可0/7。 [次の配備とモデルごとの判定](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。1.7Bの直接試行は休眠により24件拒否。有償Job・Claimは未実証。
+
+**12月19日 03:46 JST**　[初回登録の4台照合と送信記録の検査](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-468.json)。選択DAA 32,139、委員未登録、認可0/7。本文38件・受理ID 43件で元の登録・同意取引の一致0件。手数料入力2件を確認。送信直前の再検査 a7371258e9 は未配備。
+
+**12月19日 03:36 JST**　公開4台でTB1の未署名検査が一致。[新しい日程](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-459.json)はDAA 32,134、[短い日程](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-462.json)は32,135。初回委員未登録、認可0/7、追跡残高一致。署名・送信・採択なし。
+
+**12月19日 03:29 JST**　[RC3の履歴再生と再照合](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。[次の統合配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)に初回登録の競合とTB1日程の検査を追加。
+
+**12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 2件の手数料入力は未使用。後続の投票・有償運転は未成立。
+
+**12月19日 03:07 JST**　[4台の初回登録照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。 最初の有償モデルの投票・採掘・決済・無人継続は未実証。
+
+**12月19日 02:51 JST**　[初回登録と専用取引の競合](docs/evidence/palw/testnet12-fence-30835-rc1/heartbeat-room-434.json)。4台の選択・仮想DAA 32,119が2回一致。IBMの同じ先端で02:50:45は空き、02:51:00には別の専用取引1件、02:51:15に種別50（SeatReadinessProvedV2）を確認。登録時の入力検査は拒否。署名依頼・予約・送信なし。委員未登録、採掘認可0/7。
+
+**12月19日 02:42 JST**　[第1回の発効・4台照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-boundary-431.json)。RC3の4台で選択DAA 32,114の同一ブロックとMAD2初回登録境界32,101、その前後のヘッダー、7件の照会が一致。新監視への移行前後は32,115で一致。[参加用MAD2 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)を同じ実行ファイルで公開し、7ファイルを再取得し照合。main 0ab3bb21f9。初回の手数料検査は拒否。原因未確定。32,115でIBMの29照会と4台の登録前検査に合格。委員未登録、認可0/7。
+
+**12月19日 02:35 JST**　[中継の再生完了と整理状況](docs/evidence/palw/testnet12-fence-30835-rc1/relay-429.json)。履歴18,803件の再生と保存内容の検証が完了。同じ起動世代でヘッダー・ブロックを121,000件走査中。走査総数は未確定。4台の発効一致は未確認。DAA 32,110で3台の担保記録と16公開鍵を照合。初回委員の登録、モデル別投票・採掘認可の実証は未完。 [第1回を配備済みとした残り2〜4回の計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。次回は同期、TB1復旧、有償運転に必要な修正を統合する。
+
+**12月19日 02:05 JST**　[第1回配備の照合記録](docs/evidence/palw/testnet12-fence-30835-rc1/cutover-420.json)。選択DAA 32,100で4台を停止。旧版で保存DBを隔離起動しチェックポイント一致を確認。MAD2境界32,101のRC3（d5390e9316）を4台に配備、起動済み。Host95は履歴再構築中（242秒で877/18,803件）。4台の発効一致・委員登録・モデル認可・有償Claimは未確認。再起動や旧版復帰は行わず、再構築後に4台の同一選択枝と境界の子を確認してから登録判定へ進む。
+
+**12月19日 00:49 JST**　[Linux RC3公開](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)。main `155afc95fe`、ビルド元 `d5390e9316`。[全7ファイルを公開後に取得しサイズ・SHA256確認](docs/evidence/palw/testnet12-fence-30835-rc1/rc3-public-399.json)。通常設定でのノード参加用。公開4台の稼働版は7ad4e4638。空DBからの全履歴同期、MAD2初回登録、通常LLM採掘と有償Claimは未実証。
+
+[12月18日 23:40 JST　旧監査の役務照合](docs/maintenance/testnet12-palw-sessions-1218.md#roles370)　[3台の観測](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。
+
+[12月18日 23:37 JST　旧BASEの再実行](docs/maintenance/testnet12-palw-sessions-1218.md#base369)　[Macの結果](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)で15件とも3種類のrootが一致。追加監査の公開受領は未確認。
+
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](docs/maintenance/testnet12-palw-sessions-1218.md#award368)　通常v4の即時受賞には成熟時計の再開が必要。旧監査の追加役務と新規有償運転を別に検証する。
+
+[12月18日 23:17 JST　旧Panel報酬と担保](docs/maintenance/testnet12-palw-sessions-1218.md#income367)　旧Panelの報酬43件は成熟待ち。新規1.7Bの決済は未実証。
+
+[12月18日 23:04 JST　1.7Bの配賦と担保](docs/maintenance/testnet12-palw-sessions-1218.md#owner366)　[最初の有償モデル](docs/maintenance/testnet12-mad2-first-1217.md#owner366)は委員未登録で採掘待ち。登録者担保の出金は保留中。
+
+[12月18日 22:57 JST　Linux配布記録の検査](docs/maintenance/testnet12-palw-sessions-1218.md#receipt365)　[通常版の4台点検](docs/maintenance/testnet12-mad2-first-1217.md#artifacts343)で配布前の検査を更新。ビルド機はノード停止中。
+
+[12月18日 22:50 JST　MAD2の署名前検査](docs/maintenance/testnet12-palw-sessions-1218.md#room364)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は現在分を含め3回目標。稼働3台一致、委員未登録、認可0/7。
+
+[12月18日 22:41 JST　TB1初回復旧の取引競合](docs/maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で一時DB処理と復旧証明書の競合修正を統合予定。現在のビルドには未収録。
+
+[12月18日 22:28 JST　TB1の未署名復旧案](docs/maintenance/testnet12-palw-sessions-1218.md#preview362)　[配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は進行中を含む3回目標。公開3台の2案一致、復旧未成立。
+
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)　通常版234起点で実際に18位置が揃ったものは0。条件付きの比較で後継準備まで枠がある例を確認。実復旧は未成立。
+
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](docs/maintenance/testnet12-palw-sessions-1218.md#channels360)　4席監視中。公開3台で委員未登録、採掘認可0/7。IBMの既存変更出力を2回確認した。
+
+[12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](docs/maintenance/testnet12-palw-sessions-1218.md#resolve359)　公開3台で選択DAA 32,019一致。4席監視中。初回登録未成立、採掘認可0/7。
+
+[12月18日 21:56 JST　初回提案と署名依頼の保全](docs/maintenance/testnet12-palw-sessions-1218.md#terms358)　公開3台で選択DAA 32,017一致。初回登録と投票は未実施。採掘認可0/7。
+
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipts357)　旧版の公開3台で選択DAA 32,014一致。委員未登録、投票なし、採掘認可0/7。
+
+[12月18日 21:42 JST　初回登録前の照会](docs/maintenance/testnet12-palw-sessions-1218.md#inputs356)　公開3台でDAA 32,012一致。委員未登録、採掘認可0/7。統合版での初回登録を継続。
+
+[12月18日 21:35 JST　初回登録の接続準備](docs/maintenance/testnet12-palw-sessions-1218.md#once355)　公開3台でDAA 32,010一致。初回委員未登録、採掘認可0/7。公開4台での実証を継続。
+
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)　稼働3台は選択DAA 32,007で一致。委員未登録、認可0/7。全有償6件と全7モデル、資産・復旧・配布の実証を継続。
+
+[12月18日 21:18 JST　初回登録前の照合](docs/maintenance/testnet12-palw-sessions-1218.md#recheck353)　稼働3台は選択DAA 32,003で一致。委員未登録、認可0/7。7モデルの反復照会を実測。
+
+[12月18日 21:11 JST　停止中の設定反映](docs/maintenance/testnet12-palw-sessions-1218.md#install352)　通常版3台は選択DAA 32,000で一致。委員未登録、認可0/7。4台の起動設定を読取確認。
+
+[12月18日 21:07 JST　停止保存後の検査](docs/maintenance/testnet12-palw-sessions-1218.md#stopped351)　通常版3台は選択DAA 31,999で一致。委員未登録、採掘認可0/7。保存DB2台の選択親を公開履歴と照合。
+
+[12月18日 20:53 JST　切替記録の復元](docs/maintenance/testnet12-palw-sessions-1218.md#capture350)　稼働3台は選択DAA 31,993で一致。委員未登録、採掘認可0/7。模擬4台で切替記録を復元。
+
+[12月18日　切替直前の資産確認](docs/maintenance/testnet12-palw-sessions-1218.md#funds349)　通常版の3台で支払い元と追跡中の残高を確認。初回委員登録は未了。
+
+[12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　通常版3台で選択子31,987が候補に一致。BFT委員は未登録、採掘認可0/7。
+
+[12月18日　初回設定のVPS検査](docs/maintenance/testnet12-palw-sessions-1218.md#native347)　VPSの公開名簿の参照を修正。通常版稼働3台で設定検査が一致。委員未登録、認可0/7。
+
+[12月18日 20:20 JST　初回発効候補の観測](docs/maintenance/testnet12-palw-sessions-1218.md#window346)　通常版稼働3台で31,981の事前候補と選択子が一致。委員未登録、認可0/7。4台での実切替は未実施。
+
+[12月18日 20:11 JST　監視設定と7モデルの照合](docs/maintenance/testnet12-palw-sessions-1218.md#watch345)　通常版3台で選択DAA 31,977と7モデルの応答が一致。常駐監視4台。委員未登録、認可0/7。
+
+[12月18日 20:05 JST　CLI検査前後の資産照合](docs/maintenance/testnet12-palw-sessions-1218.md#balances344)　稼働3台で選択DAA 31,975と追跡資産が一致。ビルド機停止中。委員未登録、認可0/7。
+
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](docs/maintenance/testnet12-palw-sessions-1218.md#artifacts343)　4席監視、通常版3台の選択DAA 31,973一致。委員未登録、採掘認可0/7。統合版はビルド中。
+
+[12月18日 19:50 JST　4席の呼び出しと投票手順](docs/maintenance/testnet12-palw-sessions-1218.md#transport342)　監視4台、通常版稼働3台で選択DAA 31,969一致。委員未登録、認可0/7。4台の審査から投票・判定までの接続を隔離試験で確認。
+
+[12月18日 19:39 JST　初回登録と提案の手数料照合](docs/maintenance/testnet12-palw-sessions-1218.md#index340)　通常版3台で選択DAA 31,966一致。登録・同意と提案の手数料入力を再確認した。委員未登録、認可0/7。
+
+[12月18日 19:29 JST　4席の同意と初回登録依頼](docs/maintenance/testnet12-palw-sessions-1218.md#enroll338)　4席の名簿と担保所有者を通常版3台で再照合。選択DAA 31,962。委員未登録、採掘認可0/7。
+
+[12月18日 19:24 JST　初回署名後の復旧](docs/maintenance/testnet12-palw-sessions-1218.md#resume337)　4台の監視稼働。通常版3台で選択DAA 31,960一致。委員未登録、認可0/7。初回登録の署名原本からの復旧を隔離試験で確認。
+
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](docs/maintenance/testnet12-palw-sessions-1218.md#fees336)　初回登録と同意の未使用入力2件を確認。旧任期の期限超過を通常版CLIで確認。初回発効・委員登録・投票は未了。
+
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](docs/maintenance/testnet12-palw-sessions-1218.md#inbox335)　Linux統合版327件合格、配布版ビルド中。監視4台、委員未登録、モデル認可0/7。
+
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　委員の監視は4台、通常版の稼働は3台。初回登録・モデル投票・採掘認可は未成立。
+
+[12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　1.7Bの署名済み取引と選択枝の受理記録を実測。資本配賦の送信と実効化は模擬試験済み、公開未実証。
+
+[12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　統合候補のLinux回帰295/327件が成功。残る32件はリモート採掘関連。公開側は通常版を継続。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
+
+[12月18日 18:35 JST　初回配賦の記録と復旧](docs/maintenance/testnet12-palw-sessions-1218.md#assignment331)　4席の読取監視が継続。認可0/7。1.7Bの初回配賦を一度だけ準備する処理を実装、公開署名・送信なし。
+
+[12月18日 18:21 JST　1.7Bの登録者担保と配賦](docs/maintenance/testnet12-palw-sessions-1218.md#producer329)　VPSの4席を監視中。委員未登録、認可0/7。1.7Bの登録者担保は下限を満たす。配賦・採掘は未実証。
+
+**12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](docs/maintenance/testnet12-palw-sessions-1218.md#model328)。委員未登録、採掘認可0/7。提案と集約票の受け渡しを隔離検査した。公開取引の追加なし。
+
+**12月18日 17:58 JST**　[初回登録の受け渡しと復旧](docs/maintenance/testnet12-palw-sessions-1218.md#dispatch327)。監視4台、稼働3台。委員未登録、投票なし、採掘認可0/7。IBMに空の受信先を用意した。
+
+**12月18日 17:46 JST**　[初回委員の任期と決定後の4台照合](docs/maintenance/testnet12-palw-sessions-1218.md#decision326)。公開稼働3台の選択DAA 31,922で7モデルの状態が一致。委員未登録、採掘認可0/7。
+
+**12月18日 17:36 JST**　[1.7Bの提案・開示・集約票の費用と紐付け受理の確認](docs/maintenance/testnet12-palw-sessions-1218.md#fees325)。委員監視4台が稼働。公開3台は選択DAA 31,918で一致、委員未登録、採掘認可0/7。
+
+**12月18日 17:21 JST**　[4台に1.7Bの投票資料を配置、隔離鍵の3席全4通りを検証](docs/maintenance/testnet12-palw-sessions-1218.md#ballots324)。Linux型検査成功、回帰用ビルド中。公開稼働3台で選択DAA 31,913一致。MAD2未登録、投票0件、採掘認可0/7。
+
+**12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](docs/maintenance/testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。
+
+**12月18日 16:52 JST**　[4台の初回切替予行とLinux統合版の開始](docs/maintenance/testnet12-palw-sessions-1218.md#build322)。seat5停止中。稼働3台の選択DAA 31,902、MAD2未登録、認可0/7。実署名・配備・投票は未了。別DBのRC2で初期同期中の停止時に異常終了。
+
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](docs/maintenance/testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
 
 **12月18日 16:03 JST**　[参加用Linux RC2を公開](docs/maintenance/testnet12-palw-sessions-1218.md#main320)。main 8924d9f1a2、配布元 26398fcac8。7件の取得・照合と2台への接続を確認。初期同期は検証中。公開4台は7ad4e4638、DAA 31,883一致、採掘認可0/7。
@@ -664,3 +992,14 @@ rdc-600s-parallel-execution-20261210T021647Z に、P2保全・実5 reader結合�
 **保存済みgenesis eb73ca4e… は終了。再起動不可。** 初期KEYは席0の同一本文の再生成を含め4席とも収録。DAA 1452で資本実効化を4台で確認し、初回起動審査は通過した。setupは2,903.037秒、全体は6,150.605秒で停止。初回EXECはBlue 2962、DAA 1475で収録なし。4台の最終点はBlue 2968、DAA 1478。署名後にPANELが拒否した登録の再署名・再送、次の世代への代替、旧入力の再使用を行わない。初期KEYの承認は別の署名に適用しない。登録・新規Claim・実推論開始は各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと開始間隔600秒の実証は未達。[元ランの証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json)と[4台の台帳](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を保全した。
 
 最終候補は独立した検証用checkoutの ead948754250f05a70be3263909ca36e5263e1a1。[ビルド結果とハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/offline-verification.json)、[運転状態](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/final-state.json)。元の作業ブランチは 5262e95ee17374b18310115d6e678c88ef8b32a8 のまま。候補の12ファイルが作業ツリーに一致した。元台帳を動かさず既存profile・genesisと8件の保管権限を再検査した。候補での初期設定、実動、署名・送信、公開操作、Linux配布版の検証は未実施。
+
+## Testnet12 統合順の改訂
+初回専用枠と安全に統合できるTB1・P0を優先し、最初の公開有償Finalを4台で照合する。残P0と無人継続、次にMDC-24・市場・Falcon・Slashを同じ公開網で実証する。互換性と初回機会を守れる場合に更新を集約する。採択済み機能は発効と公開実証まで追跡する。
+
+2026-12-26 23時（日本時間）の目標は公開Testnet12で同一の有償ClaimのFinalを4台で確認すること。初回専用枠の隔離確認は途中経過。公開G1の正式条件・実証・監査、実際の配備と発効を維持する。
+
+2026-12-25 公開4台は19時11分DAA 35,639、Blue 138,156で一致。初回復旧なし。隔離paid03は初回Joint受理子で起動前停止。 [記録](docs/maintenance/t12-autonomy-review.md#初回jobの原資と選択履歴)
+
+2026-12-26 03時29分 JST。初回1件の隔離実証は同一ClaimのG14・Final、[停止後の復元と初期同期](docs/maintenance/t12-first-final-20261226.md#post-final)まで確認した。後続Job・世代交代を初回判定の前提にしない。公開4台はBlue 138529・DAA 35823で一致。初回復旧なし。公開Final未達。
+
+2026-12-26 04時04分 JST。独立ラウンド版を初回Job監督と統合し、[同期途中の停止による選択停滞を修正](docs/maintenance/t12-tb1-recovery-20261226.md)。旧契約のFinal復元・通常IBD・再接続前の復旧は隔離合格。新規独立契約の有償実証と公開4台Finalは未達。03時59分の公開4台はDAA 35834で一致、初回復旧なし。

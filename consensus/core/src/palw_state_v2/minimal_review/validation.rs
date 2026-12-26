@@ -120,6 +120,19 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             let row:ReviewRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
             if *k!=key(WORK,row.set.source.claim) || at.is_none_or(|p|row.set.frozen_at.blue_score>p.blue_score){return Err(INVALID)}
             validate_work(state,&row).map_err(|_|INVALID)?;
+            let duty = state.fast_cycle_lease(row.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if duty.lease.independent() {
+                let claim = row.set.source.claim;
+                let clock = duty.elapsed_clock(state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+                if super::super::minimal_review_fee::bound_review_claim(state, row.offer).map_err(|_| INVALID)? != Some(claim)
+                    || (clock.0 < row.set.original_deadline_ms && at.ok_or(INVALID)?.daa_score <= row.set.original_deadline_daa
+                        && !route.aux.contains_key(&(TABLE, key(APPROVED, claim)))
+                        && state.minimal_work_fault(claim).map_err(|_| INVALID)?.is_none()
+                        && !route.aux.contains_key(&(TABLE, key(ACTIVE, claim)))) {
+                    return Err(INVALID);
+                }
+            }
         }else if k.starts_with(ALLOCATION){
             let row:AllocationRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
             let work=state.minimal_work_record(row.allocation.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
@@ -206,5 +219,6 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
 pub(in crate::palw_state_v2) fn finish_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
     if delta.entries.iter().any(|e|matches!(e,PalwDeltaEntryV2::KernelRouteRow{key,..} if key.starts_with(PREFIX))) {
         validate_restored_state(state)?;
+        super::super::minimal_review_fee::check_review_slots(state, None).map_err(|_| INVALID)?;
     }Ok(())
 }

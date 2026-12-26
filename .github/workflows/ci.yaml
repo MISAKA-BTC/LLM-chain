@@ -142,6 +142,9 @@ jobs:
       - name: Set up cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
+      - name: Check Testnet12 Linux release features
+        run: python3 scripts/ops/testnet12_release_features.py
+
       # `--workspace` is deliberately absent: it OVERRIDES `default-members`, and this
       # repository's `default-members` already excludes `misaka-palw-worker` because that crate
       # links a pinned llama.cpp build the repository does not contain. With `--workspace` the

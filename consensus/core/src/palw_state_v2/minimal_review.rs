@@ -89,6 +89,9 @@ impl PalwChainStateV2 {
     fn minimal_work_record(&self, claim: Hash64) -> io::Result<Option<ReviewRecord>> {
         self.kernel_route.as_ref().map(|r| work_from_route(r,claim)).transpose().map(Option::flatten)
     }
+    pub(super) fn review_slot_owner(&self, claim: Hash64) -> io::Result<Option<(Hash64, Hash64)>> {
+        Ok(self.minimal_work_record(claim)?.map(|row| (row.offer, row.lease)))
+    }
     pub fn minimal_review_candidate_set(&self, claim: Hash64) -> io::Result<Option<MinimalCandidateSetV1>> {
         Ok(self.minimal_work_record(claim)?.map(|r| r.set))
     }
@@ -120,13 +123,20 @@ impl PalwChainStateV2 {
         Ok(out)
     }
     pub fn minimal_review_allocation(&self, claim: Hash64, role: ReviewRoleV1) -> io::Result<Option<MinimalAllocationV1>> {
+        Ok(self.minimal_review_allocation_with_clock(claim, role)?.map(|(allocation, _)| allocation))
+    }
+    /// Read the current seat and its actual start from the same selected
+    /// record. A replacement can start later than its nominal position.
+    pub fn minimal_review_allocation_with_clock(
+        &self, claim: Hash64, role: ReviewRoleV1,
+    ) -> io::Result<Option<(MinimalAllocationV1, u64)>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
         let Some(id): Option<Hash64> = read(route,role_key(CURRENT,claim,role))? else { return Ok(None); };
         let row: AllocationRecord = read(route,key(ALLOCATION,id))?.ok_or_else(|| invalid("current review allocation lost history"))?;
         if row.allocation.id() != id || row.allocation.claim != claim || row.allocation.role != role {
             return Err(invalid("current review allocation changes exact role scope"));
         }
-        Ok(Some(row.allocation))
+        Ok(Some((row.allocation, row.allocated_ms)))
     }
     pub fn minimal_review_allocation_by_id(&self,id:Hash64)->io::Result<Option<MinimalAllocationV1>> {
         let Some(route)=&self.kernel_route else{return Ok(None)};
@@ -203,7 +213,7 @@ pub use snapshot::{derive_candidate_snapshot,verify_candidate_snapshot};
 pub(in crate::palw_state_v2) use snapshot::{retain_candidate_snapshot,candidate_snapshot_row_growth};
 mod admission;
 pub use admission::verify_admission;
-pub(in crate::palw_state_v2) use admission::{bind,advance};
+pub(in crate::palw_state_v2) use admission::{bind,advance,active_load};
 mod validation;
 use validation::{validate_work,validate_allocation};
 pub(super) use validation::{check_delta,validate_restored_state,finish_delta,restored_pointer_count};
@@ -268,4 +278,4 @@ pub fn protected_court_row_sizes()->io::Result<(u64,u64,u64)>{
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

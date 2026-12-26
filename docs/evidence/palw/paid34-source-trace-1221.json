@@ -1,0 +1,95 @@
+{
+  "allowanceExhaustion": [
+    {
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "firstObservedDaa": 1866,
+      "logRows": 397,
+      "reservation": "035d28e06aa4bd5bde931b11d15a896ae06a730d302a1cda495c0013daa75046105fb7af495877f757c471682d32d6b6036b4a62ab96ef72d1c787b961d7fa22"
+    }
+  ],
+  "diagnosticOnly": true,
+  "genesis": "3ed795481a21ab43cb7abfa045585922b5f4aaf948da0cfa58fc51707fbc221b1eb96a8b3bc4adf15a961f93e502d4cb2bf47bca46738c4e606200cdfd296cf6",
+  "inputs": {
+    "award-source/04516c560fadd96b56a2bb1778750d23185c3a57fee1f4f6f4a20a2f4b10e41814e56f8ec3c1eb6a2f43160fa7f682224982b010883fa81749ffccb870e17286.json": "789b0128ed84ed117e63542dea1d460aa4e2771c3377f7bb4b9a509d391c7f35",
+    "award-source/170fef8c09d7d664c345a3b0a130c9c5733273a6a21b8bce907dc32c3706258f5f7925a6018c23adb6550f9d7cb9408bc4e815b723fc32412a7111d494034b96.json": "0a358c0e86ef3d3dc600221668ef913bc7bc8554139ac3e1328cf63758f48e9f",
+    "award-source/c6f17e1174b62b294fdcb9828c1dd7e78df724746761359e709580010651ae08b05152e48d5f6cbb33c8ff838087bf76f4b2d2bec19c875cbbffb8f56bf626ea.json": "401b28cf2ec7faedfb896c429b4f875ec52b4f5099ce0d951db16278c815f9f7",
+    "node-1/node.log": "a46ca5374b26d8056c0d4f608bbbacbbdeeb3e2fa6fbb78a4593a1d8a7e97a2b",
+    "runtime-eight-1797478101630280000/active-topology.json": "2ac15468a066665dbb5de1a681b85a016a8bd6c623b9606b731d5c8de37edee5",
+    "runtime-eight-1797478101630280000/ordinary-workers/manifest.json": "e92ef9b919a01295d94688af9377339401954db062921198d60ed72e3c391d35",
+    "runtime-eight-1797478101630280000/ordinary-workers/worker-10-started.json": "d36616d6708d7c4de53566734d1b9b3d24268f50c88f6c8a04b935aadb3a45f1",
+    "runtime-eight-1797478101630280000/ordinary-workers/worker-10.stdout": "c8f2e205574e7dea44db70d6366c5485853de22985102393fdccd81830be4149",
+    "runtime-eight-1797478101630280000/ordinary-workers/worker-5-started.json": "c82a40bc7039767361c198be38eed43111bb95d047d1d0adbfb45b57837db342",
+    "runtime-eight-1797478101630280000/ordinary-workers/worker-5.stdout": "0be29fadfc0748b311d04889ae9af24e368951646df4ecc356011c025ee59144",
+    "runtime-eight-1797478101630280000/worker-inspection/topology.json": "596df1beea0319e13ab2f69cf9cff9bc82a5428782aeadf52335715ce7d27466"
+  },
+  "malformedProducerRows": 0,
+  "missingInputs": [],
+  "qualification": false,
+  "requests": [
+    {
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "events": [],
+      "installedContract": "Deferred",
+      "parent": "04516c560fadd96b56a2bb1778750d23185c3a57fee1f4f6f4a20a2f4b10e41814e56f8ec3c1eb6a2f43160fa7f682224982b010883fa81749ffccb870e17286",
+      "phaseCounts": {
+        "class_lost": 0,
+        "draw_won": 0,
+        "external_selected": 0,
+        "funding_checked": 0,
+        "network_check_error": 0,
+        "network_lost": 0,
+        "read": 0,
+        "submitted": 0,
+        "submitting": 0,
+        "zero_issuance": 0
+      },
+      "published": null,
+      "reservation": "035d28e06aa4bd5bde931b11d15a896ae06a730d302a1cda495c0013daa75046105fb7af495877f757c471682d32d6b6036b4a62ab96ef72d1c787b961d7fa22"
+    },
+    {
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "events": [],
+      "installedContract": "Deferred",
+      "parent": "170fef8c09d7d664c345a3b0a130c9c5733273a6a21b8bce907dc32c3706258f5f7925a6018c23adb6550f9d7cb9408bc4e815b723fc32412a7111d494034b96",
+      "phaseCounts": {
+        "class_lost": 0,
+        "draw_won": 0,
+        "external_selected": 0,
+        "funding_checked": 0,
+        "network_check_error": 0,
+        "network_lost": 0,
+        "read": 0,
+        "submitted": 0,
+        "submitting": 0,
+        "zero_issuance": 0
+      },
+      "published": null,
+      "reservation": "035d28e06aa4bd5bde931b11d15a896ae06a730d302a1cda495c0013daa75046105fb7af495877f757c471682d32d6b6036b4a62ab96ef72d1c787b961d7fa22"
+    },
+    {
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "events": [],
+      "installedContract": "Deferred",
+      "parent": "c6f17e1174b62b294fdcb9828c1dd7e78df724746761359e709580010651ae08b05152e48d5f6cbb33c8ff838087bf76f4b2d2bec19c875cbbffb8f56bf626ea",
+      "phaseCounts": {
+        "class_lost": 0,
+        "draw_won": 0,
+        "external_selected": 0,
+        "funding_checked": 0,
+        "network_check_error": 0,
+        "network_lost": 0,
+        "read": 0,
+        "submitted": 0,
+        "submitting": 0,
+        "zero_issuance": 0
+      },
+      "published": null,
+      "reservation": "035d28e06aa4bd5bde931b11d15a896ae06a730d302a1cda495c0013daa75046105fb7af495877f757c471682d32d6b6036b4a62ab96ef72d1c787b961d7fa22"
+    }
+  ],
+  "selectedAward": null,
+  "settlement": null,
+  "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "sourceProducer": 0,
+  "unmatchedProducerRows": 0
+}

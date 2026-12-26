@@ -1,0 +1,26 @@
+{
+  "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "assets": {
+    "kaspad": {
+      "sha256": "9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9",
+      "size": 214120600,
+      "glibc": "GLIBC_2.39"
+    },
+    "misaka": {
+      "sha256": "55b1fb79a579ca15d85da555faebd41939b55f797a1d3fb13d0f725765c7c441",
+      "size": 138343168,
+      "glibc": "GLIBC_2.39"
+    },
+    "misaka-dnsseeder": {
+      "sha256": "008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e",
+      "size": 73648256,
+      "glibc": "GLIBC_2.34"
+    }
+  },
+  "receiptSha256": "4ecdb52fede3d4f3f83852d53eb70f5a99a4196427e04126da778011b594c720",
+  "releaseSeconds": 20045,
+  "buildResult": "success",
+  "restoredOldBinarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+  "releasePublished": false,
+  "deployed": false
+}

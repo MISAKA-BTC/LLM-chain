@@ -1,0 +1,63 @@
+{
+  "authoritySource": "f066343b8a77a55f96d597501a195d73d397d5cf",
+  "checks": {
+    "cliDrills": 63,
+    "combinedMacFlags": {
+      "node": [
+        "default",
+        "evm"
+      ],
+      "remote": [
+        "private-tb1-tir",
+        "qf1-archive",
+        "tb1-recovery-rpc"
+      ]
+    },
+    "historicalRawReplaySha256": "0d27e234fe41621f4ccc49997f47581497c78dffbae2ef2f699166853e2037f7",
+    "historicalReplayUnchanged": true,
+    "selectedExecutableSha256": "c3511a6851728d9d52d8f163b8a14dc39d6c43c66ae32aec052db7b06ee7bf2c",
+    "selectedRust": 6,
+    "tb1Ops": 96,
+    "warnings": {
+      "node": 24,
+      "remote": 1
+    }
+  },
+  "cliPreflight": "e11e1ec56794e424cad1a19b5876c5130977331b",
+  "deployed": false,
+  "earliestEdges": {
+    "cliKeysAndActivation": {
+      "activationAfterAssignment": 8,
+      "certificateAfterAssignment": 6,
+      "minimumBlue": 16
+    },
+    "native": {
+      "activationAfterAssignment": 6,
+      "certificateAfterAssignment": 5,
+      "minimumBlue": 14
+    }
+  },
+  "firstRun": "5 passed, 1 rejected unconfigured T12 preset. Restored common duty override in positive test and retained rejection as negative case.",
+  "fixture": "misaka/apps/dnsseeder/tests/t12-24618.json",
+  "fixtureAndCombinedCheck": "30aee94a5968049e54f1edac3bdd78753a379b60",
+  "fixtureSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "linuxVerified": false,
+  "liveHandover": false,
+  "logSha256": {
+    "check.log": "4369dd9a4024b0d8b9eafbe062f14fec5016f5c1bd6bc5e93b3ee9d9a40bd646",
+    "check488.log": "6dcd4c4392b30d8878617a79ebf01e310a38a1d44a1f6ec9718fef7f8089dd8b",
+    "drills-488.log": "ad218a16b4f04f42058322f23749e17d919fd57895ec2b87b17912dee5fb4166",
+    "first489.log": "d21ba64b300247eb6e777a52aabf2c5a0ea8df415cbc5f0c1be449f2aa0efd42",
+    "ops-488.log": "2ad21a68925ad5ef28240ff6dfd6f9bad9b59a8fb9c3c2b6f70ecd6cc6ca8d06",
+    "test.log": "122059182532f771820dff475da7abaed97f5b0f8313dfcd77acfae3d02b8def",
+    "together.log": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c"
+  },
+  "metadataSha256": {
+    "libkaspad_lib.rmeta": "af12be8b987dd814a3d1889e37947d70aa797bc565096c36e4f05fe38790ea86",
+    "libmisaka_palw_remote.rmeta": "b27704321666d479fdcbbe9b3cb0df94d400f20338b6486afc633dca9b65495b",
+    "node-ordinary-check.rmeta": "a5faa071cafa1a6097c8131bad215b5484be153dd4ba68867c801da9ffb0ab21",
+    "node-private.rmeta": "cc217523591d56daaf1184ccc00e16d1fddf9ec2b5d6f9150fd3ec487608ae90"
+  },
+  "scope": "Mac rustc metadata with cached integration dependencies. Combined check explicitly links updated remote metadata. Six selected tests use the changed authority schema and extracted scope, intent, journal and signature checks with fixture keys. No complete node test, RPC signing, Linux build, owner authorization, fee spend, committee change or deployment.",
+  "signingAuthorized": false
+}

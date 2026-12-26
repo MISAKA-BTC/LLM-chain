@@ -133,6 +133,30 @@ class InitialVssHistory(unittest.TestCase):
 
 
 class Lifecycle(unittest.TestCase):
+    def test_only_the_bound_producer_may_read_the_source_directory(self):
+        launch = dict(sourceProducer=0, sourceDirectory='/session/requests')
+        env = ['MISAKA_MOE3_SOURCE_REQUEST=/session/requests']
+        preflight.check_source_environment(launch, 0, env)
+        preflight.check_source_environment(launch, 1, [])
+        for index, raw in ((0, []), (0, env * 2), (1, env), (0, ['MISAKA_MOE3_SOURCE_REQUEST=/other']),
+                           (1, ['MISAKA_PRIVATE_MOE3_LAUNCH_DIR=/other']),
+                           (0, env + ['MISAKA_PRIVATE_MOE3_SOURCE_REQUEST=/other'])):
+            with self.subTest(index=index, raw=raw), self.assertRaisesRegex(ValueError, 'source request directory'):
+                preflight.check_source_environment(launch, index, raw)
+
+    def test_eight_node_awards_require_both_sealed_grants_and_the_same_running_producer(self):
+        source = dict(node=0, peer='node0', maxRequests=[3, 3], sessionMaxRequests=3)
+        fleet = dict(nodes=[dict(peer=f'node{i}') for i in range(8)])
+        preflight.check_award_source(source, fleet)
+        for changed in (None, dict(source, peer=None), dict(source, node=1, peer='node1'),
+                        dict(source, maxRequests=[3]), dict(source, maxRequests=[3, 4]),
+                        dict(source, sessionMaxRequests=None), dict(source, sessionMaxRequests=6)):
+            with self.subTest(source=changed), self.assertRaisesRegex(ValueError, 'two-job source'):
+                preflight.check_award_source(changed)
+        fleet['nodes'][0]['peer'] = 'restarted'
+        with self.assertRaisesRegex(ValueError, 'running source producer'):
+            preflight.check_award_source(source, fleet)
+
     def test_launch_reuses_reports_from_the_same_validated_prepare(self):
         from unittest.mock import patch
         workers = [{'command': 'mine-paid-series'}, {'command': 'follow-paid-claim'}]
@@ -430,6 +454,34 @@ class CandidateFleet(unittest.TestCase):
                 native.pop('commonRoleReleaseV2')
                 with self.assertRaisesRegex(ValueError,'native metadata differs'):
                     preflight.inspect_candidate(candidate)
+
+    def test_configured_nodes_preserve_pinned_generation_on_restart(self):
+        for count in (4, 8):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as t:
+                root = Path(t).resolve()
+                nodes = self.nodes(root, count)
+                rules = dict(genesis='01'*64, prior_params='4'*64, prior_schedule='5'*64,
+                             activation_daa=141, max_shift=15,
+                             blue_after_result=[[321,385,409,433,457,474], [161,225,249,273,297,491],
+                                                [573,637,661,685,709,733]],
+                             daa_after_start=[[180,187],[188,196],[312,344]])
+                descriptor = root/'rules.json'
+                descriptor.write_text(json.dumps(rules))
+                pin = dict(path=str(descriptor), sha256=preflight.sha256_file(descriptor))
+                profile = ['devnet-1', str(root/'base'), '4'*64, str(root/'economics')]
+                for row in nodes:
+                    row['argv'][:0] = ['--paid-devnet-node', *profile, '--tb1-generation-rules', str(descriptor), pin['sha256']]
+                topology = dict(node=nodes, profile=profile, tb1Generation=pin)
+                candidate = dict(profile=profile, genesis=rules['genesis'], tb1Generation=pin)
+                path = root/'local-nodes.json'
+                path.write_text(json.dumps(topology))
+                self.assertEqual(preflight.configured_nodes(root, candidate), nodes)
+                with self.assertRaisesRegex(ValueError, 'generation pins differ'):
+                    preflight.configured_nodes(root, dict(candidate, tb1Generation=None))
+                nodes[-1]['argv'][7] = '0'*64
+                path.write_text(json.dumps(topology))
+                with self.assertRaisesRegex(ValueError, 'node argv'):
+                    preflight.configured_nodes(root, candidate)
 
     def test_configured_nodes_requires_one_identical_role_release_pin(self):
         with tempfile.TemporaryDirectory() as t:

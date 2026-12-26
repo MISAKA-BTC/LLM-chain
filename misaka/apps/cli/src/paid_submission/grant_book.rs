@@ -1,0 +1,240 @@
+//! Per-signer EXEC input ownership across processes and unrelated outboxes.
+//! Only opaque 64-byte digests are persisted. Network capacity and spending
+//! are decided by the native block transition, never by this local journal.
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        io::AsRawFd,
+    },
+    path::{Path, PathBuf},
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "inconsistent local EXEC input reservation; recover original journal")
+}
+
+fn private(path: &Path) -> io::Result<File> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => File::open(path.parent().ok_or_else(invalid)?)?.sync_all()?,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    let dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
+    let info = dir.metadata()?;
+    if info.mode() & 0o077 != 0 || info.uid() != unsafe { libc::geteuid() } {
+        return Err(invalid());
+    }
+    Ok(dir)
+}
+
+fn name(id: &[u8; 64]) -> String {
+    use std::fmt::Write;
+    id.iter().fold(String::with_capacity(128), |mut s, b| {
+        write!(s, "{b:02x}").unwrap();
+        s
+    })
+}
+
+fn record(path: &Path) -> io::Result<Option<(File, [u8; 64])>> {
+    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != 64 || meta.mode() & 0o077 != 0 {
+        return Err(invalid());
+    }
+    let mut id = [0; 64];
+    file.read_exact(&mut id)?;
+    Ok(Some((file, id)))
+}
+
+fn same(file: &File, link: &Path) -> io::Result<bool> {
+    let Some((other, _)) = record(link)? else { return Ok(false) };
+    let (a, b) = (file.metadata()?, other.metadata()?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// Keep the ownership check and the signing journal on the same side of
+/// the commit boundary. Dropping a preparation leaves only recoverable links.
+#[must_use]
+pub(super) struct Preparation {
+    dir: File,
+    _locks: Vec<File>,
+    publish: Option<(PathBuf, PathBuf)>,
+}
+
+impl Preparation {
+    pub(super) fn commit(self) -> io::Result<()> {
+        if let Some((pending, committed)) = self.publish {
+            fs::rename(pending, committed)?;
+            self.dir.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Caller binds the complete sorted key set, candidate, grants and original
+/// journal to owner. Keys include every locally signed fee and supplier input.
+/// The only commit point is the rename after ALL links are durable. Holding
+/// the same shard lock proves that an uncommitted link is from a dead writer.
+/// No network, signing or inference work is performed under these locks.
+pub(super) fn prepare(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: bool) -> io::Result<Preparation> {
+    if keys.is_empty() || keys.len() > 64 || keys.windows(2).any(|p| p[0] >= p[1]) {
+        return Err(invalid());
+    }
+    let dir = private(root)?;
+    let mut locks = Vec::new();
+    let started = std::time::Instant::now();
+    for shard in keys.iter().map(|id| id[0]).collect::<BTreeSet<_>>() {
+        let lock = private(&root.join(format!("lock-{shard:02x}")))?;
+        // All writers take the same order, never waiting for a network call.
+        // SAFETY: lock owns an open descriptor throughout the call and until commit.
+        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            if !matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock)
+                || started.elapsed() >= std::time::Duration::from_millis(100)
+            {
+                return Err(error);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        locks.push(lock);
+    }
+    let pending = root.join(format!("{}.pending", name(&owner)));
+    let committed = root.join(format!("{}.held", name(&owner)));
+    let entries: Vec<_> = keys.iter().map(|id| root.join(name(id))).collect();
+    if let Some((held, id)) = record(&committed)? {
+        if !resume || id != owner || held.metadata()?.nlink() != (keys.len() + 1) as u64 {
+            return Err(invalid());
+        }
+        for entry in &entries {
+            if !same(&held, entry)? {
+                return Err(invalid());
+            }
+        }
+        return Ok(Preparation { dir, _locks: locks, publish: None });
+    }
+    // An existing authorization has precedence even if its origin was a
+    // different parent, or if the original carrier has since been orphaned.
+    let mut abandoned = Vec::new();
+    for entry in &entries {
+        if let Some((file, id)) = record(entry)? {
+            if same(&file, &root.join(format!("{}.held", name(&id))))? {
+                return Err(io::Error::new(ErrorKind::AlreadyExists, "another paid EXEC already holds this input or slot"));
+            }
+            if !same(&file, &root.join(format!("{}.pending", name(&id))))? {
+                return Err(invalid());
+            }
+            abandoned.push(entry);
+        }
+    }
+    for entry in abandoned {
+        fs::remove_file(entry)?;
+    }
+    match record(&pending)? {
+        Some((file, id)) if id == owner && file.metadata()?.nlink() == 1 => (),
+        Some(_) => return Err(invalid()),
+        None => {
+            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&pending)?;
+            file.write_all(&owner)?;
+            file.sync_all()?;
+        }
+    }
+    dir.sync_all()?;
+    for entry in entries {
+        fs::hard_link(&pending, entry)?;
+    }
+    dir.sync_all()?;
+    Ok(Preparation { dir, _locks: locks, publish: Some((pending, committed)) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reserve(root: &Path, owner: [u8; 64], keys: &[[u8; 64]], resume: bool) -> io::Result<()> {
+        prepare(root, owner, keys, resume)?.commit()
+    }
+
+    #[test]
+    fn competing_workers_have_one_winner_and_no_partial_lock_on_loser() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("common");
+        let barrier = std::sync::Barrier::new(2);
+        let attempt = |key| {
+            barrier.wait();
+            reserve(&root, [key; 64], &[[key; 64], [9; 64]], false)
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let t = s.spawn(|| attempt(1));
+            let b = attempt(2);
+            (t.join().unwrap(), b)
+        });
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?}, {b:?}");
+        let (winner, loser) = if a.is_ok() { (1, 2) } else { (2, 1) };
+        reserve(&root, [8; 64], &[[loser; 64]], false).unwrap();
+        let original = [[winner; 64], [9; 64]];
+        reserve(&root, [winner; 64], &original, true).unwrap();
+        assert!(reserve(&root, [winner; 64], &original, false).is_err());
+        assert!(reserve(&root, [winner; 64], &original[..1], true).is_err());
+        // Changed parent or output cannot claim a signed source even after a restart.
+        assert!(reserve(&root, [7; 64], &original, true).is_err());
+    }
+
+    #[test]
+    fn interrupted_preparation_releases_only_uncommitted_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("common");
+        let owner = [51; 64];
+        let keys = [[1; 64], [2; 64]];
+        drop(prepare(&root, owner, &keys, false).unwrap());
+        reserve(&root, [52; 64], &keys[..1], false).unwrap();
+        assert!(reserve(&root, owner, &keys, false).is_err());
+        reserve(&root, [53; 64], &keys[1..], false).unwrap();
+        assert!(reserve(&root, [54; 64], &[[3; 64], [3; 64]], false).is_err());
+    }
+
+    #[test]
+    fn missing_commit_or_inconsistent_link_never_permits_rebinding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("common");
+        let owner = [7; 64];
+        let keys = [[3; 64], [4; 64]];
+        reserve(&root, owner, &keys, false).unwrap();
+        fs::remove_file(root.join(format!("{}.held", name(&owner)))).unwrap();
+        assert!(reserve(&root, [10; 64], &keys, true).is_err());
+        assert!(reserve(&root, owner, &keys, true).is_err());
+    }
+
+    #[test]
+    fn separate_worker_cannot_take_inflight_or_durable_inputs() {
+        const TEST_ROOT: &str = "MISAKA_TEST_EXEC_CHILD_DIR";
+        if let Some(path) = std::env::var_os(TEST_ROOT) {
+            let err = reserve(Path::new(&path), [12; 64], &[[2; 64], [3; 64]], false).unwrap_err();
+            let expected =
+                if std::env::var_os("MISAKA_TEST_HELD").is_some() { ErrorKind::AlreadyExists } else { ErrorKind::WouldBlock };
+            assert_eq!(err.kind(), expected);
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let pending = prepare(&root, [11; 64], &[[1; 64], [2; 64]], false).unwrap();
+        let check = |held| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.arg("separate_worker_cannot_take_inflight_or_durable_inputs").env(TEST_ROOT, &root).env_remove("MISAKA_TEST_HELD");
+            if held {
+                child.env("MISAKA_TEST_HELD", "1");
+            }
+            let run = child.output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+        };
+        check(false);
+        pending.commit().unwrap();
+        check(true);
+        reserve(&root, [19; 64], &[[3; 64]], false).unwrap();
+    }
+}

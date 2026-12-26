@@ -137,6 +137,33 @@ impl Moe2ExecSlot {
             return Err(ReservationMismatch);
         }
         let key = self.reservation_key();
+        let origin = self.budget_origin()?;
+        // A dedicated debit already owns the reward. Only an absent transfer
+        // permits a second lookup against ordinary allocation capacity.
+        if self.quote.plan == Moe2WorkerPlan::Moe3Atoms
+            && let Some(epoch) = budget
+                .reserve_first_exec_v1(
+                    policy, capital, key, self.quote.funding_bond, self.quote.model, self.close_daa, ask, origin, writes,
+                )
+                .map_err(Budget)?
+        {
+            let row = budget.claim_row(&key).ok_or(ReservationMismatch)?;
+            if epoch != u64::MAX
+                || row.model != Some((self.quote.model, epoch))
+                || row.bond != self.quote.funding_bond
+                || row.origin != origin
+                || row.accepted_daa != self.close_daa
+                || !row.open
+                || !row.live
+                || row.reserved.claims != 1
+                || row.reserved.reward_sompi != ask.reward_sompi
+                || row.liability_sompi != ask.liability_sompi
+                || !row.consumed.is_zero()
+            {
+                return Err(ReservationMismatch);
+            }
+            return Ok(epoch);
+        }
         let granted = budget
             .reserve_claim_v1(
                 policy,
@@ -146,7 +173,7 @@ impl Moe2ExecSlot {
                 Some(self.quote.model),
                 self.close_daa,
                 ask,
-                self.budget_origin()?,
+                origin,
                 writes,
             )
             .map_err(Budget)?;
@@ -1266,6 +1293,54 @@ mod tests {
                 .unwrap();
         }
         book.settle(claim, position, anchor, funding, &mut budget, &mut journal)
+    }
+
+    #[test]
+    fn exec_without_first_debit_keeps_ordinary_epoch_and_single_charge() {
+        use crate::palw_bond_budget_v1::{PalwAllocationEpochV1, PalwAllocationWeightV1, PalwModelBudgetRowV1};
+
+        let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+        let weight = PalwAllocationWeightV1::from_u64(1);
+        let model = h(1);
+        let ask = PalwBudgetAskV1 { reward_sompi: 1000, liability_sompi: 1200, ..Default::default() };
+        for plan in [Moe2WorkerPlan::Moe3Atoms, Moe2WorkerPlan::MinerAndPanel20] {
+            let mut budget = PalwBondBudgetStateV1::new(0, &policy);
+            budget.header.allocation = Some(PalwAllocationEpochV1 { index: 2, start_daa: 2, sum_a: weight, accrued_sompi: 2000 });
+            budget.models.insert(model, PalwModelBudgetRowV1 { epoch: 2, capital: 10_000, weight, reserved_sompi: 0 });
+            let slot = Moe2ExecSlot {
+                registration: [5; 64],
+                slot: 9,
+                close: h(3),
+                close_daa: 3,
+                quote: Moe2PreDrawQuote {
+                    funding_bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(7), 0)),
+                    model,
+                    artifact_root: h(8),
+                    policy: policy.digest(),
+                    quote_anchor: h(2),
+                    valid_from: 2,
+                    deadline: 5,
+                    limits: Moe2QuantityLimits { max_reward: ask.reward_sompi, ..LIMITS },
+                    plan,
+                    price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 10_000 },
+                },
+            };
+            let mut journal = Vec::new();
+            let short = PalwBudgetAskV1 { reward_sompi: ask.reward_sompi - 1, ..ask };
+            assert_eq!(slot.reserve_budget(&mut budget, &policy, 10_000, short, &mut journal), Err(Moe2SettlementError::ReservationMismatch));
+            assert!(journal.is_empty());
+            assert_eq!(slot.reserve_budget(&mut budget, &policy, 10_000, ask, &mut journal), Ok(2));
+            let held = budget.claim_row(&slot.reservation_key()).unwrap();
+            assert_eq!(held.model, Some((model, 2)));
+            assert_eq!(held.origin, slot.budget_origin().unwrap());
+            journal.clear();
+            assert_eq!(
+                slot.reserve_budget(&mut budget, &policy, 10_000, ask, &mut journal),
+                Err(Moe2SettlementError::Budget(PalwBudgetRefusalV1::Duplicate))
+            );
+            assert!(journal.is_empty());
+            assert_eq!(budget.models[&model].reserved_sompi, ask.reward_sompi);
+        }
     }
 
     #[test]

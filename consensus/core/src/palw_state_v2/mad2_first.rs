@@ -69,6 +69,28 @@ impl PalwChainStateV2 {
         }
         self.mad2_first_boundary().ok() == Some(Some(s)) && self.never_enrolled()
     }
+    // The opening is a Borsh Vec<u8>. Check its framing in place on
+    // repeated history reads without cloning every key and consent.
+    fn has_generation_opening(&self, block: Hash64) -> bool {
+        let key = [model_service::OPENING, block.as_byte_slice()].concat();
+        self.first_raw(&key).and_then(|raw| raw.split_first_chunk::<4>())
+            .is_some_and(|(len, bytes)| !bytes.is_empty() && u32::from_le_bytes(*len) as usize == bytes.len())
+    }
+
+    /// The first registration is never recreated by the model authority
+    /// cut. A later or missing generation cannot replace its original record.
+    pub(super) fn check_migrated_registration(&self, cut: u64) -> io::Result<()> {
+        if let Some(raw) = self.first_raw(REGISTERED) {
+            let (_, _, daa): (Hash64, Hash64, u64) = borsh::from_slice(raw)?;
+            let current = self.mad2_admission_authority().ok_or_else(invalid)?;
+            if daa >= cut || self.mad2_generation(current.block).is_none()
+                || !self.has_generation_opening(current.block)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
     pub fn check_mad2_first(&self, configured: Option<Stage>) -> io::Result<()> {
         let expected = configured.filter(|s| self.last_point().is_some_and(|p| p.daa_score >= s.activation_daa));
         if self.mad2_first_boundary()? != expected {
@@ -83,7 +105,7 @@ impl PalwChainStateV2 {
             || self.last_point().is_none_or(|p| daa > p.daa_score)
             || self.mad2_admission_authority().is_none()
             || self.mad2_generation(block).map(|g| g.3) != s.end()
-            || self.mad2_generation_opening(block).is_none_or(|v| v.is_empty())
+            || !self.has_generation_opening(block)
         {
             return Err(invalid());
         }
@@ -236,6 +258,40 @@ mod tests {
         let child = apply_delta_v2(&parent, &restored, &bundle.state).unwrap();
         assert_eq!(child.state_root(), b.state.state_root());
         child.check_mad2_first(Some(stage)).unwrap();
+        // An adopted boundary alone is insufficient for an operator to
+        // prepare a cut. A branch with no registration still replays.
+        let selected = crate::palw_gc2::capacity_v1::CapacityAnchorV1 {
+            block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: child.state_root(),
+        };
+        let at = point.daa_score + 100;
+        use crate::palw_tb1::{mad2_authority::AdmissionAuthorityReceipt, mad2_profile::t12::Fence};
+        assert!(Fence::for_selected(&params, &child, selected, at).is_err());
+        child.check_migrated_registration(at).unwrap();
+        // Exercise the persisted-row checks independently of vote collection.
+        let mut enrolled = child.clone();
+        let rows = &mut enrolled.kernel_route.as_mut().unwrap().aux;
+        let authority = AdmissionAuthorityReceipt {
+            block: point.block, marker: [1; 64], policy: params.public_model_profile_at(at).unwrap().policy_id, version: 1,
+        };
+        let opening = [model_service::OPENING, point.block.as_byte_slice()].concat();
+        let generation = [model_service::GENERATION, point.block.as_byte_slice()].concat();
+        rows.insert((TABLE, REGISTERED.to_vec()), borsh::to_vec(&(stage.id().unwrap(), point.block, point.daa_score)).unwrap());
+        rows.insert((TABLE, MAD2_AUTHORITY_KEY.to_vec()), borsh::to_vec(&authority).unwrap());
+        rows.insert((TABLE, generation), borsh::to_vec(&(1u64, h(5), h(6), stage.end().unwrap())).unwrap());
+        rows.insert((TABLE, opening.clone()), borsh::to_vec(&vec![1u8]).unwrap());
+        enrolled.check_mad2_first(Some(stage)).unwrap();
+        enrolled.check_migrated_registration(at).unwrap();
+        let anchor = crate::palw_gc2::capacity_v1::CapacityAnchorV1 { palw_state: enrolled.state_root(), ..selected };
+        assert_eq!(Fence::for_selected(&params, &enrolled, anchor, at).unwrap().activation_daa, at);
+        let mut wrong = anchor;
+        wrong.palw_state = h(101);
+        assert!(Fence::for_selected(&params, &enrolled, wrong, at).is_err());
+        assert!(enrolled.check_migrated_registration(point.daa_score).is_err());
+        for raw in [vec![], vec![0; 4], vec![2, 0, 0, 0, 1], vec![1, 0, 0, 0, 1, 2]] {
+            enrolled.kernel_route.as_mut().unwrap().aux.insert((TABLE, opening.clone()), raw);
+            assert!(enrolled.check_mad2_first(Some(stage)).is_err());
+            assert!(enrolled.check_migrated_registration(at).is_err());
+        }
         assert!(child.check_mad2_first(None).is_err());
         assert_eq!(revert_delta_v2(&child, &restored, &bundle.state).unwrap().state_root(), parent.state_root());
         assert!(apply_delta_v2(&child, &restored, &bundle.state).is_err());

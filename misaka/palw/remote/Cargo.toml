@@ -48,6 +48,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time"], optional = t
 misaka-palw-tir-exec = { path = "../tir/exec", optional = true }
 
 [features]
+private-tb1-generation = ["kaspa-consensus-core/private-integration-config"]
 tb1-recovery-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio"]
 qf1-archive = ["misaka-palw-tir-exec/node"]
 # Local traced inference from a frozen private TB1 consumer.

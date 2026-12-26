@@ -1443,7 +1443,7 @@ pub fn prepare_terminal_v39(job: Digest, refund: bool) -> Result<PreparedNativeP
 }
 // ---- Owning39 mining (stage actions 73–77/79) and the PNR9 receipt-block carriage ----
 // Frames only: the dormant fold re-derives everything (economic class, work, price, budget, Gate C) from original rows.
-// There is no model-level approval action (user decision 2026-10-15, round 5).
+/// Encode a historical v39 registration frame. New model admission requires an effective BFT YES decision under RFC-0007.
 pub fn prepare_mining_register_v39(
     template_master: Digest,
     sequence: u64,

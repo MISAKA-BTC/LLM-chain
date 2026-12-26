@@ -1,0 +1,34 @@
+{
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "dateJST": "2026-12-19",
+  "selectedDaa": 32119,
+  "virtualDaa": 32119,
+  "sinkPrefix": "29997f649636",
+  "matchedServices": 4,
+  "matchedReads": 2,
+  "IBM": [
+    {
+      "timeJST": "02:50:45",
+      "specializedTransactions": 0
+    },
+    {
+      "timeJST": "02:51:00",
+      "specializedTransactions": 1,
+      "payloadBytes": 48028
+    },
+    {
+      "timeJST": "02:51:15",
+      "specializedTransactions": 1,
+      "payloadBytes": 48028,
+      "wirePrefixHex": "010032"
+    }
+  ],
+  "rejectedPhase": "fees",
+  "ownerRequests": 0,
+  "issuerRequests": 0,
+  "submitted": false,
+  "sha256Run": "62d321b87cb5b474877a1e360b639515b2f04f0eda78bbb7ee2d04037e9fcb1c",
+  "confirmedEnrollment": false,
+  "miningAuthorizedCount": 0,
+  "testsPassed": 66
+}

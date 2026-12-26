@@ -252,6 +252,15 @@ def _selected_identity(award, *, archived):
         ('descriptor', 'descriptor'), ('owner_id', 'owner'), ('producer_id', 'producer'))}
 
 
+def _exec_slot(value):
+    # Native telemetry uses decimal strings. Older normalized events use ints.
+    if type(value) is str:
+        require(re.fullmatch(r'0|[1-9][0-9]{0,19}', value), 'invalid paid EXEC slot')
+        value = int(value)
+    require(type(value) is int and 0 <= value < 2**64, 'invalid paid EXEC slot')
+    return value
+
+
 def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
     require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
     # The supervisor may observe multiple miners. Identify the award worker
@@ -264,6 +273,8 @@ def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
     starts = defaultdict(list)
     attempts = defaultdict(dict)
     boots = set()
+    networks = set()
+    runtime = any(r['node_id'] == miner and 'observer_session_id' in r for r in rows)
     for row in rows:
         if row['node_id'] != miner:
             continue
@@ -272,6 +283,17 @@ def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
         kind = row['kind']
         if kind not in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'):
             continue
+        _exec_slot(row.get('exec_slot'))
+        if runtime:
+            session = row.get('observer_session_id')
+            pid = row.get('process_id')
+            require(type(pid) is int and pid > 0 and isinstance(session, str) and session.startswith(f'{pid}-')
+                    and isinstance(row.get('attempt_id'), str) and row['attempt_id'].startswith(session+':')
+                    and row.get('identity_complete') is True
+                    and row.get('worker_path') == 'paid_hex64' and isinstance(row.get('network_id'), str) and row['network_id']
+                    and row.get('job_id_basis') == 'signed_exec_slot_reservation', 'invalid paid inference runtime identity')
+            networks.add(row['network_id'])
+            require(len(networks) == 1, 'paid inference changed network')
         stamp = row['host_monotonic_ns']
         require(type(stamp) is str and stamp.isascii() and stamp.isdecimal(), 'invalid inference occurrence time')
         boots.add(row['boot_id'])
@@ -287,6 +309,7 @@ def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
     jobs = []
     for name in ('first', 'second'):
         award = evidence[name]
+        require(type(award.get('slot')) is int and 0 <= award['slot'] < 2**64, 'invalid awarded EXEC slot')
         hits = [p for p in attempts.values() if p.get('paid_ticket_evaluated', {}).get('claim_id') == award['claim']]
         require(hits and award['finalMarker'] and award['award'], 'awarded Claim lacks a new miner Ticket')
         identity = _selected_identity(award, archived=archived)
@@ -298,7 +321,7 @@ def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
             require(begin['node_id'] and all(r['node_id'] == begin['node_id'] for r in (end, ticket)),
                     'paid attempt crossed miner workers')
             require(all(r['job_id'] == award['reservation'] and r['execution_anchor'] == award['execClose']
-                        and int(r['exec_slot']) == award['slot']
+                        and _exec_slot(r['exec_slot']) == award['slot']
                         and r['attempt_label'] == (award['containerAttempt'] if 'canonicalAttempt' in award else award['attempt'])
                         and r['canonical_attempt'] == award.get('canonicalAttempt')
                         and (work is None or r.get('work_key') == work)
@@ -311,11 +334,11 @@ def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
         # A reservation can be retried after a branch change. Only a start on
         # the reviewed EXEC anchor and slot measures this selected job.
         selected = [r for r in starts[job]
-                    if r['execution_anchor'] == award['execClose'] and int(r['exec_slot']) == award['slot']]
+                    if r['execution_anchor'] == award['execClose'] and _exec_slot(r['exec_slot']) == award['slot']]
         # The two-award review certifies one slot per EXEC. An additional
         # slot requires the full selected-slot inventory (measure_model_cadence).
         # Do not silently use the winning slot's later start.
-        require(all(r['job_id'] == job and int(r['exec_slot']) == award['slot']
+        require(all(r['job_id'] == job and _exec_slot(r['exec_slot']) == award['slot']
                     for group in starts.values() for r in group if r['execution_anchor'] == award['execClose']),
                 'parallel starts require a complete selected EXEC slot review')
         # A retry can have its own attempt or work, but it must belong to the

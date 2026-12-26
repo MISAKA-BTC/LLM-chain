@@ -1,6 +1,5 @@
 //! Lane F02b (2026-10-26): the kernel-route slice's atomic court admission on the native fold (TransitionBuilder, journal).
-//! Every schedule here is `KernelCourtAdmissionScheduleV1::test_only_g14_estimate_v1()` — lane VAL's PROVISIONAL ESTIMATES used as
-//! TEST values, plus a test-only follow-up fan-out of 2. Production is typed-missing (`None`).
+//! Fixtures pass explicit estimates through transition extras. Production uses the pinned schedule after its original fence.
 #![allow(warnings)]
 use super::super::palw_kernel_route_fold_v1::{kernel_court_admissions_v1, load_ledger, write_kernel_court_admissions_v1};
 use super::*;
@@ -199,6 +198,19 @@ fn spec1_production_schedule_is_gated_on_the_slice_fence() {
     assert_eq!(p.kernel_court_admission_schedule_v1(17_399), None);
     assert_eq!(p.kernel_court_admission_schedule_v1(17_400), Some(k));
     assert_eq!(params().kernel_court_admission_schedule_v1(u64::MAX), None, "unarmed: never");
+}
+
+#[test]
+fn panel_gain_fixture_does_not_change_serialized_params_or_the_court_fence() {
+    let p = params().with_kernel_route_panel_one_from_daa(Some(17_400));
+    let fixture = p.clone().with_test_only_kernel_panel_one_external_gain_bound_v1(Some(42));
+    assert_eq!(fixture.kernel_panel_one_external_gain_bound_v1(), Some(42));
+    assert_eq!(borsh::to_vec(&fixture).unwrap(), borsh::to_vec(&p).unwrap());
+    for daa in [17_399, 17_400] {
+        assert_eq!(fixture.kernel_court_admission_schedule_v1(daa), p.kernel_court_admission_schedule_v1(daa));
+    }
+    let restored = fixture.with_test_only_kernel_panel_one_external_gain_bound_v1(None);
+    assert_eq!(restored.kernel_panel_one_external_gain_bound_v1(), p.kernel_panel_one_external_gain_bound_v1());
 }
 
 /// Below the slice's fence nothing is admitted or written, even with a schedule.

@@ -1,0 +1,28 @@
+{
+  "claims": 83,
+  "claimsAffectingModel": 0,
+  "controlSha256": "9b021b130753142888a086175c8d1f3c88c3ed8a38929bf7e8ac28837a9ed508",
+  "decisionApplied": false,
+  "diagnosticSha256": "355f4174213caeda6ab71c6482e2f22bb519058c9b34ea8f05ba02c604e7c254",
+  "distinctMarkers": 8,
+  "legacyMarket": false,
+  "marketPreflight": true,
+  "noQuorums": 4,
+  "prior": "mad2-smol-opening-504.json",
+  "publicAccepted": 0,
+  "rejected": [
+    "deadline reached",
+    "generation mismatch",
+    "changed deadline",
+    "two seats",
+    "repeated seat",
+    "changed choice",
+    "changed anchor",
+    "changed signature"
+  ],
+  "resultSha256": "b67b0afacd546490374b5f5aeff0fdd95e38e842ef32f9848534b69c3ee4194d",
+  "scope": "Offline SmolLM2-1.7B. Two independent synthetic rosters on an isolated domain. Rejected locally against the restored T12 roster. No public transactions or public voting.",
+  "sourceCommit": "d2bf7485b78c21c2edb8f4f9a4d8f18bcf7a5f98",
+  "voteBytes": 24346,
+  "yesQuorums": 4
+}

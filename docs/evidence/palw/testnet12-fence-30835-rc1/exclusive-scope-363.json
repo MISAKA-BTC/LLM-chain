@@ -1,0 +1,34 @@
+{
+  "inventorySource": "b7511c543b6e5a18b09c17bb99e35998b3207079",
+  "targets": {
+    "kaspa_consensus": [
+      "pipeline::virtual_processor::processor::tb1_template_cuts::decision::tests::a_narrower_view_cannot_move_the_sink_daa_or_clock_grant",
+      "pipeline::virtual_processor::processor::tb1_template_cuts::decision::tests::exact_arrivals_are_kept_and_only_strict_crossings_are_deferred",
+      "pipeline::virtual_processor::processor::tb1_template_cuts::decision::tests::joint_preparation_ends_at_exec_release_but_role_has_its_own_clock",
+      "pipeline::virtual_processor::processor::template::common_role::tests::all_duty_key_versions_and_handover_exclude_other_lifecycle_in_either_order",
+      "pipeline::virtual_processor::processor::template::common_role::tests::booked_packets_and_skipped_candidates_do_not_consume_a_slot",
+      "pipeline::virtual_processor::processor::template::common_role::tests::common_recovery_needs_the_only_lifecycle_slot_even_on_refill",
+      "pipeline::virtual_processor::processor::template::common_role::tests::concurrent_duty_keys_remain_eligible_across_refill_and_new_blocks",
+      "pipeline::virtual_processor::processor::template_parent_snapshot_v1::tests::template_parent_memo_identity_epoch_import_errors_and_missing_metadata",
+      "pipeline::virtual_processor::processor::template_parent_snapshot_v1::tests::template_parent_memo_releases_old_owner_before_load_and_detects_generation_change",
+      "pipeline::virtual_processor::processor::template_parent_snapshot_v1::tests::template_parent_memo_single_flight_and_external_owner_lifetime",
+      "pipeline::virtual_processor::tests::t12_tb1_template_rejoin::a_side_attempt_with_a_payment_cannot_be_deferred",
+      "pipeline::virtual_processor::tests::t12_tb1_template_rejoin::empty_attempt_rejoins_once_with_equal_state_after_restart",
+      "pipeline::virtual_processor::tests::t12_tb1_template_rejoin::equal_daa_and_grant_cannot_hide_a_different_cursor",
+      "pipeline::virtual_processor::tests::t12_tb1_template_rejoin::evm_restamp_needs_the_matching_virtual_parent_set",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::block_pinned_proof_reuses_the_resident_template_parent_snapshot",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::producer_context_requires_exact_parent_state_clock_and_stable_import",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_exact_carriage_tip_has_precedence_over_older_delta",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_missing_palw_parent_retries_then_commits_the_restored_root",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_non_palw_entry_keeps_baseline",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_reuses_exact_root_across_tip_walks_without_blocking_writer",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_sink_seed_refuses_wrong_point_root_and_import",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_virtual_change_retries_before_selector_creation",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_waits_for_pruning_row_before_building",
+      "processes::pruning_proof::validate::budget_tests::scratch_read_refusal_cannot_become_an_unknown_parent"
+    ]
+  },
+  "replaces": "combined-consensus",
+  "basePhaseSha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+  "combinedDistinct": 332
+}

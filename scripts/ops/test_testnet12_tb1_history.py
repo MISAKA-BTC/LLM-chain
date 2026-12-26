@@ -77,11 +77,11 @@ class RelativeHistoryTests(unittest.TestCase):
 
 class OrdinaryPaidWindowTests(unittest.TestCase):
     def setUp(self):
-        self.rows = [[f"{i+1:0128x}", 100 + i, 300 + i, i*1000] for i in range(40)][::-1]
+        self.rows = [[f"{i+1:0128x}", 100 + i, 300 + i, i*1000] for i in range(41)][::-1]
         self.peers = [dict(who=dict(IDENTITY, peer=str(i)), data=self.rows) for i in range(4)]
-        self.point = dict(block=self.rows[0][0], blue=139, daa=339)
-        self.cut = dict(afterBlock=self.rows[26][0], afterDaa=313)
-        self.trial = dict(paidLimits=dict(finalDaa=19), relativeRounds={
+        self.point = dict(block=self.rows[0][0], blue=140, daa=340)
+        self.cut = dict(afterBlock=self.rows[27][0], afterDaa=313)
+        self.trial = dict(paidLimits=dict(finalDaa=20), relativeRounds={
             "EXEC": dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 6], releaseFromDaa=10, deadlineExclusiveDaa=14),
             "PANEL": dict(vssAndFreezeBlue=[7, 8, 9, 10, 11, 16], releaseFromDaa=17, deadlineExclusiveDaa=24),
             "ROLE": dict(vssAndFreezeBlue=[31, 32, 33, 34, 35, 36], releaseFromDaa=40, deadlineExclusiveDaa=48),
@@ -92,7 +92,7 @@ class OrdinaryPaidWindowTests(unittest.TestCase):
 
     def test_cut_and_final_inclusive_but_not_role(self):
         result = self.run_trial()
-        self.assertEqual((result["headers"], result["excludedEarlier"]), (27, 13))
+        self.assertEqual((result["headers"], result["excludedEarlier"]), (28, 13))
         self.assertFalse(result["roleChecked"])
         self.assertEqual(result["trials"]["test"], dict(origins=1, pairedCloses=1, originalRoom=1,
                                                         earliestFinal=1, exactTwelve=1, exactTwelveAndEarliestFinal=1,
@@ -102,16 +102,21 @@ class OrdinaryPaidWindowTests(unittest.TestCase):
         self.assertEqual(self.run_trial()["trials"]["test"]["earliestFinal"], 0)
 
     def test_missing_early_cut_does_not_hide_the_two_closes(self):
-        for row in self.rows[:22]:
+        for row in self.rows[:23]:
             row[1] += 1
         self.point["blue"] += 1
         trial = self.run_trial()["trials"]["test"]
         self.assertEqual((trial["pairedCloses"], trial["exactTwelve"]), (1, 0))
+        self.assertEqual(trial["earliestFinal"], 0)
+        # Missing the early cut also brings EXEC one DAA earlier. A preview
+        # with release visible one parent sooner isolates the missing cut.
+        self.trial["relativeRounds"]["EXEC"]["releaseFromDaa"] = 9
+        trial = self.run_trial()["trials"]["test"]
         self.assertEqual(trial["missingAtEarliestFinal"], [dict(missing=1, origins=1)])
         self.assertEqual(trial["firstMissingAtEarliestFinal"], [dict(offset=5, purpose="EXEC", origins=1)])
 
     def test_partial_suffix_is_not_a_failed_window(self):
-        self.cut = dict(afterBlock=self.rows[25][0], afterDaa=314)
+        self.cut = dict(afterBlock=self.rows[26][0], afterDaa=314)
         self.assertEqual(self.run_trial()["trials"]["test"], {"origins": 0})
 
     def test_wrong_checkpoint_daa_and_missing_peer(self):

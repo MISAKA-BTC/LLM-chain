@@ -109,6 +109,48 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 
 受理ブロックの直前・直後の状態を、各ヘッダーのcommitmentに照合する。同じclassとinventoryが直前は未binding、直後は指定rootであることを要求する。同じrootを再提出しても初回bindingの成功には数えない。出力には両commitment、取引ID、元UTXO・実費・釣銭が残る。この照合はブロック単位の状態変化を確認する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
 
+### 初回登録をIBMに渡す手順
+
+1. [実測記録](../../maintenance/testnet12-palw-sessions-1218.md#dispatch327)の準備段階では空の受信先を維持する。統合版の4台が実際の初回発効点を通過し、その子の状態が確定したら、同じ選択枝で[担保所有者4件の同意](../../../scripts/ops/testnet12_mad2_owners.py)を検証し、[予算DB](../../../scripts/ops/testnet12_mad2_reservation.py)に元の登録と同意を予約する。
+2. [受け渡し処理](../../../scripts/ops/testnet12_mad2_dispatch.py)の `publish` に同じDB、発効設定、所有者応答、IBMのRPC、4台の稼働検査と認証済みの通信処理を渡す。IBMの `execute` には配備時に確認したハッシュと各サービスの情報を使用する。署名済み原本、親、候補、2入力が一致した場合だけ受信先へ配置する。配置完了、ノードの送信前記録、選択枝での受理をそれぞれ確認する。
+3. 配置後は応答の有無にかかわらず両端の記録を保全し、`recover` からIBMの `read_native` を呼ぶ。取り出した送信前記録を [稼働検査](../../../scripts/ops/testnet12_mad2_running.py)の `submission` に渡す。未記録・不一致でも再署名や再配置を行わず、4台で受理履歴、取引、担保、両入力を照合する。
+
+### FirstEnrollmentV1での登録後の費用処理
+
+[初回登録用の運用手順](../../maintenance/testnet12-palw-sessions-1218.md#fees325)では、登録・同意の原本を4台の選択履歴で確認後、[コントローラ](../../../scripts/ops/testnet12_mad2_model_fees.py)の `reserve` を使う。引数は元の予算DBと候補、段階、案件の条件、紐付けの `carrierBlock` と `acceptingBlock`。IBMへのRPC、4台の状態照合、認証済みの遠隔実行を渡す。署名するのは元の発行先のIBMだけで、予算DBの複製は作らない。以下の旧CLI入力例だけで初回登録用の署名を実行しない。
+
+1. `proposal` の条件は `proposalId` と `deadlineExclusive`。提案には紐付けの釣銭、開示には登録の釣銭を使い、一括で予約する。紐付け取引がマージされた場合も、選択枝での受理とその子を照合する。専用の同意資金は転用しない。
+2. 提案と開示の受理後、[投票処理](../../../scripts/ops/testnet12_mad2_ballots.py)で4台の提案を照合し、3席の署名を検証する。`vote` には返却された `assembly` をそのまま渡し、提案の釣銭を使用する。支出先の指定や署名の差し替えを許可しない。
+3. [発行先](../../../scripts/ops/testnet12_mad2_issuer.py)の `model-fees` は送信しない。応答を失った場合は元の案件・期限、署名時の先端が選択履歴にあること、未使用の入力を再確認し、完了記録と一致する原本だけを回収する。記録が途中で切れた場合は保全し、自動で再署名しない。予約済みなら既存DBから復元する。送信の前に先端、mempoolと受理済み取引を確認する。
+4. 案件の投票期限を初回の役務終端以下とし、投票前に選択枝の証拠期限が元の投票期限＋64 DAAであることを確認する。応答消失からの復旧で署名済み原本を取得できても、heartbeatの指定親が既に変わっていればそのまま公開できない。指定親を書き換えず、収録・受理と入力の使用状況を調べる。
+5. 集約票の受理を確認したら、[決定確認](../../../scripts/ops/testnet12_mad2_decision.py)の `collect(args, peers, observe=observe)` に同じ予算DB・候補、4台のRPC、[稼働状態を照合する処理](../../../scripts/ops/testnet12_mad2_running.py)を渡す。`yes` はその案件への決定、`candidateMiningAuthorized` は同じ候補の賛成決定が有効で、採掘許可も確認できた場合に限る。既存の別世代の認可を新規案件へ流用しない。資本配賦、Job、Claim、受賞・決済は別に実測する。
+
+### 予約済みの提案または集約票をHeartbeatに渡す
+
+- [登録後の受け渡し処理](../../../scripts/ops/testnet12_mad2_model_dispatch.py)の `publish` に、当該段階で `reserve` に渡した引数をそのまま使う。観測処理は初回の `recover` が返した記録を含めて4台を照合する。公開用の入力を手作業で差し替えない。
+- `model-dispatch` はIBMで署名済みの原本と予約済みの取引を照合する。提案には初回登録、集約票には受理済み提案の親・子の記録が必要。元の登録記録は両段階で保持する。直前の入力は各段階の `previous.json` に保存する。MacとIBMのどちらかに配置記録があれば応答消失時も再実行せず、元の取引ID、選択履歴、入力の使用と送信待ちを確認する。
+- `inboxInstalled` は配置結果を表す。提案と開示は4台での案件確認、決定は[採掘認可の検査](../../../scripts/ops/testnet12_mad2_decision.py)まで進める。[実測と未実証の範囲](../../maintenance/testnet12-palw-sessions-1218.md#model328)を確認する。
+
+### 採択・認可後の初回資本配賦の事前検査
+
+[初回登録から投票まで](../../maintenance/testnet12-palw-sessions-1218.md#model328)の5取引とは別に、[専用入力](../../evidence/palw/testnet12-smol-assignment-funding-23792.json)を照合する。配賦額を手数料入力から差し引かない。配賦額は登録者の既存担保から割り当てる。
+
+1. 統合版と同じライブラリで[見積ツール](../../../scripts/ops/testnet12_mad2_quote.rs)に `borsh` をリンクし、引数に対象profileのパス、続けて `--assignment` を指定する。標準入力は整数 `2776218151` のみ。出力のJSONが対象設定に一致することを確認する。
+2. 4台のサービスと受理履歴を復元検査する観測関数を渡し、[配賦の事前検査](../../../scripts/ops/testnet12_mad2_capital.py)の `collect(peers, quote, args=args, observe=observe)` を実行する。観測関数と引数を省いた診断は決定を検証しない。署名も送信もしない。[通常版での確認範囲](../../maintenance/testnet12-palw-sessions-1218.md#producer329)を参照。
+3. `fund-capital-assignment` では選択親、descriptor、初回の配賦内容、手数料入力と上限を直前に再確認する。配賦取引の受理、実効化、採掘workerでの使用可否を分けて追跡する。
+
+### 初回配賦の準備と通信中断時の扱い
+
+- [配賦処理](../../../scripts/ops/testnet12_mad2_assignment.py)の `prepare(args, peers, quote, observe=observe, invoke=invoke)` を使う。登録から決定までに使った同一のDBと候補、統合版での手数料見積、4台の署名直前の観測と認証済みのIBMへの接続が必要。[発行元](../../../scripts/ops/testnet12_mad2_issuer.py)に `assignment` を渡す。VPS側の実行環境には配賦処理と共通ロック用の `testnet12_mad2_dispatch` を含める。
+- 手元ではDBの隣の `<DB名>.first-capital-1`、IBMでは登録用保管先の `first-capital-1` に保存する。1回目の依頼を保存した後の通信再試行は `reopenOnly` で元の署名済みファイルだけを確認する。選択親の変更、記録の欠落・破損、部分完了があれば停止し、原本と受理状況を照合する。別名で作り直さない。
+- 戻り値の取引IDとパケットのSHA256は準備結果に限る。投票用のHeartbeat入力を流用しない。送信時は元の選択ブロック、取引、支払いの予約と使用状況を照合し、送信結果が不明なら先に選択枝と受付記録を調べる。[確認済みの範囲](../../maintenance/testnet12-palw-sessions-1218.md#assignment331)を参照。
+
+### 資本配賦の送信と受理確認
+
+1. [配賦処理](../../../scripts/ops/testnet12_mad2_assignment.py)の `submit` は `prepare` と同じ引数で実行する。4台の選択親、登録者とBFT決定、署名済み原本、釣銭、専用手数料入力、配賦額を再確認する。IBM側の実行環境に [testnet12_selected_carrier](../../../scripts/ops/testnet12_selected_carrier.py) を含める。発行元の `assignment-submit` は保存済み原本の照合と1回の `mining submit-paid-hex64` に限る。
+2. `submit.json` があれば送信を繰り返さない。`response.json` はCLIの応答を示す。応答がなくても[受理検査](../../../scripts/ops/testnet12_mad2_assignment_follow.py)の `collect(args, peers, observe=observe)` を使う。署名した時点のブロックが選択枝から外れた場合や、手数料入力と釣銭の状態が一致しない場合は原本を保全して調査する。
+3. `notObserved` は未確認、`pending` は受理済み・実効化待ち、`effective` は有効な配賦額を確認した状態。実効化時点は受理されたDAAから計算し、選択済みのDAAで判定する。モデルの報酬枠やブロック枠が十分か、実際にJobを開始できるかは別に検証する。[公開実測と模擬検査の範囲](../../maintenance/testnet12-palw-sessions-1218.md#receipt333)を参照。
+
 ### 5取引の署名前入力
 
 次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。
@@ -315,8 +357,10 @@ misaka --network testnet-12 --rpc "$WRPC" --output json mining submit-paid-hex64
 
 市場約定を記録したブロックに選択子が付いた時点で、売買前に配布額を照合できる。4台のJSON RPCをローカルポートへ転送し、同じ公開profileを読むreaderを指定する。ENDは市場約定の状態を確約する選択子またはその子孫とする。
 
+公開設定をファイルで適用した4台には、同じ設定の通常ファイルを `--profile` で指定する。読取専用の `t12_paid_final.py` と `t12_smol_order_series.py` が対応する。後者は開始時に一度だけファイルを読み、同じ内容でFinal、POSITION、報酬と市場決済を検査する。Finalの2回の読取りで `profileSha256` と4台のgenesis、params、scheduleを照合する。設定を読み込めない旧readerでの代用は不可。4台とも組込設定を使う場合のみ引数を省略する。
+
 ```bash
-python3 scripts/drills/t12_smol_order_series.py --distribution-only \
+python3 scripts/drills/t12_smol_order_series.py --distribution-only --profile "$PUBLIC_PROFILE" \
   --ports "$PORT1" "$PORT2" "$PORT3" "$PORT4" --fixture "$READER" --output "$NEW_DIRECTORY" \
   --claim "$CLAIM" --attempt "$ATTEMPT" --marker "$FINAL_MARKER" --final-child "$FINAL_CHILD" --end "$END"
 ```

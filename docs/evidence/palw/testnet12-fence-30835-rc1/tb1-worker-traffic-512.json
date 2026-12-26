@@ -1,0 +1,413 @@
+{
+  "adopted": false,
+  "history": "tb1-rc3-room-510.json",
+  "historyDigest": "4984a037486cf83b8c98a29659208cb9ab4b2f8eca35ce4adad1157982b09311",
+  "observation": {
+    "assetsSha256": "a88da228b7d730b2e2048cc7e2e18e121f4b354c94d2494aa64eef72306f31cf",
+    "parents": [
+      "f42f0f740bcff6bef5c2ec6fcc61e3f2e29f5e73f0ec83d45877713d18d47b7a28dda7d35d4e8d6057b6d1d1665bad4c67b566e948575f05f07463ecefcd5d75"
+    ],
+    "point": {
+      "block": "f42f0f740bcff6bef5c2ec6fcc61e3f2e29f5e73f0ec83d45877713d18d47b7a28dda7d35d4e8d6057b6d1d1665bad4c67b566e948575f05f07463ecefcd5d75",
+      "blue": 131148,
+      "daa": 32185,
+      "nowDaa": 32186,
+      "palwCommitment": "f263fd6fcf911c09610852abe62f214a97d63b40ac6198b5440a769dfabc31a6da9a3bf77e488c243479e6c6bae9470ee0cd2901a0d8e1a4099667066c7bb61f",
+      "parent": "e4b9b2ebdede135455210f7d4150ab37a000a42cac617d2761aa977abf9556bd41cd385c7aacfbffb1955ccfb9ef76ae51b8c7a255d2f0a21c1b5c048461eaa5",
+      "utxoCommitment": "f8dcd0065282ed73c79c4b9f58b11cc43c5d1d84685fa94ea67666cf28ac2f4586a126e2f2ee30c87b868744a48d24a15d356fc9fe6e46b6737e03e8046aaa15",
+      "virtualDaa": 32185
+    }
+  },
+  "occupied": [
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    true,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false
+  ],
+  "peers": 4,
+  "preview": "tb1-native-preview-511.json",
+  "previewDigest": "8641780d1097cb92d89b0ae98cdb970af7b679cd6026dbc8a18f0bb023f77ad9",
+  "scope": "Replays observed selected score steps and singleton lifecycle conflicts in lockstep. Only short freeze, joint ready, recovery, four key bindings, HCR and activation consume exclusive slots. Ignores batch congestion, vetoes, scheduling latency, mass, VSS content and actual selection. Not a live run.",
+  "signingInput": false,
+  "windows": {
+    "additional": {
+      "empty": {
+        "blue": 22,
+        "daa": 11,
+        "generations": [
+          {
+            "continuing": 22,
+            "entering": 22,
+            "outcomes": {
+              "timingAndSlots": 22
+            }
+          },
+          {
+            "continuing": 22,
+            "entering": 22,
+            "outcomes": {
+              "timingAndSlots": 22
+            }
+          },
+          {
+            "continuing": 22,
+            "entering": 22,
+            "outcomes": {
+              "timingAndSlots": 22
+            }
+          },
+          {
+            "continuing": 22,
+            "entering": 22,
+            "outcomes": {
+              "timingAndSlots": 22
+            }
+          }
+        ],
+        "phases": 22
+      },
+      "observed": {
+        "blue": 22,
+        "daa": 11,
+        "generations": [
+          {
+            "continuing": 19,
+            "entering": 22,
+            "outcomes": {
+              "occupiedRecovery": 3,
+              "timingAndSlots": 19
+            }
+          },
+          {
+            "continuing": 19,
+            "entering": 19,
+            "outcomes": {
+              "timingAndSlots": 19
+            }
+          },
+          {
+            "continuing": 19,
+            "entering": 19,
+            "outcomes": {
+              "timingAndSlots": 19
+            }
+          },
+          {
+            "continuing": 19,
+            "entering": 19,
+            "outcomes": {
+              "timingAndSlots": 19
+            }
+          }
+        ],
+        "phases": 22
+      }
+    },
+    "full": {
+      "empty": {
+        "blue": 164,
+        "daa": 81,
+        "generations": [
+          {
+            "continuing": 87,
+            "entering": 162,
+            "outcomes": {
+              "lateFinal": 54,
+              "missingCutByServiceEnd": 21,
+              "timingAndSlots": 87
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 87,
+            "outcomes": {
+              "missingCutByServiceEnd": 10,
+              "noIntakeRoom": 77
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "phases": 162
+      },
+      "observed": {
+        "blue": 164,
+        "daa": 81,
+        "generations": [
+          {
+            "continuing": 58,
+            "entering": 162,
+            "outcomes": {
+              "lateFinal": 62,
+              "missingCutByServiceEnd": 21,
+              "noIntakeRoom": 2,
+              "occupiedRecovery": 19,
+              "timingAndSlots": 58
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 58,
+            "outcomes": {
+              "missingCutByServiceEnd": 9,
+              "noIntakeRoom": 49
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "phases": 162
+      }
+    },
+    "recent": {
+      "empty": {
+        "blue": 70,
+        "daa": 35,
+        "generations": [
+          {
+            "continuing": 70,
+            "entering": 70,
+            "outcomes": {
+              "timingAndSlots": 70
+            }
+          },
+          {
+            "continuing": 70,
+            "entering": 70,
+            "outcomes": {
+              "timingAndSlots": 70
+            }
+          },
+          {
+            "continuing": 70,
+            "entering": 70,
+            "outcomes": {
+              "timingAndSlots": 70
+            }
+          },
+          {
+            "continuing": 70,
+            "entering": 70,
+            "outcomes": {
+              "timingAndSlots": 70
+            }
+          }
+        ],
+        "phases": 70
+      },
+      "observed": {
+        "blue": 70,
+        "daa": 35,
+        "generations": [
+          {
+            "continuing": 55,
+            "entering": 70,
+            "outcomes": {
+              "occupiedRecovery": 15,
+              "timingAndSlots": 55
+            }
+          },
+          {
+            "continuing": 55,
+            "entering": 55,
+            "outcomes": {
+              "timingAndSlots": 55
+            }
+          },
+          {
+            "continuing": 55,
+            "entering": 55,
+            "outcomes": {
+              "timingAndSlots": 55
+            }
+          },
+          {
+            "continuing": 55,
+            "entering": 55,
+            "outcomes": {
+              "timingAndSlots": 55
+            }
+          }
+        ],
+        "phases": 70
+      }
+    }
+  }
+}

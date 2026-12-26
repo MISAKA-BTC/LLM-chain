@@ -41,6 +41,8 @@ ROOTS = {
     '0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2': 6081608351,
     '0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1': 243264334061,
 }
+# Original, independent grants for the accepted binding and the first enrollment.
+BINDING_INPUT, ENROLLMENT_INPUT = sorted(ROOTS, key=ROOTS.get)
 CONSENT_FEE_INPUT = '001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1'
 CONSENT_INPUT_SOMPI = 6_081_608_351
 CONSENT_FEE_CAP = 721_562
@@ -141,14 +143,26 @@ def snapshot(rpc, parent, header, *, include_sink=False, include_fee_clock=False
     return (parent_header['daaScore'], sink) if include_sink else parent_header['daaScore']
 
 
+class FeeIndexPeer:
+    """Optional controller adapter. fetch uses the authenticated VPS project handler."""
+
+    def __init__(self, rpc, fetch):
+        self.call = rpc.call
+        self.fetch = fetch
+
+
 def spendable(rpc, fees, additional_outpoints=(), *, expected_sink, expected_virtual_daa):
     require(isinstance(expected_sink, str) and TXID.fullmatch(expected_sink) and int(expected_sink, 16)
             and type(expected_virtual_daa) is int and 0 <= expected_virtual_daa < 2**64,
             'invalid expected PALW lock observation')
-    coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     expected = {point(f['point']) for f in fees}
     require(len(expected) == len(fees) and expected.isdisjoint(additional_outpoints), 'duplicate carrier fee input')
     expected.update(additional_outpoints)
+    if isinstance(rpc, FeeIndexPeer):
+        from testnet12_mad2_index import read
+        coins = read(rpc, expected, expected_sink, expected_virtual_daa)
+    else:
+        coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     pending = rpc.call('getMempoolEntriesByAddresses', {
         'addresses':[ADDRESS], 'includeOrphanPool':True, 'filterTransactionPool':False})['entries']
     for group in pending:
@@ -456,44 +470,21 @@ def _verify_binding(args, rpc, reviewed=None, point=None):
             freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
             review = read_admission(args, manifest, rpc, parent_daa)
     check_binding(review, 'verify-binding')
-    accepted = block(rpc, args.accepting_block)
-    verbose = accepted['verboseData']
-    require(accepted['header']['hash'] == args.accepting_block and verbose['isChainBlock'] is True
-            and args.accepting_block != tip, 'binding acceptance must be in the reviewed parent history')
-    parent = verbose['selectedParentHash']
-    require(args.carrier_block in [parent, *verbose['mergeSetBluesHashes'], *verbose['mergeSetRedsHashes']],
-            'binding carrier is outside the accepting mergeset')
-    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=parent, includeAcceptedTransactionIds=True,
-                                                      minConfirmationCount=None))
-    require(not chain['removedChainBlockHashes'] and chain['addedChainBlockHashes'][:1] == [args.accepting_block],
-            'binding acceptance left the selected chain')
-    ids = [txid for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == args.accepting_block
-           for txid in row['acceptedTransactionIds']]
-    txid = reservation['txid']
-    require(ids.count(txid) == 1, 'reserved binding transaction was not accepted exactly once')
-    body = block(rpc, args.carrier_block, True)
-    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
-    require(body['header']['hash'] == args.carrier_block and len(matches) == 1
-            and matches_binding(bytes.fromhex(matches[0]['payload'])), 'reserved binding carrier differs')
-    source, change = payment(matches[0])
-    require(source == reservation['outpoint'] and source in ROOTS and
-            0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
-    added = chain['addedChainBlockHashes']
-    require(len(added) >= 2, 'missing child commitment for the binding post-state')
-    child = block(rpc, added[1])
-    require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == args.accepting_block,
-            'wrong child for binding post-state')
+    accepted, child, ids, body, match, change = binding_acceptance(
+        rpc, args.carrier_block, args.accepting_block, tip, reservation)
+    parent = accepted['verboseData']['selectedParentHash']
+    txid, source = reservation['txid'], reservation['outpoint']
     extra = {}
     if reviewed is not None:
         extra['bindingTransition'] = binding_transition(args, rpc, tip, review['reviewDaa'], accepted, child,
-                                                        ids, body, matches[0])
+                                                        ids, body, match)
     else:
         with TemporaryDirectory() as temp:
             directory = Path(temp)
             manifest = directory / 'manifest.json'
             freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
             before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
-            after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
+            after = (review['bindingReview'] if args.parent == args.accepting_block and tip == child['header']['hash']
                      else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
         require(before['class'] == CLASS and before['inventory'] == INVENTORY and before['container'] is None,
                 'class already bound or differs before the reserved transaction')
@@ -504,8 +495,40 @@ def _verify_binding(args, rpc, reviewed=None, point=None):
     return dict(selectedTip=tip, selectedParent=args.parent, stateCommitment=args.header, model=CLASS,
                 container=CONTAINER, transactionId=txid, carrierBlock=args.carrier_block, acceptingBlock=args.accepting_block,
                 beforeCommitment=accepted['header']['palwStateRoot'], afterCommitment=child['header']['palwStateRoot'],
-                postStateHeader=added[1], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
+                postStateHeader=child['header']['hash'], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
                 changeOutpoint=txid + ':0', changeSompi=change, **extra)
+
+
+def binding_acceptance(rpc, carrier, accepting, tip, reservation):
+    """The carrier may be a merge block. Its acceptance must be selected and committed."""
+    accepted = block(rpc, accepting)
+    verbose = accepted['verboseData']
+    require(accepted['header']['hash'] == accepting and verbose['isChainBlock'] is True
+            and accepting != tip, 'binding acceptance must be in the reviewed parent history')
+    parent = verbose['selectedParentHash']
+    require(carrier in [parent, *verbose['mergeSetBluesHashes'], *verbose['mergeSetRedsHashes']],
+            'binding carrier is outside the accepting mergeset')
+    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=parent, includeAcceptedTransactionIds=True,
+                                                      minConfirmationCount=None))
+    require(not chain['removedChainBlockHashes'] and chain['addedChainBlockHashes'][:1] == [accepting],
+            'binding acceptance left the selected chain')
+    ids = [txid for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == accepting
+           for txid in row['acceptedTransactionIds']]
+    txid = reservation['txid']
+    require(ids.count(txid) == 1, 'reserved binding transaction was not accepted exactly once')
+    body = block(rpc, carrier, True)
+    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
+    require(body['header']['hash'] == carrier and len(matches) == 1
+            and matches_binding(bytes.fromhex(matches[0]['payload'])), 'reserved binding carrier differs')
+    source, change = payment(matches[0])
+    require(source == reservation['outpoint'] and source in ROOTS and
+            0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
+    added = chain['addedChainBlockHashes']
+    require(len(added) >= 2, 'missing child commitment for the binding post-state')
+    child = block(rpc, added[1])
+    require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == accepting,
+            'wrong child for binding post-state')
+    return accepted, child, ids, body, matches[0], change
 
 
 def binding_preflight(args, rpc):
@@ -572,17 +595,33 @@ class EnrollmentCli:
         self.binary = args.cli.resolve(strict=True)
         self.prefix = [str(self.binary), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}']
         self.profile = None
+        self.first = None
+        self.release = None
         source = getattr(args, 'override_params_file', None)
         if source is not None:
             self.profile = directory / 'node-profile.json'
             data = source.read_bytes()
             self.digest = hashlib.sha256(data).digest()
+            release = getattr(args, 'mad2_release', None)
+            if release is not None or getattr(args, 'stage', None) in ('enrollment', 'proposal', 'vote'):
+                from testnet12_mad2_first_preflight import document, STAGE
+                if STAGE in document(data):
+                    from testnet12_mad2_payments import check_profile
+                    require(release is not None, 'first enrollment and model carriers require the journal-capable release pins')
+                    self.first = check_profile(data)
+                    self.release = document(release.read_bytes())
+                else:
+                    require(release is None, 'journal release requires FirstEnrollmentV1')
             with self.profile.open('xb') as stream:
                 stream.write(data)
             self.prefix.extend(['--override-params-file', str(self.profile)])
 
     def pinned_command(self, action, tip):
-        check_enrollment_cli(self.binary)
+        if self.release is not None:
+            from testnet12_mad2_payments import check_cli
+            check_cli(self.binary, self.release)
+        else:
+            check_enrollment_cli(self.binary)
         if self.profile is not None:
             require(hashlib.sha256(self.profile.read_bytes()).digest() == self.digest, 'MAD2 frozen profile changed')
         return self.prefix + ['mining', action, '--pinned-block', tip]
@@ -636,7 +675,7 @@ class EnrollmentCli:
 
 
 def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli, *, expected_virtual_daa):
-    require(args.bond_consent_transaction, 'funded enrollment requires separately signed --bond-consent-transaction')
+    require(args.bond_consent_transaction, 'funded enrollment requires a signed committee companion')
     base = json.loads(manifest.read_bytes())  # freeze_file already verified the complete approved bytes.
     require('bondConsentTransaction' not in base, 'approved base manifest unexpectedly includes a consent carrier')
     support = json.loads(args.bond_consent_transaction.read_bytes())
@@ -678,8 +717,15 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
             and current['bindingReview'].get('activeRegistrant') == dict(outpoint=REGISTRANT_BOND, address=ADDRESS),
             'MAD2 enrollment requires the approved active SmolLM2 registrant')
     cmd = cli.command('fund-mad2-enrollment', tip, combined) + [
-        '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
-    receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+        '--expected-container-root', CONTAINER]
+    if cli.first is not None:
+        from testnet12_mad2_payments import fund
+        receipt = fund('enrollment', json.loads(funding.read_bytes()), cmd, output, '--output-packet',
+                       rpc=rpc, tip=tip, clock=expected_virtual_daa, parents=args.enrollment_parents)
+        require(receipt['committeeConsentTransactionId'] == args.consent_id, 'native consent transaction changed')
+    else:
+        cmd.extend(['--funding', str(funding), '--output-packet', str(output)])
+        receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     signed = envelope['transactions']
     require(receipt['pinnedBlock'] == envelope['pinned_block'] == tip
@@ -696,20 +742,28 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
                                       feeSompi=coin['amount'] - change['value']))
 
 
-def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed, request, opening):
+def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed, request, opening, *, journal=None):
     # Only package an already signed ballot. The CLI never opens a member
     # key in prepare-mad2-model-quorum. Both commands sign registrant fees.
     proposal = stage == 'proposal'
     require(proposal or stage == 'vote', 'unexpected model carrier stage')
     end = request['deadlineExclusive'] if proposal else opening['deadlineExclusive']
     require(type(end) is int and reviewed['reviewDaa'] < end < 2**64, 'MAD2 model deadline is not open')
+    expected_wire_pair = None
+    if not proposal and getattr(cli, 'first', None) is not None:
+        from testnet12_mad2_ballots import expected_wire
+        expected_wire_pair = expected_wire(manifest.read_bytes(), request)
     output = checked.with_name('signed-model.json')
     if proposal:
         cmd = cli.pinned_command('prepare-mad2-model-proposal', tip) + ['--candidate', str(candidate)]
     else:
         cmd = cli.pinned_command('prepare-mad2-model-quorum', tip) + ['--manifest', str(manifest)]
     cmd += ['--request', str(checked), '--output-packet', str(output)]
-    result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    if journal is not None:
+        result = journal(stage, cmd, request, tip, reviewed, output)
+    else:
+        require(getattr(cli, 'release', None) is None, 'first model payments require the original issuer journal')
+        result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     txs = result.get('transactions')
     count = 2 if proposal else 1
@@ -737,6 +791,9 @@ def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed,
         # serializes a list for paid_submission::save even for a single vote.
         require('transaction' not in result and 'transactionIds' not in result, 'ambiguous MAD2 vote packet')
         result['transaction'], = result.pop('transactions')
+    if expected_wire_pair is not None:
+        require((result.get('decisionMarker'), txs[0]['payload']) == expected_wire_pair,
+                'funded carrier differs from the three verified votes')
     marker = result.get('commitment' if proposal else 'decisionMarker')
     require(isinstance(marker, str) and TXID.fullmatch(marker) and int(marker, 16), 'missing MAD2 model marker')
     return result
@@ -767,7 +824,7 @@ def prepare(args, rpc):
         return prepare_unreserved(args, rpc, request, history, stages, fees, write)
 
 
-def prepare_unreserved(args, rpc, request, history, stages, fees, write):
+def prepare_unreserved(args, rpc, request, history, stages, fees, write, *, first_request=None):
     daa, template_parent, virtual = snapshot(rpc, args.parent, args.header, include_fee_clock=True)
     opening = proposal_authority = None
     if args.stage == 'vote':
@@ -795,7 +852,7 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         fund.update(output={'value':entry['amount'], 'scriptPublicKey':SCRIPT},
                     accepting_daa=entry['blockDaaScore'], fee_cap=min(cap, LIMITS[stage]))
     with TemporaryDirectory() as temp:
-        directory = Path(temp)
+        directory = Path(temp).resolve(strict=True)
         manifest, candidate, checked = (directory/name for name in ('manifest.json','candidate.json','request.json'))
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
         freeze_file(args.candidate, (CANDIDATE,), candidate)
@@ -814,6 +871,21 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         if args.stage == 'enrollment':
+            if first_request is not None:
+                require(cli.first == first_request['stage'] and template_parent == first_request['tip']
+                        and virtual == first_request['virtual'] and args.parent == first_request['parent']
+                        and args.header == first_request['commitment'], 'issuer differs from four-peer review')
+            if cli.first is not None:
+                from copy import copy
+                from testnet12_mad2_payments import PAYER, consent as sign_consent
+                require(first_request is not None and not args.bond_consent_transaction
+                        and request.get('payer_seed') == PAYER and request['fee_cap'] == LIMITS['enrollment']
+                        and set(request) == {'point', 'output', 'accepting_daa', 'payer_seed', 'fee_cap'},
+                        'first enrollment requires owner consents and the approved registrant fee grant')
+                args = copy(args)
+                args.bond_consent_transaction, args.consent_id = sign_consent(
+                    cli, template_parent, manifest, first_request['owners'], coins[CONSENT_FEE_INPUT], reviewed, virtual, directory, rpc=rpc,
+                    parents=args.enrollment_parents)
             result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli,
                                        expected_virtual_daa=virtual)
         elif override:
@@ -888,7 +960,8 @@ def verify_inclusion(rpc, digest, packet, ids, transactions, *, allow_later_pare
     return body['header']['daaScore'], child
 
 
-def selected_admission(rpc):
+def _selected_admission_view(rpc):
+    """Read the selected model. Current enrollment and frozen decision authority are distinct."""
     info = synced_dag_info(rpc)
     tip = info['sink']
     require(info['network'] == 'testnet-12' and rpc.call('getPalwNodeStatus')['genesisHash'] == TESTNET12_GENESIS,
@@ -896,14 +969,24 @@ def selected_admission(rpc):
     response = rpc.call('getPalwFenceSchedule', {'view':'mad2-admission', 'key':CLASS})
     require(response['available'] and response['found'], 'model admission view unavailable')
     report = json.loads(response['viewJson'])
-    require(report.get('selectedBlock') == tip and report['authorityEnrolled'] is True,
-            'committee not enrolled at the selected tip')
+    require(report.get('selectedBlock') == tip, 'admission differs from the selected tip')
+    enrolled = report.get('authorityEnrolled')
+    require((enrolled is True and isinstance(report.get('authority'), dict))
+            or (enrolled is False and 'authority' in report and report['authority'] is None),
+            'inconsistent current admission authority')
+    return tip, report
+
+
+def selected_admission(rpc):
+    tip, report = _selected_admission_view(rpc)
+    require(report['authorityEnrolled'] is True, 'committee not enrolled at the selected tip')
     return tip, report
 
 
 def verify_enrollment(args, rpc, *, decision_yes=None):
     packet = lookup_packet(args.db, 'enrollment')
-    tip, report = selected_admission(rpc)
+    require(decision_yes is None or type(decision_yes) is bool, 'invalid decision audit')
+    tip, report = selected_admission(rpc) if decision_yes is None else _selected_admission_view(rpc)
     authority = report['authority']
     model = report.get('model') or {}
     if decision_yes is True:
@@ -985,6 +1068,12 @@ def verify_candidate_opening(args, proposal, authority, opening):
 def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
+    return verify_proposal_packets(args, rpc, packet, enrollment)
+
+
+def verify_proposal_packets(args, rpc, packet, enrollment):
+    # The controller reads its original database. The remote issuer uses
+    # its own retained signed output and the authenticated first authority.
     tip, report = selected_admission(rpc)
     authority = report['model'].get('pendingAdmissionAuthority')
     require(isinstance(authority, dict), 'missing frozen proposal authority')
@@ -1006,15 +1095,23 @@ def verify_proposal(args, rpc):
     daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions, allow_later_parent=True)
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during proposal audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
+                nowDaa=report['nowDaa'], authorityBlock=authority['block'],
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
                 descriptor=packet['descriptor'], registrationRef=registration, kernelContract=kernel,
                 authority={k: authority[k] for k in ('rosterMarker', 'policy', 'version')},
-                generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'])
+                generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'],
+                evidenceUntilExclusive=model.get('latestEvidenceUntilExclusive'))
 
 
 def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
-    tip, report = selected_admission(rpc)
+    # Retrospective only. verify_vote_packets authenticates the frozen opening,
+    # the selected decision and both original carriers even after a rotation.
+    tip, report = _selected_admission_view(rpc)
+    return verify_vote_packets(args, rpc, proposal, vote, tip, report)
+
+
+def verify_vote_packets(args, rpc, proposal, vote, tip, report):
     model = report['model']
     require(model['model'] == CLASS and type(vote['yes']) is bool, 'invalid reserved SmolLM2 decision')
     anchor = vote['anchor']
@@ -1153,10 +1250,11 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
-    parser.add_argument('--cli', type=Path, help='reviewed Linux 7ad4e4638 misaka CLI for public MAD2 carriers')
+    parser.add_argument('--cli', type=Path, help='reviewed Linux misaka CLI for public MAD2 carriers')
     parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review, fee audit or MAD2 preparation')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
+    parser.add_argument('--mad2-release', type=Path, help='independently verified JSON SHA256 pins for the integrated Testnet12 executables')
     parser.add_argument('--db', type=Path)
     parser.add_argument('--assignment-sompi', type=int)
     parser.add_argument('--fee-outpoint')
@@ -1186,6 +1284,8 @@ def main():
         return
     if not all((args.carriage, args.manifest, args.parent, args.state_root, args.header)):
         parser.error('preparation requires carriage, manifest, parent, state-root and header')
+    if args.mad2_release and not args.override_params_file:
+        parser.error('--mad2-release requires a reviewed FirstEnrollmentV1 profile')
     if args.override_params_file is None and not (args.builder and args.config):
         parser.error('fixture review requires builder and config')
     if args.stage == 'review-binding':

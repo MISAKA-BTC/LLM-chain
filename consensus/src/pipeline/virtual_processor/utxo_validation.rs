@@ -78,7 +78,7 @@ use kaspa_utils::refs::Refs;
 use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
 
 use rayon::prelude::*;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::iter::once;
 
 mod gc2_stage;
@@ -162,6 +162,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub fast_job_debits: Vec<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalDebit>,
     pub review_fee_debits: Vec<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewFeeDebitV1>,
     pub gc2_observed_frames: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
+    pub tb1_fees: kaspa_consensus_core::palw_state_v2::Tb1FeeGrants,
     pub gc2_declared_principal: std::collections::HashSet<TransactionOutpoint>,
     pub positive_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
     /// Disposable reward calculation only. Never forwarded to the accepted fold.
@@ -274,6 +275,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
     pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
+    pub batch_protected_before: Option<u64>,
     pub private_moe3_orders: Vec<kaspa_consensus_core::palw_state_v2::moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
@@ -599,6 +601,7 @@ impl<'a> UtxoProcessingContext<'a> {
             fast_job_debits: Vec::new(),
             review_fee_debits: Vec::new(),
             gc2_observed_frames: Vec::new(),
+            tb1_fees: Default::default(),
             gc2_declared_principal: Default::default(),
             positive_accepting_point: None,
             positive_relay_preview_point: None,
@@ -626,6 +629,7 @@ impl<'a> UtxoProcessingContext<'a> {
             pq_authority_carriers: Vec::new(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
+            batch_protected_before: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
@@ -784,6 +788,7 @@ pub(crate) struct BondSpendFilter<'a> {
     >,
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
+    tb1_fees: Option<&'a kaspa_consensus_core::palw_state_v2::Tb1FeeGrants>,
     review_fees: &'a [review_fee::Admission],
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
@@ -799,7 +804,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -886,6 +891,61 @@ impl<'a> BondSpendFilter<'a> {
             })
         })
     }
+}
+
+type CheckedSpends<'a> = SmallVec<[(ValidatedTransaction<'a>, u32); 2]>;
+
+/// One immutable composed view per body. Body isolation excludes chains
+/// and double spends. Never merge windows across blocks or reserve shared
+/// funds here. Refund slots, burn and fees consume the ordered result.
+fn ordered_body<'a, A: Send>(
+    txs: &'a [Transaction],
+    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+    init: impl Fn() -> A + Sync,
+    add: impl Fn(&mut A, &ValidatedTransaction<'a>) + Sync,
+    combine: impl Fn(&mut A, A) + Sync,
+) -> (CheckedSpends<'a>, A) {
+    const WINDOW: usize = 128;
+    let empty = || (CheckedSpends::new(), init());
+    let mut result = empty();
+    for (window, chunk) in txs.get(1..).unwrap_or_default().chunks(WINDOW).enumerate() {
+        let offset = 1 + window * WINDOW;
+        let mut part = chunk.par_iter().enumerate().fold(empty, |mut acc, (index, tx)| {
+            if let Some(valid) = validate(tx) {
+                add(&mut acc.1, &valid);
+                acc.0.push((valid, (offset + index) as u32));
+            }
+            acc
+        }).reduce_with(|mut left, mut right| {
+            left.0.append(&mut right.0);
+            combine(&mut left.1, right.1);
+            left
+        }).expect("nonempty UTXO window");
+        // Reduction order is not an execution-order contract.
+        if !part.0.is_sorted_by_key(|(_, i)| *i) {
+            part.0.sort_unstable_by_key(|(_, i)| *i);
+        }
+        if window == 0 {
+            result = part;
+        } else {
+            result.0.append(&mut part.0);
+            combine(&mut result.1, part.1);
+        }
+    }
+    result
+}
+
+fn ordered_spends<'a>(
+    txs: &'a [Transaction],
+    daa: u64,
+    scheme: kaspa_muhash::MuHashScheme,
+    validate: impl Fn(&'a Transaction) -> Option<ValidatedTransaction<'a>> + Sync,
+) -> (CheckedSpends<'a>, MuHash) {
+    ordered_body(
+        txs, validate, || MuHash::new_with_scheme(scheme),
+        |sum, valid| sum.add_transaction(valid, daa),
+        |left, right| { left.try_combine(&right).expect("same header mapping"); },
+    )
 }
 
 impl VirtualStateProcessor {
@@ -1371,6 +1431,17 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, buy_candidate};
         let current_market = self.palw_current_protocol_active_at(pov_daa_score);
         let mut market_exit = None;
+        ctx.batch_protected_before = None;
+        // Open the same selected ancestor as the external cash gate, including
+        // on blocks without a cash spend. A local publication stop is not a vote.
+        if self.native_redemption_params_v33.palw_batch_auction
+            .is_some_and(|p| p.mdc.is_some() && pov_daa_score >= p.activation_daa)
+            && let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(pov_daa_score)
+        {
+            let gate = market_exit::ExitGate::prepare(self, selected_parent, case_source_state, gc2, policy.market.max_blocks)?;
+            ctx.batch_protected_before = gate.validated_bound(self)?;
+            market_exit = Some(gate);
+        }
         let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
         let selected_parent_transactions = self.block_transactions_store.get(ctx.selected_parent()).unwrap();
@@ -1529,7 +1600,7 @@ impl VirtualStateProcessor {
                     worker_spends: Some(&worker_spends),
                     gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
                     fast_job: fast_job.as_ref().map(fast_job::Admission::transfer),
-                    review_fees: &review_fees, case_spends: Some(&case_spends),
+                    tb1_fees: Some(&ctx.tb1_fees), review_fees: &review_fees, case_spends: Some(&case_spends),
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
@@ -1560,10 +1631,12 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)) {
+            let batch_active=self.native_redemption_params_v33.palw_batch_auction.filter(|p|pov_daa_score>=p.activation_daa);
+            if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)
+                || (batch_active.is_some() && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
-                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots);
+                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots,batch_active);
             }
 
             // TKR fee effects are evaluated on a body-local branch. The
@@ -1803,7 +1876,7 @@ impl VirtualStateProcessor {
                             palw_locked: &ctx.palw_v2_locked_bonds,
                             palw_burns: &ctx.palw_v2_bond_burns,
                             worker_spends: Some(&worker_spends),
-                            gc2_stage: None, fast_job: None, review_fees: &[], case_spends: Some(&case_spends),
+                            gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: Some(&case_spends),
                             escrow: locked.then_some(&ctx.palw_escrow_locks),
                         });
                     ctx.positive_native_carriers.capture(
@@ -1953,8 +2026,8 @@ impl VirtualStateProcessor {
                     ctx.external_payouts.push(*event);
                 }
                 if self.palw_common_admission_active_at(pov_daa_score)
-                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(
-                        validated_tx, self.genesis.hash, current_market,
+                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(
+                        validated_tx, self.genesis.hash, current_market,batch_active,
                     )
                 {
                     if self.native_redemption_params_v33.moe3_market_burn_active(pov_daa_score)
@@ -1967,7 +2040,7 @@ impl VirtualStateProcessor {
                     }
                     ctx.private_moe3_orders.push(order);
                 }
-                if self.evm_pq_launch.is_some_and(|rules| pov_daa_score >= rules.activation_daa)
+                if self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| pov_daa_score >= rules.activation_daa)
                     && validated_tx.tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                     && !validated_tx.tx.inputs.is_empty()
                     && kaspa_consensus_core::pq_accounts::is_authority_carrier(&validated_tx.tx.payload)
@@ -3008,7 +3081,8 @@ impl VirtualStateProcessor {
         // authenticated cuts, so dispatch the tagged carrier before marker-only paths.
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
             && candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)) {
+                && (tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG))) {
             return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         }
         if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
@@ -3029,7 +3103,7 @@ impl VirtualStateProcessor {
         else {
             return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         };
-        if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(header.daa_score)
+        if let Some(profile) = self.native_redemption_params_v33.model_rotation_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(
                 state, profile, self.palw_network_domain_v2().as_bytes(), &candidate.transactions,
                 header.hash, header.daa_score, |point| funding_view.get(point).map(|entry| entry.amount)) {
@@ -3043,12 +3117,19 @@ impl VirtualStateProcessor {
         {
             if self.palw_common_admission_active_at(header.daa_score) {
                 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
-                let genesis_models = self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
+                // The autonomous profile installs its markets at activation, even
+                // if no committee has ever enrolled. Enrollment cannot reissue them.
+                // Keep the registered class, but leave its first market to the
+                // normal RegisteredHex64 YES path on the dedicated devnet.
+                let deferred = self.native_redemption_params_v33.paid_devnet_deferred_listing();
+                let genesis_models = if self.native_redemption_params_v33.autonomous_model_governance_at(header.daa_score) {
+                    Vec::new()
+                } else { self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
                     Object::ClassRegistered { class_id, artifact_root, .. }
                     | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
-                }).collect();
+                }).filter(|pair| Some(*pair) != deferred).collect() };
                 let Ok(profile) = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(
                     &self.native_redemption_params_v33, state, header.daa_score,
                 ) else { return Ok(None) };
@@ -3164,6 +3245,11 @@ impl VirtualStateProcessor {
             return Ok(Some(Qf1TerminalUpdate::PanelMismatch(notice)));
         }
         if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, &candidate) {
+            if !self.paid_follow_due(state, source.reference, candidate.header.blue_score, candidate.header.daa_score,
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14, None)
+                .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+                return Ok(None);
+            }
             return Ok(Some(Qf1TerminalUpdate::PanelApproval(approval)));
         }
         let case = Qf1TerminalCarrier::filing_from_block(&candidate);
@@ -3219,7 +3305,11 @@ impl VirtualStateProcessor {
                         Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable)),
                     }
                 } else {
-                    match Qf1OriginalAdmission::prepare_certified_native_v1(&chain, state, source, &close, &candidate) {
+                    match self.with_carrier_history(state, |native|
+                        kaspa_consensus_core::palw_tb1::qf1_original_carrier::clock::admission(
+                            &self.native_redemption_params_v33, &chain, state, native, source, &close, &candidate,
+                        )
+                    ).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                         Ok(receipt) => Ok(receipt),
                         Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why)) => Err(why),
                         Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why)) =>
@@ -3327,6 +3417,11 @@ impl VirtualStateProcessor {
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
         use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1, palw_tb1::qf1_work_carrier::{final_from_disclosure, WorkError}};
+        if !self.paid_follow_due(state, source.reference, candidate.header.blue_score, daa,
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::Final, Some(&close))
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+            return Ok(None);
+        }
         match final_from_disclosure(&self.palw_network_domain_v2().as_bytes(), state, parent, point, source, &close, &original, wire, self.native_redemption_params_v33.palw_current_protocol_cut()) {
             Ok(update) => Ok(update),
             Err(NativeDecodeErrorV1::Resource(why)) => Err(PalwLocalTransitionFaultV1::Resource(why)),
@@ -4337,7 +4432,7 @@ impl VirtualStateProcessor {
     pub(in crate::pipeline::virtual_processor) fn native_registry<'a>(
         &self, daa: u64, state: Option<&'a kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<Option<&'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>, NativeCoverageV1> {
-        if !self.evm_pq_launch.is_some_and(|rules| daa >= rules.activation_daa) {
+        if !self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| daa >= rules.activation_daa) {
             return Ok(None);
         }
         state.and_then(|s| s.kernel_route()).map(Some)
@@ -4355,25 +4450,14 @@ impl VirtualStateProcessor {
         flags: TxValidationFlags,
     ) -> Vec<(ValidatedTransaction<'a>, u32)> {
         self.thread_pool.install(|| {
-            txs.par_iter() // We can do this in parallel without complications since block body validation already ensured
-                // that all txs within each block are independent
-                .enumerate()
-                .skip(1) // Skip the coinbase tx.
-                // `None`: the own-body / template path is not mergeset acceptance; the legacy
-                // own-body bond gate (below the fence) covers it, see `verify_expected_utxo_state`.
-                .filter_map(|(i, tx)| {
-                    self.validate_native_input_context(
-                        tx,
-                        &utxo_view,
-                        pov_daa_score,
-                        registry,
-                        flags,
-                        None,
-                    )
-                    .ok()
-                    .map(|vtx| (vtx, i as u32))
-                })
-                .collect()
+            // Own-body, template and pruning import use the same order
+            // without computing another commitment. The own-body bond gate
+            // stays in verify_expected_utxo_state, outside mergeset acceptance.
+            ordered_body(
+                txs,
+                |tx| self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, None).ok(),
+                || (), |_, _| {}, |_, _| {},
+            ).0.into_vec()
         })
     }
 
@@ -4392,33 +4476,9 @@ impl VirtualStateProcessor {
     ) -> (SmallVec<[(ValidatedTransaction<'a>, u32); 2]>, MuHash) {
         let scheme = self.utxo_commitment_scheme_at(pov_daa_score);
         self.thread_pool.install(|| {
-            txs.par_iter() // We can do this in parallel without complications since block body validation already ensured
-                // that all txs within each block are independent
-                .enumerate()
-                .skip(1) // Skip the coinbase tx.
-                .filter_map(|(i, tx)| {
-                    self.validate_native_input_context(
-                        tx,
-                        &utxo_view,
-                        pov_daa_score,
-                        registry,
-                        flags,
-                        bond_filter,
-                    )
-                    .ok()
-                    .map(|vtx| {
-                        let mh = MuHash::from_transaction_with_scheme(&vtx, pov_daa_score, scheme);
-                        (smallvec![(vtx, i as u32)], mh)
-                    })
-                })
-                .reduce(
-                    || (smallvec![], MuHash::new_with_scheme(scheme)),
-                    |mut a, mut b| {
-                        a.0.append(&mut b.0);
-                        a.1.try_combine(&b.1).expect("transaction reducers share the accepting header's mapping");
-                        a
-                    },
-                )
+            ordered_spends(txs, pov_daa_score, scheme, |tx| {
+                self.validate_native_input_context(tx, &utxo_view, pov_daa_score, registry, flags, bond_filter).ok()
+            })
         })
     }
 
@@ -4469,7 +4529,8 @@ impl VirtualStateProcessor {
                 // Rooted PALW principal and every fresh declaration are rejected
                 // by the stage verifier. DNS retains its own independent gate.
                 filter.locks(point) && (filter.dns_locks(point)
-                    || !(gc2.is_some_and(|proof|proof.permits_input(*point))
+                    || !(filter.tb1_fees.is_some_and(|grants| grants.permits(transaction))
+                        || gc2.is_some_and(|proof|proof.permits_input(*point))
                         || fast.is_some_and(|proof|proof.permits_input(*point))
                         || review.is_some_and(|proof|proof.permits_input(*point))))
             })
@@ -5216,9 +5277,11 @@ fn reserve_funded_buys(
     score: u64,
     genesis: kaspa_consensus_core::Hash64,
     slots: &mut kaspa_consensus_core::palw_state_v2::moe3_order::RefundSlots,
+    batch_active:Option<kaspa_consensus_core::palw_state_v2::moe3_order::batch::Profile>,
 ) {
     let before = txs.len();
-    txs.retain(|(tx, _)| !kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy(tx, genesis) || slots.reserve().is_ok());
+    txs.retain(|(tx, _)| kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(tx,genesis,true,batch_active)
+        .and_then(|o|o.buy_deposit()).is_none() || slots.reserve().is_ok());
     if txs.len() != before {
         let scheme = multiset.scheme();
         *multiset = multiset.empty_like();
@@ -5231,6 +5294,7 @@ fn reserve_funded_buys(
 #[cfg(test)]
 mod tests {
     use itertools::Itertools;
+    use smallvec::smallvec;
 
     use super::*;
 
@@ -5271,16 +5335,62 @@ mod tests {
         let expected = hash.clone().finalize();
         hash.combine(&MuHash::from_transaction(&body[0].0, 13));
         let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
-        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable);
+        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable,None);
         assert_eq!(hash.finalize(), expected);
         assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
     }
 
     #[test]
+    fn ordered_spends_match_serial_root_fees_and_deadlines() {
+        use kaspa_consensus_core::{
+            mldsa87_primitives::p2pkh_mldsa87_spk, palw_state_v2::moe3_order::{Order, Side},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput,
+        };
+        use kaspa_muhash::MuHashScheme::{LegacyV1, Shake256V2};
+        let id = BlockHash::from_u64_word;
+        let txs: Vec<_> = (0..=259u64).map(|i| {
+            let order = Order { genesis: id(1), model: id(2), bond: None, deadline: 600 + i,
+                side: Side::Buy { gross: 2000, min_atoms: 1, sink_index: 0 } };
+            Transaction::new(0, vec![TransactionInput::new(TransactionOutpoint::new(id(i), 0), vec![], 0, 1)],
+                vec![TransactionOutput::new(2000, order.sink(id(1)))], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload())
+        }).collect();
+        // This tests the fold after signature verification. Model unavailable
+        // inputs on both sides of a window boundary, without generating keys.
+        fn checked(tx: &Transaction) -> Option<ValidatedTransaction<'_>> {
+            let order: Order = borsh::from_slice(&tx.payload[8..]).unwrap();
+            let fee = order.deadline - 600;
+            (fee % 7 != 0).then(|| ValidatedTransaction { tx,
+                entries: vec![UtxoEntry::new(2000 + fee, p2pkh_mldsa87_spk(&[1; 64]), 10, false)], calculated_fee: fee })
+        }
+        let summary = |rows: &CheckedSpends<'_>| rows.iter().map(|(v, index)| {
+            let order: Order = borsh::from_slice(&v.tx.payload[8..]).unwrap();
+            (*index, v.tx.id(), v.calculated_fee, order.deadline)
+        }).collect::<Vec<_>>();
+        for scheme in [LegacyV1, Shake256V2] {
+            let mut reference = MuHash::new_with_scheme(scheme);
+            let mut expected = CheckedSpends::new();
+            for (i, tx) in txs.iter().enumerate().skip(1) {
+                if let Some(v) = checked(tx) {
+                    reference.combine(&MuHash::from_transaction_with_scheme(&v, 99, scheme));
+                    expected.push((v, i as u32));
+                }
+            }
+            let root = reference.finalize();
+            for threads in [1, 2, 4] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                let (rows, mut hash) = pool.install(|| ordered_spends(&txs, 99, scheme, checked));
+                assert_eq!(hash.finalize(), root);
+                assert_eq!(summary(&rows), summary(&expected));
+                let (own, ()) = pool.install(|| ordered_body(&txs, checked, || (), |_, _| {}, |_, _| {}));
+                assert_eq!(summary(&own), summary(&expected));
+            }
+        }
+    }
+
+    #[test]
     fn test_rayon_reduce_retains_order() {
-        // this is an independent test to replicate the behavior of
-        // validate_txs_in_parallel and validate_txs_with_muhash_in_parallel
-        // and assert that the order of data is retained when doing par_iter
+        // Independent Rayon behavior check. The production paths also
+        // order each reduction window explicitly (tested above).
         let data: Vec<u16> = (1..=1000).collect();
 
         let collected: Vec<u16> = data
@@ -6081,7 +6191,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6113,7 +6223,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -6128,7 +6238,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -6141,7 +6251,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -6169,7 +6279,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6202,7 +6312,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6240,7 +6350,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6305,7 +6415,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6321,7 +6431,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6342,7 +6452,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6355,7 +6465,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6433,7 +6543,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6496,7 +6606,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

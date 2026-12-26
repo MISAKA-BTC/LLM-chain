@@ -1,0 +1,99 @@
+{
+  "archiveSha256": "90a3f3b1448ee979a0b8ba930dd5156fe8c6100974b8af35d27e2b4cc93f5429",
+  "auditorCommit": "ed00b7486b613b2f7bda958bb6b9077242887ff1",
+  "candidateReview": {
+    "acceptanceConfirmed": false,
+    "candidate": {
+      "blue": 131285,
+      "daa": 32253,
+      "palwStateRoot": "d31a81adec0cc9470f5b37ad9fb60947ff9a353b44502ed956c13b75a0108efcf33d293cf965f5465ac3aa20000cec6a02235431add4f699f8c56aaf58728ee4",
+      "parents": [
+        "7797cc1ba39c474409e408efe443cf8df24869d4d12e1be2039c1824e6d9926910bba302ba855f366a9faa1806f62f8d702c11a08a3bde10daf92ba995c2a994"
+      ]
+    },
+    "issuerHeartbeat": {
+      "combinedMass": [
+        96906,
+        301944,
+        0
+      ],
+      "ordinary": 0,
+      "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "nativeReviewSha256": "3662d5bbed9b75abe60aa939d00e16fdd57f6a58839dbc5f951ce15d60c17373",
+    "originalParentMatches": false,
+    "point": {
+      "block": "7797cc1ba39c474409e408efe443cf8df24869d4d12e1be2039c1824e6d9926910bba302ba855f366a9faa1806f62f8d702c11a08a3bde10daf92ba995c2a994",
+      "blue": 131284,
+      "daa": 32253,
+      "parent": "bc3ffe8da9b0a351dde5b2e64ba191616935a0196b6e3927e7ecfca3c31d2f9f5a8e9b4a133c9ce07bf4dbfa2f1eb59c1cfffe6257b67c787f80b58f07dd6a2f",
+      "parentDaa": 32252
+    },
+    "resendAuthorized": false,
+    "signedPairReissued": false,
+    "submissionConfirmed": false,
+    "verifiedOwnerConsents": 4
+  },
+  "deadlineExclusive": 36197,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "measuredAtJST": "2026-12-19T08:58:07.543010",
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "priorReceiptSha256": null,
+  "receiptSha256": "7a98c0bf619039d13427d032a8b7523549732f4f0add9dd0a79e4ac57724003b",
+  "resendAuthorized": false,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32253,
+    "tip": "7797cc1ba39c474409e408efe443cf8df24869d4d12e1be2039c1824e6d9926910bba302ba855f366a9faa1806f62f8d702c11a08a3bde10daf92ba995c2a994",
+    "trail": {
+      "acceptedIdsChecked": 334,
+      "bodies": 268,
+      "bodyTips": 1,
+      "chainSha256": "134439f7c6e47ee2500d478d79a60f0ff9bc38582923030d941f8ce50674f054",
+      "edges": 264,
+      "frontierSha256": "d3821b9f976896539ef49b38339d94045ed60f6eb5178579128250add2e3c611",
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "priorJunctions": 0,
+      "resendAuthorized": false,
+      "segmentBodies": 268,
+      "segmentEdges": 264,
+      "segmentStart": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "sideBodies": 0,
+      "sideSha256": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+      "tip": "7797cc1ba39c474409e408efe443cf8df24869d4d12e1be2039c1824e6d9926910bba302ba855f366a9faa1806f62f8d702c11a08a3bde10daf92ba995c2a994",
+      "tipCommitment": "2e3c4f0874042e8329dc7637f29d6059c125aa1a3243ef577c5172e057eb05e0"
+    },
+    "viewSha256": "b43e413b934efd09a94aceee98d8efb35aef9b562864dbba7fcc95d08fd41011",
+    "virtualDaa": 32253
+  },
+  "scope": "Read-only review of the original enrollment and owner consent on RC3. Full traversal from the original parent. No submission, no claim about unobserved branches or future merges.",
+  "scopeSha256": "f92d93ac3882b4039d0819ede6eecb8ae59b4ffe393d9c140b9debfef36ab64b",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "tests": {
+    "associated": {
+      "logSha256": "6c9f2591fa9b9422cbfa66a3cdacf3133ac9141b89a8efc584f4827feeea9251",
+      "passed": 65
+    },
+    "regression": {
+      "logSha256": "15f199747b6be7e9122c0544a3224e3f5c3b93ce0120e6d25abf5f7869333069",
+      "passed": 59
+    }
+  }
+}

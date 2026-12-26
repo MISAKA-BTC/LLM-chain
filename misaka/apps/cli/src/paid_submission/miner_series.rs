@@ -11,6 +11,9 @@ use std::{
 
 const MAX_ASSIGNMENTS: usize = 4096;
 
+#[path = "series_panel_funding.rs"]
+mod panel_funding;
+
 #[path = "series_follower.rs"]
 pub(crate) mod follower;
 
@@ -67,6 +70,9 @@ impl Series {
         if self.assignments.is_empty() || self.assignments.len() > max_assignments {
             return Err(error(format!("miner series requires one to {max_assignments} explicit job authorizations")));
         }
+        if let Some(goal) = &self.follow_on {
+            goal.funding_total(self.assignments.len())?;
+        }
         let mut seen = HashSet::new();
         for (index,job) in self.assignments.iter().enumerate() {
             if let SeriesAssignment::Prior{successor_of_job}=job.assignment {
@@ -121,6 +127,29 @@ struct ArchiveDelivery {
     miner: PathBuf,
     directory: PathBuf,
     binding: ArchiveBinding,
+    // Only an expired, fixed assignment may enter the delivery queue
+    // without a durable archive intent. It still needs selected evidence.
+    recheck: Option<ExpiredRegistration>,
+}
+
+struct ExpiredRegistration {
+    journal: PathBuf,
+    slot: u64,
+    shared: bool,
+}
+
+fn expired_archive(
+    directory: &Path, genesis: Hash64, manifest: Hash64, assignment: Assignment,
+) -> Result<bool, crate::CliError> {
+    recorded_expiry(&directory.join("expired.json"), &mining_expiry(genesis, manifest, assignment))
+}
+
+fn independent_archive(
+    directory: &Path, genesis: Hash64, manifest: Hash64, assignment: Assignment, recorded: bool, follow_on: bool,
+) -> Result<Option<Hash64>, crate::CliError> {
+    let Assignment::Exact(id) = assignment else { return Ok(None) };
+    if recorded || follow_on { return Ok(None); }
+    Ok(expired_archive(directory, genesis, manifest, assignment)?.then_some(id))
 }
 
 fn mining_expiry(genesis: Hash64, manifest: Hash64, assignment: Assignment) -> serde_json::Value {
@@ -156,7 +185,7 @@ impl ArchiveDelivery {
         assignment: Assignment, provider: std::net::SocketAddr, original_sha256: String,
     ) -> Result<Self, crate::CliError> {
         let delivery = Self {
-            miner, directory,
+            miner, directory, recheck: None,
             binding: ArchiveBinding { version: 1, genesis, manifest, assignment, provider, original_sha256 },
         };
         delivery.retain()?;
@@ -175,7 +204,7 @@ impl ArchiveDelivery {
         {
             return Err(error("recorded archive duty differs from the authorized miner job"));
         }
-        Ok(Some(Self { miner, directory, binding }))
+        Ok(Some(Self { miner, directory, binding, recheck: None }))
     }
 
     // Expiry prevents another mining attempt. A later reorg can still select the
@@ -185,7 +214,7 @@ impl ArchiveDelivery {
         provider: std::net::SocketAddr, pending: bool,
         selected: impl std::future::Future<Output = Result<Option<String>, crate::CliError>>,
     ) -> Result<Option<Self>, crate::CliError> {
-        recorded_expiry(&directory.join("expired.json"), &mining_expiry(genesis, manifest, assignment))?;
+        expired_archive(directory, genesis, manifest, assignment)?;
         if pending {
             return Self::restore(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider)?
                 .ok_or_else(|| error("recorded archive duty disappeared")).map(Some);
@@ -194,7 +223,28 @@ impl ArchiveDelivery {
         Self::record(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider, digest).map(Some)
     }
 
+    async fn confirm_expired(
+        &self, selected: impl std::future::Future<Output = Result<Option<String>, crate::CliError>>,
+    ) -> Result<bool, crate::CliError> {
+        let b = &self.binding;
+        let selected = selected.await?;
+        if !expired_archive(&self.directory, b.genesis, b.manifest, b.assignment)? {
+            return Err(error("expired archive lost its original mining outcome"));
+        }
+        let Some(digest) = selected else { return Ok(false) };
+        if digest != b.original_sha256 {
+            return Err(error("reselected archive differs from the queued signed Original"));
+        }
+        self.retain()?;
+        Ok(true)
+    }
+
     async fn deliver(self, ctx: &Ctx, checkpoint: Option<PaidCheckpointPin>) -> CliResult {
+        if let Some(recheck) = &self.recheck {
+            let selected = selected_archive_original(ctx, &self.directory, self.binding.genesis, self.binding.assignment,
+                recheck.slot, recheck.shared, |_| Ok(recheck.journal.clone()), checkpoint);
+            if !self.confirm_expired(selected).await? { return Ok(()); }
+        }
         if Self::original_digest(&self.directory).await? != self.binding.original_sha256 {
             return Err(error("recorded archive duty differs from the signed Original bytes"));
         }
@@ -220,8 +270,8 @@ impl ArchiveDelivery {
 /// A process can stop after Original submission and before recording the
 /// archive handoff. Authenticate it without driving or signing any miner job.
 async fn selected_archive_original(
-    ctx: &Ctx, directory: &Path, miner: &Path, genesis: Hash64, selector: Assignment,
-    inputs: &MinerInputs, checkpoint: Option<PaidCheckpointPin>,
+    ctx: &Ctx, directory: &Path, genesis: Hash64, selector: Assignment, slot: u64, shared: bool,
+    journal_path: impl Fn(Hash64) -> Result<PathBuf, crate::CliError>, checkpoint: Option<PaidCheckpointPin>,
 ) -> Result<Option<String>, crate::CliError> {
     use kaspa_consensus_core::{
         hashing::tx::hash, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
@@ -234,7 +284,7 @@ async fn selected_archive_original(
     let job = Moe2AwardReference::from_transactions(&native).map_err(|why| error(why.reason()))?;
     let node = crate::wallet::connect(ctx).await?;
     super::check_paid_profile(&node).await?;
-    if stage.genesis != genesis || node.params.genesis.hash != genesis || job.slot != inputs.miner.slot() {
+    if stage.genesis != genesis || node.params.genesis.hash != genesis || job.slot != slot {
         return Err(error("saved archive Original differs from the series genesis or slot"));
     }
     let anchor = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
@@ -250,8 +300,7 @@ async fn selected_archive_original(
         if receipt.preparation_for(job.close).and_then(|block| view.state.tb1_common_preparation_assignment(block)) != Some(assignment) {
             return Err(error("selected archive Original differs from its authorized assignment"));
         }
-        let journal = registration_resume::journal_path(&registration, genesis, assignment, miner,
-            &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), inputs.route.shared())?;
+        let journal = journal_path(assignment)?;
         let registration_stage = registration_resume::restore(&journal, &registration)?
             .ok_or_else(|| error("saved archive Original lacks its signed registration"))?;
         let signed = registration_stage.transactions.into_iter().map(Transaction::try_from)
@@ -273,7 +322,7 @@ async fn selected_archive_original(
             .map_err(|e| error(format!("invalid saved archive registration: {e:?}")))?;
         attempt.require_pair(&registration, registration_resume::slot_attempt_id(&proposed, job.slot)?)?;
         let selected = super::qf1_source_body(&node, &view.state, job.close).await?;
-        if inputs.route.shared() {
+        if shared {
             let carrier = ExecCloseCarrier::from_block(&selected, usize::from(u16::MAX), limit)
                 .map_err(|e| error(format!("invalid shared archive close: {e:?}")))?;
             if !carrier.contains_signed_slot(&proposed, job.slot) {
@@ -465,15 +514,21 @@ pub(crate) async fn run(
             Err(e) => return Err(error(e)),
         }
     }
+    let funding_limit = series.follow_on.as_ref().map(|goal| goal.funding_total(series.assignments.len())).transpose()?.flatten();
     let target=series.follow_on.as_ref().map(|goal|Target::load(base,&root,series.genesis,goal)).transpose()?;
     let binding=serde_json::json!({"manifestSha256":follow_on::sha(&bytes),"genesis":series.genesis,
         "target":target.as_ref().map(|t|t.identity()),"workingDirectory":std::env::current_dir().map_err(error)?});
     if !quote_only && !inspect_authority && target.is_some() {
         super::signing_journal::retain(&root.join(".follow-on-series.json"),&binding,16<<10)?;
     }
+    let manifest_digest = signing_journal::digest(&bytes)?;
+    let mut panel_grants = panel_funding::Inventory::default();
     let mut pending = Vec::new();
     let mut unique_inputs=HashSet::new();
+    let mut quoted_funding=Vec::new();
     let mut role_funding_files=Vec::new();
+    let mut collateral=HashSet::new();
+    let mut originals=Vec::new();
     let mut capacity_jobs=Vec::new();
     for (index,job) in series.assignments.into_iter().enumerate() {
         let miner = base.join(&job.mine_request);
@@ -488,7 +543,15 @@ pub(crate) async fn run(
             None if job.shared_exec => super::ExecDraftRoute::ConnectedNode,
             None => super::ExecDraftRoute::Individual,
         };
+        panel_grants.reserve(index, inputs.signers.as_deref_mut())?;
+        if (quote_only || inspect_authority) && inputs.signers.is_some() {
+            panel_funding::check_retained(&root.join(job.assignment.directory_name()), series.genesis, job.assignment, &miner, &inputs)?;
+        }
         if target.is_some() && let Some(role)=&job.role_inputs {
+            collateral.extend(inputs.signers.iter().flatten().map(|signer| signer.bond));
+            collateral.extend(inputs.miner.protected_bonds().map_err(error)?);
+            collateral.extend(role.dealer_bonds);
+            originals.push(root.join(job.assignment.directory_name()).join("original.json"));
             role_funding_files.extend(role.funding_files(base).into_iter().map(|path|(index,path)));
         }
         if target.is_some() || quote_only {
@@ -500,16 +563,28 @@ pub(crate) async fn run(
                 role,&request,&miner,signers.as_deref(),&inputs)?),
             _=>None,
         };
-        if target.is_some() {
+        if target.is_some() || quote_only {
             let fees=follow_on::public_fees(&inputs)?;
-            follow_on::check_unique_fees(fees.iter().map(|(_,fee)|fee),&mut unique_inputs)?;
-            for point in follow_on::supplier_response_inputs(&inputs)? {
-                if !unique_inputs.insert(point) {return Err(error("finite series repeats a supplier response or fee input"));}
+            follow_on::reserve_public_inputs(fees.iter().map(|(_,fee)|fee),
+                follow_on::supplier_response_inputs(&inputs)?,&mut unique_inputs)?;
+            if quote_only {
+                quoted_funding.push(fees.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>());
             }
         }
         pending.push((job.assignment, miner, inputs, job.panel_archive_provider,guard));
     }
-    let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files));
+    // Reject replaced grants before opening any payer key. The writer
+    // repeats this comparison under the outbox lease before signing.
+    panel_grants.check(&root, manifest_digest, false)?;
+    if quote_only {
+        panel_grants.check_bonds(&unique_inputs)?;
+        // A later job can spend an earlier job's producer/supplier bond, or
+        // vice versa. Compare only after collecting the complete series.
+        for (_,_,inputs,_,_) in &pending {
+            inputs.miner.check_protected_bonds(&unique_inputs).map_err(error)?;
+        }
+    }
+    let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files,collateral,originals));
     if let Some(funding)=&series_funding {
         // During normal execution, restore signed duties before checking future
         // jobs' mutable public prerequisites. The fresh guard checks the same inventory.
@@ -552,7 +627,7 @@ pub(crate) async fn run(
             if let Some(review)=&mut ordinary {review.observe(&node,&view,&head,inputs,&registration_quote).await?;}
             jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
                 "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
-                "funding":follow_on::public_fees(inputs)?.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>(),
+                "funding":quoted_funding[index],
                 "registrationQuote":registration_quote}));
             prior.push(retained);
         }
@@ -563,10 +638,18 @@ pub(crate) async fn run(
         let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
         if let Some(funding)=&series_funding {funding.check()?;}
+        // Panel-direction grants are read from separate files. Do not return
+        // a quote if those public inputs changed during the RPC reads.
+        for ((_,_,inputs,_,_),expected) in pending.iter().zip(&quoted_funding) {
+            let current=follow_on::public_fees(inputs)?;
+            if current.iter().map(|(p,f)|follow_on::fee_description(p,f)).ne(expected.iter().cloned()) {
+                return Err(error("public fee authorization changed during finite-series quote"));
+            }
+        }
         if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
-            "target":target,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
+            "target":target,"fundingLimitSompi":funding_limit,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
         return Ok(());
     }
     // Reserve all named fee inputs as one finite authority before any job can
@@ -595,6 +678,7 @@ pub(crate) async fn run(
             jobs.push(job);
         }
     }
+    panel_grants.check_bonds(&all_sources)?;
     for (_, _, inputs, _, _) in &pending {
         inputs.miner.check_protected_bonds(&all_sources).map_err(error)?;
     }
@@ -605,13 +689,16 @@ pub(crate) async fn run(
     let lease = fs::File::open(&root).map_err(error)?;
     misaka_palw_remote::monetary_material::try_exclusive_lease(&lease)
         .map_err(|why| error(format!("another miner series owns this outbox: {why}")))?;
-    let manifest_digest = signing_journal::digest(&bytes)?;
+    for (selector, miner, inputs, _, _) in &pending {
+        panel_funding::check_retained(&root.join(selector.directory_name()), series.genesis, *selector, miner, inputs)?;
+    }
     let bindings = pending.iter().map(|(assignment, miner, inputs, provider, _)| {
         job_binding(*assignment, miner, inputs, *provider)
     }).collect::<Result<Vec<_>, crate::CliError>>()?;
     signing_journal::retain(&root.join("miner-series-authority.json"),
         &serde_json::json!({"version":1, "genesis":series.genesis,
             "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?}), 1 << 20)?;
+    panel_grants.check(&root, manifest_digest, true)?;
     let has_target = target.is_some();
     let archive_ctx = Ctx::clone(ctx);
     with_archive_deliveries(pending.len(), |archives| async move {
@@ -619,23 +706,44 @@ pub(crate) async fn run(
         // loop, so an older registration wait cannot prevent their recovery.
         let mut recovered = HashSet::new();
         let mut recorded_prior = Vec::with_capacity(pending.len());
+        let mut deferred = HashSet::new();
+        let mut resolved = HashSet::new();
         for (index, (selector, miner, inputs, provider, _)) in pending.iter().enumerate() {
             let dir = root.join(selector.directory_name());
             let recorded = ArchiveDelivery::intent_path(&dir).try_exists().map_err(error)?;
             if recorded || (provider.is_some() && dir.join("original.json").try_exists().map_err(error)?) {
                 let provider = provider.ok_or_else(|| error("recorded archive duty has no authorized provider"))?;
                 let assignment = selector.resolve(index, &recorded_prior)?;
-                let selected = selected_archive_original(ctx, &dir, miner, series.genesis, assignment, inputs, checkpoint);
-                if let Some(delivery) = ArchiveDelivery::recover(
-                    &dir, miner, series.genesis, manifest_digest, assignment, provider, recorded, selected,
-                ).await? {
+                let shared = inputs.route.shared();
+                let slot = inputs.miner.slot();
+                let journal = |id| registration_resume::journal_path(&dir.join("registration.json"), series.genesis, id, miner,
+                    &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), shared);
+                // An expired job can never mine again. Checking whether its
+                // Original reappeared is an independent archive duty. Use the
+                // existing per-provider slots, without another miner or signer.
+                if let Some(id) = independent_archive(&dir, series.genesis, manifest_digest, assignment, recorded, has_target)? {
+                    let original_sha256 = ArchiveDelivery::original_digest(&dir).await?;
+                    let delivery = ArchiveDelivery {
+                        directory: dir.clone(), miner: miner.clone(),
+                        binding: ArchiveBinding { version: 1, genesis: series.genesis, manifest: manifest_digest,
+                            assignment, provider, original_sha256 },
+                        recheck: Some(ExpiredRegistration { journal: journal(id)?, slot, shared }),
+                    };
+                    if !resolved.insert(id) { return Err(error("duplicate expired archive assignment")); }
                     archives.try_send(delivery).map_err(error)?;
-                    recovered.insert(index);
+                    deferred.insert(index);
+                } else {
+                    let selected = selected_archive_original(ctx, &dir, series.genesis, assignment, slot, shared, journal, checkpoint);
+                    if let Some(delivery) = ArchiveDelivery::recover(
+                        &dir, miner, series.genesis, manifest_digest, assignment, provider, recorded, selected,
+                    ).await? {
+                        archives.try_send(delivery).map_err(error)?;
+                        recovered.insert(index);
+                    }
                 }
             }
             recorded_prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
         }
-        let mut resolved = HashSet::new();
         let mut prior=Vec::new();
         for (index,(selector, miner, inputs, provider,guard)) in pending.into_iter().enumerate() {
             let dir = root.join(selector.directory_name());
@@ -659,6 +767,9 @@ pub(crate) async fn run(
                 println!("{}", expected_failure);
                 prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
                 continue;
+            }
+            if deferred.contains(&index) {
+                return Err(error("expired archive lost its original mining outcome"));
             }
             let result = mine_authorized_assignment(
                 ctx,
@@ -731,7 +842,7 @@ mod tests {
     fn archive_job(directory: PathBuf) -> ArchiveDelivery {
         ArchiveDelivery {
             miner: PathBuf::from("miner"),
-            directory,
+            directory, recheck: None,
             binding: ArchiveBinding {
                 version: 1,
                 genesis: Hash64::default(),
@@ -782,6 +893,71 @@ mod tests {
             },
         )).await.expect("both worker paths must progress");
         assert_eq!(result.unwrap_err().msg, "first archive failed");
+    }
+
+    #[tokio::test]
+    async fn expired_archive_reconciliation_leaves_the_miner_free_until_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let mut job = archive_job(path.to_owned());
+        let b = &job.binding;
+        let expiry = mining_expiry(b.genesis, b.manifest, b.assignment);
+        let marker = path.join("expired.json");
+        let intent = ArchiveDelivery::intent_path(path);
+        assert_eq!(independent_archive(path, b.genesis, b.manifest, b.assignment, false, false).unwrap(), None);
+        signing_journal::retain(&marker, &expiry, 4096).unwrap();
+        assert_eq!(independent_archive(path, b.genesis, b.manifest, b.assignment, false, false).unwrap(), Some(Hash64::default()));
+        assert_eq!(independent_archive(path, b.genesis, b.manifest, b.assignment, true, false).unwrap(), None);
+        assert_eq!(independent_archive(path, b.genesis, b.manifest, b.assignment, false, true).unwrap(), None);
+        assert_eq!(independent_archive(path, b.genesis, b.manifest,
+            Assignment::Successor { successor_of: Hash64::default() }, false, false).unwrap(), None);
+        assert!(independent_archive(path, b.genesis, Hash64::from_u64_word(1), b.assignment, false, false).is_err());
+        job.recheck = Some(ExpiredRegistration { journal: path.join("journal"), slot: 7, shared: false });
+
+        let (waiting, observed) = tokio::sync::oneshot::channel();
+        let (advance, advanced) = tokio::sync::oneshot::channel();
+        let mut signal = Some((waiting, advanced));
+        let duration = std::time::Duration::from_secs(5);
+        let result = tokio::time::timeout(duration, with_archive_deliveries(2,
+            |queue| async move {
+                assert!(queue.try_send(job).is_ok());
+                observed.await.unwrap();
+                assert!(!ArchiveDelivery::intent_path(path).exists());
+                // The miner can advance without a selected archive receipt.
+                advance.send(()).unwrap();
+                Ok(())
+            },
+            move |delivery| {
+                let (waiting, advanced) = signal.take().unwrap();
+                async move {
+                    assert!(delivery.recheck.is_some());
+                    assert!(delivery.confirm_expired(async {
+                        waiting.send(()).unwrap();
+                        advanced.await.unwrap();
+                        Ok(Some(follow_on::sha(b"original")))
+                    }).await?);
+                    Ok(())
+                }
+            },
+        )).await.expect("archive reconciliation must not block the miner");
+        result.unwrap();
+        assert!(intent.exists());
+        assert!(recorded_expiry(&marker, &expiry).unwrap());
+    }
+
+    #[tokio::test]
+    async fn expired_archive_never_records_an_absent_changed_or_uncertain_original() {
+        let root = tempfile::tempdir().unwrap();
+        let job = archive_job(root.path().to_owned());
+        let b = &job.binding;
+        let marker = root.path().join("expired.json");
+        signing_journal::retain(&marker, &mining_expiry(b.genesis, b.manifest, b.assignment), 4096).unwrap();
+        assert!(!job.confirm_expired(async { Ok(None) }).await.unwrap());
+        assert!(job.confirm_expired(async { Err(error("missing selected history")) }).await.is_err());
+        assert!(job.confirm_expired(async { Ok(Some(follow_on::sha(b"replacement"))) }).await.is_err());
+        fs::remove_file(&marker).unwrap();
+        assert!(job.confirm_expired(async { Ok(Some(b.original_sha256.clone())) }).await.is_err());
+        assert!(!ArchiveDelivery::intent_path(root.path()).exists());
     }
 
     #[tokio::test]
@@ -959,11 +1135,23 @@ mod tests {
             }).collect(),
             follow_on: follow_on.then(|| follow_on::Goal {
                 original: "retained-original.json".into(), claim: Hash64::from_u64_word(2),
-                until_daa: 1000, require_exec_credit: false,
+                until_daa: 1000, require_exec_credit: false, funding_limits_sompi: None, pipeline_version: None,
             }),
         };
         // Exercise the real follow-on branch with otherwise valid public
         // prerequisites. Omitting the goal selects the legacy 4096-job bound.
+        let mut bounded = series(2, true);
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(1);
+        assert!(bounded.validate(true).is_err());
+        bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(vec![100, 200]);
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(2);
+        assert!(bounded.validate(true).is_err());
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(1);
+        bounded.validate(true).unwrap();
+        for invalid in [vec![100], vec![0, 200], vec![1, u64::MAX]] {
+            bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(invalid);
+            assert!(bounded.validate(true).is_err());
+        }
         assert!(series(MAX_SERIES_JOBS, true).validate(false).is_ok());
         let error = series(MAX_SERIES_JOBS + 1, true).validate(false).unwrap_err();
         assert!(error.msg.contains("one to 64 explicit job authorizations"));

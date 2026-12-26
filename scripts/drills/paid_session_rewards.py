@@ -128,7 +128,7 @@ class RewardWatch:
         self.commands, self.review = commands, review
         self.external_review = external_review
         self.supplied = None
-        self.settled = False
+        self.settled = self.ended_without_settlement = False
         self.record = None
         self.base = directory / 'reward-observations'
         self.base.mkdir(mode=0o700)
@@ -264,20 +264,35 @@ class RewardWatch:
             self.total += size
             self.count += 1
             self.last = state
-        self.settled = (not self.truncated and row.get('settledClaims') == 2
-                        and not row.get('additionalClaims') and 'awardReview' in row)
+        # Only a reviewed four-peer reading can finish the settlement
+        # wait. A released reservation is terminal for that job, never a
+        # settlement. Keep observing another job with outstanding custody.
+        pair = row.get('models', {}).get(self.model, [])
+        # These are the native terminal custody phases. A Court ruling
+        # alone may precede the actual forfeiture. Continue through it.
+        failed = ('unawardedReservationReleased', 'workerForfeited', 'marketExpired', 'marketRetained')
+        has_failure = any(c['status'] in failed for c in pair)
+        reviewed = (not self.truncated and not row.get('additionalClaims') and len(pair) == 2
+                    and isinstance(row.get('awardReview'), dict))
+        terminal = all(c['status'] in failed or (c['status'] == 'marketFilled' and c['settled'] is True)
+                       for c in pair)
+        self.ended_without_settlement = reviewed and terminal and has_failure
+        self.settled = reviewed and terminal and not has_failure and row.get('settledClaims') == 2
 
     def tick(self, *, reviewed_poll=False):
         self._collect()
         now = time.monotonic()
         if self.closed or self.truncated or self.pending is not None:
             return
+        if self.window is not None and time.monotonic_ns() >= self.window['deadlineNs']:
+            return
         retry = now < self.next_read
         if retry and (not reviewed_poll or self.retry_at is None or now < self.retry_at):
             return
         if not (self.outbox / 'miner-series-authority.json').is_file():
             return
-        if self.supplied is not None and (self.settled or self.frontier_reached or time.monotonic_ns() >= self.deadline_ns):
+        if self.supplied is not None and (self.settled or self.ended_without_settlement or self.frontier_reached
+                                          or time.monotonic_ns() >= self.deadline_ns):
             return
         # Only poll_pair checks the holder frontier. Keep the original regular
         # schedule and never give an early retry a retry of its own.
@@ -305,7 +320,7 @@ class RewardWatch:
 
     def poll_pair(self, at_frontier):
         self._collect()
-        if self.settled or self.truncated or time.monotonic_ns() >= self.deadline_ns:
+        if self.settled or self.ended_without_settlement or self.truncated or time.monotonic_ns() >= self.deadline_ns:
             return False
         if self.pending is not None and self.pending is not self.before_review:
             return True
@@ -341,3 +356,72 @@ class RewardWatch:
         if self.partial is not None:
             self._record(self.partial)
             self.partial = None
+
+
+def trace_source_requests(publications, producer_lines, installed=()):
+    """Join offline CLI and producer records. No effect on RewardWatch or its verdict.
+
+    A request may produce several draws, or none. Keep the log order and
+    report only explicit phases. Even 'submitted' says nothing about selection.
+    Each installed row is (parent, claim, reservation, contract) from the
+    producer's parent file, including on versions predating CLI publication logs.
+    """
+    import re
+
+    requests = {}
+
+    def request(parent, claim, reservation):
+        key = (hash64(parent), hash64(claim), hash64(reservation))
+        row = requests.setdefault(parent, dict(parent=parent, claim=claim, reservation=reservation,
+                                               installedContract=None, published=None, events=[]))
+        require(len(requests) <= 256 and key == (parent, row['claim'], row['reservation']),
+                'conflicting or excessive source requests')
+        return row
+
+    for parent, claim, reservation, contract in installed:
+        row = request(parent, claim, reservation)
+        require(row['installedContract'] is None and contract in ('Legacy', 'Expiry', 'Deferred'),
+                'duplicate or unknown source contract')
+        row['installedContract'] = contract
+    for worker, line, event in publications:
+        require(event['outcome'] == 'source_request_published', 'expected a published source request')
+        row = request(event['sink'], event['claim'], event['reservation'])
+        require(row['published'] is None, 'duplicate source publication')
+        row['published'] = dict(workerIndex=unsigned(worker), line=unsigned(line), headerDaa=unsigned(event['headerDaa']))
+
+    pattern = re.compile(
+        r'\[palw-producer\] award_source phase=(\w+) parent=([0-9a-f]{128}) claim=([0-9a-f]{128}) '
+        r'reservation=([0-9a-f]{128}) contract=(Legacy|Expiry|Deferred) '
+        r'bucket=(?:None|Some\(([0-9]{1,20})\)) block=(?:None|Some\(([0-9a-f]{128})\))$')
+    pre_draw = ('read', 'funding_checked', 'zero_issuance')
+    draws = ('class_lost', 'network_check_error', 'network_lost', 'draw_won')
+    blocks = ('submitting', 'submitted', 'external_selected')
+    malformed = unmatched = recorded = 0
+    for line_number, line in enumerate(producer_lines, 1):
+        if '[palw-producer] award_source ' not in line:
+            continue
+        match = pattern.search(line.rstrip())
+        if not match:
+            malformed += 1
+            continue
+        phase, parent, claim, reservation, contract, bucket, block = match.groups()
+        if (phase not in pre_draw + draws + blocks or (bucket is None) != (phase in pre_draw)
+                or (block is not None) != (phase in blocks) or (bucket and int(bucket) >= 2**64)
+                or block == '0'*128):
+            malformed += 1
+            continue
+        row = requests.get(parent)
+        if (not row or (claim, reservation) != (row['claim'], row['reservation'])
+                or row['installedContract'] not in (None, contract)):
+            unmatched += 1
+            continue
+        recorded += 1
+        require(recorded <= 16384, 'excessive source observations')
+        row['events'].append(dict(line=line_number, phase=phase, contract=contract,
+                                  bucket=None if bucket is None else int(bucket), block=block))
+
+    for row in requests.values():
+        phases = [event['phase'] for event in row['events']]
+        row['phaseCounts'] = {phase: phases.count(phase) for phase in pre_draw + draws + blocks}
+    return dict(diagnosticOnly=True, qualification=False, settlement=None, selectedAward=None,
+                requests=list(requests.values()), unmatchedProducerRows=unmatched, malformedProducerRows=malformed)

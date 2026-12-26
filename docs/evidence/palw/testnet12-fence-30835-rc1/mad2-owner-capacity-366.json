@@ -1,0 +1,95 @@
+{
+  "building": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "checkedJst": "2026-12-18T23:04:41+09:00",
+  "fleet": {
+    "authority": null,
+    "authorized": 0,
+    "buildNodeStopped": true,
+    "checkedJst": "2026-12-18T23:04:54+09:00",
+    "models": 7,
+    "syncedNodes": 3,
+    "trackedOnlyUnchanged": true,
+    "watchJst": "2026-12-18T23:04:45+09:00",
+    "watchers": 4
+  },
+  "mac": {
+    "mad2": 393,
+    "producerAndFollowIncluded": 13,
+    "seconds": 36.438
+  },
+  "network": "testnet-12",
+  "ops": "41d4d8c0bf702309a4a9f7a1a1b6a6c57227f1d6",
+  "peers": 3,
+  "result": {
+    "authorityEnrolled": false,
+    "cp": {
+      "block": "4eb2186a515b1f5b244e2c03048348cf2a5f7e1f553bd1c8380cdba027aa12b1de1ac2372086d28b964be2e18ca81545524030409c688a247d12f910eee9c762",
+      "blue": 130781,
+      "daa": 32042,
+      "nowDaa": 32043,
+      "palwCommitment": "ebd461766a9d64509dcda7ace16d48e624f9c9168baa171abddd6b441909c0e0335c6cbab6ff8c192f081c7e6974aaa4624270355dcf2e10c695b47e4cbc15ee",
+      "parent": "8fff8bb5b2f6e8c3f56381101ffbb560213fe12c8355193bec121332cc825b6f117845dd95a7f4e19748c86ae5f93f3526ce0c5cda0402aa97f36a7a3890fb57",
+      "utxoCommitment": "a6078ef042cb9df082d83a4f91f4f9da768cbdc94c6cd2aa13808bbdfc5fe915ed158aad51c40bc254d933f440d078ca3bbb1feaf8dc628d251022a0939cfd86",
+      "virtualDaa": 32042
+    },
+    "marketExists": false,
+    "nextBoundary": 32080,
+    "owner": {
+      "bondWindow": {
+        "caps": {
+          "blockUnits": 5200959932,
+          "claims": 5200,
+          "finalWeight": 2889422184647384,
+          "rewardSompi": 23476555250260,
+          "roundRights": 5200
+        },
+        "latestReleaseDaa": null,
+        "liabilityHoldUntil": 0,
+        "openClaims": 0,
+        "releaseUnknown": true,
+        "remaining": {
+          "blockUnits": 5200959932,
+          "claims": 5200,
+          "finalWeight": 2889422184647384,
+          "rewardSompi": 22883758478337,
+          "roundRights": 5200
+        },
+        "used": {
+          "blockUnits": 0,
+          "claims": 0,
+          "finalWeight": 0,
+          "rewardSompi": 592796771923,
+          "roundRights": 0
+        },
+        "withdrawalHeld": true
+      },
+      "claimExposureSompi": 320085214879,
+      "collateralSompi": 93906221001040,
+      "committedSompi": 0,
+      "jobVerified": false,
+      "miningAuthorized": false,
+      "operator": "470c7b174a933dc32a87b7440458a341816549e71617731af6602fdf43209528eda894c69f4bcfd7b45c95d64b3a86d6ae3b5b0a1cb2fcd4f6ce00c7d45590f0",
+      "producerDaa": 32042,
+      "producerFloorShortfallSompi": 0,
+      "producerHold": "the model registry admits no new claim of this class now [class f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370 has no common model mining authorization: MAD2 authority is not enrolled at the selected parent]",
+      "room": {
+        "candidateBlockUnits": null,
+        "mode": "bootstrap",
+        "oneLeadBlockFits": null,
+        "selectedRewardRoomSompi": 0,
+        "selectedWeightSum": "0"
+      },
+      "signingAuthorized": false,
+      "workerVerified": false
+    },
+    "selected": {
+      "allocation": null,
+      "candidateEpoch": 18,
+      "phase": "notObserved",
+      "selectedEpoch": 18,
+      "workerVerified": false
+    }
+  },
+  "running": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Read-only ordinary 1.7B registrant at the same selected point on three nodes. Per-dimension differences, no reservation or inference of withdrawal date. No selected assignment, worker, signature, spending, release or deployment."
+}

@@ -15,7 +15,7 @@
 
 各Nodeは選択枝で元claim、選出1席の有効な完全再実行承認、資料公開と供給義務、元の異議期間の経過、全依存、Courtの終端を確認する。期間中、未解決case、未履行資料義務、成立した反証、取り消された依存では成功Finalを与えない。根拠を欠く異議には元の有界受付規則を使う。正当な単独反証は虚偽承認に優先する。BFTはモデルの採用・停止・廃止を担う。
 
-Minerの不正とPanelの虚偽承認は、各人の署名・義務・違反証拠・責任lotに個別に結び付けて裁く。片方の有罪だけで他方をslashしない。選出外の立証者も、元証拠・identity・決定論的分配planの条件を満たせば受給できる。累計実回収額から49%をfloorした枠の増分を一度だけ割り当て、残差をburnする。通常のPanel役務5%は別原資とする。
+Minerの不正とPanelの虚偽承認は、各人の署名・義務・違反証拠・責任lotに個別に結び付けて裁く。片方の有罪だけで他方をslashしない。選出外の立証者も、元証拠・identity・決定論的分配planの条件を満たせば受給できる。累計実回収額から40%をfloorした枠の増分を一度だけ割り当て、残差をburnする。通常のPanel役務5%は別原資とする。
 
 ## 3. 合意・決済・保存
 
@@ -374,7 +374,7 @@ Terms version and role-generation are both one. The fixed terms bind full profil
 
 `1 ≤ k ≤ min(max_reservations_per_panel, max_positions)`、`C ≥ k × minimum_liability_per_position` を検査する。位置iは0起算で、元本額は `floor(C/k) + (i < C mod k)`。各位置に別々のlotを設け、署名済みのG14責任額は独立のlotに置く。EXEC前に各登録ごとにG14の完全再実行1回とGate Cの完全再実行k回を、元jobの実行量・採択済み料金・期限で共通資源台帳に予約する。原資・席・資源不足は受付時に判定し、抽選後の再抽選や未署名の元本補充を行わない。
 
-The isolated P2 contract retains the union of verified positive signers and their assigned positions across equivalent C1 certificates actually included on the selected branch within the original signed replay window. Duplicate carriers and signer subsets preserve one credit and one charge per liable position. Gossip alone creates no economic liability. Original scope, selected assignment, independent seed, exact signed position and native lot must match. After an eligible ordinary computational refutation, append the individually proven Gate C debits in canonical PanelID and position order to Miner/G14 collection for the same filing. Allocate only the increment in floor(49% of cumulative actual recovery). Unsigned positions incur no debit. Release the remaining backing under the original deadlines and unresolved obligations. Prebook the bounded signer evidence, positions, recovery and distribution rows inside the original P2 EXEC stock. Transfer the permanently retained adverse-work allowance from the live booking in that same selected-state delta.
+The isolated P2 contract retains the union of verified positive signers and their assigned positions across equivalent C1 certificates actually included on the selected branch within the original signed replay window. Duplicate carriers and signer subsets preserve one credit and one charge per liable position. Gossip alone creates no economic liability. Original scope, selected assignment, independent seed, exact signed position and native lot must match. After an eligible ordinary computational refutation, append the individually proven Gate C debits in canonical PanelID and position order to Miner/G14 collection for the same filing. Allocate only the increment in floor(the original contract rate times cumulative actual recovery). Unsigned positions incur no debit. Release the remaining backing under the original deadlines and unresolved obligations. Prebook the bounded signer evidence, positions, recovery and distribution rows inside the original P2 EXEC stock. Transfer the permanently retained adverse-work allowance from the live booking in that same selected-state delta.
 
 ### 既存P2の通常見積りと有限後続Work
 

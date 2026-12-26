@@ -1,0 +1,457 @@
+{
+  "source": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+  "design": "dc61764c97",
+  "target": "aarch64-apple-darwin",
+  "rust": "1.93.0",
+  "Cargo.lock": "ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1",
+  "env": {
+    "CARGO_PROFILE_DEV_DEBUG": 0,
+    "CARGO_PROFILE_TEST_DEBUG": 0,
+    "CARGO_INCREMENTAL": 0,
+    "CARGO_BUILD_JOBS": 3,
+    "RUST_MIN_STACK": 67108864,
+    "RUSTY_KASPA_EXPECTED_COMMIT": "951c0da491c9e73a860bae5af343c8dfe8c401b3"
+  },
+  "diagnosticArtifacts": {
+    "misaka": "80fe0da6de86c1ce7614bf3746993e5f68a9a9cd90dbeb8873c2f20570f9f867",
+    "misaka_rfc12_private_node-c4dbc593bcba45e4": "190982b065e04247acced7e3a944009fce7e940656c79074cd120536e16a3255"
+  },
+  "economicsSHA256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "coreTest": "6a3346e9db368a4fa6e13cdeb6ade837a0a8d2d5cca62c5bd4bac8ac88252935",
+  "tests": [
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstcore.log",
+      "sha256": "237eebf02508e2eff28be1b488a40c4749b20d692ee1eebfef7445a7a9a213fc",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "--config",
+        "profile.test.package.kaspa-consensus-core.opt-level=0",
+        "--config",
+        "profile.test.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.test.package.libcrux-sha3.opt-level=3",
+        "--config",
+        "profile.test.package.libcrux-intrinsics.opt-level=3",
+        "-p",
+        "kaspa-consensus-core",
+        "--lib",
+        "--features",
+        "evm,private-integration-config",
+        "--",
+        "palw_bond_budget_v1::preflight::",
+        "mldsa87_primitives::",
+        "palw_state_v2::moe3_award::",
+        "palw_model_market_v1::moe3::",
+        "pq_accounts::falcon::",
+        "palw_state_v2::moe3_order::",
+        "fork_id_v1::tests::",
+        "palw_gc2::minimal_activation_v1::tests::",
+        "config::ibd_checkpoint::",
+        "a_pruning_point_carriage_round_trip_completes_the_group",
+        "rfc23s2_checkpoint_pruned_import",
+        "audit_a_reorg_and_an_ibd",
+        "live_fold_da_while_valid_survives_void_retire_and_ibd",
+        "pruned_schedule",
+        "native39_archival",
+        "market_external_v1::",
+        "market_external_v2::",
+        "palw_state_v2::external_lock::",
+        "palw_state_v2::external_payout::",
+        "palw_state_v2::moe3_migration::",
+        "palw_tx_profile::",
+        "palw_state_v2::tests::model_benefits::",
+        "palw_kernel_route_v1::",
+        "--test-threads=1",
+        "--nocapture",
+        "--skip",
+        "two_months_of_slices_match_full_history_after_every_reopen"
+      ],
+      "exit": 0,
+      "seconds": 230.94,
+      "passed": [
+        207
+      ],
+      "skipped": [
+        "palw_model_market_v1::moe3::auction::load::compare_market_load",
+        "palw_model_market_v1::moe3::auction::load::prepare_market_load",
+        "palw_state_v2::moe3_migration::tests::testnet12_existing_qwen_and_base_migration_journal"
+      ]
+    },
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstrolling.log",
+      "sha256": "759872dddf2ddb01f3ae8bc9378f7caf63c44989669f3199167b345131d41d05",
+      "command": [
+        "kaspa_consensus_core-4de512985bc84091",
+        "two_months_of_slices_match_full_history_after_every_reopen",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit": 0,
+      "seconds": 98.4,
+      "passed": [
+        1
+      ]
+    },
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstmigration.log",
+      "sha256": "9507b66df8ffd5814470a6b70b23a5fa155cc16184265fb60187fdaa4676f76c",
+      "command": [
+        "kaspa_consensus_core-4de512985bc84091",
+        "--ignored",
+        "--exact",
+        "palw_state_v2::moe3_migration::tests::testnet12_existing_qwen_and_base_migration_journal",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit": 101,
+      "seconds": 2.02,
+      "passed": [],
+      "reason": "PALW_MARKET_CARRIAGE unset"
+    },
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstmigration2.log",
+      "sha256": "9ef55fce3618f7f9f0ce1c8406277276b4be851df9655e1bd1dbb20968071354",
+      "command": [
+        "kaspa_consensus_core-4de512985bc84091",
+        "--ignored",
+        "--exact",
+        "palw_state_v2::moe3_migration::tests::testnet12_existing_qwen_and_base_migration_journal",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit": 0,
+      "seconds": 2.01,
+      "passed": [
+        1
+      ],
+      "inputSHA256": "0c21b5dc423e87d40b5297df2b3ebb8759d276e56ed66f900ace338c7b47281e"
+    },
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstpython.log",
+      "sha256": "8d57075f8f9183e359e3a4e865bd252b72ea0e8c4169545056bca99efa2150ff",
+      "command": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_fast_paid_restore",
+        "test_gc2_rolling_genesis",
+        "test_paid_mature_checkpoint",
+        "test_paid_model_settlement",
+        "test_paid_post_relay_resume",
+        "test_paid_replay_publication_recovery",
+        "test_pruned_retention_cycles",
+        "test_moe3_ordinary_trade_readback",
+        "test_compare_market_load",
+        "test_paid_cycle_capacity",
+        "test_measure_pruned_market_failure",
+        "test_paid_end_reply",
+        "test_auction_four",
+        "test_auction_round",
+        "test_auction_payments",
+        "test_paid_autonomous_four",
+        "test_auction_mdc",
+        "test_auction_stage",
+        "test_auction_switch"
+      ],
+      "exit": 0,
+      "seconds": 4.02,
+      "passed": [
+        181
+      ],
+      "workingDirectory": "scripts/drills/tests"
+    },
+    {
+      "revision": "951c0da491c9e73a860bae5af343c8dfe8c401b3",
+      "log": "firstnode.log",
+      "sha256": "60efae6bbb0aca5dfbabb723771107b1ea9d50cab382b60288604c2d044bd18b",
+      "command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--config",
+        "profile.dev.package.kaspa-consensus-core.opt-level=0",
+        "--config",
+        "profile.dev.package.kaspa-consensus.opt-level=0",
+        "-p",
+        "kaspad",
+        "--bin",
+        "misaka-rfc12-private-node",
+        "-p",
+        "misaka-cli",
+        "--bin",
+        "misaka",
+        "--features",
+        "kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm",
+        "--timings"
+      ],
+      "exit": -2,
+      "seconds": 243.01,
+      "passed": [],
+      "reason": "disk guard stopped cargo after linking. Diagnostic executables only"
+    },
+    {
+      "revision": "49060a24ba047fb33884c9ffe4ab1dd63710b466",
+      "log": "firstreplay.log",
+      "sha256": "cd14af715502a10ccb2a90d94a8a9e6169236f596040d99635f7688fe5eb86d8",
+      "command": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_fast_paid_restore",
+        "test_gc2_rolling_genesis",
+        "test_paid_mature_checkpoint",
+        "test_paid_model_settlement",
+        "test_paid_post_relay_resume",
+        "test_paid_replay_publication_recovery",
+        "test_pruned_retention_cycles",
+        "test_moe3_ordinary_trade_readback",
+        "test_compare_market_load",
+        "test_paid_cycle_capacity",
+        "test_measure_pruned_market_failure",
+        "test_paid_end_reply",
+        "test_auction_four",
+        "test_auction_round",
+        "test_auction_payments",
+        "test_paid_autonomous_four",
+        "test_auction_mdc",
+        "test_auction_stage",
+        "test_auction_switch"
+      ],
+      "exit": 0,
+      "seconds": 4.02,
+      "passed": [
+        182
+      ],
+      "workingDirectory": "scripts/drills/tests"
+    },
+    {
+      "revision": "d1973928cc917347d6f9777bd44218a9f67ca95f",
+      "log": "firstfour.log",
+      "sha256": "b389837c43bea12aa7fed7829167814b7a61775d722afa36a7bc7d24fc585cfb",
+      "command": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_fast_paid_restore",
+        "test_gc2_rolling_genesis",
+        "test_paid_mature_checkpoint",
+        "test_paid_model_settlement",
+        "test_paid_post_relay_resume",
+        "test_paid_replay_publication_recovery",
+        "test_pruned_retention_cycles",
+        "test_moe3_ordinary_trade_readback",
+        "test_compare_market_load",
+        "test_paid_cycle_capacity",
+        "test_measure_pruned_market_failure",
+        "test_paid_end_reply",
+        "test_auction_four",
+        "test_auction_round",
+        "test_auction_payments",
+        "test_paid_autonomous_four",
+        "test_auction_mdc",
+        "test_auction_stage",
+        "test_auction_switch",
+        "test_paid_devnet_checkpoint_four"
+      ],
+      "exit": 0,
+      "seconds": 4.02,
+      "passed": [
+        185
+      ],
+      "workingDirectory": "scripts/drills/tests"
+    }
+  ],
+  "scope": "Loopback short Court. Premine and selected parent after heartbeat only. No pruning point, paid Job, trade, reward maturity or production acceptance.",
+  "devnet": [
+    {
+      "network": "devnet-1",
+      "manifestSha256": "1d8636a70cf01aff837ad37050cb40bd06f8a12e519670b7faffb36d141d0f26",
+      "build": {
+        "privateIntegrationClock": false,
+        "privateIntegrationConfig": true,
+        "sourceCommit": "951c0da491c9e73a860bae5af343c8dfe8c401b3"
+      },
+      "recoveryDaa": 40,
+      "fullDaa": 16,
+      "runner": "local prototype (peers-hb.py, compareoutputs.py)",
+      "mode": [
+        "archival",
+        "pruned",
+        "archival",
+        "pruned"
+      ],
+      "snapshots": [
+        {
+          "utc": "2026-12-20T04:53:07.937346+00:00",
+          "peers": [
+            "31718c0c-9830-4db0-8401-495f4fa5c2d4",
+            "6ebab90d-a377-4cc5-9a41-1807dcbe288a",
+            "0e0792ca-d495-49f0-afdd-a1ac2085c220",
+            "c755e4cb-9453-4a1c-8c23-a5e4d04f0014"
+          ],
+          "file": "before.checkpoint.json",
+          "sha256": "638a99b2a6a4df98b04c00bdf726472b4c7a6edc7dfc55dffae7a7174e3049f2",
+          "outputsSha256": "63944337b523cff55482b96016278f8875a019b4c069073d5d9c2b21fcd87330"
+        },
+        {
+          "utc": "2026-12-20T04:54:34.682251+00:00",
+          "peers": [
+            "31718c0c-9830-4db0-8401-495f4fa5c2d4",
+            "6ebab90d-a377-4cc5-9a41-1807dcbe288a",
+            "f840c0d2-e93d-4170-ae8d-8cbec6c858e4",
+            "5e3b991f-3bab-4903-8bee-82329dda9b44"
+          ],
+          "file": "after.checkpoint.json",
+          "sha256": "eca38336ce8b7fc756e88ea597856d2aec7c25f77a4d924d08dd6555b0bc30a4",
+          "outputsSha256": "fc0ca271093c2e1ead8b2f87b6159d40f9ffdb940b49c3a8c551dcbb4927b803"
+        }
+      ],
+      "checkpoint": {
+        "block": "73da35e4248c31e60cb7fcf40f5879ddcc05b652ee783872f8a7c28c243043085af585680dcd06b9f09c68ba5267a37bace44891abe6fd2c71f0b36764e8ca74",
+        "parent": "65e6b41aada39f214c192f093772b6bc639066b5e5c6ba99e1cc27952c3b576376b03e05714a67f0daeb5354a9c99864d75b387accd51bf96337ce00ff9a9984",
+        "daa": 0,
+        "blue": 1,
+        "palwCommitment": "e68284baa5ebdbaceb9f85ba76e574b9480d2b2ef61d1b07d8fd5f35197eead2442c102992bdf8163e746b2299d2584e6e3d954d1fbb1d2673d7cb68302c579a",
+        "utxoCommitment": "c64ee9f3b9f0eccb0348c9bbb32e21fb255468f4aead8bd97e7caf3dca5a74490103a2db6923b8852127633fff7179532ce089f9621b5eeb2b19ee999356ea4a",
+        "genesis": "65e6b41aada39f214c192f093772b6bc639066b5e5c6ba99e1cc27952c3b576376b03e05714a67f0daeb5354a9c99864d75b387accd51bf96337ce00ff9a9984",
+        "params": "1d6f6f6665798daf7bf29efea63b3f5311a7dba1896d2b53aa6ed01dc40cb79e",
+        "schedule": "9b2636991ffbd96748367dafa38d2a00db913099638450eeff47526d64bfd344",
+        "parentStateRoot": "e68284baa5ebdbaceb9f85ba76e574b9480d2b2ef61d1b07d8fd5f35197eead2442c102992bdf8163e746b2299d2584e6e3d954d1fbb1d2673d7cb68302c579a",
+        "parentDaa": 0
+      },
+      "carriage": {
+        "parent": "65e6b41aada39f214c192f093772b6bc639066b5e5c6ba99e1cc27952c3b576376b03e05714a67f0daeb5354a9c99864d75b387accd51bf96337ce00ff9a9984",
+        "root": "e68284baa5ebdbaceb9f85ba76e574b9480d2b2ef61d1b07d8fd5f35197eead2442c102992bdf8163e746b2299d2584e6e3d954d1fbb1d2673d7cb68302c579a",
+        "bytes": 42727,
+        "sha256": "33e0dd25887f7c65e03201b378829d82457c42cd3aed0a9ee0f2361ac3e994b8"
+      },
+      "money": {
+        "entriesSha256": "04db7e740fb0a23f596cdea511fb7d256e5c03f0a2bfd6775578c488e6a9c997",
+        "count": 9,
+        "sompi": 999999920000000000
+      },
+      "cli": {
+        "bonded": {
+          "count": 8,
+          "sompi": 751250568008320
+        },
+        "mature": {
+          "count": 1,
+          "sompi": 999248669431991680
+        },
+        "reserved": {
+          "count": 0,
+          "sompi": 0
+        },
+        "immature": {
+          "count": 0,
+          "sompi": 0
+        },
+        "total": 9,
+        "auction-disabled.log": {
+          "error": "DeltaMismatch(\"missing auction state\")",
+          "exitCode": 1,
+          "ok": false
+        },
+        "capital-disabled.log": {
+          "error": "Conflict: inactive allocation",
+          "exitCode": 1,
+          "ok": false
+        },
+        "budget.log": "paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation"
+      },
+      "logDigests": {
+        "auction-disabled.log": "74ca401d623d88cdd180b91cbf9eec6dad66750acaaf6daca8134d9995884495",
+        "budget.log": "0944e7813977c561b0bbc78ce76d6e30abf8e546630e263011e6f9a48808bb50",
+        "capital-disabled.log": "bc5dcac0206c87bb4146bddc98843717cd71aeff890487bf481a815b865f98e4",
+        "treasury.log": "ceaaa1bec36455e22f13f5784e4d8d4ae95e6921cf57cfc0337131449a5f41d7"
+      }
+    },
+    {
+      "network": "devnet-1",
+      "manifestSha256": "e5ac6e8f0bda8ca504c39c15657534a38fe98b7d9fd9c8be548dbe0554c9123b",
+      "build": {
+        "privateIntegrationClock": false,
+        "privateIntegrationConfig": true,
+        "sourceCommit": "951c0da491c9e73a860bae5af343c8dfe8c401b3"
+      },
+      "recoveryDaa": 40,
+      "fullDaa": 16,
+      "runner": "scripts/drills/paid_devnet_checkpoint_four.py@d1973928cc",
+      "mode": [
+        "archival",
+        "pruned",
+        "archival",
+        "pruned"
+      ],
+      "snapshots": [
+        {
+          "utc": "2026-12-20T04:59:48.327686+00:00",
+          "peers": [
+            "3666b647-b5ab-418c-8cd9-34e4fb24c759",
+            "8d5b085d-d8c5-42ed-82b6-f1ddb34e7ad7",
+            "c7b5dd84-da93-4f24-8cc2-d3401024f44d",
+            "deb03f19-92d3-41b9-b4af-b25c5b1fef0d"
+          ],
+          "file": "stopped-mining-checkpoint.json",
+          "sha256": "4a5122ab45de00d39a0231bd7c2dd6340ac407b94be9ab212a2687cdc297c3ca"
+        },
+        {
+          "utc": "2026-12-20T05:01:18.522402+00:00",
+          "peers": [
+            "3666b647-b5ab-418c-8cd9-34e4fb24c759",
+            "8d5b085d-d8c5-42ed-82b6-f1ddb34e7ad7",
+            "9ba5a0cc-3786-40b2-a78f-01bdc40153b9",
+            "d6a99147-270e-42bc-b83b-d9fd2d049ffd"
+          ],
+          "file": "reopened-checkpoint.json",
+          "sha256": "e548f28fe234cd37f40c8b9383afcdd5d890c71b6911256bf31fa08b8ab74614"
+        }
+      ],
+      "checkpoint": {
+        "block": "8d4fa325f001382e695d6cea3dfc6633f549060dc990a8b53e7b7523ff535ccba6d56553be56c7ec6edecd5168f9416c83c82fb86f6e51ed8460339219df8137",
+        "blue": 1,
+        "daa": 0,
+        "genesis": "0baf181df448ca47b898b5f4e685942c9773430ec9c103bf2eb5cf23f7dc896e0255ab1b749d9ff00e9adbe206f48ec4cf1d427bd3d91e6f99e2bf782c8d8ffe",
+        "palwCommitment": "fa60686827f9e7cb4d7bcc5b410fd2077562e752a08aae536f418ac8197d29297670590bce5dcafd2bfc485e407d9cf02c9769899b32497ca3e99a44fbb750a9",
+        "params": "cb6c170d149c436e6be766116707030287c2fd2ff715d943de623bb798c37732",
+        "parent": "0baf181df448ca47b898b5f4e685942c9773430ec9c103bf2eb5cf23f7dc896e0255ab1b749d9ff00e9adbe206f48ec4cf1d427bd3d91e6f99e2bf782c8d8ffe",
+        "parentDaa": 0,
+        "parentStateRoot": "fa60686827f9e7cb4d7bcc5b410fd2077562e752a08aae536f418ac8197d29297670590bce5dcafd2bfc485e407d9cf02c9769899b32497ca3e99a44fbb750a9",
+        "schedule": "206de13af125243f62ec7b4bace3c0140adeadebc1fdf7529c51c2bb68bebbcd",
+        "utxoCommitment": "4082a70da4ac76090d9d80d86028fdfc6069e80c1052b5985149701457fd6c69c85eb96bc4c7f884ccb1734e781c7bf9ecac0fec996b8d377ae4a9d55bf4945a"
+      },
+      "carriage": {
+        "bytes": 42727,
+        "parent": "0baf181df448ca47b898b5f4e685942c9773430ec9c103bf2eb5cf23f7dc896e0255ab1b749d9ff00e9adbe206f48ec4cf1d427bd3d91e6f99e2bf782c8d8ffe",
+        "root": "fa60686827f9e7cb4d7bcc5b410fd2077562e752a08aae536f418ac8197d29297670590bce5dcafd2bfc485e407d9cf02c9769899b32497ca3e99a44fbb750a9",
+        "sha256": "8d1fcd6c34cdd5877fc7fa435360dba5eb4b171fd0e96a93cebfaebe4d142b8d"
+      },
+      "money": {
+        "count": 9,
+        "entriesSha256": "6e4be996358302ba4e8699f045390a1f0cab93f8f410dd8aefc87e5390485823",
+        "sompi": 999999920000000000
+      },
+      "exit": 0,
+      "portBase": 41350,
+      "logSha256": "f6c5ca206bfc75c651cf086885a024f5aeba06eac6d52ec8d13e5c86a63ec7d5"
+    }
+  ],
+  "publicDeployment": false,
+  "mainnetActivation": false
+}

@@ -60,18 +60,29 @@ class RegistrationReceipt(unittest.TestCase):
             self.rows[gate.MAD2_PREFIX["seat"] + suffix] = (bytes([i+1])*64 + role(seat)[:68]
                                                           + struct.pack("<QQ", 20_165_333_013, release))
         self.latest = self.rows.copy()
-        self.ids = ["06"*64, "07"*64]
+        self.txs = [dict(version=0, inputs=[dict(previousOutpoint=dict(transactionId="08"*64, index=i),
+                                                 signatureScript="abcd", sigOpCount=1, sequence=0)],
+                         outputs=[dict(value=1, scriptPublicKey="0000ac")], gas=0, lockTime=0, mass=42,
+                         subnetworkId="4b" + "00"*19, payload=payload)
+                    for i, payload in enumerate([manifest["mad2EnrollmentPayloadHex"], (b"MAD2BD01"+consent).hex()])]
+        self.body = dict(transactions=self.txs, header=dict(hash=self.parent["block"], daaScore=cut+1, blueScore=60002,
+                                                           acceptedIdMerkleRoot="a2"*64),
+                         verboseData=dict(isChainBlock=True, isHeaderOnly=False, hash=self.parent["block"],
+                                          selectedParentHash=self.parent["parent"]))
+        self.refresh_commitments()
+
+    def refresh_commitments(self):
+        for tx in self.txs:
+            tx["verboseData"] = dict(transactionId=follow.carrier.transaction_hash(tx, identifier=True),
+                                     hash=follow.carrier.transaction_hash(tx), blockHash=self.parent["block"])
+        self.ids = [tx["verboseData"]["transactionId"] for tx in self.txs]
+        self.hashes = [tx["verboseData"]["hash"] for tx in self.txs]
+        self.body["verboseData"]["transactionIds"] = self.ids
+        self.body["header"]["hashMerkleRoot"] = follow.carrier.root(map(bytes.fromhex, self.hashes), follow.carrier.BODY).hex()
         self.group = dict(acceptingBlockHash=self.child["block"], acceptedTransactionIds=self.ids.copy())
         self.path = dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.child["block"]],
                          acceptedTransactionIds=[self.group])
-        self.txs = [dict(inputs=[dict(previousOutpoint=dict(transactionId="08"*64, index=i))],
-                         verboseData=dict(transactionId=self.ids[i], blockHash=self.parent["block"],
-                                          hash=("ad" if i == 0 else "bc")*64),
-                         subnetworkId="4b" + "00"*19, payload=payload)
-                    for i, payload in enumerate([manifest["mad2EnrollmentPayloadHex"], (b"MAD2BD01"+consent).hex()])]
-        self.body = dict(transactions=self.txs, header=dict(hash=self.parent["block"], daaScore=cut+1, blueScore=60002),
-                         verboseData=dict(isChainBlock=True, isHeaderOnly=False, hash=self.parent["block"],
-                                          transactionIds=self.ids, selectedParentHash=self.parent["parent"]))
+        self.child["acceptedIdMerkleRoot"] = follow.carrier.chained(self.body["header"]["acceptedIdMerkleRoot"], self.ids)
 
     def read(self):
         peer = Mock()
@@ -86,7 +97,7 @@ class RegistrationReceipt(unittest.TestCase):
                     enrollment=dict(stageId=sha3_512(follow.DOMAIN + follow.encoded(self.stage)).hexdigest(),
                                     marker=head[64:128].hex(), reviewedParent="11"*64, parent=self.parent["parent"],
                                     deadlineExclusive=self.stage["activation_daa"]+first.SERVICE_DURATION,
-                                    transactionIds=self.ids.copy(), transactionHashes=["ad"*64, "bc"*64],
+                                    transactionIds=self.ids.copy(), transactionHashes=self.hashes.copy(),
                                     feeInputs=[deepcopy(tx["inputs"][0]["previousOutpoint"]) for tx in self.txs]))
 
     def test_rust_reservation_file(self):
@@ -142,7 +153,8 @@ class RegistrationReceipt(unittest.TestCase):
         source = Mock()
         source.call.return_value = dict(block=self.body)
         manifest = follow.read_manifest(self.stage["activation_daa"], follow.SERVICE_SEATS.read_bytes())
-        pair = follow.registration_pair(source, self.parent, set(self.ids), self.stage, self.rows[self.key], manifest)
+        pair = follow.registration_pair(source, self.parent, set(self.ids), self.stage, self.rows[self.key], manifest,
+                                        child_root=self.child["acceptedIdMerkleRoot"])
         self.assertEqual(pair["transactionHashes"], item["transactionHashes"])
         coins = [dict(outpoint=follow.point(row), present=False) for row in item["feeInputs"]]
         result = dict(available=True, reserveBalances=[], outpoints=coins, sink=self.child["block"], virtualDaa=32100)
@@ -184,7 +196,7 @@ class RegistrationReceipt(unittest.TestCase):
                 peer.call.side_effect = lambda method, args=None, body=body: {
                     "getBlockDagInfo": dict(sink=cp["block"]), "getVirtualChainFromBlock": self.path,
                     "getPalwAcceptanceReads": inputs, "getBlock": dict(block=body)}[method]
-            def selected(peer, block):
+            def selected(peer, block, *, with_acceptance=False):
                 if block == self.parent["parent"]:
                     return dict(parent="11"*64)
                 return {b["block"]: b for b in (self.parent, self.child)}[block]
@@ -224,17 +236,18 @@ class RegistrationReceipt(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unresolved"):
                     run(**pins)
         bodies[-1]["transactions"][0]["inputs"][0]["previousOutpoint"]["index"] = 24
-        with self.assertRaisesRegex(ValueError, "peer_views_differ"):
+        with self.assertRaisesRegex(ValueError, "signed first submission"):
             run()
 
     def test_same_daa_and_later_rotation(self):
         key = gate.MAD2_EXACT["authority"]
         self.latest[key] = bytes.fromhex("10"*128) + self.rows[key][128:]
         self.assertEqual(follow.history(self.latest, self.stage, 32005)["phase"], "registered")
+        expected = tuple(self.ids)
         self.txs.reverse()
-        self.ids.reverse()
+        self.refresh_commitments()
         result = self.read()
-        self.assertEqual((result["enrollmentId"], result["consentId"]), ("06"*64, "07"*64))
+        self.assertEqual((result["enrollmentId"], result["consentId"]), expected)
         self.assertEqual(result["matchedSeats"], 4)
         self.assertFalse(result["ownerSignaturesIndependentlyVerified"])
 
@@ -247,14 +260,38 @@ class RegistrationReceipt(unittest.TestCase):
                 self.read()
 
     def test_both_ids_required_in_first_group(self):
+        self.path["addedChainBlockHashes"].append("14"*64)
         self.path["acceptedTransactionIds"].append(dict(acceptingBlockHash="14"*64, acceptedTransactionIds=self.ids))
         for ids in [self.ids[:1], self.ids[1:], self.ids*2]:
             with patch.dict(self.group, acceptedTransactionIds=ids), self.assertRaises(ValueError):
                 self.read()
 
+    def test_signed_bytes_and_body_commitment_are_both_required(self):
+        tx = self.txs[0]
+        for target, change in [(tx, dict(mass=43)), (tx["inputs"][0], dict(signatureScript="cdab"))]:
+            with self.subTest(change=change), patch.dict(target, change):
+                self.assertEqual(follow.carrier.transaction_hash(tx, identifier=True), self.ids[0])
+                with self.assertRaisesRegex(ValueError, "signed first submission"):
+                    self.read()
+                with patch.dict(tx["verboseData"], hash=follow.carrier.transaction_hash(tx)):
+                    with self.assertRaisesRegex(ValueError, "wrong_first_body_root"):
+                        self.read()
+
+    def test_acceptance_includes_whole_group_not_just_pair(self):
+        ids = ["dd"*64, *self.ids]
+        with patch.dict(self.group, acceptedTransactionIds=ids):
+            with self.assertRaisesRegex(ValueError, "wrong_first_acceptance_root"):
+                self.read()
+            root = follow.carrier.chained(self.body["header"]["acceptedIdMerkleRoot"], ids)
+            with patch.dict(self.child, acceptedIdMerkleRoot=root):
+                self.assertEqual(self.read()["enrollmentId"], self.ids[0])
+                with patch.dict(self.body["header"], acceptedIdMerkleRoot="ee"*64):
+                    with self.assertRaisesRegex(ValueError, "wrong_first_acceptance_root"):
+                        self.read()
+
     def test_wrong_transaction_or_same_fee(self):
         for change in [dict(payload=self.txs[1]["payload"][:-2]+"01"), dict(inputs=self.txs[0]["inputs"]),
-                       dict(inputs=[dict(previousOutpoint=self.bond)]), dict(subnetworkId="00"*20),
+                       dict(inputs=[dict(self.txs[1]["inputs"][0], previousOutpoint=self.bond)]), dict(subnetworkId="00"*20),
                        dict(inputs=[]), dict(payload=self.txs[0]["payload"])]:
             with patch.dict(self.txs[1], change), self.assertRaises(ValueError):
                 self.read()
@@ -268,7 +305,8 @@ class RegistrationReceipt(unittest.TestCase):
             data[a], data[b] = data[b], data[a]
             with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "unexpected_first_service_seat"):
                 follow.registration_pair(Mock(), self.parent, set(self.ids), self.stage, bytes(data),
-                                         follow.read_manifest(32000, follow.SERVICE_SEATS.read_bytes()))
+                                         follow.read_manifest(32000, follow.SERVICE_SEATS.read_bytes()),
+                                         child_root=self.child["acceptedIdMerkleRoot"])
 
     def test_other_bond_in_body_and_opening(self):
         data = bytearray(self.rows[self.key])

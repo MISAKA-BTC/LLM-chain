@@ -1,12 +1,12 @@
 //! A freeze can participate in peer exchange only after the original custody
 //! worker has durably reserved and signed the selected close on this view.
-use super::{TimedStream, handover_votes::read_record, retain_once};
+use super::{RecoveryPurpose, TimedStream, handover_votes::read_record, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     palw_tb1::short_freeze::{CERTIFICATE_BYTES, ShortFreeze, VOTE_BYTES},
 };
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ struct Ballot {
 pub(super) struct Exchange {
     ballots: std::collections::BTreeMap<(Hash64, u64), Ballot>,
     view: Option<(Hash64, u64)>,
-    routes: std::collections::BTreeMap<Hash64, (usize, Instant)>,
+    routes: std::collections::BTreeMap<Hash64, (usize, Instant, bool)>,
 }
 
 impl Exchange {
@@ -60,7 +60,7 @@ impl Exchange {
         assignment: Hash64,
         local: usize,
         keys: &[[u8; 2592]; 4],
-        current: impl Fn() -> io::Result<()>,
+        check: impl Fn(RecoveryPurpose) -> io::Result<()>,
     ) -> io::Result<()> {
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "wrong TB1 freeze ballot route or local reservation");
         let mut route = [0; 2];
@@ -79,6 +79,7 @@ impl Exchange {
         stream.read_exact(&mut vote)?;
         ballot.statement.verify_vote(keys, signer, &vote)?;
         let directory = ballot.directory(root);
+        let current = || check(ballot.statement.purpose);
         current()?;
         retain_once(&directory, &ballot.filename(signer), &vote)?;
         ballot.collect(&directory, keys, current)
@@ -89,44 +90,43 @@ impl Exchange {
         root: &Path,
         view: (Hash64, u64),
         assignment: Hash64,
+        epoch_number: u64,
         seat: usize,
         peers: &[SocketAddr; 4],
         keys: &[[u8; 2592]; 4],
         original: bool,
-        current: impl Fn() -> io::Result<()>,
+        check: impl Fn(RecoveryPurpose) -> io::Result<()>,
     ) -> io::Result<()> {
         let prior = self.routes.get(&assignment).copied();
-        if prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
+        if prior.is_some_and(|(_, t, _)| t.elapsed() < Duration::from_secs(1)) {
             return Ok(());
         }
-        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
         let routes = if original { 8 } else { 12 };
         let next = (0..routes).find_map(|offset| {
-            let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
+            let route = (prior.map_or(0, |(next, _, _)| next) + offset) % routes;
             let purpose = RecoveryPurpose::ORDERED[route / 4];
             let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
-                .filter(|b| b.view == view && route % 4 != seat)?;
+                .filter(|b| b.view == view && super::role_route::peer(route, epoch_number, 1) != seat)?;
             Some((route, ballot))
         });
         let Some((route, ballot)) = next else { return Ok(()) };
-        self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
-        let peer = route % 4;
+        let charged = Instant::now();
+        let peer = super::role_route::peer(route, epoch_number, 1);
         let directory = ballot.directory(root);
+        let current = || check(ballot.statement.purpose);
         let quorum = ballot.collect(&directory, keys, &current);
-        current()?;
+        let ready = current();
+        let held = prior.is_some_and(|(_, _, held)| held);
+        let (cursor, held) = super::role_route::after_check(route, routes, held, &ready);
+        self.routes.insert(assignment, (cursor, charged, held));
+        ready?;
         let timeout = Duration::from_millis(500);
-        let sent =
+        let sent = super::timing::timed("freeze_vote_connect_write_us", ||
             TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
-                if original {
-                    stream.write_all(ORIGINAL_TAG)?;
-                    stream.write_all(assignment.as_byte_slice())?;
-                } else {
-                    stream.write_all(TAG)?;
-                }
-                stream.write_all(&[seat as u8, peer as u8])?;
-                stream.write_all(ballot.statement.round.as_byte_slice())?;
-                stream.write_all(&ballot.own_vote)
-            });
+                let (tag, id): (&[u8], &[u8]) = if original { (ORIGINAL_TAG, assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+                super::write_checked_frame(&mut stream, [tag, id, &[seat as u8, peer as u8],
+                    ballot.statement.round.as_byte_slice(), &ballot.own_vote], current)
+            }));
         quorum.and(sent)
     }
 }
@@ -167,6 +167,38 @@ mod tests {
     use libcrux_ml_dsa::ml_dsa_87;
 
     #[test]
+    fn stale_role_before_connect_does_not_skip_the_collector_or_reset_the_rate_limit() {
+        use std::net::TcpListener;
+        let h = Hash64::from_u64_word;
+        let view = (h(9), 11);
+        let assignment = h(14);
+        let statement = ShortFreeze {
+            network: h(1), ruleset: h(2), assignment, purpose: RecoveryPurpose::Role, round: h(22), close: h(61), freeze_id: h(91),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let peers = [listener.local_addr().unwrap(); 4];
+        let keys = [[0; 2592]; 4];
+        let mut exchange = Exchange::default();
+        // The stale gate must run before any socket. No real vote is needed.
+        exchange.reserved(view.0, view.1, statement, vec![0; VOTE_BYTES]);
+        let stale = |_: RecoveryPurpose| Err(io::ErrorKind::WouldBlock.into());
+        let err = exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, stale).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let (next, charged, held) = exchange.routes[&assignment];
+        assert_eq!((next, held), (8, true));
+        assert_eq!(super::super::role_route::peer(next, 2, 1), 2);
+        exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, |_| panic!("bypassed throttle")).unwrap();
+        assert_eq!(exchange.routes[&assignment], (8, charged, true));
+        exchange.routes.get_mut(&assignment).unwrap().1 -= Duration::from_secs(2);
+        assert!(exchange.poll(root.path(), view, assignment, 2, 0, &peers, &keys, false, stale).is_err());
+        let (next, _, held) = exchange.routes[&assignment];
+        assert_eq!((next, held), (9, false));
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn each_reserved_purpose_collects_matching_peers_and_recovers_the_first_quorum() {
         let h = Hash64::from_u64_word;
         let view = (h(9), 11);
@@ -194,7 +226,8 @@ mod tests {
             exchange.reserved(view.0, view.1, statement, own);
             let send = |seat: usize, label: usize, wanted_view, succeed| {
                 let wire = [[label as u8, local as u8].as_slice(), round.as_byte_slice(), &rows[seat]].concat();
-                exchange.receive(&mut wire.as_slice(), root.path(), wanted_view, assignment, local, &public, || {
+                exchange.receive(&mut wire.as_slice(), root.path(), wanted_view, assignment, local, &public, |checked| {
+                    assert!(checked == purpose, "freeze vote checked against the wrong recovery purpose");
                     if succeed { Ok(()) } else { Err(io::Error::other("tip changed")) }
                 })
             };

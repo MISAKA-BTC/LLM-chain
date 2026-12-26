@@ -140,6 +140,7 @@ impl GuardedLedger for IsolatedLedger<'_> {
                         .any(|escrow| escrow.settled_by.is_none() && conflicts(&escrow.funding_outpoint))
                     && !state.gc2_native_locked_fee_outpoints()?.iter().any(conflicts)
                     && !state.fast_job_locked_fee_outpoints()?.iter().any(conflicts)
+                    && !state.tb1_edge_locked_fee_outpoints()?.iter().any(conflicts)
                     && !state.minimal_review_fee_locked_outpoints()?.iter().any(conflicts))
             })?;
             if !active {

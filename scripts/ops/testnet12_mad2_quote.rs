@@ -1,5 +1,7 @@
 //! Standalone, unsigned size and funding check using the existing CLI libraries.
-//! Input is a JSON pair of public output amounts. No real outpoint, key or transaction output.
+//! Input is a JSON pair of public output amounts. With --model use the
+//! binding and enrollment changes. With --assignment pass just the fee input
+//! amount. No real outpoint, key or transaction output. Also link borsh.
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::palw_t12_shipped_params},
@@ -39,11 +41,87 @@ fn measure(config: &Config, packet: &[u8], amount: u64) -> Value {
            "feeSompi":fee, "positiveChange":actual.is_some(), "storageMass":actual.map(|q|q.storage_mass)})
 }
 
+fn model_fees(config: &Config, manifest: &Value, amounts: [u64; 2]) -> Value {
+    use kaspa_consensus_core::{
+        palw_qf1::{ROLES, ReadoutMetadata},
+        palw_tb1::mad2_admission::{AdmissionProposal, QUORUM_TAG, registration::HEX64_TAG},
+    };
+    let candidate: Value =
+        serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json")).unwrap();
+    let blank = Hash64::default();
+    // Size only. The kernel, generation, authority and deadline are not known yet.
+    let proposal = AdmissionProposal {
+        proposal_id: blank,
+        model: blank,
+        artifact_root: blank,
+        registration_ref: blank,
+        readout: ReadoutMetadata { manifest: blank, final_norm: u16::MAX, scales: [blank; ROLES] },
+        descriptor: blank,
+        kernel_contract: blank,
+        measurement_ref: None,
+        policy: blank,
+        policy_version: 0,
+        generation: 0,
+        deadline_exclusive: 0,
+    }
+    .evidence_payload()
+    .unwrap();
+    let mut disclosure = HEX64_TAG.to_vec();
+    disclosure.extend(decode(&candidate["programDisclosureHex"]));
+    let mut quorum = QUORUM_TAG.to_vec();
+    let terms = decode(&manifest["mad2TermsHex"]);
+    assert_eq!(terms.len(), 84 + 4 * 2592);
+    quorum.extend_from_slice(&terms[72..]);
+    quorum.resize(quorum.len() + 64 + 1 + 3 * (4 + 4627), 0);
+    let opening = measure(config, &proposal, amounts[0]);
+    let change = amounts[0].checked_sub(opening["feeSompi"].as_u64().unwrap()).unwrap();
+    json!({"proposal":opening, "disclosure":measure(config, &disclosure, amounts[1]),
+           "vote":measure(config, &quorum, change), "voteInputSompi":change})
+}
+
 fn main() {
     let profile = std::fs::read(std::env::args_os().nth(1).unwrap()).unwrap();
     let config = Config::new(palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap());
     let manifest: Value =
         serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-mad2-service-seats-public.json")).unwrap();
+    if let Some(mode) = std::env::args().nth(2) {
+        if mode == "--assignment" {
+            use kaspa_consensus_core::{
+                palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
+                palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2},
+            };
+            let amount: u64 = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+            let object = PalwConsensusObjectV2::BondCapitalAssignedV1 {
+                bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(2), 1)),
+                assignments: vec![(Hash64::from_u64_word(3), 20_165_333_013)],
+                sequence: 1,
+                signature: vec![0; 4627],
+            };
+            let payload = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
+            assert_eq!(payload[2], 140);
+            println!(
+                "{}",
+                json!({
+                    "genesis":config.params.genesis.hash.to_string(), "params":config.params.consensus_params_id().to_string(),
+                    "schedule":config.params.consensus_schedule_id().to_string(),
+                    "assignment":measure(&config,&payload,amount), "inputSompi":amount,
+                    "blockMassLimit":config.params.max_block_mass, "unsignedOnly":true
+                })
+            );
+            return;
+        }
+        assert_eq!(mode, "--model");
+        let amounts = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+        println!(
+            "{}",
+            json!({"genesis":config.params.genesis.hash.to_string(),
+            "params":config.params.consensus_params_id().to_string(),
+            "schedule":config.params.consensus_schedule_id().to_string(),
+            "model":model_fees(&config, &manifest, amounts),
+            "blockMassLimit":config.params.max_block_mass, "unsignedOnly":true})
+        );
+        return;
+    }
     let enrollment = decode(&manifest["mad2EnrollmentPayloadHex"]);
     let mut consent = b"MAD2BD01".to_vec();
     for seat in manifest["serviceSeats"].as_array().unwrap() {

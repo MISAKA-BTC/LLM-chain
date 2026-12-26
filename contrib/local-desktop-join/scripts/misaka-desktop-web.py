@@ -69,13 +69,10 @@ COMMANDS: dict[str, list[str]] = {
     "doctor": ["doctor"],
     "collect-support-log": ["collect-support-log"],
     "wait-sync": ["wait-sync"],
-    "auto-validator": ["auto-validator"],
     "keygen": ["keygen"],
     "miner-start": ["miner-start"],
     "miner-stop": ["miner-stop"],
     "balance": ["balance"],
-    "bond": ["bond", "10MSK"],
-    "validator-start": ["validator-start"],
     "validator-stop": ["validator-stop"],
     "stop-all": ["stop-all"],
     "logs": ["logs"],
@@ -675,23 +672,8 @@ class Handler(BaseHTTPRequestHandler):
             value["validator"]["balanceSompi"] = balance_sompi
             value["validator"]["balanceMsk"] = balance_msk
             self.send_json(value, 200 if code == 0 else 500)
-        elif parsed.path == "/api/validator/bond":
-            amount = params.get("amount", ["10MSK"])[0]
-            code, output = run_script(self.server.share_dir, ["bond", amount], timeout=120)  # type: ignore[attr-defined]
-            value = validator_status_value(self.server.share_dir)  # type: ignore[attr-defined]
-            value["logs"] = output
-            value["message"] = "Bond submitted." if code == 0 else "Bond failed."
-            if code != 0:
-                value["ok"] = False
-                value["error"] = output
-            self.send_json(value, 200 if code == 0 else 500)
-        elif parsed.path == "/api/validator/service/apply":
-            code, output = run_script(self.server.share_dir, ["validator-start"], timeout=60)  # type: ignore[attr-defined]
-            value = validator_status_value(self.server.share_dir)  # type: ignore[attr-defined]
-            value["ok"] = code == 0
-            value["logs"] = output
-            value["message"] = "Validator started." if code == 0 else "Validator failed to start."
-            self.send_json(value, 200 if code == 0 else 500)
+        elif parsed.path in ("/api/validator/bond", "/api/validator/service/apply"):
+            self.send_json({"ok": False, "error": "DNS validator enrollment and service have been retired."}, 410)
         elif parsed.path == "/api/stop-setup":
             self.send_json({"ok": True, "message": "Local setup page is stopping."})
             threading.Thread(target=self.server.shutdown, daemon=True).start()

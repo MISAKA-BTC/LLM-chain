@@ -57,8 +57,9 @@ impl PalwTirJobFactsV1 {
             class_id,
             max_context: class.layout.max_context,
             token_bound: program.token_bound,
-            tiled: program.wide_logits_q24()
-                || Hash64::from_bytes(program.logits_scheme_id) == crate::palw_step_refute::tiled_logits_scheme_id_v1(),
+            // Persist only the legacy four-byte scheme here. The explicit V2
+            // profile carries wide geometry independently of this schema-1 bit.
+            tiled: Hash64::from_bytes(program.logits_scheme_id) == crate::palw_step_refute::tiled_logits_scheme_id_v1(),
             held: program.history_bound == misaka_palw_tir::program::HISTORY_BOUND_V1_HELD,
         }
     }

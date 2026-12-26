@@ -1,5 +1,11 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月26日　Testnet-12 MAD2 RC4
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc4) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+公開4台のノードを [a8144cc6ac](https://github.com/MISAKA-BTC/LLM-chain/commit/a8144cc6ac33ce8b4f04fd805e6e1dee8fe7077c) に更新し、既存DBで選択DAA 36,076の一致を確認しました。CLIも更新しました。DNS Seeder・設定・宣言はRC3を継続使用します。MAD2境界はDAA 32,101のままです。新しいTB1 Fenceは未発効で、RC4の空DBからの初回同期、公開有償Claim・G14 Finalは未確認です。
+
 ## 12月19日　Testnet-12 MAD2 RC3
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)

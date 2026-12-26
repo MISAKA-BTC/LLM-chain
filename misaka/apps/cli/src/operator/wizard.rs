@@ -2475,7 +2475,7 @@ pub(crate) async fn init(ctx: &crate::node::Ctx, args: SetupArgs) -> CliResult {
     let purposes: [(&str, &str); 4] = [
         ("Mine", "produce blocks and earn rewards — a bond locks collateral"),
         ("Verify", "sit on panels and judge other miners' claims — not paid; it is how claims become final"),
-        ("Add a model", "register a class, certify it, open its market"),
+        ("Model admission", "review MAD2 requirements and legacy class tools"),
         ("Hold positions", "buy or sell a model's positions"),
     ];
     let interactive = ctx.output == OutputFormat::Human && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -2495,11 +2495,13 @@ pub(crate) async fn init(ctx: &crate::node::Ctx, args: SetupArgs) -> CliResult {
         1 => run(ctx, Purpose::Verify, args).await,
         2 => {
             println!();
-            println!("  misaka model add                 this build's catalog, and which models the chain holds");
-            println!("  misaka model add <model>         register it and certify its lanes — drills and files a family only when");
-            println!("                                   none on the chain covers it (asks before it spends)");
+            println!("  {}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
+            #[cfg(unix)]
+            println!("  misaka mining review-paid-model --help   inspect paid model authorization");
+            println!("  misaka model add                 inspect this build's catalog and on-chain classes");
+            println!("  misaka model add <model>         legacy class registration and lane certification");
             println!("  misaka model status <model>      where a class is, and the next command");
-            println!("  misaka model market open <model> seed its line so its positions can be bought");
+            println!("  misaka model market open --help  legacy market opening terms");
             println!("  (a bond comes first: misaka mining setup registers one)");
             Ok(())
         }

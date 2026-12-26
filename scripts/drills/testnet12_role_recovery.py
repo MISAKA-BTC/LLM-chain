@@ -32,6 +32,10 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+DARWIN_NODE_STACK_PREFIX = ("/bin/bash", "--noprofile", "--norc", "-c",
+            'ulimit -S -s 65520 && exec "$@"', "role-recovery")
+
+
 def node_stack_prefix():
     """Match the Mac drill launcher. RUST_MIN_STACK only sizes spawned Rust threads."""
     if sys.platform != "darwin":
@@ -45,8 +49,7 @@ def node_stack_prefix():
         return []
     # The Python host may be unable to grow its own main thread stack. The clean
     # child sets its soft limit before exec, preserving its PID and argv verbatim.
-    return ["/bin/bash", "--noprofile", "--norc", "-c",
-            'ulimit -S -s 65520 && exec "$@"', "role-recovery"]
+    return list(DARWIN_NODE_STACK_PREFIX)
 
 
 

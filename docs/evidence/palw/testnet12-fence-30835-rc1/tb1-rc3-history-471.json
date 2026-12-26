@@ -1,0 +1,286 @@
+{
+  "adopted": false,
+  "bodies": 1907,
+  "checkedAtJst": "2026-12-19T03:59:00.123195",
+  "checkedSha256": "37c7ed1bcb0a21cecb71a74162508f4318522877f64ec10f7b2a7d9874d79392",
+  "end": {
+    "assetsSha256": "07f6f7d2f9b489cb985180dfa28f17e7c897fc70d13542bb58be11321f18c737",
+    "authorized": 0,
+    "committee": false,
+    "models": 7,
+    "parents": [
+      "6627e5b6b9cbed6e8818f3f36d6ccc51233b630a4bf378692823739bd1fbd34f4affa1bc9f301e7e69b54d25a147d7fb2a7566aee7b9bc0796c73467ea5825e3"
+    ],
+    "point": {
+      "block": "6627e5b6b9cbed6e8818f3f36d6ccc51233b630a4bf378692823739bd1fbd34f4affa1bc9f301e7e69b54d25a147d7fb2a7566aee7b9bc0796c73467ea5825e3",
+      "blue": 131064,
+      "daa": 32143,
+      "nowDaa": 32144,
+      "palwCommitment": "b31367cbffde1d82c2051f340475f3ff7827d5eaaa28d58f10b4dedd53b9a702ef43beeb9bdf28fc7a098313653a29c2120d2d8728cfe8f17faf03d4960b54bd",
+      "parent": "9c7307a5eff46402f5b18cf1c0c5224676aaff6a664061ebf4121a924ca3dd5a03ee1b0e511eb21c958605e5acbf555c4e7cf49108dc3158439bc316df45ce74",
+      "utxoCommitment": "5dedbeebeef1a86f5329815409685e14f3cbd657b778b2173e4c3c1b58b561e047d53492334e1054dd24b9d66a2f6a6ebe10100f3f13aa3e844ea82b47cf7e65",
+      "virtualDaa": 32143
+    },
+    "viewSha256": "dd2002695e5221798ee0fca613db46a4b94557810ee0787028f9dd205eba6801"
+  },
+  "extensionSteps": 26,
+  "fromBoundary": [
+    "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+    130976,
+    32101,
+    1797613279973
+  ],
+  "headers": 1161,
+  "mergeHistory": [
+    {
+      "child": "93f513605dfa0e9752442a6788a14e8131be80f27f0ca4e5617d6c288e1e65819fdca726523d1a3f8227b24154fbf908584f4c2d3b2fbed7f9990dfefd6c63c4",
+      "childDaa": 32101,
+      "parent": "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+      "sideBlues": [
+        {
+          "block": "e6526c2ff3abb023b4c9bf7851ce6d9aab547caf791a493cd46b1984fbb3a041b1415a5fa847421dfe7444a589b3452a79c2556f08c4e45169bfe86f22919c18",
+          "eligible": true,
+          "heartbeat": false,
+          "offsetFromParentMs": -1211551
+        }
+      ],
+      "sideBodiesEligible": true,
+      "skippedBlue": 1
+    },
+    {
+      "child": "02629ad07bc6c11fae51dbcaaf80fcada1568e69ba114f2454399a29703d2faa97a6aefa9ba3b16b874332885d2ecc0153d370e0bcb5d63cfb5dbaf13b3ff8f9",
+      "childDaa": 32102,
+      "parent": "93f513605dfa0e9752442a6788a14e8131be80f27f0ca4e5617d6c288e1e65819fdca726523d1a3f8227b24154fbf908584f4c2d3b2fbed7f9990dfefd6c63c4",
+      "sideBlues": [
+        {
+          "block": "cc41c010db4f30c6885f5d39d8e2e1f4dcb3b2f845d5a7179b6878756e4269cb9f90e35f5b5deb6c362dd597d02c59f5fc76513f48810c90e52d56a0599592de",
+          "eligible": true,
+          "heartbeat": false,
+          "offsetFromParentMs": -1251876
+        }
+      ],
+      "sideBodiesEligible": true,
+      "skippedBlue": 1
+    },
+    {
+      "child": "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b",
+      "childDaa": 32130,
+      "parent": "b751418b02a8bbecb20cc54ab40e47b6cdab482efd99e751bfd7475d10317faa63952b4a2d268eb60c85bfd37e4c14c2ae20d0b82cc48bb2a6d47999c3ee80ad",
+      "sideBlues": [
+        {
+          "block": "48ac88f315d17dae1e073bd74986521de51ab0cc5964a7874c31634b2c46d0d50768be948e9a988147dc0ebc6021bfd4437a1c4657c787a9252adf7cd967ad05",
+          "eligible": false,
+          "heartbeat": true,
+          "offsetFromParentMs": 4
+        }
+      ],
+      "sideBodiesEligible": false,
+      "skippedBlue": 1
+    },
+    {
+      "child": "20241e3819d4f03e21853efe93f639e6532a144be7f3c945f3b3e8ea2d502d385ce235c579d0771c6da87fda111000aef71e46c48b10fb5f2ec96dd20e28f959",
+      "childDaa": 32141,
+      "parent": "faaa8dd318f3eef60f0033a37e2a2937ce70c9ecbfda1b964353a1f8f6fba60c06ded77d91fb52e9d02ccd4f08c89077b6c1eab529d0b1e8034df53b59fe78fc",
+      "sideBlues": [
+        {
+          "block": "d99f204f50581ef87d08e0024532f184836cfee2c04e465359c6bcb39375dd7964c3f2e2e52c52d6cfc7cd1af1cc17df3a40eed5b34e6540d15bd8b9f7b0c9e8",
+          "eligible": false,
+          "heartbeat": true,
+          "offsetFromParentMs": 62792
+        }
+      ],
+      "sideBodiesEligible": false,
+      "skippedBlue": 1
+    }
+  ],
+  "nativeSha256": "0ff9cc367a11f3ca2089f3c3cfc485a85abf83dda20a2ff67981b9e283f9dce2",
+  "peers": 4,
+  "scope": "Selected RC3 observations and historical replay including prior profile. Repetition of score increments in fromBoundary and afterFit is only sensitivity analysis. Prior previews were not reused as current signing inputs.",
+  "signingInput": false,
+  "sourceCommit": "4701c92c36f27d81069ffbdca357bfb070471180",
+  "traceSha256": "41b77b2f2d23e0af5e45977e00cc49d1c4a701f83f4e08fbf29d1e68f253a2cb",
+  "trials": {
+    "464": {
+      "afterFit": {
+        "blue": 27,
+        "daa": 13,
+        "generations": [
+          {
+            "continuing": 0,
+            "entering": 26,
+            "outcomes": {
+              "lateClose": 16,
+              "missingCutByServiceEnd": 10
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "phases": 26
+      },
+      "fromBoundary": {
+        "blue": 88,
+        "daa": 42,
+        "generations": [
+          {
+            "continuing": 31,
+            "entering": 84,
+            "outcomes": {
+              "lateClose": 1,
+              "missingCutByServiceEnd": 52,
+              "timingAndSlots": 31
+            }
+          },
+          {
+            "continuing": 1,
+            "entering": 31,
+            "outcomes": {
+              "lateClose": 5,
+              "missingCutByServiceEnd": 25,
+              "timingAndSlots": 1
+            }
+          }
+        ],
+        "phases": 84
+      },
+      "history": {
+        "clock": {
+          "answersSha256": "08c4d746ddd6213127a5b6b4f569e5e265af8207bf2d60969ce749b6d9b71f4c",
+          "assumesAllRecentMembersInWindow": true,
+          "attemptTicks": [
+            true
+          ],
+          "distinctInputs": 1626,
+          "excludedFirstScore": 2,
+          "historicalMatches": 1158
+        },
+        "lead": {
+          "blue": {
+            "max": 1217,
+            "median": 1210,
+            "min": 1156
+          },
+          "complete": 426,
+          "latestBlue": 820,
+          "withinLead": 0
+        },
+        "throughSuccessorPreparation": {
+          "clockChanged": 4,
+          "clockConsistentWithDeferral": 42,
+          "complete": 426,
+          "exactObserved": 0,
+          "mixedOrIneligible": 380,
+          "panelBeforeExecRelease": 42,
+          "projectedExact": 46,
+          "projectedWithDeferral": 46,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "traceUnsupported": 0
+        }
+      },
+      "observed": {
+        "cuts": [
+          {
+            "allThrough": 37,
+            "covered": 39,
+            "cut": 48
+          }
+        ],
+        "firstUncovered": 128
+      },
+      "templateSha256": "fcf0e2ed8dd941345d06a122a76e902f90bc1407bfbc85e574e5a2a6d59596d3"
+    },
+    "465": {
+      "afterFit": {
+        "blue": 27,
+        "daa": 13,
+        "generations": [
+          {
+            "continuing": 0,
+            "entering": 26,
+            "outcomes": {
+              "missingCutByServiceEnd": 12,
+              "noIntakeRoom": 5,
+              "panelBeforeExecRelease": 9
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "phases": 26
+      },
+      "fromBoundary": {
+        "blue": 88,
+        "daa": 42,
+        "generations": [
+          {
+            "continuing": 0,
+            "entering": 84,
+            "outcomes": {
+              "missingCutByServiceEnd": 25,
+              "panelBeforeExecRelease": 59
+            }
+          },
+          {
+            "continuing": 0,
+            "entering": 0,
+            "outcomes": {}
+          }
+        ],
+        "phases": 84
+      },
+      "history": {
+        "clock": {
+          "answersSha256": "6f254adeb9c728867924ca965d69e2353432dc138d3db965bda4fb49a7337512",
+          "assumesAllRecentMembersInWindow": true,
+          "attemptTicks": [
+            true
+          ],
+          "distinctInputs": 1548,
+          "excludedFirstScore": 2,
+          "historicalMatches": 1158
+        },
+        "lead": {
+          "blue": {
+            "max": 1217,
+            "median": 1210,
+            "min": 1156
+          },
+          "complete": 426,
+          "latestBlue": 790,
+          "withinLead": 0
+        },
+        "throughSuccessorPreparation": {
+          "clockChanged": 5,
+          "clockConsistentWithDeferral": 26,
+          "complete": 426,
+          "exactObserved": 0,
+          "mixedOrIneligible": 395,
+          "panelBeforeExecRelease": 26,
+          "projectedExact": 31,
+          "projectedWithDeferral": 31,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "traceUnsupported": 0
+        }
+      },
+      "observed": {
+        "cuts": [
+          {
+            "allThrough": 29,
+            "covered": 31,
+            "cut": 56
+          }
+        ],
+        "firstUncovered": 120
+      },
+      "templateSha256": "da7ddbdeda1c1d6c643600cae63a92498d68c825210c63ab663348e25fb2e1c1"
+    }
+  }
+}

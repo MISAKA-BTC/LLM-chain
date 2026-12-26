@@ -1,8 +1,13 @@
 //! Bounded native-lineage publication for the ordinary ROLE worker.
 //! Existing native packet builders and payer journals remain authoritative.
+mod consistent;
+mod joint_payer;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::palw_tb1_holder) enum FeeUse { Seat, Shared, Successor }
+
 use super::*;
 use super::super::duty_keys;
-use kaspa_consensus_core::palw_tb1::split_windows::Service;
 
 /// Explicit initial/successor spending pools in the payer's signed common plan.
 /// Generation zero is the signed initial pair; ordinals distinguish each UTXO.
@@ -45,6 +50,40 @@ pub(in crate::palw_tb1_holder) fn original_fee_input(row: &Entry, assignment: Ha
     crate::palw_producer::parse_outpoint(&row.outpoint).map_err(|_| invalid("original ROLE fee requires its named input"))
 }
 
+pub(super) fn ordinary_v3(worker: &duty_keys::Worker) -> bool {
+    worker.staged_duty() && !worker.isolated_generation()
+}
+
+pub(super) fn resident_action(genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
+    action_id(genesis, worker, &format!("role-{assignment}-{name}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lane { Named, Resident, Conflict }
+
+impl Fees {
+    /// Static and resident v3 publications use distinct historical action IDs.
+    /// Never create a second payment on a different input. A prior reservation
+    /// retains its original binding, including during drain and after reorg.
+    pub(super) fn ordinary_role_lane(
+        &self, genesis: Hash64, worker: Hash64, assignment: Hash64, name: &str,
+    ) -> io::Result<Lane> {
+        if self.named_packets.is_empty() || !self.named_packets.contains(&(assignment, name.to_owned())) {
+            return Ok(Lane::Resident);
+        }
+        let policy = self.policy.as_ref().ok_or_else(|| invalid("ROLE publication missing its payer policy"))?;
+        if !policy.has_reservation(resident_action(genesis, worker, assignment, name)?) {
+            return Ok(Lane::Named);
+        }
+        if policy.has_reservation(action_id(genesis, assignment, name)?) {
+            // Preserve both records for reconciliation. Neither proves the
+            // other payment is impossible, so do not sign or resend either.
+            return Ok(Lane::Conflict);
+        }
+        Ok(Lane::Resident)
+    }
+}
+
 fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<String> {
     let mut names = vec!["role-freeze.packet".into(), "epoch-start.packet".into(), "joint-ready.packet".into()];
     for purpose in RecoveryPurpose::ORDERED {
@@ -65,18 +104,24 @@ fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<Str
 }
 
 impl Exchange {
-    fn role_packet(&mut self, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
-        epoch: &CommonVssEpoch, blue: u64, seat: usize, name: &str) -> io::Result<Option<Vec<u8>>> {
+    fn role_packet(&mut self, config: &Config, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+        epoch: &CommonVssEpoch, blue: u64, seat: usize, name: &str, continued: bool) -> io::Result<Option<Vec<u8>>> {
+        if continued {
+            if !joint_payer::continued(name, epoch.epoch_number, seat) { return Ok(None); }
+        } else if !joint_payer::scheduled(worker.isolated_generation(), name, seat, blue,
+            epoch.plan.rounds[0].vss_and_freeze_blue[4], epoch.plan.rounds[1].vss_and_freeze_blue[4], epoch.epoch_number) {
+            return Ok(None);
+        }
         let Some((stage, round)) = Publication::from_name(name) else {
-            return self.authorized_packet(native, tip, import, blue, epoch, name, seat);
+            return self.authorized_packet(config, native, tip, import, blue, epoch, name, seat);
         };
         let Some(purpose) = RecoveryPurpose::ORDERED.into_iter().find(|p| epoch.round_ref(*p) == round) else { return Ok(None); };
-        let service = match stage { Publication::Freeze => Service::ShortFreeze,
-            Publication::Batch => Service::Release, Publication::Reference => Service::Certificate };
-        let clock = if purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, epoch.assignment)? {
-            native.get_virtual_daa_score()
-        } else { native.get_header(tip).map_err(io::Error::other)?.daa_score };
-        if !native.palw_tb1_service_permits(tip, epoch.assignment, purpose, service, clock)? { return Ok(None); }
+        if worker.isolated_generation() && purpose == RecoveryPurpose::Role {
+            let offset = match stage { Publication::Freeze => 1, Publication::Batch => 2, Publication::Reference => 3 };
+            if !joint_payer::role_sponsor(epoch.epoch_number, offset, seat) { return Ok(None); }
+        }
+        let head = native.get_header(tip).map_err(io::Error::other)?;
+        if !stage.permitted(native, tip, epoch, purpose, (head.blue_score, head.daa_score))? { return Ok(None); }
         if matches!(stage, Publication::Freeze) {
             if native.palw_tb1_short_freeze(tip, round)?.is_some() { return Ok(None); }
             return self.freeze_exchange.funded_packet((tip, import), epoch, purpose,
@@ -95,32 +140,62 @@ impl Exchange {
             worker.role_references.entry(reference_key).or_default())
     }
 
-    fn funded_duty_key(worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+    fn dispatchable_role(&mut self, tx: Transaction) -> io::Result<Option<Transaction>> {
+        let warning = &mut self.last_warning;
+        action_journal::role_candidate(&self.root, tx, kaspa_core::time::unix_now(), || {
+            if warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-tb1-holder] RetryBudgetExhausted: funded ROLE duty retained for receipt reconciliation");
+                *warning = Some(std::time::Instant::now());
+            }
+        })
+    }
+
+    fn funded_duty_key(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint]) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
+        let generation = native.palw_producer_read_generation_v1();
         let Some(intent) = worker.next_intent(native, tip, import, new_payload_admission)? else { return Ok(None); };
+        let clock = CandidateGuard::for_packet(intent.wire_format().0, generation)?;
+        clock.check(native)?;
         let sources = if worker.uses_v7_fee_pools() {
             let Some(pool) = fees.v7_role_sources.get(&(worker_policy, intent.generation)) else { return Ok(None); };
             Some(pool)
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
+        if policy.has_continuation() {
+            policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
+        }
+        let protect_named = ordinary_v3(worker) && !policy.has_reservation(action);
+        let eligible = policy.available_role_sources(&fees.journal, native, action, FeeUse::Successor)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-            action, PacketCost::single(&intent.quote_packet(), fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
+            action, PacketCost { seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
+                || (protect_named && fees.named_inputs.contains(&p))
+                || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
         let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
             config, point, &entry, &intent.quote_packet(), fees.cap, 0).map_err(io::Error::other)?;
         handover_votes::current(native, tip, import)?;
         check_role_source(native, point, &entry, spent)?;
-        if worker.uses_v7_fee_pools() {
+        if worker.original_binding() || policy.has_continuation() {
             let placeholder = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, intent.quote_packet(), fees.cap).map_err(io::Error::other)?;
             policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
                 source_class, &placeholder, tip, import, native.get_virtual_daa_score())?)?;
         }
-        let payload = worker.sign(native, tip, import, &intent)?;
+        if policy.has_continuation() {
+            policy.pin_role_input(&fees.journal, native, tip, import, action, point, entry.amount, FeeUse::Successor)?;
+            check_role_source(native, point, &entry, spent)?;
+            policy.check_continuation_send(native.get_virtual_daa_score())?;
+        }
+        let payload = match super::super::timing::timed("successor_key_sign_or_restore_us", ||
+            worker.sign(native, tip, import, &intent, new_payload_admission, clock)) {
+            Ok(payload) => payload,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)
@@ -129,19 +204,24 @@ impl Exchange {
         let binding = borsh::to_vec(&(b"MISAKA/resident-duty-key-funded/v1".as_slice(),
             config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
             worker_policy, &intent, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
+        clock.check(native)?;
         policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
-        let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
-            false, &prepared, &fees.payer, || {
+        clock.check(native)?;
+        let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
+            &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
+                if policy.has_continuation() {
+                    policy.check_continuation_send(native.get_virtual_daa_score())?;
+                }
                 check_role_source(native, point, &entry, spent)?;
                 if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)?
                 { return Err(io::ErrorKind::WouldBlock.into()); }
-                Ok(())
+                clock.check(native)
             })?;
         policy.note_signed_change(&fees.journal, action, &tx)?;
         handover_votes::current(native, tip, import)?;
-        Ok(Some(tx))
+        self.dispatchable_role(tx)
     }
 
     pub(super) fn funded_role(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
@@ -162,12 +242,46 @@ impl Exchange {
         config: &Config, tip: Hash64, import: u64, spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
+        let continued = fees.policy.as_ref().is_some_and(|p| p.has_continuation());
+        let ordinary = ordinary_v3(worker);
+        if fees.split_role && !worker.isolated_generation() {
+            return Err(invalid("split ROLE mandate requires an isolated v4 worker"));
+        }
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let mut protected = self.fast_cycle.as_ref().map(|w| w.protected_job_sources()).unwrap_or_default();
         protected.extend(misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(&self.root)?);
+        // All candidates, including unelected Holders, reach this path. Probe
+        // once at epoch entry and again before ROLE release. Never let a
+        // diagnostic suppress incumbent work or authorize a future payment.
+        if continued && worker.isolated_generation()
+            && let Ok(Some(RoleSource::Common(epoch))) = native.palw_tb1_role_source(tip) {
+            let daa = native.get_virtual_daa_score();
+            let role = &epoch.plan.rounds[2];
+            let phase = (epoch.assignment, epoch.activated_at, import, daa >= role.release_from_daa);
+            if self.standby_probe != Some(phase) && daa < role.deadline_exclusive_daa {
+                let probe = (|| -> io::Result<u64> {
+                    let view = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+                    worker.check_standby_authority(daa, epoch.epoch_number)?;
+                    if !self.standby_ready || !self.new_payload_admission {
+                        return Err(invalid("standby peers or archive admission unavailable"));
+                    }
+                    let policy = fees.policy.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
+                    let fee = policy.standby_key_quote(&fees.journal, native, config, tip, import,
+                        worker_policy, &fees.payer.verification_key, fees.cap, &|p| spent(p) || protected.contains(&p))?;
+                    handover_votes::current(native, tip, import)?;
+                    if native.palw_producer_read_generation_v1() != Some(view) { return Err(io::ErrorKind::WouldBlock.into()); }
+                    Ok(fee)
+                })();
+                self.standby_probe = Some(phase);
+                match probe {
+                    Ok(fee) => { kaspa_core::info!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee}", epoch.epoch_number); }
+                    Err(e) => { kaspa_core::warn!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} blocked: {e}", epoch.epoch_number); }
+                }
+            }
+        }
         // A selected newcomer may bind its new duty before it owns a seat in
         // the predecessor epoch. Its own intent checks the native lineage.
-        match Self::funded_duty_key(worker, fees, self.new_payload_admission, native, config, tip, import, spent, &protected) {
+        match self.funded_duty_key(worker, fees, self.new_payload_admission && self.standby_ready, native, config, tip, import, spent, &protected) {
             Ok(Some(tx)) => return Ok(Some(tx)),
             Ok(None) => (),
             Err(error) => {
@@ -179,12 +293,200 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
+        let isolated_sponsor = fees.split_role && worker.isolated_generation()
+            && kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&config.params,native.get_virtual_daa_score());
+        let edge = match super::super::edge_review::selected(native, tip, import, &epoch) {
+            Err(e) if isolated_sponsor && e.kind() == io::ErrorKind::WouldBlock => {
+                // Until admission the exchange is on standby. Authorize this
+                // seat from the native duty, never from cached selection.
+                let Some(seat) = epoch.keys.iter().zip(&epoch.channels).position(|(k,c)| worker.matches_operational_keys(k,c))
+                    else { return Ok(None) };
+                if worker.current_generation(native,tip,import,&epoch)?.is_none() { return Ok(None); }
+                let Some(mut sponsor) = edge_booking::sponsor::open(&self.root,fees,worker_policy,config,&epoch,seat)?
+                    else { return Err(e) };
+                return edge_booking::sponsor::book(&mut sponsor,native,config,tip,import,&epoch,
+                    self.new_payload_admission,&|p| spent(p) || protected.contains(&p));
+            }
+            other => other?,
+        };
+        let publication_generation = native.palw_producer_read_generation_v1();
+        let daa = native.get_virtual_daa_score();
+        if worker.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
+            let name = "epoch-start.packet";
+            let resident = if ordinary {
+                fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
+            } else {
+                !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
+            };
+            if !resident { return Ok(None); }
+            let Some((incoming_seat, _, packet)) = worker.incoming_epoch_start(native, tip, import, &epoch, daa)? else { return Ok(None); };
+            if continued && !joint_payer::continued(name, epoch.epoch_number, incoming_seat) { return Ok(None); }
+            return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                epoch.assignment, name, packet, publication_generation, None, ordinary);
+        }
+        if let Some(projection) = edge {
+            if self.current_assignment.is_none_or(|s|
+                !s.matches(epoch.assignment,epoch.activated_at,import)) { return Ok(None); }
+            let Some(seat) = self.selected_seat else { return Ok(None) };
+            let Some(generation) = worker.current_generation(native,tip,import,&epoch)? else { return Ok(None) };
+            if epoch.keys.get(seat).zip(epoch.channels.get(seat)).is_none_or(|(k,c)|!worker.matches_operational_keys(k,c)) {
+                return Err(invalid("selected publication authority changed"));
+            }
+            let publication_generation = native.palw_producer_read_generation_v1();
+            projection.exchange_windows(native,&epoch)?;
+            if worker.uses_v7_fee_pools() && !fees.v7_role_sources.contains_key(&(worker_policy, generation)) {return Ok(None);}
+            let next = projection.next_service_clock(native)?.map(|(_,_,next)|next).unwrap_or([None;3]);
+            // A ROLE freeze is due after the Ready outbox has closed. It
+            // owns the lifecycle slot, even if a paid packet is also queued.
+            if next[RecoveryPurpose::Role.ordinal() as usize] == Some(
+                kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status::TimingOnly
+            ) {
+                let name = "role-freeze.packet";
+                let resident = if ordinary {
+                    fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? == Lane::Resident
+                } else {
+                    !fees.named_packets.contains(&(epoch.assignment, name.to_owned()))
+                };
+                if !resident { return Ok(None); }
+                let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
+                let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, name, continued)?
+                    else {return Ok(None)};
+                projection.check_view(native)?;
+                return self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                    epoch.assignment, name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary);
+            }
+            let role_due = projection.progress().role.positions().is_some();
+            if role_due || epoch.has_selected_joint() {
+                let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
+                let mut controls = Vec::new();
+                let add = |controls: &mut Vec<String>, purpose| {
+                    let round = epoch.round_ref(purpose);
+                    controls.extend([format!("freeze-certificate-{round}.packet"), format!("release-batch-{round}.packet"),
+                        format!("certificate-reference-{round}.packet")]);
+                };
+                if role_due { add(&mut controls, RecoveryPurpose::Role); }
+                if role_due && let Some(ballot) = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import)) {
+                    controls.push(format!("{}.packet", ballot.statement.parent_authority));
+                }
+                if epoch.has_selected_joint() {
+                    add(&mut controls, RecoveryPurpose::Exec);
+                    add(&mut controls, RecoveryPurpose::Panel);
+                }
+                for name in controls {
+                    if ordinary {
+                        if fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,&name)? != Lane::Resident {continue;}
+                    } else if fees.named_packets.contains(&(epoch.assignment,name.clone())) {continue;}
+                    let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, &name, continued)?
+                        else {continue};
+                    projection.check_view(native)?;
+                    if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                        epoch.assignment, &name, packet, publication_generation, worker.uses_v7_fee_pools().then_some(generation), ordinary)? {
+                        return Ok(Some(tx));
+                    }
+                }
+            }
+            // A single seat sponsors this assignment's Joint. Neither a
+            // Blue jump nor a reorg selects a different fee input.
+            if let Ok(Some(pair)) = &projection.progress().paid
+                && pair.iter().all(|lane|lane.phase_positions().iter().all(Option::is_some))
+                && joint_payer::continued("joint-ready.packet",epoch.epoch_number,seat)
+                && native.palw_tb1_joint_ready(tip)?.is_none()
+            {
+                let name="joint-ready.packet";
+                let resident=if ordinary {
+                    fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,name)?==Lane::Resident
+                }else{!fees.named_packets.contains(&(epoch.assignment,name.to_owned()))};
+                if resident {
+                    let (blue,daa)=native.palw_tb1_candidate_clock(tip)?;
+                    match projection.joint_for_signing(native,&config.params,blue,daa) {
+                        Ok(joint) if joint_fee::edge_unpaid(native,tip,joint.commitment(),joint.ready_blue())? => {
+                            projection.check_view(native)?;
+                            if let Some(tx)=self.fund_role_packet(fees,native,config,tip,import,spent,&protected,
+                                worker_policy,epoch.assignment,name,joint.payload(),publication_generation,
+                                worker.uses_v7_fee_pools().then_some(generation),ordinary)? {return Ok(Some(tx));}
+                        }
+                        Ok(_)=>(),
+                        Err(e) if e.kind()==io::ErrorKind::InvalidData=>(),
+                        Err(e)=>return Err(e),
+                    }
+                }
+            }
+            let len = self.edge_outbox.len();
+            if len == 0 { return Ok(None); }
+            let mut sponsor = if isolated_sponsor {
+                edge_booking::sponsor::open(&self.root,fees,worker_policy,config,&epoch,seat)?
+            } else { None };
+            let cursor = worker.role_cursor % len;
+            for offset in 0..len {
+                let index = (cursor+offset)%len;
+                worker.role_cursor = index+1;
+                let row = &self.edge_outbox[index];
+                let p = row.purpose().ordinal() as usize;
+                if next[p] != Some(kaspa_consensus_core::palw_tb1::common_role::handover::generation::selected_edges::Status::Pending)
+                    || !row.active(&projection,seat)? { continue; }
+                let name = row.name().to_owned();
+                if ordinary {
+                    if fees.ordinary_role_lane(config.params.genesis.hash,worker_policy,epoch.assignment,&name)? != Lane::Resident {continue;}
+                } else if fees.named_packets.contains(&(epoch.assignment,name.clone())) {continue;}
+                if continued && !joint_payer::continued(&name,epoch.epoch_number,seat) {continue;}
+                row.recheck(&self.root,Some((epoch.assignment,seat)))?;
+                let lane = if row.purpose() == RecoveryPurpose::Role {
+                    &projection.progress().role
+                } else if let Ok(Some(pair)) = &projection.progress().paid {
+                    &pair[p]
+                } else { continue };
+                if let Some((2, header, _)) = lane.publication() {
+                    let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown VSS fee seat"))?;
+                    if !consistent::matches(projection.round(row.purpose())?, Hash64::from_bytes(header.block),
+                        seat, key, &name, row.packet()) {
+                        return Err(invalid("selected VSS consistency fee scope changed"));
+                    }
+                    let token = edge_booking::token_for_frame(row.purpose(),projection.round(row.purpose())?,seat,&name)
+                        .ok_or_else(|| invalid("non-canonical selected Consistent publication"))?;
+                    if edge_booking::reserved_frame(fees,config.params.genesis.hash,epoch.assignment,&token)?.is_some() {
+                        continue;
+                    }
+                    if let Some(payer) = sponsor.as_mut()
+                        && let Some((owner,_,Some(point))) = payer.rows.iter().find(|(_,n,_)| n == &token).cloned()
+                    {
+                        let genesis=config.params.genesis.hash;
+                        let resident = resident_action(genesis,worker_policy,epoch.assignment,&name)?;
+                        if edge_booking::reserved_frame(payer,genesis,epoch.assignment,&token)? != Some(owner)
+                            || fees.policy.as_ref().is_none_or(|p|p.has_reservation(resident))
+                        {
+                            return Err(invalid("selected sponsor and resident payment authorities conflict"));
+                        }
+                        let journal=payer.journal.clone();
+                        if let Some(tx) = edge_booking::pay_consistency(payer,&journal,config,native,tip,import,
+                            owner,&token,point,&projection,&epoch,Some((&self.root,&self.edge_outbox)),
+                            &|p|spent(p)||protected.contains(&p))?
+                            && action_journal::group_ready(&self.root,std::slice::from_ref(&tx),kaspa_core::time::unix_now())?
+                        {
+                            return Ok(Some(tx));
+                        }
+                        // A spent, missing, or throttled dedicated input must
+                        // not cause this packet to draw from the resident pool.
+                        continue;
+                    }
+                    projection.check_view(native)?;
+                }
+                let packet = row.packet().to_vec();
+                if let Some(tx) = self.fund_role_packet(fees,native,config,tip,import,spent,&protected,
+                    worker_policy,epoch.assignment,&name,packet,publication_generation,
+                    worker.uses_v7_fee_pools().then_some(generation),ordinary)? {
+                    projection.check_view(native)?;
+                    return Ok(Some(tx));
+                }
+            }
+            return Ok(None);
+        }
         let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
         let v7 = worker.uses_v7_fee_pools();
-        if self.current_assignment.is_none_or(|s| s.assignment != epoch.assignment) { return Ok(None); }
+        if v7 && !fees.v7_role_sources.contains_key(&(worker_policy, generation)) { return Ok(None); }
+        if self.current_assignment.is_none_or(|s| !s.matches(epoch.assignment, epoch.activated_at, import)) { return Ok(None); }
         let Some(seat) = self.selected_seat else { return Ok(None); };
         let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
-        let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip, import)))
+        let ballot = self.ballot.as_ref().filter(|_| self.ballot_visible(native, tip, import))
             .map(|b| b.statement.parent_authority);
         let candidates = names(&epoch, seat, ballot);
         let cursor = worker.role_cursor;
@@ -195,42 +497,86 @@ impl Exchange {
         for index in order {
             worker.role_cursor = index + 1;
             let name = &candidates[index];
+            // Ordinary activation belongs exclusively to the incoming branch above.
+            if worker.staged_duty() && name == "epoch-start.packet" { continue; }
+            if ordinary && fees.ordinary_role_lane(config.params.genesis.hash, worker_policy, epoch.assignment, name)? != Lane::Resident {
+                continue;
+            }
             let publication_generation = native.palw_producer_read_generation_v1();
-            let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name)? else { continue; };
-            let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
-            clock.check(native)?;
-            let sources = if v7 {
-                let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
-                Some(pool)
-            } else { None };
-            let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
-            let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", epoch.assignment))?;
-            let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-                action, PacketCost::single(&packet, fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { continue; };
-            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
-                config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
-            let binding = borsh::to_vec(&(b"MISAKA/resident-role-funded/v1".as_slice(),
-                config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
-                worker_policy, epoch.assignment, name, &packet, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
-            let daa = native.get_virtual_daa_score();
-            clock.check(native)?;
-            policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
-                source_class, &prepared, tip, import, daa)?)?;
-            let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
-                false, &prepared, &fees.payer, || {
-                    handover_votes::current(native, tip, import)?;
-                    check_role_source(native, point, &entry, spent)?;
-                    clock.check(native)?;
-                    if native.get_virtual_daa_score() != daa
-                    { return Err(io::ErrorKind::WouldBlock.into()); }
-                    Ok(())
-                })?;
-            policy.note_signed_change(&fees.journal, action, &tx)?;
-            if !common_publication_ready(native, tip, name, &tx)? { continue; }
-            handover_votes::current(native, tip, import)?;
-            return Ok(Some(tx));
+            let Some(packet) = self.role_packet(config, worker, native, tip, import, &epoch, blue, seat, name, continued)? else { continue; };
+            if let Some(tx) = self.fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,
+                epoch.assignment, name, packet, publication_generation, v7.then_some(generation), ordinary)? {
+                return Ok(Some(tx));
+            }
         }
         Ok(None)
+    }
+
+    fn fund_role_packet(&mut self, fees: &mut Fees, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint], worker_policy: Hash64,
+        assignment: Hash64, name: &str, packet: Vec<u8>, publication_generation: Option<u64>, v7_generation: Option<u16>, ordinary: bool,
+    ) -> io::Result<Option<Transaction>> {
+        let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
+        clock.check(native)?;
+        let sources = if let Some(generation) = v7_generation {
+            let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
+            Some(pool)
+        } else { None };
+        let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
+        let action = resident_action(config.params.genesis.hash, worker_policy, assignment, name)?;
+        let protect_named = ordinary && !policy.has_reservation(action);
+        if policy.has_continuation() {
+            policy.bind_continuation(worker_policy, assignment, action, native.get_virtual_daa_score())?;
+        }
+        let purpose = if name.starts_with("ready-packet-") || name.starts_with("vss-") {
+            FeeUse::Seat
+        } else if name == "epoch-start.packet" {
+            FeeUse::Successor
+        } else {
+            FeeUse::Shared
+        };
+        let eligible = policy.available_role_sources(&fees.journal, native, action, purpose)?;
+        let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
+            action, PacketCost {
+                seat_source: (fees.split_role && eligible.is_none()).then_some(purpose == FeeUse::Seat),
+                ..PacketCost::single(&packet, fees.cap)
+            }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
+                || (protect_named && fees.named_inputs.contains(&p))
+                || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
+        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
+        let binding = borsh::to_vec(&(b"MISAKA/resident-role-funded/v1".as_slice(),
+            config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
+            worker_policy, assignment, name, &packet, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
+        let daa = native.get_virtual_daa_score();
+        clock.check(native)?;
+        let reservation = autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
+            source_class, &prepared, tip, import, daa)?;
+        if policy.has_continuation() {
+            policy.check_unsigned_cost(&reservation)?;
+            check_role_source(native, point, &entry, spent)?;
+            policy.pin_role_input(&fees.journal, native, tip, import, action, point, entry.amount, purpose)?;
+        }
+        policy.reserve(&fees.journal, config, reservation)?;
+        let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
+            &prepared, &fees.payer, || {
+                handover_votes::current(native, tip, import)?;
+                if policy.has_continuation() {
+                    policy.check_continuation_send(native.get_virtual_daa_score())?;
+                }
+                check_role_source(native, point, &entry, spent)?;
+                clock.check(native)?;
+                if native.get_virtual_daa_score() != daa
+                { return Err(io::ErrorKind::WouldBlock.into()); }
+                Ok(())
+            })?;
+        policy.note_signed_change(&fees.journal, action, &tx)?;
+        if name == "epoch-start.packet" {
+            clock.recheck_start(native, &packet, &tx.payload)?;
+        }
+        if !common_publication_ready(config, native, tip, name, &tx)? { return Ok(None); }
+        handover_votes::current(native, tip, import)?;
+        self.dispatchable_role(tx)
     }
 }
 

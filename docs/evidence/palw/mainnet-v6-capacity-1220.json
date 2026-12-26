@@ -1,0 +1,204 @@
+{
+  "scope": "synthetic v2 release and v6 market, no native parent or activation",
+  "fixtureSha256": "f39ff9413b1a0c682dc15b7ef46902024a5b6758a5d5713da86be09b3b3a746d",
+  "toolSha256": "1c005b65ff5a9e91d07e9ba79c49ab75deb4e830339b40b480ad7d5a2c767ef3",
+  "cases": {
+    "estimate": {
+      "exit": 0,
+      "reason": null
+    },
+    "exact": {
+      "exit": 0,
+      "reason": null
+    },
+    "max_changed_keys": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "max_delta_bytes": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "max_orders": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "max_ram_bytes": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "max_replay_ops": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "reserve_bytes_per_order": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "reserve_keys_per_order": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "release": {
+      "exit": 0,
+      "reason": null
+    },
+    "clock": {
+      "exit": 1,
+      "reason": "same provisional activation DAA"
+    },
+    "legacy": {
+      "exit": 1,
+      "reason": "invalid v6 market"
+    },
+    "mdc": {
+      "exit": 1,
+      "reason": "invalid v6 market"
+    },
+    "native-cap": {
+      "exit": 1,
+      "reason": "invalid v6 market"
+    },
+    "tx-cap": {
+      "exit": 1,
+      "reason": "insufficient or invalid"
+    },
+    "schedule": {
+      "exit": 1,
+      "reason": "TX policy differs"
+    },
+    "market-pin": {
+      "exit": 1,
+      "reason": "SHA256 pin mismatch"
+    },
+    "release-pin": {
+      "exit": 1,
+      "reason": "SHA256 pin mismatch"
+    }
+  },
+  "capacity": {
+    "activationDaa": 10,
+    "atCapacity": {
+      "changed_keys": 4888,
+      "delta_bytes": 2752512,
+      "max_price_probes": 36424,
+      "orders": 64,
+      "signature_checks": 128,
+      "workspace_bytes": 2424832
+    },
+    "axes": {
+      "max_changed_keys": {
+        "available": 4888,
+        "required": 4888,
+        "short": 0
+      },
+      "max_delta_bytes": {
+        "available": 2752512,
+        "required": 2752512,
+        "short": 0
+      },
+      "max_orders": {
+        "available": 64,
+        "required": 64,
+        "short": 0
+      },
+      "max_ram_bytes": {
+        "available": 2428928,
+        "required": 2428928,
+        "short": 0
+      },
+      "max_replay_ops": {
+        "available": 36552,
+        "required": 36552,
+        "short": 0
+      },
+      "reserve_bytes_per_order": {
+        "available": 32768,
+        "required": 32768,
+        "short": 0
+      },
+      "reserve_keys_per_order": {
+        "available": 64,
+        "required": 64,
+        "short": 0
+      }
+    },
+    "candidateSha256": "58f48163c98ff58926715c98aafdfed21792c47a1bd5ac5dc75e28550520d65d",
+    "comparisonSha256": "7cf99d2a64bc5a2d4f1741315e730125513f7404a325c1a6012b061f22c23466",
+    "fits": true,
+    "fixed": {
+      "changed_keys": 792,
+      "delta_bytes": 655360,
+      "max_price_probes": 15240,
+      "orders": 0,
+      "signature_checks": 0,
+      "workspace_bytes": 851968
+    },
+    "limitsValid": true,
+    "marketSha256": "1087ce398a1fa25243855e04b99b599a95e7e80570a3de3a54f5264460a56b52",
+    "predecessorChecked": false,
+    "publicDeployment": false,
+    "rollingMdc": true,
+    "scope": "isolated-v6-market-only"
+  },
+  "source": "3b397f4cabaa2b036357e28d3827c5e14d4e4c1f",
+  "driver": "3083a80eaa8fe1b71cf0caf79818309950712b02",
+  "core": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7",
+  "rustc": "1.93.0",
+  "target": "aarch64-apple-darwin",
+  "cargoLock": "ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1",
+  "tests": "b8142a47f9eeab063ee84a2fa123ef58762d1c9047efe5376d520b19c3c3e235",
+  "build": [
+    {
+      "command": [
+        "rustc",
+        "--edition=2024",
+        "--test",
+        "consensus/core/examples/market-capacity.rs",
+        "-C",
+        "debuginfo=0",
+        "-C",
+        "strip=symbols",
+        "-L",
+        "dependency=$CHECKS/target/debug/deps",
+        "--extern",
+        "kaspa_consensus_core=$CHECKS/target/debug/deps/libkaspa_consensus_core-97aa6f0fa64e2734.rlib",
+        "--extern",
+        "serde_json=$CHECKS/target/debug/deps/libserde_json-84fe02639edf3489.rlib",
+        "-o",
+        "$CHECKS/capacitytest"
+      ],
+      "exit": 0,
+      "seconds": 1.11,
+      "logSha256": "0ecb2c4180ac4797d9569afc4afa28061ed34cb2fd15a0d6cda24e8f05102f88"
+    },
+    {
+      "command": [
+        "rustc",
+        "--edition=2024",
+        "consensus/core/examples/market-capacity.rs",
+        "-C",
+        "debuginfo=0",
+        "-C",
+        "strip=symbols",
+        "-L",
+        "dependency=$CHECKS/target/debug/deps",
+        "--extern",
+        "kaspa_consensus_core=$CHECKS/target/debug/deps/libkaspa_consensus_core-97aa6f0fa64e2734.rlib",
+        "--extern",
+        "serde_json=$CHECKS/target/debug/deps/libserde_json-84fe02639edf3489.rlib",
+        "-o",
+        "$CHECKS/capacitytool"
+      ],
+      "exit": 0,
+      "seconds": 1.11,
+      "logSha256": "4d668b958331e2c67dcb90b179aad98d514e6417c2f5172eb890b00a4e884fde"
+    }
+  ],
+  "testLogSha256": "ec1705e75bf7d1ecc2f161a16c2245f529a87506c8761162b32213721f9ef0fc",
+  "driverLogSha256": "21b2723bf6e539c8cb1283d9f91cc2d31921950ebecef3064f81f2424b6e2988",
+  "passedUnit": 3,
+  "expectedAccept": 3,
+  "expectedReject": 15,
+  "driverExit": 0
+}

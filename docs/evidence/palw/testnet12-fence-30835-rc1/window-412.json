@@ -1,0 +1,42 @@
+{
+  "ordinary": "7ad4e4638",
+  "unit": "seat5",
+  "first": "39efa2e6db028be3d18051de79b64bdae370739d3edb0b3295b6b504141a01925760ed2437a86cd2cdf400a545d4df8905f21be304b68cf12ca7438c6527961a",
+  "last": "92f0687373b643443fff2f6905c428cbad795f42aa3ace5c8cb9448ee31ce8d62f39d0f092d20a92a04c98ea899570dcbc62a33bd3c73a065d38ee41f4530697",
+  "sha256": "d39c44e4aedb4990302dc91db0ea133765a93a242e43c2e3c92a03775bda3f5e",
+  "count": 56,
+  "transitions": 28,
+  "headerIntervalMs": {
+    "minimum": 1645,
+    "median": 16445.5,
+    "maximum": 62865
+  },
+  "observationDurationMeasured": false,
+  "attempts": [
+    {
+      "parent": "4cbbb6b11258ff1aaf7796a02e3d7a665ced204bc3dc4d4952b04848204411ef9a9ce146999775377c6bf9e43f520adae57bcfa504d0889cdfdfe6d711a36eb9",
+      "operations": "bb20de557bd855ba633950f6ccdbb3f95f7dcbaa",
+      "daa": 32092,
+      "parentDaa": 32091,
+      "deltaMs": 16027,
+      "recordIntervalMs": 13095,
+      "rejected": {
+        "kaspad-t12.service": "moved"
+      }
+    },
+    {
+      "parent": "3e2620cbca439e06d6109a2473beddc57b073dae75361dbaa7310876d1bdc71ab0f5234f6d0279a5b6c536fb85c3e905e8c947ca69fa6c2a7b1dfc51d536d5ba",
+      "operations": "c58113120faf2d84c32c043dd287f4593aec9685",
+      "daa": 32094,
+      "parentDaa": 32093,
+      "deltaMs": 19050,
+      "recordIntervalMs": 11150,
+      "rejected": {
+        "kaspad-t12.service": "moved",
+        "misaka-t12-node0.service": "moved",
+        "misaka-t12-seat5.service": "moved",
+        "misaka-t12-seat7.service": "moved"
+      }
+    }
+  ]
+}

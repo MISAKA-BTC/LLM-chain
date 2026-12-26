@@ -1,0 +1,24 @@
+{
+  "baseline": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "comparison": "f8d1bdf7f295490da50dc160aef82ac66b3c9e24",
+  "elapsedSeconds": 12802.952436,
+  "first": "mad2-frontier-448.json",
+  "last": "mad2-frontier-539.json",
+  "linuxBaseline": "linux-release-398.json",
+  "linuxBuildSecondsByCount": {
+    "1": 20045,
+    "2": 40090,
+    "3": 60135,
+    "4": 80180
+  },
+  "projectedSecondsPer100Daa": 16627,
+  "rustPathsExcludingOps": {
+    "consensus": 2,
+    "core": 1,
+    "kaspad": 16,
+    "misaka": 7,
+    "protocol": 4
+  },
+  "scope": "Planning only. Not a source freeze, a fence setting or a completion deadline.",
+  "selectedDaaIncrease": 77
+}

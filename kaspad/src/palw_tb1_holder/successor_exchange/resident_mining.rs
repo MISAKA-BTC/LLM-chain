@@ -1,4 +1,5 @@
 //! Bounded publication through the existing authorized local heartbeat packet.
+use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,tx::{Transaction, TransactionOutpoint}};
 use misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::{self,Cursor,Probe};
@@ -11,12 +12,37 @@ pub(super) struct Plan{
     pub payloads:Vec<Vec<u8>>,pub stage:serde_json::Value,pub group_cap:u64,
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
+impl Plan {
+    pub(super) fn check_original_window(&self, native: &dyn ConsensusApi) -> io::Result<()> {
+        if let Some(packet) = &self.original {
+            let (_, daa) = native.palw_tb1_candidate_clock(self.parent)?;
+            if self.deadline != packet.deadline_exclusive || daa >= self.deadline
+                || native.get_virtual_daa_score() >= self.deadline {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Original window closed; retain signed group and inputs"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Worker{
+    original_watch: Option<misaka_palw_remote::tb1_exposure::runtime_events::OriginalWatch>,
     pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
-    defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
+    resume_scans:bool,reap_after:Option<Hash64>,defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
+// Both the indexed Borsh journal and the JSON outbox must remain readable
+// after a crash, regardless of the aggregate retention grant.
+const MAX_RESIDENT_RECORD: usize = 64 << 20;
+
+fn check_record_size(size: usize) -> io::Result<()> {
+    if size > MAX_RESIDENT_RECORD {
+        return Err(invalid("resident record exceeds restart read bound"));
+    }
+    Ok(())
+}
+
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn digest(raw:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array())}
 // Bound the amount of disclosure work per Final turn. Only retain one plan.
@@ -93,6 +119,126 @@ fn next_owned_offer<'a>(
     Ok(next.map(|(_, offer)| offer))
 }
 
+// Probe one claim with a private cursor. Only publish progress on a stable
+// parent. A missing opening cannot occupy a new slot before any work is done.
+fn poll_probe<T:Clone+Default>(
+    checks:&mut BTreeMap<Hash64,T>,claim:Hash64,
+    poll:impl FnOnce(&mut T)->io::Result<Probe>,
+    current:impl FnOnce()->io::Result<()>,
+)->io::Result<Probe>{
+    let mut next=checks.get(&claim).cloned().unwrap_or_default();
+    let result=poll(&mut next)?;
+    current()?;
+    if !matches!(result,Probe::Request(_)|Probe::Proof(_)){checks.insert(claim,next);}
+    Ok(result)
+}
+
+fn permitted_work<T>(
+    work: Option<T>,
+    permits: impl FnOnce(&T) -> io::Result<bool>,
+    current: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    let permitted = match work {
+        Some(row) if permits(&row)? => Some(row),
+        _ => None,
+    };
+    // A negative snapshot cannot retire a cursor after a branch change.
+    current()?;
+    Ok(permitted)
+}
+
+fn scope_permits(settings: &Settings, successors: Option<&super::successor_scope::SignedPublication>,
+    native: &dyn ConsensusApi, tip: Hash64, epoch: u64, lease: Hash64) -> io::Result<bool> {
+    if settings.leases.contains(&lease) { return Ok(true); }
+    successors.map(|s| s.terms.scope.permits(native, tip, epoch, settings.profile, lease))
+        .transpose().map(|v| v.unwrap_or(false))
+}
+
+// The live page omits closed claims. Under saturation explicitly check one
+// cached probe per turn so a disappeared claim cannot pin the last slot.
+// This reclaims a local scan cursor only, never a payment or a Court pin.
+fn reap_probe<T>(
+    checks: &mut BTreeMap<Hash64, T>,
+    after: &mut Option<Hash64>,
+    mut complete: impl FnMut(&T) -> bool,
+    mut live: impl FnMut(Hash64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let done = checks.iter().find_map(|(id, row)| complete(row).then_some(*id));
+    let next = after.and_then(|id| checks.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded)).next())
+        .or_else(|| checks.first_key_value()).map(|(id, _)| *id);
+    let Some(id) = done.or(next) else { return Ok(false) };
+    *after = Some(id);
+    if done.is_none() && live(id)? { return Ok(false) }
+    checks.remove(&id);
+    Ok(true)
+}
+
+// The native Final reader wraps qf1_source_block_at errors with io::Error::other.
+// Only typed missing bodies and local capacity holds are retryable here. A
+// corrupt body or an unrelated Other error must stop this read.
+fn final_source_error(error: io::Error) -> io::Error {
+    use kaspa_database::prelude::StoreError;
+    if error.kind() != io::ErrorKind::Other {
+        return error;
+    }
+    let kind = match error.get_ref().and_then(|cause| cause.downcast_ref::<StoreError>()) {
+        Some(StoreError::KeyNotFound(_)) => io::ErrorKind::NotFound,
+        Some(StoreError::LocalResourceUnavailable(_)) => io::ErrorKind::WouldBlock,
+        _ => return error,
+    };
+    io::Error::new(kind, error)
+}
+
+// A restart after choosing a plan must also give the next independent
+// Claim a turn if the chosen plan cannot be funded. Never skip a ready
+// runner-up that select_final put back at the front of this page.
+fn final_checkpoint(
+    before: &VecDeque<Hash64>, remaining: &VecDeque<Hash64>, next_page: Option<Hash64>,
+) -> Option<Option<Hash64>> {
+    let Some(first) = remaining.front() else { return Some(next_page) };
+    before.iter().take_while(|id| *id != first).last().copied().map(Some)
+}
+
+// An unavailable disclosure belongs to one claim. Other previews may proceed
+// only if the original selected state and import epoch are still current.
+fn final_preview<T>(
+    result: io::Result<Option<T>>,
+    unavailable: &mut Option<io::Error>,
+    current: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    match result {
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => {
+            current()?;
+            *unavailable = Some(e);
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
+// Match funding's original-input exception without giving a non-Final
+// pooled spend the exact-spender exemption reserved for a signed Final.
+fn active_inputs_available(
+    kind: u8, txs: &[Transaction],
+    available: &impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
+) -> io::Result<bool> {
+    if kind == 1 {
+        return saved_final_available(txs, &|point, tx| available(point, Some(tx), false));
+    }
+    let mut ready = true;
+    let mut seen = std::collections::HashSet::new();
+    for (i, tx) in txs.iter().enumerate() {
+        let [input] = tx.inputs.as_slice() else {
+            return Err(invalid("resident group changed its pinned input count"));
+        };
+        if !seen.insert(input.previous_outpoint) {
+            return Err(invalid("resident group repeated a pinned input"));
+        }
+        ready &= available(input.previous_outpoint, None, kind == 3 && i == 0);
+    }
+    Ok(ready && !txs.is_empty())
+}
+
 fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
     if current {
         *defer_stale = false;
@@ -115,7 +261,16 @@ impl Worker{
             ||cfg.maximum_tracked_claims>256||(cfg.purposes.contains(&Purpose::WorkFault)&&cfg.maximum_tracked_claims==0){
             return Err(invalid("resident mining publication lacks exact profile, finite original leases or budgets"));
         }
-        if std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from).as_deref()!=Some(root.join(&cfg.packet_name).as_path()){
+        let resident = crate::palw_heartbeat_miner::resident_mailbox();
+        let operator = std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from);
+        if let Some(path) = resident.as_deref() {
+            let legacy = operator.clone().or_else(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET").map(PathBuf::from));
+            if legacy.as_deref().is_some_and(|other| crate::palw_heartbeat_miner::same_mailbox(path, other)) {
+                return Err(invalid("resident and governance publication journals overlap"));
+            }
+        }
+        let path = resident.or(operator);
+        if path.as_deref()!=Some(root.join(&cfg.packet_name).as_path()){
             return Err(invalid("resident group publisher requires the same explicitly configured heartbeat packet path"));
         }
         if bounded_packet(&root.join("minimal-original-producer-v2.json"),8<<20)?.is_some(){
@@ -138,10 +293,10 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
-            match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
+            match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
                 Some(raw)=>{
                     if missing{return Err(invalid("SigningStateUncertain: resident group journal has a gap"));}
                     let row:Saved=borsh::from_slice(&raw)?;me.check_saved(&row)?;
@@ -161,8 +316,7 @@ impl Worker{
         }Ok(())
     }
     fn permits_lease(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
-        if self.settings.leases.contains(&lease){return Ok(true);}
-        self.successors.as_ref().map(|s|s.terms.scope.permits(native,tip,epoch,self.settings.profile,lease)).transpose().map(|v|v.unwrap_or(false))
+        scope_permits(&self.settings, self.successors.as_ref(), native, tip, epoch, lease)
     }
     fn allows(&self,kind:u8)->bool{Purpose::for_kind(kind).is_some_and(|p|self.settings.purposes.contains(&p))}
     pub(super) fn set_new_payload_admission(&mut self,allowed:bool){self.new_payload_admission=allowed;}
@@ -189,7 +343,7 @@ impl Worker{
                 let mut scope=None;
                 native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
                     let Some(cycle)=state.fast_vss_cycle(subject)? else{return Ok(())};
-                    if cycle.plan.version!=1||cycle.ready().is_none()||cycle.reclaimed_at.is_some()||state.fast_exec_close_for_cycle(subject)?.is_some(){return Ok(())}
+                    if !cycle.plan.is_execution() || state.fast_cycle_queue(cycle.plan.lease,cycle.plan.cycle_sequence)?.is_none()||cycle.ready().is_none()||cycle.reclaimed_at.is_some()||state.fast_exec_close_for_cycle(subject)?.is_some(){return Ok(())}
                     let lease=state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(||invalid("resident EXEC lost original lease"))?;
                     let clock=cycle.profile.origin_ms.checked_add(state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
                         .ok_or_else(||invalid("resident EXEC clock overflow"))?;
@@ -202,7 +356,7 @@ impl Worker{
                 self.plan(0,subject,lease,tip,deadline,payloads,serde_json::json!({"kind":"exec","cycle":subject}))?
             },
             1=>{
-                let Some(work)=native.palw_minimal_final_payloads_v1(tip,subject)? else{return Ok(None)};
+                let Some(work)=native.palw_minimal_final_payloads_v1(tip,subject).map_err(final_source_error)? else{return Ok(None)};
                 if work.parent!=tip||work.claim!=subject{return Err(io::ErrorKind::WouldBlock.into())}
                 self.plan(1,subject,work.lease,tip,work.terms.deadline_exclusive,work.payloads.into(),serde_json::json!({"kind":"final","terms":work.terms}))?
             },
@@ -257,7 +411,7 @@ impl Worker{
     }
 
     fn active_group(&self)->io::Result<Option<(Hash64, Hash64)>>{
-        let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),64<<20)? else{return Ok(None)};
+        let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),MAX_RESIDENT_RECORD)? else{return Ok(None)};
         let packet:serde_json::Value=serde_json::from_slice(&raw)?;
         let owner=packet.get("payerPolicy").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
         let group=packet.get("groupId").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
@@ -269,22 +423,34 @@ impl Worker{
     }
     pub(super) fn next_plan(
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
-        available: impl Fn(TransactionOutpoint, &Transaction) -> bool,
+        available: impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
     ) -> io::Result<Option<Plan>> {
+        if self.original_watch.as_mut().is_some_and(|watch| watch.poll(native, tip, epoch)) {
+            self.original_watch = None;
+        }
+        let mut unavailable = None;
         if let Some((id, parent)) = self.active_group()? {
             let saved = self.groups.iter().find(|r| r.group == id)
                 .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
             // The mempool can change even when tip does not. Keep a usable
-            // current packet in place, but let a blocked Final yield the turn.
+            // current packet in place, but let any blocked group yield the turn.
             // After a sibling switch offer the old packet alternating turns.
             if active_priority(&mut self.defer_stale, parent == tip)
                 && (parent == tip || action_journal::group_ready(&self.root, &saved.transactions, kaspa_core::time::unix_now())?)
-                && (saved.kind != 1 || saved_final_available(&saved.transactions, &available)?)
-                && let Some(plan) = self.preview(native, params, tip, epoch, saved.kind, saved.subject)?
+                && active_inputs_available(saved.kind, &saved.transactions, &available)?
+                && let Some(plan) = final_preview(self.preview(native, params, tip, epoch, saved.kind, saved.subject),
+                    &mut unavailable, || handover_votes::current(native,tip,epoch))?
                 && plan.id == id
             {
                 return Ok(Some(plan));
             }
+        }
+        if self.resume_scans {
+            self.claim_cursor = Lane::Final.resume(&self.root, self.id, native, tip)?;
+            self.fault_cursor = Lane::Fault.resume(&self.root, self.id, native, tip)?;
+            self.supply_cursor = Lane::Supply.resume(&self.root, self.id, native, tip)?;
+            self.job_cursor = Lane::Job.resume(&self.root, self.id, native, tip)?;
+            self.resume_scans = false;
         }
         self.turn=(self.turn+1)%5;
         if self.turn==4{
@@ -294,15 +460,32 @@ impl Worker{
                 if page.len()>256{return Err(invalid("native Original page exceeds objective polling bound"))}
                 self.fault_cursor=next;self.fault_page.extend(page.into_iter().map(|(claim,_)|claim));
             }
+            let offset = if self.fault_page.len() > 1 { self.fault_page.front().copied() } else { self.fault_cursor };
+            Lane::Fault.save(&self.root, self.id, tip, offset)?;
             let Some(claim)=self.fault_page.pop_front() else{return Ok(None)};
-            let Some(work)=native.palw_minimal_facts_work_v1(tip,claim)? else{self.fault_checks.remove(&claim);return Ok(None)};
-            if !self.permits_lease(native,tip,epoch,work.lease)?{return Ok(None)}
+            let settings = &self.settings;
+            let successors = self.successors.as_ref();
+            let selected_work = |id| permitted_work(
+                native.palw_minimal_facts_work_v1(tip, id)?,
+                |work| scope_permits(settings, successors, native, tip, epoch, work.lease),
+                || handover_votes::current(native, tip, epoch),
+            );
+            let Some(work) = selected_work(claim)? else {
+                self.fault_checks.remove(&claim);
+                return Ok(None);
+            };
             if !self.fault_checks.contains_key(&claim)&&self.fault_checks.len()>=self.settings.maximum_tracked_claims as usize{
-                if let Some(done)=self.fault_checks.iter().find_map(|(id,c)|c.complete().then_some(*id)){self.fault_checks.remove(&done);}
-                else{return Err(io::Error::new(io::ErrorKind::WouldBlock,"local objective probe capacity is full"))}
+                if !reap_probe(&mut self.fault_checks, &mut self.reap_after, Cursor::complete, |id| {
+                    Ok(selected_work(id)?.is_some())
+                })? {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock,format!(
+                        "objective probe claim={claim} tip={tip} used={} missing=1 retry after completed or retired probe",
+                        self.fault_checks.len())));
+                }
             }
-            let result=minimal_facts::poll(native,tip,&work,self.fault_checks.entry(claim).or_default(),&self.root)?;
-            handover_votes::current(native,tip,epoch)?;
+            let result=poll_probe(&mut self.fault_checks,claim,
+                |cursor|minimal_facts::poll(native,tip,&work,cursor,&self.root),
+                ||handover_votes::current(native,tip,epoch))?;
             let payloads=match result{
                 Probe::Proof(bytes)=>vec![bytes],
                 Probe::Request(q)=>{
@@ -317,6 +500,7 @@ impl Worker{
             if !self.allows(2){return Ok(None)}
             let mut claims=None;native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{claims=Some(state.minimal_pending_supply_after(self.supply_cursor,1)?);Ok(())})?;
             let claims=claims.ok_or(io::ErrorKind::WouldBlock)?;self.supply_cursor=claims.last().copied();
+            Lane::Supply.save(&self.root, self.id, tip, self.supply_cursor)?;
             let Some(claim)=claims.first().copied() else{return Ok(None)};
             return self.preview(native,params,tip,epoch,2,claim)
         }
@@ -351,9 +535,12 @@ impl Worker{
                 let Some(gc) = &self.archive_controller else { return Ok(false) };
                 let Ok(mut gc) = gc.try_lock() else { return Ok(false) };
                 gc.admit_original(bytes)
-            })?;
-            self.job_cursor = cursor;
-            let Some(packet) = packet else { return Ok(None) };
+            });
+            if self.job_cursor != cursor {
+                self.job_cursor = cursor;
+                Lane::Job.save(&self.root, self.id, tip, cursor)?;
+            }
+            let Some(packet) = packet? else { return Ok(None) };
             if Some(packet.offer) != cursor { return Err(invalid("Original polling returned another Job")) }
             return self.preview(native, params, tip, epoch, 3, packet.offer)
         }
@@ -362,25 +549,37 @@ impl Worker{
             if self.claims.is_empty(){
                 let(page,next)=native.palw_qf1_live_original_page(tip,self.claim_cursor)?;
                 if page.len()>256{return Err(invalid("native Original page exceeds resident polling bound"));}
+                handover_votes::current(native, tip, epoch)?;
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
             }
-            let mut queue = std::mem::take(&mut self.claims);
+            // Stage only bounded Claim IDs. Keep the original queue on a
+            // transient branch change or a failed durable cursor write.
+            let mut queue = self.claims.clone();
             let choice = select_final(&mut queue, |claim| {
-                let Some(plan) = self.preview(native, params, tip, epoch, 1, claim)? else { return Ok(None) };
+                let Some(plan) = final_preview(self.preview(native, params, tip, epoch, 1, claim),
+                    &mut unavailable, || handover_votes::current(native,tip,epoch))? else { return Ok(None) };
                 if self.groups.iter().any(|g| g.kind == 1 && g.subject == claim && g.group != plan.id) {
                     // A different reference/disclosure is not a retry of this Final.
                     return Ok(None);
                 }
                 if let Some(txs) = self.saved_members(&plan)?
                     && (!action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
-                        || !saved_final_available(txs, &available)?)
+                        || !active_inputs_available(1, txs, &available)?)
                 {
                     return Ok(None);
                 }
                 Ok(Some((plan.deadline, plan)))
-            });
+            })?;
+            handover_votes::current(native,tip,epoch)?;
+            if let Some(after) = final_checkpoint(&self.claims, &queue, self.claim_cursor) {
+                Lane::Final.save(&self.root, self.id, tip, after)?;
+            }
             self.claims = queue;
-            return choice;
+            if choice.is_none() && let Some(e) = unavailable {
+                // Let independent G14 payments and approvals run this pass.
+                kaspa_core::debug!("[palw-tb1-holder] Final preview deferred at {tip}: {e}");
+            }
+            return Ok(choice);
         }
         if !self.allows(0){return Ok(None)}
         let mut cycles=None;
@@ -399,6 +598,7 @@ impl Worker{
         }else{
             self.check_saved(&row)?;
             let raw=borsh::to_vec(&row)?;
+            check_record_size(raw.len())?;
             let total=self.retained.checked_add(raw.len()as u64).filter(|n|*n<=self.settings.maximum_retained_bytes).ok_or_else(||invalid("resident group bytes exhausted"))?;
             if self.groups.len()>=self.settings.maximum_groups as usize{return Err(invalid("resident group count exhausted"));}
             retain_once(&self.root,&format!("resident-mining-group-{}-{}",self.id,self.groups.len()),&raw)?;
@@ -407,11 +607,13 @@ impl Worker{
         let transactions=row.transactions.iter().map(kaspa_rpc_core::RpcTransaction::from).collect::<Vec<_>>();
         let bytes=serde_json::to_vec(&serde_json::json!({"version":2,"genesis":params.genesis.hash,"profile":self.settings.profile,
             "payerPolicy":self.id,"groupId":plan.id,"selectedParent":tip,"deadlineExclusive":current.deadline,"stage":current.stage,"transactions":transactions}))?;
+        check_record_size(bytes.len())?;
         let path=self.root.join(&self.settings.packet_name);
         self.active_group()?;
-        if bounded_packet(&path,64<<20)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
+        if bounded_packet(&path,MAX_RESIDENT_RECORD)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
         let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
         let members:Vec<_>=row.transactions.iter().collect();
+        plan.check_original_window(native)?;
         let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
             profile.max_jobs_per_cycle.saturating_add(3))?;
         if permit!=action_journal::SendPermit::Ready{return Ok(false)}
@@ -421,6 +623,12 @@ impl Worker{
         let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&temporary)?;
         file.write_all(&bytes)?;file.sync_all()?;
         handover_votes::current(native,tip,epoch)?;
+        if let Some(packet) = &plan.original {
+            self.original_watch = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
+                Some((packet.offer, packet.claim)), tip, plan.deadline, &row.transactions);
+            plan.check_original_window(native)?;
+            handover_votes::current(native,tip,epoch)?;
+        }
         std::fs::rename(&temporary,path)?;std::fs::File::open(&self.root)?.sync_all()?;
         Ok(true)
     }
@@ -429,6 +637,131 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn failed_material_and_stale_parent_do_not_occupy_or_advance_another_claim() {
+        let h=Hash64::from_u64_word;
+        let mut checks=BTreeMap::from([(h(1),2u64)]);
+        let step=|c:&mut u64|{*c+=1;Ok(Probe::Waiting)};
+        assert!(poll_probe(&mut checks,h(1),step,||Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(poll_probe(&mut checks,h(2),|_|Err(io::ErrorKind::NotFound.into()),||Ok(())).is_err());
+        assert_eq!(checks, BTreeMap::from([(h(1),2)]));
+        poll_probe(&mut checks,h(1),|c|{*c+=1;Ok(Probe::Proof(vec![9]))},||Ok(())).unwrap();
+        assert_eq!(checks[&h(1)],2);
+        poll_probe(&mut checks,h(2),step,||Ok(())).unwrap();
+        assert_eq!(checks[&h(2)],1);
+    }
+
+    #[test]
+    fn objective_capacity_retires_only_stable_out_of_scope_work() {
+        let id = Hash64::from_u64_word(7);
+        let mut rows = BTreeMap::from([(id, false)]);
+        let mut cursor = None;
+        for (allowed, stable) in [(true, true), (false, false), (false, true)] {
+            let result = reap_probe(&mut rows, &mut cursor, |done| *done, |claim| {
+                Ok(permitted_work(Some(claim), |_| Ok(allowed), || {
+                    if stable { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+                })?.is_some())
+            });
+            if stable { assert_eq!(result.unwrap(), !allowed); } else { assert!(result.is_err()); }
+            assert_eq!(rows.contains_key(&id), allowed || !stable);
+        }
+    }
+
+    #[test]
+    fn objective_capacity_rechecks_one_retired_probe_and_keeps_live_work() {
+        let h = Hash64::from_u64_word;
+        let mut rows = BTreeMap::from([(h(1), false), (h(2), false)]);
+        let mut cursor = None;
+        assert!(!reap_probe(&mut rows, &mut cursor, |done| *done, |_| Ok(true)).unwrap());
+        let old = cursor.unwrap();
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |id| Ok(id == old)).unwrap());
+        assert_eq!(rows, BTreeMap::from([(old, false)]));
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert_eq!(rows.len(), 1);
+        rows.insert(old, true);
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |_| panic!("completed")).unwrap());
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn missing_final_history_yields_to_an_independent_claim_but_corruption_stops() {
+        use kaspa_database::prelude::{DbKey, StoreError};
+        let h = Hash64::from_u64_word;
+        let missing = || io::Error::other(StoreError::KeyNotFound(DbKey::prefix_only(&[1])));
+        let mut queue = VecDeque::from([h(1), h(2), h(3)]);
+        let mut deferred = None;
+        let mut checks = 0;
+        let selected = select_final(&mut queue, |id| {
+            let result = if id == h(1) {
+                Err(missing())
+            } else if id == h(2) {
+                Err(io::Error::other(StoreError::LocalResourceUnavailable("retained source".into())))
+            } else {
+                Ok(Some((10, id)))
+            };
+            final_preview(result.map_err(final_source_error), &mut deferred, || {
+                checks += 1;
+                Ok(())
+            })
+        }).unwrap();
+        assert_eq!((selected, checks), (Some(h(3)), 2));
+        assert_eq!(deferred.take().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(final_source_error(missing()).kind(), io::ErrorKind::NotFound);
+        for error in [
+            io::Error::other(StoreError::DataInconsistency("retained source".into())),
+            io::Error::other("key not found in store"),
+        ] {
+            assert!(final_preview::<()>(Err(final_source_error(error)), &mut deferred, || Ok(())).is_err());
+        }
+        let stale = final_preview::<()>(Err(final_source_error(missing())), &mut deferred,
+            || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(deferred.is_none());
+    }
+
+    #[test]
+    fn final_restart_resumes_before_the_first_unserved_ready_claim() {
+        struct SameTip;
+        impl ConsensusApi for SameTip {}
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let (scope, tip) = (h(100), h(101));
+        let before = VecDeque::from([h(1), h(2), h(3), h(4)]);
+        let mut queue = before.clone();
+        // A chosen group that subsequently waits for funding must not be
+        // first on every restart. The pending approval is retried on wrap.
+        let selected = select_final(&mut queue, |id| Ok((id != h(2)).then_some((10, id)))).unwrap();
+        assert_eq!(selected, Some(h(1)));
+        let after = final_checkpoint(&before, &queue, None).unwrap();
+        Lane::Final.save(tmp.path(), scope, tip, after).unwrap();
+        assert_eq!(Lane::Final.resume(tmp.path(), scope, &SameTip, tip).unwrap(), Some(h(2)));
+        assert_eq!(queue.front(), Some(&h(3)));
+        // A later Claim with an earlier deadline must leave the first
+        // eligible one visible even after restart.
+        let mut urgent = before.clone();
+        assert_eq!(select_final(&mut urgent, |id| Ok(Some((if id == h(4) { 8 } else { 10 }, id)))).unwrap(), Some(h(4)));
+        assert_eq!(final_checkpoint(&before, &urgent, None), None);
+        assert_eq!(final_checkpoint(&before, &VecDeque::new(), Some(h(5))), Some(Some(h(5))));
+        assert_eq!(final_checkpoint(&before, &VecDeque::new(), None), Some(None));
+    }
+
+    #[test]
+    fn unavailable_disclosure_yields_only_on_the_same_selection() {
+        let h = Hash64::from_u64_word;
+        let mut queue = VecDeque::from([h(1), h(2)]);
+        let mut unavailable = None;
+        let ready = select_final(&mut queue, |id| {
+            let result = if id == h(1) { Err(io::ErrorKind::NotFound.into()) } else { Ok(Some((5,id))) };
+            final_preview(result, &mut unavailable, || Ok(()))
+        }).unwrap();
+        assert_eq!(ready, Some(h(2)));
+        assert_eq!(unavailable.take().unwrap().kind(), io::ErrorKind::NotFound);
+        assert!(final_preview::<()>(Err(io::ErrorKind::WouldBlock.into()), &mut unavailable,
+            || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(final_preview::<()>(Err(io::ErrorKind::InvalidData.into()), &mut unavailable, || Ok(())).is_err());
+        assert!(unavailable.is_none());
+    }
+
     #[test]
     fn dag_original_turn_ignores_other_owners_and_rotates_on_a_changing_page() {
         let h = Hash64::from_u64_word;
@@ -483,6 +816,35 @@ mod tests{
         assert_eq!(queue.front(), Some(&h(3)));
         assert_eq!(select_final(&mut queue, |id| Ok((id == h(9)).then_some((15,id)))).unwrap(), Some(h(9)));
         assert_eq!(queue.front(), Some(&h(16)));
+    }
+
+    #[test]
+    fn resident_records_cannot_outgrow_the_restart_reader() {
+        check_record_size(64 << 20).unwrap();
+        assert!(check_record_size((64 << 20) + 1).is_err());
+    }
+
+    #[test]
+    fn same_parent_blocked_original_yields_without_exempting_its_pooled_spend() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let mut group = (0..2).map(|i| {
+            let mut tx = Transaction::default();
+            tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(42), i), vec![1], 0, 0));
+            tx.finalize();
+            tx
+        }).collect::<Vec<_>>();
+        for kind in [0, 2, 3, 4] {
+            for blocked in [Some(0), Some(1), None] {
+                let ready = active_inputs_available(kind, &group, &|point, spender, native| {
+                    assert!(spender.is_none());
+                    assert_eq!(native, kind == 3 && point.index == 0);
+                    Some(point.index) != blocked
+                }).unwrap();
+                assert_eq!(ready, blocked.is_none());
+            }
+        }
+        group[1] = group[0].clone();
+        assert!(active_inputs_available(3, &group, &|_, _, _| false).is_err());
     }
 
     #[test]

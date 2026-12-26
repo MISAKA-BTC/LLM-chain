@@ -33,6 +33,17 @@ fn decode_signed(bytes: &[u8], prepared: &PreparedFeeCarrier) -> io::Result<Tran
     Ok(tx)
 }
 
+/// Reconnect and ordinary publication both require the exact payment
+/// originally signed by this scope. A transaction ID alone omits witnesses.
+pub(super) fn require_original(root: &Path, action: Hash64, binding: Hash64, tx: &Transaction) -> io::Result<()> {
+    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)?;
+    let original = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES)?;
+    if intent.as_deref() != Some(binding.as_byte_slice()) || original.as_deref() != Some(signed_record(tx)?.as_slice()) {
+        return Err(uncertain("TB1 resend differs from the original signed payment or intent"));
+    }
+    Ok(())
+}
+
 /// Re-carry only the exact signed member of the original group. Recovery
 /// cannot create intents, migrate legacy outboxes, reserve sources or sign.
 pub(in crate::palw_tb1_holder) fn restore_group_member(
@@ -70,6 +81,36 @@ pub(in crate::palw_tb1_holder) fn sign_once(
     payer: &ml_dsa_87::MLDSA87KeyPair,
     reserve_sources: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Transaction> {
+    sign_checked(root, action, binding, legacy_name, legacy_reserved, prepared, payer, || Ok(()), reserve_sources)
+}
+
+/// The caller has already durably reserved the exact binding and inputs.
+/// A read-only check of the selected view may race a new tip. Run it before
+/// creating Intent, so a stale read cannot strand an unsigned reservation.
+/// Never use this path for callbacks which create legacy input locks.
+pub(in crate::palw_tb1_holder) fn sign_reserved(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    legacy_name: &str,
+    prepared: &PreparedFeeCarrier,
+    payer: &ml_dsa_87::MLDSA87KeyPair,
+    check_view: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Transaction> {
+    sign_checked(root, action, binding, legacy_name, false, prepared, payer, check_view, || Ok(()))
+}
+
+pub(super) fn sign_checked(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    legacy_name: &str,
+    legacy_reserved: bool,
+    prepared: &PreparedFeeCarrier,
+    payer: &ml_dsa_87::MLDSA87KeyPair,
+    check_view: impl FnOnce() -> io::Result<()>,
+    reserve_sources: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Transaction> {
     let intent_name = format!("funded-action-{action}.intent");
     let signed_name = format!("funded-action-{action}.signed");
     let expected = digest(binding);
@@ -83,6 +124,7 @@ pub(in crate::palw_tb1_holder) fn sign_once(
         let tx = decode_signed(&signed, prepared)?;
         // Recheck the live source context and restore only reservation records
         // proven by the exact verified Signed bytes. This never invokes sign.
+        check_view()?;
         reserve_sources()?;
         return Ok(tx);
     }
@@ -99,6 +141,7 @@ pub(in crate::palw_tb1_holder) fn sign_once(
         }
         None
     };
+    check_view()?;
     super::super::retain_once(root, &intent_name, &expected)?;
     reserve_sources()?;
     let tx = match restored {
@@ -163,6 +206,20 @@ pub(in crate::palw_tb1_holder) fn group_ready(root: &Path, transactions: &[Trans
     Ok(ready)
 }
 
+/// ROLE selection uses the same Holder root as reserve_funded_send, even
+/// for an additional successor with a separate signing directory. Skip a
+/// throttled candidate without reserving a send or releasing its input.
+pub(super) fn role_candidate(root: &Path, tx: Transaction, now_ms: u64, exhausted: impl FnOnce()) -> io::Result<Option<Transaction>> {
+    match inspect_send(root, &tx, now_ms)?.0 {
+        SendPermit::Ready => Ok(Some(tx)),
+        SendPermit::Backoff => Ok(None),
+        SendPermit::Exhausted => {
+            exhausted();
+            Ok(None)
+        }
+    }
+}
+
 fn inspect_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<(SendPermit, Option<String>)> {
     let bytes = borsh::to_vec(tx)?;
     if bytes.len() > MAX_SIGNED_BYTES - 64 {
@@ -224,6 +281,10 @@ mod tests {
     use kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier;
 
     fn fixture() -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
+        fixture_for_output(0)
+    }
+
+    fn fixture_for_output(index: u32) -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
         let key = ml_dsa_87::generate_key_pair([43; 32]);
         let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
             &kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice()).as_bytes(),
@@ -233,7 +294,7 @@ mod tests {
         let prepared = prepare_holder_carrier(
             &config,
             &key.verification_key,
-            TransactionOutpoint::new(Hash64::from_u64_word(91), 0),
+            TransactionOutpoint::new(Hash64::from_u64_word(91), index),
             &entry,
             b"journal-test".to_vec(),
             1_000_000,
@@ -248,6 +309,12 @@ mod tests {
         let (key, prepared) = fixture();
         let action = Hash64::from_u64_word(1);
         let first = sign_once(dir.path(), action, b"original", "old.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        let binding = Hash64::from_bytes(digest(b"original"));
+        require_original(dir.path(), action, binding, &first).unwrap();
+        assert!(require_original(dir.path(), action, Hash64::default(), &first).is_err());
+        let mut changed = first.clone();
+        changed.inputs[0].signature_script[0] ^= 1;
+        assert!(require_original(dir.path(), action, binding, &changed).is_err());
         let checked = std::cell::Cell::new(false);
         let second = sign_once(dir.path(), action, b"original", "old.borsh", true, &prepared, &key, || {
             checked.set(true);
@@ -307,6 +374,47 @@ mod tests {
     }
 
     #[test]
+    fn stale_reserved_view_retries_before_intent_and_never_replaces_signed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(7);
+        let intent = root.join(format!("funded-action-{action}.intent"));
+        let signed = root.join(format!("funded-action-{action}.signed"));
+        let submit = |live: bool| {
+            sign_reserved(root, action, b"binding", "role.borsh", &prepared, &key, || {
+                if live { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+            })
+        };
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!intent.exists() && !signed.exists() && !root.join("role.borsh").exists());
+        let tx = submit(true).unwrap();
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(borsh::to_vec(&submit(true).unwrap()).unwrap(), borsh::to_vec(&tx).unwrap());
+        assert!(sign_reserved(root, action, b"other", "role.borsh", &prepared, &key, || panic!()).is_err());
+        std::fs::remove_file(signed).unwrap();
+        assert!(submit(true).unwrap_err().to_string().contains("SigningStateUncertain"));
+    }
+
+    #[test]
+    fn stale_ordinary_fee_never_creates_intent_or_locks_a_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(17);
+        let submit = |live: bool| {
+            sign_checked(dir.path(), action, b"binding", "role.borsh", false, &prepared, &key,
+                || if live { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) },
+                || super::super::super::retain_once(dir.path(), "source", b"lock"))
+        };
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        let tx = submit(true).unwrap();
+        assert!(dir.path().join("source").is_file());
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(borsh::to_vec(&tx).unwrap(), borsh::to_vec(&submit(true).unwrap()).unwrap());
+    }
+
+    #[test]
     fn crash_after_intent_stops_without_a_replacement_signature() {
         let dir = tempfile::tempdir().unwrap();
         let (key, prepared) = fixture();
@@ -339,6 +447,40 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn successor_retry_yields_to_independent_role_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let successor = prepared.sign(&key).unwrap();
+        let (key, prepared) = fixture_for_output(1);
+        let other = prepared.sign(&key).unwrap();
+        let reported = std::cell::Cell::new(false);
+        let first_ready = |now| {
+            for tx in [&successor, &other] {
+                if let Some(candidate) = role_candidate(root, tx.clone(), now, || reported.set(true)).unwrap() {
+                    return borsh::to_vec(&candidate).unwrap();
+                }
+            }
+            panic!("independent ROLE carrier never selected")
+        };
+        let original = borsh::to_vec(&successor).unwrap();
+        let independent = borsh::to_vec(&other).unwrap();
+        for now in [10_000, 11_000, 13_000, 17_000, 25_000] {
+            assert_eq!(first_ready(now), original);
+            assert!(!reported.get());
+            assert_eq!(reserve_send(root, &successor, now).unwrap(), SendPermit::Ready);
+            // Only the persisted send rows survive a restart.
+            assert_eq!(first_ready(now - 1), independent);
+            assert_eq!(first_ready(now + 1), independent);
+        }
+        assert_eq!(first_ready(u64::MAX), independent);
+        assert!(reported.get());
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS);
+        assert_eq!(reserve_send(root, &successor, u64::MAX).unwrap(), SendPermit::Exhausted);
+        assert_eq!(reserve_send(root, &other, 25_001).unwrap(), SendPermit::Ready);
     }
 
     #[test]
@@ -386,6 +528,7 @@ mod tests {
         let tx = prepared.sign(&key).unwrap();
         let id = Hash64::from_bytes(digest(&borsh::to_vec(&tx).unwrap()));
         std::fs::write(dir.path().join(format!("funded-send-{id}-1")), 1u64.to_le_bytes()).unwrap();
+        assert!(role_candidate(dir.path(), tx.clone(), 10_000, || panic!("journal gap treated as exhaustion")).is_err());
         assert!(reserve_send(dir.path(), &tx, 10_000).is_err());
     }
 }

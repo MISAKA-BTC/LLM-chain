@@ -1,0 +1,160 @@
+{
+  "accepted": 49,
+  "build": "2f1b3366b87cff4d9ac1cc0004bfe2cff44aad40",
+  "closureChecks": {
+    "blue": 616,
+    "matchingPeers": 8,
+    "selected": {
+      "EXEC": {
+        "block": "8275581bb0fee30b939b4f309cc72ed5728830656c95d30b355ced3f5ec76683de4124fa45f24eda4d4e6617a9c4e39f6d917750a45f76b5379bd612901fde1b",
+        "blue": 551,
+        "daa": 275,
+        "transactionCount": 1
+      },
+      "PANEL": {
+        "block": "02d6b18edd38869d44f770eb10d7e7fa5b0bc7d0a20646f63838c68226df2f7459ab501185aa87c7270753a434162da410f640706257caaede3372685c9ca096",
+        "blue": 568,
+        "daa": 283,
+        "transactionCount": 1
+      }
+    },
+    "tip": "920b40abb69803cd028062baafcc59846653aa82b214367a32022d7eff1657c0478cbc910215af2e45b8cdb717262a75138bced944911d444977a0dfb1647c68"
+  },
+  "consumerCertificatesVerified": false,
+  "countsByBond": {
+    "0": 12,
+    "1": 13,
+    "2": 12,
+    "3": 12
+  },
+  "deferredAndIncludedNext": {
+    "EXEC": 6,
+    "PANEL": 6,
+    "ROLE": 6
+  },
+  "distinctInputs": 49,
+  "feesByBond": {
+    "0": 3456000,
+    "1": 3706000,
+    "2": 3456000,
+    "3": 3456000
+  },
+  "genesis": "105279480a74412878cb034b89e3031e1c55f16ac279b13f0dd4ab28896580691a66263fadfe1663fd66de6dc5fc56fa2c0a2c08971d5755afbb84cf9d5d4941",
+  "handoverVerified": false,
+  "interrupted": true,
+  "joint": {
+    "blue": 524,
+    "jointBlock": "fc75f04c7e07dbc9cc4935bf8ea43f467e58c22569fb6a097f9bf4582177b829db7a29256e704b197649206ac9c8ecb5ab5834d8b9e74372cb3671516acc2db1",
+    "jointPreparationConfirmed": true,
+    "matchingPeers": 8,
+    "selected": "99c60fbb2b476e2c4dd093fea61832dee792c31ce6f3e3b5880886ce4d52ec3fe3ee3022b2afb11e20581fa9739369c2ce93f838db8f654d633ce194517e6d3c",
+    "transactionId": "05c849eddad608cdc7d5b726e27b40437f95f92fdc47708e9019bd9a7904fdfe4c3c4987276a6f8ad7b4b4a66b2230e55798b31d48a0da0af9c241e3f8b151c6"
+  },
+  "network": "devnet-1",
+  "publicFinal": false,
+  "replaySHA256": "6d63ab8bf21c1226b5dfb9bd37b3dcaabec327cec32c66c89e51283c0a8f6679",
+  "roleInputsFromVerifiedReadyChange": 16,
+  "rounds": {
+    "EXEC": {
+      "blue": 523,
+      "carrierBlue": [
+        507,
+        508
+      ],
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "EXEC",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "fd007f35002c5d92d82f7a1c3bf2b19b0dd29a649b34146f1d8f284c50ea02cc382c2605b4c5bea80a2a3eb2a0d6f2fa5d2b8750c4d5ee8dace9b393d4a16de3",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "fc75f04c7e07dbc9cc4935bf8ea43f467e58c22569fb6a097f9bf4582177b829db7a29256e704b197649206ac9c8ecb5ab5834d8b9e74372cb3671516acc2db1",
+      "state": "QuorumMet"
+    },
+    "PANEL": {
+      "blue": 418,
+      "carrierBlue": [
+        402,
+        403
+      ],
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "PANEL",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "263f478deed4c557f3952ec26cda48933461df35d2328b589b55160b58fbaecfc02dad4cba2b91f6855fec40848030b1a9418fa989c510dbf87ac7bbe5b16021",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "56d257eadb90fa8a129702fd3506900163fd9878a730260cc59637265193395b47cbfeaba79de7d31758697f097cacaca31e07f4c3d4d1d284dbb438d05a194e",
+      "state": "QuorumMet"
+    },
+    "ROLE": {
+      "blue": 675,
+      "carrierBlue": [
+        658,
+        659
+      ],
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "ROLE",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "2829795e7f3068a389bc9c8684cafb5d7b1f2ba185769c7f6be18a659f24b2859efba03673083b33fdd4de750ea10f3345bf50f2cd2e68c3ac7a06cde82bc094",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "e823498d9141ca8aaaa36b8fdea14864a1dc255d45489f7cf2a47d68cdcfedd47cbe6882fecccfed4e0ae9324eb6d5e07d69f4aade784f236036945142ccdc69",
+      "state": "QuorumMet"
+    }
+  },
+  "sampleScope": "Generation one readiness and selected funding, interrupted after Blue 309, 401 and 506",
+  "sha256": {
+    "body-402.json": "8afd48138daf9265b3027ea200394afe4d00e7cfd2c23c9b21f8224cef12611f",
+    "body-403.json": "fcc0e8006dcac1341afc3c4b2501fbe0b39eefc19f7a84ceab6f9896db8f7ace",
+    "body-507.json": "37be68f5cf01ce7c1bd119e448ba2676cf41b7597e9f147ac7d2a27c2f31031d",
+    "body-508.json": "5cf64236bb8147152378b1d9659239a2a071191f75d9fe3a842c40b3f0c3dd0e",
+    "body-523.json": "bb7abc1bc0d83ec4a0bb5d5a51a226fc2434c08ce36e4223b1af6ad08a28a8f8",
+    "body-658.json": "422d9b5f643230767bc5a8d2e9f62f948b640ac2405d6627d71bd2309240f0f8",
+    "body-659.json": "de8507391e0898e83da42ad1e56242c73de59aaae084352ee42872684c52fbb6",
+    "isolated-ready-EXEC-523.json": "0d60badfdc417fad6c18994361b115a6671cb3dc4ce2494849319d54a0abd4f8",
+    "isolated-ready-ROLE-675.json": "7ee3a3d62463d78b9b1ae7b27a76feb4b89f2a6713ec6a40d0ab4b5f316f71bc",
+    "joint-pair-524.json": "c6eb3adb1b86fc07abbb17f1d3d934d0aedd5a965ab6d378ec604e609ddbb903",
+    "panel418.json": "55e439ebfb6ec653bdfd3c6b0023300eb7314a537974ba15a4ec75eef410fbc4",
+    "receipts-402.json": "712c0fb5c913556c6c8d211fa03e1d3e1e64515f7127a5c60aff6805da303791",
+    "receipts-403.json": "5146f676e4d8b06e17eb7404607143eb2a6490f1a46ad0cbd3c1c843267df2dd",
+    "receipts-507.json": "68efe3027401bd399061add20eda08c6ac5a0f8932b6771cbbdcb53772e01c5e",
+    "receipts-508.json": "8965c8e1912d15b62acf2458258ba35bd0be17176e131b53679fb9e58f245c5f",
+    "receipts-523.json": "07feea0dafe0a32c4b4b86bd88a1676aee0679545c84dd46f96c2f30c75df9bc",
+    "receipts-658.json": "c8762c3ceece9952f4def24aba9c36e7629f7cb40383984525bfcdbb9b2d42a3",
+    "receipts-659.json": "94ddb55ae108732ee1cc876ce90b0dab370d0cfe79c18da483fa14a4da4ad888"
+  },
+  "totalFeesSompi": 14074000,
+  "unattended": false
+}

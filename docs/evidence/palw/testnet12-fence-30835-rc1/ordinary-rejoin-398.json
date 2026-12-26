@@ -1,0 +1,64 @@
+{
+  "view": {
+    "checkpoint": {
+      "block": "896217dc337f00aa8684ad57e9c3e4974bfeb95db7a7ae55777e48e7b13be73b9fbd2d3d928ec9a39534400b0ce3f36cb51cd307e4ad728551e6936bfed89715",
+      "parent": "044f1490867f0538b0779c19323704f40db0c10c130d06c501263fabd1b52b92c0d07d5b7cc6e50cea425a1493f4226a4d6cac749e84b00b51c752d7822a7511",
+      "daa": 32077,
+      "blue": 130897,
+      "palwCommitment": "27b1be814fa8edb743633955e9675a2f4f3bbba62e72fedfb734de7ccb23cd9db1a5af15be794480292d692850dd545a43fd0ab2b0ddccd652ee6a97e0adeccb",
+      "utxoCommitment": "b796a5108816c0d9e3ba17a85b26b32669b491013b48cfd5170892bddb1c0f7f92b2121e0d8ad1a66cb76783baa70e32bc4ec607bdf699b780061cb41df1b870"
+    },
+    "virtual": 32077,
+    "parents": [
+      "896217dc337f00aa8684ad57e9c3e4974bfeb95db7a7ae55777e48e7b13be73b9fbd2d3d928ec9a39534400b0ce3f36cb51cd307e4ad728551e6936bfed89715",
+      "ccfa0bc6504610c95ae92d0ad8d74d63e0f2dd6c732c9c4e5bab4336ad7472ea4c8004b278e6369fedc4b6b32e5709d7c76e7a1d480d4e417a675740e3ce30ec"
+    ],
+    "balances": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+    "path": {
+      "edges": 4,
+      "pathSha256": "2498cb0b3f423f91126bdd1a93621898de6de08125ecc16908d0a3e9c4e2ef76"
+    },
+    "headers": [
+      {
+        "block": "fcbe9d75d28e723e0d5ae79666718fd53aca1a7ef1274afbeabe0387393fd3f2d4a27f038f50f5a588eecff8033f98d739c8e619e55b8ec9d37798b82b53e694",
+        "selected": false
+      },
+      {
+        "block": "1d7fbbaeed91a875eb0f321cdff5b68f05a047970e4fd26b20627c36529bb81931895383495e19c8100051e9ed6d9ebb18934337ac68f6ef138a3cf9fbd40aca",
+        "selected": true
+      },
+      {
+        "block": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+        "selected": true
+      }
+    ]
+  },
+  "readers": {
+    "misaka-t12-node0.service": {
+      "peerSha256": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34",
+      "importEpoch": 0
+    },
+    "misaka-t12-seat7.service": {
+      "peerSha256": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7",
+      "importEpoch": 0
+    },
+    "misaka-t12-seat5.service": {
+      "peerSha256": "4c32d7c4c6ba1fd5fdb2eba23d97d901903efc6fe26392d979ab9018330237ef",
+      "importEpoch": 0
+    },
+    "kaspad-t12.service": {
+      "peerSha256": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108",
+      "importEpoch": 0
+    }
+  },
+  "observations": [
+    1797608383523655000,
+    1797608410923494000
+  ],
+  "cliSha256": "416a4be64417d1e5e86246a58eda980643981a68f1a865c462c3ee27f977b1d0",
+  "restart": "misaka-t12-seat5.service",
+  "headersProcessed": 599,
+  "bodiesProcessed": 597,
+  "source": "7ad4e4638",
+  "candidateDeployed": false
+}

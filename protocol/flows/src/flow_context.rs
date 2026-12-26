@@ -915,6 +915,8 @@ pub struct FlowContextInner {
 /// fact where a program can read it without a log on the same host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PalwNodeRuntimeV1 {
+    // Local scheduling only. RPC exposes the existing hold, never the monotonic clock.
+    base_cadence: Option<(Instant, Duration, u64)>,
     /// `off` (no producer), `disabled`, `syncing`, `holding`, `drawing`, `stopped`.
     pub producer_state: &'static str,
     /// The hold's or the refusal's sentence, as the producer logs it; empty while drawing.
@@ -1003,6 +1005,28 @@ pub struct PalwLocalPanelClassV1 {
 }
 
 impl PalwNodeRuntimeV1 {
+    /// Record in the same runtime write as the successful G14 BASE submission.
+    pub fn begin_base_cadence(&mut self, submitted: Instant, interval: Duration) {
+        self.base_cadence = Some((submitted, interval, self.last_block_unix));
+    }
+
+    /// A model or funding hold may be visited before the producer checks its
+    /// cadence. A source request cannot unblock that clock. Keep the actual
+    /// hold intact so it becomes visible again at the original boundary.
+    fn producer_snapshot(mut self, now: Instant) -> Self {
+        if let Some((start, interval, since)) = self.base_cadence
+            && matches!(self.producer_state, "drawing" | "holding")
+        {
+            let wait = interval.saturating_sub(now.saturating_duration_since(start));
+            if !wait.is_zero() {
+                self.producer_state = "holding";
+                self.producer_reason = format!("G14 BASE cadence: next attempt submission in {} ms", wait.as_millis().max(1));
+                self.producer_since_unix = since;
+            }
+        }
+        self
+    }
+
     /// Move the producer to `state` for `reason`, stamping the time only when either changes, so
     /// `producer_since_unix` says how long it has been in the state it is in.
     pub fn set_producer(&mut self, state: &'static str, reason: &str) {
@@ -1010,6 +1034,45 @@ impl PalwNodeRuntimeV1 {
             self.producer_state = state;
             self.producer_reason = reason.to_string();
             self.producer_since_unix = unix_now_secs();
+        }
+    }
+}
+
+#[cfg(test)]
+mod base_cadence_tests {
+    use super::{Duration, Instant, PalwNodeRuntimeV1};
+
+    #[test]
+    fn base_cadence_survives_intervening_holds_until_the_exact_boundary() {
+        let start = Instant::now();
+        let interval = Duration::from_secs(120);
+        let mut runtime = PalwNodeRuntimeV1::default();
+        runtime.set_producer("drawing", "");
+        assert_eq!(runtime.clone().producer_snapshot(start), runtime);
+        runtime.last_block_unix = 1000;
+        runtime.begin_base_cadence(start, interval);
+        let immediate = runtime.clone().producer_snapshot(start);
+        assert_eq!(immediate.producer_state, "holding");
+        assert_eq!(immediate.producer_since_unix, 1000);
+        runtime.set_producer("holding", "model block opportunity unavailable");
+        for ms in [87822, 89383, 89934, 119999] {
+            let observed = runtime.clone().producer_snapshot(start + Duration::from_millis(ms));
+            assert_eq!(observed.producer_state, "holding");
+            assert!(observed.producer_reason.starts_with("G14 BASE cadence:"));
+        }
+        assert_eq!(runtime.clone().producer_snapshot(start + interval), runtime);
+        runtime.set_producer("drawing", "");
+        assert_eq!(runtime.clone().producer_snapshot(start + interval), runtime);
+    }
+
+    #[test]
+    fn cadence_does_not_relabel_an_unavailable_producer() {
+        let mut runtime = PalwNodeRuntimeV1::default();
+        let start = Instant::now();
+        runtime.begin_base_cadence(start, Duration::from_secs(120));
+        for state in ["disabled", "off", "syncing", "stopped"] {
+            runtime.set_producer(state, "unavailable");
+            assert_eq!(runtime.clone().producer_snapshot(start), runtime);
         }
     }
 }
@@ -2152,6 +2215,18 @@ impl FlowContext {
 
     /// Adds the rpc-submitted block to the DAG and propagates it to peers.
     pub async fn submit_rpc_block(&self, consensus: &ConsensusProxy, block: Block) -> Result<(), ProtocolError> {
+        self.submit_rpc_block_if_current(consensus, block, |_| true).await.map(|_| ())
+    }
+
+    /// Locally generated blocks can lose their parent while re-deriving transaction
+    /// IDs. A false result means we never enqueued validation or announced this block.
+    /// This local policy does not restrict peer blocks or generic RPC submission.
+    pub async fn submit_rpc_block_if_current(
+        &self,
+        consensus: &ConsensusProxy,
+        block: Block,
+        current: impl FnOnce(&Block) -> bool + Send,
+    ) -> Result<bool, ProtocolError> {
         if block.transactions.is_empty() {
             return Err(RuleError::NoTransactions)?;
         }
@@ -2178,6 +2253,10 @@ impl FlowContext {
                 hash, stale_ids
             );
         }
+        let heartbeat_trace = crate::heartbeat_trace::Trace::begin(consensus, &block);
+        if !current(&block) {
+            return Ok(false);
+        }
         let BlockValidationFutures { block_task, virtual_state_task } = consensus.validate_and_insert_block(block.clone());
         if let Err(err) = block_task.await {
             warn!("Validation failed for block {}: {}", hash, err);
@@ -2186,14 +2265,18 @@ impl FlowContext {
         // Broadcast as soon as the block has been validated and inserted into the DAG — a round
         // block only if it is the first this node holds for its permit (ADR-0125 §7.3), a
         // heartbeat only if it is the first for its slot (H2).
-        if self.palw_lane_relay_admits(consensus, &block).await {
+        let broadcast = self.palw_lane_relay_admits(consensus, &block).await;
+        if broadcast {
             self.hub.broadcast(make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(hash.into()) }), None).await;
         }
 
+        if let Some(trace) = heartbeat_trace {
+            trace.finish("submit", broadcast, consensus);
+        }
         self.on_new_block(consensus, Default::default(), block, virtual_state_task).await?;
         self.log_block_event(BlockLogEvent::Submit(hash));
 
-        Ok(())
+        Ok(true)
     }
 
     pub fn log_block_event(&self, event: BlockLogEvent) {
@@ -2253,6 +2336,7 @@ impl FlowContext {
                     warn!("block {} awaits own native context; mempool post-processing deferred: {unavailable}", block.hash());
                     continue;
                 }
+                Ok(_) => crate::heartbeat_trace::virtual_complete(consensus, &block),
                 _ => {}
             }
             if let Ok(txs) = self
@@ -2487,7 +2571,8 @@ impl FlowContext {
 
     /// This node's PALW runtime, as `getPalwNodeStatus` serves it (ADR-0122 §6.5).
     pub fn palw_runtime(&self) -> PalwNodeRuntimeV1 {
-        self.palw_runtime.read().clone()
+        let runtime = self.palw_runtime.read().clone();
+        runtime.producer_snapshot(Instant::now())
     }
 
     /// Change the runtime record. The producer and the panel are its only writers.

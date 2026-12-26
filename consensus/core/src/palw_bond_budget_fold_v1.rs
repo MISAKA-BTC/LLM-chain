@@ -93,6 +93,39 @@ impl PalwBudgetGrowthV1 {
 }
 
 impl PalwChainStateV2 {
+    /// **ADR-0177 (2026-10-14): claim-bound verifier capital per bond and model** — every live Panel duty's seat exposure, attributed to
+    /// the model its claim reserved against (claims without a budget model count nowhere). A waiting bond, a registration, an AMM /
+    /// Position or an unpaid reward is never here: only collateral a seat has actually bound to a live claim.
+    ///
+    /// **ADR-0177 C5 (user decision 2026-10-15):** only capital with a defined verification liability, hold period and slashable scope
+    /// counts ([`crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1`]): a seat's exposure while its claim is live (not
+    /// terminal). Capital merely bonded for Panel=0 / OPV has no source here and counts 0 until OPV's verifier-liability accounting
+    /// exists ([`crate::palw_bond_budget_v1::PALW_OPV_VERIFIER_LIABILITY_ACCOUNTING_DEFINED_V1`]).
+    pub(crate) fn bond_budget_verifier_capital_v1(&self) -> BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> {
+        let mut out: BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> = BTreeMap::new();
+        let Some(budget) = self.bond_budget.as_ref() else { return out };
+        for (claim_id, duty) in self.panel_duties.iter() {
+            let Some((model, _)) = budget.claim_row(claim_id).and_then(|row| row.model) else { continue };
+            let claim_live = self.claims.get(claim_id).is_some_and(|claim| !claim.phase.is_terminal());
+            let counted = crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1(
+                crate::palw_bond_budget_v1::PalwVerifierCapitalSourceV1::PanelSeatExposure {
+                    exposure: duty.seat_exposure,
+                    claim_live,
+                },
+            );
+            if counted == 0 {
+                continue;
+            }
+            let amount = u64::try_from(counted).unwrap_or(u64::MAX);
+            for seat in duty.seats.keys() {
+                let entry = out.entry(*seat).or_default().entry(model).or_default();
+                *entry = entry.saturating_add(amount);
+            }
+        }
+        out
+    }
+
+
     /// UTXO validation and producer preflight use the same first-fence legacy
     /// seeds and clock release as the native fold, before any fee is collected.
     /// Only a dormant budget returns `Ok(None)`.
@@ -348,6 +381,8 @@ pub(super) struct PalwBudgetPlanV1 {
     consume_blocks_now: u64,
     /// ユーザー方針 2026-10-15: the claim's verification mode (Panel=1 day view / Panel=0), fixed at acceptance.
     mode: PalwHoldModeV1,
+    first_lead: Option<first_lead::Plan>,
+    ordinary_first: Option<first_lead::Plan>,
     /// Local planning choice only, not a row/wire change. Native fixed block
     /// rewards have reduction_allowed=false under the adopted formula.
     native_unreduced_reward: bool,
@@ -1054,12 +1089,23 @@ impl TransitionBuilder<'_> {
                 &empty
             }
         };
-        let reservation = if native_unreduced_reward {
+        let candidate = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
+            .map(|m| first_lead::selected_plan(self.params, &self.state, budget, ctx.daa_score, m))
+            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
+        let first_lead = candidate.filter(|p| p.matches(budget, ctx.daa_score, ask));
+        let reservation = if first_lead.is_some() {
+            // A dedicated grant was reserved at allocation activation. The
+            // producer must still pass every bond, liability and hold check.
+            budget.preview_claim_moded_v1(&mirror.policy, capital, bond, None, ask, mode)
+        } else if native_unreduced_reward {
             budget.preview_native_mining_unreduced_v39(&mirror.policy, capital, bond, model, ask, mode)
         } else {
             budget.preview_claim_for_origin_moded_v1(&mirror.policy, capital, bond, model, ask, origin, mode)
         }
         .map_err(|why| budget_refused(bond, why))?;
+        if first_lead.is_some_and(|p| p.reward_sompi != reservation.reward_sompi) {
+            return Err(budget_refused(bond, PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward }));
+        }
         if consume_blocks_now > reservation.block_units {
             return Err(budget_refused(bond, PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::BlockUnits }));
         }
@@ -1067,11 +1113,14 @@ impl TransitionBuilder<'_> {
         // lead's acceptance counted). Refused, never clipped: a block opportunity is a whole block.
         if let (Some(m), Some(alloc)) = (model, mirror.allocation_at(ctx.daa_score))
             && origin != PalwBudgetOriginV1::Rider
+            && first_lead.is_none()
             && budget.model_block_room_v1(alloc, &m, ctx.daa_score).is_some_and(|room| reservation.block_units > room)
         {
             return Err(budget_refused(bond, PalwBudgetRefusalV1::ModelBlockOpportunity));
         }
         Ok(Some(PalwBudgetPlanV1 {
+            first_lead,
+            ordinary_first: candidate.filter(|_| first_lead.is_none()),
             policy: mirror.policy,
             capital,
             bond,
@@ -1115,7 +1164,9 @@ impl TransitionBuilder<'_> {
             .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| {
                 // Allocation bootstrap (option (b)): an empty allocation reserves no block opportunity either.
                 let bootstrapping = budget.allocation_bootstrapping_v1();
-                let reserved = if plan.native_unreduced_reward {
+                let reserved = if let Some(first) = plan.first_lead {
+                    first.transfer(budget, &plan.policy, plan.capital, claim_id, bond, plan.accepted_daa, plan.ask, plan.mode, j)?
+                } else if plan.native_unreduced_reward {
                     budget.reserve_native_mining_unreduced_v39(
                         &plan.policy,
                         plan.capital,
@@ -1146,9 +1197,13 @@ impl TransitionBuilder<'_> {
                 if let Some(m) = plan.model
                     && plan.origin != PalwBudgetOriginV1::Rider
                     && block_opportunity
+                    && plan.first_lead.is_none()
                     && !bootstrapping
                 {
                     budget.reserve_model_blocks_v1(&m, reserved.block_units, j);
+                }
+                if let Some(first) = plan.ordinary_first {
+                    first.record_ordinary(budget, j);
                 }
                 if plan.consume_blocks_now > 0 {
                     budget
@@ -2494,10 +2549,16 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
     builder.rearm_material_retirements_v1(now)?;
     if let (Some(policy), Some(epoch)) = (mirror.allocation_at(now).cloned(), mirror.allocation_epoch_at(now)) {
         let rolled = builder.state.bond_budget.as_ref().and_then(|b| b.header.allocation).is_some_and(|a| a.index >= epoch);
+        let pending = if let Some(fence) = builder.params.first_lead_testnet12.filter(|_| !rolled && now >= first_lead::t12::FROM) {
+            let prior = builder.state.bond_budget.as_ref().ok_or(PalwStateV2Error::InvalidParams("missing budget"))?;
+            Some(first_lead::t12::migration(&builder.state, prior, &mirror, epoch, fence).map_err(PalwStateV2Error::InvalidParams)?)
+        } else {
+            None
+        };
         if !rolled {
             // ADR-0177 as decided 2026-10-14 (a V3 policy): the 30-day average of miner + claim-bound verifier capital.
             let verifier = if policy.average.is_some_and(|a| a.verifier_capital) {
-                builder.bond_budget_verifier_capital_v1()
+                builder.state.bond_budget_verifier_capital_v1()
             } else {
                 BTreeMap::new()
             };
@@ -2566,6 +2627,30 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
+        if let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && now >= f.activation_daa) {
+            let price = builder.params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC policy"))?.lead_reward;
+            let cut = builder.extras.current_protocol_cut;
+            let n = builder.state.bond_budget.as_ref()
+                .filter(|b| crate::palw_bond_budget_v1::first_exec::needs_census(b))
+                .map_or(0, |b| b.claims.len());
+            // The seven migration rows, the pool and the epoch refund counter
+            // may all be new. Proposal pairs are already counted in model_rows.
+            let growth = PalwBudgetGrowthV1::rows(model_rows.saturating_add(n).saturating_add(9));
+            builder.bond_budget_op(growth, |book, state, j| {
+                crate::palw_bond_budget_v1::first_exec::tick(book, state, &mirror, fence, price, now, cut, carve, j)
+            })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
+                .map_err(PalwStateV2Error::InvalidParams)?;
+        }
+        let rule = builder.state.bond_budget.as_ref()
+            .map(|book| first_lead::approved_rule(builder.params, &builder.state, book, now, pending.as_ref()))
+            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
+        if let Some(rule) = rule {
+            let cut = builder.extras.current_protocol_cut;
+            builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows.saturating_add(rule.plans.len()).saturating_add(1)), |budget, state, j| {
+                rule.apply(budget, &mirror, now, |m| state.model_mining_authorized_at_cut(m, now, cut), j)
+            })?.ok_or(PalwStateV2Error::InvalidParams("missing first Lead budget"))?
+                .map_err(PalwStateV2Error::InvalidParams)?;
+        }
     }
     // RFC07 R7-ECON (`palw_model_verification_gate_v1`, round 3): the closed epochs' OPVB contexts frozen, locked beacons' tallies
     // opened, decided tallies taken and deferred Final rewards released or withheld — after the roll, before the sweeps that Final
@@ -2623,38 +2708,6 @@ impl TransitionBuilder<'_> {
     /// **RFC-0015 §8.3 (lead default 2026-10-15, pending user review): no Panel-free claim is admitted unbudgeted.** `true` wherever
     /// the network declares the OPV policy (`palw_panel_free_v1`; the processor sets `budget_required` on every such network,
     /// calibration and test-armed worlds included — validate what ships).
-    /// **ADR-0177 (2026-10-14): claim-bound verifier capital per bond and model** — every live Panel duty's seat exposure, attributed to
-    /// the model its claim reserved against (claims without a budget model count nowhere). A waiting bond, a registration, an AMM /
-    /// Position or an unpaid reward is never here: only collateral a seat has actually bound to a live claim.
-    ///
-    /// **ADR-0177 C5 (user decision 2026-10-15):** only capital with a defined verification liability, hold period and slashable scope
-    /// counts ([`crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1`]): a seat's exposure while its claim is live (not
-    /// terminal). Capital merely bonded for Panel=0 / OPV has no source here and counts 0 until OPV's verifier-liability accounting
-    /// exists ([`crate::palw_bond_budget_v1::PALW_OPV_VERIFIER_LIABILITY_ACCOUNTING_DEFINED_V1`]).
-    pub(super) fn bond_budget_verifier_capital_v1(&self) -> BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> {
-        let mut out: BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> = BTreeMap::new();
-        let Some(budget) = self.state.bond_budget.as_ref() else { return out };
-        for (claim_id, duty) in self.state.panel_duties.iter() {
-            let Some((model, _)) = budget.claim_row(claim_id).and_then(|row| row.model) else { continue };
-            let claim_live = self.state.claims.get(claim_id).is_some_and(|claim| !claim.phase.is_terminal());
-            let counted = crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1(
-                crate::palw_bond_budget_v1::PalwVerifierCapitalSourceV1::PanelSeatExposure {
-                    exposure: duty.seat_exposure,
-                    claim_live,
-                },
-            );
-            if counted == 0 {
-                continue;
-            }
-            let amount = u64::try_from(counted).unwrap_or(u64::MAX);
-            for seat in duty.seats.keys() {
-                let entry = out.entry(*seat).or_default().entry(model).or_default();
-                *entry = entry.saturating_add(amount);
-            }
-        }
-        out
-    }
-
     /// **A V2 claim's liability collateral for the budget** (PESG §6 `K`): `claim.reserved` (its weight term) below
     /// `palw_bond_formula_v2`; past it the formula's whole decomposed reservation — weight + right + collectable-loss top-up +
     /// court/DA/retention + a free prompt's priced receipt rights ([`crate::palw_state_v2::palw_claim_bond_reservation_v1`], the V2

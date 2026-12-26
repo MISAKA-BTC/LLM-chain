@@ -8,6 +8,16 @@
 
 現行の初回署名資料は `tb1_common_recovery_request.py` の TB1HCR01 経路で作成する。後継4席の公開鍵を固定し、旧4席のうち3席以上が同一計画を認証する。[初回復旧手順](../../docs/rfc/0006-tb1-randomness-and-release.md)
 
+### 通常版Testnet12の交代に必要なブロック
+
+初回と後継の各ROLE締切から、次の最初のVSS位置までの余裕を別々に検査する。通常ノードが短時間freeze・batch・ROLE公開を順に処理し、鍵登録と世代切替に通常CLIを使う場合、最短でも16 Blueが必要。新しい公開用資料の出力時と未署名の運用検査でこの下限を確認する。合意処理だけの下限14 Blueは、既存資料の読取検査用に維持する。
+
+1. ROLE締切の後、確認3区間とfreeze、batch、公開の各1区間が必要。
+2. 役務割当の公開後、次の選択ヘッダーがその状態を認証する。そこから `bind-tb1-keys` で4件を別の子に収録し、前任の証明書をさらに次の子に収録する。ネイティブの投票と照会は4件目の収録先端で可能。証明書の収録は元のROLE期限未満に限る。
+3. 証明書を読める選択ヘッダーが出てから `fund-tb1-epoch-start` を実行し、その子以降で切り替える。前任の全公開期限、役務開始、最初のVSS位置までの2 Blue以上の余裕を満たすこと。
+
+この下限は署名収集、混雑、Blueの飛び越し、DAA待ちや追加の状態照会を含まない。全段階をCLIで搬送する場合、batch作成前にもfreezeを含む状態を確認する必要がある。既に署名した日程を付け替えない。
+
 ### 後継公開鍵の照合
 
 各候補席が `misaka mining prepare-tb1-keys --existing-only --custody "$CUSTODY"` で公開資料を取り出し、集約者は operator 順の4席（各行に `operator`、`transactionId`、`index` を持つJSON配列）と同順の公開資料を照合する。
@@ -172,6 +182,14 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 初回ROLE freezeをこのworkerに搬送させる場合は、初回再始動の署名資料で確認済みの CommonRoleTerms をBorsh形式で `initial-role-terms.borsh` に配置する。後続世代では正規の前任freeze・handoverから導出する。
 
 初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。
+
+### 通常Testnet12の常駐処理による後継鍵登録と世代開始（第2回候補・未配備）
+
+通常版では `resident-duty-key-policy-v1.json` の terms.version 3 に所有者と運用者がそれぞれ署名する。genesis、設定ID、日程ID、初期割当と認証ID、通常版の容量設定、世代数・件数・担保拘束額・期間の上限を照合する。既存の所有者鍵・運用鍵・3通信鍵・保存鍵は各保管先で照合する。署名済みの委任や鍵を他の機器へ移さない。
+
+`common-fees.json` の対象行は assignment に上記の委任ID、packet に `resident-role-publication-v1.packet`、outpoint に `ordinary-policy` を指定する。支払者がこの計画に署名した `autonomous-operation-policy-v1.json` の有効期間と新規受付期間の重なりが必要。隔離v7の世代別入力は使用しない。管理対象アーカイブの受付停止中は署名予定が残っていても新しい鍵登録は進めない。保存済みの署名は原期限・選択状態を再照合する。
+
+前任の3用途の公開期限がすべて過ぎてから、後継の選出済み所有者に対応するworkerだけが、認証済みの世代開始取引を通常の支払い経路へ渡す。前任割当の `epoch-start.packet` に個別の手数料行があればそちらを使う。個別指定、常駐処理のどちらでも[公開網での世代開始確認](../../docs/maintenance/testnet12-palw-sessions-1218.md#incoming494)を別途記録する。
 
 ### 隔離v7の通常holderによる有限の世代継続
 

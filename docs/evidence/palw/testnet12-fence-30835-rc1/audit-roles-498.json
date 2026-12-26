@@ -1,0 +1,100 @@
+{
+  "activeOperators": 8,
+  "activeServices": 4,
+  "block": "905b026e67d1260064f7ba0188e7c1560b61126fc45ac66969a02f31c89519bb32170a6fc467e2a29c5ce2afcb6296c61b1b4e192be19ede43e1624f32de250d",
+  "checkedFiles": 8,
+  "claims": 15,
+  "commonCandidates": 5,
+  "configuredBonds": 3,
+  "configuredEligibleCarriers": 0,
+  "daa": 32169,
+  "deployedBinarySha256": "9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9",
+  "deployedCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "files": {
+    "details.json": "4e0ce4398703fa5ed4c888517bc40ce988703ce13b608ae34ea5e53df0696653",
+    "duty.json": "9d98e64c0081d279cc6b30ecb0ec6c4940c018d35c4f1c3c460230df321cb0df",
+    "end.json": "8880819608fbc58dda2fd5d3337755efeb1a4ced1b1e93e0dca6cdd8eabce5d5",
+    "headers-0.json": "54834a0ff823aaebbd906f8337f547210aa0a030193414d7b414130809f0fd04",
+    "headers-1.json": "54834a0ff823aaebbd906f8337f547210aa0a030193414d7b414130809f0fd04",
+    "headers-2.json": "54834a0ff823aaebbd906f8337f547210aa0a030193414d7b414130809f0fd04",
+    "headers-3.json": "54834a0ff823aaebbd906f8337f547210aa0a030193414d7b414130809f0fd04",
+    "matched.json": "79887f8b04dd403929eb6c02024a981a6e67cc7464b51b1e876e7cbacc9b3d58",
+    "repeat.json": "25cb32a8abf6163ae2a04ac78eb87f2a1085ac6b6ea29c0ce70d67c5695ebc6f",
+    "result.json": "e5d9dcb3f3bed07cad8e0393d025003dab555326cc19048ae7ae38cf69ebb5e9"
+  },
+  "independentCustodyVerified": false,
+  "inputs": {
+    "acceptanceOffsets": [
+      {
+        "blue": 0,
+        "count": 9,
+        "daa": 0
+      },
+      {
+        "blue": 2,
+        "count": 2,
+        "daa": 0
+      },
+      {
+        "blue": 2,
+        "count": 4,
+        "daa": 1
+      }
+    ],
+    "artifact": "bcf2d9eb7357bd6c267df2df6588393ca71c67d7c802903ca7031948303c793dcb78bfe26488f52d0393be08e0cc0777b080e2dce9355d3576036b734545b8df",
+    "detailBlock": "905b026e67d1260064f7ba0188e7c1560b61126fc45ac66969a02f31c89519bb32170a6fc467e2a29c5ce2afcb6296c61b1b4e192be19ede43e1624f32de250d",
+    "detailDaa": 32169,
+    "distinctBaseAnchors": 15,
+    "distinctHeaders": 15,
+    "panelSeats": {
+      "0": 7,
+      "7": 8
+    },
+    "replayVerified": false
+  },
+  "matchesOnActiveUnassignedNodes": 0,
+  "mismatches": 1,
+  "network": "testnet-12",
+  "peers": 4,
+  "previousReplay": "base-replay-369.json",
+  "previousReplaySha256": "0301a8a7bec09a5e829ee75427c66a5a02ec1c5b75a851574e595441bcea1db2",
+  "priorCohort": "mad2-pair-replay-495.json",
+  "scope": "Four matched service invocations before and after RPC reads. Two host-local ownership comparisons with registered public keys after the service observation. No secret exported. No assignment, independent service, replay by an additional operator, fee or new receipt established.",
+  "signed": false,
+  "sourceHeadersPerPeer": 15,
+  "timeJST": "2026-12-19T05:12:00.236095",
+  "worker": {
+    "deployed": false,
+    "files": {
+      "libkaspad_lib.rmeta": "954c0bd346e491b8911d9395ef31412aa9280d55622a0eb63541876707fd3327",
+      "libmisaka_palw_remote.rmeta": "26727ecb07c9e7741330df36602bec4ed7aca476ef4f700b21b287a70091b582",
+      "node.cmd.json": "84cdef9b1ba60fbd3160d5480ab765b05ce7410214a9d45dbd8bdbc9b748eb4b",
+      "probe-535e3c74f3d02b93a5a39ad6084dbaa71636813b.log": "faefa9b161ad80141182f94de4a2d62d951e973674c14a87762ce321cbf7be68",
+      "remote.cmd.json": "cb2c1ee49cc7867dfb79656676c67792161384e0c15d8b67738985538673faae",
+      "selected": "673a4c1ffb41822fc4ff86b7d3070583d292bf55dc50c334b92782ec02aae9ba",
+      "selected.rs": "9a0b891b7b2dd8c23079b923e1dca74d800f6fbba4979d8493836fa5aaa22c13",
+      "test.log": "401ba3e4d97fceb244c5e1f76dd69b2fde8a0cb2304121dd7fca092ccc8a4570",
+      "test.py": "df672b35e9a157e0da6e5e980e75cc6c94040c67472ce70aed5b7d08ad10f883",
+      "together.py": "6edeb4bafbac5a4a7e5a8da86c339c6121bd0459471d8d692bafd8c5fa2343db",
+      "type.log": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c"
+    },
+    "linuxBuilt": false,
+    "macTypecheck": [
+      "misaka-palw-remote",
+      "kaspad_lib default evm"
+    ],
+    "scope": "Direct rustc with cached dependencies. Tests cover the actual view, candidate book and entry filters with a placeholder replay executor. The async carrier and real mempool path were type-checked only.",
+    "sourceCommit": "535e3c74f3d02b93a5a39ad6084dbaa71636813b",
+    "testCases": [
+      "audit_duty::tests::a_candidate_past_two_turns_is_starved",
+      "audit_duty::tests::a_receipt_requires_the_right_root_and_remaining_turn",
+      "audit_duty::tests::an_unjudged_candidate_is_retried_and_a_judged_one_is_not",
+      "audit_duty::tests::one_settled_claim_rejects_the_batch_but_preserves_other_work",
+      "audit_duty::tests::same_claim_id_and_execution_root_do_not_retain_a_changed_job",
+      "audit_duty::tests::the_book_batches_owed_receipts_and_forgets_what_left",
+      "audit_duty::tests::the_pool_audits_k_aud_at_once_and_one_more_a_turn",
+      "audit_view::tests::changed_publication_during_candidate_read_is_not_cached",
+      "audit_view::tests::fee_wait_cannot_cross_a_same_daa_reorg_or_an_import"
+    ]
+  }
+}

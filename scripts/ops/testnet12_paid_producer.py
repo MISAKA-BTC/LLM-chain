@@ -1,4 +1,4 @@
-"""Read-only ordinary testnet-12 135M observations. No role assignment or spending."""
+"""Read-only pre-enrollment testnet-12 SmolLM2 observations. No role assignment or spending."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -10,29 +10,60 @@ from testnet12_mad2_capacity import amount, inventory, point, reference
 from testnet12_mad2_funding import service_points
 from testnet12_public_fence_observe import admission_read, candidate_summary
 from testnet12_public_fence_preflight import IDENTITY, OLD_CUT, digest64, require, uint, unique_object
-from testnet12_registrant_observation import digest
+from testnet12_registrant_observation import REFERENCE, digest
+from smol_admission_carriers import CLASS, CONTAINER, INVENTORY, REGISTRANT_BOND
+from testnet12_mad2_reservation import BINDING
+
+SMALL = "SmolLM2-135M"
+LARGE = "SmolLM2-1.7B-Instruct"
 
 
-def _pin(peer):
+def producer_reference(label):
+    if label == SMALL:
+        return reference()
+    require(label == LARGE, "unsupported producer reference")
+    item, = (r for r in json.loads(REFERENCE.read_bytes(), object_pairs_hook=unique_object)["classes"]
+             if r["label"] == label)
+    # The registry snapshot predates the public 1.7B container binding.
+    evidence = REFERENCE.parent.parent/"testnet12-fence-30835-rc1"/"mad2-seats-binding-321.json"
+    receipt = json.loads(evidence.read_bytes(), object_pairs_hook=unique_object)["bindingReceipt"]
+    transition = receipt["bindingTransition"]
+    require(item["classId"] == CLASS == receipt["model"] and item["artifactRoot"] == INVENTORY
+            and item["containerBinding"] is None and receipt["transactionId"] == BINDING
+            and receipt["container"] == CONTAINER and transition["uniqueBindingOrigin"] is True
+            and transition["boundDaa"] == receipt["acceptingDaa"] == 31891, "different public binding")
+    return dict(item, containerBinding=dict(containerRoot=CONTAINER, boundDaa=receipt["acceptingDaa"]))
+
+
+def _virtual_parents(sink, parents):
+    # A merge can change the candidate while the selected sink stays put.
+    require(isinstance(parents, list) and sink in parents and all(map(digest64, parents))
+            and len(set(parents)) == len(parents), "invalid virtual parent set")
+    return sorted(parents)
+
+
+def _pin(peer, profile=IDENTITY):
     who = identity(peer)
-    require(all(who[k] == v for k, v in IDENTITY.items()), "different network profile")
+    require(all(who[k] == v for k, v in profile.items()), "different network profile")
+    require(uint(who["importEpoch"]), "invalid import epoch")
     dag = peer.call("getBlockDagInfo")
+    parents = _virtual_parents(dag["sink"], dag.get("virtualParentHashes"))
     cp = selected(peer, dag["sink"])
     score = dag["virtualDaaScore"]
     require(dag["network"] == "testnet-12" and uint(score) and score >= cp["daa"], "wrong virtual point")
-    return who, dict(cp, virtualDaa=score, nowDaa=max(score, cp["daa"]+1)), dag["virtualParentHashes"]
+    return who, dict(cp, virtualDaa=score, nowDaa=max(score, cp["daa"]+1)), parents
 
 
 def _view(peer, name, key):
     reply = peer.call("getPalwFenceSchedule", dict(view=name, key=key))
     require(reply["available"] is reply["found"] is True, "missing capital view")
     row = json.loads(reply["viewJson"], object_pairs_hook=unique_object)
-    require(uint(reply["nowDaa"]) and reply["nowDaa"] == row["nowDaa"], "changed capital clock")
+    require(uint(reply["nowDaa"]) and uint(row["nowDaa"]) and reply["nowDaa"] == row["nowDaa"], "changed capital clock")
     return row
 
 
-def sample(peer):
-    ref = reference()
+def sample(peer, label=SMALL):
+    ref = producer_reference(label)
     start = time.time_ns()
     who, cp, parents = _pin(peer)
     model = ref["classId"]
@@ -62,14 +93,14 @@ def sample(peer):
                 pool=pool, facts=facts, probes=probes, coins=coins, allocation=allocation))
 
 
-def collect(peers):
+def collect(peers, *, label=SMALL):
     require(len(peers) in (3, 4), "expected three or four observers")
     # A publication between bond reads invalidates the entire observation.
     # Retry only a complete response explicitly requesting a new snapshot.
     # Drain all peers first so a concurrent permanent failure is never masked.
     with ThreadPoolExecutor(len(peers)) as pool:
         for attempt in range(3):
-            futures = [pool.submit(sample, peer) for peer in peers]
+            futures = [pool.submit(sample, peer, label) for peer in peers]
             retry = None
             rows = []
             for future in futures:
@@ -96,19 +127,20 @@ def _seats(pool, cp, exposure):
     return result
 
 
-def summarize(rows):
-    """An exact check for the pre-enrollment, unassigned 135M state only."""
+def summarize(rows, *, label=SMALL):
+    """An exact check for the pre-enrollment, unassigned state only."""
     require(len(rows) in (3, 4) and len({r["who"]["peer"] for r in rows}) == len(rows)
             and all(r["who"]["peer"] and uint(r["who"]["importEpoch"])
                     and all(r["who"][k] == v for k, v in IDENTITY.items())
                     and uint(r["start"]) and uint(r["end"]) for r in rows)
             and max(r["start"] for r in rows) <= min(r["end"] for r in rows)
             and len({digest(r["data"]) for r in rows}) == 1, "different or disjoint observations")
-    ref = reference()
+    ref = producer_reference(label)
     data = rows[0]["data"]
     cp, adm, m = data["cp"], data["admission"], ref["classId"]
+    _virtual_parents(cp["block"], data.get("parents"))
     require(digest64(cp["block"]) and uint(cp["daa"]) and uint(cp["virtualDaa"]) and cp["virtualDaa"] >= cp["daa"]
-            and cp["nowDaa"] == max(cp["virtualDaa"], cp["daa"]+1)
+            and uint(cp["nowDaa"]) and cp["nowDaa"] == max(cp["virtualDaa"], cp["daa"]+1)
             and adm["kind"] == "palwMad2Admission" and adm["selectedBlock"] == cp["block"]
             and adm["selectedDaa"] == cp["daa"] and adm["nowDaa"] == cp["nowDaa"]
             and adm["authorityEnrolled"] is False and adm["authority"] is None, "changed point or authority")
@@ -123,11 +155,12 @@ def summarize(rows):
     inventory1 = _seats(data["pool"], cp, 1)
     facts = data["facts"]
     bonds = sorted(set(inventory1) | {owner})
-    require([f["bond"] for f in facts] == bonds and owner not in inventory1, "changed bond set")
+    require([f["bond"] for f in facts] == bonds and (owner in inventory1) == (label == LARGE)
+            and (label != LARGE or owner == REGISTRANT_BOND), "changed bond set")
     exposures = sorted({amount(f["bondClaimExposure"]) for f in facts})
     require(len(exposures) == 1 and exposures[0] > 0 and len(data["probes"]) == 1, "unexpected direct exposure")
     funded = _seats(data["probes"][0], cp, exposures[0])
-    require(funded == inventory1, "inventory differs at the 135M direct exposure")
+    require(funded == inventory1, "inventory differs at the direct exposure")
     reads = data["coins"]
     require(reads["available"] is True and reads["sink"] == cp["block"] and reads["virtualDaa"] == cp["virtualDaa"]
             and not reads["reserveBalances"] and [x["outpoint"] for x in reads["outpoints"]] == bonds,
@@ -143,6 +176,7 @@ def summarize(rows):
     other = []
     reason = ("the model registry admits no new claim of this class now [class " + m +
               " has no common model mining authorization: MAD2 authority is not enrolled at the selected parent]")
+    shortfall = 0
     for f, coin in zip(facts, reads["outpoints"], strict=True):
         bond = f["bond"]
         cap = f["capital"]
@@ -157,7 +191,7 @@ def summarize(rows):
                 and cap["bondActive"] is True and cap["assigned"] is False
                 and all(cap[k] is None for k in ("effective", "pending", "pendingPromotionEpoch", "pendingPromotionDaa",
                                                  "pendingSinceEpoch", "sequence")), "changed assignment")
-        if bond == owner:
+        if bond == owner and label == SMALL:
             require(f["bondProducerFloorShortfall"] > 0
                     and f["notReadyReason"] == "the bond's posted collateral is below the producer floor",
                     "registrant changed")
@@ -165,18 +199,18 @@ def summarize(rows):
             continue
         require(funded[bond] == f["bondOperatorId"] and f["bondProducerFloorShortfall"] == 0
                 and f["notReadyReason"] == reason, "unexpected producer hold")
-        if bond not in services:
+        if bond not in services and bond != owner:
             other.append(f)
     excluded = [f for f in facts if f["bond"] in services or f["bond"] == owner]
     keys = {f["keyDigest"] for f in excluded}
     operators = {f["bondOperatorId"] for f in excluded}
     separate = [f for f in other if f["keyDigest"] not in keys and f["bondOperatorId"] not in operators]
-    require(services.issubset(funded) and len(separate) > 0, "missing committee comparison or other bonds")
+    require(owner not in services and services.issubset(funded) and len(separate) > 0, "missing committee comparison or other bonds")
 
     def utc(stamp):
         return datetime.fromtimestamp(stamp / 1e9, timezone.utc).isoformat()
 
-    return dict(observedFrom=utc(min(r["start"] for r in rows)), observedUntil=utc(max(r["end"] for r in rows)),
+    return dict(label=label, registrantInPool=owner in funded, observedFrom=utc(min(r["start"] for r in rows)), observedUntil=utc(max(r["end"] for r in rows)),
                 peers=len(rows), captureSha256=digest(rows), point=cp, model=m, registeredTir=ref["artifactRoot"],
                 directAttemptExposureSompi=exposures[0], commonCandidatesAtExposure=len(funded),
                 unspentCoveringCollateral=len(facts), registeredOwnerShortfallSompi=shortfall,
@@ -187,10 +221,10 @@ def summarize(rows):
                 diagnosticOnly=True, signingAuthorized=False, operatorIndependenceVerified=False)
 
 
-def confirm(peers, rows, out):
+def confirm(peers, rows, out, *, label=SMALL):
     """Open the exact earlier sink using the next selected child. Retry if the child is pending."""
     from palw_devnet_spent import pinned_carriage
-    summarize(rows)
+    summarize(rows, label=label)
     require(len(peers) == len(rows), "observer count mismatch")
     cp = rows[0]["data"]["cp"]
 

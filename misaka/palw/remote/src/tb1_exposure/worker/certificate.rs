@@ -95,7 +95,8 @@ pub fn certificate_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transactio
 pub fn common_control_ready(native: &dyn ConsensusApi, tip: Hash64, tx: &Transaction) -> io::Result<bool> {
     use kaspa_consensus_core::palw_tb1::{publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         vss_public::successor_ready::COMMON_JOINT_TAG};
-    if ![EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG, COMMON_JOINT_TAG].iter().any(|tag| tx.payload.starts_with(*tag)) {
+    if ![EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG, COMMON_JOINT_TAG,
+        kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG].iter().any(|tag| tx.payload.starts_with(*tag)) {
         return Ok(false);
     }
     marked_publication_ready(native, tip, tx)

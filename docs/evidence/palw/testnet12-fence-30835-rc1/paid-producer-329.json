@@ -1,0 +1,500 @@
+{
+  "auditScope": "Read-only observations on ordinary nodes. Offline Mac probes reuse cached libraries. The small-model comparison is historical. Repeat with integrated binaries and four peers before funding.",
+  "authorizedModels": 0,
+  "capital": {
+    "assigned": false,
+    "assignmentSompi": 20165333013,
+    "authorityEnrolled": false,
+    "changeSompi": 2775930814,
+    "collateralSompi": 93906221001040,
+    "decisionVerified": false,
+    "epoch": 18,
+    "feeInputSompi": 2776218151,
+    "feeSompi": 287337,
+    "marketExists": false,
+    "matchingPeers": 3,
+    "miningAuthorized": false,
+    "observed": "2026-12-18T18:18:16+09:00",
+    "selectedBlock": "5714dc30d247f628bb2e031c12d4e9c6bc805f29bacfb65efd7cae9c5a01262672768dcdab22761421bb2951f4f77d8311539ca25bfbb05b14e4548a03ee4369",
+    "selectedDaa": 31934,
+    "signingAuthorized": false,
+    "submitted": false,
+    "termsSha256": "8324a0d366177cf2e6a98c229ec636134bda69e161c301e4f48a0f49056a8f0a",
+    "virtualDaa": 31934
+  },
+  "feeInput": {
+    "assigned": false,
+    "authorityEnrolled": false,
+    "block": "e3250d062c191be776ab40af89c5887423e78b0ac7b6b5e9b8410a465a963d2a7f73961d019edb19cbb785faa4a9ae95fe28e6d7d480a41b008f889da1dfe2ee",
+    "confirmedDaa": 19379,
+    "epoch": 18,
+    "inputAvailable": true,
+    "inputSompi": 2776218151,
+    "marketExists": false,
+    "observed": "2026-12-18T18:15:37+09:00",
+    "peers": 3,
+    "selectedDaa": 31933,
+    "virtualDaa": 31933
+  },
+  "historical135M": {
+    "auditSha256": "412bc8c352fb7c8cbac364152acf1b9ad0795307a15aea1c2f2b1912f44f0948",
+    "native": {
+      "activationVerified": false,
+      "actualReservations": 0,
+      "averageEpochs": 7,
+      "budgetOnlyReservations": 23,
+      "carriage": {
+        "bytes": 671889,
+        "parent": "8ca7b2703f0b1ac9b026bd3c0d5d09d2cf4e2012bcfc84562bfe02f4d781d7dd029083eb243982560f58412e47857f503900924b62a12477da4764bf0802ff6f",
+        "root": "97bf1be9bd310d19331d05567f64d218d37650c2b1f23e8625fbb4c7a31b964f68e2a76caa2c7e59715bfb47877bc232df34df4ab1ca18155aeeaf708d2e4e3d",
+        "sha256": "740678ecad4d8952ad62620136582e2f28f277cb48aef596bc60c9befb875592"
+      },
+      "child": "8d761b4ed143f65738fdea4d5ec169fcab9f1d69da2d0bdf84562b6e4e52037860549d6db4950217956238b9e08b8633fd1135a60fddbabbfbdd5bd453210c40",
+      "childBlue": 130160,
+      "childDaa": 31852,
+      "containerBinding": {
+        "boundDaa": 20999,
+        "containerRoot": "bb10e9a486a4d4f0b925907b7579056cb799380aef404218a5d8bd99e54a502b3e370cd041d651df5c471da81094675cb46b2b5e51a7002bfeeadcdffd8da20c"
+      },
+      "copies": 4,
+      "emptyAllocationBootstrap": true,
+      "epochDaa": 720,
+      "floorAndRoomAtVirtualDaa": 24,
+      "maxFullRewardSompiHistogram": {
+        "0": 1,
+        "10003611412063": 1,
+        "1300000000000": 1,
+        "1305903739613": 1,
+        "130902777778": 1,
+        "199990000000": 1,
+        "2000903342367": 1,
+        "312821327141": 7,
+        "501711956522": 1,
+        "9390622100104": 2,
+        "9390632100104": 6,
+        "9903611161773": 1
+      },
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "operatingConditions": {
+        "fastJobProfile": false,
+        "gc2Manifest": false,
+        "gc2PublicActivation": false,
+        "leases": 0,
+        "nonCommitteeChecked": 20,
+        "nonCommitteePositive": 19,
+        "nonCommitteeSampleFull": 19,
+        "paidRegistrationTarget": true,
+        "pendingFastJobs": 0,
+        "postFinalPolicy": true,
+        "roleLeasesAtNextDaa": 0,
+        "tb1BootstrapPlan": true,
+        "tb1CommonRoles": true,
+        "tb1InitialRecoveryRecorded": false,
+        "tb1PanelPolicy": true,
+        "tb1RecoveryEnabled": true,
+        "winnerServiceCapacity": true
+      },
+      "ownerWorkRoomSompi": "649949960000",
+      "parent": "8ca7b2703f0b1ac9b026bd3c0d5d09d2cf4e2012bcfc84562bfe02f4d781d7dd029083eb243982560f58412e47857f503900924b62a12477da4764bf0802ff6f",
+      "parentBlue": 130159,
+      "poolsOnObservedCoins": [
+        {
+          "exposureSompi": 1,
+          "matches": 24
+        },
+        {
+          "exposureSompi": 320085221019,
+          "matches": 24
+        }
+      ],
+      "publicSigning": false,
+      "quoteHolds": {
+        "UnknownRegistration": 24
+      },
+      "registrantCases": 2,
+      "seasoningEpochs": 1,
+      "simulatedSompi": 100000000,
+      "testAmountResults": {
+        "Exhausted { dim: Reward }": 1,
+        "full": 23
+      },
+      "timelines": [
+        {
+          "exclusiveSubmissionEndDaa": 32080,
+          "promotionDaa": 32800,
+          "promotionEpoch": 20,
+          "submittedEpoch": 18
+        },
+        {
+          "exclusiveSubmissionEndDaa": 32800,
+          "promotionDaa": 33520,
+          "promotionEpoch": 21,
+          "submittedEpoch": 19
+        }
+      ],
+      "unattributedIncome": false,
+      "unauthorizedModelRow": false,
+      "unsignedBudgetCases": 50,
+      "verifiedBonds": 25
+    },
+    "nativeInputSha256": "3e4cdc756ac9e20f36b160d664168963ed4d05b975d01a1e2c46b7e267320f61",
+    "observation": {
+      "activeAssignmentsAmongObserved": 0,
+      "allocationEpoch": 18,
+      "captureSha256": "13286eb9aa89d92681c161bc83a7cfeebfbe00ed2793801251479af7adf96a60",
+      "committeeBondsInPool": 4,
+      "commonCandidatesAtExposure": 24,
+      "diagnosticOnly": true,
+      "directAttemptExposureSompi": 320085221019,
+      "distinctOtherOwnerKeys": 20,
+      "label": "SmolLM2-135M",
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "nextEpochDaa": 32080,
+      "observedFrom": "2026-12-18T05:38:46.600539+00:00",
+      "observedUntil": "2026-12-18T05:39:05.633352+00:00",
+      "operatorIndependenceVerified": false,
+      "otherBonds": 20,
+      "otherBondsWithSeparateOwnerAndOperator": 20,
+      "peers": 4,
+      "pendingAssignmentsAmongObserved": 0,
+      "point": {
+        "block": "8ca7b2703f0b1ac9b026bd3c0d5d09d2cf4e2012bcfc84562bfe02f4d781d7dd029083eb243982560f58412e47857f503900924b62a12477da4764bf0802ff6f",
+        "blue": 130159,
+        "daa": 31852,
+        "nowDaa": 31853,
+        "palwCommitment": "23ce9e29f02ae09360ff86d4468c7b5872a4925ed95b805f50ebee33d924506dbfc1ab6e0d829423c11877af44ba7c0a397bae2d562529cc9115b9de9293e34a",
+        "parent": "84a2484f3ea0a013c3b62f2f3fb486b02fa0f728037ee722d840ca352886eb5953901c0d2194de49b0f6dbca0c5c680e3858be499ca424986bbfedc7d03f674f",
+        "utxoCommitment": "398f0f02a5dd439a3ef896f5c7adf225208f2b47bd4840943dbf64ca655cbe8d56f5c42ad31ce4c0580dd9c272d09175cf7365fa22cfb30094622fd528fb3932",
+        "virtualDaa": 31852
+      },
+      "readyNow": 0,
+      "registeredOwnerShortfallSompi": 100000000,
+      "registeredTir": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "registrantInPool": false,
+      "signingAuthorized": false,
+      "unspentCoveringCollateral": 25,
+      "waitingForAuthority": 24
+    },
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "rejectedNative": [
+      "header.blueScore",
+      "child.daaScore",
+      "carriage.root",
+      "sample.facts.0.keyDigest",
+      "sample.facts.0.bondCollateral",
+      "sample.facts.1.bondOperatorId",
+      "sample.facts.1.capital.pending",
+      "sample.admission.model.containerBinding.containerRoot",
+      "sample.admission.model.containerBinding.boundDaa",
+      "sample.facts.0.bondCommitted",
+      "sample.facts.1.bondClaimExposure",
+      "sample.facts.1.classId",
+      "sample.coins.outpoints.0.amount",
+      "sample.allocation.nextAllocationEpochDaa"
+    ],
+    "rejectedViews": [
+      "who.peer",
+      "who.params",
+      "end",
+      "data.coins.sink",
+      "data.coins.virtualDaa",
+      "data.coins.outpoints.0.present",
+      "data.coins.outpoints.1.amount",
+      "data.probes.0.exposureSompi",
+      "data.pool.seats.0.operator",
+      "data.facts.0.capital.assigned",
+      "data.facts.1.capital.pending",
+      "data.facts.2.capital.sequence",
+      "data.facts.0.notReadyReason",
+      "data.facts.1.locked",
+      "data.facts.0.bondClaimExposure",
+      "data.admission.model.miningAuthorized",
+      "data.admission.authorityEnrolled",
+      "data.admission.model.containerBinding.boundDaa",
+      "data.admission.model.containerBinding.containerRoot",
+      "data.admission.model.activeContainerRegistrantBond",
+      "data.allocation.truncated",
+      "data.allocation.epoch.sumA"
+    ]
+  },
+  "linuxRegressionBuildInProgress": true,
+  "linuxSource": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "liveSource": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "modelCount": 7,
+  "network": "testnet-12",
+  "pace": {
+    "first": [
+      "2026-12-18T16:42:52+09:00",
+      31898
+    ],
+    "last": [
+      "2026-12-18T18:19:26+09:00",
+      31935
+    ],
+    "matchedSamples": 30,
+    "secondsPerDaa": 156.62
+  },
+  "preflightCommit": "932c4ba4a13fb5b26a7a5c699803f7e9f93b638b",
+  "producerCommit": "f44d648bcab608fa3c513f81f02853f310d2fd4f",
+  "publicSignaturesAdded": 0,
+  "publicSpendingAddedSompi": 0,
+  "quoteChecks": {
+    "modelUnchanged": true,
+    "originalUnchanged": true,
+    "zeroChangeRejected": true
+  },
+  "quoteCommit": "28f1198ea2d3074a248d23848ddb9891aecca95f",
+  "quoteSha256": "68da5540a1d07208ff01fc801c2da8e2d2f423c1cc9e5206ad6ea91ad0af832e",
+  "readOnlyWatch": {
+    "checked": "2026-12-18T18:21:00+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31935,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "cab00e98ce7c7304fb1b8f5c10c84a5c5f4cebc22dee689c960e47a8c40b03ed6409134ab99a8b890790801497f984cf691b8e6bcdc5060e587ed06fe65204ed"
+      },
+      {
+        "daa": 31935,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "cab00e98ce7c7304fb1b8f5c10c84a5c5f4cebc22dee689c960e47a8c40b03ed6409134ab99a8b890790801497f984cf691b8e6bcdc5060e587ed06fe65204ed"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31935,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "cab00e98ce7c7304fb1b8f5c10c84a5c5f4cebc22dee689c960e47a8c40b03ed6409134ab99a8b890790801497f984cf691b8e6bcdc5060e587ed06fe65204ed"
+      }
+    ]
+  },
+  "smol17B": {
+    "auditSha256": "412bc8c352fb7c8cbac364152acf1b9ad0795307a15aea1c2f2b1912f44f0948",
+    "native": {
+      "activationVerified": false,
+      "actualReservations": 0,
+      "averageEpochs": 7,
+      "budgetOnlyReservations": 23,
+      "carriage": {
+        "bytes": 672101,
+        "parent": "0962142cdd72624d68d5f5914c28dc2a2501c6d848a4a4fd5fe12e245536c40fc746a5d7a2536958dc3033b483a985a5e879039bae3acd21c9dac942ce7075e5",
+        "root": "7f9e7b1e0b0d400312c9318e25a3d739dd54a6e0c32ed6bd840e6007de0c02c2c7f0c582ad744e3f425d1688d21b02b1ccd2fac281f25e39787601d693fe5169",
+        "sha256": "0b66fa30aa87ff0666ae23f4d62cf23a0ff71ec9eec324bd6ea38e8fb592476a"
+      },
+      "child": "85a332e6e77887224b6fd60ad690e03dcdbf34b26eba2858922d79f0d3f9abcae9f6446dc60cde1bc84cdb5ae2b381eec2e235e55542d649db99b4e07e9c423b",
+      "childBlue": 130420,
+      "childDaa": 31931,
+      "containerBinding": {
+        "boundDaa": 31891,
+        "containerRoot": "2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be"
+      },
+      "copies": 3,
+      "emptyAllocationBootstrap": true,
+      "epochDaa": 720,
+      "floorAndRoomAtVirtualDaa": 24,
+      "maxFullRewardSompiHistogram": {
+        "0": 1,
+        "10003611412063": 1,
+        "1300000000000": 1,
+        "1305903739613": 1,
+        "130902777778": 1,
+        "199990000000": 1,
+        "2000903342367": 1,
+        "312821327141": 7,
+        "501711956522": 1,
+        "9390622100104": 2,
+        "9390632100104": 6,
+        "9903611161773": 1
+      },
+      "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "operatingConditions": {
+        "fastJobProfile": false,
+        "gc2Manifest": false,
+        "gc2PublicActivation": false,
+        "leases": 0,
+        "nonCommitteeChecked": 19,
+        "nonCommitteePositive": 18,
+        "nonCommitteeSampleFull": 18,
+        "paidRegistrationTarget": true,
+        "pendingFastJobs": 0,
+        "postFinalPolicy": true,
+        "roleLeasesAtNextDaa": 0,
+        "tb1BootstrapPlan": true,
+        "tb1CommonRoles": true,
+        "tb1InitialRecoveryRecorded": false,
+        "tb1PanelPolicy": true,
+        "tb1RecoveryEnabled": true,
+        "winnerServiceCapacity": true
+      },
+      "ownerWorkRoomSompi": "46953110500520",
+      "parent": "0962142cdd72624d68d5f5914c28dc2a2501c6d848a4a4fd5fe12e245536c40fc746a5d7a2536958dc3033b483a985a5e879039bae3acd21c9dac942ce7075e5",
+      "parentBlue": 130419,
+      "poolsOnObservedCoins": [
+        {
+          "exposureSompi": 1,
+          "matches": 24
+        },
+        {
+          "exposureSompi": 320085214879,
+          "matches": 24
+        }
+      ],
+      "publicSigning": false,
+      "quoteHolds": {
+        "UnknownRegistration": 24
+      },
+      "registrantCases": 2,
+      "seasoningEpochs": 1,
+      "simulatedSompi": 100000000,
+      "testAmountResults": {
+        "Exhausted { dim: Reward }": 1,
+        "full": 23
+      },
+      "timelines": [
+        {
+          "exclusiveSubmissionEndDaa": 32080,
+          "promotionDaa": 32800,
+          "promotionEpoch": 20,
+          "submittedEpoch": 18
+        },
+        {
+          "exclusiveSubmissionEndDaa": 32800,
+          "promotionDaa": 33520,
+          "promotionEpoch": 21,
+          "submittedEpoch": 19
+        }
+      ],
+      "unattributedIncome": false,
+      "unauthorizedModelRow": false,
+      "unsignedBudgetCases": 48,
+      "verifiedBonds": 24
+    },
+    "nativeInputSha256": "7ddc34d2ea2ba83885d38a6c9b1b5ae8ac1bbfa32031e2d915d676e984d58740",
+    "observation": {
+      "activeAssignmentsAmongObserved": 0,
+      "allocationEpoch": 18,
+      "captureSha256": "40a28373dbd77954a14a51cb7b63c57eab8717304fce8470a08ffcffb3892a0f",
+      "committeeBondsInPool": 4,
+      "commonCandidatesAtExposure": 24,
+      "diagnosticOnly": true,
+      "directAttemptExposureSompi": 320085214879,
+      "distinctOtherOwnerKeys": 19,
+      "label": "SmolLM2-1.7B-Instruct",
+      "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "nextEpochDaa": 32080,
+      "observedFrom": "2026-12-18T09:10:32.503381+00:00",
+      "observedUntil": "2026-12-18T09:10:54.752531+00:00",
+      "operatorIndependenceVerified": false,
+      "otherBonds": 19,
+      "otherBondsWithSeparateOwnerAndOperator": 19,
+      "peers": 3,
+      "pendingAssignmentsAmongObserved": 0,
+      "point": {
+        "block": "0962142cdd72624d68d5f5914c28dc2a2501c6d848a4a4fd5fe12e245536c40fc746a5d7a2536958dc3033b483a985a5e879039bae3acd21c9dac942ce7075e5",
+        "blue": 130419,
+        "daa": 31931,
+        "nowDaa": 31932,
+        "palwCommitment": "936cbb1882da678b643a2804cbf7e527ae96478dc395dd220938784fb81c7135f82259f088f7888be358bdc932cc870fea5f8f1c450ad3b20f07a439219a7534",
+        "parent": "a3dbdc4ac9e912e72acdf506ddd4ff94693e30eb8f556feaa928d4ec726ef076c2d5b65615446c8cb44415e5beb89e904a2d5952319b138334dd0cd78c1a496b",
+        "utxoCommitment": "8ed84249183e0f8835a2379ae4379104b86ca59b8691889c8c6a4cbcb3f2995688fd5c3dec6f82453cd423d5a97bb08c08489cb4786c1cbbfc8aabd41f2ad0e1",
+        "virtualDaa": 31931
+      },
+      "readyNow": 0,
+      "registeredOwnerShortfallSompi": 0,
+      "registeredTir": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+      "registrantInPool": true,
+      "signingAuthorized": false,
+      "unspentCoveringCollateral": 24,
+      "waitingForAuthority": 24
+    },
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "rejectedNative": [
+      "header.blueScore",
+      "child.daaScore",
+      "carriage.root",
+      "sample.facts.0.keyDigest",
+      "sample.facts.0.bondCollateral",
+      "sample.facts.1.bondOperatorId",
+      "sample.facts.1.capital.pending",
+      "sample.admission.model.containerBinding.containerRoot",
+      "sample.admission.model.containerBinding.boundDaa",
+      "sample.facts.0.bondCommitted",
+      "sample.facts.1.bondClaimExposure",
+      "sample.facts.1.classId",
+      "sample.coins.outpoints.0.amount",
+      "sample.allocation.nextAllocationEpochDaa"
+    ],
+    "rejectedViews": [
+      "who.peer",
+      "who.params",
+      "end",
+      "data.coins.sink",
+      "data.coins.virtualDaa",
+      "data.coins.outpoints.0.present",
+      "data.coins.outpoints.1.amount",
+      "data.probes.0.exposureSompi",
+      "data.pool.seats.0.operator",
+      "data.facts.0.capital.assigned",
+      "data.facts.1.capital.pending",
+      "data.facts.2.capital.sequence",
+      "data.facts.0.notReadyReason",
+      "data.facts.1.locked",
+      "data.facts.0.bondClaimExposure",
+      "data.admission.model.miningAuthorized",
+      "data.admission.authorityEnrolled",
+      "data.admission.model.containerBinding.boundDaa",
+      "data.admission.model.containerBinding.containerRoot",
+      "data.admission.model.activeContainerRegistrantBond",
+      "data.allocation.truncated",
+      "data.allocation.epoch.sumA"
+    ]
+  },
+  "testsMac": {
+    "mad2AndSmol": 225,
+    "producerAndCandidate": 10
+  },
+  "toolSources": {
+    "testnet12_mad2_capital.py": "4244ca0dbffb8160ebdafb6b059db7a10c51c14b54718cbd32f28ae1cee6b0b0",
+    "testnet12_mad2_quote.rs": "d842b4bdad2595b0642068b395806f9a5e942d0a6f9309605ae26353a8d606e8",
+    "testnet12_paid_producer.py": "2c8b9b8fa24b0364cccaff3fbbfb8a9f20ce4885f3b66be99a8641862f4468c2",
+    "testnet12_paid_producer.rs": "3986127a7c8b443a1972a534a792ac1124c9fca8ce6cb761cc5301f9543ee35c",
+    "testnet12_paid_producer_checks.py": "4fb02d2cbdcefd183f33fa3bb591f3c0eb1bf8f7531a9c05fc2c6d0c5de2b8de"
+  },
+  "unsignedQuote": {
+    "assignment": {
+      "bytes": 4786,
+      "computeMass": 22987,
+      "feeSompi": 287337,
+      "minimumChangeSompi": 221910,
+      "minimumRelaySompi": 229870,
+      "nonDustChange": true,
+      "positiveChange": true,
+      "storageMass": 0,
+      "transientMass": 49108
+    },
+    "blockMassLimit": 500000,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "inputSompi": 2776218151,
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "unsignedOnly": true
+  }
+}

@@ -242,6 +242,39 @@ impl Params {
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }
+        if let Some(fence) = self.palw_t12_model_authority {
+            let mut prior = self.clone();
+            prior.palw_t12_model_authority = None;
+            if !fence.valid(&prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid Testnet12 model authority predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
+        // Remove the latest cut first. Same-height rules share their predecessor.
+        if let Some(fence) = self.palw_first_lead_t12
+            && self.palw_tb1_generation.is_none_or(|r| r.activation_daa <= fence.activation_daa)
+        {
+            let mut prior = self.clone();
+            prior.palw_first_lead_t12 = None;
+            prior.sync_palw_bond_budget_v1();
+            // A grouped update shares one preimage with the ROLE rules.
+            if prior.palw_tb1_generation.is_some_and(|r| r.activation_daa == fence.activation_daa) {
+                prior.validate_public_predecessor_pins()?;
+                prior.palw_tb1_generation = None;
+            }
+            if !fence.valid(self, &prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid Testnet12 first Lead policy or predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
+        if let Some(rules) = self.palw_tb1_generation {
+            let mut prior = self.clone();
+            prior.palw_tb1_generation = None;
+            if !rules.valid(&prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid T12 generation rule or predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
         if let Some(release) = self.palw_common_role_release_v2 {
             let mut prior = self.clone();
             prior.palw_common_role_release_v2 = None;
@@ -287,12 +320,36 @@ impl Params {
             ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
+        if let Some(profile)=self.palw_batch_auction {
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            if profile.listing.is_some() && !self.is_paid_devnet() { return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("listing trial requires isolated paid Devnet")); }
+            if profile.mdc.is_some() && (self.net.network_type() != NetworkType::Devnet
+                || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
+                || self.palw_tx_profile_at(profile.activation_daa).is_none())
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MDC trial requires isolated devnet with selected work protection"));
+            }
+            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
+                self.net.to_string().as_bytes(), Some(self.genesis.hash),
+            );
+            if !profile.valid() || !self.palw_tx_profile_at(profile.activation_daa).is_some_and(|t| profile.fits_selected(network, t.market))
+                || !self.moe3_market_burn_active(profile.activation_daa)
+                || !self.palw_current_protocol_active_at(profile.activation_daa)
+                || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa
+                    && matches!(s.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{..})) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("batch market requires funded deposits, bounded limits and a monotonic EXEC clock"));
+            }
+        }
         if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("orphan T12 PQ rules commitment"));
         }
-        if let Some(profile) = &self.evm_pq_launch {
+        self.check_native_pq_v1().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
+        if let Some(profile) = self.native_pq_launch() {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             profile.validate_pins().map_err(Invalid)?;
+            if profile.falcon.is_some_and(|f| f.genesis != self.genesis.hash) {
+                return Err(Invalid("Falcon profile genesis mismatch"));
+            }
             if self.is_palw_testnet12_genesis() {
                 pq_fence::checked_t12_fence(self).map_err(Invalid)?;
                 // A pinned descriptor still needs a normal-node source of the

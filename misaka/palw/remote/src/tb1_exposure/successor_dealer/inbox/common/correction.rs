@@ -2,7 +2,7 @@
 //! and the immutable, authenticated delivery records for this assignment.
 use super::*;
 use kaspa_consensus_core::palw_tb1::vss_public::{
-    COMMON_PUBLIC_CONTEXT, VssBroadcast, common_broadcast_message, common_complaint_cut, common_consistency, common_exchange_cut,
+    VssBroadcast, common_broadcast_message, common_complaint_cut, common_consistency, common_exchange_cut,
 };
 
 pub fn prepare_packets(
@@ -16,6 +16,22 @@ pub fn prepare_packets(
     seat: usize,
     key: &MLDSA87KeyPair,
     storage: &[u8; 32],
+) -> io::Result<()> {
+    prepare_packets_checked(native, tip, blue, root, epoch, purpose, dealer, seat, key, storage, || Ok(()))
+}
+
+pub fn prepare_packets_checked(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    blue: u64,
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    seat: usize,
+    key: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    current: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let header = native.get_header(tip).map_err(io::Error::other)?;
     if header.hash != tip || header.blue_score != blue {
@@ -48,27 +64,21 @@ pub fn prepare_packets(
         }
         _ => unreachable!(),
     }
-    if messages.is_empty() {
-        return Ok(());
-    }
-    if native.get_sink() != tip {
-        return Err(invalid("common VSS selected parent changed before signing"));
-    }
     let name = format!("vss-{round}-{dealer}-{seat}-{phase}");
-    let digests: Vec<[u8; 64]> = messages.iter().map(|m| *blake2b_simd::blake2b(m).as_array()).collect();
-    // This reservation omits the branch cut deliberately. It prevents a replay
-    // on another branch from exposing another holder or signing another body.
-    retain_once(&dir, &format!("reserved-{name}"), &borsh::to_vec(&digests)?)?;
-    for (index, message) in messages.into_iter().enumerate() {
-        let signature = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, COMMON_PUBLIC_CONTEXT, [0; 32])
-            .map_err(|_| invalid("common VSS signing failed"))?;
-        let packet = [message.as_slice(), signature.as_slice()].concat();
-        retain_once(&dir, &format!("{name}-{index}.packet"), &packet)?;
-    }
-    Ok(())
+    signing::Group::correction(name, &messages)?.publish(
+        &dir, key,
+        || {
+            current()?;
+            if native.get_sink() != tip {
+                return Err(invalid("common VSS selected parent changed before signing"));
+            }
+            Ok(())
+        },
+        |_| Ok(()),
+    )
 }
 
-fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, incoming): HolderInputs) -> Vec<Vec<u8>> {
+pub(super) fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, incoming): HolderInputs) -> Vec<Vec<u8>> {
     incoming
         .into_iter()
         .enumerate()
@@ -88,7 +98,7 @@ fn complaints(round: Hash64, cut: Hash64, dealer: usize, seat: usize, (local, in
         .collect()
 }
 
-fn dealer_reveals(
+pub(super) fn dealer_reveals(
     round: Hash64,
     dealer: usize,
     cut: Hash64,

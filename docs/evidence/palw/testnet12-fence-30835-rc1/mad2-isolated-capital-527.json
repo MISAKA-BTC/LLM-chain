@@ -1,0 +1,112 @@
+{
+  "allocation": [
+    {
+      "candidateBlockUnits": null,
+      "daa": 32128,
+      "effective": false,
+      "mode": "bootstrap",
+      "oneLeadBlockFits": null,
+      "selectedRewardRoomSompi": 0,
+      "selectedRoom": null,
+      "selectedWeightSum": "0"
+    },
+    {
+      "candidateBlockUnits": null,
+      "daa": 32799,
+      "effective": false,
+      "mode": "rollPending",
+      "oneLeadBlockFits": null,
+      "selectedRewardRoomSompi": 0,
+      "selectedRoom": null,
+      "selectedWeightSum": "0"
+    },
+    {
+      "candidateBlockUnits": null,
+      "daa": 32800,
+      "effective": false,
+      "mode": "bootstrap",
+      "oneLeadBlockFits": null,
+      "selectedRewardRoomSompi": 0,
+      "selectedRoom": null,
+      "selectedWeightSum": "0"
+    },
+    {
+      "candidateBlockUnits": null,
+      "daa": 33519,
+      "effective": false,
+      "mode": "rollPending",
+      "oneLeadBlockFits": null,
+      "selectedRewardRoomSompi": 0,
+      "selectedRoom": null,
+      "selectedWeightSum": "0"
+    },
+    {
+      "candidateBlockUnits": 2000000,
+      "daa": 33520,
+      "effective": true,
+      "mode": "funded",
+      "oneLeadBlockFits": true,
+      "selectedRewardRoomSompi": 320084650080,
+      "selectedRoom": 1000000,
+      "selectedWeightSum": "154618351126956"
+    },
+    {
+      "candidateBlockUnits": 3000000,
+      "daa": 33521,
+      "effective": true,
+      "mode": "funded",
+      "oneLeadBlockFits": true,
+      "selectedRewardRoomSompi": 640169300160,
+      "selectedRoom": 2000000,
+      "selectedWeightSum": "154618351126956"
+    }
+  ],
+  "assignment": {
+    "assignmentDaa": 32128,
+    "assignmentSompi": 20165333013,
+    "emptySteps": 1393,
+    "promotionDaa": 33520
+  },
+  "averageCapitalSompiAt33521": "2880761859",
+  "clock": "Synthetic DAA and Blue increments of one. Fixed header economics. No intervening transactions after the assignment.",
+  "coldUndoRedoPerDecisionBranch": 5,
+  "jobVerified": false,
+  "mad2PythonTestsPassed": 455,
+  "model": "SmolLM2-1.7B",
+  "nativeCommit": "94dd5c51f3e1f0559c66017c8570f31ad5897f6d",
+  "nativeOutputSha256": "ce477f1d6beca84b279bb0043f113724739a54a9bae832869ed7ee8a4ae6fdac",
+  "nativeToolSha256": "c6fe0e3c771d6e973ebe86e53a087a1a45d1f48187f3f24e605ddb35a151b54d",
+  "outcomes": [
+    {
+      "decisionState": "REJECTED_BY_VOTE",
+      "market": false,
+      "stateRoot": "cd5a74d565110ab86a5a7befa2e807fcd31ff85ade68c1da0062779d95b760eb1ad1f67576e01f474607cedaeb8332fa50baade565af6861f697477df065e4ba",
+      "yes": false
+    },
+    {
+      "decisionState": "BFT_APPROVED",
+      "market": true,
+      "stateRoot": "b9f60bc723f61ac9758a5f3f84c51d393e2b9775445bc123c19d90e142e6e2013de2d695d2e6c5d0681da60509b5e0ca760a4b3585cf46756c342b3171269845",
+      "yes": true
+    }
+  ],
+  "platform": "Mac",
+  "publicOwnerAccepted": false,
+  "rc3Source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "readerCommit": "593c12a76596d5c13fb3b98b619da63e59bc56ed",
+  "receipts": {
+    "ballots": 3,
+    "deadlineExclusive": 36197,
+    "decisionDaa": 32125,
+    "evidenceUntil": 36261,
+    "firstChildDaa": 32126,
+    "retainedSignatures": 3,
+    "seats": 4
+  },
+  "rejectedMutations": 10,
+  "scope": "Isolated in-memory native PALW folds from saved selected DAA 32121. Test-only domains, synthetic operator bonds and keys per branch, separate capital holder. No public signatures, transaction dispatch, fee payment, real UTXO funding or public authorization.",
+  "unchangedOutputSha256": {
+    "baseline": "9b021b130753142888a086175c8d1f3c88c3ed8a38929bf7e8ac28837a9ed508",
+    "quorum": "b67b0afacd546490374b5f5aeff0fdd95e38e842ef32f9848534b69c3ee4194d"
+  }
+}

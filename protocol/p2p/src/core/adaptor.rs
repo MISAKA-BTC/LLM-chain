@@ -67,9 +67,14 @@ impl Adaptor {
         initializer: Arc<dyn ConnectionInitializer>,
         counters: Arc<TowerConnectionCounters>,
     ) -> Result<Arc<Self>, ConnectionError> {
-        let (hub_sender, hub_receiver) = mpsc_channel(Self::hub_channel_size());
+        // Partition the existing event budget. Full inbound handshakes must
+        // leave room for closes, completed connections and outbound peers.
+        let inbound_budget = Self::hub_channel_size() / 2;
+        let (hub_sender, hub_receiver) = mpsc_channel(Self::hub_channel_size() - inbound_budget);
+        let (incoming, handshakes) = mpsc_channel(inbound_budget - Hub::HANDSHAKES);
+        Hub::start_handshakes(handshakes, hub_sender.clone(), initializer.clone());
         let connection_handler = ConnectionHandler::new(hub_sender, initializer.clone(), counters);
-        let server_termination = connection_handler.serve(serve_address)?;
+        let server_termination = connection_handler.serve(serve_address, incoming)?;
         let adaptor = Arc::new(Adaptor::new(Some(server_termination), connection_handler, hub));
         adaptor.hub.clone().start_event_loop(hub_receiver, initializer);
         Ok(adaptor)

@@ -25,7 +25,7 @@ pub use kaspa_evm::{AcceptedTxCandidate, EvmBlockInput, execute_block_evm};
 /// non-empty payload) is ever admitted; an evm-ACTIVE net must run an
 /// `--features evm` node (the executor seam below enforces the same).
 #[cfg(feature = "evm")]
-pub fn admit_evm_payload_txs(payload: &kaspa_consensus_core::evm::EvmExecutionPayload, pq: Option<(kaspa_hashes::Hash64, u64)>) -> Result<(), (usize, String)> {
+pub fn admit_evm_payload_txs(payload: &kaspa_consensus_core::evm::EvmExecutionPayload, pq: Option<(kaspa_hashes::Hash64, u64, Option<kaspa_consensus_core::pq_accounts::FalconSchedule>)>) -> Result<(), (usize, String)> {
     use rayon::prelude::*;
     // O2 (optimization design v0.1): per-tx admission is pure and independent,
     // and a full 128 KiB payload holds ~1,150 txs at ~80µs of k256 recovery
@@ -38,7 +38,7 @@ pub fn admit_evm_payload_txs(payload: &kaspa_consensus_core::evm::EvmExecutionPa
         .enumerate()
         .filter_map(|(i, raw)| {
             let verdict = match pq {
-                Some((genesis, daa)) => kaspa_evm::tx::check_pq_payload(raw, genesis, daa),
+                Some((genesis, daa, falcon)) => kaspa_evm::tx::check_pq_payload(raw, genesis, daa, falcon),
                 None => kaspa_evm::tx::admit_tx(raw),
             };
             verdict.err().map(|reason| (i, reason))
@@ -48,7 +48,7 @@ pub fn admit_evm_payload_txs(payload: &kaspa_consensus_core::evm::EvmExecutionPa
 }
 
 #[cfg(not(feature = "evm"))]
-pub fn admit_evm_payload_txs(_payload: &kaspa_consensus_core::evm::EvmExecutionPayload, _pq: Option<(kaspa_hashes::Hash64, u64)>) -> Result<(), (usize, String)> {
+pub fn admit_evm_payload_txs(_payload: &kaspa_consensus_core::evm::EvmExecutionPayload, _pq: Option<(kaspa_hashes::Hash64, u64, Option<kaspa_consensus_core::pq_accounts::FalconSchedule>)>) -> Result<(), (usize, String)> {
     Ok(())
 }
 

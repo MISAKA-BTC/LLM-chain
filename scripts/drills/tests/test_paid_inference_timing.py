@@ -168,6 +168,25 @@ class PaidCadence(unittest.TestCase):
             with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, 'invalid inference'):
                 match_paid_starts([dict(self.rows[0], host_monotonic_ns=stamp), *self.rows[1:]], self.evidence, 'wall')
 
+    def test_malformed_retry_cannot_shorten_a_slow_interval(self):
+        for row in self.rows[3:]:
+            row['host_monotonic_ns'] = str(int(row['host_monotonic_ns']) + 1)
+        for slot in (True, 1.75, '01', ' 1', '+1', '１', '1_0'):
+            retry = dict(self.rows[3], attempt_id='retry', exec_slot=slot, host_monotonic_ns='590000000000')
+            with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'slot'):
+                match_paid_starts([*self.rows, retry], self.evidence, 'wall')
+        self.assertFalse(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
+
+    def test_live_attempt_cannot_cross_runtime_sessions_or_networks(self):
+        rows = [dict(r, observer_session_id='10-ab', process_id=10, attempt_id='10-ab:'+r['attempt_id'],
+                     identity_complete=True, worker_path='paid_hex64', network_id='chain',
+                     job_id_basis='signed_exec_slot_reservation') for r in self.rows]
+        self.assertTrue(match_paid_starts(rows, self.evidence, 'wall')['within600Seconds'])
+        for change in (dict(observer_session_id='10-cd'), dict(process_id=11), dict(network_id='other'),
+                       dict(identity_complete=False), dict(job_id_basis='scheduled')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                match_paid_starts([rows[0], dict(rows[1], **change), *rows[2:]], self.evidence, 'wall')
+
     def test_receipts_without_new_actual_work_do_not_pass(self):
         for rows in ([], self.rows[3:], self.rows[1:], self.rows[:-1]):
             with self.subTest(rows=len(rows)), self.assertRaises(ValueError):

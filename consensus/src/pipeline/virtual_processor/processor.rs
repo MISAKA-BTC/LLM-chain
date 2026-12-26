@@ -654,6 +654,7 @@ pub struct VirtualStateProcessor {
     tfo3_model_genesis: bool,
     tfo3_short_award: bool,
     pub(super) palw_genesis_objects_v2: Vec<kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2>,
+    autonomous_genesis_models: Option<std::sync::Arc<Vec<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>>>,
     /// The network's own name bytes — the ONE source `palw_network_domain_v2` is derived from, so
     /// the domain a payload must bind and the domain the Layer-0 digest binds are one fact.
     pub(super) network_id_bytes: Vec<u8>,
@@ -1676,6 +1677,19 @@ impl VirtualStateProcessor {
             },
             tfo3_model_genesis: params.has_tfo3_model_genesis(),
             tfo3_short_award: params.has_tfo3_short_award_genesis(),
+            autonomous_genesis_models: match &params.palw_consensus_mode {
+                kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
+                    if params.autonomous_model_governance_at(u64::MAX) => {
+                    use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
+                    Some(std::sync::Arc::new(bundle.genesis_objects.iter().filter_map(|object| match object {
+                        Object::ClassRegistered { class_id, artifact_root, .. }
+                        | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
+                        | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
+                        _ => None,
+                    }).collect()))
+                }
+                _ => None,
+            },
             palw_genesis_objects_v2: match &params.palw_consensus_mode {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) => bundle.genesis_objects.clone(),
                 _ => Vec::new(),
@@ -2046,6 +2060,33 @@ impl VirtualStateProcessor {
         }
         data.system_ops = system_ops;
         data
+    }
+
+    /// The body batch persists the tips before the volatile virtual queue is drained.
+    /// After a crash the peer may announce a body we already have, so no new task
+    /// will necessarily arrive. Only the regular resolver may select or validate it.
+    /// Called once by the virtual worker after startup pruning recovery.
+    pub(crate) fn resume_stored_bodies(self: &Arc<Self>) {
+        let Ok((session, true)) = self.pruning_import_status() else { return };
+        if session.active.is_some() || session.utxos_started || session.utxos_imported
+            || !self.pruning_meta_stores.read().is_anticone_fully_synced()
+        {
+            return;
+        }
+        {
+            let Ok(state) = self.virtual_stores.read().state.get() else { return };
+            let Ok(tips) = self.body_tips_store.read().get() else { return };
+            let tips = tips.read();
+            if tips.is_empty() || state.parents.is_empty()
+                || (tips.len() == state.parents.len() && state.parents.iter().all(|parent| tips.contains(parent)))
+            {
+                return;
+            }
+        }
+        info!("Consensus startup: re-evaluating persisted body tips against virtual parents");
+        if let Err(reason) = self.resolve_virtual() {
+            warn!("Consensus startup: stored body resolution deferred: {reason}; no block is disqualified");
+        }
     }
 
     pub fn worker(self: &Arc<Self>) {
@@ -4261,22 +4302,27 @@ impl VirtualStateProcessor {
             .map_err(|why| PalwLocalTransitionFaultV1::Resource(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))
                 .into_rule_error_v1())?.flatten();
-        ctx.palw_v2_locked_bonds = virtual_palw_state
+        let (locked, tb1_inputs) = virtual_palw_state
             .as_ref()
-            .map(|state| self.palw_v2_locked_bond_outpoints(state, virtual_daa_window.daa_score))
+            .map(|state| self.palw_v2_locks_and_tb1_inputs(state, virtual_daa_window.daa_score))
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .unwrap_or_default();
+        ctx.palw_v2_locked_bonds = locked;
         // …including the bonds this mergeset itself declares, exactly as the candidate walk above
         // does. The two sides must compute the SAME set or the claim made there — "construction and
         // validation compute the same set" — is false in the direction that hurts: a template built
         // from the smaller set includes a spend every validating node refuses, so the block this
         // node mines is invalid on arrival and the work is thrown away.
-        if virtual_palw_state.is_some() {
-            let declared = self.palw_v2_bonds_declared_in_mergeset(&ctx);
+        if let Some(state) = virtual_palw_state.as_ref() {
+            let (declared, grants) = self.palw_v2_mergeset_spend_scope(&ctx, state, virtual_daa_window.daa_score)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+            ctx.tb1_fees = grants;
+            ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
             if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}
         }
+        ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_bond_burns = virtual_palw_state
             .as_ref()
             .map(|state| self.palw_v2_bond_burn_obligations(state, virtual_daa_window.daa_score))
@@ -4469,7 +4515,7 @@ impl VirtualStateProcessor {
         }
 
         // Publish the owner diff only after the batch succeeds, with both write guards held.
-        if self.evm_pq_launch.is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
+        if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
             owners.apply(accumulated_diff);
         }
 
@@ -6280,6 +6326,7 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::{errors::tx::TxRuleError,palw_state_v2::gc2_dealer_publication as publication,tx::PopulatedTransaction};
         let Some(outpoint)=first_locked_input(tx,&gate.locked) else{return Ok(())};
         let refused=||TxRuleError::SpendsNonReleasableBond(outpoint);
+        if gate.tb1_fees.0 == parent && gate.tb1_fees.1.permits(tx) { return Ok(()); }
         if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
             let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
             let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
@@ -6345,7 +6392,7 @@ impl VirtualStateProcessor {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
         let case_source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref());
-        if self.evm_pq_launch.is_some_and(|p| virtual_daa_score >= p.activation_daa)
+        if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| virtual_daa_score >= p.activation_daa)
             && !case_source.is_some_and(|(hash, _)| *hash == selected_parent) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                 "mempool PQ registry", "registry tip differs from the guarded virtual parent")));
@@ -7031,17 +7078,22 @@ impl VirtualStateProcessor {
                 "UTXO import accumulator mapping differs from the target header's profile".into(),
             ));
         }
+        // Hash immutable wire rows outside both DB guards. Recheck the
+        // target before publishing anything, including for legacy callers.
+        drop(pruning);
+        let inner = self.install(|| utxo_commitment_v2::import_commitment(chunk, scheme));
+        let pruning = self.pruning_point_store.read();
+        let current = pruning.pruning_point().map_err(|e| {
+            PruningImportError::PruningPointImportContextUnavailable(target, e.to_string())
+        })?;
+        if current != target {
+            return Err(PruningImportError::ImportedUtxoPruningPointMismatch(target, current));
+        }
+        self.check_pruning_import_target_v1(&header)?;
         let mut meta = self.pruning_meta_stores.write();
-        meta.utxo_set.write_many(chunk).expect("writing an authorized UTXO import chunk cannot fail");
-        let inner = self.install(|| {
-            chunk.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
-                || MuHash::new_with_scheme(scheme),
-                |mut a, b| {
-                    a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
-                    a
-                },
-            )
-        });
+        meta.utxo_set.write_many(chunk).map_err(|e| {
+            PruningImportError::PruningPointImportContextUnavailable(target, format!("writing staged UTXOs: {e}"))
+        })?;
         multiset.try_combine(&inner).map_err(|why| {
             PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import accumulation: {why}"))
         })?;
@@ -7144,7 +7196,7 @@ impl VirtualStateProcessor {
         kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
         Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
     )>, String> {
-        let Some(profile) = self.evm_pq_launch else { return Ok(None) };
+        let Some(profile) = self.native_redemption_params_v33.native_pq_launch() else { return Ok(None) };
         let point = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
         if requested == point { return Ok(None); }
         let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
@@ -7250,7 +7302,7 @@ impl VirtualStateProcessor {
         // Coinbase has no spending authority to verify. A pruned coinbase-only point
         // can be imported before any predecessor registry is available locally.
         let needs_registry = new_pruning_point_transactions.len() > 1
-            && self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
+            && self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
         let parent_state = if let Some(carriage) = supplied {
             if !needs_registry {
                 return Err(PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, "unsolicited PQ predecessor".into()));
@@ -7283,14 +7335,8 @@ impl VirtualStateProcessor {
         // Preserve the existing metadata -> virtual copy lock order. Never wait for a
         // pruning writer while holding virtual: that writer may be waiting on virtual.
         let pruning_meta_read = self.pruning_meta_stores.read();
-        let mut virtual_write = self.virtual_stores.write();
-        let pruning_point_read = self.pruning_point_store.try_read().ok_or_else(|| {
-            PruningImportError::PruningPointImportContextUnavailable(
-                new_pruning_point,
-                "UTXO pruning target is changing; retry import".into(),
-            )
-        })?;
-        require_target(pruning_point_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
+        // The metadata read guard pins the table. Allow virtual readers
+        // during the full scan, then recheck the target under the copy locks.
         // The supplied incremental hash describes a stream, not necessarily the
         // shared staging table after another append stream interleaved. Verify the
         // actual locked table before clearing a single virtual UTXO. Memory stays
@@ -7307,15 +7353,7 @@ impl VirtualStateProcessor {
                     })
                 })
                 .collect::<PruningImportResult<_>>()?;
-            let chunk_multiset = self.install(|| {
-                rows.par_iter().map(|(outpoint, entry)| MuHash::from_utxo_with_scheme(outpoint, entry, scheme)).reduce(
-                    || MuHash::new_with_scheme(scheme),
-                    |mut a, b| {
-                        a.try_combine(&b).expect("UTXO import reducers share the target header's mapping");
-                        a
-                    },
-                )
-            });
+            let chunk_multiset = self.install(|| utxo_commitment_v2::import_commitment(&rows, scheme));
             staged_multiset.try_combine(&chunk_multiset).map_err(|why| {
                 PruningImportError::PruningPointImportContextUnavailable(
                     new_pruning_point,
@@ -7327,6 +7365,14 @@ impl VirtualStateProcessor {
         if staged_hash != new_pruning_point_header.utxo_commitment {
             return Err(PruningImportError::ImportedMultisetHashMismatch(new_pruning_point_header.utxo_commitment, staged_hash));
         }
+        let mut virtual_write = self.virtual_stores.write();
+        let pruning_point_read = self.pruning_point_store.try_read().ok_or_else(|| {
+            PruningImportError::PruningPointImportContextUnavailable(
+                new_pruning_point,
+                "UTXO pruning target is changing; retry import".into(),
+            )
+        })?;
+        require_target(pruning_point_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         // Check all retained maturity custody against this authenticated table
         // before replacing virtual. The PALW sidecar must name the same point.
         self.validate_maturity_import_utxos_v1(new_pruning_point, &pruning_meta_read.utxo_set)?;
@@ -7939,7 +7985,7 @@ impl VirtualStateProcessor {
                 ));
             }
         }
-        self.check_t12_pq_retained_state(pruning_point, Some(&state))
+        self.check_pq_restored_state(pruning_point, &state)
             .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
         // Install uses the actual typed, authenticated state and its rebuilt
         // indices, never the sender's byte length or local Serve metadata. Keep
@@ -8556,6 +8602,7 @@ pub(super) fn deposit_lock_record(entry: &UtxoEntry) -> Option<kaspa_consensus_c
 /// admitted and relayed, then dropped by every template and skipped at every merge (the PROC-A
 /// review's probe); the burn half closes that the way the lock half closed the locked spend.
 pub(super) struct PalwMempoolBondGate {
+    pub(super) tb1_fees: (BlockHash, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants),
     pub(super) locked: std::collections::HashSet<TransactionOutpoint>,
     pub(super) burns: std::collections::HashMap<TransactionOutpoint, u64>,
     /// **G14 lane escrow-rfc08 round 2: the funded-escrow locks at the tip** (rooted rows only — a mempool has no mergeset, so no

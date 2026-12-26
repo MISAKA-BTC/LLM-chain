@@ -1,0 +1,156 @@
+{
+  "binding": {
+    "authorityEnrolled": false,
+    "bindingAccepted": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+    "consentInput": 6081608351,
+    "daa": 31918,
+    "enrollmentInput": 243264334061,
+    "mergeCarrier": true,
+    "observed": "2026-12-18T17:34:11+09:00",
+    "parentDaa": 31917,
+    "peers": 3,
+    "point": "f2c0f9512de5ce018c9ec81b345bc5b639e2a72e75d35630e071e013eb924565f639fc0e6d38d56539c472d47bb3692da54ab8ce9b70eaa5aab236c8a3bbeb2b",
+    "postStateConfirmed": true,
+    "proposalInput": 6081138664,
+    "spentSompi": 469687,
+    "transactionId": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d",
+    "uniqueAcceptance": true,
+    "virtual": 31918
+  },
+  "build": {
+    "installed": false,
+    "phase": "compiling regression tests",
+    "regressionComplete": false,
+    "seat5NodeStopped": true,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+    "typeCheckExit": 0
+  },
+  "checks": {
+    "hashes": {
+      "confirmed.json": "d93d94006170d5b2db042d77e8b1a3ddac6650ab1c0431ff81e8c5b5a720502c",
+      "estimates.json": "363a76022bace7afe2ce58de052a5f2385ecce6d2dd26b1ec2ea01cd1561c639",
+      "final.log": "0074d608138519814eb2c78573e57c1c30c61ee6180310b618cd53e7a17ce36d",
+      "quote": "9bfd22e57683618f7e8549426ae5290f674cc58cb2b270f7b5507dbf94589674",
+      "remote.log": "a8f660691ae4e987827c318ac8cf4b0c9ef522dd864bdfe18c7d11923b8cea18"
+    },
+    "linuxCases": [
+      "two distinct synthetic inputs",
+      "reused input",
+      "unrelated payer key"
+    ],
+    "linuxOfflineCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+    "linuxOfflineResults": [
+      {
+        "accepted": true,
+        "negative": 0,
+        "signed": 0,
+        "submitted": 0
+      },
+      {
+        "accepted": false,
+        "negative": 1,
+        "signed": 0,
+        "submitted": 0
+      },
+      {
+        "accepted": false,
+        "negative": 2,
+        "signed": 0,
+        "submitted": 0
+      }
+    ],
+    "macRegressions": 195,
+    "mockedSigningTests": [
+      "lost reply on both stages",
+      "original retained after tip advance",
+      "unselected prior tip",
+      "unverified payment directory",
+      "spent output",
+      "candidate mismatch",
+      "unconfirmed change",
+      "merge acceptance missing or repeated"
+    ],
+    "nativeEndToEnd": false
+  },
+  "estimates": {
+    "companionSompi": 721562,
+    "fiveFeesIncludingBindingSompi": 2005236,
+    "includingCompanionSompi": 2726798,
+    "integratedReleaseMeasured": false,
+    "ordinaryProfileOnly": {
+      "blockMassLimit": 500000,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "model": {
+        "disclosure": {
+          "bytes": 604,
+          "computeMass": 18805,
+          "feeSompi": 250000,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 188050,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 32380
+        },
+        "proposal": {
+          "bytes": 2915,
+          "computeMass": 21116,
+          "feeSompi": 263950,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 211160,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 41624
+        },
+        "vote": {
+          "bytes": 24346,
+          "computeMass": 42547,
+          "feeSompi": 531837,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 425470,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 127348
+        },
+        "voteInputSompi": 6080874714
+      },
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "unsignedOnly": true
+    },
+    "proposalDisclosureVoteSompi": 1045787,
+    "registrationChangeProjected": true,
+    "signaturesCreated": 0
+  },
+  "firstRegistrationRequired": true,
+  "live": {
+    "additionalSpendSompi": 0,
+    "authorizedModels": 0,
+    "discardedMovedTip": true,
+    "enrollment": false,
+    "models": 7,
+    "monitorCheck": "2026-12-18T17:36:00+09:00",
+    "monitorRestarts": 0,
+    "monitors": 4,
+    "observed": "2026-12-18T17:35:52+09:00",
+    "peers": 3,
+    "publicVotes": 0,
+    "registrationAndModelTransactionsSubmitted": 0,
+    "selected": "0744083f7f811c2d74533a8d0d4b0658359a6133e9246ffcd4958e0f0c1e6d171ef8f6022977b0c1092b235eb2d2348a5bf9ffc2145ce1e2cd5b4d7b4c1ee65f",
+    "selectedDaa": 31918,
+    "trackedUtxosAndReservesUnchanged": true,
+    "virtualDaa": 31919
+  },
+  "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+  "network": "testnet-12",
+  "opsCommit": "bfe06b1af25dd77e2ce7719dcd04f3d4196503cf",
+  "outstanding": [
+    "integrated release and recovery checks",
+    "live four-peer first enrollment and owner consents",
+    "proposal inclusion",
+    "three-seat decision and acceptance",
+    "per-model mining authorization"
+  ]
+}

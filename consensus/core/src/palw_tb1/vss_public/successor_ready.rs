@@ -21,6 +21,7 @@ pub struct CommonVssEpoch {
     pub authority_id: Option<Hash64>,
     authority_block: Option<Hash64>,
     event_service: bool,
+    paid_cuts: Option<[Hash64; 2]>,
 }
 
 impl CommonVssEpoch {
@@ -148,7 +149,8 @@ impl CommonVssEpoch {
             Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
         };
         let event_service = state.tb1_event_service(assignment)?;
-        Ok(Some(Self {
+        let mut epoch = Self {
+            paid_cuts: None,
             event_service,
             epoch_number,
             assignment,
@@ -160,7 +162,42 @@ impl CommonVssEpoch {
             authority_id,
             authority_block,
             activated_at: opening.map_or(activated_at, |h| h.block),
-        }))
+        };
+        if opening.is_some() && let Some(ready) = state.tb1_common_joint_ready(assignment)?
+            && !ready.matches_common(&epoch) {
+            if state.tb1_generation_decision(assignment)?.is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "missing Joint generation"));
+            }
+            epoch.bind_paid_cuts(&ready)?;
+            let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(state,&epoch,&ready)?;
+            if state.common_prepared_row(ready.block)? != Some([assignment, epoch.round_ref(RecoveryPurpose::Role), Hash64::from_bytes(pair.commitment())]) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData,"unbound retained edge Joint"));
+            }
+        }
+        Ok(Some(epoch))
+    }
+
+    // VSS keys are bound to the acceptance child. Exposure, release and
+    // handover journals keep their original assignment-wide identities.
+    pub(in crate::palw_tb1) fn bind_paid_cuts(&mut self,ready:&JointReadyReceipt)->io::Result<()> {
+        let rounds=ready.rounds.each_ref().map(|r|r.round);
+        if self.paid_cuts.is_some() || rounds[0]==rounds[1] || rounds.iter().any(|id|
+            *id==Hash64::default() || RecoveryPurpose::ORDERED.iter().any(|p|*id==self.round_ref(*p)))
+            || !ready.matches_rounds(self.assignment,|p|rounds[p.ordinal() as usize]) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid edge VSS bindings"));
+        }
+        self.paid_cuts=Some(rounds);
+        Ok(())
+    }
+
+    /// Only a verified pair is restored from the selected PREPARED row.
+    /// A planned VSS exchange alone cannot enable paid publication.
+    pub fn has_selected_joint(&self) -> bool {
+        self.paid_cuts.is_some()
+    }
+
+    pub fn paid_round(&self,purpose:RecoveryPurpose)->Hash64 {
+        self.paid_cuts.and_then(|ids| ids.get(purpose.ordinal() as usize).copied()).unwrap_or_else(||self.round_ref(purpose))
     }
 
     fn verify_authority(
@@ -402,6 +439,29 @@ fn read_epoch_cut(
     if !native.is_chain_ancestor_of(authority, cuts[0]).map_err(io::Error::other)? {
         return Err(invalid("successor authorization does not precede the exchange cut"));
     }
+    verify_phase_history(native, purpose, roster, round, cut, cuts, [scores[0], scores[1], scores[2], scores[3], scores[4]], blocks)
+}
+
+fn apply_public(
+    transcripts: &mut [PublicTranscript; 4], roster: PublicRoster<'_>, round: Hash64, phase: usize, cut: Hash64, payload: &[u8],
+) {
+    for (dealer, transcript) in transcripts.iter_mut().enumerate() {
+        if phase != 0 && !transcript.has_complaints() {
+            continue;
+        }
+        if let Some(frame) = decode_frame(roster, payload, &round.as_bytes(), dealer, phase as u8, cut) {
+            let _ = transcript.apply(phase as u8, dealer, roster, frame);
+            break;
+        }
+    }
+}
+
+// Keep the signed transcripts and dealer/holder quorum check common.
+// Only the derivation of the five observed phase boundaries differs.
+fn verify_phase_history(
+    native: &dyn ConsensusApi, purpose: RecoveryPurpose, roster: PublicRoster<'_>, round: Hash64, cut: Hash64,
+    cuts: [Hash64; 4], scores: [u64; 5], blocks: Vec<(Hash64, u64)>,
+) -> io::Result<SuccessorReadyCut> {
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let mut result = SuccessorReadyCut { round, cut, ends: [None; 4], holders: Default::default() };
     for (hash, blue) in blocks.into_iter().rev() {
@@ -415,10 +475,10 @@ fn read_epoch_cut(
                             PublicRoster::Successor(receipt) => {
                                 super::super::ready_carrier::verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue)
                             }
-                            PublicRoster::Common(epoch) => super::super::ready_carrier::verify_common_ready(
+                            PublicRoster::Common(epoch) => super::super::ready_carrier::verify_common_ready_window(
                                 &tx.payload,
                                 round,
-                                scores,
+                                [scores[3], scores[4]],
                                 dealer,
                                 *end,
                                 blue,
@@ -432,15 +492,7 @@ fn read_epoch_cut(
                     }
                 }
             } else {
-                for (dealer, transcript) in transcripts.iter_mut().enumerate() {
-                    if phase != 0 && !transcript.has_complaints() {
-                        continue;
-                    }
-                    if let Some(frame) = decode_frame(roster, &tx.payload, &round.as_bytes(), dealer, phase as u8, cuts[phase]) {
-                        let _ = transcript.apply(phase as u8, dealer, roster, frame);
-                        break;
-                    }
-                }
+                apply_public(&mut transcripts, roster, round, phase, cuts[phase], &tx.payload);
             }
         }
         if blue == scores[3] {
@@ -454,6 +506,62 @@ fn read_epoch_cut(
     }
     Ok(result)
 }
+
+/// Read only. Never produces a legacy Joint receipt or uses the historical
+/// round domain. Verify every selected edge back to the recorded exchange.
+pub(crate) fn review_edge_ready(
+    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
+    phases: [crate::palw_tb1::common_role::handover::generation::selected_edges::Header; 5], span: u64,
+) -> io::Result<SuccessorReadyCut> {
+    let blocks = edge_history(native, epoch, purpose, round, &phases, span)?;
+    let [start, complaint, reveal, consistent, ready] = phases.map(|h| Hash64::from_bytes(h.block));
+    verify_phase_history(native, purpose, PublicRoster::Common(epoch), round, ready,
+        [start, complaint, reveal, consistent], phases.map(|h| h.blue), blocks)
+}
+
+// Use the same selected-parent and original authorization checks when
+// signing a partial phase as when reconstructing the complete Ready set.
+fn edge_history(
+    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
+    phases: &[crate::palw_tb1::common_role::handover::generation::selected_edges::Header], span: u64,
+) -> io::Result<Vec<(Hash64, u64)>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "inconsistent selected-edge Ready history");
+    if phases.is_empty() || phases.len() > 5 || span > 1_000_000 || span < (phases.len() - 1) as u64 || phases.windows(2).any(|p| p[0].blue >= p[1].blue || p[0].daa > p[1].daa)
+        || round == epoch.round_ref(purpose) || round == Hash64::default() {
+        return Err(invalid());
+    }
+    let start = Hash64::from_bytes(phases[0].block);
+    if !epoch.authenticated_at(native, start)? { return Err(invalid()); }
+    let mut blocks = Vec::new();
+    let mut current = Hash64::from_bytes(phases[phases.len()-1].block);
+    let mut next = phases.len();
+    let mut newer: Option<(u64, u64)> = None;
+    for edge in 0..=span {
+        let header = native.get_header(current).map_err(io::Error::other)?;
+        let parent = native.get_selected_parent_hash(current).map_err(io::Error::other)?;
+        if header.hash != current || crate::hashing::header::hash(&header) != current || !header.direct_parents().contains(&parent)
+            || newer.is_some_and(|(blue, daa)| blue <= header.blue_score || daa < header.daa_score) {
+            return Err(invalid());
+        }
+        let expected = phases[next.checked_sub(1).ok_or_else(invalid)?];
+        if header.blue_score <= expected.blue {
+            if (current.as_bytes(), parent.as_bytes(), header.blue_score, header.daa_score)
+                != (expected.block, expected.parent, expected.blue, expected.daa) { return Err(invalid()); }
+            next -= 1;
+        }
+        if edge == span {
+            if next != 0 || current != start { return Err(invalid()); }
+            break;
+        }
+        blocks.try_reserve(1).map_err(io::Error::other)?;
+        blocks.push((current, header.blue_score));
+        newer = Some((header.blue_score, header.daa_score));
+        current = parent;
+    }
+    Ok(blocks)
+}
+
+pub mod edge_public;
 
 /// One-time recording of the public qualification evidence, before EXEC freeze.
 /// Funding and resource availability are separate checks at the point of use.
@@ -495,7 +603,7 @@ impl JointReadyReceipt {
     }
 
     pub fn matches_common(&self, epoch: &CommonVssEpoch) -> bool {
-        self.matches_rounds(epoch.assignment, |p| epoch.round_ref(p))
+        self.matches_rounds(epoch.assignment, |p| epoch.paid_round(p))
     }
 
     fn matches_rounds(&self, plan: Hash64, round: impl Fn(RecoveryPurpose) -> Hash64) -> bool {
@@ -669,6 +777,7 @@ mod common_ready_tests {
         let policy = h(80);
         let mut epoch = CommonVssEpoch {
             event_service: false,
+            paid_cuts: None,
             epoch_number: 2,
             assignment: h(90),
             capacity_policy: Some(policy),
@@ -808,5 +917,25 @@ mod common_ready_tests {
         assert!(!check(selected, common_round_ref(assignment, RecoveryPurpose::Panel), 15, end));
         assert!(!check(selected, common_round_ref(Hash64::from_bytes([12; 64]), RecoveryPurpose::Role), 15, end));
         assert!(!check(selected, round, 15, Tb1VssEnd { transcript_root: [8; 64], ..end }));
+    }
+
+    #[test]
+    fn selected_ready_checks_only_the_observed_window_and_its_own_round() {
+        use crate::palw_tb1::ready_carrier::verify_common_ready_window;
+        let key = ml_dsa_87::generate_key_pair([39; 32]);
+        let selected = key.verification_key.as_slice().try_into().unwrap();
+        let round = Hash64::from_bytes([91; 64]);
+        let old = common_round_ref(Hash64::from_bytes([11; 64]), RecoveryPurpose::Exec);
+        let end = Tb1VssEnd { end_anchor: [8; 64], transcript_root: [9; 64] };
+        let row = Tb1Ready { round_ref: round.as_byte_slice(), dealer_slot: 1, holder_slot: 2, end, position: 305, signature: &[] };
+        let message = signed_common_ready(&row, &key.signing_key);
+        let check = |id, position| {
+            verify_common_ready_window(&message, id, [300, 317], 1, end, position, |slot| (slot == 2).then_some(selected)).is_some()
+        };
+        assert!(!check(round, 300));
+        assert!(check(round, 305));
+        assert!(check(round, 317));
+        assert!(!check(round, 318));
+        assert!(!check(old, 305));
     }
 }

@@ -235,7 +235,11 @@ pub fn verify_exec_close_with_rules(
         return Err(invalid("TB1 close block does not commit to the supplied closure"));
     }
     let preparation = native.get_header(carrier.preparation).map_err(io::Error::other)?;
-    if !closure.round.registration_open_at(preparation.blue_score, preparation.daa_score)
+    let prepared_epoch = parent.tb1_common_prepared_epoch(carrier.preparation)?;
+    let selected = prepared_epoch.as_ref().is_some_and(|epoch|epoch.has_selected_joint());
+    if preparation.hash != carrier.preparation
+        || preparation.daa_score >= closure.round.release_from_daa
+        || (!selected && !closure.round.registration_open_at(preparation.blue_score, preparation.daa_score))
         || !native.is_chain_ancestor_of(carrier.preparation, selected_parent).map_err(io::Error::other)?
         || !native
             .palw_coinbase_commits_to(closure.round.chain_id, carrier.preparation, &rounds.commitment())
@@ -250,8 +254,15 @@ pub fn verify_exec_close_with_rules(
     {
         return Err(invalid("MOE2 preparation state differs from its committed parent"));
     }
+    if let Some(epoch) = prepared_epoch.as_ref().filter(|_|selected) {
+        super::common_role::handover::generation::edge_contract::anchor::paid_close::check(
+            config, parent, native, epoch, carrier.preparation, selected_parent, point.blue_score, point.daa_score, None,
+        )?;
+    } else if !closure.round.accepts_exec_close_at(point.blue_score, point.daa_score) {
+        return Err(invalid("EXEC close outside its original schedule"));
+    }
     let rows = carrier
-        .verify(selected_parent, point.blue_score, point.daa_score, freeze_id, |quote| {
+        .verify_records(selected_parent, freeze_id, |quote| {
             preparation_state.bond(&quote.funding_bond).map(|bond| bond.pubkey.as_slice())
         })
         .map_err(evidence_error)?;
@@ -289,7 +300,6 @@ pub fn verify_exec_close_with_rules(
     let mut checked_intents = BTreeSet::new();
     let mut hex64_decisions = BTreeMap::new();
     let mut checked_paid_models = BTreeMap::new();
-    let prepared_epoch = parent.tb1_common_prepared_epoch(carrier.preparation)?;
     let original_capacity_id = prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy);
     let recovered_schedule = if let Some(epoch) = prepared_epoch.as_ref() {
         let pinned = parent.tb1_prepared_mining_pair(carrier.preparation, selected_parent)?
@@ -298,7 +308,9 @@ pub fn verify_exec_close_with_rules(
             || epoch.plan.rounds[0].freeze_policy.as_bytes() != closure.policy_root {
             return Err(invalid("common EXEC close differs from its reserved PREPARED pair or freeze policy"));
         }
-        epoch.check_paid_window(config, point.blue_score, point.daa_score)?;
+        if !selected {
+            super::common_role::handover::generation::receipt::check_paid(config, parent, epoch, point.blue_score, point.daa_score)?;
+        }
         true
     } else if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;

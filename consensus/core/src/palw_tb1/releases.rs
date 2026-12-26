@@ -260,7 +260,7 @@ pub(super) fn verify_successor_certificate(
 ) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
     let index = purpose.ordinal() as usize;
     let ready = joint.rounds.get(index).ok_or(Tb1PolynomialError::ReleaseContext)?;
-    if !source.matches_ready(joint) || cut.context.round_ref != ready.round.as_byte_slice() {
+    if !source.matches_ready(joint) || cut.context.round_ref != source.round_for(purpose).as_byte_slice() {
         return Err(Tb1PolynomialError::ReleaseContext);
     }
     let qualified: Vec<_> = ready.qualified_ends().map(|(dealer, _)| dealer).collect();

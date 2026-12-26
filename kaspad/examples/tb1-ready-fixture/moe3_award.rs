@@ -43,19 +43,27 @@ pub(super) fn observe(
     Ok(())
 }
 
-pub(super) fn market(state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
     let [model, tx, index] = args else { return Err("expected MODEL MINER_BOND_TX INDEX".into()) };
     let model = model.parse::<Hash64>()?;
     let miner = PalwBondKeyV2(TransactionOutpoint::new(tx.parse()?, index.parse()?));
     let pool = state.moe3_market(model).ok_or("missing native market")?;
+    let daa = state.last_point().ok_or("missing market point")?.daa_score;
+    // No creator payout exists from which to infer a burn-only Buy move index.
+    // Compare the bounded market queue at both commitments instead.
+    let pending = state.pending_payouts_iter()
+        .filter(|(key, _)| key.as_bytes()[0] == kaspa_consensus_core::palw_state_v2::PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX)
+        .map(|(key, row)| (key.to_string(), (row.payload, row.amount)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     pool.effective_reserve().map_err(|_| "invalid pool supply or reserve")?;
     println!(
         "{}",
         json!({
-            "committedRoot":committed, "stateDaa":state.last_point().ok_or("missing market point")?.daa_score, "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
+            "committedRoot":committed, "stateDaa":daa, "burnOnly":params.moe3_burn_only_at(daa), "realCash":pool.real_cash.to_string(), "virtualCash":pool.virtual_cash.to_string(),
             "seedFloor":pool.seed_floor.to_string(), "inventory":pool.inventory.to_string(), "holders":pool.holders.to_string(),
             "retired":pool.retired.to_string(), "issued":pool.issued.to_string(),
+            "marketPayouts":pending, "poolPhiIn":state.improvement_pool(&model).map_or(0, |pool| pool.phi_in).to_string(),
             "minerPosition":state.moe3_position_atoms(model, miner).to_string()
         })
     );
@@ -85,7 +93,7 @@ pub(super) fn public_position(
     market.effective_reserve().map_err(|_| "inconsistent market reserves or supply")?;
     let creator = match state.moe3_creator(award.model, point.daa_score, params.palw_current_protocol_cut()) {
         Some(Creator::Genesis) => Some("genesis"),
-        Some(Creator::Registered) => Some("registered"),
+        Some(Creator::Registered | Creator::LegacyRegistered) => Some("registered"),
         None => None,
     };
     if let [award_file] = evidence {

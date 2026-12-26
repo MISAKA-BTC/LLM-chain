@@ -11,7 +11,10 @@ use crate::palw_tb1::qf1_work_carrier::CertifiedQf1Work;
 use crate::tx::ScriptPublicKey;
 
 #[cfg(test)]
+mod attempt_restore_tests;
+#[cfg(test)]
 mod debit_tests;
+mod bft_release;
 mod winner_permit;
 mod exec_credit;
 pub(crate) mod minimal_review;
@@ -617,6 +620,16 @@ impl PalwChainStateV2 {
                 if binding != expected_binding {
                     return Err(invalid("MOE3 service policy differs from the funding source"));
                 }
+                if params.palw_t12_model_authority.is_some_and(|cut| funding.source_daa >= cut.activation_daa) {
+                    let policy = params.palw_bmr1_policy.filter(|p| funding.source_daa >= p.from_daa);
+                    let period = expected_binding.map_or(funding.source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA, |v| v.1);
+                    let planned = self.read_bmr1_service_plan(policy, period)?.map(|p| p.0);
+                    let owner = source_service_owner(self, true, false, funding.source_daa,
+                        self.mad2_admission_authority().map(|a| a.block), planned)?;
+                    if owner != receipt.bft_authority || locked.as_ref().map_or(receipt.bft_paid, LockedAward::bft_service_planned) != planned.is_some() {
+                        return Err(invalid("migrated MOE3 award differs from original service entitlement"));
+                    }
+                }
                 if source.is_some_and(|daa| daa != funding.source_daa) {
                     return Err(invalid("MOE3 funding source DAA differs from its header"));
                 }
@@ -642,6 +655,19 @@ impl PalwChainStateV2 {
     /// frontier is checked independently from later authenticated Finals.
     pub fn moe3_deferred_award_status(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
         self.moe3_deferred_award_status_with_history(claim, |low, high| low == high)
+    }
+
+    /// Scheduling only. An absent or orphaned prior Original cannot be
+    /// assumed failed, and the certificate is not a maturity receipt.
+    pub fn moe3_follow_on_resolved(&self, claim: Hash64) -> std::io::Result<bool> {
+        if self.qf1_original_receipt(claim).is_none() { return Ok(false); }
+        if self.qf1_first_refutation(claim).is_some() || self.qf1_expired_hold(claim).is_some() {
+            return Ok(true);
+        }
+        let Some(source) = self.gc2_original_source(claim)? else { return Ok(false) };
+        let Some(receipt) = self.gc2_selected_certification_receipt(source.subject.work_key)? else { return Ok(false) };
+        Ok(receipt.original == claim && receipt.attempt == source.subject.attempt
+            && receipt.execution_anchor == source.work.execution_anchor)
     }
 
     pub fn moe3_deferred_award_status_with_history(
@@ -693,6 +719,15 @@ impl PalwChainStateV2 {
             let issued=route.aux.get(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)))
                 .map(|raw|gc2_settlement::Record::read_verified(route,claim,raw)).transpose()?;
             let proof=issued.as_ref().map(|r|r.confirmed());
+            // Only a committed cursor at the end of a native sweep indicates
+            // that the bounded search ran and did not issue a receipt. A new,
+            // empty search and a partially examined history are distinct.
+            let search = if proof.is_none() && !fault && court && own.is_some() && view.phase == DeferredCustodyPhase::Locked {
+                gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
+                    terms.economic_depth, manifest.maturity)?
+            } else { None };
+            status["confirmationSearch"] = serde_json::json!(search);
+            status["originalContractVersion"] = source.version.into();
             let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}
                 else if fault{Some("gc2-profile-court-fault")}
                 else if proof.is_some(){None}
@@ -986,6 +1021,46 @@ impl Award {
     }
 }
 
+/// The unassigned BFT leg stays in the source remainder. A missing owner
+/// cannot validate a plan, including one naming the empty receipt sentinel.
+fn service_owner(
+    autonomous: bool,
+    enrolled: Option<Hash64>,
+    planned: Option<Hash64>,
+) -> Result<Hash64, PalwStateV2Error> {
+    match (enrolled, planned) {
+        (None, None) if autonomous => Ok(Hash64::default()),
+        (None, _) => Err(PalwStateV2Error::DeltaMismatch("MOE3 BFT service owner absent")),
+        (Some(owner), Some(plan)) if owner != plan => {
+            Err(PalwStateV2Error::DeltaMismatch("MOE3 service plan differs from source authority"))
+        }
+        (Some(owner), _) => Ok(owner),
+    }
+}
+
+/// The original period plan was authenticated when it entered the
+/// selected ledger. A rotation between that decision and the T12 cut
+/// cannot redirect its money to the successor. This is a payee lookup,
+/// never an authority for a new decision.
+fn source_service_owner(
+    parent: &PalwChainStateV2,
+    migrated: bool,
+    genesis_autonomous: bool,
+    source_daa: u64,
+    enrolled: Option<Hash64>,
+    planned: Option<Hash64>,
+) -> Result<Hash64, PalwStateV2Error> {
+    if migrated && let (Some(current), Some(original)) = (enrolled, planned)
+        && current != original && original != Hash64::default()
+        && let Some((generation, _, _, until)) = parent.mad2_generation(original)
+        && source_daa < until
+        && parent.mad2_generation(current).is_some_and(|(next, _, _, _)| generation < next)
+    {
+        return Ok(original);
+    }
+    service_owner(migrated || genesis_autonomous, enrolled, planned)
+}
+
 pub(super) fn apply(
     builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2, award: Award,
 ) -> Result<(), PalwStateV2Error> {
@@ -1102,7 +1177,7 @@ pub(super) fn apply(
         return Err(bad("deferred MOE3 award requires bound issuance"));
     }
     let authority_state = if source_bound { parent } else { &builder.state };
-    let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
+    let enrolled = authority_state.mad2_admission_authority().map(|authority| authority.block);
     let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
     let policy = builder.extras.bmr1_policy.filter(|p| source_daa >= p.from_daa);
     let period = match policy {
@@ -1110,12 +1185,18 @@ pub(super) fn apply(
         None => source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA,
     };
     let service = parent.read_bmr1_service_plan(policy, period)?;
-    if service.as_ref().is_some_and(|(owner, _)| *owner != authority.block) {
-        return Err(bad("MOE3 service plan differs from source authority"));
-    }
+    let bft_authority = source_service_owner(
+        parent,
+        builder.extras.t12_model_authority_cut.is_some_and(|cut| source_daa >= cut),
+        builder.extras.autonomous_genesis_models.is_some()
+            && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut),
+        source_daa,
+        enrolled,
+        service.as_ref().map(|(owner, _)| *owner),
+    )?;
     let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
-        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: immediate && service.is_some(),
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, issued, journal)
@@ -1161,6 +1242,7 @@ pub(super) fn apply(
         }
     }
     receipt.check_conservation().map_err(bad)?;
+    super::moe3_order::batch::mdc::issue(builder, reference.claim, &receipt, issued, c)?;
     if !immediate || award.review.is_some() && builder.state.qf1_deferred_award_window(reference.claim).is_some() {
         super::qf1_terminal_court::consume_deferred_award_window(builder, reference.claim, reference.reservation, daa)?;
     }
@@ -1230,6 +1312,20 @@ pub(super) fn apply(
 #[cfg(test)]
 mod funding_tests {
     use super::*;
+
+    #[test]
+    fn autonomous_missing_service_preserves_unassigned_leg_and_legacy_guard() {
+        let owner = Hash64::from_u64_word(8);
+        assert!(service_owner(false, None, None).is_err());
+        assert_eq!(service_owner(true, None, None).unwrap(), Hash64::default());
+        for autonomous in [false, true] {
+            assert!(service_owner(autonomous, None, Some(Hash64::default())).is_err());
+            assert!(service_owner(autonomous, None, Some(owner)).is_err());
+            assert!(service_owner(autonomous, Some(owner), Some(Hash64::default())).is_err());
+            assert_eq!(service_owner(autonomous, Some(owner), None).unwrap(), owner);
+            assert_eq!(service_owner(autonomous, Some(owner), Some(owner)).unwrap(), owner);
+        }
+    }
 
     #[test]
     fn deferred_economic_readiness_requires_positive_depth_and_all_conditions() {

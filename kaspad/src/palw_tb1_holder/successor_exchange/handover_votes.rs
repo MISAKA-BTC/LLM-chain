@@ -89,8 +89,24 @@ impl Exchange {
         self.last_send = Some(Instant::now());
         let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
             .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
-            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote));
+            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote, check_view));
         quorum.and(outgoing)
+    }
+
+    pub(super) fn handle_body(
+        &mut self,
+        r: &mut impl Read,
+        ballot: &Ballot,
+        local: usize,
+        keys: &[[u8; 2592]; 4],
+        check_view: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let (signer, vote) = receive_body(r, &ballot.statement, local, keys)?;
+        check_view()?;
+        retain_once(&ballot.directory, &name(&ballot.statement, signer), &vote)?;
+        // Poll ran before ingress. Make the third vote usable by this
+        // tick's funding pass, even if the next candidate is too late.
+        self.collect_quorum(ballot, keys, check_view)
     }
 
     fn collect_quorum(&mut self, ballot: &Ballot, keys: &[[u8; 2592]; 4], check_view: impl Fn() -> io::Result<()>) -> io::Result<()> {
@@ -141,20 +157,9 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
     Ok(Some(data))
 }
 
-fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
-    super::write_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote])
-}
-
-pub(super) fn handle_body(
-    r: &mut impl Read,
-    ballot: &Ballot,
-    local: usize,
-    keys: &[[u8; 2592]; 4],
-    check_view: impl Fn() -> io::Result<()>,
-) -> io::Result<()> {
-    let (signer, vote) = receive_body(r, &ballot.statement, local, keys)?;
-    check_view()?;
-    retain_once(&ballot.directory, &name(&ballot.statement, signer), &vote)
+fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8],
+        check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    super::write_checked_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote], check)
 }
 
 fn receive_body(
@@ -218,29 +223,46 @@ mod tests {
         let pubkeys = keys.each_ref().map(|k| k.verification_key.as_slice().try_into().unwrap());
         let root = tempfile::tempdir().unwrap();
         let directory = directory(root.path(), &statement).unwrap();
+        let mut vote = vec![0];
+        vote.extend_from_slice(ml_dsa_87::sign(&keys[0].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice());
+        let ballot = Ballot { statement, directory, opening, own_vote: vote };
+        let path = ballot.directory.join(format!("{}.packet", ballot.statement.parent_authority));
+        let mut exchange = Exchange::default();
+        let statement = &ballot.statement;
         for signer in [1, 2, 3] {
             let mut vote = vec![signer as u8];
             vote.extend_from_slice(
                 ml_dsa_87::sign(&keys[signer].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice(),
             );
             let mut wire = Vec::new();
-            send(&mut wire, &statement, signer, 0, &vote).unwrap();
-            let (from, verified) = receive_body(&mut &wire[4..], &statement, 0, &pubkeys).unwrap();
+            assert!(send(&mut wire, statement, signer, 0, &vote, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+            assert!(wire.is_empty());
+            send(&mut wire, statement, signer, 0, &vote, || Ok(())).unwrap();
+            let (from, verified) = receive_body(&mut &wire[4..], statement, 0, &pubkeys).unwrap();
             assert_eq!(from, signer);
-            retain_once(&directory, &name(&statement, from), &verified).unwrap();
-            assert_eq!(std::fs::read(directory.join(name(&statement, from))).unwrap(), vote);
-            assert!(receive_body(&mut &wire[4..wire.len() - 1], &statement, 0, &pubkeys).is_err());
-            assert!(receive_body(&mut &wire[4..], &statement, 2, &pubkeys).is_err());
+            assert_eq!(verified.as_slice(), vote.as_slice());
+            if signer == 3 {
+                // A view change between durable receipt and assembly must
+                // preserve the vote without publishing a stale certificate.
+                let checked = std::cell::Cell::new(false);
+                let stale = exchange.handle_body(&mut &wire[4..], &ballot, 0, &pubkeys, || {
+                    if checked.replace(true) { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+                });
+                assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                assert!(!path.exists());
+                assert_eq!(std::fs::read(ballot.directory.join(name(statement, from))).unwrap(), vote);
+            }
+            exchange.handle_body(&mut &wire[4..], &ballot, 0, &pubkeys, || Ok(())).unwrap();
+            assert_eq!(std::fs::read(ballot.directory.join(name(statement, from))).unwrap(), vote);
+            assert_eq!(path.exists(), signer == 3, "complete the quorum before the next poll");
+            assert!(receive_body(&mut &wire[4..wire.len() - 1], statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], statement, 2, &pubkeys).is_err());
             wire[4] = (signer % 3 + 1) as u8;
-            assert!(receive_body(&mut &wire[4..], &statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], statement, 0, &pubkeys).is_err());
             wire[4] = signer as u8;
             wire[6] ^= 1;
-            assert!(receive_body(&mut &wire[4..], &statement, 0, &pubkeys).is_err());
+            assert!(receive_body(&mut &wire[4..], statement, 0, &pubkeys).is_err());
         }
-        let mut vote = vec![0];
-        vote.extend_from_slice(ml_dsa_87::sign(&keys[0].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice());
-        let ballot = Ballot { statement, directory, opening, own_vote: vote };
-        let path = ballot.directory.join(format!("{}.packet", ballot.statement.parent_authority));
         Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
         let saved = std::fs::read(&path).unwrap();
         retain_once(&ballot.directory, &name(&ballot.statement, 0), &ballot.own_vote).unwrap();

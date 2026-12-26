@@ -70,6 +70,14 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
             frozen_clock_ms: 100, set: set.clone(), facts: facts.clone(), miner_signed: Vec::new() };
         route.aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap());
         route.aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap());
+        let extent = [WORK, ACTIVE].iter().map(|prefix| {
+            let k = key(prefix, claim);
+            (9 + k.len() + route.aux[&(TABLE, k)].len()) as u64
+        }).sum::<u64>();
+        assert_eq!(admission::work_growth(&work).unwrap(), extent);
+        let mut larger = work.clone();
+        larger.miner_signed.resize(100, 0);
+        assert_eq!(admission::work_growth(&larger).unwrap(), extent + 100);
         for (j, prototype) in template.iter().enumerate() {
             let mut allocation = prototype.clone();
             allocation.claim = claim;
@@ -101,10 +109,75 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
         assert_eq!(state.minimal_review_signed_approval(*claim, *role).unwrap(), Some(signed.clone()));
         assert!(state.verified_minimal_approval(*claim).unwrap().is_none());
     }
+    // Existing approvals remain readable even at saturation. Only the
+    // selected active index can free a slot. Reorg restores the previous cap.
+    assert!(!admission::active_room(&state, 2).unwrap());
+    let k = (TABLE, key(ACTIVE, expected[0].0));
+    let active = state.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+    assert_eq!(admission::active_room(&state, 2).unwrap(), base.policy.max_active_reviews > 1);
+    assert!(!admission::active_room(&state, 1).unwrap());
+    state.kernel_route.as_mut().unwrap().aux.insert(k, active);
+    assert!(!admission::active_room(&state, 2).unwrap());
     // A corrupted current pointer must not silently alias the other winner.
     let (claim, role, _, _) = expected[0];
     let other_id = expected[2].2;
     state.kernel_route.as_mut().unwrap().aux.insert((TABLE, role_key(CURRENT, claim, role)), borsh::to_vec(&other_id).unwrap());
     assert!(state.minimal_review_allocation(claim, role).is_err());
     assert_eq!(state.minimal_review_allocation(expected[2].0, expected[2].1).unwrap().unwrap().id(), other_id);
+}
+
+#[test]
+fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
+    let (mut set, template, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    for candidate in &mut set.candidates { candidate.role_mask = 3; }
+    set.source.review_candidates = set.commitment();
+    let mut first = template[0].clone();
+    first.candidate_set = set.id();
+    first.randomness.candidate_set = set.id();
+    first.ordered_candidates = candidate_order(&set, &first.randomness, None).unwrap();
+    first.responsibility_source = set.candidates.iter().find(|c| Some(c.panel_id) == first.selected()).unwrap().responsibility_source;
+    let replacement_ms = 200 + set.policy.response_timeout_ms + 30;
+    let mut next = first.clone();
+    next.position += 1;
+    next.accepted.block = h(710);
+    next.accepted.blue_score += 1;
+    next.responsibility_source = set.candidates.iter().find(|c| Some(c.panel_id) == next.selected()).unwrap().responsibility_source;
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = empty_route();
+    let current = (TABLE, role_key(CURRENT, first.claim, first.role));
+    let read = |state: &PalwChainStateV2| state.minimal_review_allocation_with_clock(first.claim, first.role);
+    assert!(read(&state).unwrap().is_none());
+    for (allocation, allocated_ms, previous) in [(first.clone(), 200, None), (next.clone(), replacement_ms, Some(first.id()))] {
+        let id = allocation.id();
+        let row = AllocationRecord { lease: h(700), allocated_ms, previous, allocation };
+        route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&row).unwrap());
+    }
+    state.kernel_route = Some(route);
+    for (allocation, start) in [(&first, 200), (&next, replacement_ms), (&first, 200)] {
+        state.kernel_route.as_mut().unwrap().aux.insert(current.clone(), borsh::to_vec(&allocation.id()).unwrap());
+        assert_eq!(read(&state).unwrap(), Some((allocation.clone(), start)));
+        assert!(crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms - 1,
+        ).unwrap());
+        assert!(!crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms,
+        ).unwrap());
+    }
+    state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(ALLOCATION, first.id())));
+    assert!(read(&state).is_err());
+}
+
+/// A retained Work and ACTIVE pair for exercising the fee-to-Work handoff
+/// counter. As in the concurrent-winners test, this grants no approval.
+pub(in crate::palw_state_v2) fn install_slot_fixture(state: &mut PalwChainStateV2, offer: Hash64, lease: Hash64) -> Hash64 {
+    let (set, _, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let facts = CanonicalExecutionFactsV1 { version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2, generated_tokens: 2, stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1, reused_prefix: None, routes: Vec::new() };
+    let claim = set.source.claim;
+    let work = ReviewRecord { lease, offer, snapshot: h(660), frozen_clock_ms: 100, set, facts, miner_signed: Vec::new() };
+    let aux = &mut state.kernel_route.as_mut().unwrap().aux;
+    assert!(aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap()).is_none());
+    assert!(aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap()).is_none());
+    claim
 }

@@ -331,6 +331,13 @@ pub struct OverrideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_t12_model_authority: Option<crate::palw_tb1::mad2_profile::t12::Fence>,
+
     /// Explicit public T12 MAD2 first enrollment. Unset on all shipped presets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
@@ -428,6 +435,9 @@ impl From<Params> for OverrideParams {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             palw_tx_profile: p.palw_tx_profile,
+            palw_tb1_generation: p.palw_tb1_generation,
+            palw_first_lead_t12: p.palw_first_lead_t12,
+            palw_t12_model_authority: p.palw_t12_model_authority,
             palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
@@ -2662,6 +2672,9 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
+    pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
+    pub palw_t12_model_authority: Option<crate::palw_tb1::mad2_profile::t12::Fence>,
     /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
     /// Exact pre-enrollment settings authenticated by the adopted descriptor.
@@ -2693,6 +2706,10 @@ pub struct Params {
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// Source-block DAA for new expiry-burn market funding contracts.
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
+    /// RFC-0016 §6. Acceptance DAA for ordinary trades. Independent of reward expiry burn.
+    pub palw_moe3_burn_only: Option<ForkActivation>,
+    /// Explicit next market contract. No public preset selects this schedule.
+    pub palw_batch_auction: Option<crate::palw_state_v2::moe3_order::batch::Profile>,
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
     /// Net per-DAA winner service after ordinary traffic, legacy Court and TB1 reservations.
     /// The clocked EXEC registration owns this partition. None leaves timed admission closed.
@@ -4448,6 +4465,8 @@ pub struct Params {
     /// f002-withdraw-cap / f003 precedents and frozen at activation. Receipt logs
     /// and the aggregate `logs_bloom` are unaffected; only the root ENCODING changes.
     pub evm_typed_receipt_root_activation_daa_score: u64,
+    /// Independent native UTXO and AccountPolicy authorization. No EVM dispatch.
+    pub native_pq_v1: Option<pq_fence::NativePqV1>,
     /// PQ EVM authorization cut. None preserves historical ECDSA execution.
     pub evm_pq_launch: Option<crate::pq_accounts::LaunchRules>,
     /// T12 descriptor without the resulting fingerprint or schedule. Absent
@@ -5496,6 +5515,10 @@ impl Params {
         self.palw_current_protocol_cut().is_some_and(|cut| daa_score >= cut)
     }
 
+    pub fn moe3_burn_only_at(&self, accepting_daa: u64) -> bool {
+        self.palw_moe3_burn_only.is_some_and(|f| f != ForkActivation::never() && f.is_active(accepting_daa))
+    }
+
     pub fn moe3_market_burn_active(&self, source_daa: u64) -> bool {
         self.palw_moe3_market_burn_v2.is_some_and(|f| f != ForkActivation::never() && f.is_active(source_daa))
     }
@@ -5509,6 +5532,15 @@ impl Params {
         if let Some(profile) = self.palw_t12_model_governance
             && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
+        }
+        // Existing books carry the original fee bit through fills, reservations and replay.
+        // Never reprice resting orders or mix two units of account in the same book.
+        if let Some(start) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())
+            && (!(self.palw_current_protocol_active_at(start.daa_score()) || self.private_common_admission())
+                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score())) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "MOE3 burn-only fees require the current protocol and must precede or coincide with book activation",
+            ));
         }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
             && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
@@ -5575,6 +5607,18 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "palw_current_protocol_v1 must follow full protocol activation",
             ));
+        }
+        if self.autonomous_model_governance_at(u64::MAX) {
+            use crate::palw_mode_v2::{PalwConsensusMode, PalwModeV2Error::Invalid};
+            let PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode else {
+                return Err(Invalid("autonomous governance requires a funded PALW state"));
+            };
+            let policy = self.first_lead_genesis_policy().ok_or(Invalid("missing first Lead genesis policy"))?;
+            if bundle.state.first_lead_policy != Some(policy)
+                || self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.activation) {
+                return Err(Invalid("first Lead policy differs from genesis"));
+            }
+            policy.validate(bundle.state.bond_budget().ok_or(Invalid("missing first Lead budget"))?).map_err(Invalid)?;
         }
         if (self.palw_mainnet_paid_tb1.is_some() || self.mainnet_model_profile().is_some_and(|profile| profile.registered_hex64))
             && !self.mainnet_paid_tb1_matches_genesis()
@@ -5918,6 +5962,15 @@ impl Params {
         { self.paid_devnet_manifest().is_some() }
         #[cfg(not(feature = "private-integration-config"))]
         { false }
+    }
+
+    /// Only a separate, genesis-pinned private rehearsal can delay this
+    /// class's market. No network flag or mutable activation can select it.
+    pub fn paid_devnet_deferred_listing(&self) -> Option<(crate::Hash64, crate::Hash64)> {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest()?.deferred_listing() }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
     }
 
     pub fn paid_devnet_transition_rules_at(&self, _daa: u64) -> crate::palw_state_v2::PaidDevnetTransitionRulesV1 {
@@ -7142,6 +7195,23 @@ impl Params {
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let authority = overrides.palw_t12_model_authority.or(self.palw_t12_model_authority);
+        if self.palw_t12_model_authority.is_some() && authority != self.palw_t12_model_authority {
+            return Err("cannot replace an installed T12 model authority fence".into());
+        }
+        self.palw_t12_model_authority = None;
+        let first_lead = overrides.palw_first_lead_t12.or(self.palw_first_lead_t12);
+        if self.palw_first_lead_t12.is_some() && first_lead != self.palw_first_lead_t12 {
+            return Err("cannot replace an installed Testnet12 first Lead rule".into());
+        }
+        if self.palw_first_lead_t12.take().is_some() {
+            self.sync_palw_bond_budget_v1();
+        }
+        let generation = overrides.palw_tb1_generation.or(self.palw_tb1_generation);
+        if self.palw_tb1_generation.is_some() && generation != self.palw_tb1_generation {
+            return Err("cannot replace an installed TB1 generation rule".into());
+        }
+        self.palw_tb1_generation = None;
         let installed_release = self.palw_common_role_release_v2;
         if installed_release.is_some() && release.is_some() && installed_release != release {
             return Err("an installed common ROLE release contract cannot be replaced".into());
@@ -7378,6 +7448,9 @@ impl Params {
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_tb1_generation: None,
+            palw_first_lead_t12: None,
+            palw_t12_model_authority: None,
             palw_mad2_first: self.palw_mad2_first,
             palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
             palw_public_court: self.palw_public_court,
@@ -7392,7 +7465,9 @@ impl Params {
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
+            palw_batch_auction: self.palw_batch_auction,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
+            palw_moe3_burn_only: self.palw_moe3_burn_only,
             palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
             palw_post_final_policy: overrides.palw_common_duty.and_then(|p| p.post_final).or(self.palw_post_final_policy),
             palw_split_filing_policy: overrides.palw_common_duty.and_then(|p| p.split_filing).or(self.palw_split_filing_policy),
@@ -7597,6 +7672,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: self.evm_f003_mldsa_verify_activation_daa_score,
             // §12 Phase-7: consensus-fixed (the receipts-root encoding is consensus), never overridable.
             evm_typed_receipt_root_activation_daa_score: self.evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1: self.native_pq_v1,
             evm_pq_launch: self.evm_pq_launch,
             t12_pq_rules: self.t12_pq_rules,
         };
@@ -7629,6 +7705,18 @@ impl Params {
                 configured.palw_t12_initial_recovery_v1 = None;
             }
             configured.install_common_role_release_v2(value)?;
+        }
+        if let Some(rules) = generation {
+            configured.palw_tb1_generation = Some(rules);
+        }
+        if let Some(fence) = first_lead {
+            configured.palw_first_lead_t12 = Some(fence);
+            configured.sync_palw_bond_budget_v1();
+        }
+        // A later generation can pin the first Lead profile.
+        configured.palw_t12_model_authority = authority;
+        if generation.is_some() || first_lead.is_some() || authority.is_some() {
+            configured.validate_palw_v2().map_err(|error| error.to_string())?;
         }
         Ok(configured)
     }
@@ -8663,6 +8751,9 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
+    palw_first_lead_t12: None,
+    palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -8672,7 +8763,9 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -8872,6 +8965,7 @@ pub const MAINNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -9086,6 +9180,9 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
+    palw_first_lead_t12: None,
+    palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9095,7 +9192,9 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -9327,6 +9426,7 @@ pub const TESTNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -9491,6 +9591,9 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
+    palw_first_lead_t12: None,
+    palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9500,7 +9603,9 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,
@@ -9700,6 +9805,7 @@ pub const SIMNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -11562,10 +11668,14 @@ fn mainnet_card_coherence_v1(artifact_root_is_set: bool, bond_count: usize) -> R
 
 pub fn mainnet_shipped_params() -> Params {
     use crate::palw_tb1::mad2_profile::ModelGovernanceProfile;
-    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG) {
+    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG) {
+        // Older cards remain readable under their original contract. Do not
+        // silently install a new public chain with the historical grants.
         Some(ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
             .expect("malformed mainnet model governance manifest"))
     } else { None };
+    assert!(!MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG),
+        "new Mainnet releases require the autonomous model governance card");
     if PALW_MAINNET_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         // **A card is two constants and they are read by two different gates** (mainnet audit,
         // 2026-09-05). The ruleset keys off the artifact root — this branch — while the PREMINE
@@ -11623,10 +11733,8 @@ pub fn mainnet_shipped_params() -> Params {
         crate::config::premine::genesis_premine_utxos_for(MAINNET_PARAMS.net),
     )
     .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
-    if governance.is_some() {
-        return params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies");
-    }
-    params
+    assert!(governance.is_some(), "funded Mainnet genesis requires the autonomous model governance card");
+    params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies")
 }
 
 /// **The mainnet card assembly, with its constants as ARGUMENTS** (mainnet audit 2026-09-06, M-7).
@@ -12519,7 +12627,9 @@ fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_tx_profile = None;
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
+    params.palw_batch_auction = None;
     params.palw_moe3_market_burn_v2 = None;
+    params.palw_moe3_burn_only = None;
     params.palw_qf1_supplier_attribution = None;
     params.palw_post_final_policy = None;
     params.palw_split_filing_policy = None;
@@ -15109,6 +15219,7 @@ pub const DEVNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
     // kaspa-pq: devnet now uses the same MISAKA DNS seeders as mainnet/testnet for automatic
@@ -15329,6 +15440,9 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
+    palw_first_lead_t12: None,
+    palw_t12_model_authority: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -15338,7 +15452,9 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
+    palw_moe3_burn_only: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
     palw_split_filing_policy: None,

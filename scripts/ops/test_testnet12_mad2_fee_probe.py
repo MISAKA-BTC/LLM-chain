@@ -23,6 +23,52 @@ class FeeObservation(unittest.TestCase):
     def review(self):
         return probe.review(self.pin, [self.row]*4, deepcopy(self.pin))
 
+    def bound(self):
+        self.coins[0].update(present=False, amount=0, blockDaaScore=0, scriptHex="", isCoinbase=False)
+        del self.index[probe.BINDING_INPUT]
+        return lambda: probe.review(self.pin, [self.row]*4, deepcopy(self.pin), after_binding=True)
+
+    def test_spent_binding_and_remaining_inputs_are_distinct(self):
+        current = self.bound()
+        rows = current()["observedCandidates"]
+        self.assertEqual([(r["role"], r["outpoint"]) for r in rows],
+                         [("enrollment", probe.ENROLLMENT_INPUT), ("consent", probe.CONSENT_FEE_INPUT)])
+        self.assertRaises(ValueError, self.review)
+        for bad in (True, 0):
+            with patch.dict(self.coins[0], present=bad):
+                self.assertRaises(ValueError, current)
+        with patch.dict(self.index, {probe.BINDING_INPUT: self.index[probe.CONSENT_FEE_INPUT]}):
+            self.assertRaises(ValueError, current)
+
+    def test_metadata_mismatch_or_non_mature_grant(self):
+        current = self.bound()
+        for coin in self.coins[1:]:
+            for bad in (dict(present=False), dict(isCoinbase=False), dict(isCoinbase=1),
+                        dict(blockDaaScore=30356), dict(blockDaaScore=30357.0),
+                        dict(scriptVersion=True), dict(scriptHex=""), dict(amount=coin["amount"]+1)):
+                with self.subTest(change=bad), patch.dict(coin, bad):
+                    self.assertRaises(ValueError, current)
+            with patch.dict(coin, blockDaaScore=30358), patch.dict(self.index[coin["outpoint"]], blockDaaScore=30358):
+                self.assertRaisesRegex(ValueError, "not mature", current)
+
+    def test_pre_signature_reader_rechecks_selected_parent_and_clock(self):
+        self.bound()
+        cp = self.pin["checkpoint"]
+        tip = cp["block"]
+        rpc = Mock()
+        rpc.call.return_value = self.reply
+        with patch.object(probe, "selected", side_effect=[dict(cp), dict(daa=cp["parentDaa"])]), \
+             patch.object(probe, "spendable", return_value=self.index) as spendable, \
+             patch.object(probe, "snapshot", return_value=(cp["parentDaa"],tip,30959)) as cut:
+            self.assertEqual(probe.check_tip_fees(rpc, tip, 30959), self.index)
+            self.assertEqual(len(spendable.call_args.args[1]), 1)
+            self.assertEqual(spendable.call_args.args[2], (probe.CONSENT_FEE_INPUT,))
+            for invalid in (0, True, 599, 601):
+                self.assertRaises(ValueError, probe.check_inputs, rpc, cp, 30959, invalid)
+            for bad in ((30958,tip,30959), (30957,"b"*128,30959), (30957,tip,30960)):
+                cut.return_value = bad
+                self.assertRaisesRegex(ValueError, "point moved", probe.check_inputs, rpc, cp, 30959, 600)
+
     def test_no_selection_or_authorization(self):
         result = self.review()
         self.assertEqual([r["ageAtParent"] for r in result["observedCandidates"]], [600]*3)

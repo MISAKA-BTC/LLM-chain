@@ -312,6 +312,90 @@ fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
     Ok(())
 }
 
+/// Physical ceiling for every booking on the selected-edge trial, including
+/// the first one. The caller supplies no capacity or retention estimate.
+impl PalwChainStateV2 {
+    /// Static ceiling for the private genesis inspector. This has no
+    /// selected view and must never be used for live admission.
+    #[cfg(feature = "private-integration-config")]
+    pub fn tb1_preview_ceiling(params: &Params, daa: u64) -> io::Result<[u64; 9]> {
+        if !params.is_paid_devnet() {
+            return Err(invalid("expected a paid devnet preview"));
+        }
+        edge_supply(crate::palw_gc2::shared_court_schedule::supply_for_params_at(params, daa), params.max_block_mass, 0, 0, 0)
+    }
+
+    pub(crate) fn tb1_edge_supply(&self, params: &Params) -> io::Result<([u64; 9], [u64; 9])> {
+        use crate::palw_gc2::shared_court_schedule as shared;
+        let daa = self.last_point().ok_or_else(|| invalid("missing TB1 supply point"))?.daa_score;
+        let supply = supply_for_state(self)?;
+        if !shared::selected(params, daa) {
+            use crate::palw_tb1::common_role::handover::generation::Rules;
+            if !Rules::ordinary_edge_supply_at(params, daa) {
+                return Err(invalid("TB1 supply requires an active shared or private ordinary contract"));
+            }
+            // The default numerical ceiling is not evidence of the absence
+            // of other contracts. Reject stale or mixed GC2 ledger rows.
+            self.check_gc2_protocol_profile(None)?;
+        }
+        if shared::supply_for_params_at(params, daa) != supply
+            || calendar_for_state(self)? != shared::calendar_for_params_at(params, daa)
+        {
+            return Err(invalid("unbound TB1 shared supply"));
+        }
+        let dealers = DealerCalendar::load(self, None)?;
+        let (held, assigned) = self.winner_work_material_totals(daa).map_err(invalid)?;
+        // Keep the immutable ceiling separate from transient occupancy.
+        // Releasing old stock later must not permanently shrink the book.
+        Ok((edge_supply(supply, params.max_block_mass, 0, 0, 0)?,
+            edge_supply(supply, params.max_block_mass, held, assigned, dealers.retained)?))
+    }
+}
+
+fn edge_supply(
+    supply: crate::palw_state_v2::gc2_shared_calendar::SharedSupply,
+    mass_limit: u64, held: u128, assigned: u128, dealer: u64,
+) -> io::Result<[u64; 9]> {
+    let mut room = [0; 9];
+    if supply.positions == 0 || supply.total[0] != 1 || supply.total[2..=4].iter().any(|&v| v > mass_limit) {
+        return Err(invalid("invalid TB1 native limits"));
+    }
+    for (i, available) in room[..6].iter_mut().enumerate() {
+        *available = supply.total[i].checked_sub(supply.ordinary[i]).ok_or_else(|| invalid("ordinary reserve exceeds supply"))?;
+    }
+    room[6] = supply.io_available;
+    room[7] = supply.transport_available;
+    let stock = u128::from(supply.retained_bytes).checked_sub(held)
+        .and_then(|v| v.checked_sub(assigned)).and_then(|v| v.checked_sub(u128::from(dealer)))
+        .ok_or_else(|| invalid("prior obligations exceed retained stock"))?;
+    room[8] = u64::try_from(stock).map_err(io::Error::other)?;
+    Ok(room)
+}
+
+#[test]
+fn handover_ceiling_deducts_ordinary_and_held_material_once() {
+    let mut supply = crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
+        positions: 8, total: [1, 11, 12, 13, 14, 15], ordinary: [0, 1, 2, 3, 4, 5],
+        retained_bytes: 20, io_available: 17, transport_available: 18,
+    };
+    let room = edge_supply(supply, 14, 3, 4, 5).unwrap();
+    assert_eq!(room, [1, 10, 10, 10, 10, 10, 17, 18, 8]);
+    assert_eq!(edge_supply(supply, 14, 3, 4, 13).unwrap()[8], 0);
+    assert!(edge_supply(supply, 14, 3, 4, 14).is_err());
+    assert!(edge_supply(supply, 14, u128::MAX, 1, 1).is_err());
+    assert!(edge_supply(supply, 13, 0, 0, 0).is_err());
+    for i in 0..6 {
+        let mut over = supply;
+        over.ordinary[i] = over.total[i] + 1;
+        assert!(edge_supply(over, 14, 0, 0, 0).is_err());
+    }
+    supply.total[0] = 2;
+    assert!(edge_supply(supply, 14, 0, 0, 0).is_err());
+    supply.total[0] = 1;
+    supply.positions = 0;
+    assert!(edge_supply(supply, 14, 0, 0, 0).is_err());
+}
+
 fn check_stock(state: &PalwChainStateV2, now: u64, old: u64, new: u64, tb1: u64, ceiling: u64) -> io::Result<()> {
     let (a, b) = state.winner_work_material_totals(now).map_err(invalid)?;
     let used = a
@@ -1054,6 +1138,14 @@ mod conditional_capacity_tests {
         assert_eq!(room.0[3], 400_000);
         assert!(actual_room(&state, 102, 35).unwrap().is_none());
         assert_eq!(actual_room(&state, 103, 40).unwrap().unwrap(), room);
+        let fits = |blue, daa, background| {
+            state.tb1_conditional_packet_room(blue, daa, room.0, room.1, room.2, background).unwrap()
+        };
+        assert!(fits(101, 0, [0, 0]));
+        assert!(!fits(102, 35, [0, 0]));
+        assert!(fits(103, 40, [0, 0]));
+        assert!(!fits(103, 40, [1, 0]));
+        assert!(!fits(103, 40, [0, 1]));
         assert!(actual_room(&state, 100, 0).unwrap().is_none());
     }
 

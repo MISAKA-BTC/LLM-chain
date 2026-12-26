@@ -1,5 +1,9 @@
 # MISAKA RFC — 実装設計
 
+MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[自律運転の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)・[日程・復旧・Job受付の必須3条件](../rfc/0020-devnet-release-and-migration.md#autonomy-gates)
+
+Mainnet初回必須（P0）　[Devnet・Testnet・MainnetのPALW共通化と同値検査の7項目](../rfc/0020-devnet-release-and-migration.md#palw-network-parity)・[判断理由](../adr/0020-devnet-activation-and-document-governance.md#palw-network-parity)
+
 現行の設計仕様は **0001〜0020の20本**です。旧71本文・旧本文の複製・RFC-v1/RFC-v2の別体系はこの配布物に含めません。
 
 **Testnet12の耐量子認可とT13移行の入口（2026-12-14、未発効）：** [RFC-0001 §10・§11：PQ-only認可・BFT暗号更新](0001-principles-and-governance.md)と[RFC-0020 §12.7：T12専用境界・移行前精算と復旧](0020-devnet-release-and-migration.md)。コードの存在、試験、公開発効は別に判定します。
@@ -27,7 +31,7 @@
 | RFC-0013 | [MWA1：モデル別仕事量・報酬原資](0013-model-work-accounting.md) |
 | RFC-0014 | [EXEC credit・schedule・共通容量・難易度](0014-exec-schedule-and-capacity.md) |
 | RFC-0015 | [DAG・PALWブロック・台帳決済](0015-dag-blocks-and-settlement.md) |
-| RFC-0016 | [MOE3：POSITION市場・報酬・永久流動性](0016-position-market-and-rewards.md) |
+| RFC-0016 | [LLMmodel NFT市場（LLMarket）のMOE3・POSITION売買・報酬・永久流動性](0016-position-market-and-rewards.md) |
 | RFC-0017 | [モデル停止・解除・BMR1恒久廃止](0017-model-stop-and-retirement.md) |
 | RFC-0018 | [状態保存・pruning・IBD](0018-storage-pruning-and-ibd.md) |
 | RFC-0019 | [Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) |
@@ -39,10 +43,16 @@
 
 ## レビュー中の横断RFC変更提案
 
+- [低活動時の報酬成熟](0015-dag-blocks-and-settlement.md#low-activity-settlement)、[初回配賦](0012-bonds-budgets-and-slashing.md#initial-allocation)、[受入試験](0020-devnet-release-and-migration.md#reward-allocation-tests)（提案・未発効）
+
+- TB1の[日程・時計・世代交代](0006-tb1-randomness-and-release.md#tb1-generation-clock)、[初回起動・停止後の自律復旧](0006-tb1-randomness-and-release.md#tb1-autonomous-recovery)、[署名済み取引の共通管理](0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[受入試験](0020-devnet-release-and-migration.md#tb1-recovery-tests)（構造採択・公開未発効）
+
+- [LLMmodel NFT市場の売買手数料Burnに連動する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
+
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)
 
-上記の両案は提案時点の資料です。9分周期、最大target、Final間隔の固定保証は提案上の条件です。現在の設計は上記の最小検証GC2と該当する番号付きRFCを参照してください。
+600秒と無人循環の両案は提案時点の資料です。9分周期、最大target、Final間隔の固定保証は提案上の条件です。現在の設計は上記の最小検証GC2と該当する番号付きRFCを参照してください。
 
 [公開T12のGC2共有calendar V2](0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)と[導入・復元条件](0020-devnet-release-and-migration.md#public-t12-calendar-v2-adoption)は2026-12-10採択。公開容量の実値・発効は未設定です。
 

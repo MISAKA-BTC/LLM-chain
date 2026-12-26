@@ -1,5 +1,199 @@
 # Testnet-12 公開前の確認表
 
+12月20日 [Mainnet必須機能の統合表](testnet12-mainnet-integration.md)。公開Testnet12で初回配賦DAA 33,520の両枠予約と最初の有償Finalを優先し、後続の経済・市場・認証を同じ網で実証する。両更新とも未配備。
+
+12月20日 [隔離v4の支払元分離](../evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)。新規委任の席別原資と共同搬送原資を分離。旧台帳Blue 741は上限3件、模擬分離後12件、2席の再編後6件。運用197件合格。新規隔離4台で分割4件受理。Blue 92で再起動後にHolder 4席と69出力を照合。Blue 293・DAA 146で初回復旧、4鍵登録、計9件の会計を4台照合。Blue 628で共同Ready成立。共同用の不確定予約1件を保全、ROLE Ready支払い上限12件。隔離台帳のBlue 878でROLE Ready 16件と4台の定足数成立を確認。隔離版 `7a95936a64` でBlue 902・DAA 450のROLE freezeを4台で確認。支払いは1件、250,000 sompi。Blue 908・DAA 453で短期freezeを1件収録。統合版 `9c6c51e718` で隔離4台を再起動。Blue 909でrelease、910でROLE publicationと後継日程導出を確認。Blue 912で後継鍵2/4。追加4台をIBDし、Blue 922で4/4、923で前任認証を8台で確認。旧候補が残るためef4193a1c6で選択枝の検査を追加。後継開始と無人4世代は未達。公開署名・配備なし。
+
+12月20日 [ROLE入口の支払元検査](../evidence/palw/testnet12-fence-30835-rc1/tb1-role-bound-1220.json)。隔離4台はBlue 741・DAA 370で正常停止。3席の予約により3ディーラーへのReadyは最大3/必要9件。`721ebd4ad5` は原資上限と短期freeze重複候補の検査を追加。原本保全、4世代と公開署名は未達。
+
+12月20日 [共同Readyの候補選別検査](../evidence/palw/testnet12-fence-30835-rc1/tb1-producer-1220.json)。`fded1ab5af` の隔離4台でBlue 627・629・630の追加支払い候補は計0/36。`fb11a5c381` で再編の受理履歴を照合。支払済み役務の復元と無人4世代は未達。配布・公開署名保留。 同じ隔離版の再接続で3台が各333・334・338本文をIBDし、4台一致。合流後は支払い1件・役務未成立が再現。
+
+12月20日 [再編後の追加支払い保留](../evidence/palw/testnet12-fence-30835-rc1/tb1-joint-fee-guard-1220.json)。`c4c5718ef9` はHolderの署名前・送信前検査を追加。単体3件と型検査を確認。4台の実動と支払済み役務の回復は未達。公開保留。
+
+**12月20日 P0未解決**　[実測](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-joint-1220.json)。受理済み候補の再登場0/12。合流後の支払い1件、共同Ready記録なし。363件の回帰と公開合否を区別する。
+
+**12月20日 隔離支払**　[検査記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-admission-1220.json)。350件合格。4席の登録、支出後DB復元、短履歴の新規同期、VSS再開を確認。支出の再編、二重払いの実証、4世代継続、公開条件の採択は未達。
+
+**12月20日 隔離4台**　[実動証跡](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-runtime-1220.json)。4席のローカル署名・費用委任、短い履歴での再起動・DB復元・新規同期・再編、未使用17出力の照合を確認。実支出、長履歴IBD、4世代無人運転、公開署名と独立Fenceは未完了。 隔離DAA 141・Blue 283で4台の実候補（DAA 141・Blue 284）の署名前検査に合格。復旧取引の受理は未成立。
+
+**12月20日 隔離用委任**　[検査記録](tb1-generation-1220.md)。`841b52a4c4` で公開用v3と隔離用v4の分離、合成鍵2署名と再読込を確認。実台帳の委任、費用支払、資料保存と復元、世代受理は未実証。
+
+**12月20日 09:13 JST**　[隔離規則読込](tb1-generation-1220.md) `82f71f332e` は世代規則6件、関連187件、個別計測3件、ノード・CLI型検査、Python関連20件が終了0。実行ファイルと実台帳の統合検査は未実施。
+
+**12月20日 09:00 JST**　[TB1構造採択後の再検査](tb1-generation-1220.md)。`3f9728138d` は運用741件、TB1ドリル73件合格。同じRustソースのremoteライブラリ317件合格・4件除外。5時点の予約を4台照合。初回署名は保留。保管先を分けた無人設定、委任・保管、隔離実台帳4世代、再起動・再編・DB復元・IBD、資産保存・二重支出防止と公開条件採択は未完了。
+
+**12月19日 09:26:10 JST**　[履歴再開時の合流元](testnet12-mad2-first-1217.md#anchor608)を公開4台で照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
+
+**12月19日 09:24:01 JST**　[初回登録の手数料入力](testnet12-mad2-first-1217.md#fees607)を公開4台で前後照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
+
+**12月19日 09:18 JST**　復旧・候補74件と運用側116件成功（一部重複）。現地の幅736の再検査は未成立。[公開範囲と日程の確認](testnet12-palw-sessions-1218.md#status605)。
+
+**12月19日 09:11 JST**　MacでノードとCLIの型検査、Rust抽出7件に合格。Linuxと実際の署名・受理は未検証。[TB1復旧候補の検査](testnet12-palw-sessions-1218.md#recovery602)。
+
+**12月19日 08:58 JST**　読取・登録関連の59件と65件に合格。登録審査と収録は別判定。[公開4台の検査](testnet12-mad2-first-1217.md#review597)と[残りの配備計画](testnet12-palw-sessions-1218.md#rollout598)。
+
+**12月19日 08:51 JST**　MacでCLI型検査と対象19件が成功。保存269ヘッダーと公開候補4台分を照合。改変10件を拒否。Linux未検証・未配備。[EXEC・PANELの検査](testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](testnet12-mad2-first-1217.md#audit591)。
+
+**12月19日 08:41 JST**　Macでノード関連34件と締切関連4件、ノード2構成・CLIの型検査に成功。新候補のCLI全回帰、Linux、公開収録は未検証。[次回候補と残りの配備](testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](testnet12-mad2-first-1217.md#audit588)。
+
+**12月19日 08:28 JST**　MacでEVM付きノード2構成の型検査、Heartbeat関連19件とMAD2回帰468件が成功。Linux未検証・未配備。[登録の追跡とモデル署名前の照合](testnet12-mad2-first-1217.md#prior585)。
+
+**12月19日 08:17 JST**　通常CLIのPANEL公開後に必要な子を最短4個に訂正。関連180件成功。4世代の反復2条件に共通する固定幅なし。[登録の追跡](testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](testnet12-palw-sessions-1218.md#timing581)。
+
+**12月19日 08:03 JST**　MacのCLI通常525件成功、既定除外2件。台帳照合関連12件成功。実機で4つのエラー時に部分出力なし。[初回登録の追跡](testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](testnet12-palw-sessions-1218.md#batch577)。
+
+**12月19日 07:56 JST**　[初回登録の検査](testnet12-mad2-first-1217.md#roots574)に本文と受理rootの再計算を追加。MAD2関連460件成功。4台で過去の合流と先着の2区間を照合。公開での登録実績には含めない。
+
+**12月19日 07:48 JST**　選択DAA 32,225で7モデル×4台の個別CLI検査28件が台帳復元結果と一致。先端変更の初回は除外。[初回登録の追跡](testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](testnet12-palw-sessions-1218.md#rollout571)。
+
+**12月19日 07:37 JST**　[公開4台の照合](testnet12-mad2-first-1217.md#audit563)はDAA 32,222で一致、認可0/7。[MacのCLI](testnet12-palw-sessions-1218.md#materials560)は通常524件、追加2件成功。旧Testnet11試験で入力違いの初回失敗を別記。
+
+**12月19日 07:29 JST**　MAD2回帰458件成功。旧宣言の取り違え6件と入力変更等22件を拒否。Linux版の追加配備なし。[委員登録](testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](testnet12-palw-sessions-1218.md#materials560)。
+
+**12月19日 07:17 JST**　TB1回帰109件と復旧要求65件成功。合流を含む222区間の反復では両案とも第2世代の候補なし。[公開4台の照合](testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](testnet12-palw-sessions-1218.md#rollout553)。
+
+**12月19日 07:09 JST**　MAD2の回帰457件成功。実台帳2区間を再現し、資料の改変5例と同一IDでの署名込みハッシュ変更4例を拒否。実際の初回登録は未了。[公開状態と台帳再現](testnet12-mad2-first-1217.md#audit548)と[第2回の条件](testnet12-palw-sessions-1218.md#terms546)。
+
+**12月19日 07:00 JST**　Mac CLI通常実行524件成功、既定除外2件のうちQwenの読込1件も別実行で成功。初回委員の読取検査29件成功。公開網での採掘認可と有償Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](testnet12-palw-sessions-1218.md#rollout541)。
+
+**12月19日 06:42 JST**　MacのCLI型検査3構成、抽出した資金検査1件、Pythonの公開前検査30件が成功。CLI全体の試験実行とLinux実機は未了。[初回委員の再照合](testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](testnet12-palw-sessions-1218.md#models531)。
+
+**12月19日 06:29 JST**　MAD2回帰455件成功。隔離でBFTの2分岐と資本配賦6点を照合し、改変10例を拒否。公開の委員登録・Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](testnet12-palw-sessions-1218.md#capital527)。
+
+**12月19日 06:15 JST**　合流元を含む履歴検査56件、TB1回帰107件と追加の証跡再現が成功。新日程は4台で未署名検査のみ。実登録・採掘・後継移行は未確認。[初回委員の再照合](testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](testnet12-palw-sessions-1218.md#shift519)。
+
+**12月19日 06:05 JST**　Macの型検査2構成と対象24件が成功。Linux未ビルド・未配備。同時生成時の登録成立は未実証。[初回登録](testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](testnet12-palw-sessions-1218.md#siblings515)。
+
+**12月19日 05:56 JST**　TB1通常版の投票時点・専用枠を含む回帰が成功。役務の実行、4席登録・3席承認、実際の後継移行と本番用の容量確保は未確認。[初回委員の照合](testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](testnet12-palw-sessions-1218.md#worker512)。
+
+**12月19日 05:45 JST**　隔離票8組の検査、移行中の資本配賦防止を確認。公開票、認可、実配賦は未達。[初回登録の追跡](testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](testnet12-palw-sessions-1218.md#quorum506)。
+
+**12月19日 05:36 JST**　オフラインの提案と開示、投票期限、保存復元を確認。手数料付き提案の収録、実投票、認可は未達。[4台の照合](testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](testnet12-palw-sessions-1218.md#opening504)。
+
+**12月19日 05:29 JST**　運用版の回帰452件合格。登録・提案・投票の実収録は未達。[初回登録の照合](testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](testnet12-palw-sessions-1218.md#model503)。
+
+**12月19日 05:24 JST**　公開4台で選択DAA 32,172が一致。TB1運用検査99件合格。未署名案の反復試算で次世代継続0件。実際の役務交代は未検証。[更新計画と4台の履歴](testnet12-palw-sessions-1218.md#handover500)。
+
+**12月19日 05:18 JST**　[旧BASEの4台照合](testnet12-palw-sessions-1218.md#roles498)はヘッダー15件と候補5件が一致。稼働構成0件、追加受領未達。送信前の再確認はMac対象9件合格、Linux実動未検証。[初回登録](testnet12-mad2-first-1217.md#audit499)は認可0/7。
+
+**12月19日 05:08 JST**　[実履歴検査](testnet12-mad2-first-1217.md#pair495)で登録時の担保・署名・復元を確認。公開収録、旧Claim 15件の各2件目の監査受領、決着、BASE市場移行、全モデル認可は未合格。[更新計画](testnet12-palw-sessions-1218.md#plan497)。
+
+**12月19日 04:54 JST**　[04:48の公開4台](testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。
+
+**12月19日 04:40 JST**　[公開4台](testnet12-mad2-first-1217.md#audit490)は選択DAA 32,157で一致。初回委員未登録、採掘認可0/7。RC3発効済み。[残りの更新計画とTB1後継鍵の検査](testnet12-palw-sessions-1218.md#ordinary489)を更新。次のLinux配布版は未ビルド。
+
+**12月19日 04:28 JST**　[初回登録の差分・全件照合](testnet12-mad2-first-1217.md#audit486)は公開4台で選択DAA 32,153まで一致。委員未登録、認可0/7。 [TB1の未署名検査](testnet12-palw-sessions-1218.md#window485)は4台で成立。後継の時刻条件は未解決。既存RC3で観測し、配備・発効・署名・再送なし。
+
+**12月19日 04:20 JST**　[公開4台の履歴](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-478.json)を04:15に選択DAA 32,148まで照合。RC3発効済み、初回委員未登録、採掘認可0/7。[残り2回を目標に2〜4回の配備を想定](testnet12-palw-sessions-1218.md#rollout354)。[TB1の2世代試算](testnet12-palw-sessions-1218.md#cadence479)で進み方による締切のずれを確認。日程未採択。第2回のLinuxビルドは未開始。
+
+**12月19日 04:08 JST**　[初回登録と先着ブロックの記録](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-474.json)。公開4台で選択DAA 32,146が一致。本文53件と受理ID 64件に元の取引はなく、委員未登録、採掘認可0/7。 [空のHeartbeat採掘中の新着監視](testnet12-mad2-first-1217.md#late475)は修正済み・未配備。元の親のままの初回登録は未解決。
+
+**12月19日 04:05 JST**　[公開4台の履歴](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-471.json)は03:59に選択DAA 32,143まで一致。委員未登録、認可0/7。[1.7Bの通常有償Jobの容量検査](../evidence/palw/testnet12-fence-30835-rc1/smol-ordinary-limits-473.json)で入力1〜415トークンのうち1のみ下限検査を通過。CLIの事前検査修正725b03a223は未配備。
+
+**12月19日 03:50 JST**　[RC3の4台・7モデル照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-models-470.json)。選択DAA 32,140で初回委員未登録、採掘認可0/7。 RC3改変19件拒否、旧版の拒否15件を含む再現確認、MAD2関連447件合格。署名・送信・配備なし。
+
+**12月19日 03:46 JST**　[初回登録の4台照合と送信記録の検査](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-468.json)。選択DAA 32,139、委員未登録、認可0/7。本文38件・受理ID 43件で元の登録・同意取引の一致0件。手数料入力2件を確認。送信直前の再検査 a7371258e9 は未配備。 初回登録・子の送信記録11件合格。Mac型検査は検査用依存を再利用。Linux統合検査待ち。
+
+**12月19日 03:36 JST**　公開4台でTB1の未署名検査が一致。[新しい日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-459.json)はDAA 32,134、[短い日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-462.json)は32,135。初回委員未登録、認可0/7、追跡残高一致。署名・送信・採択なし。最初の指定Blueへの到達は実履歴で19/20、13/14起点。全18位置と世代交代を確認するには発効後の履歴が不足。TB1回帰90件成功。
+
+**12月19日 03:29 JST**　[RC3の履歴再生と再照合](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。[次の統合配備計画](testnet12-palw-sessions-1218.md#rollout354)に初回登録の競合とTB1日程の検査を追加。4台での未署名プレビューは未成立。既存3案は実履歴の448起点で全位置の一致0件。Python回帰85件成功。
+
+**12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 Python 45件、MacのRustモジュール8件成功。Linux統合回帰と配備は未実施。
+
+**12月19日 03:07 JST**　[4台の初回登録照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。 [読取検査](../../scripts/ops/test_testnet12_enrollment_audit.py)と既存の配置・受理検査の計36件成功。公開登録は未合格。
+
+[12月18日 23:40 JST　旧監査の役務照合](testnet12-palw-sessions-1218.md#roles370)　[3台の観測](../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。
+
+[12月18日 23:37 JST　旧BASEの再実行](testnet12-palw-sessions-1218.md#base369)　[Macの結果](../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)で15件とも3種類のrootが一致。追加監査の公開受領は未確認。
+
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](testnet12-palw-sessions-1218.md#award368)　[即時受賞の時計](testnet12-mad2-first-1217.md#award368)を確認。CLI単独試験成功、配布版未反映。
+
+[12月18日 23:17 JST　旧Panel報酬と担保](testnet12-palw-sessions-1218.md#income367)　[旧報酬の再検査](testnet12-mad2-first-1217.md#income367)で予約48件一致、改変19件を拒否。
+
+[12月18日 23:04 JST　1.7Bの配賦と担保](testnet12-palw-sessions-1218.md#owner366)　[配賦・出金保留の検査](testnet12-mad2-first-1217.md#owner366)を追加。Mac回帰393件成功。
+
+[12月18日 22:57 JST　Linux配布記録の検査](testnet12-palw-sessions-1218.md#receipt365)　[途中計測と試験](../evidence/palw/testnet12-fence-30835-rc1/linux-receipt-365.json)で運用側386件成功。実際の配布物は未確認。
+
+[12月18日 22:50 JST　MAD2の署名前検査](testnet12-palw-sessions-1218.md#room364)　[実測](../evidence/palw/testnet12-fence-30835-rc1/mad2-heartbeat-room-364.json)でMac回帰384件と履歴1,554本文を照合。公開での収録は未確認。
+
+[12月18日 22:41 JST　TB1初回復旧の取引競合](testnet12-palw-sessions-1218.md#exclusive363)　[次候補の回帰追加](../evidence/palw/testnet12-fence-30835-rc1/exclusive-scope-363.json)を記録。332件は予定。進行中の候補は327件。
+
+[12月18日 22:28 JST　TB1の未署名復旧案](testnet12-palw-sessions-1218.md#preview362)　[2案のRPC結果](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-362.json)を照合。TB1回帰139件合格。署名や発効の判定は未了。
+
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](testnet12-palw-sessions-1218.md#successor361)　[実測と仮定の区別](../evidence/palw/testnet12-fence-30835-rc1/tb1-successor-trace-361.json)を確認。MacのTB1回帰67件合格。
+
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](testnet12-palw-sessions-1218.md#channels360)　提案と投票の事前接続、変更出力の限定照合を含むMac回帰372件合格。
+
+[12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](testnet12-palw-sessions-1218.md#resolve359)　[受け渡し後の照合](testnet12-mad2-first-1217.md#resolve359)を含むMac回帰364件合格。
+
+[12月18日 21:56 JST　初回提案と署名依頼の保全](testnet12-palw-sessions-1218.md#terms358)　[手数料の署名依頼と原本](testnet12-mad2-first-1217.md#terms358)の検査を含むMac回帰360件合格。
+
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](testnet12-palw-sessions-1218.md#receipts357)　[登録後の照合手順](testnet12-mad2-first-1217.md#receipts357)を追加し、Mac回帰353件に合格。
+
+[12月18日 21:42 JST　初回登録前の照会](testnet12-palw-sessions-1218.md#inputs356)　[手数料の照合手順](testnet12-mad2-first-1217.md#inputs356)を追加。Mac関連348件合格。
+
+[12月18日 21:35 JST　初回登録の接続準備](testnet12-palw-sessions-1218.md#once355)　[接続手順](testnet12-mad2-first-1217.md#once355)の模擬試験を含むMac回帰341件成功。公開実機の合格判定は保留。
+
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](testnet12-palw-sessions-1218.md#rollout354)　[実機検査](testnet12-mad2-first-1217.md#service354)を含む予行は3台、9回で59.615秒。Mac関連334件成功。
+
+[12月18日 21:18 JST　初回登録前の照合](testnet12-palw-sessions-1218.md#recheck353)　[切替中断時の処理](../../scripts/ops/test_testnet12_mad2_install.py)を修正し、Macの関連327件成功。
+
+[12月18日 21:11 JST　停止中の設定反映](testnet12-palw-sessions-1218.md#install352)　[設定反映の回帰](../../scripts/ops/test_testnet12_mad2_install.py)を含む321件成功。実際の設定反映と起動は未了。
+
+[12月18日 21:07 JST　停止保存後の検査](testnet12-palw-sessions-1218.md#stopped351)　[停止後の検査](../../scripts/ops/test_testnet12_mad2_stopped.py)を含む313件成功。旧保存DB2台で予行。今回の停止後の実測は未了。
+
+[12月18日 20:53 JST　切替記録の復元](testnet12-palw-sessions-1218.md#capture350)　[模擬4台の切替記録](../../scripts/ops/test_testnet12_mad2_cutover.py)を含む305件が成功。別途、強制終了2件と復元3件を検査。
+
+[12月18日　切替直前の資産確認](testnet12-palw-sessions-1218.md#funds349)　[読取処理](../../scripts/ops/test_testnet12_mad2_window.py)を含むMAD2関連296件が成功。
+
+[12月18日 20:37 JST　起動検査の短縮](testnet12-palw-sessions-1218.md#native348)　[変更箇所の回帰](../../scripts/ops/test_testnet12_mad2_native_fleet.py)を含む288件成功。実4台・統合版の検査は未了。
+
+[12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　MacのMAD2関連287件、周辺136件が成功。実4台の新旧比較は未了。
+
+[12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　Mac回帰355件、共通観測64件成功。停止機を含めた4台照合と最終切替は未実施。
+
+[12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　Mac回帰349件、対象15件。通常版3台の一致と1台の停止を確認。統合版の4台照合は未実施。
+
+[12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　Mac回帰340件中、対象33件。3台の報酬出力4件と準備金4件が一致し、4台での配布判定は不合格。
+
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　Mac回帰329件合格。通常版の4台照合・上書き拒否を確認。[統合版の比較](testnet12-mad2-first-1217.md#transport342)は4台復帰後。
+
+[12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　モデル処理はMac313件合格、呼び出しの追加試験7件合格。通常版3台の結果一致と1台の停止を実機確認。統合版との比較は未実施。
+
+[12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　Mac306件合格。3台の索引と仮想UTXOの一致を確認。統合版での初回登録とBFT投票は未検証。
+
+[12月18日 19:29 JST　4席の同意と初回登録依頼](testnet12-palw-sessions-1218.md#enroll338)　Mac回帰300件合格。所有者3台に4件を割り当て、審査4席が揃うまで署名せず、予約後に起動世代が変われば収録を依頼しない。公開受理は未確認。
+
+[12月18日 19:24 JST　初回署名後の復旧](testnet12-palw-sessions-1218.md#resume337)　Mac回帰295件合格。隔離署名記録の再開は各2回成功。4台で検査コード読込、稼働3台で手数料入力一致。統合版実機試験は未実施。
+
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](testnet12-palw-sessions-1218.md#fees336)　Mac回帰283件とCLI比較の模擬6件が合格。通常版実機3台で読み取り検査。Linux統合版の実物との比較は未実施。
+
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](testnet12-palw-sessions-1218.md#inbox335)　Linux327件合格。運用側のMac回帰277件と親交代1件が合格。実バイナリ・復帰・実機切替は未確認。
+
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](testnet12-palw-sessions-1218.md#cutover334)　Mac関連272件合格。起動設定・退避容量を4台で確認。実際の停止保存・切替・発効は未実施。
+
+[12月18日 18:50 JST　初回配賦の受理確認](testnet12-palw-sessions-1218.md#receipt333)　Mac回帰250件合格。既存の紐付け取引に対する改変10件を拒否。Linuxリモート採掘32件はコンパイル中。
+
+[12月18日 18:38 JST　Linux回帰](testnet12-palw-sessions-1218.md#coverage332)　基本101件、Wallet 72件、統合追加122件に合格。6群の試験名・件数・ログSHA256を再照合。P2Pは65ページ復元。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
+
+[12月18日 18:35 JST　初回配賦の記録と復旧](testnet12-palw-sessions-1218.md#assignment331)　Mac回帰235件成功。Linuxの合意処理42件成功。P2P転送試験中。配賦の公開実証は未完了。
+
+[12月18日 18:21 JST　1.7Bの登録者担保と配賦](testnet12-palw-sessions-1218.md#producer329)　MacのMAD2関連225件と採掘候補関連10件に合格。統合版での4台照合と実効化は未検査。
+
+**12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](testnet12-palw-sessions-1218.md#model328)。Mac回帰221件成功。IBMでの隔離切替2段階成功。Linux回帰用ビルド中、公開用入力は未配置。
+
+**12月18日 17:58 JST**　[初回登録の受け渡しと復旧](testnet12-palw-sessions-1218.md#dispatch327)。Mac回帰213件成功。IBMの一時領域で上書き・再配置を拒否。Linux回帰用ビルド中。4台での実登録は未実証。
+
+**12月18日 17:46 JST**　[初回委員の任期と決定後の4台照合](testnet12-palw-sessions-1218.md#decision326)。Mac回帰202件成功、隔離票全4通り一致・変更24例を拒否。Linux回帰用ビルド中。実際の4台での受理は未実証。
+
+**12月18日 17:36 JST**　[1.7Bの提案・開示・集約票の費用と紐付け受理の確認](testnet12-palw-sessions-1218.md#fees325)。Mac回帰195件、IBMで隔離入力の正常1件・拒否2件を確認。統合版での実費と署名・受理は未確認。
+
+**12月18日 17:21 JST**　[4台に1.7Bの投票資料を配置、隔離鍵の3席全4通りを検証](testnet12-palw-sessions-1218.md#ballots324)。Linux型検査成功、回帰用ビルド中。公開稼働3台で選択DAA 31,913一致。MAD2未登録、投票0件、採掘認可0/7。
+
+**12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。
+
+**12月18日 16:52 JST**　[4台の初回切替予行とLinux統合版の開始](testnet12-palw-sessions-1218.md#build322)。seat5停止中。稼働3台の選択DAA 31,902、MAD2未登録、認可0/7。実署名・配備・投票は未了。別DBのRC2で初期同期中の停止時に異常終了。
+
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
 
 **12月18日 16:03 JST**　[参加用Linux RC2を公開](testnet12-palw-sessions-1218.md#main320)。main 8924d9f1a2、配布元 26398fcac8。7件の取得・照合と2台への接続を確認。初期同期は検証中。公開4台は7ad4e4638、DAA 31,883一致、採掘認可0/7。
@@ -109,17 +303,18 @@
 **12月17日 21:03 JST　通常版4台の条件付き配備承認**　[対象・条件・旧版の起動先照合](testnet12-sessions-1216.md#t12-1217-258)。31,560通過、Linux候補・短時間検査・復元準備の合格待ち。未配備。MAD2発効・公開署名・支出は未承認。
 
 <a id="t12-quick-1217"></a>
-## 12月17日 20:55 JST　今回の初回公開に適用する確認範囲
+## 公開Testnet12の確認範囲（2026-12-25 改訂）
 
-ユーザー改訂。以下を今回の公開判定に優先する。下段の過去の必須表は以前の計画と実測を保持する。PQ除外は継続。未実施を合格と数えない。[実行記録](testnet12-sessions-1216.md#t12-1217-256)。
+最終工程は[正規G14の完全再実行と有償Final](testnet12-final-sessions.md#first-public-final)。下段の過去の必須表は以前の計画と実測を保持する。PQ除外は継続。未実施を合格と数えない。[実行記録](testnet12-sessions-1216.md#t12-1217-256)。
 
 | 段階 | 公開までに残す確認 |
 |---|---|
 | 配備準備 | Linux通常版の生成、ソースと実行物のSHA256、必要な短時間回帰、CLI・Wallet・RPC・WASMの互換。旧DBに対する開閉・再起動と復元、資産と選択点の照合。既存の合格結果は影響範囲を確認して使用 |
 | 通常更新 | 公開操作の承認、4台の直前保存と復元余力、選択DAA＋100の実通過、同一実行物と設定の照合。旧契約・予約・期限を保全して同期、状態root・UTXO・会計・RPCを比較 |
-| MAD2と公開確認 | 独立した境界と実親の確認、同意・承認、正規の初回登録発効、採掘認可7/7。更新後に4台の同一選択枝、進行、合意・基本動作を確認 |
+| MAD2と公開確認 | 独立した境界と実親の確認、同意・承認、正規の初回登録発効、対象モデルの採掘認可。更新後に4台の同一選択枝、進行、合意・基本動作を確認 |
+| P0完了・公開 | 有償Claimに対する正規選出席の完全再実行・G14承認と、公開4台での同一Final成立 |
 
-**公開後に実測する項目**　TX-09の生成・POSITION購入と売却の各最大10秒、実出金、二重払い・競合支出・再編・枯渇復帰、複数モデルのCourt・GC2同時負荷。自然当選を待つ連続2 Claim・4台Final・受賞・拘束・成熟・決済・無人後継の一貫実証。長履歴の再同期、長時間回帰、負荷・長期運転。既に走っている検査は結果を記録する。短時間の重複支出拒否・保護確認は維持する。資産消失や不整合など、判明した障害を放置して公開しない。
+**公開後に実測する項目**　全7モデルへの展開、TX-09の生成・POSITION購入と売却の各最大10秒、実出金、二重払い・競合支出・再編・枯渇復帰、複数モデルのCourt・GC2同時負荷。初回Final後の連続2 Claim・自然受賞・拘束・成熟・決済・無人後継の一貫実証。長履歴の再同期、長時間回帰、負荷・長期運転。既に走っている検査は結果を記録する。短時間の重複支出拒否・保護確認は維持する。資産消失や不整合など、判明した障害を放置して公開しない。
 
 **12月17日 20:02 JST　公開保留**　[TX-09の出金保護と選択履歴の照合を修正](testnet12-sessions-1216.md#t12-1217-255)。Mac・Linuxの合成回帰は各32件成功。実支払い・同時負荷は未測定。
 

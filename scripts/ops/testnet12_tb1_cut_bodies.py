@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from tb1_common_recovery_request import earliest_publication, original_intake_room
+from tb1_common_recovery_request import earliest_paid_final, earliest_publication, handover_offsets, original_intake_room
 from testnet12_tb1_rolling_review import validate_trial
 from testnet12_tb1_ready_room import LOADS, stage_rates
 from testnet12_blue_merges import E, ROOT, classify, page_data, read
@@ -88,7 +88,9 @@ def edges(trace, blocks, checked):
     return result
 
 
-def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None):
+def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
+           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None, role_result_lag=0,
+           incoming_release=None, fresh_registration=False):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -104,17 +106,33 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "panelBeforeExecRelease"
     if p - a < 9:
         return "tooFewChildren"
-    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"]) is None:
+    if local_packets and a in occupied:
+        return "occupiedExecClose"
+    # The fresh provider must see the Original in the state committed by
+    # the parent of PANEL. The parent cannot also carry that Original.
+    if fresh_registration and p in occupied:
+        return "occupiedPanelClose"
+    room = original_intake_room(rows, a, p - int(fresh_registration), release, base + ex["deadlineExclusiveDaa"],
+                                occupied=occupied, local_packets=local_packets)
+    if room is None:
         return "noIntakeRoom"
+    if edges is not None:
+        edges["intakeRoom"] = room
     ready = max(by_score[x["vssAndFreezeBlue"][4]] for x in (ex, panel))
-    if ready + 1 >= a or rows[ready + 1][2] >= release:
+    # A fresh client must observe the selected child of Joint Ready before
+    # registering in the close. Even a two-Blue jump counts as just one edge.
+    if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a - int(fresh_registration))):
         return "noJointReady"
-    pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows))
+    pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows), occupied=occupied)
     if pub is None and rows[-1][2] >= base + panel["deadlineExclusiveDaa"]:
         return "noPanelPublication"
-    if pub is None or pub + 3 >= len(rows):
+    final = earliest_paid_final(rows, pub, occupied=occupied if local_packets else ())
+    if final is None or (fresh_registration and final + 1 >= len(rows)):
+        # DAA can stay flat at the inclusive limit, but never move backwards.
+        if rows[-1][2] > rows[a][2] + final_width:
+            return "lateFinal"
         return "incompleteTail"
-    if rows[pub + 3][2] > rows[a][2] + final_width:
+    if rows[final][2] > rows[a][2] + final_width:
         return "lateFinal"
     # Necessary record limits only. No inference about signatures,
     # available seats or actual block space under concurrent load.
@@ -124,7 +142,9 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         capacity[name] = [(by_score[b] - by_score[a]) * rate
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
-        status = role_room(rows, by_score, plan, rates, capacity, handover)
+        status = role_room(rows, by_score, plan, rates, capacity, handover, generation=generation,
+                           parent_carriage=parent_carriage, occupied=occupied, edges=edges, role_result_lag=role_result_lag,
+                           incoming_release=incoming_release)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -136,11 +156,37 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
     return "timingOnly"
 
 
-def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False):
+def activation_window(plan, service, generation, incoming_release=None):
+    """Return [start, end) relative to the original recovery, for this fixed-stride preview."""
+    # Current rounds already include the generation offset. Only the service
+    # boundary uses the original origin. G1 can commit a distinct incoming
+    # release, also measured from that origin. Legacy fixed-stride calls omit it.
+    start = max((generation + 1) * service, *(r["deadlineExclusiveDaa"] for r in plan.values()))
+    end = incoming_release if incoming_release is not None else service + min(r["releaseFromDaa"] for r in plan.values())
+    return start, end
+
+
+def role_publication(rows, close, release, expiry, occupied, lag):
+    """Extra selected blocks between short freeze and ROLE result, never a new deadline."""
+    require(type(lag) is int and lag >= 0, "invalid ROLE publication lag")
+    earliest = earliest_publication(rows, close, release, expiry, len(rows), occupied=occupied)
+    if earliest is None:
+        return None
+    result = earliest + lag
+    return result if result < len(rows) and rows[result][2] < expiry else None
+
+
+def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, generation=0,
+              parent_carriage=True, occupied=(), edges=None, role_result_lag=0, incoming_release=None):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
-    if not role_only and by_score[first] <= 5:  # one observing child, then four binding children
-        return "noBindingRoom"
+    if not role_only and generation == 0:
+        # Index zero is the proposed recovery itself. As in initial(), its
+        # selected child exposes the assignment before four CLI bindings.
+        if 0 in occupied:
+            return "occupiedRecovery"
+        if sum(i not in occupied for i in range(2, by_score[first])) < 4:
+            return "noBindingRoom"
     role = plan["ROLE"]
     cuts = role["vssAndFreezeBlue"]
     close = by_score[cuts[-1]]
@@ -148,25 +194,37 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     release, expiry = (base + role[k] for k in ("releaseFromDaa", "deadlineExclusiveDaa"))
     if rows[close][2] >= release:
         return "lateRoleClose"
-    pub = earliest_publication(rows, close, release, expiry, len(rows))
+    pub = role_publication(rows, close, release, expiry, occupied, role_result_lag)
     if pub is None:
         return "noRolePublication"
     # Four fresh successor bindings followed by the predecessor certificate.
-    if pub + 5 >= len(rows) or rows[pub + 5][2] >= expiry:
-        return "noSuccessorCertificate"
+    certificate, activation = handover_offsets(parent_carriage=parent_carriage)
+    # One free lifecycle slot per binding and one for the certificate.
+    # Advance both offsets together so CLI observation still follows HCR.
+    delay = 0
+    for slot in range(pub + certificate - 4, pub + certificate + 1):
+        while slot + delay < len(rows) and slot + delay in occupied:
+            delay += 1
+        if slot + delay >= len(rows) or rows[slot + delay][2] >= expiry:
+            return "noSuccessorCertificate"
     capacity["ROLE"] = [(by_score[b] - by_score[a]) * rate
                         for (a, b), rate in zip(pairwise(cuts[:5]), rates["ROLE"], strict=True)]
     # Handover::open: old duties must have expired and the successor's
     # service must have started. A later child cannot restore lost Blue lead.
     stride, service = handover
-    start = max(service, *(r["deadlineExclusiveDaa"] for r in plan.values()))
-    active = next((r for r in rows[pub + 6:] if r[2] >= base + start), None)
+    start, end = activation_window(plan, service, generation, incoming_release)
+    active = next((rows[i] for i in range(pub + activation + delay, len(rows))
+                   if i not in occupied and rows[i][2] >= base + start), None)
     if active is None:
         return "unobservedActivation"
-    if active[2] >= base + service + min(r["releaseFromDaa"] for r in plan.values()):
+    if active[2] >= base + end:
         return "lateActivation"
     if active[1] - rows[0][1] + 2 > stride + first:
         return "noActivationLead"
+    if edges is not None:
+        def relative(row):
+            return row[1]-rows[0][1], row[2]-base
+        edges.update(certificate=relative(rows[pub+certificate+delay]), activation=relative(active))
     return None
 
 

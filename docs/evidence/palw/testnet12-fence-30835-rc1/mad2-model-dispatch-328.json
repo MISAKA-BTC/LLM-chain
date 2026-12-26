@@ -1,0 +1,77 @@
+{
+  "isolated": {
+    "finalInputChangeRefusedOnMac": true,
+    "issuerFileTransitions": {
+      "observed": "2026-12-18T18:06:37+09:00",
+      "realInboxEmpty": true,
+      "synthetic": [
+        {
+          "childMismatchRejected": true,
+          "duplicateRejected": true,
+          "previousPreserved": true,
+          "stage": "proposal"
+        },
+        {
+          "childMismatchRejected": true,
+          "duplicateRejected": true,
+          "previousPreserved": true,
+          "stage": "vote"
+        }
+      ]
+    },
+    "logSha256": "067ffe0545fca3f05df251fefd70abc9b78df03fbe665d0ec395f9ff1edd18b7",
+    "macTests": 221,
+    "modelDispatchTests": 8,
+    "probeSha256": "f09bddfb7b38fda5a146c32d316bc5622cc5c7b6e8752d629aed9ef94083fc7a",
+    "simulatedIssuerAndRpc": true
+  },
+  "linux": {
+    "availableBytes": 13763567616,
+    "nodeStopped": true,
+    "observed": "2026-12-18T18:08:20+09:00",
+    "phase": "regression compilation",
+    "releaseReady": false,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+    "swapFreeBytes": 13057093632
+  },
+  "network": "testnet-12",
+  "opsCommit": "25190613531230a0fa67ad8c744ed9b11c3a7bd2",
+  "pending": [
+    "release and 4 nodes",
+    "first selected registration with reconciled original",
+    "accepted proposal and disclosure",
+    "actual quorum and decision",
+    "mining authorization",
+    "mining and claim"
+  ],
+  "public": {
+    "activeNodes": 3,
+    "addedSignatures": 0,
+    "addedSpendSompi": 0,
+    "authorityEnrolled": false,
+    "ballotsCast": 0,
+    "feeReview": {
+      "authorityEnrolled": false,
+      "bindingAccepted": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+      "consentInput": 6081608351,
+      "daa": 31929,
+      "enrollmentInput": 243264334061,
+      "mergeCarrier": true,
+      "observed": "2026-12-18T18:06:22+09:00",
+      "parentDaa": 31929,
+      "peers": 3,
+      "point": "6561dffa9ded4c6d5d216043e8a6cc1659014835ab424202e99365ec6a0dbe9e3ea9f3ef45494443691529ce91f836191172b1b0a7ef151da4c5fa041fbb2213",
+      "postStateConfirmed": true,
+      "proposalInput": 6081138664,
+      "uniqueAcceptance": true,
+      "virtual": 31930
+    },
+    "lastReportsAt": "2026-12-18T18:08:24+09:00",
+    "miningAuthorized": 0,
+    "models": 7,
+    "proposalInstalled": false,
+    "readOnlyWatchers": 4,
+    "selectedDaa": 31930,
+    "tip": "7c43753120f61b6ff178cfdc68fcae6b00434014d1c4313c8b0de1e78d37ef9ef711d7c9d54bbcd07ba1dfd87fa7435b3fdd09b048e669cca64a01efb11a1397"
+  }
+}

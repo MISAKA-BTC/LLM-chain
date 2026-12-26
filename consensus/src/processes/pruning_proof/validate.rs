@@ -145,6 +145,24 @@ fn pow_batch_end(start: usize, len: usize, batch: usize, gated_ok: impl Fn(usize
     start + 1 + (start + 1..limit).take_while(|&k| gated_ok(k)).count()
 }
 
+// Scratch I/O failures are local. Abort this import without blaming the supplying peer.
+fn scratch_error(at: BlockHash, error: impl std::fmt::Display) -> PruningImportError {
+    PruningImportError::PruningPointImportContextUnavailable(at, format!("local proof scratch: {error}"))
+}
+
+fn known_hashes<E: std::fmt::Display>(
+    candidates: impl IntoIterator<Item = BlockHash>,
+    mut has: impl FnMut(BlockHash) -> Result<bool, E>,
+) -> PruningImportResult<Vec<BlockHash>> {
+    let mut known = Vec::new();
+    for hash in candidates {
+        if has(hash).map_err(|e| scratch_error(hash, e))? {
+            known.push(hash);
+        }
+    }
+    Ok(known)
+}
+
 impl ProofContext {
     /// Build the full context from the proof.
     ///
@@ -178,9 +196,7 @@ impl ProofContext {
         // Initialize stores
         //
 
-        let db = kaspa_database::pruning_scratch::open().map_err(|e| {
-            PruningImportError::PruningPointImportContextUnavailable(ppm.genesis_hash, format!("local proof scratch: {e}"))
-        })?;
+        let db = kaspa_database::pruning_scratch::open().map_err(|e| scratch_error(ppm.genesis_hash, e))?;
         let cache_policy = CachePolicy::Count(2 * ppm.pruning_proof_m as usize);
         let headers_store =
             Arc::new(DbHeadersStore::new(db.clone(), CachePolicy::Count(headers_estimate), CachePolicy::Count(headers_estimate)));
@@ -228,12 +244,16 @@ impl ProofContext {
             let mut batch = WriteBatch::default();
             for level in 0..=ppm.max_block_level {
                 let level = level as usize;
-                reachability::init(reachability_stores[level].write().deref_mut()).unwrap();
-                relations_stores[level].insert_batch(&mut batch, ORIGIN, BlockHashes::new(vec![])).unwrap();
-                ghostdag_stores[level].insert(ORIGIN, ghostdag_managers[level].origin_ghostdag_data()).unwrap();
+                reachability::init(reachability_stores[level].write().deref_mut()).map_err(|e| scratch_error(ppm.genesis_hash, e))?;
+                relations_stores[level]
+                    .insert_batch(&mut batch, ORIGIN, BlockHashes::new(vec![]))
+                    .map_err(|e| scratch_error(ppm.genesis_hash, e))?;
+                ghostdag_stores[level]
+                    .insert(ORIGIN, ghostdag_managers[level].origin_ghostdag_data())
+                    .map_err(|e| scratch_error(ppm.genesis_hash, e))?;
             }
 
-            db.write(batch).unwrap();
+            db.write(batch).map_err(|e| scratch_error(ppm.genesis_hash, e))?;
         }
 
         let proof_pp_header = proof[0].last().expect("checked if empty").clone();
@@ -295,6 +315,11 @@ impl ProofContext {
             let mut pow_ahead: std::collections::VecDeque<(BlockLevel, bool)> = std::collections::VecDeque::new();
 
             for (i, header) in level_headers.iter().enumerate() {
+                // Testnet12 may put the entire history at level zero. Do not wait
+                // for the next level before releasing temporary stores on shutdown.
+                if ppm.is_consensus_exiting.load(Ordering::Relaxed) {
+                    return Ok(ControlFlow::Break(()));
+                }
                 // Gate the peer-supplied header before computing its PoW.
                 // `check_algo_id` enforces the SAME per-DAA
                 // required-algo rule the main pipeline applies (not the looser `check_algo_id_known`),
@@ -348,16 +373,15 @@ impl ProofContext {
                     return Err(PruningImportError::ProofOfWorkFailed(header.hash, level));
                 }
 
-                headers_store.insert(header.hash, header.clone(), header_level).idempotent().unwrap();
+                headers_store
+                    .insert(header.hash, header.clone(), header_level)
+                    .idempotent()
+                    .map_err(|e| scratch_error(header.hash, e))?;
 
                 // Filter out parents that do not appear at the pruning proof:
-                let parents = ppm
-                    .parents_manager
-                    .parents_at_level(header, level)
-                    .iter()
-                    .copied()
-                    .filter(|parent| ghostdag_stores[level_idx].has(*parent).unwrap())
-                    .collect_vec();
+                let parents = known_hashes(ppm.parents_manager.parents_at_level(header, level).iter().copied(), |parent| {
+                    ghostdag_stores[level_idx].has(parent)
+                })?;
 
                 // Only the first block at each level is allowed to have no known parents
                 if parents.is_empty() && i != 0 {
@@ -365,18 +389,19 @@ impl ProofContext {
                 }
 
                 for &parent in parents.iter() {
-                    if proof_parent_work_is_inconsistent(&headers_store.get_header(parent).unwrap(), header.blue_work) {
+                    let parent_header = headers_store.get_header(parent).map_err(|e| scratch_error(parent, e))?;
+                    if proof_parent_work_is_inconsistent(&parent_header, header.blue_work) {
                         return Err(PruningImportError::PruningProofInconsistentBlueWork(header.hash, level));
                     }
                 }
 
                 let parents: BlockHashes = parents.push_if_empty(ORIGIN).into();
 
-                if relations_stores[level_idx].has(header.hash).unwrap() {
+                if relations_stores[level_idx].has(header.hash).map_err(|e| scratch_error(header.hash, e))? {
                     return Err(PruningImportError::PruningProofDuplicateHeaderAtLevel(header.hash, level));
                 }
 
-                relations_stores[level_idx].insert(header.hash, parents.clone()).unwrap();
+                relations_stores[level_idx].insert(header.hash, parents.clone()).map_err(|e| scratch_error(header.hash, e))?;
                 let ghostdag_data = Arc::new(ghostdag_managers[level_idx].ghostdag(&parents));
                 // lane rcore/hf-pptake: see `declared_work_is_exact`. Genesis itself is pinned by its
                 // hash and is the level's root (index 0), so it is not re-derived here.
@@ -387,17 +412,15 @@ impl ProofContext {
                 {
                     return Err(PruningImportError::PruningProofInconsistentBlueWork(header.hash, level));
                 }
-                ghostdag_stores[level_idx].insert(header.hash, ghostdag_data.clone()).unwrap();
+                ghostdag_stores[level_idx].insert(header.hash, ghostdag_data.clone()).map_err(|e| scratch_error(header.hash, e))?;
 
                 // Update the selected tip
                 selected_tip = ghostdag_managers[level_idx].find_selected_parent([selected_tip, header.hash]);
 
                 let mut level_reachability = reachability_stores[level_idx].write();
-                let mut reachability_mergeset = ghostdag_data
-                    .unordered_mergeset_without_selected_parent()
-                    .filter(|hash| level_reachability.has(*hash).unwrap())
-                    .collect_vec()
-                    .into_iter();
+                let mut reachability_mergeset =
+                    known_hashes(ghostdag_data.unordered_mergeset_without_selected_parent(), |hash| level_reachability.has(hash))?
+                        .into_iter();
 
                 reachability::add_block(
                     level_reachability.deref_mut(),
@@ -405,10 +428,11 @@ impl ProofContext {
                     ghostdag_data.selected_parent,
                     &mut reachability_mergeset,
                 )
-                .unwrap();
+                .map_err(|e| scratch_error(header.hash, e))?;
 
                 if selected_tip == header.hash {
-                    reachability::hint_virtual_selected_parent(level_reachability.deref_mut(), header.hash).unwrap();
+                    reachability::hint_virtual_selected_parent(level_reachability.deref_mut(), header.hash)
+                        .map_err(|e| scratch_error(header.hash, e))?;
                 }
                 drop(level_reachability);
             }
@@ -416,8 +440,11 @@ impl ProofContext {
             if level < ppm.max_block_level {
                 let block_at_depth_m_at_next_level = ghostdag_stores[level_idx + 1]
                     .block_at_depth(selected_tip_by_level[level_idx + 1].unwrap(), ppm.pruning_proof_m)
-                    .unwrap();
-                if !relations_stores[level_idx].has(block_at_depth_m_at_next_level).unwrap() {
+                    .map_err(|e| scratch_error(proof_pp, e))?;
+                if !relations_stores[level_idx]
+                    .has(block_at_depth_m_at_next_level)
+                    .map_err(|e| scratch_error(block_at_depth_m_at_next_level, e))?
+                {
                     return Err(PruningImportError::PruningProofMissingBlockAtDepthMFromNextLevel(level, level + 1));
                 }
             }
@@ -433,7 +460,8 @@ impl ProofContext {
                 return Err(PruningImportError::PruningProofSelectedTipNotParentOfPruningPoint(selected_tip, level));
             }
 
-            let tip_blue_score = ghostdag_stores[level_idx].get_blue_score(selected_tip).expect("tip expected");
+            let tip_blue_score =
+                ghostdag_stores[level_idx].get_blue_score(selected_tip).map_err(|e| scratch_error(selected_tip, e))?;
             let level_root = proof[level_idx].first().expect("checked earlier").hash;
             if level_root != ppm.genesis_hash && tip_blue_score < 2 * ppm.pruning_proof_m {
                 return Err(PruningImportError::PruningProofSelectedTipNotEnoughBlueScore(selected_tip, level, tip_blue_score));
@@ -771,6 +799,21 @@ mod budget_tests {
     use super::*;
     use kaspa_consensus_core::header::Header;
     use std::sync::Arc;
+
+    #[test]
+    fn scratch_read_refusal_cannot_become_an_unknown_parent() {
+        let hashes: [BlockHash; 3] = [1u64.into(), 2u64.into(), 3u64.into()];
+        let known = known_hashes(hashes, |hash| Ok::<_, &str>(hash != hashes[1])).unwrap();
+        assert_eq!(known, [hashes[0], hashes[2]]);
+        let mut calls = 0;
+        let result = known_hashes(hashes, |hash| {
+            calls += 1;
+            if hash == hashes[1] { Err("missing table properties") } else { Ok(true) }
+        });
+        assert_eq!(calls, 2);
+        assert!(matches!(result, Err(PruningImportError::PruningPointImportContextUnavailable(hash, why))
+            if hash == hashes[1] && why.contains("missing table properties")));
+    }
 
     fn level(n: usize) -> Vec<Arc<Header>> {
         // The content is irrelevant to the budget check — it counts slots, not headers. Distinct

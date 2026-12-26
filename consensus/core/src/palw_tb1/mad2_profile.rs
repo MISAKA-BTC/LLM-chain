@@ -4,6 +4,8 @@ use crate::{Hash64, config::params::Params, network::NetworkType, palw_model_pau
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::num::NonZeroU64;
 
+pub mod t12;
+
 #[derive(Clone, Copy, Debug, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct ModelGovernanceProfile {
     pub activation_daa: u64,
@@ -28,11 +30,33 @@ pub struct ModelGovernanceProfile {
 
 impl ModelGovernanceProfile {
     pub(crate) const TAG: &[u8; 8] = b"MAD2MP01";
+    // Candidate Mainnet card. The separate tag commits to the authority boundary
+    // without changing the meaning of any existing genesis or Testnet profile.
+    pub(crate) const AUTONOMOUS_TAG: &[u8; 8] = b"MAD2MP02";
     const SIZE: usize = 8 * 8 + 4 * 64 + 4;
 
     pub fn from_genesis_payload(payload: &[u8]) -> Option<Self> {
-        let bytes = payload.strip_suffix(Self::TAG)?;
-        Self::try_from_slice(bytes.get(bytes.len().checked_sub(Self::SIZE)?..)?).ok()
+        let autonomous = payload.ends_with(Self::AUTONOMOUS_TAG);
+        let tag = if autonomous { Self::AUTONOMOUS_TAG } else { Self::TAG };
+        let bytes = payload.strip_suffix(tag)?;
+        let terms = Self::try_from_slice(bytes.get(bytes.len().checked_sub(Self::SIZE)?..)?).ok()?;
+        (!autonomous || terms.autonomous_terms()).then_some(terms)
+    }
+
+    fn autonomous_terms(self) -> bool {
+        self.valid_terms() && self.registered_hex64 && self.pause_sompi == 0 && self.resume_sompi == 0
+            && !self.service_grant && !self.retirement_review_grant && !self.retirement_grant
+    }
+
+    /// Only the admission and stop ballots can create new decisions. The old
+    /// resume assignment remains a roster commitment, never an active grant.
+    pub fn autonomous_genesis_trailer(self) -> std::io::Result<Vec<u8>> {
+        if !self.autonomous_terms() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid autonomous model governance grants"));
+        }
+        let mut bytes = borsh::to_vec(&self)?;
+        bytes.extend_from_slice(Self::AUTONOMOUS_TAG);
+        Ok(bytes)
     }
 
     /// The chain card may precede the governance record with other typed records.
@@ -75,6 +99,9 @@ impl Params {
         self.palw_common_admission_v1 = at;
         self.mainnet_model_profile().ok_or(PalwModeV2Error::Invalid("invalid mainnet governance terms"))?;
         if profile.registered_hex64 { self.install_mainnet_paid_tb1(&profile)?; }
+        if self.autonomous_model_governance_at(u64::MAX) {
+            self.sync_palw_bond_budget_v1();
+        }
         self.validate_palw_v2()?;
         Ok(self)
     }
@@ -82,11 +109,23 @@ impl Params {
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
         if self.net.network_type() != NetworkType::Mainnet { return None; }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
-        if !p.valid_terms() || p.burn_policy().is_none() || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
+        let autonomous = self.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG);
+        if !p.valid_terms() || (!autonomous && p.burn_policy().is_none()) || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || self.palw_current_protocol_cut() != Some(p.activation_daa)
             || self.palw_common_admission_v1_fence()?.daa_score() != p.activation_daa
         { return None; }
         Some(p)
+    }
+
+    pub fn autonomous_model_governance_at(&self, daa: u64) -> bool {
+        self.net.network_type() == NetworkType::Mainnet
+            && self.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG)
+            && self.mainnet_model_profile_at(daa).is_some()
+    }
+
+    pub fn model_rotation_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
+        if self.restricted_model_authority_at(daa) { return None; }
+        self.public_model_profile_at(daa)
     }
 
     /// Testnet upgrades bind the full prospective profile in both schedule fingerprints.
@@ -143,6 +182,42 @@ pub(crate) fn test_profile(activation_daa: u64, full_protocol_daa: u64) -> Model
 mod tests {
     use super::*;
     use crate::config::params::{palw_t12_shipped_params, ForkActivation};
+
+    #[test]
+    fn autonomous_card_rejects_extra_grants_and_preserves_old_networks() {
+        let terms = ModelGovernanceProfile { service_grant: false, ..test_profile(100, 90) };
+        let mut params = crate::config::params::MAINNET_PARAMS;
+        let mut payload = params.genesis.coinbase_payload.to_vec();
+        payload.extend(terms.autonomous_genesis_trailer().unwrap());
+        assert_eq!(ModelGovernanceProfile::genesis_prefix(&payload), Some(params.genesis.coinbase_payload));
+        params.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
+        params.palw_full_protocol_v1 = Some(ForkActivation::new(90));
+        params.palw_current_protocol_v1 = Some(ForkActivation::new(100));
+        params.palw_common_admission_v1 = params.palw_current_protocol_v1;
+        assert!(!params.autonomous_model_governance_at(99));
+        for at in [100, terms.service_until_exclusive, u64::MAX] {
+            assert!(params.autonomous_model_governance_at(at));
+            assert!(params.model_rotation_profile_at(at).is_none());
+            assert!(params.public_model_profile_at(at).unwrap().burn_policy().is_none());
+        }
+        for bad in [
+            ModelGovernanceProfile { service_grant: true, ..terms },
+            ModelGovernanceProfile { retirement_review_grant: true, ..terms },
+            ModelGovernanceProfile { retirement_grant: true, ..terms },
+            ModelGovernanceProfile { registered_hex64: false, ..terms },
+            ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..terms },
+        ] {
+            assert!(bad.autonomous_genesis_trailer().is_err());
+            let mut bytes = borsh::to_vec(&bad).unwrap();
+            bytes.extend_from_slice(ModelGovernanceProfile::AUTONOMOUS_TAG);
+            assert!(ModelGovernanceProfile::from_genesis_payload(&bytes).is_none());
+        }
+        let old = ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..terms };
+        params.genesis.coinbase_payload = Box::leak(old.genesis_trailer().unwrap().into_boxed_slice());
+        assert!(!params.autonomous_model_governance_at(100));
+        assert!(params.model_rotation_profile_at(100).unwrap().burn_policy().is_some());
+        assert!(!palw_t12_shipped_params().autonomous_model_governance_at(u64::MAX));
+    }
 
     #[test]
     fn testnet_stop_and_release_use_distinct_assigned_quorums() {

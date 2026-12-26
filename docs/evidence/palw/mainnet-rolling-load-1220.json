@@ -1,0 +1,105 @@
+{
+  "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "bd1cc2d75f06782bd0793ca16f6d824b134a77935a4da55d54f9168eea249a1e",
+  "source": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+  "scope": "component measurements only",
+  "arms": [
+    {
+      "admit_ns": null,
+      "arm": "solo",
+      "backlog": 0,
+      "cancel_ns": null,
+      "close_ns": null,
+      "db_ns": null,
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 0,
+      "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "seconds": 8.010220458,
+      "tokens": 22201,
+      "tokens_s": 2771.584142584656,
+      "total_bytes": 0,
+      "verified": 0,
+      "rss_bytes": 75939840,
+      "cpu_s": 8.075642,
+      "wall_s": 8.130564250051975,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        277917,
+        296083
+      ],
+      "arm": "reference",
+      "backlog": 0,
+      "cancel_ns": [
+        279084,
+        299042
+      ],
+      "close_ns": [
+        6043667,
+        6179583
+      ],
+      "db_ns": [
+        275333,
+        351708
+      ],
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 3.024271916,
+      "tokens": 8417,
+      "tokens_s": 2783.14921203666,
+      "total_bytes": 820992,
+      "verified": 19200,
+      "rss_bytes": 89391104,
+      "cpu_s": 6.106759,
+      "wall_s": 3.1087639171164483,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        142209,
+        153375
+      ],
+      "arm": "fast",
+      "backlog": 0,
+      "cancel_ns": [
+        144042,
+        150125
+      ],
+      "close_ns": [
+        524625,
+        627792
+      ],
+      "db_ns": [
+        292834,
+        415500
+      ],
+      "hits": 9600,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 1.412314875,
+      "tokens": 3933,
+      "tokens_s": 2784.789758728555,
+      "total_bytes": 820992,
+      "verified": 9600,
+      "rss_bytes": 92700672,
+      "cpu_s": 2.882875,
+      "wall_s": 1.480893834028393,
+      "exit": 0
+    }
+  ],
+  "fixture_sha256": "ee7891db83db7fee09c9b4afbb7ec9723db8a1cb656e3018a4b307682a97b877",
+  "checks": {
+    "identical_results": true,
+    "all_verified": true,
+    "faster_close": true,
+    "latency": true,
+    "palw": true,
+    "resources": true,
+    "drain": true
+  }
+}

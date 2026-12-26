@@ -1,0 +1,85 @@
+{
+  "journalHits": {
+    "Host95": [],
+    "IBM": [
+      0,
+      2,
+      3,
+      4,
+      8,
+      10,
+      13,
+      14,
+      15,
+      16,
+      19,
+      20,
+      29,
+      36,
+      39,
+      40,
+      43,
+      44
+    ],
+    "seat5": [],
+    "seat7": [
+      1,
+      5,
+      6,
+      7,
+      9,
+      11,
+      12,
+      17,
+      18,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      37,
+      38,
+      41,
+      42
+    ]
+  },
+  "pairs": [
+    {
+      "mergeDaa": 32260,
+      "offsetMs": 2,
+      "sameNonCoinbase": true,
+      "sameParents": true,
+      "sameSelectedParent": true,
+      "selectedNonCoinbase": 0,
+      "selectedProducer": "seat7",
+      "sideNonCoinbase": 0,
+      "sideProducer": "IBM"
+    },
+    {
+      "mergeDaa": 32273,
+      "offsetMs": 48,
+      "sameNonCoinbase": true,
+      "sameParents": true,
+      "sameSelectedParent": true,
+      "selectedNonCoinbase": 1,
+      "selectedProducer": "seat7",
+      "sideNonCoinbase": 1,
+      "sideProducer": "IBM"
+    }
+  ],
+  "scope": "Journal indices in selected order including anchor, then merged Blues in merge order. Header offsets are not network delays or publication times.",
+  "selectedAfterAnchor": {
+    "IBM": 15,
+    "seat7": 27
+  },
+  "source": "1f83d18b6817efc8c0c31aac26e54c7677a05eea30f2a355571db1655bd1138c"
+}

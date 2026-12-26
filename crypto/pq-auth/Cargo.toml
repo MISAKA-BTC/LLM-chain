@@ -7,6 +7,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+falcon-rs = { version = "=0.3.1", default-features = false }
+getrandom.workspace = true
+zeroize.workspace = true
 libcrux-ml-dsa.workspace = true
 kaspa-hashes.workspace = true
 fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-shake-256s"] }
@@ -14,3 +17,5 @@ fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-s
 [dev-dependencies]
 rand_chacha.workspace = true
 rand_core.workspace = true
+pqcrypto-falcon = { version = "=0.4.1", default-features = false, features = ["std"] }
+pqcrypto-traits = "=0.3.5"

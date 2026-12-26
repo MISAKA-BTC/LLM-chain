@@ -1,0 +1,21 @@
+{
+  "registrationBlock": "0db02e8a204b29c8f8377522e890f31b36fec0589343e2ab0d21307079916e7bd12a74ac655c6ee0baa369966d9dec4578708c987ee1cc3ac02e4d5346016cc3",
+  "registrationDaa": 32444,
+  "deadlineExclusive": 36197,
+  "enrollmentId": "c4c9a7ac60bba4aef41e77792a6b35089fd8a8458bb1e8c2b743d991a6d93a625b22a0c44750e5fcb0fe5dcbd66a35a3d18a8878dcedc317f026d34c9ea9ca38",
+  "consentId": "a22956800b076b3ac46a0f1a5a4ff530056afd37f3362d4f880b2b116cc1476510a8c93da369553fc7e7b8ccae226cb31b0cbc7a902b5b392f42fec657b2fd72",
+  "proof": {
+    "feeInputsAbsent": true,
+    "intentSha256": "449360212064baec8a30e9116c2063dfadeec8d5aed9de4c1c8959564dcf8fa7",
+    "resendAuthorized": false,
+    "virtualDaa": 32446
+  },
+  "matchedSeats": 4,
+  "ownerSignaturesIndependentlyVerified": true,
+  "matchingPeers": 4,
+  "phase": "registered",
+  "miningAuthorized": 0,
+  "models": 7,
+  "observedDaa": 32445,
+  "receiptSha256": "61804d675b2c2df042f71c1614646fc52ef7d3305ecbe35a1dd870cffaa4b90b"
+}

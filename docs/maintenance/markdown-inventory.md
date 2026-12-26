@@ -1,23 +1,25 @@
 # Markdown一覧
 
-[目的別の入口](../README.md)から公開版の参加手順、設計の正本、開発・運用、検証記録を開けます。下表はGitで追跡する全554件の所在です。仕様の採否・発効は[文書状態](../STATUS.md)、記録の適用範囲は各記録の対象commit・profileで確認してください。
+[目的別の入口](../README.md)から公開版の参加手順、設計の正本、開発・運用、検証記録を開けます。下表はGitで追跡する全609件の所在です。仕様の採否・発効は[文書状態](../STATUS.md)、記録の適用範囲は各記録の対象commit・profileで確認してください。
 
 | 用途 | 件数 |
 | --- | ---: |
 | 参加手順 | 10 |
-| 仕様・採否 | 65 |
-| 開発・運用 | 133 |
+| 仕様・採否 | 66 |
+| 開発・運用 | 187 |
 | 検証・履歴 | 346 |
 
-## ルート直下 (8)
+## ルート直下 (10)
 
 | ファイル | 用途 |
 | --- | --- |
 | [AGENTS.md](../../AGENTS.md) | 開発・運用 |
 | [AGENTS_PALW_ADDENDUM.md](../../AGENTS_PALW_ADDENDUM.md) | 開発・運用 |
+| [AGENT_GRAPH.md](../../AGENT_GRAPH.md) | 開発・運用 |
 | [CLAUDE.md](../../CLAUDE.md) | 開発・運用 |
 | [CONTRIBUTING.md](../../CONTRIBUTING.md) | 開発・運用 |
 | [GOALS.md](../../GOALS.md) | 開発・運用 |
+| [GOAL_T12_AUTONOMY.md](../../GOAL_T12_AUTONOMY.md) | 開発・運用 |
 | [PLANS.md](../../PLANS.md) | 開発・運用 |
 | [README.md](../../README.md) | 参加手順 |
 | [SECURITY.md](../../SECURITY.md) | 開発・運用 |
@@ -66,7 +68,7 @@
 | --- | --- |
 | [deploy/systemd/misaka-dnsseeder-t12.md](../../deploy/systemd/misaka-dnsseeder-t12.md) | 開発・運用 |
 
-## docs (432)
+## docs (482)
 
 | ファイル | 用途 |
 | --- | --- |
@@ -392,13 +394,62 @@
 | [docs/governance/templates/parameter-change.md](../governance/templates/parameter-change.md) | 開発・運用 |
 | [docs/governance/templates/rfc-major-change.md](../governance/templates/rfc-major-change.md) | 開発・運用 |
 | [docs/maintenance/README.md](README.md) | 開発・運用 |
+| [docs/maintenance/audit-authority-1221.md](audit-authority-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-g14-1221.md](audit-g14-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-handoff-1221.md](audit-handoff-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-lead-history-1221.md](audit-lead-history-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-legacy-1221.md](audit-legacy-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-mdc-input-1221.md](audit-mdc-input-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-repin-1221.md](audit-repin-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-reservations-1221.md](audit-reservations-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-reward-1221.md](audit-reward-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-sig-profile-1221.md](audit-sig-profile-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-tb1-1221.md](audit-tb1-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-tb1-g1-review-1221.md](audit-tb1-g1-review-1221.md) | 開発・運用 |
+| [docs/maintenance/audit-tooling-1221.md](audit-tooling-1221.md) | 開発・運用 |
+| [docs/maintenance/first-job-checkpoints.md](first-job-checkpoints.md) | 開発・運用 |
+| [docs/maintenance/first-lead-history.md](first-lead-history.md) | 開発・運用 |
+| [docs/maintenance/listing-clob-1220.md](listing-clob-1220.md) | 開発・運用 |
+| [docs/maintenance/mainnet-initial-1220.md](mainnet-initial-1220.md) | 開発・運用 |
+| [docs/maintenance/mainnet-market-1220.md](mainnet-market-1220.md) | 開発・運用 |
+| [docs/maintenance/mainnet-market-optimization-codex.md](mainnet-market-optimization-codex.md) | 開発・運用 |
+| [docs/maintenance/mainnet-palw-liveness-codex.md](mainnet-palw-liveness-codex.md) | 開発・運用 |
+| [docs/maintenance/mainnet-parallelism-codex.md](mainnet-parallelism-codex.md) | 開発・運用 |
 | [docs/maintenance/markdown-inventory.md](markdown-inventory.md) | 開発・運用 |
+| [docs/maintenance/model-nft-metadata.md](model-nft-metadata.md) | 開発・運用 |
+| [docs/maintenance/moe3-burn-only-1221.md](moe3-burn-only-1221.md) | 開発・運用 |
 | [docs/maintenance/numbering.md](numbering.md) | 開発・運用 |
+| [docs/maintenance/ordinary-paid-path-1221.md](ordinary-paid-path-1221.md) | 開発・運用 |
+| [docs/maintenance/parallel-1220.md](parallel-1220.md) | 開発・運用 |
+| [docs/maintenance/parallel-ledger.md](parallel-ledger.md) | 開発・運用 |
+| [docs/maintenance/parallel-p2p.md](parallel-p2p.md) | 開発・運用 |
+| [docs/maintenance/t12-autonomy-contract.md](t12-autonomy-contract.md) | 開発・運用 |
+| [docs/maintenance/t12-autonomy-review.md](t12-autonomy-review.md) | 開発・運用 |
+| [docs/maintenance/t12-first-final-20261226.md](t12-first-final-20261226.md) | 開発・運用 |
 | [docs/maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md) | 検証・履歴 |
+| [docs/maintenance/t12-tb1-recovery-20261226.md](t12-tb1-recovery-20261226.md) | 開発・運用 |
+| [docs/maintenance/tb1-316-g1-entry.md](tb1-316-g1-entry.md) | 開発・運用 |
+| [docs/maintenance/tb1-316-handoff.md](tb1-316-handoff.md) | 開発・運用 |
+| [docs/maintenance/tb1-clock-limits.md](tb1-clock-limits.md) | 開発・運用 |
+| [docs/maintenance/tb1-continuation-funding.md](tb1-continuation-funding.md) | 開発・運用 |
+| [docs/maintenance/tb1-continuous-audit.md](tb1-continuous-audit.md) | 開発・運用 |
+| [docs/maintenance/tb1-generation-1220.md](tb1-generation-1220.md) | 開発・運用 |
+| [docs/maintenance/tb1-key02-custody-1221.md](tb1-key02-custody-1221.md) | 開発・運用 |
+| [docs/maintenance/tb1-next-fence-1220.md](tb1-next-fence-1220.md) | 開発・運用 |
+| [docs/maintenance/tb1-public-funding-1221.md](tb1-public-funding-1221.md) | 開発・運用 |
+| [docs/maintenance/tb1-public-path-1221.md](tb1-public-path-1221.md) | 開発・運用 |
+| [docs/maintenance/testnet12-build-isolation.md](testnet12-build-isolation.md) | 開発・運用 |
 | [docs/maintenance/testnet12-feedback-1216.md](testnet12-feedback-1216.md) | 検証・履歴 |
+| [docs/maintenance/testnet12-final-sessions.md](testnet12-final-sessions.md) | 開発・運用 |
+| [docs/maintenance/testnet12-goal4-1221.md](testnet12-goal4-1221.md) | 開発・運用 |
+| [docs/maintenance/testnet12-goal5-1221.md](testnet12-goal5-1221.md) | 開発・運用 |
+| [docs/maintenance/testnet12-goal6-1221.md](testnet12-goal6-1221.md) | 開発・運用 |
 | [docs/maintenance/testnet12-independent-audit.md](testnet12-independent-audit.md) | 検証・履歴 |
 | [docs/maintenance/testnet12-mad2-first-1217.md](testnet12-mad2-first-1217.md) | 検証・履歴 |
+| [docs/maintenance/testnet12-mainnet-integration.md](testnet12-mainnet-integration.md) | 開発・運用 |
+| [docs/maintenance/testnet12-paid-jobs-1221-3.md](testnet12-paid-jobs-1221-3.md) | 開発・運用 |
 | [docs/maintenance/testnet12-palw-sessions-1218.md](testnet12-palw-sessions-1218.md) | 検証・履歴 |
+| [docs/maintenance/testnet12-poolless-1221.md](testnet12-poolless-1221.md) | 開発・運用 |
 | [docs/maintenance/testnet12-pq-cut-30236.md](testnet12-pq-cut-30236.md) | 検証・履歴 |
 | [docs/maintenance/testnet12-pq-enrollment.md](testnet12-pq-enrollment.md) | 検証・履歴 |
 | [docs/maintenance/testnet12-pq-execution-1217.md](testnet12-pq-execution-1217.md) | 検証・履歴 |
@@ -474,6 +525,7 @@
 | [docs/rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md](../rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md) | 仕様・採否 |
 | [docs/rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md) | 仕様・採否 |
 | [docs/rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md) | 仕様・採否 |
+| [docs/rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md) | 仕様・採否 |
 | [docs/rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md](../rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md) | 仕様・採否 |
 | [docs/rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md](../rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md) | 仕様・採否 |
 | [docs/rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md](../rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md) | 仕様・採否 |
@@ -552,7 +604,7 @@
 | --- | --- |
 | [rpc/core/src/api/Extending RpcApi.md](../../rpc/core/src/api/Extending%20RpcApi.md) | 開発・運用 |
 
-## scripts (46)
+## scripts (49)
 
 | ファイル | 用途 |
 | --- | --- |
@@ -602,6 +654,9 @@
 | [scripts/drills/tb1_recovery_signing.md](../../scripts/drills/tb1_recovery_signing.md) | 開発・運用 |
 | [scripts/drills/testnet_rfc_qualification.md](../../scripts/drills/testnet_rfc_qualification.md) | 開発・運用 |
 | [scripts/models/README.md](../../scripts/models/README.md) | 開発・運用 |
+| [scripts/ops/mainnet_parallel_compare.md](../../scripts/ops/mainnet_parallel_compare.md) | 開発・運用 |
+| [scripts/ops/testnet12_tb1_edge_worker/README.md](../../scripts/ops/testnet12_tb1_edge_worker/README.md) | 開発・運用 |
+| [scripts/ops/testnet12_tb1_history_rehearsal.md](../../scripts/ops/testnet12_tb1_history_rehearsal.md) | 開発・運用 |
 
 ## testing (9)
 

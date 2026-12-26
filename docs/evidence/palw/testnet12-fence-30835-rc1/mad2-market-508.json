@@ -1,0 +1,9 @@
+{
+  "command": "python -B -m unittest discover -v -s scripts/ops -p 'test_testnet12_mad2*.py'",
+  "logSha256": "a364be151a0d84af940b47e154cafe7471a18cda89e417372bde455160271cd2",
+  "result": "OK",
+  "scope": "Mac operations tests with fixtures. No public votes or assignment. No Linux build or deployment.",
+  "seconds": 37.458,
+  "sourceCommit": "abeadc9ec4e78b0d5dbd3f6fd463ccb73b606c06",
+  "tests": 453
+}

@@ -213,6 +213,32 @@ def _stage_reward_observation(source, name):
                "save(P / 'miner-worker.json', dict(node=0, command='mine-paid-series', "
                "modelIds=[MODEL['classId']] * 2, manifest=")
     elif name == 'worker-attach/attach.py':
+        # The last builder can exit between two four-peer observations.
+        # Preserve its CLI release in the incomplete-run inventory only.
+        # A release is neither an award nomination nor a verified stage.
+        for guard in ("        while time.monotonic() < deadline:\n            guard(setup=False)",
+                      "                    if record['outcome'] == 'palw_awarded':\n                        receipts.append(record)",
+                      "            need(len(seen) < len(builders) or len({r['claim'] for r in receipts}) >= 2,"):
+            if source.count(guard) != 1:
+                raise ValueError("unexpected bounded builder review")
+        change("def terminal_receipts(workers, children, files):",
+               "def terminal_receipts(workers, children, files, *, include_releases=False):")
+        anchor = "        if row.get('outcome') not in ('g14_approved', 'public_final', 'palw_awarded'):"
+        change(anchor, """        if include_releases and row.get('outcome') == 'unawarded_reservation_released':
+            import re
+            hashes = ('claim', 'reservation', 'execClose', 'sink', 'stateAt', 'stateRoot')
+            numbers = ('slot', 'expiresAt', 'stateDaa', 'released')
+            if (req['operation']['stage'] == 'award'
+                    and all(isinstance(row.get(k), str) and re.fullmatch('[0-9a-f]{128}', row[k])
+                            and int(row[k], 16) for k in hashes)
+                    and all(type(row.get(k)) is int and 0 <= row[k] < 2**64 for k in numbers)
+                    and row['slot'] == req['slot'] and row['expiresAt'] <= row['stateDaa']):
+                outcomes.append(dict({k: row[k] for k in ('outcome',) + hashes + numbers},
+                                     workerIndex=i, stage='award', stdoutSha256=sha(files[i]), qualification=False))
+            continue
+""" + anchor)
+        change("outcomes=terminal_receipts(workers, children, files) if len(children) == len(workers) else []",
+               "outcomes=terminal_receipts(workers, children, files, include_releases=True) if len(children) == len(workers) else []")
         change("    pin, nodes, _unused, argv, builders, review = prepare(manifest)",
                """    pin, nodes, _unused, argv, builders, review = prepare(manifest)
     from paid_session_rewards import check_observer_support

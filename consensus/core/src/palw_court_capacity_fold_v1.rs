@@ -780,6 +780,13 @@ impl PalwChainStateV2 {
     /// Check the whole close before booking any slot. Both assigned and free
     /// slots retain the same canonical material entitlement until the hard DAA.
     pub fn check_winner_material_stock(&self, now: u64, demand: impl Iterator<Item = u64>, limit: Option<u64>) -> Result<(), &'static str> {
+        if self.winner_material_shortfall(now, demand, limit)? > 0 { return Err("insufficient winner material stock"); }
+        Ok(())
+    }
+
+    pub(crate) fn winner_material_shortfall(
+        &self, now: u64, demand: impl Iterator<Item = u64>, limit: Option<u64>,
+    ) -> Result<u128, &'static str> {
         let cap = u128::from(limit.ok_or("winner material stock has no adopted capacity")?);
         let (registered, assigned) = self.winner_work_material_totals(now)?;
         let mut total = registered.checked_add(assigned).ok_or("winner material total overflow")?;
@@ -787,8 +794,7 @@ impl PalwChainStateV2 {
             if bytes == 0 { return Err("empty winner material reservation"); }
             total = total.checked_add(u128::from(bytes)).ok_or("winner material total overflow")?;
         }
-        if total > cap { return Err("insufficient winner material stock"); }
-        Ok(())
+        Ok(total.saturating_sub(cap))
     }
 
     pub(super) fn winner_court_owned_by(&self, deadline: u64, reservation: Hash64, claim: Hash64) -> Result<bool, &'static str> {

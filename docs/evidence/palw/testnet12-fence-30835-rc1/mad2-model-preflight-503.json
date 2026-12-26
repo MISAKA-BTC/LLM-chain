@@ -1,0 +1,17 @@
+{
+  "deployed": false,
+  "exitCode": 0,
+  "logSha256": "e03a77fc41656453f29b227d1d2704aa38a66d4d16fe7dff3dd7f3b87e5d068a",
+  "newScenarios": [
+    "test_template_changed_during_fee_review_leaves_no_payment_intent",
+    "test_issuer_conflict_preserves_controller_intent_without_signing",
+    "test_quorum_preserved_when_issuer_template_fills_after_vote",
+    "test_signed_template_conflict_precedes_controller_dispatch",
+    "test_import_change_during_signing_preflight_keeps_original_mailbox"
+  ],
+  "passed": 452,
+  "scope": "Controller and issuer operations. Simulated RPC, fee CLI and local test journals. No live submission or enrollment recovery.",
+  "skipped": 0,
+  "sourceCommit": "d9c44c364566fd14cb2faeb7e6099c8aef541c4e",
+  "suite": "python -B -m unittest discover -v -s scripts/ops -p test_testnet12_mad2*.py"
+}

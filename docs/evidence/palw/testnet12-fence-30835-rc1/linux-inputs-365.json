@@ -1,0 +1,30 @@
+{
+  "checkedJst": "2026-12-18T22:54:09+09:00",
+  "distinctCases": 327,
+  "fixed": {
+    "combined-cli322.log": "45ab35d029b62f56f333055e0125aed08110b2d8220ef4d2bd693175df7500ee",
+    "combined-cli322.metrics": "cce9c95e2b8a0432d41c3e4a364876c62516e5cd0490bb5765bf2ee75557fd32",
+    "combined-consensus322.log": "35882539f4bb739ca7768e5c49c6472d83a8b125fa397f4850f7eadac574cd93",
+    "combined-consensus322.metrics": "10f716cc75720aa90164cc427fd0289d1b789b9e0643b5264584e38cafe16e5b",
+    "combined-core322.log": "3c498f03dda957596cc46c21940b89008b6a64d9a901bc998b4315d3a1010ef5",
+    "combined-core322.metrics": "a0c308008a5f6884a80d902dee93c424566b7fef2817a4acd761261924a0d124",
+    "combined-node322.log": "5389055367be989497133ce152e67bcc30f68efa9e32850b76617b7f36cf5759",
+    "combined-node322.metrics": "bd7fcd0639b9832836c03776caf0a00a0ee8f76b0275ed95c91cd7417be1b886",
+    "combined-remote322.log": "47576c91041236f2090dc5e92ff88857ecaecfef0694305b1c84ef4941da6a0d",
+    "combined-remote322.metrics": "e768ce53e447291943e374a68c2dc952fa5116aebbd0f6d7bd14b95dc91e811f",
+    "features": "39e009ed5c4d0a1da3d850abb27a4d168672c8bb253e6cd2b618ed89728b162e",
+    "inputs322": "fe393b077d2192530fb900ad39f1b7346f55f3a83087a66ad4702047167e8488",
+    "regression322.log": "7f7e671e33d6e0ed3c449a2e522c7c67831e1ee15a20dc8b7700bc0b0e6a41fd",
+    "regression322.metrics": "9f18566d99617fe8a1ebd2a9fca1c4e5555ee12e592f4d3c17606b83f78396a2",
+    "release.probe.log": "cfebb25870cf7457e2cf2f8b091fcaaeb9f8f3dcfc71582e6545dc49521179d2",
+    "tracked": "49ae09db3727f59ff34f064be3026f1f61ba670fd1b6927f035b7a9fc1bcc7c4",
+    "types322.log": "3db045639e1bb9d31ff9c0c124e49b6e00c6ac2f5ab187e9a56d2515c64ca19e",
+    "types322.metrics": "850241d56cc13b4363c31915a184fa9e097ea548b216bbd7772e8c7fe844c63a",
+    "wallet322.log": "56cec5976c16bf2612b02fec6e51724363e6e3ad7c9577759c624255cb1ddce5",
+    "wallet322.metrics": "bdee7c0acc875ba06d11fafdc1088d75590547b2d931e8ee1db24068ebaa2981"
+  },
+  "releaseVerified": false,
+  "scope": "Pre-release inputs and completed regression groups only. Release log, metrics and three binaries still pending.",
+  "sha256": "7c3fa300296552a154d8a05131afeb4680f07561b07a5c0f10fa035ede57fde2",
+  "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}

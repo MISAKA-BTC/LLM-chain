@@ -236,6 +236,6 @@
 | `0234-qwen3-fow1-execution-and-readout.md` | [ADR-0005](0005-qwen3-execution-and-readout.md) | [RFC-0005](../rfc/0005-qf1-qwen3-execution-profile.md) | QF1の数値・Readout・traceを保持。自動資格gateだけ置換。 |
 | `0235-model-admission-kernel-auto-and-bft-decision.md` | [ADR-0007](0007-bft-only-model-admission.md) | [RFC-0007](../rfc/0007-bft-model-admission.md) | 二経路を廃止、BFTのみ。技術互換検査は維持。 |
 | `0236-fractional-position-miner-rewards.md` | [ADR-0016](0016-position-economics-and-permanent-liquidity.md) | [RFC-0016](../rfc/0016-position-market-and-rewards.md) | 全モデル1.0・小数8桁・50/20/20/5/5を継承。 |
-| `0237-bft-model-retirement-and-role-bonds.md` | [ADR-0017](0017-model-control-and-retirement.md) | [RFC-0017](../rfc/0017-model-stop-and-retirement.md) | 役割別lot保護・個別Court49/51・モデル廃止100%burnを継承。 |
+| `0237-bft-model-retirement-and-role-bonds.md` | [ADR-0017](0017-model-control-and-retirement.md) | [RFC-0017](../rfc/0017-model-stop-and-retirement.md) | 役割別lot保護・個別Court40/60・モデル廃止100%burnを継承。 |
 | `0238-model-work-accounting-and-exec-credit.md` | [ADR-0013](0013-model-work-accounting.md) | [RFC-0013](../rfc/0013-model-work-accounting.md) | MWA1はPROPOSEDのまま。AUTO経路への言及は削除。 |
 | `0239-rfc-consolidation-and-bft-only-admission.md` | [ADR-0020](0020-devnet-activation-and-document-governance.md) | [RFC-0020](../rfc/0020-devnet-release-and-migration.md) | RFC20とBFT一本化を維持し、ADRも20本へ再編。 |

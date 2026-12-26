@@ -1,0 +1,23 @@
+{
+  "diagnosticOnly": true,
+  "matchedWatchers": 3,
+  "matchedFleet": false,
+  "authorizedModels": 0,
+  "models": 7,
+  "registered": false,
+  "observationSha256": "d665d93502b110325015fb3ddde397ed9dd5c444b0e07189371b125caf7dd55f",
+  "relay": {
+    "point": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+    "published": false,
+    "samples": 23,
+    "completed": 3033,
+    "total": 18803,
+    "elapsedSeconds": 694,
+    "estimatedReplaySecondsLeft": 3121
+  },
+  "daa": 32103,
+  "virtual": 32103,
+  "block": "ba7d1a277c3edb2fac721313542c430df5eb81ffc239b4e78c2eb02291552561e0c8764394dbf86f8e9d7d0ae2d2564e43e55384e0102c9853cdb5f801c2cba6",
+  "params": "16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c",
+  "schedule": "dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd"
+}

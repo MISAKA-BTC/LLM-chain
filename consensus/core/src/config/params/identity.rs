@@ -8,6 +8,22 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.palw_t12_model_authority.is_some_and(|s| write_daa < s.activation_daa) {
+            let mut prior = self.clone();
+            prior.palw_t12_model_authority = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
+        if self.palw_first_lead_t12.is_some_and(|s| write_daa < s.activation_daa) {
+            let mut prior = self.clone();
+            prior.palw_first_lead_t12 = None;
+            prior.sync_palw_bond_budget_v1();
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
+        if self.palw_tb1_generation.is_some_and(|s| write_daa < s.activation_daa) {
+            let mut prior = self.clone();
+            prior.palw_tb1_generation = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
         if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
             return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
         }
@@ -82,6 +98,9 @@ impl Params {
             self.evm_pq_launch = None;
             self.t12_pq_rules = None;
         }
+        self.palw_t12_model_authority = None;
+        self.palw_first_lead_t12 = None;
+        self.palw_tb1_generation = None;
         self.palw_mad2_first = None;
         self.palw_mad2_first_predecessor = None;
         if self.palw_public_court.take().is_some() {
@@ -783,6 +802,10 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
+        if self.palw_batch_auction.is_some_and(|p|p.activation_daa==u64::MAX) {self.palw_batch_auction=None;}
+        if self.palw_moe3_burn_only == Some(ForkActivation::never()) {
+            self.palw_moe3_burn_only = None;
+        }
         if self.palw_moe3_market_burn_v2 == Some(ForkActivation::never()) {
             self.palw_moe3_market_burn_v2 = None;
         }
@@ -1334,6 +1357,8 @@ impl Params {
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -1520,6 +1545,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score: _,
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
+            native_pq_v1: _,
             evm_pq_launch: _,
             t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -1530,6 +1556,9 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_first_lead_t12: _,
+            palw_t12_model_authority: _,
+            palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -1868,6 +1897,8 @@ impl Params {
                 profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa)))),
             ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_batch_auction", palw_batch_auction.map(|p|ForkActivation::new(p.activation_daa))),
+            ("palw_moe3_burn_only", palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
             ("palw_panel_da_disclosure_v1", *palw_panel_da_disclosure_v1),
@@ -1924,8 +1955,20 @@ impl Params {
         if let Some(value) = self.palw_mad2_first {
             fences.push(("palw_mad2_first", Some(ForkActivation::new(value.activation_daa))));
         }
+        if let Some(value) = self.palw_t12_model_authority {
+            fences.push(("palw_t12_model_authority", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_first_lead_t12 {
+            fences.push(("palw_first_lead_t12", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_tb1_generation {
+            fences.push(("palw_tb1_generation", Some(ForkActivation::new(value.activation_daa))));
+        }
         if let Some(value) = palw_common_role_release_v2 {
             fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(native) = self.native_pq_v1 {
+            fences.push(("native_pq_v1", Some(ForkActivation::new(native.activation_daa))));
         }
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
             && let Some(profile) = self.evm_pq_launch
@@ -2042,6 +2085,12 @@ impl Params {
         let mut h = ConsensusParamsId::new();
         h.write(CONSENSUS_FINGERPRINT_DOMAIN_V1);
         h.write(b"schedule");
+        if self.native_pq_v1.is_some() { h.write(b"native-utxo-account-pq/cut/v1"); }
+        if let Some(f) = self.evm_pq_launch.and_then(|p| p.falcon) {
+            h.write(b"evm-pq-auth/falcon-padded-512/cuts/v2");
+            h.write(f.register_from.to_le_bytes());
+            h.write(f.spend_from.to_le_bytes());
+        }
         let mut scores = self.clone();
         scores.for_each_fence(&mut |score| h.write(score.to_le_bytes()));
         if let Some(activation) = self.utxo_commitment_v2 {
@@ -2521,6 +2570,18 @@ impl Params {
         if let Some(value) = &self.palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
         }
+        if let Some(fence) = self.palw_t12_model_authority {
+            h.write(b"palw_t12_model_authority_v1");
+            h.write(fence.id().as_byte_slice());
+        }
+        if let Some(fence) = self.palw_first_lead_t12 {
+            h.write(b"palw_first_lead_t12_v1");
+            h.write(fence.id().as_byte_slice());
+        }
+        if let Some(rules) = self.palw_tb1_generation {
+            h.write(b"palw_tb1_generation_v1");
+            h.write(rules.id().as_byte_slice());
+        }
         self.hash_winner_terms(&mut h);
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             if let Some(bytes) = self.palw_winner_material_stock_bytes {
@@ -2528,6 +2589,21 @@ impl Params {
                 h.write(bytes.to_le_bytes());
             }
             h.write(b"palw_ticket_qualified_panel_v1");
+            h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = self.palw_batch_auction {
+            if policy.listing.is_some() {
+                h.write(b"palw/market/listing-40-clob/v1");
+            } else {
+                h.write(b"palw/auction/6m/indexed/v2");
+            }
+            if policy.mdc.is_some_and(|m| m.rolling()) {
+                h.write(b"palw/mdc24/rolling/v1");
+            }
+            h.write(borsh::to_vec(&policy).expect("fixed market profile"));
+        }
+        if let Some(at) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_burn_only");
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
@@ -3499,6 +3575,8 @@ impl Params {
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -3701,6 +3779,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1,
             evm_pq_launch,
             t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -3711,6 +3790,9 @@ impl Params {
             palw_public_gc2,
             palw_public_court,
             palw_public_court_predecessor: _,
+            palw_first_lead_t12,
+            palw_t12_model_authority,
+            palw_tb1_generation,
             palw_mad2_first,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -3725,6 +3807,18 @@ impl Params {
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
         // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_t12_model_authority {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
+        if let Some(stage) = *palw_first_lead_t12 {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
+        if let Some(stage) = *palw_tb1_generation {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
         if let Some(stage) = *palw_mad2_first {
             let mut at = stage.activation_daa;
             visit(&mut at);
@@ -3760,6 +3854,7 @@ impl Params {
         }
         visit(evm_f003_mldsa_verify_activation_daa_score);
         visit(evm_typed_receipt_root_activation_daa_score);
+        if let Some(native) = native_pq_v1 { visit(&mut native.activation_daa); }
         if let Some(profile) = evm_pq_launch { visit(&mut profile.activation_daa); }
 
         // Some-only fences, so a network that installs neither still hashes as it did before the
@@ -4668,6 +4763,12 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(profile) = palw_batch_auction.as_mut() {visit(&mut profile.activation_daa);}
+        if let Some(at) = palw_moe3_burn_only.as_mut()
+            && *at != ForkActivation::never()
+        {
+            fork(at, visit);
+        }
         if let Some(at) = palw_moe3_market_burn_v2.as_mut()
             && *at != ForkActivation::never()
         {
@@ -5284,6 +5385,8 @@ impl Params {
             palw_fast_final600: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
+            palw_moe3_burn_only,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy: _,
@@ -5480,6 +5583,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1,
             evm_pq_launch,
             t12_pq_rules,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -5490,6 +5594,9 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_first_lead_t12: _,
+            palw_t12_model_authority: _,
+            palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -5561,11 +5668,26 @@ impl Params {
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(native) = native_pq_v1 {
+            h.write(b"native-utxo-account-pq/v1");
+            h.write(native.activation_daa.to_le_bytes());
+            h.write(native.recovery_generation.to_le_bytes());
+            h.write((native.recovery_roster.len() as u64).to_le_bytes());
+            for seat in native.recovery_roster { h.write(seat); }
+        }
         if let Some(pin) = t12_pq_rules {
             h.write(b"testnet-12/pq-rules/v1");
             h.write(pin.as_byte_slice());
         }
         if let Some(profile) = evm_pq_launch {
+            if let Some(f) = profile.falcon {
+                h.write(b"evm-pq-auth/falcon-padded-512/v2");
+                h.write(f.genesis.as_byte_slice());
+                h.write(f.generation.to_le_bytes());
+                h.write(f.suite.to_le_bytes());
+                h.write(f.register_from.to_le_bytes());
+                h.write(f.spend_from.to_le_bytes());
+            }
             h.write(b"evm-pq-auth/v1");
             h.write(profile.activation_daa.to_le_bytes());
             h.write(profile.slh_verify_gas.get().to_le_bytes());
@@ -6162,6 +6284,18 @@ impl Params {
         if let Some(value) = palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
         }
+        if let Some(fence) = self.palw_t12_model_authority {
+            h.write(b"palw_t12_model_authority_v1");
+            h.write(fence.id().as_byte_slice());
+        }
+        if let Some(fence) = self.palw_first_lead_t12 {
+            h.write(b"palw_first_lead_t12_v1");
+            h.write(fence.id().as_byte_slice());
+        }
+        if let Some(rules) = self.palw_tb1_generation {
+            h.write(b"palw_tb1_generation_v1");
+            h.write(rules.id().as_byte_slice());
+        }
         self.hash_winner_terms(&mut h);
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
             if let Some(bytes) = palw_winner_material_stock_bytes {
@@ -6169,6 +6303,21 @@ impl Params {
                 h.write(bytes.to_le_bytes());
             }
             h.write(b"palw_ticket_qualified_panel_v1");
+            h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = palw_batch_auction {
+            if policy.listing.is_some() {
+                h.write(b"palw/market/listing-40-clob/v1");
+            } else {
+                h.write(b"palw/auction/6m/indexed/v2");
+            }
+            if policy.mdc.is_some_and(|m| m.rolling()) {
+                h.write(b"palw/mdc24/rolling/v1");
+            }
+            h.write(borsh::to_vec(&policy).expect("fixed market profile"));
+        }
+        if let Some(at) = palw_moe3_burn_only.filter(|f| *f != ForkActivation::never()) {
+            h.write(b"palw_moe3_burn_only");
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {

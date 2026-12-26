@@ -46,6 +46,44 @@ class RecoveryPair(unittest.TestCase):
     def check(self, expected=None):
         return pair.verify(self.unit, self.db, self.seat, self.pin, expected=expected)
 
+    def test_ordinary_pair_separate_from_original(self):
+        import testnet12_mad2_unit as service
+        pins = (pair.sha(self.seat/'unit.conf'), pair.sha(self.seat/'launcher'))
+        self.enterContext(patch.dict(service.PINS, {self.unit: pins}))
+        self.enterContext(patch.object(pair.launch, 'NEW', self.fixture.tmp))
+        state = dict(pid=0, generation='one')
+        read = self.enterContext(patch.object(service, 'observe', return_value=state))
+
+        def check(**opts):
+            return pair.verify(self.unit, self.db, self.seat, self.pin, source=pair.launch.CANDIDATE, **opts)
+
+        result = check()
+        self.assertEqual(result['sourceCommit'], pair.launch.CANDIDATE)
+        pin = result['pairSha256']
+        command = self.command.side_effect
+        override = service.ordinary.ROOT / (self.unit + '.d') / service.OVERRIDE
+        config = b'fixture\n' + f'\n# {override}\n'.encode() + service.BODY
+        self.command.side_effect = lambda args: config if args[0] == 'systemctl' else b''
+        self.assertEqual(check(integrated=True), result)
+        read.assert_called_with(self.unit, integrated=True)
+        self.assertRaisesRegex(ValueError, 'unit drift', check)
+        config += b'changed'
+        self.assertRaisesRegex(ValueError, 'unit drift', check, integrated=True)
+        self.command.side_effect = command
+        self.assertRaisesRegex(ValueError, 'unit drift', check, integrated=True)
+        with self.assertRaisesRegex(ValueError, 'different recovery pair'):
+            self.check(pin)
+        read.reset_mock()
+        self.assertEqual(result, check(expected=pin))
+        read.assert_not_called()
+        self.assertTrue(check(expected=pin, check_restored=True)['stoppedRestoredFilesMatched'])
+        read.side_effect = [state, dict(pid=0, generation='other')]
+        with self.assertRaisesRegex(ValueError, 'ordinary unit changed'):
+            check()
+        (self.seat/'unit.conf').write_text('different')
+        with self.assertRaisesRegex(ValueError, 'wrong ordinary unit'):
+            check()
+
     def test_offline_recheck_never_reads_live_service(self):
         result = self.check()
         self.assertFalse(result['restored'] or result['deploymentAuthorized'])

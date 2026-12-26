@@ -12,6 +12,27 @@ test('crossing a height does not establish G14 activation on the old live rulese
   assert.doesNotMatch(html, /node advertises the G14/);
   assert.match(ctx.registryProtocolView({}, 19000), /not established/);
 });
+test('the landing page and registry agree on current new model admission and allocation', () => {
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const note = page.match(/<details[^>]*id="upgradeNote"[^>]*>([\s\S]*?)<\/details>/)?.[1];
+  assert.ok(note);
+  for (const guide of [note, ctx.claimRulesView()]) {
+    assert.match(guide, /BaseCompatible/);
+    assert.match(guide, /effective MAD2 BFT YES/);
+    assert.match(guide, /BFT_DECISION/);
+    assert.match(guide, /allocation coefficient <b>1\.0<\/b>/);
+    assert.doesNotMatch(guide, /0\.3|annual-fork|without model review|KERNEL_AUTO|AUTO_APPROVED/i);
+  }
+});
+
+test('points for historical registrations do not imply mining authorization', () => {
+  const sections = source.slice(source.indexOf('function mtpRegisterSection('), source.indexOf('function mtpVerifySection('));
+  const html = vm.runInNewContext(sections + '\nmtpRegisterSection()');
+  assert.match(html, /1,000 points/);
+  assert.match(html, /BaseCompatible and an effective MAD2 BFT YES/);
+  assert.doesNotMatch(html, /misaka model add/);
+});
+
 test('the claim guide distinguishes G14 replay, model admission and historical Gate C', () => {
   const html = ctx.claimRulesView();
   assert.match(html, /MAD2.*distinct signers/);

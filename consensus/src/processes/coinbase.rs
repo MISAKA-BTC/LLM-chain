@@ -225,6 +225,52 @@ impl CoinbaseManager {
         Self::uncarved_reward_after_withholding(subsidy,worker_fees,withheld)
     }
 
+    /// Gross source ceiling for the migrated journal. Use the same borrowed
+    /// blue/red/round partition as render_coinbase_v2. A withheld subsidy is
+    /// not issued here. Fees and transfers from the payout queue are never
+    /// additional subsidy. A carve with an unminted remainder still needs an
+    /// adopted per-leg allocation before it can match the migrated journal.
+    pub(crate) fn mdc24_subsidy_bound(
+        dag: &GhostdagData,
+        rewards: &BlockHashMap<BlockRewardData>,
+        non_daa: &BlockHashSet,
+        rounds: &BlockHashSet,
+        unentitled: &BlockHashSet,
+        parent_withheld: u64,
+        merged_withheld: &BlockHashMap<u64>,
+    ) -> Result<Option<u64>, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
+        use kaspa_consensus_core::{BlockHash, palw_native_resource_v1::NativeCoverageV1};
+        let classified = stream::CoinbaseMergesetV2::new(dag, rounds);
+        // The fee view can append detached EXEC blocks to the ordinary DAG.
+        // A repeated payable source must not back two issues, even when its
+        // combined value agrees with the post-fold journal. Keep local scratch
+        // failures distinct from an invalid source set.
+        let n = dag.mergeset_size();
+        let bytes = n
+            .checked_mul(size_of::<&BlockHash>())
+            .and_then(|b| u64::try_from(b).ok())
+            .ok_or_else(|| NativeCoverageV1::overflow::<Self>("MDC mergeset sources"))?;
+        let _lease = reserve_native_requests_v1(bytes)?;
+        let mut sources = Vec::<&BlockHash>::new();
+        sources.try_reserve_exact(n).map_err(|why| NativeCoverageV1::unsupported::<Self>("MDC mergeset sources", &why.to_string()))?;
+        let mut total = 0u64;
+        for id in classified.blues().chain(classified.genuine_reds()) {
+            if non_daa.contains(id) || unentitled.contains(id) {
+                continue;
+            }
+            let held = if *id == dag.selected_parent { parent_withheld } else { merged_withheld.get(id).copied().unwrap_or(0) };
+            let Some(issued) = rewards.get(id).and_then(|r| r.subsidy.checked_sub(held)) else { return Ok(None) };
+            if issued == 0 {
+                continue;
+            }
+            sources.push(id);
+            let Some(next) = total.checked_add(issued) else { return Ok(None) };
+            total = next;
+        }
+        sources.sort_unstable();
+        Ok(sources.windows(2).all(|w| w[0] != w[1]).then_some(total))
+    }
+
     pub fn new(
         coinbase_payload_script_public_key_max_len: u8,
         max_coinbase_payload_len: usize,
@@ -1336,6 +1382,56 @@ mod tests {
         let deserialized_data = cbm.deserialize_coinbase_payload(&payload).unwrap();
 
         assert_eq!(data2, deserialized_data);
+    }
+
+    #[test]
+    fn mdc24_subsidy_bound_matches_rendered_sources_without_fees_or_released_custody() {
+        use kaspa_consensus_core::{BlockHash, blockhash::BlockHashes};
+        let h = BlockHash::from_u64_word;
+        let script = |n: u8| ScriptPublicKey::new(0, scriptvec![0xAA, n]);
+        let dag = GhostdagData::new(
+            10, 0.into(), h(1), BlockHashes::new(vec![h(1), h(2)]),
+            BlockHashes::new(vec![h(3), h(4), h(5), h(6)]), Default::default(),
+        );
+        let mut rewards = BlockHashMap::default();
+        for n in 1..=6 {
+            rewards.insert(h(n), BlockRewardData::new(100, n, 0, script(n as u8)));
+        }
+        let non_daa: BlockHashSet = [h(4)].into_iter().collect();
+        let rounds: BlockHashSet = [h(5)].into_iter().collect();
+        let excluded: BlockHashSet = [h(6)].into_iter().collect();
+        let mut held = BlockHashMap::default();
+        held.insert(h(2), 20);
+        held.insert(h(3), 30);
+        let bound = |r, amount| CoinbaseManager::mdc24_subsidy_bound(&dag, r, &non_daa, &rounds, &excluded, amount, &held).unwrap();
+        assert_eq!(bound(&rewards, 10), Some(240));
+        assert_eq!(bound(&rewards, 101), None);
+        let cbm = create_manager(&MAINNET_PARAMS);
+        let release = TransactionOutput::new(70, script(90));
+        for own_red in [false, true] {
+            let built = cbm.expected_coinbase_transaction(
+                10, 0, MinerData::new(script(99), vec![]), &dag, &rewards, &non_daa, &[release.clone()], None,
+                (0, 0), 10, &excluded, own_red, &held, &rounds, &Default::default(),
+            ).unwrap();
+            // In-window worker fees 1+2+3, out-of-window red 4 and round 5.
+            assert_eq!(built.tx.outputs.iter().map(|o| o.value).sum::<u64>(), 240 + 15 + 70);
+        }
+        // Ordinary blue vs annex red, repeated red, and repeated blue.
+        for (blue, duplicate) in [(false, h(2)), (false, h(3)), (true, h(1))] {
+            let mut repeated = dag.clone();
+            let lane = if blue { &mut repeated.mergeset_blues } else { &mut repeated.mergeset_reds };
+            BlockHashes::make_mut(lane).push(duplicate);
+            assert_eq!(
+                CoinbaseManager::mdc24_subsidy_bound(&repeated, &rewards, &non_daa, &rounds, &excluded, 10, &held).unwrap(),
+                None
+            );
+        }
+        let mut missing = rewards.clone();
+        missing.remove(&h(3));
+        assert_eq!(bound(&missing, 10), None);
+        let mut overflow = rewards.clone();
+        overflow.get_mut(&h(1)).unwrap().subsidy = u64::MAX;
+        assert_eq!(bound(&overflow, 0), None);
     }
 
     /// **ADR-0125: a round block's fees are its payout's, aggregated, after the red lump.** Two round

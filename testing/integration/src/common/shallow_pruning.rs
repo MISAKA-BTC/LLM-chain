@@ -47,6 +47,9 @@ const SHALLOW_PRUNING_PROOF_M: u64 = 20;
 /// The preset itself.
 pub fn shallow_pruning_params() -> OverrideParams {
     let mut overrides = OverrideParams {
+        palw_tb1_generation: None,
+        palw_first_lead_t12: None,
+        palw_t12_model_authority: None,
         blockrate: Some(BlockrateParams {
             // 1 block/s: the DAG stays a chain under serial mining, which is what keeps a small
             // ghostdag k honest.

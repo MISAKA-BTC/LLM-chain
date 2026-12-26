@@ -620,7 +620,9 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
 }
 
 /// Read the receipt at its carrying block for comparison across the public fleet.
-pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn inspect_public_final(
+    params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String], profile_sha256: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
         palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
@@ -680,6 +682,9 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
         "duty":Hash64::from_bytes(receipt.duty),"approvalBlock":receipt.approval,"finalMarker":subject,"finalBlock":block.hash(),
         "court":court,"committingChild":view.hash,"finalDaa":receipt.final_daa,"minerBond":receipt.miner.0,"payout":receipt.payout,
         "close":source.reference.close,"slot":source.reference.slot,"reservation":source.reference.reservation});
+    if let Some(digest) = profile_sha256 {
+        report["profileSha256"] = serde_json::json!(digest);
+    }
     match witness {
         [] => (),
         [original_file, close_file, approval_files @ ..] if approval_files.len() <= 1 => {
@@ -715,6 +720,32 @@ pub(super) fn inspect_public_final(params: &Params, state: &PalwChainStateV2, co
             let (exec_publication, panel_close, panel_publication) = state.tb1_certificate_pair_for_duty(close.hash(), &draw)
                 .ok_or("Final G14 duty has no matching EXEC and PANEL certificate pair")?;
             report["tb1"] = serde_json::json!({"execCertificate":exec_publication,"panelClose":panel_close,"panelCertificate":panel_publication});
+            // Only the isolated outage drill requests a generation descriptor. Bind
+            // its recovery to the exact preparation used by this paid EXEC.
+            if params.is_paid_devnet() && params.palw_tb1_generation.is_some_and(|r| r.restart.is_some()) {
+                use kaspa_consensus_core::palw_tb1::{
+                    common_role::handover::{authorization::Statement, restart::ledger},
+                    exec_close_carrier::ExecCloseCarrier, rebootstrap::RecoveryPurpose,
+                };
+                let ready = ExecCloseCarrier::preparation_from_block(&close, params.max_block_mass as usize)
+                    .map_err(|_| "missing EXEC preparation")?;
+                let epoch = state.tb1_common_prepared_epoch(ready)?.ok_or("missing prepared generation")?;
+                let joint = state.tb1_common_joint_ready(epoch.assignment)?.ok_or("missing joint Ready")?;
+                let (statement, voters) = Statement::audit_handover(params, state, epoch.round_ref(RecoveryPurpose::Role))?;
+                let key = ledger::consumption_key(&statement);
+                let row = state.tb1_restart_record(key)?.ok_or("missing restart receipt")?;
+                let from = row.service_from.checked_add(row.windows.from_offset).ok_or("restart window overflow")?;
+                let until = row.service_from.checked_add(row.windows.until_offset).ok_or("restart window overflow")?;
+                if joint.block != ready || joint.plan != epoch.assignment || row.assignment != epoch.assignment
+                    || row.authority != statement.id() || row.consumed_block != epoch.activated_at
+                    || !(from..until).contains(&row.consumed_at) || row.certified_at >= statement.deadline_exclusive_daa
+                {
+                    return Err("Final did not use the authenticated emergency start".into());
+                }
+                report["restart"] = serde_json::json!({"assignment":epoch.assignment, "key":key, "voters":voters,
+                    "certificate":row.certified_block, "certifiedDaa":row.certified_at, "start":row.consumed_block,
+                    "startDaa":row.consumed_at, "from":from, "until":until, "ready":ready});
+            }
             let close_daa = close.header.daa_score;
             if !params.palw_ticket_qualified_panel_active_at(close_daa)
                 || params.palw_paid_registration_target(close_daa) != Some((reg.difficulty, reg.target)) {

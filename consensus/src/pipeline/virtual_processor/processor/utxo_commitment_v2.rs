@@ -5,6 +5,22 @@ use crate::model::stores::utxo_set::DbUtxoSetStore;
 use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
 use kaspa_muhash::MuHashScheme;
 
+/// Shared by incoming chunks and the independent scan of persisted rows.
+/// Call from the existing consensus pool. Reuse one accumulator per fold
+/// rather than allocating another multiset for every row.
+pub(super) fn import_commitment<E: std::borrow::Borrow<UtxoEntry> + Sync>(
+    rows: &[(TransactionOutpoint, E)], scheme: MuHashScheme,
+) -> MuHash {
+    let empty = || MuHash::new_with_scheme(scheme);
+    rows.par_iter().fold(empty, |mut sum, (point, entry)| {
+        sum.add_utxo(point, entry.borrow());
+        sum
+    }).reduce_with(|mut left, right| {
+        left.try_combine(&right).expect("one import mapping");
+        left
+    }).unwrap_or_else(empty)
+}
+
 impl VirtualStateProcessor {
     pub(in crate::pipeline::virtual_processor) fn utxo_commitment_scheme_at(&self, daa_score: u64) -> MuHashScheme {
         kaspa_consensus_core::config::params::utxo_commitment_scheme_at(self.utxo_commitment_v2, daa_score)
@@ -91,6 +107,25 @@ mod tests {
             accumulator.add_utxo(outpoint, entry);
         }
         accumulator
+    }
+
+    #[test]
+    fn import_commitment_matches_serial_across_persisted_chunk_boundaries() {
+        let mut rows: Vec<_> = (0..=250u8).map(|n| row(n, 1000 + u64::from(n), 7)).collect();
+        for scheme in [LegacyV1, Shake256V2] {
+            let expected = commitment(&rows, scheme).finalize();
+            for threads in [1, 2, 4] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                let mut wire = MuHash::new_with_scheme(scheme);
+                for part in rows.chunks(63) {
+                    wire.combine(&pool.install(|| import_commitment(part, scheme)));
+                }
+                assert_eq!(wire.finalize(), expected);
+                rows.reverse();
+                let staged: Vec<_> = rows.iter().map(|(p, v)| (*p, Arc::new(v.clone()))).collect();
+                assert_eq!(pool.install(|| import_commitment(&staged, scheme)).finalize(), expected);
+            }
+        }
     }
 
     #[test]

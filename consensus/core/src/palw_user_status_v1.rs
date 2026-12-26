@@ -25,7 +25,7 @@ pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
 pub const PALW_USER_STATUS_ROWS_V1: usize = 200;
 
 /// What a status read is asked about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PalwStatusViewV1 {
     /// A chain claim id, or a kernel-route claim id (looked up when no chain claim has it).
     ClaimLifecycle(Hash64),
@@ -41,6 +41,8 @@ pub enum PalwStatusViewV1 {
     ModelAllocation(Option<Hash64>),
     /// View `capital-assignment` (design 253).
     CapitalAssignment(PalwBondKeyV2),
+    /// Network-aware projection only, served from the selected state.
+    CapitalPreflight(Box<crate::palw_bond_budget_v1::preflight::Request>),
     /// Lane J1: view `kernel-classes` — every kernel class (id, root, tier, attested).
     KernelClasses,
     /// Lane J1: view `kernel-job` — one kernel job's status and escrow.
@@ -390,6 +392,7 @@ pub fn palw_model_tier_json_v1(
     Some(json!({
         "version": PALW_USER_STATUS_VERSION_V1,
         "kind": "palwModelTier",
+        "coefficientSource": "historicalTierView",
         "nowDaa": now,
         "fence": mirror.map(|m| json!({
             "fromDaa": m.from_daa,
@@ -401,7 +404,7 @@ pub fn palw_model_tier_json_v1(
         "classCount": total,
         "truncated": total > rows.len(),
         "classes": rows,
-        "notes": ["the tier is an economic right only: every claim of every tier still needs SecurityCertified (Gate C)"],
+        "notes": ["Historical tier data only. Use model-allocation for the selected epoch. Claim verification follows the original acceptance contract."],
     }))
 }
 
@@ -625,6 +628,10 @@ pub fn palw_model_allocation_with_network_v1(
     let epoch = engine.and_then(|b| b.header.allocation);
     let candidate_epoch = params.bond_budget().and_then(|mirror| mirror.allocation_epoch_at(now));
     let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
+    // The first selected block can skip the boundary DAA. The next roll
+    // remains anchored to the original fence, including while it is pending.
+    let next_boundary = epoch.zip(params.bond_budget()).filter(|_| policy.is_some())
+        .and_then(|(e, mirror)| mirror.next_allocation_boundary(e.start_daa));
     // The row's weight was frozen when this epoch rolled. A prospective DAA
     // may already be across the fence while the selected parent still holds the prior roll.
     let uniform_epoch = epoch.filter(|e| {
@@ -633,11 +640,29 @@ pub fn palw_model_allocation_with_network_v1(
             && params.bond_budget().and_then(|b| b.allocation_at(e.start_daa)).is_some_and(|p| p.average.is_some())
             && network.is_some_and(|p| p.palw_common_admission_active_at(e.start_daa))
     });
+    // Return only a split actually committed by the selected parent.
+    // An upcoming roll is never an existing grant.
+    let first_pool = epoch.and_then(|e| {
+        use crate::palw_bond_budget_v1::first_lead;
+        let b = engine?;
+        let (blocks, dedicated) = first_lead::split(b, e.index, true)?;
+        let (reward, reserved) = first_lead::split(b, e.index, false)?;
+        let mut pool = json!({
+            "epoch": e.index, "totalBlockUnits": blocks, "firstBlockUnits": dedicated,
+            "totalRewardSompi": reward, "firstRewardSompi": reserved,
+            "ordinaryAccruedSompi": first_lead::ordinary(b, e.index, e.accrued_sompi, false),
+        });
+        if first_lead::actual_carve(b, e.index) {
+            pool["rewardBasis"] = json!("actualCarveV2");
+            pool["totalRewardSompi"] = json!(e.accrued_sompi);
+        }
+        Some(pool)
+    });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
         let raw_coefficient = crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now);
         let uniform = uniform_epoch.is_some_and(|e| row.epoch == e.index);
-        json!({
+        let mut value = json!({
             "model": id.to_string(),
             "epoch": row.epoch,
             "capitalSompi": row.capital.to_string(),
@@ -649,7 +674,24 @@ pub fn palw_model_allocation_with_network_v1(
             "historicalTierCPermille": raw_coefficient,
             "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
             "coefficientSource": if uniform { "commonAdmissionEpoch" } else { "historicalTierView" },
-        })
+        });
+        if let Some(v) = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::view(b, *id, roll_pending)) {
+            value["firstExec"] = v;
+        }
+        if first_pool.is_some() && let Some(b) = engine {
+            use crate::palw_bond_budget_v1::first_lead;
+            value["firstLead"] = match first_lead::selected_plan(params, state, b, now, *id) {
+                Ok(Some(plan)) => json!({
+                    "decision": plan.decision(b), "firstId": plan.first_id.to_string(),
+                    "ownerEpoch": plan.owner_epoch, "expiresExclusive": plan.expires_exclusive,
+                    "marketPosition": plan.market_position, "rewardSompi": plan.reward_sompi,
+                    "usable": !roll_pending && plan.usable(b, now),
+                }),
+                Ok(None) => Value::Null,
+                Err(_) => json!({"decision": "inconsistent", "usable": false}),
+            };
+        }
+        value
     };
     let (rows, total): (Vec<Value>, usize) = match (engine, model) {
         (Some(b), Some(m)) => (b.models.get(m).filter(|r| is_model(r)).map(|r| vec![model_json(m, r)]).unwrap_or_default(), 1),
@@ -666,10 +708,13 @@ pub fn palw_model_allocation_with_network_v1(
         }
         (None, _) => (Vec::new(), 0),
     };
-    if model.is_some() && rows.is_empty() && engine.is_some() {
+    let exec_pool = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::pool_view(
+        b, model, roll_pending, PALW_USER_STATUS_ROWS_V1,
+    ));
+    if model.is_some() && rows.is_empty() && engine.is_some() && exec_pool.is_none() {
         return None;
     }
-    Some(budget_doc(
+    let mut result = budget_doc(
         "palwModelAllocation",
         params,
         now,
@@ -683,12 +728,23 @@ pub fn palw_model_allocation_with_network_v1(
             "baseAttemptBudgetModel": base_model.map(|id| id.to_string()),
             "blockUnitsPerBlock": crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1,
             "allocationRollPending": roll_pending,
-            "nextAllocationEpochDaa": epoch.zip(policy).and_then(|(e, p)| e.start_daa.checked_add(p.epoch_daa)),
+            "nextAllocationEpochDaa": next_boundary,
             "modelCount": total,
             "truncated": total > rows.len(),
             "models": rows,
         }),
-    ))
+    );
+    if let Some(pool) = exec_pool {
+        result["firstExecPool"] = pool;
+        if model.is_some() && result["models"].as_array().is_some_and(Vec::is_empty) {
+            result["modelCount"] = json!(0);
+            result["truncated"] = json!(false);
+        }
+    }
+    if let Some(pool) = first_pool {
+        result["firstLeadPool"] = pool;
+    }
+    Some(result)
 }
 
 /// **View `capital-assignment`**: a bond's effective and pending assignments and their sequence. `None` for a bond the
@@ -753,12 +809,19 @@ pub fn palw_status_view_checked_with_cut_v1(
     state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1, cut: Option<u64>,
 ) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
+    palw_status_view_checked_with_fees_v1(state, params, view, clock, cut, false)
+}
+
+pub fn palw_status_view_checked_with_fees_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>, burn_only: bool,
+) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
     let custody = match view {
         PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
         _ => None,
     };
     let total = custody.as_ref().map(|_| state.moe3_total_worker_forfeit()).transpose()?;
-    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view, clock, cut);
+    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view.clone(), clock, cut, burn_only);
     if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
         deferred_custody::apply(doc, custody, total);
     }
@@ -776,6 +839,7 @@ fn palw_status_view_unchecked_with_cut_v1(
     view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1,
     cut: Option<u64>,
+    burn_only: bool,
 ) -> Option<Value> {
     let now = clock.next_daa;
     match view {
@@ -810,6 +874,7 @@ fn palw_status_view_unchecked_with_cut_v1(
         PalwStatusViewV1::BondBudget(b) => palw_bond_budget_json_v1(state, params, &b, now),
         PalwStatusViewV1::ClaimBudget(c) => palw_claim_budget_json_v1(state, params, &c, now),
         PalwStatusViewV1::ModelAllocation(m) => palw_model_allocation_json_v1(state, params, m.as_ref(), now),
+        PalwStatusViewV1::CapitalPreflight(_) => None, // requires network admission rules
         PalwStatusViewV1::CapitalAssignment(b) => palw_capital_assignment_json_v1(state, params, &b, now),
         PalwStatusViewV1::KernelClasses => crate::palw_user_job_views_v1::palw_kernel_classes_json_v1(state, params, clock),
         PalwStatusViewV1::KernelJob(j) => crate::palw_user_job_views_v1::palw_kernel_job_json_v1(state, &j, clock),
@@ -833,7 +898,7 @@ fn palw_status_view_unchecked_with_cut_v1(
         }
         PalwStatusViewV1::Moe3Market(model) => {
             let market = state.moe3_market(model);
-            let creator = state.moe3_creator(model, now, cut);
+            let creator = state.moe3_trade_terms(model, now, cut, burn_only);
             let payees_admitted = creator.map(|kind| state.moe3_trade_payees_admitted(model, kind, now, cut));
             Some(json!({
                 "version": PALW_USER_STATUS_VERSION_V1,
@@ -844,9 +909,12 @@ fn palw_status_view_unchecked_with_cut_v1(
                 "authorized": state.model_authorized_at_cut(model, now, cut),
                 "tradingAuthorized": market.is_some() && payees_admitted == Some(true) && state.model_mining_authorized_at_cut(model, now, cut),
                 "tradeFeePayeesAdmitted": payees_admitted,
+                "tradeBurnPermille": 50,
+                "tradeCreatorPermille": creator.map(|terms| terms.fees(1_000).registrant),
                 "creator": creator.map(|creator| match creator {
                     crate::palw_model_market_v1::moe3::trade::Creator::Genesis => "genesis",
-                    crate::palw_model_market_v1::moe3::trade::Creator::Registered => "registered",
+                    crate::palw_model_market_v1::moe3::trade::Creator::Registered
+                    | crate::palw_model_market_v1::moe3::trade::Creator::LegacyRegistered => "registered",
                 }),
                 "stopped": state.common_model_stopped(model),
                 "wholeMarketMigrationPending": state.moe3_legacy_market_pending(model),
@@ -1072,6 +1140,50 @@ fn palw_status_view_unchecked_with_cut_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_exec_allocation_view_preserves_unweighted_listings_and_the_original_boundary() {
+        use crate::palw_bond_budget_v1::{
+            PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetStateV1,
+            first_exec, palw_model_bond_allocation_estimate_v1,
+        };
+        use crate::palw_state_v2::{PalwBlockContextV2, PalwStateCarriageV2};
+
+        let id = Hash64::from_u64_word(10);
+        let other = Hash64::from_u64_word(11);
+        let mirror = PalwBondBudgetMirrorV1 {
+            from_daa: 18_400,
+            policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(),
+            allocation: Some((18_400, palw_model_bond_allocation_estimate_v1())),
+        };
+        let mut book = PalwBondBudgetStateV1::new(18_400, &mirror.policy);
+        book.header.allocation = Some(PalwAllocationEpochV1 {
+            index: 21, start_daa: 33_523, sum_a: PalwAllocationWeightV1::ZERO, accrued_sompi: 0,
+        });
+        first_exec::prefunded_listing_for_test(&mut book, id, 5);
+        first_exec::on_opening(&mut book, other, 0, &mut vec![]).unwrap();
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(1), 4, 1000, 100, 1000, 0)
+            .unwrap().with_bond_budget(Some(mirror));
+        let mut carriage = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        carriage.last_point = Some(PalwBlockContextV2 { block: Hash64::from_u64_word(99), daa_score: 34_239, blue_score: 99, subsidy: 0 });
+        carriage.bond_budget = Some(book);
+        let state = carriage.into_state(&params, None).unwrap();
+        let read = |target, daa| palw_model_allocation_json_v1(&state, &params, target, daa).unwrap();
+        let all = read(None, 34_239);
+        assert_eq!(all["modelCount"], 0);
+        assert_eq!(all["firstExecPool"]["count"], 2);
+        let selected = read(Some(&id), 34_239);
+        assert_eq!(selected["models"], json!([]));
+        assert_eq!(selected["truncated"], false);
+        assert_eq!(selected["nextAllocationEpochDaa"], 34_240);
+        assert_eq!(selected["firstExecPool"]["models"][0]["model"], id.to_string());
+        assert_eq!(selected["firstExecPool"]["models"][0]["budgetReady"], true);
+        assert_eq!(read(Some(&other), 34_239)["firstExecPool"]["models"][0]["budgetReady"], false);
+        let pending = read(Some(&id), 34_240);
+        assert_eq!(pending["allocationRollPending"], true);
+        assert_eq!(pending["nextAllocationEpochDaa"], 34_240);
+        assert_eq!(pending["firstExecPool"]["models"][0]["budgetReady"], false);
+    }
 
     #[test]
     fn void_codes_match_the_rpc_spelling() {

@@ -1,0 +1,42 @@
+{
+  "additional": {
+    "elapsedSeconds": 73.03,
+    "logSha256": "b2670439942c919e7573509c2faeebd664ce26576ee23e55a7cf111782a9b56a",
+    "network": "testnet-11 fixture",
+    "passed": 1,
+    "test": "palw_extension::tests::a_model_the_catalog_does_not_carry_is_added_from_its_manifest"
+  },
+  "buildSeconds": 845,
+  "cargoArgs": [
+    "test",
+    "--no-fail-fast",
+    "--locked",
+    "--offline",
+    "-j2",
+    "-p",
+    "misaka-cli",
+    "--lib",
+    "--bin",
+    "misaka",
+    "--",
+    "--test-threads=1"
+  ],
+  "cli": {
+    "ignored": 1,
+    "passed": 487
+  },
+  "elapsedSeconds": 856,
+  "failed": 0,
+  "library": {
+    "ignored": 1,
+    "passed": 37
+  },
+  "logSha256": "86ceeec32cc6e9446cbaa26e129f4aafe6f013799312eca4ab643dcc713dc943",
+  "notRun": [
+    "paid_hex64::retained_replay_test::shortest_registered_job_retains_authenticated_tiles"
+  ],
+  "platform": "Mac arm64",
+  "profile": "test, unoptimized",
+  "source": "1deb72064df1f6fb74fa32fe783fc023f50d4567",
+  "uniquePassed": 525
+}

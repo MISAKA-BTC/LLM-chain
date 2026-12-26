@@ -1,0 +1,114 @@
+{
+  "cases": {
+    "2": {
+      "mac": [
+        {
+          "bestOriginCount": 199,
+          "calendarOriginPairs": 13576,
+          "calendars": 140
+        },
+        {
+          "bestOriginCount": 164,
+          "calendarOriginPairs": 63515,
+          "calendars": 1158
+        },
+        {
+          "bestOriginCount": 129,
+          "calendarOriginPairs": 21578,
+          "calendars": 510
+        },
+        {
+          "bestOriginCount": 93,
+          "calendarOriginPairs": 8117,
+          "calendars": 329
+        }
+      ],
+      "order": [
+        {
+          "bestOriginCount": 201,
+          "calendarOriginPairs": 13950,
+          "calendars": 140
+        },
+        {
+          "bestOriginCount": 167,
+          "calendarOriginPairs": 65225,
+          "calendars": 1158
+        },
+        {
+          "bestOriginCount": 132,
+          "calendarOriginPairs": 22506,
+          "calendars": 510
+        },
+        {
+          "bestOriginCount": 96,
+          "calendarOriginPairs": 8605,
+          "calendars": 333
+        }
+      ]
+    },
+    "94": {
+      "mac": [
+        {
+          "bestOriginCount": 141,
+          "calendarOriginPairs": 9228,
+          "calendars": 105
+        },
+        {
+          "bestOriginCount": 109,
+          "calendarOriginPairs": 33865,
+          "calendars": 749
+        },
+        {
+          "bestOriginCount": 82,
+          "calendarOriginPairs": 10737,
+          "calendars": 363
+        },
+        {
+          "bestOriginCount": 52,
+          "calendarOriginPairs": 3660,
+          "calendars": 213
+        }
+      ],
+      "order": [
+        {
+          "bestOriginCount": 141,
+          "calendarOriginPairs": 9521,
+          "calendars": 105
+        },
+        {
+          "bestOriginCount": 109,
+          "calendarOriginPairs": 36032,
+          "calendars": 749
+        },
+        {
+          "bestOriginCount": 82,
+          "calendarOriginPairs": 11679,
+          "calendars": 364
+        },
+        {
+          "bestOriginCount": 52,
+          "calendarOriginPairs": 4168,
+          "calendars": 218
+        }
+      ]
+    }
+  },
+  "commonCalendars": {
+    "mac": [
+      75,
+      139,
+      0,
+      0
+    ],
+    "order": [
+      75,
+      139,
+      0,
+      0
+    ]
+  },
+  "minerMs": 11157,
+  "replayMs": 13500,
+  "scope": "Repeated RC3 suffixes, local packets, hypothetical offsets. No Ready, ROLE, draw or award.",
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+}

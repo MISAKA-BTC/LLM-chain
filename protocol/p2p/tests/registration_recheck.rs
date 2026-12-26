@@ -151,3 +151,85 @@ async fn registration_retains_the_live_peer_on_a_duplicate_key() {
     .await
     .expect("duplicate registration stalled");
 }
+
+struct HoldFirst {
+    endpoint: Endpoint,
+    first: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[tonic::async_trait]
+impl ConnectionInitializer for HoldFirst {
+    async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+        if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.endpoint.initialize_connection(router).await
+    }
+}
+
+#[tokio::test]
+async fn stalled_inbound_does_not_block_registration_close_or_reconnect() {
+    // A barrier, rather than a sleep, makes the ordering deterministic.
+    // The slow handshake may proceed only after the second peer reconnects.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let network = format!("isolated-{}", Uuid::new_v4());
+        let (tx, _rx) = mpsc::channel(1);
+        let endpoint = |hub: &Hub| Endpoint {
+            hub: hub.clone(),
+            network: network.clone(),
+            id: Uuid::new_v4(),
+            reject: false,
+            routes: None,
+            observed: tx.clone(),
+        };
+        let inbound = Hub::new();
+        let gate = Arc::new(HoldFirst {
+            endpoint: endpoint(&inbound),
+            first: true.into(),
+            entered: Default::default(),
+            release: Default::default(),
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let counters = || Arc::new(TowerConnectionCounters::default());
+        let server = Adaptor::bidirectional(addr.into(), inbound.clone(), gate.clone(), counters()).unwrap();
+        let client = || {
+            let hub = Hub::new();
+            Adaptor::client_only(hub.clone(), Arc::new(endpoint(&hub)), counters())
+        };
+        let slow = client();
+        let fast = client();
+        let connecting = tokio::spawn({
+            let slow = slow.clone();
+            async move { slow.connect_peer_with_retries(addr.to_string(), 20, Duration::from_millis(50)).await }
+        });
+        gate.entered.notified().await;
+        let key = fast.connect_peer(addr.to_string()).await.unwrap();
+        while !fast.has_peer(key) || !inbound.has_peers() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(inbound.active_peers_len(), 1);
+        fast.terminate(key).await;
+        while fast.has_peers() || inbound.has_peers() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fast.connect_peer(addr.to_string()).await.unwrap(), key);
+        while !fast.has_peer(key) || !inbound.has_peers() {
+            tokio::task::yield_now().await;
+        }
+        gate.release.notify_one();
+        connecting.await.unwrap().unwrap();
+        while inbound.active_peers_len() != 2 || !slow.has_peers() {
+            tokio::task::yield_now().await;
+        }
+        fast.close().await;
+        slow.close().await;
+        server.close().await;
+    })
+    .await
+    .expect("an independent peer was blocked by the first handshake");
+}

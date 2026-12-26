@@ -929,9 +929,6 @@ impl SnapshotReceiver {
     pub(crate) fn next_index(&self) -> u32 {
         self.next
     }
-    fn remaining_ttl(&self) -> Duration {
-        SESSION_TTL.saturating_sub(self.spill.created.elapsed())
-    }
     pub(crate) fn complete(&self) -> bool {
         self.next == self.count && self.received == self.total
     }
@@ -1194,7 +1191,7 @@ impl<R: Read> Read for DecodedLimitReader<R> {
 /// two-session node budget. No bytes become native state here. Explicit cancellation,
 /// invalid chunks, changed points and expired generations drop their spill immediately.
 struct ResumeCache {
-    slot: Mutex<Option<(u64, SnapshotReceiver)>>,
+    slot: Mutex<Option<(u64, SnapshotReceiver, tokio::sync::oneshot::Sender<()>)>>,
     generation: std::sync::atomic::AtomicU64,
 }
 impl ResumeCache {
@@ -1202,24 +1199,46 @@ impl ResumeCache {
         Self { slot: Mutex::new(None), generation: std::sync::atomic::AtomicU64::new(0) }
     }
     fn take(&self, point: Hash64) -> Option<SnapshotReceiver> {
-        self.slot.lock().unwrap().take().and_then(|(_, receiver)| {
+        // Dropping an unneeded spill unlinks a file. Release the cache
+        // mutex before doing that on take, replacement or expiry.
+        let taken = self.slot.lock().unwrap().take();
+        taken.and_then(|(_, receiver, _cancel_timer)| {
             (receiver.point() == point && !receiver.spill.expired() && !receiver.complete()).then_some(receiver)
         })
     }
-    fn put(&self, receiver: SnapshotReceiver) -> Option<(u64, Duration)> {
+    fn put(&self, receiver: SnapshotReceiver) -> Option<(u64, Instant, tokio::sync::oneshot::Receiver<()>)> {
         if receiver.spill.expired() || receiver.complete() || receiver.next == 0 {
             return None;
         }
-        let ttl = receiver.remaining_ttl();
+        let mut slot = self.slot.lock().unwrap();
+        if let Some((_, parked, _)) = slot.as_ref()
+            && !parked.spill.expired()
+            && parked.point == receiver.point
+            && parked.root == receiver.root
+            && parked.total == receiver.total
+            && parked.count == receiver.count
+            && parked.profile == receiver.profile
+            && parked.row_expected_root() == receiver.row_expected_root()
+            && parked.next > receiver.next
+        {
+            // An older peer disconnected late. Keep the longer verified
+            // prefix and its existing timer. Never combine two files.
+            drop(slot);
+            return None;
+        }
+        let expires = receiver.spill.created + SESSION_TTL;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self.slot.lock().unwrap() = Some((generation, receiver));
-        Some((generation, ttl))
+        let replaced = slot.replace((generation, receiver, cancel));
+        drop(slot);
+        drop(replaced);
+        Some((generation, expires, cancelled))
     }
     fn expire(&self, generation: u64) {
         let mut slot = self.slot.lock().unwrap();
-        if slot.as_ref().is_some_and(|(id, _)| *id == generation) {
-            *slot = None;
-        }
+        let expired = slot.take_if(|(id, _, _)| *id == generation);
+        drop(slot);
+        drop(expired);
     }
 }
 fn resume_cache() -> &'static ResumeCache {
@@ -1230,12 +1249,16 @@ pub(crate) fn take_interrupted_snapshot(point: Hash64) -> Option<SnapshotReceive
     resume_cache().take(point)
 }
 pub(crate) fn park_interrupted_snapshot(receiver: SnapshotReceiver) {
-    if let Some((generation, ttl)) = resume_cache().put(receiver) {
+    if let Some((generation, expires, cancelled)) = resume_cache().put(receiver) {
         // Timer owns no spill and never extends its original lifetime. A replaced or
         // already-resumed generation cannot accidentally be deleted by an older timer.
         tokio::spawn(async move {
-            tokio::time::sleep(ttl).await;
-            resume_cache().expire(generation);
+            // Taking or replacing the prefix drops the sender. Repeated
+            // reconnects must not accumulate sleeping tasks for the full TTL.
+            tokio::select! {
+                _ = cancelled => {},
+                _ = tokio::time::sleep_until(expires.into()) => resume_cache().expire(generation),
+            }
         });
     }
 }
@@ -2111,7 +2134,9 @@ mod tests {
         let first = sender.chunk(h(1), None, 0).unwrap();
         receiver.accept(h(1), root, total, count, 0, chunk_hash(h(1), root, total, count, 0, &first), &first).unwrap();
         drop(sender); // The original connection and server spill are gone.
-        let (generation, _) = cache.put(receiver).unwrap();
+        let deadline = receiver.spill.created + SESSION_TTL;
+        let (generation, expires, _) = cache.put(receiver).unwrap();
+        assert_eq!(expires, deadline);
         assert_eq!(budget.available_permits(), 1, "parked receiver spends the original global lease");
         let mut rebuilt = SnapshotSender::encode(lease(&budget), h(1), &value).unwrap();
         let mut receiver = cache.take(h(1)).unwrap();
@@ -2130,6 +2155,33 @@ mod tests {
         drop(rebuilt);
         assert_eq!(budget.available_permits(), 2);
     }
+    #[test]
+    fn late_interrupted_peer_cannot_rewind_a_longer_identical_spill() {
+        let budget = Arc::new(Semaphore::new(3));
+        let cache = ResumeCache::new();
+        let value = vec![7u8; CHUNK_BYTES * 2 + 1];
+        let mut sender = SnapshotSender::encode(lease(&budget), h(1), &value).unwrap();
+        let (root, total, count) = (sender.root, sender.total, sender.count);
+        let mut a = SnapshotReceiver::new(lease(&budget), h(1), root, total, count).unwrap();
+        let mut b = SnapshotReceiver::new(lease(&budget), h(1), root, total, count).unwrap();
+        let first = sender.chunk(h(1), None, 0).unwrap();
+        for receiver in [&mut a, &mut b] {
+            receiver.accept(h(1), root, total, count, 0, chunk_hash(h(1), root, total, count, 0, &first), &first).unwrap();
+        }
+        let second = sender.chunk(h(1), Some(root), 1).unwrap();
+        a.accept(h(1), root, total, count, 1, chunk_hash(h(1), root, total, count, 1, &second), &second).unwrap();
+        let _parked = cache.put(a).unwrap();
+        assert!(cache.put(b).is_none());
+        assert_eq!(budget.available_permits(), 1);
+        let mut resumed = cache.take(h(1)).unwrap();
+        assert_eq!(resumed.next_index(), 2);
+        let last = sender.chunk(h(1), Some(root), 2).unwrap();
+        resumed.accept(h(1), root, total, count, 2, chunk_hash(h(1), root, total, count, 2, &last), &last).unwrap();
+        assert_eq!(resumed.decode::<Vec<u8>>().unwrap(), value);
+        drop(sender);
+        assert_eq!(budget.available_permits(), 3);
+    }
+
     #[test]
     fn parked_receiver_point_change_replacement_and_expiry_release_only_owned_generations() {
         let budget = Arc::new(Semaphore::new(3));
@@ -2151,15 +2203,17 @@ mod tests {
                 .unwrap();
             receiver
         };
-        let (older, _) = cache.put(partial()).unwrap();
-        let (newer, _) = cache.put(partial()).unwrap();
+        let (older, _, mut cancelled) = cache.put(partial()).unwrap();
+        let (newer, _, mut taken) = cache.put(partial()).unwrap();
+        assert!(matches!(cancelled.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
         assert_ne!(older, newer);
         assert_eq!(budget.available_permits(), 2, "only one receiver is retained after replacement");
         cache.expire(older);
         assert_eq!(budget.available_permits(), 2, "older expiry must not delete a replacement");
         assert!(cache.take(h(2)).is_none(), "changing pruning point drops the incomplete old stream");
         assert_eq!(budget.available_permits(), 3);
-        let (expired, _) = cache.put(partial()).unwrap();
+        assert!(matches!(taken.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+        let (expired, _, _) = cache.put(partial()).unwrap();
         cache.expire(expired);
         assert_eq!(budget.available_permits(), 3);
         let mut receiver = partial();

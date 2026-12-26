@@ -1,0 +1,61 @@
+{
+  "available": {
+    "assetsSha256": "0dfc4de3d7cc86640e00f36fb13f5c735b19f0f2087c47d65d9e7daa33c9317f",
+    "atJST": "2026-12-19T09:11:43.431474",
+    "authorized": 0,
+    "committee": false,
+    "matchingBeforeAndAfter": 8,
+    "models": 7,
+    "mutationsDetected": 40,
+    "observationsSha256": "7e3a871b78f2f06ff809512ad65819fc8cd9538f9844f5cdfea9ec687a6b1854",
+    "parents": [
+      "927f8f128f7c1dfb15c81614ac3bfa0fc34114c583592dc5e3b4be0f6beced79f4a7a33c270abf68cc0d9bc0c3148fe20b4770fb0488773bde5f023b79f55af0"
+    ],
+    "peers": 4,
+    "point": {
+      "block": "927f8f128f7c1dfb15c81614ac3bfa0fc34114c583592dc5e3b4be0f6beced79f4a7a33c270abf68cc0d9bc0c3148fe20b4770fb0488773bde5f023b79f55af0",
+      "blue": 131294,
+      "daa": 32258,
+      "nowDaa": 32259,
+      "palwCommitment": "6190075ae9cc7c608bddea452ed208cbc72395a81e48c14f8eebeaa50207f0a967ffc2cb2ab3054552ca92c8a4cee5c95bf6cc2e5e9b324adf4ba8fe8a2bf6cf",
+      "parent": "b44550bb0cf9783fe30313530b69aff6b9efab824122407ca4146f669aad5fdc9f1c7bd78a5bde24d93d7f593dfe57e606a656c9d40df9f292bc8ac5132e332d",
+      "utxoCommitment": "50f367bb517f9e5c9d0f033a0c62d0ee5a9cc13f71358358e7abee702820fa491ffeeab36e75bb26e61ba7411b5a9e081809f61347e548047cb7881cf2be9beb",
+      "virtualDaa": 32258
+    },
+    "preview": "tb1-native-preview-601.json",
+    "rpcSha256": "2e01a5ed7bebcbaa338c0d8f00b9e9e78ebeaf1bad706ea2380705d9ffacb346",
+    "viewSha256": "d54346e50ee80a13e1f22ded94b773a0a2e71300421cb5b3198929932c1733ec"
+  },
+  "candidateSourceSha256": "486cda7d0ca0fccdca019dc5cc328da05ab243bc33c9c7f6e9d6ff7b0bf61cba",
+  "deployedCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "history": {
+    "authenticatedHeaders": 269,
+    "blueJumps": 4,
+    "flatDaa": 134,
+    "multipleParents": 6,
+    "source": "tb1-rc3-room-580.json"
+  },
+  "occupied": {
+    "atJST": "2026-12-19T09:09:59.506812",
+    "hash": "e779e4b8a287b7c7d409e056821fe8ef34c4d6acb6dcbb0dc92a1e397a6787950237333bfa802df5c97706f732f7521db2a8a0cb7c79caed716d49a916b51da3",
+    "rejected": 4,
+    "rpcSha256": "51ba3b6c147e8500fe1ee9b587d5aad0596ddc6d9552aaf84e38b203877db957",
+    "selectedBlue": 131292,
+    "selectedDaa": 32257,
+    "syntheticTransfersAtSlotCheck": 4
+  },
+  "scope": "Extracted native checks replayed on Mac against public RC3 RPC reads. Historical child headers reconstructed as candidate views. No signing, funding, activation or deployment. No guaranteed slots or future inclusion.",
+  "sourceCommit": "61b9b93b2cc03af772b8221d10a2925cac1da7c6",
+  "testLogSha256": "6a9df457f70dc902edcd34017ac9afd4280b34e505bb531d9389665646721f5d",
+  "tests": 7,
+  "typeCheckLogSha256": {
+    "cli": "cdaf27a541f4752b203d721f16ad003e6e3c90ce708178ef34066747b00ad6ff",
+    "node": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c"
+  },
+  "typeChecks": [
+    "remote (node features)",
+    "kaspad EVM",
+    "remote (CLI features)",
+    "CLI test target"
+  ]
+}

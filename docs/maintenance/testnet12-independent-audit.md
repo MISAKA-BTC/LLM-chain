@@ -1,5 +1,11 @@
 # Testnet12 公開前の独立監査
 
+[12月18日 23:40 JST　旧監査の役務照合](testnet12-palw-sessions-1218.md#roles370)　[3台の観測](../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。
+
+[12月18日 23:37 JST　旧BASEの再実行](testnet12-palw-sessions-1218.md#base369)　[Macの結果](../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)で15件とも3種類のrootが一致。追加監査の公開受領は未確認。
+
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](testnet12-palw-sessions-1218.md#award368)　T12-OPS-010の追加確認。旧15件の元ヘッダーを全件取得。追加監査の実行と受領は未確認。
+
 ## 12月16日 05時40分 JST の到達点
 
 監査対象25件（12月16日08:00 JST版）。通常ノード候補 `c4da6832e`、後続の事前診断と停止検査 `9dbe33b24` をDevnet検証用ソースに反映。現在の実行中バイナリは差し替えていない。公開更新・PQ発効は保留。以下の旧候補の記録と、後段の12月16日の候補別実績を区別する。
@@ -286,6 +292,8 @@ Linux x86_64、rustc 1.93.0、ネットワーク分離、環境変数初期化�
 `3a1f57db4` は旧Claimの `newAttemptOfClassNow` を互換のまま残し、`newAttemptOfClassNowScope` でG14経路に限定した表示と明示する。`miningAuthorization` は同じ状態と評価DAA、同じ発効境界で共通モデルの採掘認可と保留理由を返す。個々のbond、容量、抽選、受賞は保証しない。旧Claim境界・採掘認可・保存枠・履歴読取・pruningをLinuxの `ret43` に集約。公開反映と4台での照合は未実施。
 
 ## T12-OPS-010　旧Claimの追加監査者不足（高）
+
+**12月19日 05:18 JST**　[RC3での再確認](testnet12-palw-sessions-1218.md#roles498)。追加監査の候補5件、担当設定0件。監査の一括送信が古い選択状態を使う可能性を535e3c74f3で修正。Linux未配備。担当不足は継続。
 
 公開監査の `reviewed/check-capacity.py` はDAA 30,330〜30,331の状態資料と容量監査表を照合し、旧15件がすべて1/2、別の旧Final 6件が2/2と報告した。15件の提出者は :5。Panel :7、受領済み監査者 :0 が8件、逆が7件。稼働中の3つのbondのうち、残る1票に使えるものはない。bondは実際の照合ではtxidを含めて識別する。追加の独立監査者の可用性は未確認。
 

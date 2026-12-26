@@ -1,0 +1,48 @@
+{
+  "cases": {
+    "2": {
+      "blue": 360,
+      "calendars": [
+        140,
+        1145,
+        582,
+        412
+      ],
+      "daa": 178,
+      "edges": 356,
+      "occupied": 82
+    },
+    "316": {
+      "blue": 44,
+      "calendars": [
+        128,
+        887,
+        391,
+        216
+      ],
+      "daa": 21,
+      "edges": 42,
+      "occupied": 10
+    },
+    "94": {
+      "blue": 266,
+      "calendars": [
+        140,
+        1158,
+        532,
+        336
+      ],
+      "daa": 132,
+      "edges": 264,
+      "occupied": 60
+    }
+  },
+  "common": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "scope": "Repeated suffixes, timing and local slots only. No ROLE, Ready or award.",
+  "source": "1f83d18b6817efc8c0c31aac26e54c7677a05eea30f2a355571db1655bd1138c"
+}

@@ -1,0 +1,159 @@
+{
+  "initial": {
+    "sink": "7fda16344da9adf6231c0d9cc940f3ab4239dae5b97ed61fc6db383ef52750d487cdb1933ba4a17b7b6141e02efdfc5c3f588bfbf19ab3030f375f6a0616a60d",
+    "daa": 461,
+    "blue": 923,
+    "virtual": 461,
+    "timestamp": 1797937559294,
+    "parentRoot": "9ad1c70788729d545f183f507b2c779687ba05bd4a5c0144fc3cfd2fc6a15ebffc23707df912ee3e01888cd274ba49b432b99eb8bd0edadd27ca51d322eb5d9a",
+    "parent": "17c24e85e848a7318629eb4e003432eb0beef3b7cbf71d44ede5ebed0107945b908461818b41d56e2166b1844b35e6bd6364a4d1deb0cb4403e2c5d2e67b8554"
+  },
+  "waitingBlocks": 95,
+  "before": {
+    "sink": "48a7aa4525f90fba334115468b781fa5a1daede605c29ea9f3d079302dbc1c51f4b59cdf21e232ca264e1c9dd1b297e072397f0fa5916a64d3970030e4e8701d",
+    "daa": 508,
+    "blue": 1018,
+    "virtual": 509,
+    "timestamp": 1797954479156,
+    "parentRoot": "18ee1765128dc302147a1d24b975faef211e878852808d9ff12632757c93c98e1e127aecb9a5f8a7ad12fe52de4858f62b3c924654d842d33afcbe8dc88e77b8",
+    "parent": "f8e1e0d3812dc45477e48c5eba87f6fd8d85c43c4b76aaab37b69e325ab6e4960b2dfdfb589756ddf9f017379e4ef3390e5fd5dee66c3a86a5fad274989292d9"
+  },
+  "after": {
+    "sink": "9775218bd41ad3660b954dc5c57b23fc029dc10093380b19cebb97551b0092086d80661522b7ff6adb10cfe4be13ca0fbd191f49dbcaf3df43eaff680636689b",
+    "daa": 509,
+    "blue": 1019,
+    "virtual": 509,
+    "timestamp": 1797955080450,
+    "parentRoot": "c9df042fed9ffb1de166ee77ef8caa347ae3933a904487d83c5c57f848fc6265488592e2da31cfa9b72b462843e3c1eda765ef2ac9f79df2508494d6625c9d9d",
+    "parent": "48a7aa4525f90fba334115468b781fa5a1daede605c29ea9f3d079302dbc1c51f4b59cdf21e232ca264e1c9dd1b297e072397f0fa5916a64d3970030e4e8701d"
+  },
+  "afterStage": "AwaitingRoleFreeze",
+  "keys": 4,
+  "txid": "39ccc843f76e17c89c89f9ea241698b1ca5846d40c1b59eb60193bead42d1b741facd520d11391cadce8a319ce41fac81730903173c2f02aba8957e8a1413146",
+  "fee": 250000,
+  "matchingNodes": 8,
+  "trackedOutputs": 172,
+  "unattended": false,
+  "postActivationEmptyTemplates": 8,
+  "diagnostic": {
+    "scope": "diagnostic only; 8 local peers, two-second sampling after connection, process IO includes non-DB activity",
+    "samples": 108,
+    "durationSeconds": 214.86,
+    "sameSinkSamples": 108,
+    "firstVirtualDaa": 461,
+    "lastVirtualDaa": 506,
+    "inputSha256": "4440341af02a67bd2321a3f9618934c9ae9aaf17baaed41e4bca3b9a3a18db4d",
+    "nodes": [
+      {
+        "node": 0,
+        "minPeers": 7,
+        "peakRss": 311312384,
+        "peakCpuUsage": 1.4351643,
+        "diskRead": 561152,
+        "diskWrite": 737280,
+        "p2pRx": 64180,
+        "p2pTx": 573157
+      },
+      {
+        "node": 1,
+        "minPeers": 7,
+        "peakRss": 342638592,
+        "peakCpuUsage": 0.0557578,
+        "diskRead": 557056,
+        "diskWrite": 0,
+        "p2pRx": 135272,
+        "p2pTx": 62561
+      },
+      {
+        "node": 2,
+        "minPeers": 7,
+        "peakRss": 351354880,
+        "peakCpuUsage": 0.056671403,
+        "diskRead": 557056,
+        "diskWrite": 0,
+        "p2pRx": 135275,
+        "p2pTx": 62564
+      },
+      {
+        "node": 3,
+        "minPeers": 7,
+        "peakRss": 359612416,
+        "peakCpuUsage": 0.056030605,
+        "diskRead": 557056,
+        "diskWrite": 0,
+        "p2pRx": 135271,
+        "p2pTx": 62560
+      },
+      {
+        "node": 4,
+        "minPeers": 7,
+        "peakRss": 340836352,
+        "peakCpuUsage": 0.046332944,
+        "diskRead": 11382784,
+        "diskWrite": 11259904,
+        "p2pRx": 135273,
+        "p2pTx": 62562
+      },
+      {
+        "node": 5,
+        "minPeers": 7,
+        "peakRss": 350617600,
+        "peakCpuUsage": 0.045188997,
+        "diskRead": 11382784,
+        "diskWrite": 11259904,
+        "p2pRx": 135373,
+        "p2pTx": 63372
+      },
+      {
+        "node": 6,
+        "minPeers": 7,
+        "peakRss": 339918848,
+        "peakCpuUsage": 0.045091294,
+        "diskRead": 11444224,
+        "diskWrite": 11259904,
+        "p2pRx": 135273,
+        "p2pTx": 62562
+      },
+      {
+        "node": 7,
+        "minPeers": 7,
+        "peakRss": 328941568,
+        "peakCpuUsage": 0.046850063,
+        "diskRead": 11444224,
+        "diskWrite": 11264000,
+        "p2pRx": 136084,
+        "p2pTx": 62663
+      }
+    ]
+  },
+  "reopen": {
+    "row": {
+      "sink": "9775218bd41ad3660b954dc5c57b23fc029dc10093380b19cebb97551b0092086d80661522b7ff6adb10cfe4be13ca0fbd191f49dbcaf3df43eaff680636689b",
+      "daa": 509,
+      "blue": 1019,
+      "virtual": 509,
+      "timestamp": 1797955080450,
+      "parentRoot": "c9df042fed9ffb1de166ee77ef8caa347ae3933a904487d83c5c57f848fc6265488592e2da31cfa9b72b462843e3c1eda765ef2ac9f79df2508494d6625c9d9d",
+      "parent": "48a7aa4525f90fba334115468b781fa5a1daede605c29ea9f3d079302dbc1c51f4b59cdf21e232ca264e1c9dd1b297e072397f0fa5916a64d3970030e4e8701d"
+    },
+    "txids": [
+      "5bdf29a42f465881c4d36836aec9a72a23f5f9e89323c8d7697f2732a8e9a8b8a8c965d45e7c4d84426c61cebd17dac32de821f57fb7dfa482a088d0a4d66236",
+      "8b718e4878230cf589705cf17b365dfae12d14f3cd9c85505b335a9966256b17bf2f0f85100c9e3bacad8152315498b3c49f8af6857b2764f39574057b773713",
+      "84bd62024a9101bb24fe5a8194e78da8aae6b350dbfbdd8251cdcc4082f459a4c26db9e819290d232c3132f68fb3d7f6929487087af005c967677deeb760be5d",
+      "39ccc843f76e17c89c89f9ea241698b1ca5846d40c1b59eb60193bead42d1b741facd520d11391cadce8a319ce41fac81730903173c2f02aba8957e8a1413146"
+    ],
+    "coins": 172,
+    "matching": 4
+  },
+  "hashes": {
+    "start-result.json": "c978c6132cdc79c34ff5b9e2dec227a703e140f66f087aace4cb185fb12a1f31",
+    "at509.json": "041081b172e9acaed786a7c38cdd0c79a92ee91383eaf92d126ccf19d98eb35b",
+    "certificate-result.json": "ec6b93b8ca5fbaea08216a1399b9aef6d2f5ef0fb0577b4a8ab66e8c15d8b97c",
+    "start-intent.json": "cc73ff1c2e8ef0483b0538d510059b74bed60938b90a684ce967f4485fd39458",
+    "epoch-candidates.json": "e1fd6449245f03f0b9f675fec29609fe588ed7cd8a5fe45b12a02a03ebbb5fe6",
+    "after-start.json": "d4cadd9bf49292ea01ee0e059878b2052c39c22e156981cbc415d528b8d6d784",
+    "parallel509.log": "272df934f334b0e6397b4fc7269139a063299fcda8b4495475dd78efa356f379",
+    "start2.log": "bb0b0cbe44f0c28771fc1f021fece2c321ecc0c8378c04985524f78b7d380e92",
+    "restored-generation2.json": "5c9c80cad5031b70564f8171194c0f301571ec8733534a06eb9a701f4c627dca"
+  }
+}

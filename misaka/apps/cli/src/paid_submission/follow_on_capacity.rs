@@ -20,13 +20,14 @@ pub(in crate::paid_submission) struct CapacityJob {
     request: PathBuf,
     miner: PathBuf,
     signers: Option<PathBuf>,
+    pins: Vec<Hash64>,
     input: Value,
 }
 impl CapacityJob {
     pub(in crate::paid_submission) fn new(selector: SeriesAssignment, directory: PathBuf,
         request: PathBuf, miner: PathBuf, signers: Option<PathBuf>, inputs: &MinerInputs,
     ) -> Result<Self, CliError> {
-        Ok(Self { selector, directory, request, miner, signers, input: input_binding(inputs)? })
+        Ok(Self { selector, directory, request, miner, signers, pins: super::panel_pins(inputs)?, input: input_binding(inputs)? })
     }
 }
 
@@ -88,24 +89,30 @@ impl SeriesCapacity {
         Arc::new(Self { genesis, jobs })
     }
 
-    async fn selected_original(&self, job:&CapacityJob, node:&wallet::NodeView,
-        view:&PalwStateCarriageVerifiedV1,
-    )->Result<Option<Value>,CliError> {
+    async fn retained_original(&self, job:&CapacityJob, node:&wallet::NodeView,
+        view:&PalwStateCarriageVerifiedV1, prior:bool,
+    )->Result<Option<(super::PriorIntake, Value)>,CliError> {
         let path=job.directory.join("original.json");
-        if !path.try_exists().map_err(error)? { return Ok(None); }
-        let raw=misaka_cli::paid_hex64::read(&path,64<<20).map_err(error)?;
-        let stage:SignedStage=serde_json::from_slice(&raw).map_err(error)?;
+        let Some(stage) = super::signing_journal::read::<SignedStage>(&path,64<<20)? else {return Ok(None)};
         if stage.genesis!=self.genesis { return Err(error("finite-series retained Original has another genesis")); }
         let group=stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
         let reference=Moe2AwardReference::from_transactions(&group).map_err(|e|error(e.reason()))?;
-        let Some((block,_))=view.state.qf1_original_receipt(reference.claim) else { return Ok(None); };
+        let Some((block,_))=view.state.qf1_original_receipt(reference.claim) else {
+            if prior && super::closed_empty_intake(node,&view.state,&reference).await? {
+                return Ok(Some((super::PriorIntake::ClosedEmpty,json!({
+                    "claim":reference.claim,"reservation":reference.reservation,"close":reference.close,"slot":reference.slot,
+                    "capacityAccounting":"no new demand; existing native reservations remain charged",
+                }))));
+            }
+            return Ok(None);
+        };
         let body=super::super::qf1_source_body(node,&view.state,block).await?;
         if !super::super::contains_signed_group(&body.transactions,&group) {
             return Err(error("finite-series retained Original differs from the selected source"));
         }
-        Ok(Some(json!({"claim":reference.claim,"source":block,"reservation":reference.reservation,
+        Ok(Some((super::PriorIntake::Selected,json!({"claim":reference.claim,"source":block,"reservation":reference.reservation,
             "retainedBytes":view.state.winner_work_material_bytes(reference.reservation),
-            "capacityAccounting":"already-in-native-state; no duplicate demand"})))
+            "capacityAccounting":"already-in-native-state; no duplicate demand"}))))
     }
 
     pub(in crate::paid_submission) async fn evaluate(&self,node:&wallet::NodeView,
@@ -119,6 +126,7 @@ impl SeriesCapacity {
         let mut prior=Vec::new();
         let mut demands=Vec::new();
         let mut unresolved=0usize;
+        let mut expired=0usize;
         let mut refused=None;
         let mut candidate=current.map(|(_,q)|Ok::<_,CliError>((
             q["candidateBlue"].as_u64().ok_or_else(||error("current native quote lacks blue"))?,
@@ -133,11 +141,17 @@ impl SeriesCapacity {
                 Err(_)=>None,
             };
             prior.push(retained);
-            if let Some(original)=self.selected_original(job,node,view).await? {
-                reports.push(json!({"job":index,"status":"selected-original","original":original}));
+            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_)|index<at)).await? {
+                let status = if intake == super::PriorIntake::ClosedEmpty {
+                    expired += 1;
+                    "expired-empty-intake"
+                } else {
+                    "selected-original"
+                };
+                reports.push(json!({"job":index,"status":status,"original":original}));
                 continue;
             }
-            let inputs=MinerInputs::load(&job.request,&job.miner,job.signers.as_deref())?;
+            let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
             let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
             let quote=if let Some((at,quote))=current.filter(|(at,_)|*at==index) {
@@ -228,7 +242,7 @@ impl SeriesCapacity {
             "requestedBytes":requested,"unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string(),
             "limitBytes":stock_limit,"prospectivePhases":phases,"refusal":refused,
             "status":if !known_fit {"prospective-set-refused"} else if unresolved>0 {"future-demands-pending"} else {"exact-prospective-set-fits"},
-            "fullSeriesAdmissionProven":known_fit && unresolved==0,
+            "fullSeriesAdmissionProven":known_fit && unresolved==0 && expired==0,
             "currentNativeAdmissionStillRequired":true,"reservationsCreated":0,"signatures":0,
             "interpretation":"same selected parent; future lower bounds can reject a known overcommit but cannot certify future jobs",
         })})

@@ -51,6 +51,10 @@ def check_candidate(candidate, point, root, virtual):
 def read_candidate(peer, point, root, cut):
     # No work is submitted. Only consensus inputs common to all four nodes are compared.
     reply = peer.call("getBlockTemplate", dict(payAddress=ADDRESS, extraData=[]))
+    return candidate_from_reply(reply, point, root, cut)
+
+
+def candidate_from_reply(reply, point, root, cut):
     require(reply["isSynced"] is True, "unsynced_mad2_template")
     header = reply["block"]["header"]
     levels = header["parentsByLevel"]
@@ -63,17 +67,37 @@ def read_candidate(peer, point, root, cut):
     return candidate
 
 
-def sample(peer, node, point, legacy):
+def sample(peer, node, point, legacy, *, phase=lambda name: None):
+    phase("clock")
     cut = boundary(peer)
     epoch = node["importEpoch"]
-    require(cut["sink"] == point["block"] and cut["virtualDaa"] == node["virtualDaa"]
-            and cut["importState"]["importSessionEpoch"] == epoch, "different_kernel_owner")
+    for actual, expected, reason in (
+        (cut["sink"], point["block"], "sink_changed"),
+        (cut["virtualDaa"], node["virtualDaa"], "virtual_changed"),
+        (cut["importState"]["importSessionEpoch"], epoch, "import_changed"),
+    ):
+        if actual != expected:
+            phase(reason)
+            require(False, "different_kernel_owner")
+    phase("post_root")
     root = None if legacy else post_root(peer, point, epoch)
+    phase("kernel")
     kernel = kernel_rows(peer, cut["virtualDaa"])
+    phase("candidate")
     candidate = None if legacy else read_candidate(peer, point, root, cut)
     if not legacy:
+        phase("post_recheck")
         require(post_root(peer, point, epoch) == root, "post_state_changed")
-    require(boundary(peer) == cut, "kernel_owner_changed")
+    phase("closing")
+    end = boundary(peer)
+    if end != cut:
+        for key, reason in (("sink", "sink_changed"), ("virtualDaa", "virtual_changed"),
+                            ("importState", "import_changed"), ("parents", "parents_changed")):
+            if end.get(key) != cut.get(key):
+                phase(reason)
+                break
+        require(False, "kernel_owner_changed")
+    phase("history")
     rows = {bytes.fromhex(r["key"]): bytes.fromhex(r["row"]) for r in kernel["rows"] if r["table"] == 212}
     return dict(nativePostStateRoot=root, candidate=candidate, history=gate.history_counts(rows), courtRows=len(rows),
                 kernel={k: kernel[k] for k in ("totalRows", "rowsSha256", "ledgerRoot", "auxRoot")})
@@ -82,16 +106,22 @@ def sample(peer, node, point, legacy):
 def collect(peers, *, legacy=False):
     require(len(peers) == 4 and type(legacy) is bool, "four_peers_required")
     block = peers[0].call("getBlockDagInfo")["sink"]
+    return collect_phases(peers, block, observe, sample, legacy=legacy)
+
+
+def collect_phases(peers, block, read_fleet, read_view, *, legacy=False):
+    """All four confirmations must finish before sampling and again after sampling."""
+    require(len(peers) == 4 and type(legacy) is bool, "four_peers_required")
     with ThreadPoolExecutor(4) as pool:
         def snapshot():
-            report = observe(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
+            report = read_fleet(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
             at, _, scores = gate.selected_snapshot(report)
             require(len(set(scores.values())) == 1, "different_virtual_daa")
             return at, report
 
         start, before = snapshot()
         cp = before["checkpoint"]
-        views = list(pool.map(lambda peer, node: sample(peer, node, cp, legacy), peers, before["nodes"]))
+        views = list(pool.map(lambda peer, node: read_view(peer, node, cp, legacy), peers, before["nodes"]))
         end, after = snapshot()
     require(start <= end and before["nodes"] == after["nodes"] and cp == after["checkpoint"], "fleet_changed")
     require(all(row == views[0] for row in views), "different_tip_views")

@@ -58,6 +58,7 @@ pub(crate) const P2P_MAX_MESSAGE_SIZE: usize = 320 * 1024 * 1024; // 320 MiB (> 
 pub struct ConnectionHandler {
     /// Cloned on each new connection so that routers can communicate with a central hub
     hub_sender: MpscSender<HubEvent>,
+    incoming: Option<MpscSender<Arc<Router>>>,
     initializer: Arc<dyn ConnectionInitializer>,
     counters: Arc<TowerConnectionCounters>,
 }
@@ -68,13 +69,18 @@ impl ConnectionHandler {
         initializer: Arc<dyn ConnectionInitializer>,
         counters: Arc<TowerConnectionCounters>,
     ) -> Self {
-        Self { hub_sender, initializer, counters }
+        Self { hub_sender, incoming: None, initializer, counters }
     }
 
     /// Launches a P2P server listener loop
-    pub(crate) fn serve(&self, serve_address: NetAddress) -> Result<OneshotSender<()>, ConnectionError> {
+    pub(crate) fn serve(
+        &self,
+        serve_address: NetAddress,
+        incoming: MpscSender<Arc<Router>>,
+    ) -> Result<OneshotSender<()>, ConnectionError> {
         let (termination_sender, termination_receiver) = oneshot_channel::<()>();
-        let connection_handler = self.clone();
+        let mut connection_handler = self.clone();
+        connection_handler.incoming = Some(incoming);
         info!("P2P Server starting on: {}", serve_address);
 
         let bytes_tx = self.counters.bytes_tx.clone();
@@ -223,6 +229,11 @@ impl ProtoP2p for ConnectionHandler {
             return Err(TonicStatus::new(tonic::Code::InvalidArgument, "Incoming connection opening request has no remote address"));
         };
 
+        // Apply backpressure before allocating the router, its receive
+        // task, or the outgoing queue. Cancellation releases the permit.
+        let incoming = self.incoming.as_ref().ok_or_else(|| TonicStatus::unavailable("inbound server unavailable"))?;
+        let slot = incoming.reserve().await.map_err(|_| TonicStatus::unavailable("handshake service stopped"))?;
+
         // Build the in/out pipes
         let (outgoing_route, outgoing_receiver) = mpsc_channel(Self::outgoing_network_channel_size());
         let incoming_stream = request.into_inner();
@@ -230,8 +241,7 @@ impl ProtoP2p for ConnectionHandler {
         // Build the router object
         let router = Router::new(remote_address, false, self.hub_sender.clone(), incoming_stream, outgoing_route).await;
 
-        // Notify the central Hub about the new peer
-        self.hub_sender.send(HubEvent::NewPeer(router)).await.expect("hub receiver should never drop before senders");
+        slot.send(router);
 
         // Give tonic a receiver stream (messages sent to it will be forwarded to the network peer)
         Ok(Response::new(Box::pin(ReceiverStream::new(outgoing_receiver).map(Ok)) as Self::MessageStreamStream))

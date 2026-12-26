@@ -2,6 +2,7 @@ pub mod evm_payload_delivery;
 pub mod flow_context;
 pub mod flow_trait;
 pub mod flowcontext;
+mod heartbeat_trace;
 pub mod ibd;
 pub mod palw_exec_v2_relay;
 pub mod palw_gossip;

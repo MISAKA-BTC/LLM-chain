@@ -26,6 +26,7 @@ pub mod delivery;
 pub mod exec_input;
 pub mod gc2_release;
 pub mod gc2_panel_vote;
+mod replay_slots;
 pub mod minimal_review_vote;
 pub mod minimal_miner_vote;
 pub mod minimal_producer;

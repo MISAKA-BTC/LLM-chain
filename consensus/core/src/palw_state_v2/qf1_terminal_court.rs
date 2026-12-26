@@ -4,6 +4,10 @@ mod shared_openings;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
+pub(super) mod restart_receipts;
+pub(super) mod edge_booking;
+#[cfg(test)]
+mod g14_final_tests;
 
 use super::*;
 use crate::palw_tb1::{
@@ -32,7 +36,7 @@ use crate::palw_tb1::{mad2_proposal::{ModelClass, Proposal}, mad2_quorum::Verifi
 use crate::palw_tb1::rebootstrap::{HolderLease, RecoveryHolder, RecoveryPlan, RecoveryReceipt};
 const COMMON_DUTY_KEYS_PREFIX: &[u8] = b"TB1/common-role/keys/v1/";
 const COMMON_KEY_POINT_PREFIX: &[u8] = b"TB1/common-role/key-point/v1/";
-fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
+pub(super) fn common_key_point_row(assignment: Hash64, seat: u8) -> Vec<u8> {
     [COMMON_KEY_POINT_PREFIX, assignment.as_byte_slice(), &[seat]].concat()
 }
 pub(crate) fn common_keys_row(assignment: Hash64, seat: u8) -> Vec<u8> {
@@ -52,7 +56,7 @@ pub(super) const COMMON_CONFLICT_FILING: &[u8] = b"TB1/common-release-filing/v1/
 const TB1_JOINT_READY: &[u8] = b"TB1/testnet12/joint-ready/v1";
 const COHORT_CERTIFICATE: &[u8; 8] = b"TB1CCP01";
 const INITIAL_SUCCESSOR_KEYS: &[u8] = b"TB1/init-successor-keys/v3/";
-const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
+pub(super) const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
 pub(super) const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
@@ -812,6 +816,8 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     supplier_turn::validate_retries(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
+    restart_receipts::validate_snapshot(route)?;
+    edge_booking::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
     shared_openings::validate_snapshot(route)?;
@@ -1249,6 +1255,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key == crate::pq_accounts::FREEZE {
         return <(u64, Hash64, u64, Hash64)>::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(crate::pq_accounts::falcon::PREFIX).is_some_and(|address| address.len() == 20) {
+        return crate::pq_accounts::falcon::Row::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(crate::pq_accounts::PREFIX).is_some_and(|address| address.len() == 20) {
         return <(Hash64, u64, Hash64, bool)>::scan_native_wire_v1(frame);
     }
@@ -1322,6 +1331,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         || key.strip_prefix(LOCK).is_some_and(|id| id.len() == 128) {
         return Hash64::scan_native_wire_v1(frame);
     }
+    if let Some(result)=super::moe3_order::batch::scan(key,frame) {return result}
     if key == super::moe3_order::DEFERRED_COUNT { return u32::scan_native_wire_v1(frame); }
     if key.strip_prefix(super::moe3_order::DEFERRED).is_some_and(|s| s.len() == 72) {
         return PalwPayoutV2::scan_native_wire_v1(frame);
@@ -1497,6 +1507,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
         };
     }
+    if key == super::common_admission::OPENING_HEAD {
+        return <(Hash64, u64)>::scan_native_wire_v1(frame);
+    }
     use super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
     if let Some(prefix) = key.len().checked_sub(64).map(|len| &key[..len]) {
         match prefix {
@@ -1504,7 +1517,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             super::common_admission::FROZEN_AUTHORITY => return AdmissionAuthorityReceipt::scan_native_wire_v1(frame),
             super::bmr1::model_service::GENERATION => return <(u64, Hash64, Hash64, u64)>::scan_native_wire_v1(frame),
             super::common_admission::EVIDENCE_PAIR | super::bmr1::model_service::OPENING => return Vec::<u8>::scan_native_wire_v1(frame),
-            super::common_admission::EVIDENCE_END => return u64::scan_native_wire_v1(frame),
+            super::common_admission::OPENING_PREFIX | super::common_admission::EVIDENCE_END => return u64::scan_native_wire_v1(frame),
             super::common_admission::TIMELY => return Hash64::scan_native_wire_v1(frame),
             BURN_RESUME_QUORUM => return <(Hash64, Vec<u8>)>::scan_native_wire_v1(frame),
             super::common_admission::DECISION_WITNESS => return Vec::<u8>::scan_native_wire_v1(frame),
@@ -1614,6 +1627,18 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
+    }
+    if key == edge_booking::KEY {
+        if frame.remaining() > 4 + edge_booking::MAX_ROW as u64 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "oversize TB1 booking row"));
+        }
+        return Vec::<u8>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(handover::restart::ledger::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[u8; handover::restart::ledger::BYTES]>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(handover::generation::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[u8; handover::generation::BYTES]>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(COMMON_ROLE_ASSIGNMENT.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleAssignment::scan_native_wire_v1(frame);
@@ -1735,12 +1760,14 @@ pub enum Qf1TerminalUpdate {
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
     CommonJointReady(Box<JointReadyReceipt>, Hash64),
+    SelectedJoint(Box<handover::generation::edge_contract::anchor::observed_joint::CheckedJoint>),
     JointReady(Box<JointReadyReceipt>),
     CommonRoleFreeze(Box<CommonRoleFreeze>),
-    CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
+    SelectedRoleFreeze(Box<handover::generation::edge_contract::anchor::role_lock::Checked>),
+    CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>, Option<handover::restart::ledger::Permit>),
     CohortAuthorization(Box<handover::authorization::Verified>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
-    CommonRoleAssignment(Box<CommonRoleAssignment>),
+    CommonRoleAssignment(Box<CommonRoleAssignment>, Option<Box<handover::generation::Decision>>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
     ExecCertificate(ExecCertificateReceipt),
@@ -2050,6 +2077,11 @@ impl PalwChainStateV2 {
             .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
+    pub fn tb1_generation_decision(&self, assignment: Hash64) -> std::io::Result<Option<handover::generation::Decision>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(handover::generation::ROW, assignment))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
     pub fn tb1_common_role_assignment(&self, round: Hash64) -> std::io::Result<Option<CommonRoleAssignment>> {
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(COMMON_ROLE_ASSIGNMENT, round))))
             .map(|bytes| borsh::from_slice(bytes)).transpose()
@@ -2229,7 +2261,7 @@ impl PalwChainStateV2 {
         Ok(None)
     }
 
-    fn common_prepared_row(&self, block: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
+    pub(crate) fn common_prepared_row(&self, block: Hash64) -> std::io::Result<Option<[Hash64; 3]>> {
         let key = [COMMON_PREPARED, block.as_byte_slice()].concat();
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key)))
             .map(|bytes| borsh::from_slice(bytes)).transpose()
@@ -3366,6 +3398,14 @@ impl PalwChainStateV2 {
     /// Strong, positive release witness for operator-managed local journals.
     /// A missing Original, an unsettled award or a still queued sweep keeps all copies.
     pub fn qf1_archive_release(&self, claim: Hash64) -> Result<Option<(Hash64, Hash64)>, PalwStateV2Error> {
+        self.qf1_archive_release_with_params(claim, None)
+    }
+
+    /// Both the finalized and selected reader must independently establish
+    /// disposition at the original funding cut. No changes to the fast path.
+    pub fn qf1_archive_release_with_params(
+        &self, claim: Hash64, params: Option<&crate::config::params::Params>,
+    ) -> Result<Option<(Hash64, Hash64)>, PalwStateV2Error> {
         let (Some(point), Some((original, _)), Some(clock), Some(award), Some(route)) = (
             self.last_point(), self.qf1_original_receipt(claim), self.qf1_deadlines(claim),
             self.moe3_award_receipt(claim), self.kernel_route.as_ref(),
@@ -3375,7 +3415,7 @@ impl PalwChainStateV2 {
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid full-width Final owner"))? else { return Ok(None) };
         if self.fow1_public_final_receipt(&subject.as_bytes()).is_none_or(|r| r.claim != claim)
             || self.moe3_terminal_award(claim, &funding.attempt).as_ref() != Some(&award)
-            || (!award.bft_paid && award.bft != 0) || award.unallocated_cash != 0
+            || award.unallocated_cash != 0
             || self.moe3_due_service_debit().map_err(PalwStateV2Error::DeltaMismatch)?
                 .is_some_and(|debit| debit.reference.claim == claim) { return Ok(None); }
         let due = [MATERIAL_DUE.as_slice(), &clock.material_until.to_be_bytes(), claim.as_byte_slice()].concat();
@@ -3386,6 +3426,10 @@ impl PalwChainStateV2 {
             return Ok(None);
         }
         award.check_conservation().map_err(PalwStateV2Error::DeltaMismatch)?;
+        if !award.bft_paid && award.bft != 0 {
+            let Some(params) = params else { return Ok(None) };
+            if !self.unassigned_bft_retained(params, claim, &award, &funding)? { return Ok(None); }
+        }
         Ok(Some((original, award.block)))
     }
 
@@ -4091,8 +4135,8 @@ impl Qf1TerminalUpdate {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
-            | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
-            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) | Self::CohortAuthorization(_) => common,
+            | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
+            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
                 && funding.is_some_and(|batch| batch.block == receipt.block
@@ -4495,11 +4539,17 @@ pub(super) fn fold_terminal_court(
             super::bmr1::move_holder_lease(builder, &lease, false)?;
             return builder.write_kernel_row(TABLE, row, None);
         }
-        Qf1TerminalUpdate::CommonRoleFreeze(freeze) => {
+        control @ (Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)) => {
+            let (freeze, pinned) = match control {
+                Qf1TerminalUpdate::CommonRoleFreeze(f) => (f, false),
+                Qf1TerminalUpdate::SelectedRoleFreeze(check) => (Box::new(check.take(point.blue_score,point.daa_score)
+                    .map_err(|_| mismatch("ROLE freeze candidate changed"))?), true),
+                _ => return Err(mismatch("invalid ROLE control")),
+            };
             let recovery = crate::palw_tb1::common_role::RoleSource::selected(&builder.state).map_err(|_| mismatch("invalid recovery state"))?
                 .ok_or(mismatch("ROLE freeze without predecessor"))?;
             let schedule = recovery.schedule();
-            if point.block != freeze.block || selected_parent != Some(freeze.parent) || schedule.vss_and_freeze_blue[5] != point.blue_score
+            if point.block != freeze.block || selected_parent != Some(freeze.parent) || (!pinned && schedule.vss_and_freeze_blue[5] != point.blue_score)
                 || point.daa_score >= schedule.release_from_daa || freeze.round != recovery.round()
                 || freeze.terms.policy_root() != schedule.freeze_policy || freeze.candidates.len() < 4
                 || freeze.candidates.len() > freeze.terms.max_candidates as usize
@@ -4516,12 +4566,24 @@ pub(super) fn fold_terminal_court(
                 || builder.state.tb1_cohort_authority(verified.assignment).map_err(|_| mismatch("invalid TB1 cohort"))?.is_some() {
                 return Err(mismatch("stale or duplicate TB1 cohort authorization"));
             }
+            if verified.restart.is_some() != builder.state.tb1_generation_decision(verified.assignment)
+                .map_err(|_| mismatch("invalid TB1 generation decision"))?.is_some_and(|decision| decision.restart_enabled()) {
+                return Err(mismatch("TB1 authorization differs from restart contract"));
+            }
+            if let Some((key, record)) = verified.restart {
+                if record.assignment != verified.assignment || record.authority != verified.id
+                    || record.certified_block != point.block || record.certified_at != point.daa_score
+                    || builder.state.tb1_restart_record(key).map_err(|_| mismatch("invalid TB1 restart row"))?.is_some() {
+                    return Err(mismatch("stale or duplicate TB1 restart authorization"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::restart::ledger::ROW, key), Some(&record))?;
+            }
             builder.write_kernel_row_encoded_v1(TABLE, &public_key(COHORT_CERTIFICATE, verified.assignment), Some(&verified.certificate))?;
             builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::AUTHORITY, verified.assignment), Some(&verified.id))?;
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::authorization::SUCCESSOR, verified.parent_authority),
                 Some(&[verified.assignment, verified.id, point.block]));
         }
-        Qf1TerminalUpdate::CommonHandover(receipt, allocation) => {
+        Qf1TerminalUpdate::CommonHandover(receipt, allocation, permit) => {
             let origin = crate::palw_tb1::common_role::RoleSource::selected(&builder.state)
                 .map_err(|_| mismatch("invalid current TB1 epoch"))?.ok_or(mismatch("absent TB1 epoch"))?;
             let round = receipt.round();
@@ -4529,6 +4591,24 @@ pub(super) fn fold_terminal_court(
                 || origin.epoch_number().checked_add(1) != Some(receipt.epoch_number)
                 || builder.state.tb1_common_handover(round).map_err(|_| mismatch("invalid handover state"))?.is_some()
             { return Err(mismatch("stale or duplicate ROLE handover")); }
+            if permit.is_some() != builder.state.tb1_cohort_authority(origin.plan_id()).map_err(|_| mismatch("invalid TB1 predecessor"))?.is_some() {
+                return Err(mismatch("missing or unexpected authenticated TB1 start permit"));
+            }
+            let start = permit.and_then(|p| p.row);
+            if start.is_some() != builder.state.tb1_generation_decision(receipt.assignment)
+                .map_err(|_| mismatch("invalid TB1 generation decision"))?.is_some_and(|decision| decision.restart_enabled()) {
+                return Err(mismatch("TB1 start differs from restart contract"));
+            }
+            if let Some(row) = start {
+                let (key, record, daa) = *row;
+                if record.assignment != receipt.assignment || daa != point.daa_score
+                    || builder.state.tb1_restart_record(key).map_err(|_| mismatch("invalid TB1 start slot"))? != Some(record)
+                    || builder.state.tb1_cohort_authority(receipt.assignment).map_err(|_| mismatch("invalid TB1 authority"))? != Some(record.authority) {
+                    return Err(mismatch("stale TB1 start permit"));
+                }
+                let used = record.consume(point.block, daa).map_err(|_| mismatch("TB1 start already consumed"))?;
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::restart::ledger::ROW, key), Some(&used))?;
+            }
             commit_stage_allocation(builder, point, receipt.assignment, &allocation)?;
             let k = [handover::RECORD, round.as_byte_slice()].concat();
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(receipt.as_ref()))?;
@@ -4556,7 +4636,7 @@ pub(super) fn fold_terminal_court(
             let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));
         }
-        Qf1TerminalUpdate::CommonRoleAssignment(assignment) => {
+        Qf1TerminalUpdate::CommonRoleAssignment(assignment, decision) => {
             let freeze = builder.state.tb1_common_role_freeze(assignment.round).map_err(|_| mismatch("invalid ROLE freeze"))?
                 .ok_or(mismatch("missing common ROLE freeze"))?;
             if point.block != assignment.block || selected_parent != Some(assignment.parent)
@@ -4565,21 +4645,36 @@ pub(super) fn fold_terminal_court(
                 || assignment.seats.iter().enumerate().any(|(i,s)| assignment.seats[..i].contains(s)
                     || freeze.candidates.binary_search_by_key(&s.operator, |row| row.operator).ok().is_none_or(|idx| freeze.candidates[idx] != *s))
             { return Err(mismatch("invalid or duplicate common ROLE assignment")); }
+            if let Some(row) = decision {
+                if row.source != point.block || row.rules != freeze.terms.next_schedule
+                    || builder.state.tb1_generation_decision(assignment.freeze).map_err(|_|mismatch("invalid generation row"))?.is_some() {
+                    return Err(mismatch("TB1 decision outside the original ROLE result"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::generation::ROW, assignment.freeze), Some(row.as_ref()))?;
+            }
             let seats = assignment.seats.map(|s| (s.operator, s.bond));
             super::bmr1::common_tb1::bind(builder, point, assignment.freeze, &seats,
                 freeze.terms.service_until_exclusive, freeze.terms.evidence_until_exclusive, freeze.terms.exposure_sompi)?;
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(COMMON_ROLE_ASSIGNMENT, assignment.round), Some(assignment.as_ref()));
         }
-        Qf1TerminalUpdate::CommonJointReady(ready, marker) => {
-            let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
+        control @ (Qf1TerminalUpdate::CommonJointReady(..) | Qf1TerminalUpdate::SelectedJoint(_)) => {
+            let mut epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(&builder.state)
                 .map_err(|_| mismatch("invalid common epoch"))?.ok_or(mismatch("missing common epoch keys"))?;
+            let (ready,marker,selected) = match control {
+                Qf1TerminalUpdate::CommonJointReady(r,m) => (r,m,false),
+                Qf1TerminalUpdate::SelectedJoint(row) => {
+                    let (r,m)=row.take(&mut epoch,point.blue_score,point.daa_score).map_err(|_|mismatch("selected Joint changed"))?;
+                    (r,m,true)
+                }
+                _=>return Err(mismatch("invalid Joint update")),
+            };
             if ready.block != point.block || selected_parent != Some(ready.parent) || !ready.matches_common(&epoch)
                 || builder.state.tb1_common_joint_ready(epoch.assignment).map_err(|_| mismatch("invalid common Ready"))?.is_some()
             { return Err(mismatch("invalid or duplicate common joint Ready")); }
             let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(&builder.state, &epoch, &ready)
                 .map_err(|_| mismatch("invalid common mining qualification"))?;
             if pair.commitment() != marker.as_bytes()
-                || point.blue_score >= pair.exec().close_blue_score || point.daa_score >= pair.exec().release_from_daa {
+                || (!selected && point.blue_score >= pair.exec().close_blue_score) || point.daa_score >= pair.exec().release_from_daa {
                 return Err(mismatch("common PREPARED differs from coinbase commitment or freeze window"));
             }
             let k = [COMMON_PREPARED, point.block.as_byte_slice()].concat();
@@ -4807,6 +4902,17 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
             let subject = &finality.subject;
+            let claim = subject.source.claim;
+            let public = builder.state.fow1_public_original(claim).is_some();
+            // Only public_final intake can write a winner trace. A missing
+            // marker on that contract or an undecodable marker on any contract
+            // must not select the carried Gate C path. Check before Court writes.
+            if !public && builder.state.kernel_route.as_ref().is_some_and(|route|
+                route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim)))
+                    || route.aux.contains_key(&(TABLE, public_key(PUBLIC_ORIGINAL, claim))))
+            {
+                return Err(mismatch("G14 Final lacks its original public contract"));
+            }
             super::court6h::accept_final(builder, point, subject.source.claim, Hash64::from_bytes(*subject.id()))?;
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score)
                 || (builder.extras.private_common_admission && (builder.state.common_model_stopped(subject.class)
@@ -4831,7 +4937,7 @@ pub(super) fn fold_terminal_court(
             {
                 return Err(mismatch("FOW1 Final attempt or numerical work is already attributed"));
             }
-            if builder.state.fow1_public_original(subject.source.claim).is_some() {
+            if public {
                 let receipt = builder.state.fow1_public_final_cut(subject, point.daa_score)
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay or its registered Court conditions"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;

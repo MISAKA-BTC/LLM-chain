@@ -1,0 +1,76 @@
+{
+  "network": "devnet-1",
+  "manifestSha256": "d8e7a03039704f7842f7eef405984bb23ee654695c3bdd52490675fb8cb752b0",
+  "predecessorPlan": "264b206040e3c712754b0d1cf53369a5adc22477d4ce91e4f09be22516647e92fe6c01b3a7803e889756ed5d0d0720e433921886fca6f521dd6043fa7783fcd4",
+  "fullDaa": 16,
+  "recoveryDaa": 40,
+  "bondCount": 8,
+  "stagePolicy": "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830",
+  "inspectionBuild": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "rustCommit": "82f71f332e1a9fcb4c8d9ad03dd92c2e00f17ad7",
+  "coreBinarySha256": "3589a5fb752fe5f211130164e1b8567afa10572a3efed7c3484ac44b4e390bd9",
+  "schedule": {
+    "genesis": "9f606471669e568dfa469f85e925c35a8af3c6d6e51ffcc3492e3343ec38e1bc7266673897d41241254bd072e7844eba5763715e54edf6fbb4abdf133558920b",
+    "prior_params": "fdbba59e80a04ff2c8fd9aff91f52c9a21098d5d7f42f4c2989cf2b6e33e4d0f",
+    "prior_schedule": "67b17eb5c77e8e06389d4118f4fd0193ed9fbf7ec3afeecb5f221624465fddf0",
+    "activation_daa": 141,
+    "blue_after_result": [
+      [
+        321,
+        385,
+        409,
+        433,
+        457,
+        474
+      ],
+      [
+        161,
+        225,
+        249,
+        273,
+        297,
+        491
+      ],
+      [
+        573,
+        637,
+        661,
+        685,
+        709,
+        733
+      ]
+    ],
+    "daa_after_start": [
+      [
+        180,
+        187
+      ],
+      [
+        188,
+        196
+      ],
+      [
+        312,
+        344
+      ]
+    ],
+    "max_shift": 15
+  },
+  "ruleId": "33d3c1483e08adec21ebe7e587d98980ecce5d9519ff08ac64f27524b8b1ec0672416f41c1a2b4be8fc70ba12b63bc38a53c6e7b20db6846fa84c71577e08ee1",
+  "rustInputSha256": "c6bdf848b575d657d9b6428459dad265553407c087f87731ebe54444bf2fc671",
+  "sortedJsonSha256": "c4cf008272b3a3198e004d0fbbef27b21f388532169f8a4c459b24aa606113fb",
+  "paramsAfter": "a507120c53da4998bc0e50c62a51fc0054af4a42075cdb74aa7a3e1265edafe4",
+  "scheduleAfter": "f6466a86c720b19e33d307ecf7f9e57ca57424c56cb22e5a8cc2cbf9c7cd2cce",
+  "generationTests": 6,
+  "otherTests": 187,
+  "calibrationChecks": 3,
+  "genesisReloaded": true,
+  "databaseRestored": false,
+  "peersStarted": 0,
+  "acceptedGenerations": 0,
+  "signingAuthorized": false,
+  "submitted": false,
+  "testLogSha256": "3d11a30f2714af858a2ba3dd33016c21e313deeae174d5e773ad64b1a31a8c45",
+  "nodeAndCliTypeCheckExit": 0,
+  "checkLogSha256": "1f209b22bb4275ba59133f3abd593e55b55b345c7c1c3a540a482ce7d098cf38"
+}

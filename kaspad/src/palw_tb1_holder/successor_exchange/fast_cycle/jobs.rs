@@ -37,7 +37,9 @@ pub(super) struct JobSource {
     keys: [MLDSA87KeyPair; 3],
     trials: BTreeMap<u64, Trial>,
     pending: BTreeSet<u64>,
-    pending_cursor: usize,
+    pending_cursor: u64,
+    source_cursors: BTreeMap<u64, u64>,
+    retry_sequence: Option<u64>,
     reserved_reward: u64,
     reserved_original_fees: u64,
     reserved_review_fees: u64,
@@ -133,6 +135,38 @@ fn trial_records(root: &Path, id: Hash64, ordinal: u64) -> io::Result<Option<(Ve
         (None, Some(_)) => Err(bad("SigningStateUncertain: signed Job packet lost its original intent")),
     }
 }
+// The action journal stores a digest, not the frozen offer. Sync one
+// unsigned scratch record before the debit so a stop between the debit
+// and the no-clobber intent write cannot strand this slot. No action
+// means no permission to restore or sign any scratch bytes.
+fn scratch_name(template: Hash64) -> String {
+    format!("resident-job-{template}.preparing")
+}
+
+fn stage_unsigned(root: &Path, template: Hash64, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if bytes.len() > offer::MAX_BODY_BYTES + 128 {
+        return Err(bad("Job trial exceeds recovery reader bound"));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(root.join(scratch_name(template))).map_err(|e| e.error)?;
+    std::fs::File::open(root)?.sync_all()
+}
+
+fn needs_intent_repair(
+    opening: bool, known: bool, reserved: bool, staged: &[u8], recorded: Option<&[u8]>,
+) -> io::Result<bool> {
+    match recorded {
+        Some(original) if !reserved || original != staged => Err(bad("SigningStateUncertain: Job recovery bytes or action differ")),
+        Some(_) if !opening && !known => Err(bad("SigningStateUncertain: reopen Job source to account its reserved trial")),
+        Some(_) => Ok(false),
+        None if known || (reserved && !opening) => Err(bad("SigningStateUncertain: reopen Job source before replacing preparation")),
+        None => Ok(reserved),
+    }
+}
+
 fn checked_budget(reward: u64, fees: u64, next_reward: u64, next_fee: u64, max_reward: u64, max_fees: u64) -> io::Result<(u64, u64)> {
     let reward = reward.checked_add(next_reward).ok_or_else(|| bad("job reward budget overflow"))?;
     let fees = fees.checked_add(next_fee).ok_or_else(|| bad("Original fee budget overflow"))?;
@@ -173,6 +207,32 @@ fn check_frozen_trial(old: &Trial, next: &Trial) -> io::Result<()> {
     }
     Ok(())
 }
+// The native queue admits current through PREPARED_CYCLES_AHEAD + 1.
+// Use a half-open window of original ordinals, never a count of completed
+// trials: rollback may bring an earlier cycle back into the selected view.
+fn selected_window(first: u64, end: u64, slots: u64, current: u64) -> io::Result<std::ops::Range<u64>> {
+    let last = current.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| bad("job supply horizon overflow"))?;
+    if first > last || current >= end { return Ok(0..0); }
+    let lo = ordinal(first, end, slots, first.max(current), 0)?;
+    let hi = ordinal(first, end, slots, last.min(end - 1), slots - 1)?;
+    Ok(lo..hi.checked_add(1).ok_or_else(|| bad("Job dispatch ordinal overflow"))?)
+}
+
+fn rotate(window: std::ops::Range<u64>, cursor: u64) -> [std::ops::Range<u64>; 2] {
+    let start = if window.contains(&cursor) { cursor } else { window.start };
+    [start..window.end, window.start..start]
+}
+
+fn pending_pass(pending: &BTreeSet<u64>, window: std::ops::Range<u64>, cursor: u64) -> Vec<u64> {
+    rotate(window, cursor).into_iter().flat_map(|range| pending.range(range).copied()).take(8).collect()
+}
+
+// A missing UTXO must not force a complete template walk on every
+// heartbeat. Each sequence keeps a local cursor across bounded passes.
+fn source_slots(start: u64, count: u64) -> impl Iterator<Item = u64> {
+    (start..count).chain(0..start).take(64)
+}
+
 impl JobSource {
     pub(super) fn protects_source(&self, point: TransactionOutpoint) -> bool {
         self.terms.original_fee_inputs.contains(&point)
@@ -227,7 +287,8 @@ impl JobSource {
             return Err(bad("job template runtime signer differs from its original owner"));
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
-        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
+        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, source_cursors: BTreeMap::new(), retry_sequence: None, reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
+        out.reconcile_preparing(root, authority, true)?;
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
             if let Some((intent, packet)) = trial_records(root, id, ordinal)? {
@@ -251,10 +312,37 @@ impl JobSource {
                 out.check_trial(&trial)?;
                 out.account(&trial)?;
                 out.trials.insert(ordinal, trial);
+            } else if authority.has_job_action(id, ordinal)? {
+                // reconcile_preparing has already promoted the only recoverable
+                // scratch record. Never omit a debit from the reconstructed caps.
+                return Err(bad("SigningStateUncertain: reserved Job lost its frozen intent"));
             }
         }
         Ok(Some(out))
     }
+    fn reconcile_preparing(&self, root: &Path, authority: &authority::Authority, opening: bool) -> io::Result<()> {
+        let Some(bytes) = bounded_packet(&root.join(scratch_name(self.id)), offer::MAX_BODY_BYTES + 128)? else {
+            return Ok(());
+        };
+        let trial: Trial = borsh::from_slice(&bytes)?;
+        if trial.template != self.id || trial.ordinal >= self.terms.original_fee_inputs.len() as u64 {
+            return Err(bad("SigningStateUncertain: scratch Job leaves its template"));
+        }
+        let recorded = trial_records(root, self.id, trial.ordinal)?;
+        let reserved = authority.has_job_action(self.id, trial.ordinal)?;
+        if reserved {
+            authority.check_job_reservation(self.id, trial.ordinal, trial.offer.cycle_sequence, &trial.offer.message()?)?;
+        }
+        if needs_intent_repair(
+            opening, self.trials.contains_key(&trial.ordinal), reserved, &bytes,
+            recorded.as_ref().map(|(raw, _)| raw.as_slice()),
+        )? {
+            self.check_trial(&trial)?;
+            retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &bytes)?;
+        }
+        Ok(())
+    }
+
     fn projected_budget(&self, trial: &Trial) -> io::Result<(u64, u64)> {
         let reward = trial.offer.job.economics.ok_or_else(|| bad("trial has no native economics snapshot"))?.reserved_reward;
         checked_budget(
@@ -344,41 +432,47 @@ impl JobSource {
             let end = last.min(self.terms.end_sequence_exclusive - 1);
             if first > end { return Ok(()); }
             let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
-            for sequence in first..=end {
+            self.source_cursors.retain(|sequence, _| (first..=end).contains(sequence));
+            // A snapshot or lease-specific hold must not monopolize every
+            // heartbeat. A successful signing restores earliest-first order.
+            let order = rotate(first..end + 1, self.retry_sequence.unwrap_or(first));
+            for sequence in order.into_iter().flatten() {
                 let lease = match &self.minimal {
                     Some(m) => m.selected_lease(state, sequence)?,
                     None => state.fast_cycle_lease(self.terms.lease)?,
                 };
                 let Some(lease) = lease else { continue; };
                 if lease.closed() || lease.profile != profile || !lease.lease.admits_sequence(sequence)
-                    || clock.0 >= lease.lease.phases.absolute(profile.cycle_start(sequence).map_err(bad)?).map_err(bad)?[0]
+                    || !state.fast_job_window(&lease,sequence,clock,point.blue_score,point.daa_score)?
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
-                if collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
-                for slot in 0..self.terms.jobs_per_cycle {
+                if (lease.lease.independent() && !collected.is_empty()) || collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
+                // The native bound spans all leases of this profile.
+                let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(|_| bad("profile job bound overflow"))?;
+                if state.fast_cycle_profile_occupancy(&profile, sequence, limit)?.len() >= limit { continue; }
+                let start = self.source_cursors.get(&sequence).copied().unwrap_or(0);
+                let count = self.terms.jobs_per_cycle;
+                for slot in source_slots(start, count) {
+                    // Advance before snapshot/preflight. Temporary refusal
+                    // leaves the slot unsigned and cannot monopolize retries.
+                    self.source_cursors.insert(sequence, (slot + 1) % count);
                     let ordinal = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive,
                         self.terms.jobs_per_cycle, sequence, slot)?;
                     if self.trials.contains_key(&ordinal) { continue; }
-                    let point_fee = self.terms.original_fee_inputs[ordinal as usize];
-                    let Some(fee) = native.get_virtual_utxo_entry(point_fee) else { continue; };
-                    let payer = kaspa_hashes::blake2b_512_address_payload(&self.terms.original_fee.payer_key);
-                    if fee.amount < self.terms.original_fee.maximum_fee || locked.contains(&point_fee)
-                        || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&fee.script_public_key) != Some(payer)
-                        || fee.is_coinbase && fee.block_daa_score.checked_add(params.coinbase_maturity())
-                            .is_none_or(|at| at > point.daa_score) { continue; }
-                    if let Some(m) = &self.minimal {
-                        let review_point = m.review_fee_inputs[ordinal as usize];
-                        let Some(entry) = native.get_virtual_utxo_entry(review_point) else { continue; };
-                        if locked.contains(&review_point) || entry.amount < m.review.fee_maximum_sompi
-                            || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(payer)
-                            || entry.is_coinbase && entry.block_daa_score.checked_add(params.coinbase_maturity())
-                                .is_none_or(|at| at > point.daa_score) { continue; }
-                    }
+                    let review = self.minimal.as_ref().map(|m| (m.review_fee_inputs[ordinal as usize], m.review.fee_maximum_sompi));
+                    if !job_fees_ready(
+                        native, params, point.daa_score, &self.terms.original_fee.payer_key,
+                        (self.terms.original_fee_inputs[ordinal as usize], self.terms.original_fee.maximum_fee),
+                        review, |p| locked.contains(&p),
+                    ) { continue; }
                     let owner = state.bond(&self.terms.job.quote.funding_bond).ok_or_else(|| bad("template reward Bond absent"))?;
                     if owner.pubkey.as_slice() != self.keys[1].verification_key.as_slice() {
                         return Err(bad("template reward owner differs from actual native Bond"));
                     }
-                    proposal = Some(self.draft(lease.id(), tip, sequence, slot, ordinal)?);
+                    let draft = self.draft(lease.id(), tip, sequence, slot, ordinal)?;
+                    if !lease.review_window_possible(&draft.offer, point.daa_score)? { continue; }
+                    self.retry_sequence = Some(sequence + 1);
+                    proposal = Some(draft);
                     return Ok(());
                 }
             }
@@ -404,11 +498,20 @@ impl JobSource {
         let budget = self.projected_budget(&trial)?;
         let review_budget = self.review_budget(&trial)?;
         let message = trial.offer.message()?;
-        authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
-        if trial_records(root, self.id, trial.ordinal)?.is_some() {
+        // A v2 candidate must fit real selected Court, escrow and review
+        // capacity before consuming its finite signing action.
+        if !review_preflight(trial.offer.version, trial.offer.review.is_some(),
+            || native.palw_fast_job_preflight_v1(tip, &trial.offer))? { return Ok(()); }
+        view::current(native, tip, epoch)?;
+        self.reconcile_preparing(root, authority, false)?;
+        if authority.has_job_action(self.id, trial.ordinal)? || trial_records(root, self.id, trial.ordinal)?.is_some() {
             return Err(bad("SigningStateUncertain: job trial already has an un-restored signing record"));
         }
-        retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &borsh::to_vec(&trial)?)?;
+        let frozen = borsh::to_vec(&trial)?;
+        stage_unsigned(root, self.id, &frozen)?;
+        view::current(native, tip, epoch)?;
+        authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
+        retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &frozen)?;
         // The native source and exact action are already frozen. Once intent is
         // durable a moving selected tip must never create a different message.
         self.reserved_reward = budget.0;
@@ -418,6 +521,7 @@ impl JobSource {
         self.trials.insert(trial.ordinal, trial.clone());
         self.sign_retained(root,authority,&trial)?;
         self.pending.remove(&trial.ordinal);
+        self.retry_sequence = None;
         Ok(())
     }
     fn sign_retained(&self,root:&Path,authority:&authority::Authority,trial:&Trial)->io::Result<()> {
@@ -442,26 +546,47 @@ impl JobSource {
         retain_once(root, &trial_name(self.id, trial.ordinal, "signed"), &payload)?;
         Ok(())
     }
-    pub(super) fn complete_pending(&mut self,root:&Path,authority:&authority::Authority,
-        native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()> {
-        for _ in 0..8.min(self.pending.len()) {
-            let ordinal=*self.pending.iter().nth(self.pending_cursor%self.pending.len()).ok_or_else(||bad("pending Job cursor changed"))?;
-            self.pending_cursor=self.pending_cursor.wrapping_add(1);
+    fn dispatch_window(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64)
+        -> io::Result<std::ops::Range<u64>> {
+        view::current(native, tip, epoch)?;
+        let mut window = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if window.is_some() { return Err(bad("repeated Job dispatch callback")); }
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            if point.block != tip { return Err(io::ErrorKind::WouldBlock.into()); }
+            let Some(profile) = params.palw_fast_final600_at(point.daa_score).filter(|p| p.id() == self.terms.profile) else {
+                window = Some(0..0);
+                return Ok(());
+            };
+            let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
+            let current = profile.cycle_at(clock).ok_or_else(|| bad("job dispatch precedes clock origin"))?;
+            window = Some(selected_window(self.terms.first_sequence, self.terms.end_sequence_exclusive,
+                self.terms.jobs_per_cycle, current)?);
+            Ok(())
+        })?;
+        view::current(native, tip, epoch)?;
+        window.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    }
+
+    fn complete_pending(&mut self,root:&Path,authority:&authority::Authority,params:&Params,
+        native:&dyn ConsensusApi,tip:Hash64,epoch:u64,window:std::ops::Range<u64>)->io::Result<()> {
+        for ordinal in pending_pass(&self.pending, window, self.pending_cursor) {
+            self.pending_cursor = ordinal + 1;
             let trial=self.trials.get(&ordinal).ok_or_else(||bad("pending Job lost its original intent"))?;
             authority.check_job_reservation(self.id,ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
             authority.check_dispatch(native.get_virtual_daa_score())?;
             view::current(native,tip,epoch)?;
-            if !native.is_chain_ancestor_of(trial.offer.source_anchor,tip).map_err(io::Error::other)?
-                ||!native.palw_fast_job_preflight_v1(tip,&trial.offer)? {continue}
+            if !selected_offer_ready(native, params, tip, epoch, &trial.offer, None)? { continue; }
             // No proposal, repricing or new budget reservation occurs here.
             self.sign_retained(root,authority,trial)?;
             self.pending.remove(&ordinal);
             return Ok(());
         }Ok(())
     }
-    pub fn fundable(
+    pub(super) fn fundable(
         &mut self,
         root: &Path,
+        authority: &authority::Authority,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
@@ -470,12 +595,15 @@ impl JobSource {
         if self.trials.is_empty() {
             return Ok(None);
         }
-        for _ in 0..64.min(self.trials.len()) {
-            let ordinal =
-                *self.trials.keys().nth(self.cursor as usize % self.trials.len()).ok_or_else(|| bad("trial cursor changed"))?;
-            self.cursor = self.cursor.wrapping_add(1);
+        let window = self.dispatch_window(native, params, tip, epoch)?;
+        if window.is_empty() { return Ok(None); }
+        self.complete_pending(root, authority, params, native, tip, epoch, window.clone())?;
+        // Re-read packet and verify the original signature, branch, fees
+        // and capacity for each candidate. The window only limits disk I/O.
+        let order = rotate(window, self.cursor);
+        for (&ordinal, trial) in order.into_iter().flat_map(|range| self.trials.range(range)).take(64) {
+            self.cursor = ordinal + 1;
             if self.pending.contains(&ordinal){continue;}
-            let trial = &self.trials[&ordinal];
             let payload = bounded_packet(&root.join(trial_name(self.id, ordinal, "signed")), offer::MAX_PAYLOAD_BYTES)?
                 .ok_or_else(|| bad("SigningStateUncertain: resident job lost its signed packet"))?;
             let packet =
@@ -497,6 +625,65 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
     epoch: u64,
     packet: &JobPacket,
 ) -> io::Result<bool> {
+    selected_offer_ready(native, params, tip, epoch, &packet.offer, Some(packet))
+}
+
+// The native minimal-review preflight explicitly rejects v1. Its absence
+// from a legacy offer must not prevent recovery under the original contract.
+fn review_preflight(version: u16, review: bool, check: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+    match (version, review) {
+        (1, false) => Ok(true),
+        (2, true) => match check() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                && error.get_ref().is_some_and(|cause| cause.is::<kaspa_consensus_core::palw_state_v2::fast_jobs::ClaimCapacityHold>()) =>
+            {
+                // No local refund, intent removal or replacement. The next
+                // bounded pass reads capacity from the selected ledger again.
+                Ok(false)
+            }
+            other => other,
+        },
+        _ => Err(bad("Job review does not match the original offer version")),
+    }
+}
+
+fn distinct_fee_sources<T: Eq + Copy>(
+    original: (T, u64), review: Option<(T, u64)>, usable: impl Fn(T, u64) -> bool,
+) -> bool {
+    usable(original.0, original.1)
+        // minimal_review_fee::prepare_reserve requires positive payer change.
+        && review.is_none_or(|(point, cap)| point != original.0 && cap.checked_add(1).is_some_and(|min| usable(point, min)))
+}
+
+// Both signing paths use the selected parent's DAA. Never project a future
+// reward or infer accelerated settlement without an authenticated anchor.
+fn job_fees_ready(
+    native: &dyn ConsensusApi, params: &Params, daa: u64, payer_key: &[u8; 2592],
+    original: (TransactionOutpoint, u64), review: Option<(TransactionOutpoint, u64)>,
+    locked: impl Fn(TransactionOutpoint) -> bool,
+) -> bool {
+    let payer = kaspa_hashes::blake2b_512_address_payload(payer_key);
+    distinct_fee_sources(original, review, |point, minimum| {
+        !locked(point) && native.get_virtual_utxo_entry(point).is_some_and(|coin| {
+            coin.amount >= minimum
+                && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
+                && (!coin.is_coinbase || kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                    coin.block_daa_score, daa, params.coinbase_spend_maturity(), None,
+                ))
+        })
+    })
+}
+
+// Fresh and recovered signed packets always enter through ready(). The
+// unsigned path only checks a retained intent before the original signatures.
+fn selected_offer_ready(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    epoch: u64,
+    body: &JobOfferV1,
+    signed: Option<&JobPacket>,
+) -> io::Result<bool> {
     view::current(native, tip, epoch)?;
     let mut result = false;
     let mut called = false;
@@ -507,29 +694,49 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
         called = true;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(()) };
-        if profile.id() != packet.offer.profile || state.fast_cycle_offer(packet.offer.id())?.is_some() {
+        if profile.id() != body.profile || state.fast_cycle_offer(body.id())?.is_some() {
             return Ok(());
         }
-        let body = offer::decode_and_verify(&packet.payload, &profile, |bond| state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
-        if body != packet.offer || trial_action(packet.template, packet.ordinal)? != packet.action {
-            return Err(bad("job funding packet changes its retained trial"));
+        if let Some(packet) = signed {
+            let decoded = offer::decode_and_verify(&packet.payload, &profile, |bond| state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
+            if &decoded != body || trial_action(packet.template, packet.ordinal)? != packet.action {
+                return Err(bad("job funding packet changes its retained trial"));
+            }
+        } else {
+            body.validate(&profile)?;
         }
         body.job.economics.ok_or_else(|| bad("signed job lost fixed economics"))?;
         let Some(lease) = state.fast_cycle_lease(body.lease)? else { return Ok(()) };
         let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
         if lease.closed()
-            || clock.0 >= lease.lease.phases.absolute(profile.cycle_start(body.cycle_sequence).map_err(bad)?).map_err(bad)?[0]
+            || !lease.lease.admits_sequence(body.cycle_sequence)
+            || !lease.review_window_possible(body, point.daa_score)?
+            || lease.profile != profile
+            || !state.fast_job_window(&lease,body.cycle_sequence,clock,point.blue_score,point.daa_score)?
             || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
             || !native.is_chain_ancestor_of(body.source_anchor, tip).map_err(io::Error::other)?
         {
             return Ok(());
         }
-        let Some(entry) = native.get_virtual_utxo_entry(body.original_fee.input) else { return Ok(()) };
-        if entry.amount < body.original_fee.maximum_fee
-            || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&body.original_fee.input)
-        {
+        // A sibling lease can fill this cycle after the intent was retained.
+        // Re-read the selected profile index before native preflight.
+        let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(|_| bad("profile job bound overflow"))?;
+        if state.fast_cycle_profile_occupancy(&profile, body.cycle_sequence, limit)?.len() >= limit {
             return Ok(());
         }
+        // A sibling may consume one fee input, remove the reward bond,
+        // or roll a coinbase back below maturity. Leave the intent intact
+        // and let independent offers use the rest of this bounded pass.
+        let Some(bond) = state.bond(&body.job.quote.funding_bond) else { return Ok(()) };
+        if native.get_virtual_utxo_entry(body.job.quote.funding_bond.0).is_none_or(|coin| coin.amount < bond.collateral) {
+            return Ok(());
+        }
+        let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
+        if !job_fees_ready(
+            native, params, point.daa_score, &body.original_fee.payer_key,
+            (body.original_fee.input, body.original_fee.maximum_fee),
+            body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)), |p| locked.contains(&p),
+        ) { return Ok(()); }
         result = true;
         Ok(())
     })?;
@@ -537,15 +744,146 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
     if !called {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    if result && packet.offer.version == 2 {
-        return native.palw_fast_job_preflight_v1(tip, &packet.offer);
-    }
-    Ok(result)
+    if !result { return Ok(false); }
+    let checked = review_preflight(body.version, body.review.is_some(), || native.palw_fast_job_preflight_v1(tip, body))?;
+    view::current(native, tip, epoch)?;
+    Ok(checked)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_only_promotes_one_reserved_job_before_rebuilding_accounting() {
+        let frozen = b"frozen";
+        assert!(!needs_intent_repair(true, false, false, frozen, None).unwrap());
+        assert!(needs_intent_repair(true, false, true, frozen, None).unwrap());
+        assert!(!needs_intent_repair(true, false, true, frozen, Some(frozen)).unwrap());
+        assert!(!needs_intent_repair(false, true, true, frozen, Some(frozen)).unwrap());
+        assert!(needs_intent_repair(true, false, true, frozen, Some(b"requoted")).is_err());
+        assert!(needs_intent_repair(true, false, false, frozen, Some(frozen)).is_err());
+        assert!(needs_intent_repair(false, false, true, frozen, None).is_err());
+        assert!(needs_intent_repair(false, true, true, frozen, None).is_err());
+    }
+
+    #[test]
+    fn unsigned_stage_is_bounded_and_never_counts_as_a_signing_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(7);
+        stage_unsigned(dir.path(), id, &[1, 2, 3]).unwrap();
+        assert!(trial_records(dir.path(), id, 0).unwrap().is_none());
+        assert!(stage_unsigned(dir.path(), id, &vec![0; offer::MAX_BODY_BYTES + 129]).is_err());
+        assert_eq!(std::fs::read(dir.path().join(scratch_name(id))).unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn sparse_source_pass_is_bounded_and_revisits_a_blocked_slot() {
+        let mut seen = BTreeSet::new();
+        let mut start = 0;
+        for _ in 0..3 {
+            let slots = source_slots(start, 131).collect::<Vec<_>>();
+            assert_eq!(slots.len(), 64);
+            start = (slots.last().unwrap() + 1) % 131;
+            seen.extend(slots);
+        }
+        assert_eq!(seen.len(), 131);
+        assert_eq!(source_slots(2, 3).collect::<Vec<_>>(), vec![2, 0, 1]);
+        assert_eq!(source_slots(0, 1).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn selected_job_window_rechecks_both_fee_maturities_after_rollback() {
+        use kaspa_consensus_core::{network::{NetworkId, NetworkType}, tx::UtxoEntry};
+        struct Coins([UtxoEntry; 2]);
+        impl ConsensusApi for Coins {
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.0.get(point.index as usize).cloned()
+            }
+        }
+        let key = [7; 2592];
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &kaspa_hashes::blake2b_512_address_payload(&key).as_bytes(),
+        );
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let at = 50 + params.coinbase_spend_maturity();
+        let [a, b] = [0, 1].map(|index| TransactionOutpoint::new(Hash64::from_u64_word(1), index));
+        for reward in [0, 1] {
+            let coins = Coins([0, 1].map(|i| UtxoEntry::new(11, script.clone(), 50, i == reward)));
+            let ready = |daa| job_fees_ready(&coins, &params, daa, &key, (a, 10), Some((b, 10)), |_| false);
+            assert!(ready(at));
+            assert!(!ready(at - 1));
+            assert!(ready(at));
+            assert!(!job_fees_ready(&coins, &params, at, &key, (a, 10), Some((b, 10)), |p| p == b));
+        }
+    }
+
+    #[test]
+    fn missing_or_overlapping_service_funds_do_not_block_independent_jobs() {
+        let usable = |id: usize, min| [0u64, 10, 6][id] >= min;
+        assert!(!distinct_fee_sources((0, 1), Some((1, 4)), usable));
+        assert!(!distinct_fee_sources((1, 4), Some((1, 4)), usable));
+        assert!(!distinct_fee_sources((1, 4), Some((2, 7)), usable));
+        assert!(!distinct_fee_sources((1, 10), Some((2, 6)), usable));
+        assert!(!distinct_fee_sources((1, 10), Some((2, u64::MAX)), usable));
+        assert!(distinct_fee_sources((1, 10), Some((2, 5)), usable));
+        assert!(distinct_fee_sources((2, 6), None, usable));
+    }
+
+    #[test]
+    fn capacity_wait_defers_only_typed_holds_and_retries_after_release() {
+        use kaspa_consensus_core::palw_state_v2::fast_jobs::ClaimCapacityHold;
+        let hold = ClaimCapacityHold::Count { used: 2, limit: 2 };
+        assert!(!review_preflight(2, true, || Err(hold.into_error())).unwrap());
+        assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::WouldBlock, hold.to_string()))).is_err());
+        assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::InvalidData, hold))).is_err());
+        assert!(review_preflight(2, true, || Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn pending_job_preflight_preserves_the_original_review_contract() {
+        assert!(review_preflight(1, false, || panic!("v1 has no review")).unwrap());
+        assert!(!review_preflight(2, true, || Ok(false)).unwrap());
+        assert!(review_preflight(2, true, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(review_preflight(2, true, || Ok(true)).unwrap());
+        for (version, review) in [(1, true), (2, false), (3, false), (3, true)] {
+            assert!(review_preflight(version, review, || Ok(true)).is_err());
+        }
+    }
+
+    #[test]
+    fn completing_a_pending_job_does_not_skip_the_next_retained_intent() {
+        let mut pending = BTreeSet::from([2, 8, 21, 31]);
+        assert_eq!(pending_pass(&pending, 0..32, 0), [2, 8, 21, 31]);
+        pending.remove(&2);
+        assert_eq!(pending_pass(&pending, 0..32, 3), [8, 21, 31]);
+        pending.insert(1);
+        assert_eq!(pending_pass(&pending, 0..32, 9), [21, 31, 1, 8]);
+        assert!(pending_pass(&pending, 0..0, 99).is_empty());
+    }
+
+    #[test]
+    fn selected_job_window_skips_history_and_reopens_on_rollback() {
+        let pending: BTreeSet<_> = (0..1024).collect();
+        let live = selected_window(10, 266, 4, 250).unwrap();
+        assert_eq!(live, 960..976);
+        assert_eq!(pending_pass(&pending, live.clone(), 0), (960..968).collect::<Vec<_>>());
+        assert_eq!(pending_pass(&pending, live, 972), [972, 973, 974, 975, 960, 961, 962, 963]);
+        assert_eq!(selected_window(10, 266, 4, 265).unwrap(), 1020..1024);
+        assert!(selected_window(10, 266, 4, 266).unwrap().is_empty());
+        assert!(selected_window(10, 266, 4, 6).unwrap().is_empty());
+        let prior = selected_window(10, 266, 4, 7).unwrap();
+        assert_eq!(pending_pass(&pending, prior, 972), [0, 1, 2, 3]);
+        assert_eq!(pending.len(), 1024);
+    }
+
+    #[test]
+    fn blocked_cycle_yields_to_next_cycle_without_widening_authority() {
+        let order = |cursor| rotate(40..43, cursor).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(order(41), [41, 42, 40]);
+        assert_eq!(order(43), [40, 41, 42]);
+        assert_eq!(order(37), [40, 41, 42]);
+    }
+
     #[test]
     fn an_unaccepted_intent_still_consumes_the_finite_financial_allowance() {
         let first = checked_budget(0, 0, 60, 4, 100, 10).unwrap();

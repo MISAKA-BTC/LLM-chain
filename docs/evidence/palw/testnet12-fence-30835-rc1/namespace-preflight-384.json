@@ -1,0 +1,20 @@
+{
+  "interfaces": [
+    "lo"
+  ],
+  "readOnly": true,
+  "ports": {
+    "p2p": 38420,
+    "wrpc": 38422,
+    "borsh": 38424,
+    "evm": 38426
+  },
+  "baseline": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "helper": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "free": 137738764288,
+  "scope": "preflight-only",
+  "runnerSha256": "06d0c4656d1a26216bf5b5aead079717774b3ce38c762835eaac8bc926df497f",
+  "checked": "2026-12-19T00:02+09:00",
+  "nodeStarted": false,
+  "dbOpened": false
+}

@@ -1,0 +1,48 @@
+{
+  "decision_ms": 741000,
+  "histories": 120,
+  "rows": {
+    "10000ms-min3": {
+      "different_indication": 15,
+      "filled_lots": 257,
+      "paid_sompi": 2572000,
+      "public_minus_display_sompi": {
+        "10400": 12800,
+        "9800": -11200
+      },
+      "submitted": 85
+    },
+    "1ms-min0": {
+      "different_indication": 0,
+      "filled_lots": 297,
+      "paid_sompi": 2975200,
+      "public_minus_display_sompi": {
+        "10400": 0,
+        "9800": 0
+      },
+      "submitted": 95
+    },
+    "30000ms-min0": {
+      "different_indication": 62,
+      "filled_lots": 195,
+      "paid_sompi": 1951100,
+      "public_minus_display_sompi": {
+        "10400": 36700,
+        "9800": -24500
+      },
+      "submitted": 70
+    },
+    "30000ms-min3": {
+      "different_indication": 75,
+      "filled_lots": 113,
+      "paid_sompi": 1126900,
+      "public_minus_display_sompi": {
+        "10400": 65300,
+        "9800": -45100
+      },
+      "submitted": 46
+    }
+  },
+  "scope": "isolated counterfactual mark-to-market totals, excluding transport and inventory costs",
+  "seed": 1220
+}

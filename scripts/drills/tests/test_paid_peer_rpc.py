@@ -9,6 +9,30 @@ from misaka_wrpc_json import PaidPeerRpc
 
 
 class PaidPeerRpcTests(unittest.TestCase):
+    def test_large_split_rpc_keeps_the_next_frame(self):
+        from misaka_wrpc_json import WsRpc
+        import struct
+        client = WsRpc.__new__(WsRpc)
+        large = b"abcd" * 65537
+        following = b"\x81\x02ok"
+        client.buf = b"\x81\x7f" + struct.pack("!Q", len(large)) + large[:3]
+        pieces = [large[i:i+127] for i in range(3, len(large), 127)]
+        pieces[-1] += following
+        client.sock = Mock()
+        client.sock.recv.side_effect = pieces
+        self.assertEqual(client._recv_frame(), (1, large))
+        self.assertEqual(client._recv_frame(), (1, b"ok"))
+        self.assertEqual(client.buf, b"")
+
+    def test_short_rpc_read_rejects_truncation(self):
+        from misaka_wrpc_json import WsRpc
+        client = WsRpc.__new__(WsRpc)
+        client.buf = b"\x81\x03"
+        client.sock = Mock()
+        client.sock.recv.side_effect = [b"x", b""]
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            client._recv_frame()
+
     def test_floor_turn_only_extends_for_winner_on_exact_parent(self):
         from tempfile import TemporaryDirectory
         import os

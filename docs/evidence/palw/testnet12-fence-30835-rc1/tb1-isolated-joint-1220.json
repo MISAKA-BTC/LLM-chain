@@ -1,0 +1,374 @@
+{
+  "assignment": "3698ca66fb522e0656153605b3786ffa36acf066e77ffa34fefc402479ad9614ea6cde0a5631c4c8b8d6e7d90c31b6a65affeb954ab53f24f81200ebae4d1d89",
+  "binaryCommit": "84612a6d45804ce7101e86e3b0b8fd44bbb4e6f5",
+  "blocks": [
+    {
+      "block": "da1990b603a737562f99a78d10f3f67d8e3e1f771b42aed3ac516c5dd7a965e1693cc720264c1162bc03f1d19b6866a0354e849eb3cdff7e0370e7ae62da163f",
+      "blue": 603,
+      "daa": 301,
+      "txids": [
+        "0c0835124b10178a12109d3ca15962cf0660f32e5db65d4a7a0e5fd11f3c57e5bfc67f49985c0ee4d0d7a58432d0dc5885a8b14ae0bf1142d4c26030b178dba1",
+        "2c1e66a9cec7b0476161c1f83acb13ee0429e7c5b3b10e51f42eb30b8235ca782881c4a42d9e1d52b09ed2a442a7a1e3ce1004f836b767f3f1c0cf993684893f",
+        "a930bffce43035bec9b9b7279350406582b6d3e0dce4ef1f242d80a04f236b89ac3c9a264c1c4bf2a2611a46d83a17564aaa81f6c833959d237921750ef753cd",
+        "be92cbaccb7aa29146ddd3420b24de4fc931500cb237099b7f543722316ecb9f45239a5026d4b52981488eb3a9e2f029fadecb4c0dcca5f6c5d37252c087c9af"
+      ]
+    },
+    {
+      "block": "687970a52d06a132385c67151b63655098db0d6fa99bf77bf2fd6e7dd94a6907db0169294c1e9134f9ff4fc0b1609d3ca0cdd26bf33f6678eae1445d11df582c",
+      "blue": 604,
+      "daa": 301,
+      "txids": [
+        "0791b4db1fb6d192530e6f7813ee596dcb49a3d0d10d366f0027306acd1244a18bf67ea70d012607d7cd34892a6b78d352e26f94a990e72b216390c2299f8ef2",
+        "469dbb7467a56b19df9582456d1826016a341f989ade57b07ffea75dc5712292500b201836db5660e41b031f2f884d31974052fe813887070b6c29535b2c0d83",
+        "6c5b28acda988e3f1c70b11a9f8d55fbfd89e03cce8407ce1be617dd3ceba2f7e6c2dfe894201ee9973b95df943db1141febaff31fc4c4175634d65d77ef68b0",
+        "9a4655ce859912d88bd3061bf6f8b5770d29660eaab1741ee9856c9bccd5543fb51733f42ea704f1e4269ec85c4c96e3f7ef025fb48ac0387c6a464480bb3e35"
+      ]
+    },
+    {
+      "block": "f9fab00d97c150480246863794f3cee9ab57b8e159d984edab2091d9cadb12b776e49770ba2c3b6a243c6e0ed65cf33c0db2834b95e14531bd946efe71f352a4",
+      "blue": 605,
+      "daa": 302,
+      "txids": [
+        "6230736270c20a459c2eb9bdb91879ad5b5c0dfe299c0015ce0b5c4da2a23a288534e8b4ef62af1b0f1c2d156032ea6367d2203815d8139ff22b3480e5b09e4b",
+        "b7d8baa61b30d1fcfdda82a19bc7db7beb2c6677ad03e2084898d95d6fea8d624dbf9c9a2646046fcd1919c80700934d302c2fe709208dd78d4c6cd51470339d",
+        "d040cdf2117c4d916a0609da14ac235262ed9900cc78c71a3f0c0fcc7c3b676d861b02e870b21a268452ed52c54904e5f8a047dcb7b922510f5202f1e6a6276f",
+        "de348fe3e6de914f1f04ebfa5bb9e2774b05eaeaae9a4fe26a463c07bafe11433453d7841d12c63ff7b71b75b1d5693907f869a827a7fecfea7356ef540e66fd"
+      ]
+    },
+    {
+      "block": "2c91d4e841c616b99a605ada2403dc89bfda0a4cac0b294fd9e56e703eaa81d1b636a00e0f87c68adaba2fc2ef75c34f0a64f231044e607d63bff126ea4f562f",
+      "blue": 606,
+      "daa": 302,
+      "txids": [
+        "46fff6a1cb77bd58ef281530943f098687f14702d9e138cd8f9a7c413d9c18616b5859aa6e0416645bbcfa79bdd91f0f5bedc92e67bc8ef829197e3121fd1172",
+        "678fc5b5242bc82071f74cb377365937e08acb7b5ed177a82e5b8c7599b4fd9b54a68369f77c70769a6c387d3219c0c41a4fc7294e795dfb30a8219e41c11df3",
+        "9e1fe63877ec88295e7323eb000f005dfccf7dad8948049ec9462b11cdf7b32fe90dddf51f65170eb5f7c83ec1d2dfe45b9041f1023ac0aeeeacdc7500536583",
+        "e1422deeb0b045983db08f4cad558cf0973a784bf6f2599a27606a449ae99c1c87fc6ac1c2e4faafbed73c5347f332130f9dacfcc777d761374f48a9ab28be84"
+      ]
+    },
+    {
+      "block": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+      "blue": 627,
+      "daa": 313,
+      "txids": [
+        "0ceeb38973e41de38bb855692bbf57bca6ef1f917e681bea490ba5456ead04f8cd34e8a2414f1c6578bc975cbed7cb99c2a9c5d456772b71b5b2b9eaa3863c80"
+      ]
+    }
+  ],
+  "build": {
+    "buildExit": 0,
+    "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "macNodeSha256": "33bc136db7d91d73bc1e4c1db92856c4035870596e7bc88347974623bdc9cdaf",
+    "minimumAvailableBytes": 13552533504,
+    "templateModuleTests": 6
+  },
+  "candidateReproduction": {
+    "block": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+    "commit": "1edc650ad43ded8f7e052bcb4d396fd728c31471",
+    "duplicatesInTemplates": [
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "funding": [
+      {
+        "bond": 0,
+        "reservations": 9,
+        "reservedFeesSompi": 2554000,
+        "selectedDepth": 8,
+        "selectedInputReserved": true
+      },
+      {
+        "bond": 1,
+        "reservations": 9,
+        "reservedFeesSompi": 2554000,
+        "selectedDepth": 8,
+        "selectedInputReserved": true
+      },
+      {
+        "bond": 2,
+        "reservations": 9,
+        "reservedFeesSompi": 2554000,
+        "selectedDepth": 8,
+        "selectedInputReserved": true
+      },
+      {
+        "bond": 3,
+        "reservations": 9,
+        "reservedFeesSompi": 2554000,
+        "selectedDepth": 9,
+        "selectedInputReserved": false
+      }
+    ],
+    "indexDigest": "026defecb28f358f4953e436b8522807de3fb6d0cd62c2d50cb1a10348fa5a0d",
+    "matchingPeers": 4,
+    "newBlocks": 0,
+    "nodeSha256": "33bc136db7d91d73bc1e4c1db92856c4035870596e7bc88347974623bdc9cdaf",
+    "retainedPerPeer": 3,
+    "rollback": {
+      "afterMerge": {
+        "acceptedCount": 1,
+        "changePresent": true,
+        "inputPresent": false,
+        "jointReceipt": false,
+        "matchingPeers": 4,
+        "parents": [
+          "0921eab4a982159954d9c3d65b362b1e49d1391a4aed919dd4460eccb7af6e70121bf458ff606149f17ca057dcd2e0aba286cc24a8aa2165e3d345d2f5833769"
+        ],
+        "phase": "PaymentWithoutJointReceipt",
+        "resendAuthorized": false,
+        "selected": "0921eab4a982159954d9c3d65b362b1e49d1391a4aed919dd4460eccb7af6e70121bf458ff606149f17ca057dcd2e0aba286cc24a8aa2165e3d345d2f5833769"
+      },
+      "afterMergePoint": {
+        "blue": 630,
+        "daa": 314,
+        "parent": "b1f452b45152cdf9b9eae691912a8e666e3748cb2fbf3c0222b1ae167243b2ccd78cb426d3046b054a2467074f36522c3da8e0a1c93d94843e0208dce73e74c1",
+        "parentRoot": "d5087af2ebb9830ece529b4529d851b0059ae97e79fd4307446c2abf8b1140e8ddb79b3cfd3d0f590d16013314cfa53e0d7678214addc41a73cdd28717762760",
+        "sink": "0921eab4a982159954d9c3d65b362b1e49d1391a4aed919dd4460eccb7af6e70121bf458ff606149f17ca057dcd2e0aba286cc24a8aa2165e3d345d2f5833769",
+        "timestamp": 1797847900089,
+        "virtual": 315
+      },
+      "afterMergeSompi": 999999999987371727,
+      "afterRestart": {
+        "acceptedCount": 0,
+        "changePresent": true,
+        "inputPresent": false,
+        "jointReceipt": false,
+        "matchingPeers": 4,
+        "parents": [
+          "b1f452b45152cdf9b9eae691912a8e666e3748cb2fbf3c0222b1ae167243b2ccd78cb426d3046b054a2467074f36522c3da8e0a1c93d94843e0208dce73e74c1",
+          "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55"
+        ],
+        "phase": "PaymentWithoutJointReceipt",
+        "resendAuthorized": false,
+        "selected": "b1f452b45152cdf9b9eae691912a8e666e3748cb2fbf3c0222b1ae167243b2ccd78cb426d3046b054a2467074f36522c3da8e0a1c93d94843e0208dce73e74c1"
+      },
+      "afterSwitchSompi": 999999999987371727,
+      "alternateOnlySompi": 999999999987621727,
+      "cut": {
+        "blue": 629,
+        "daa": 314,
+        "parent": "48a0849c79c72141a822b09312786022cb7442195c6b6ac61396a8d02093cc642c8d1463da638870535035ffe6965ca6fdaac67e1846379758b00bebe23a473d",
+        "parentRoot": "91788819ad498bcb1df52cc0f96e9807592b68e3621098fe88a24ab1260c5726f9286f4a60e5d85618ec7c4bd4bf3b619ac19b70e84e438ebe8d2cacd751eb3b",
+        "sink": "b1f452b45152cdf9b9eae691912a8e666e3748cb2fbf3c0222b1ae167243b2ccd78cb426d3046b054a2467074f36522c3da8e0a1c93d94843e0208dce73e74c1",
+        "timestamp": 1797847660090,
+        "virtual": 314
+      },
+      "manualHistoricalReplay": true,
+      "previousOutputRestored": false
+    },
+    "unchangedUtxos": 30
+  },
+  "checksCommit": "036832b86c753e2d2c79fda02caadcb8bfeffe57",
+  "closedDbReproduction": {
+    "block": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+    "commit": "84612a6d45804ce7101e86e3b0b8fd44bbb4e6f5",
+    "duplicatesInTemplates": [
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1,
+        1
+      ]
+    ],
+    "indexDigest": "026defecb28f358f4953e436b8522807de3fb6d0cd62c2d50cb1a10348fa5a0d",
+    "matchingPeers": 4,
+    "newBlocks": 0,
+    "nodeSha256": "1e2754c1b0cc63d3303a6a0f655669aed78e84d5a802399da4cddc1f04b11404",
+    "retainedPerPeer": 3,
+    "unchangedUtxos": 30
+  },
+  "fourGenerations": false,
+  "generation": 1,
+  "genesis": "9f606471669e568dfa469f85e925c35a8af3c6d6e51ffcc3492e3343ec38e1bc7266673897d41241254bd072e7844eba5763715e54edf6fbb4abdf133558920b",
+  "holderChange": {
+    "commit": "0d37453dacce34dc259883206ca28afb5d43bc75",
+    "regressionGroups": [
+      62,
+      31,
+      14,
+      67,
+      188
+    ],
+    "rustPayerTests": 2,
+    "typeCheckExit": 0,
+    "workerLiveVerified": false
+  },
+  "network": "devnet-1",
+  "observations": {
+    "490": {
+      "block": "db1d97a943cc10f673886a72f659a25396ffd2d2fed0a32d38264562a457c9e3a646fc0f390c3504857be948d7ee82375783216332ab56f4b75ebc4d32d686f7",
+      "daa": 244
+    },
+    "554": {
+      "block": "7664707035d1d2bbdc4926c20c3248c2a5dffa07660aae7c2469329e960759c265226a758b40ca8aaeda26819ac12ebccfe010066627c3f4ff6e6768279fc8cf",
+      "daa": 276
+    },
+    "578": {
+      "block": "ca0db3484609d82b95239cc7150c2bd4afa4cc5d98042f90b30f631fc698a01f64b43695ac90532209f95d79ba5417a170c915aba4efcb3518595ce969045d51",
+      "daa": 288
+    },
+    "602": {
+      "block": "df88839a7131a027e99225a5cbb94efff2e8b4096b53bd72cb772f7b1a466dde98f9a2e04428322f32aec2a368467055497bd69159fd70fd88b2b938f16cde0b",
+      "daa": 300
+    },
+    "626": {
+      "block": "0c087f9f7463c4b4b43d0511c423c73796f2ab8115b70592c5bcdc76150056b01b7c7f64eaaffb23385a2c2fa2e881c204358863c54958e473318267aa43b119",
+      "daa": 312
+    },
+    "627": {
+      "block": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+      "daa": 313
+    }
+  },
+  "originalOperatingFloats": [
+    {
+      "bond": 0,
+      "reservations": 9,
+      "reservedFeesSompi": 2554000,
+      "selectedDepth": 8,
+      "selectedInputReserved": true
+    },
+    {
+      "bond": 1,
+      "reservations": 9,
+      "reservedFeesSompi": 2554000,
+      "selectedDepth": 8,
+      "selectedInputReserved": true
+    },
+    {
+      "bond": 2,
+      "reservations": 9,
+      "reservedFeesSompi": 2554000,
+      "selectedDepth": 8,
+      "selectedInputReserved": true
+    },
+    {
+      "bond": 3,
+      "reservations": 9,
+      "reservedFeesSompi": 2554000,
+      "selectedDepth": 9,
+      "selectedInputReserved": false
+    }
+  ],
+  "outstandingSignedAlternatives": 3,
+  "previousRegressionGroups": [
+    62,
+    31,
+    14,
+    67,
+    182
+  ],
+  "publicObservation": {
+    "peers": 4,
+    "pendingPromotionDaa": 33520,
+    "point": {
+      "block": "7d23a45afca5165dce57a3010517f631b4401678fb8463d0c57982822aee05b68b4b39313636ffc9cbc5ca61efb3961c7e46f9a6db1281fc5e88d1fe86cf7296",
+      "blue": 132457,
+      "daa": 32831,
+      "nowDaa": 32832,
+      "palwCommitment": "f027e2fb2d3d3eb385d97fe5185b6b2660c426cb54d75db5022dd2de100c9936f9e4905b5e97a310822b65e5743c3753a06ac75a40e7a88866c2d42016fbd871",
+      "parent": "4b9e4f31f57cca37bc72d3d8d578de9d4776a05dbe22aaae5431a051b1260dd186b3a57e22c2a8be036d7fca2f76b9c3f874ac34478e90177466ebbe10d9318e",
+      "utxoCommitment": "fd8d79db9f0a1e2da1832d62de6dabcf94ea83c40d15667208517fb3f8867ae3cbe62b96e87ec3bdbf282b44da8dcd7dc98d03acb56978f1f10d3d60a439e7f0",
+      "virtualDaa": 32831
+    },
+    "preparation": "absent",
+    "recovery": "absent",
+    "signed": false,
+    "smolAuthorized": true,
+    "submitted": false
+  },
+  "removalReview": {
+    "commit": "46ca9fbdb425cbf6583c0884a506d6238133b01a",
+    "feeAndReceiptReconciled": false,
+    "publicActivation": false,
+    "regressionGroups": [
+      62,
+      31,
+      14,
+      67,
+      189
+    ],
+    "secondPaymentObserved": false
+  },
+  "selectedJoint": {
+    "blue": 627,
+    "daa": 313,
+    "jointBlock": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+    "jointPreparationConfirmed": true,
+    "matchingPeers": 4,
+    "rounds": {
+      "EXEC": {
+        "dealerQuorumMet": true,
+        "jointPreparationConfirmed": false,
+        "purpose": "EXEC",
+        "qualifiedDealers": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "readyCut": "0c087f9f7463c4b4b43d0511c423c73796f2ab8115b70592c5bcdc76150056b01b7c7f64eaaffb23385a2c2fa2e881c204358863c54958e473318267aa43b119",
+        "readyHolders": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "roundRef": "6ae191bf11d58365bff7650f22839f1beda6eb57cedd7d125089f448372b22c419e9e52d3a405305a3113f9d2ad68a23ae06a6ade7ea031d064887ae5cb4b02e"
+      },
+      "PANEL": {
+        "dealerQuorumMet": true,
+        "jointPreparationConfirmed": false,
+        "purpose": "PANEL",
+        "qualifiedDealers": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "readyCut": "f8cc319ed893305ce87eebb463e63903565dc8172cc441cbba4e358c94615290bc69f28ea1e6fba9fc6a97c97e8046e8579993e743e46e95e5c490d7dc9e69fd",
+        "readyHolders": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "roundRef": "561c1cec52aec987b13b4d1981212238e852c21e3bab5aafff805ccf7c1b06bc5a3840b0b6a2853e502d33640818c84c9a0da10e124f906b60f3d008b9013889"
+      }
+    },
+    "selected": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+    "transactionId": "0ceeb38973e41de38bb855692bbf57bca6ef1f917e681bea490ba5456ead04f8cd34e8a2414f1c6578bc975cbed7cb99c2a9c5d456772b71b5b2b9eaa3863c80"
+  },
+  "selectedJointFeeSompi": 250000,
+  "selectedReadyFeesSompi": 9216000,
+  "stage": "AwaitingRoleFreeze",
+  "unattendedQualification": false
+}

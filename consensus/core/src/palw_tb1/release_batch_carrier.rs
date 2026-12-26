@@ -230,7 +230,38 @@ fn release_views<'a>(
 
 /// Reconstruct the independent ROLE seed with the same signature and polynomial checks as EXEC/PANEL.
 /// The native caller verifies the selected ancestry and stability of the candidate freeze.
+pub fn verified_role_seed_at_parent(
+    params:&crate::config::params::Params, native:&dyn crate::api::ConsensusApi,
+    state:&crate::palw_state_v2::PalwChainStateV2,
+    batch: &Block, source: &super::common_role::RoleSource,
+    freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
+    certificate: &crate::header::Header, max_mass: usize,
+) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+    use super::common_role::handover::generation::edge_contract::anchor::role_lock;
+    if role_lock::applies(params,state,source)? {
+        let opened=role_lock::reopen(params,state,native,source,freeze)?;
+        return verify_role_batch(batch,source,&opened.0,freeze,closed,stable,certificate,max_mass);
+    }
+    let scores=source.schedule().vss_and_freeze_blue;
+    let span=scores[4].checked_sub(scores[0]).ok_or(std::io::ErrorKind::InvalidData)?;
+    let ready=source.read_ready(native, freeze.parent, freeze.ready_cut, span)?;
+    verified_role_seed(batch,source,&ready,freeze,closed,stable,certificate,max_mass)
+}
+
 pub fn verified_role_seed(
+    batch: &Block, source: &super::common_role::RoleSource, ready: &super::vss_public::successor_ready::SuccessorReadyCut,
+    freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
+    certificate: &crate::header::Header, max_mass: usize,
+) -> std::io::Result<super::releases::Tb1BeaconSeed> {
+    if ready.round != source.round() || closed.blue_score != source.schedule().vss_and_freeze_blue[5] {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    verify_role_batch(batch,source,ready,freeze,closed,stable,certificate,max_mass)
+}
+
+// Release signatures and exposure remain assignment-scoped. The qualified
+// transcript digest inside every release binds its original VSS round.
+fn verify_role_batch(
     batch: &Block, source: &super::common_role::RoleSource, ready: &super::vss_public::successor_ready::SuccessorReadyCut,
     freeze: &super::common_role::CommonRoleFreeze, closed: &crate::header::Header, stable: &crate::header::Header,
     certificate: &crate::header::Header, max_mass: usize,
@@ -239,16 +270,16 @@ pub fn verified_role_seed(
     use std::io;
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     let schedule = source.schedule();
-    if ready.round != source.round() || ready.cut != freeze.ready_cut || ready.round != freeze.round
+    if source.round() != freeze.round || ready.cut != freeze.ready_cut
         || super::common_role::qualification_root(ready).map_err(invalid)? != freeze.qual_root
-        || closed.hash != freeze.block || closed.blue_score != schedule.vss_and_freeze_blue[5]
+        || closed.hash != freeze.block
     {
         return Err(invalid("ROLE release does not open the frozen qualification"));
     }
     let closed_at = position(closed.daa_score, closed.blue_score, 0)?;
     let stable_at = position(stable.daa_score, stable.blue_score, 1)?;
     let cut = Tb1ReleaseCut {
-        context: Tb1ReleaseContext { round_ref: ready.round.as_byte_slice(), qual_root: freeze.qual_root.as_bytes(), freeze_id: freeze.id().as_bytes() },
+        context: Tb1ReleaseContext { round_ref: freeze.round.as_byte_slice(), qual_root: freeze.qual_root.as_bytes(), freeze_id: freeze.id().as_bytes() },
         closed_at, stable_at,
         release_from: daa_start(schedule.release_from_daa)?.max(stable_at.checked_add(1).ok_or_else(|| invalid("ROLE position overflow"))?),
         deadline_exclusive: daa_start(schedule.deadline_exclusive_daa)?,
@@ -412,13 +443,18 @@ pub fn release_source_permits(native: &dyn crate::api::ConsensusApi, state: &cra
     state.tb1_service_permits_at(assignment, purpose, super::split_windows::Service::Release, batch.blue_score, batch.daa_score)
 }
 
-/// Preserve the legacy parent clock. Only the opt-in EXEC/PANEL contracts charge a live candidate slot.
-pub fn worker_service_point(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
-    close: crate::Hash64, virtual_blue: u64, virtual_daa: u64) -> std::io::Result<(u64, u64)> {
+/// Preserve the legacy parent clock. Event and selected receipt contracts
+/// charge the live virtual child of this same state, including ROLE for v2.
+pub fn worker_service_point(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64, virtual_parent: crate::Hash64, virtual_blue: u64, virtual_daa: u64) -> std::io::Result<(u64, u64)> {
     let point = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?;
-    if !matches!(purpose, super::rebootstrap::RecoveryPurpose::Role)
+    let receipt = params.palw_tb1_generation.is_some_and(|r| r.receipt_calendar)
+        && super::common_role::handover::generation::receipt::active(params, state, selected_release(state, purpose, close)?.source.plan_id())?;
+    if receipt || !matches!(purpose, super::rebootstrap::RecoveryPurpose::Role)
         && state.tb1_event_service(selected_release(state, purpose, close)?.source.plan_id())? {
-        if virtual_daa < point.daa_score || virtual_blue <= point.blue_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        if receipt && virtual_parent != point.block || virtual_daa < point.daa_score || virtual_blue <= point.blue_score {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
         Ok((virtual_blue, virtual_daa))
     } else { Ok((point.blue_score.checked_add(1).ok_or(std::io::ErrorKind::InvalidData)?, point.daa_score)) }
 }
@@ -465,7 +501,9 @@ pub fn assemble_successor_batch_at_point(
     service: super::split_windows::Service, blue: u64, daa: u64,
 ) -> std::io::Result<Vec<u8>> {
     let selected = selected_release(state, purpose, close)?;
-    if !state.tb1_service_permits_at(selected.source.plan_id(), purpose, service, blue, daa)? {
+    if !super::common_role::handover::generation::receipt::permits(params, state, selected.source.plan_id(), purpose, service, blue, daa)?
+        || !state.tb1_service_permits_at(selected.source.plan_id(), purpose, service, blue, daa)?
+    {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "TB1 carrier outside its signed service window"));
     }
     authenticated_batch(params, state, purpose, close, selected, packets)
@@ -614,10 +652,13 @@ pub fn source_windows_permit(
 ) -> std::io::Result<bool> {
     use super::{rebootstrap::RecoveryPurpose, split_windows::Service, vss_public::successor_ready::common_round_ref};
     use crate::Hash64;
+    use super::common_role::handover::generation::receipt;
     let mut reservations = Vec::new();
     for assignment in state.tb1_open_stage_assignments()? {
         let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing indexed TB1 reservation"))?;
-        if reservation.event_linked() || reservation.split_windows()?.is_some() {
+        if reservation.event_linked() || reservation.split_windows()?.is_some()
+            || receipt::active(params, state, assignment)?
+        {
             reservations.push((assignment, reservation.event_linked()));
         }
     }
@@ -643,7 +684,8 @@ pub fn source_windows_permit(
                     for purpose in RecoveryPurpose::ORDERED {
                         let round = common_round_ref(assignment, purpose);
                         if !rows.iter().any(|row| row.context.round_ref == round.as_byte_slice()) { continue; }
-                        if !state.tb1_service_permits_at(assignment, purpose, Service::Release, blue, daa)? { return Ok(false); }
+                        if !receipt::permits(params, state, assignment, purpose, Service::Release, blue, daa)?
+                            || !state.tb1_service_permits_at(assignment, purpose, Service::Release, blue, daa)? { return Ok(false); }
                         if event && !matches!(purpose, RecoveryPurpose::Role) {
                             if !in_budget(tx, assignment, purpose, Service::Release)? { return Ok(false); }
                             let Some([_, close, _]) = state.tb1_short_freeze(round)? else { return Ok(false); };
@@ -661,7 +703,8 @@ pub fn source_windows_permit(
             b"TB1SFR01" if tx.payload.len() == super::short_freeze::CERTIFICATE_BYTES => {
                 let assignment = Hash64::from_bytes(data[128..192].try_into().expect("fixed freeze envelope"));
                 if let Some(&purpose) = RecoveryPurpose::ORDERED.get(usize::from(data[192]))
-                    && (!state.tb1_service_permits_at(assignment, purpose, Service::ShortFreeze, blue, daa)?
+                    && (!receipt::permits(params, state, assignment, purpose, Service::ShortFreeze, blue, daa)?
+                        || !state.tb1_service_permits_at(assignment, purpose, Service::ShortFreeze, blue, daa)?
                         || !in_budget(tx, assignment, purpose, Service::ShortFreeze)?) { return Ok(false); }
             }
             b"TB1CRT01" | b"TB1PCF01" if data.len() == 128 => {
@@ -674,13 +717,15 @@ pub fn source_windows_permit(
                 };
                 let Some(prepared) = state.tb1_exec_close_receipt(exec).and_then(|receipt| receipt.preparation_for(exec)) else { continue };
                 if let Some(assignment) = state.tb1_common_preparation_assignment(prepared)
-                    && (!state.tb1_service_permits_at(assignment, purpose, Service::Certificate, blue, daa)?
+                    && (!receipt::permits(params, state, assignment, purpose, Service::Certificate, blue, daa)?
+                        || !state.tb1_service_permits_at(assignment, purpose, Service::Certificate, blue, daa)?
                         || !in_budget(tx, assignment, purpose, Service::Certificate)?) { return Ok(false); }
             }
             b"TB1CRA01" | b"TB1HCR01" => {
                 let Some(source) = super::common_role::RoleSource::selected(state)? else { continue };
                 let service = if tag == b"TB1HCR01" { Service::Handover } else { Service::Certificate };
-                if !state.tb1_split_permits(source.plan_id(), RecoveryPurpose::Role, service, daa)? { return Ok(false); }
+                if !receipt::permits(params, state, source.plan_id(), RecoveryPurpose::Role, service, blue, daa)?
+                    || !state.tb1_split_permits(source.plan_id(), RecoveryPurpose::Role, service, daa)? { return Ok(false); }
             }
             _ => (),
         }

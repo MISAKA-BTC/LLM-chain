@@ -1,0 +1,208 @@
+{
+  "acceptedCount": 52,
+  "assignment": "9f06ff3e8ba7544d79f856d219b41a5c25a65c7f42e8bb8b8503c3fe5536bbfbb825a442fa7054e5d89984f33488ad57788b606683bc7a88f7716444f8c4bce9",
+  "capture": "retained first generation only",
+  "commit": "2f1b3366b87cff4d9ac1cc0004bfe2cff44aad40",
+  "continuousQualification": false,
+  "genesis": "105279480a74412878cb034b89e3031e1c55f16ac279b13f0dd4ab28896580691a66263fadfe1663fd66de6dc5fc56fa2c0a2c08971d5755afbb84cf9d5d4941",
+  "inputs": {
+    "isolated-316-03/plan.json": "8237ee1805022045fb1a93b167414a4141928eeb7eecbb3d6c96778cd9fc78e7",
+    "isolated-316-03/restart309/active.json": "6ed58096d66e598560c18b42c59e70057a5399863b42e3877ec8181f6f7ee2b7",
+    "isolated-316-03/restart309/drive/body-402.json": "8afd48138daf9265b3027ea200394afe4d00e7cfd2c23c9b21f8224cef12611f",
+    "isolated-316-03/restart309/drive/body-403.json": "fcc0e8006dcac1341afc3c4b2501fbe0b39eefc19f7a84ceab6f9896db8f7ace",
+    "isolated-316-03/restart309/drive/body-507.json": "37be68f5cf01ce7c1bd119e448ba2676cf41b7597e9f147ac7d2a27c2f31031d",
+    "isolated-316-03/restart309/drive/body-508.json": "5cf64236bb8147152378b1d9659239a2a071191f75d9fe3a842c40b3f0c3dd0e",
+    "isolated-316-03/restart309/drive/body-523.json": "bb7abc1bc0d83ec4a0bb5d5a51a226fc2434c08ce36e4223b1af6ad08a28a8f8",
+    "isolated-316-03/restart309/drive/body-658.json": "422d9b5f643230767bc5a8d2e9f62f948b640ac2405d6627d71bd2309240f0f8",
+    "isolated-316-03/restart309/drive/body-659.json": "de8507391e0898e83da42ad1e56242c73de59aaae084352ee42872684c52fbb6",
+    "isolated-316-03/restart309/drive/body-846.json": "70e63a5d73c0f9569728a892cb865f83134db37dd298360733d1aea7fec56897",
+    "isolated-316-03/restart309/drive/body-853.json": "4e81e9f47adc280993fc71abd75b351338c90b82fbcf64ccd2da22698e0ea8d7",
+    "isolated-316-03/restart309/drive/body-855.json": "5ea6d1a9c5d85faef4b850a046b70b2a380b0987901311a63e80870c48bb896b",
+    "isolated-316-03/restart309/drive/body-856.json": "48b5b30b0e4dab93d58b36fbb93294a61764130ab0bbd494f2486772d0600bf2",
+    "isolated-316-03/restart309/drive/panel418.json": "55e439ebfb6ec653bdfd3c6b0023300eb7314a537974ba15a4ec75eef410fbc4",
+    "isolated-316-03/restart309/drive/receipts-402.json": "712c0fb5c913556c6c8d211fa03e1d3e1e64515f7127a5c60aff6805da303791",
+    "isolated-316-03/restart309/drive/receipts-403.json": "5146f676e4d8b06e17eb7404607143eb2a6490f1a46ad0cbd3c1c843267df2dd",
+    "isolated-316-03/restart309/drive/receipts-507.json": "68efe3027401bd399061add20eda08c6ac5a0f8932b6771cbbdcb53772e01c5e",
+    "isolated-316-03/restart309/drive/receipts-508.json": "8965c8e1912d15b62acf2458258ba35bd0be17176e131b53679fb9e58f245c5f",
+    "isolated-316-03/restart309/drive/receipts-523.json": "07feea0dafe0a32c4b4b86bd88a1676aee0679545c84dd46f96c2f30c75df9bc",
+    "isolated-316-03/restart309/drive/receipts-658.json": "c8762c3ceece9952f4def24aba9c36e7629f7cb40383984525bfcdbb9b2d42a3",
+    "isolated-316-03/restart309/drive/receipts-659.json": "94ddb55ae108732ee1cc876ce90b0dab370d0cfe79c18da483fa14a4da4ad888",
+    "isolated-316-03/restart309/drive/receipts-846.json": "01e10557ae8e125ddb08c8cee17f7f5b704382a0b44b56a8ae2564789b2405af",
+    "isolated-316-03/restart309/drive/receipts-853.json": "31c3440febe9781628bc3b52d53d9ff7a1df9cae3407517b4b8601edbba17876",
+    "isolated-316-03/restart309/drive/receipts-855.json": "8a5e680608accb141aad8ce65faf495be4e8ea9e11dbcc823c287700b9f2dcf9",
+    "isolated-316-03/restart309/drive/view-403.json": "2058325162a00face39ded03cfa2d37f22cadb770811031bd26da135a2942250",
+    "isolated-316-03/restart309/drive/view-404.json": "c0ca44b550bfb5a9ea13a7dd828c672e68456286b1de2035514dbc5f83ad1812",
+    "isolated-316-03/restart309/drive/view-508.json": "a808856a55575a3d0edb4af42e6b4b70d748b6dca326895713128cd5c6a713ec",
+    "isolated-316-03/restart309/drive/view-509.json": "c03f43b00083cb45e99f8f575678d0654df3558d5ffd6e638ca42566c19d8448",
+    "isolated-316-03/restart309/drive/view-524.json": "4c61ff4e00fcdccdfccb7a18becca697a6c0981c2b0fb17372c06b3654d9d238",
+    "isolated-316-03/restart309/drive/view-659.json": "1c360fc30550566f1e8a7a8acd65f5bd158a9ac18ab376d0543f3f23f935085b",
+    "isolated-316-03/restart309/drive/view-660.json": "d9c02d495abb1eb974032c5298119d2f3742057d35fee79e58a07fc61e7e2686",
+    "isolated-316-03/restart309/drive/view-847.json": "f50cc95f467e085fa39b393df5f7fad45fc88a1a493fbe7d0a13f867bd869fd2",
+    "isolated-316-03/restart309/drive/view-854.json": "7072164068be305ff8fc44b75cad0f5d926824d5b8959bd3d6ef3e2435b3112c",
+    "isolated-316-03/restart309/drive/view-856.json": "eb0e7800f28648836831e4ff11c37c5d943a88b3c00218bc6246ddcad31c9585",
+    "isolated-316-03/restart309/stopped.json": "3781468086c86c4ff311e788119508ae25d5e4c0fe74af34bd66dc963a7c5919",
+    "isolated-316-03/start.json": "e7ef32b8d89d0b82a240f380a8f44169469119da9bf0c9315588888733ff3caf",
+    "isolated-ready-EXEC-523.json": "0d60badfdc417fad6c18994361b115a6671cb3dc4ce2494849319d54a0abd4f8",
+    "isolated-ready-ROLE-675.json": "7ee3a3d62463d78b9b1ae7b27a76feb4b89f2a6713ec6a40d0ab4b5f316f71bc",
+    "joint-pair-524.json": "c6eb3adb1b86fc07abbb17f1d3d934d0aedd5a965ab6d378ec604e609ddbb903"
+  },
+  "jointSelectedBlue": 524,
+  "liveRpc": false,
+  "matchingObservers": 8,
+  "measurements": {
+    "EXEC": {
+      "blue": 523,
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "EXEC",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "fd007f35002c5d92d82f7a1c3bf2b19b0dd29a649b34146f1d8f284c50ea02cc382c2605b4c5bea80a2a3eb2a0d6f2fa5d2b8750c4d5ee8dace9b393d4a16de3",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "fc75f04c7e07dbc9cc4935bf8ea43f467e58c22569fb6a097f9bf4582177b829db7a29256e704b197649206ac9c8ecb5ab5834d8b9e74372cb3671516acc2db1",
+      "state": "QuorumMet"
+    },
+    "PANEL": {
+      "blue": 418,
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "PANEL",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "263f478deed4c557f3952ec26cda48933461df35d2328b589b55160b58fbaecfc02dad4cba2b91f6855fec40848030b1a9418fa989c510dbf87ac7bbe5b16021",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "56d257eadb90fa8a129702fd3506900163fd9878a730260cc59637265193395b47cbfeaba79de7d31758697f097cacaca31e07f4c3d4d1d284dbb438d05a194e",
+      "state": "QuorumMet"
+    },
+    "ROLE": {
+      "blue": 675,
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "matchingPeers": 8,
+      "purpose": "ROLE",
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "readyCut": "2829795e7f3068a389bc9c8684cafb5d7b1f2ba185769c7f6be18a659f24b2859efba03673083b33fdd4de750ea10f3345bf50f2cd2e68c3ac7a06cde82bc094",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "selected": "e823498d9141ca8aaaa36b8fdea14864a1dc255d45489f7cf2a47d68cdcfedd47cbe6882fecccfed4e0ae9324eb6d5e07d69f4aade784f236036945142ccdc69",
+      "state": "QuorumMet"
+    }
+  },
+  "receipts": [
+    {
+      "blue": 402,
+      "childBlue": 403,
+      "count": 10,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 403,
+      "childBlue": 404,
+      "count": 6,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 507,
+      "childBlue": 508,
+      "count": 10,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 508,
+      "childBlue": 509,
+      "count": 6,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 523,
+      "childBlue": 524,
+      "count": 1,
+      "tags": [
+        "TB1JRD02"
+      ]
+    },
+    {
+      "blue": 658,
+      "childBlue": 659,
+      "count": 10,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 659,
+      "childBlue": 660,
+      "count": 6,
+      "tags": [
+        "TB1RDY03"
+      ]
+    },
+    {
+      "blue": 846,
+      "childBlue": 847,
+      "count": 1,
+      "tags": [
+        "TB1CRF01"
+      ]
+    },
+    {
+      "blue": 853,
+      "childBlue": 854,
+      "count": 1,
+      "tags": [
+        "TB1SFR01"
+      ]
+    },
+    {
+      "blue": 855,
+      "childBlue": 856,
+      "count": 1,
+      "tags": [
+        "TB1REL03"
+      ]
+    }
+  ],
+  "unconfirmed": [
+    {
+      "blue": 856,
+      "tag": "TB1CRA01"
+    }
+  ]
+}

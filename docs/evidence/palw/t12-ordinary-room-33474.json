@@ -1,0 +1,65 @@
+{
+  "asOfUtc": "2026-12-21T06:25:20.624944+00:00",
+  "seriesUtc": [
+    [
+      "2026-12-21T05:39:44.571650+00:00",
+      33457
+    ],
+    [
+      "2026-12-21T05:54:53.473586+00:00",
+      33463
+    ],
+    [
+      "2026-12-21T06:10:08.893180+00:00",
+      33469
+    ],
+    [
+      "2026-12-21T06:25:20.624944+00:00",
+      33474
+    ]
+  ],
+  "matchingPeers": 3,
+  "daaPerHour": 22.368,
+  "capitalActivation": {
+    "daa": 33520,
+    "hours": 2.1,
+    "estimatedJst": "2026-12-21T17:28+09:00"
+  },
+  "basis": "e8b7174bfc first_lead_t12_selected_parent_ordinary_only, fixed parent DAA 33240 capital inputs",
+  "projectionLogSha256": "f4d77c8bab88b55e1653fbf2871a51f3409d8359cc8e451d7ee309dc9b44a9c2",
+  "cases": [
+    {
+      "carvesPerDaa": 1,
+      "ordinaryBlockOnly": {
+        "daa": 34948,
+        "hours": 65.9,
+        "estimatedJst": "2026-12-24T09:19+09:00"
+      },
+      "execRewardOnly": {
+        "daa": 36384,
+        "hours": 130.1,
+        "estimatedJst": "2026-12-27T01:31+09:00"
+      },
+      "thresholdSompi": 444562014000,
+      "availableSompi": 445161113954
+    },
+    {
+      "carvesPerDaa": 2,
+      "ordinaryBlockOnly": {
+        "daa": 34948,
+        "hours": 65.9,
+        "estimatedJst": "2026-12-24T09:19+09:00"
+      },
+      "execRewardOnly": {
+        "daa": 34731,
+        "hours": 56.2,
+        "estimatedJst": "2026-12-23T23:37+09:00"
+      },
+      "thresholdSompi": 444562014000,
+      "availableSompi": 444838079156
+    }
+  ],
+  "confirmedPublicFinal": false,
+  "finalTimeGuaranteed": false,
+  "publicDeploymentAuthorizedByProjection": false
+}

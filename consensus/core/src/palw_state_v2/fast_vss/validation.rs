@@ -62,6 +62,9 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
         || row.initialized.daa_score > point.daa_score
         || row.initialized.clock_ms > now
         || row.initialized.clock_ms < boundaries[0]
+        || (lease.lease.independent() && row.plan.is_execution()
+            && (row.initialized.clock_ms > boundaries[1]
+                || row.initialized.daa_score >= lease.lease.original_service_until_exclusive_daa))
     {
         return Err(invalid("cycle initialization differs from accepted native preparation"));
     }

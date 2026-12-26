@@ -23,6 +23,8 @@ import time
 DATA_DIRECTORY = Path("misaka-testnet-12") / "datadir"
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MIN_FREE = 12 << 30
+ARCHIVE_FIELDS = ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
+                  "profile", "profileSha256", "pin", "pinSha256")
 STACK_BYTES = 64 << 20
 PORTS = {"p2p": 38420, "wrpc": 38422, "borsh": 38424, "evm": 38426}
 BLOCK_FIELDS = ("block", "parent", "daa", "blue", "palwCommitment", "utxoCommitment", "parentStateRoot")
@@ -89,7 +91,10 @@ def validate(input_path, output_parent):
     cfg = read(input_path)
     cfg.setdefault("copyMode", "full")
     need(cfg["copyMode"] in ("full", "overlay"), "invalid copy mode")
-    only_fields(cfg, ("copyMode", "backup", "backupManifestSha256", "helperCheckout", "helperCommit",
+    optional = ("expectedPostStateRoot",) if "expectedPostStateRoot" in cfg else ()
+    if optional:
+        exact_hex(cfg["expectedPostStateRoot"], 128, "stopped post-state root")
+    only_fields(cfg, (*optional, "copyMode", "backup", "backupManifestSha256", "helperCheckout", "helperCommit",
                      "baselineNode", "candidateNode", "genesis", "checkpoint", "minimumFreeBytes",
                      "startupTimeoutSeconds", "shutdownTimeoutSeconds"), "migration input")
     backup = canonical(cfg["backup"])
@@ -249,7 +254,7 @@ def ports_free():
             probe.bind(("127.0.0.1", port))
 
 
-def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
+def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None, expected_post_root=None):
     vesting = rpc.call("getPalwRewardVesting", dict(
         bond="", payoutAddress="", claimId="", limit=1, after="", execAfter=""))
     native = vesting["native"]
@@ -261,6 +266,8 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
         need(type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
              "vesting evaluation point differs")
     exact_hex(vesting["stateRoot"], 128, "reward accounting state root")
+    if expected_post_root is not None:
+        need(vesting["stateRoot"] == expected_post_root, "vesting root differs from stopped post-state")
 
     def amount(source, key):
         value = source.get(key)
@@ -401,6 +408,18 @@ class CheckedCarriage:
                  "carriage startup budget expired or selected tip moved")
 
 
+def evaluation_point(dag, checkpoint):
+    # Mirror palw_next_block_daa_for_reads, even when EXEC liabilities are zero.
+    virtual = dag.get("virtualDaaScore")
+    parents = dag.get("virtualParentHashes")
+    need(type(virtual) is int and 0 <= virtual < 1 << 64, "invalid virtual DAA")
+    need(type(parents) is list and parents, "missing virtual parents")
+    parents = sorted(exact_hex(value, 128, "virtual parent") for value in parents)
+    need(len(set(parents)) == len(parents) and dag["sink"] == checkpoint["block"] in parents,
+         "duplicate virtual parent or different selected sink")
+    return dict(virtualDaa=virtual, parents=parents, nextDaa=max(virtual, min(checkpoint["daa"] + 1, (1 << 64) - 1)))
+
+
 def observe(rpc, cfg, node, selected_header):
     from paid_devnet_resume import read_committed_court_rows
     from palw_devnet_spent import pinned_carriage
@@ -420,7 +439,9 @@ def observe(rpc, cfg, node, selected_header):
     checkpoint["parentStateRoot"] = carriage["root"]
     need(checkpoint == cfg["checkpoint"], "existing checkpoint DAA, roots or selected parent differ")
     obligations = obligation_snapshot(read_committed_court_rows(rpc, checkpoint))
-    economic = economic_snapshot(rpc, checkpoint)
+    point = evaluation_point(dag, checkpoint)
+    economic = economic_snapshot(rpc, checkpoint, expected_next_daa=point["nextDaa"],
+                                 expected_post_root=cfg.get("expectedPostStateRoot"))
     peers = rpc.call("getConnectedPeerInfo")
     need(peers.get("peerInfo") == [], "offline node has a peer")
     after = rpc.call("getPalwNodeStatus")
@@ -429,7 +450,8 @@ def observe(rpc, cfg, node, selected_header):
               "importSessionPhase", "pruningImportStable", "importSessionAvailable")
     need(all(after[key] == before[key] for key in fields) and after_dag["sink"] == dag["sink"],
          "selected DB or import generation changed during observation")
-    return dict(checkpoint=checkpoint, parentCarriage=carriage, obligations=obligations,
+    need(evaluation_point(after_dag, checkpoint) == point, "virtual reward evaluation changed during observation")
+    return dict(checkpoint=checkpoint, evaluationPoint=point, parentCarriage=carriage, obligations=obligations,
                 economicSnapshot=economic, genesis=before["genesisHash"], params=before["consensusParamsId"],
                 schedule=before["consensusScheduleId"], importEpoch=before["importSessionEpoch"], peers=0)
 
@@ -565,6 +587,8 @@ def run_in_namespace(cfg, run, parent, input_digest):
          all(recovery_copy[k] == baseline_copy[k] == candidate_copy[k]
              for k in ("manifestSha256", "files", "bytes")), "recovery is not a fresh copy of the same generation")
     trials.append(trial(run, cfg, "legacy-recovery", cfg["baselineNode"], recovery, rpc_client, selected))
+    need(all(row["evaluationPoint"] == trials[0]["evaluationPoint"] for row in trials),
+         "virtual reward evaluation differs across migration")
     need(all(row["economicSnapshot"] == trials[0]["economicSnapshot"] for row in trials),
          "vesting amounts, obligation counts or settlement frontier changed across migration")
     need(all(row["obligations"] == trials[0]["obligations"] for row in trials),
@@ -619,11 +643,14 @@ def check_archive_memory(required, proc=Path("/proc"), root=Path("/sys/fs/cgroup
                 availableBytes=memory["MemAvailable:"])
 
 
-def archive_inputs(path, output):
+def archive_inputs(path, output, *, first_daa=None):
     cfg = read(path)
     memory = check_archive_memory(cfg.pop("minimumNativeBytes")) if "minimumNativeBytes" in cfg else None
-    only_fields(cfg, ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
-                      "profile", "profileSha256", "pin", "pinSha256"), "archival preflight")
+    through = None
+    if "leadHistoryThroughBlock" in cfg:
+        need(first_daa is not None, "common block requires Lead history mode")
+        through = exact_hex(cfg.pop("leadHistoryThroughBlock"), 128, "common selected block")
+    only_fields(cfg, ARCHIVE_FIELDS, "archival preflight")
     if memory is not None:
         cfg["memoryPreflight"] = memory
     backup = canonical(cfg["backup"])
@@ -643,7 +670,265 @@ def archive_inputs(path, output):
     for key in ("genesis", "params", "schedule", "block", "parent", "utxoCommitment", "parentStateRoot", "vestingStateRoot"):
         exact_hex(pin[key], 64 if key in ("params", "schedule") else 128, key)
     need(all(type(pin[k]) is int and 0 < pin[k] < 2**64 for k in ("blue", "daa")), "invalid pinned scores")
+    if first_daa is not None:
+        need(type(first_daa) is int and 0 < first_daa <= pin["daa"], "invalid Lead history start DAA")
+        cfg["leadHistoryFirstDaa"] = first_daa
+    if through is not None:
+        cfg["leadHistoryThroughBlock"] = through
     return cfg
+
+
+def check_exec_budget(report, count):
+    # Older saved receipts do not cover EXEC. Keep them readable without
+    # inferring an empty journal. New reports inspect every selected delta.
+    if "execBudget" not in report:
+        return
+    budget = report["execBudget"]
+    only_fields(budget, ("checkedBlocks", "writes", "owners"), "EXEC history")
+    need(count(budget, "checkedBlocks") == report["checkedBlocks"] and isinstance(budget["owners"], list),
+         "incomplete EXEC history")
+    seen = set()
+    total = 0
+    kinds = ("reservations", "offers", "handoffs", "updates", "deletions")
+    for owner in budget["owners"]:
+        only_fields(owner, ("model", "counts"), "EXEC owner")
+        model = owner["model"]
+        if model is not None:
+            exact_hex(model, 128, "EXEC budget model")
+        need(model not in seen, "duplicate EXEC budget owner")
+        seen.add(model)
+        counts = owner["counts"]
+        only_fields(counts, (*kinds, "rewardReductions", "windowReleases", "closes", "consumptions", "earliestWrite"),
+                    "EXEC history counts")
+        writes = sum(count(counts, key) for key in kinds)
+        total += writes
+        need(writes > 0 and count(counts, "windowReleases") <= counts["updates"] + counts["deletions"]
+             and all(count(counts, k) <= counts["updates"] for k in ("rewardReductions", "closes", "consumptions")),
+             "inconsistent EXEC history counts")
+        event = counts["earliestWrite"]
+        only_fields(event, ("block", "daa", "blue", "reservation", "fundingTransaction", "fundingIndex", "origin",
+                            "acceptedDaa", "expiresAt", "oldRewardSompi", "newRewardSompi"), "earliest EXEC write")
+        for key in ("block", "reservation", "fundingTransaction"):
+            exact_hex(event[key], 128, "EXEC " + key)
+        at_tip = event["block"] == report["block"]
+        need(report["firstDaa"] <= count(event, "daa") <= report["daa"] and 0 < count(event, "blue") <= report["blue"]
+             and (event["blue"] == report["blue"]) == at_tip and (not at_tip or event["daa"] == report["daa"])
+             and event["block"] != report["priorBlock"] and (at_tip or report["checkedBlocks"] > 1)
+             and count(event, "acceptedDaa") <= event["daa"] and count(event, "expiresAt") > event["acceptedDaa"]
+             and count(event, "fundingIndex") < 2**32, "invalid EXEC write point or funding")
+        origin = event["origin"]
+        need(origin in ("moe2Exec", "moe2ExecBound", "fastJobOffer", "fastExecBound"), "unknown EXEC budget origin")
+        old, new = event["oldRewardSompi"], event["newRewardSompi"]
+        for key in ("oldRewardSompi", "newRewardSompi"):
+            if event[key] is not None:
+                count(event, key)
+        if old is None:
+            kind = {"fastJobOffer": "offers", "fastExecBound": "handoffs"}.get(origin, "reservations")
+            need(new is not None and counts[kind] > 0 and event["daa"] < event["expiresAt"]
+                 and (origin == "fastExecBound" or event["acceptedDaa"] == event["daa"]), "invalid EXEC insertion")
+        elif new is None:
+            need(counts["deletions"] > 0, "missing EXEC deletion")
+        else:
+            need(counts["updates"] > 0 and (old <= new or counts["rewardReductions"] > 0), "missing EXEC update")
+    need(total == count(budget, "writes"), "inconsistent EXEC journal totals")
+
+
+# Diagnostic extension. An interval of first-EXEC events can disprove non-use
+# but cannot establish it, even with four matching tips.
+_EXEC_EVENTS = (
+    "registration", "proposal", "decisionYes", "decisionNo", "approval",
+    "marketOpening", "marketRemoval", "openingRank", "capitalAssignment",
+    "allocation", "allocationSnapshot", "blockReservation", "activity", "firstLead", "firstExec",
+)
+_EXEC_TOTALS = ("unattributedActivityWrites", "unattributedFirstLeadWrites", "auxiliaryWrites")
+
+
+def _exec_evidence(report, count):
+    if "firstExecEvidence" not in report:
+        return
+    evidence = report["firstExecEvidence"]
+    only_fields(evidence, ("version", "checkedBlocks", *_EXEC_TOTALS, "models"), "first EXEC evidence")
+    need(count(evidence, "version") == 1 and count(evidence, "checkedBlocks") == report["checkedBlocks"]
+         and isinstance(evidence["models"], list), "incomplete first EXEC evidence")
+    for key in _EXEC_TOTALS:
+        count(evidence, key)
+    previous = ""
+    for row in evidence["models"]:
+        only_fields(row, ("model", "repeatedArtifact", "unused", "reservedWrites", *_EXEC_EVENTS), "model history")
+        model = exact_hex(row["model"], 128, "budget model")
+        need(model > previous and type(row["repeatedArtifact"]) is bool, "duplicate or unordered model")
+        previous = model
+        count(row, "reservedWrites")
+        for key in _EXEC_EVENTS:
+            rec = row[key]
+            only_fields(rec, ("writes", "earliest"), "event summary")
+            event = rec["earliest"]
+            need((count(rec, "writes") == 0) == (event is None), "missing or spurious event")
+            if event is None:
+                continue
+            only_fields(event, ("block", "blue", "daa", "index", "details"), "earliest event")
+            block = exact_hex(event["block"], 128, "event block")
+            count(event, "index")
+            daa, blue = count(event, "daa"), count(event, "blue")
+            need(isinstance(event["details"], dict) and block != report["priorBlock"]
+                 and report["firstDaa"] <= daa <= report["daa"] and 0 < blue <= report["blue"]
+                 and (report["checkedBlocks"] > 1 or block == report["block"])
+                 and (block != report["block"] or (daa, blue) == (report["daa"], report["blue"])),
+                 "event outside first EXEC history")
+        need(row["unused"] is (False if row["activity"]["writes"] else None),
+             "first EXEC interval cannot establish non-use")
+
+
+def _exec_extension(part, report):
+    key = "firstExecEvidence"
+    need((key in part) == (key in report), "mixed first EXEC evidence versions")
+    if key not in part:
+        return
+    early, full = part[key], report[key]
+    need(all(early[k] <= full[k] for k in _EXEC_TOTALS), "decreasing first EXEC totals")
+    rows = {r["model"]: r for r in full["models"]}
+    for before in early["models"]:
+        after = rows.get(before["model"])
+        need(after and before["reservedWrites"] <= after["reservedWrites"]
+             and (not before["repeatedArtifact"] or after["repeatedArtifact"]), "lost first EXEC history")
+        for name in _EXEC_EVENTS:
+            initial, final = before[name], after[name]
+            need(initial["writes"] <= final["writes"] and (not initial["writes"] or
+                 json.dumps(initial["earliest"], sort_keys=True) == json.dumps(final["earliest"], sort_keys=True)),
+                 "inconsistent first EXEC event")
+
+
+def check_lead_history(report, pin, first_daa):
+    # A selected chain can skip or repeat a DAA. Its predecessor must be
+    # strictly below the requested interval, even if the first DAA is skipped.
+    def count(row, key):
+        value = row.get(key)
+        need(type(value) is int and 0 <= value < 2**64, f"invalid Lead history {key}")
+        return value
+
+    fields = ("genesis", "params", "schedule", "block", "blue", "daa", "vestingStateRoot", "utxoCommitment")
+    need(isinstance(report, dict) and report.get("scope") == "selected_lead_history_only"
+         and report.get("activationAllowed") is False and report.get("ledgerWrites") is False
+         and all(type(report.get(k)) is type(pin[k]) and report[k] == pin[k] for k in fields),
+         "wrong Lead history scope or anchor")
+    exact_hex(report.get("historyDigest"), 128, "Lead history digest")
+    prior = exact_hex(report.get("priorBlock"), 128, "Lead history predecessor")
+    blocks = count(report, "checkedBlocks")
+    need(count(report, "firstDaa") == first_daa and count(report, "priorDaa") < first_daa <= pin["daa"]
+         and 0 < blocks <= pin["blue"] and prior != pin["block"] and (blocks == 1) == (prior == pin["parent"]),
+         "incomplete Lead history interval")
+    check_exec_budget(report, count)
+    _exec_evidence(report, count)
+    unknown = report.get("unattributed")
+    only_fields(unknown, ("missingBudget", "attempts", "riders"), "unattributed Lead history")
+    need(sum(count(unknown, k) for k in unknown) == count(report, "unattributedAttempts"),
+         "unattributed Lead history totals differ")
+    need(isinstance(report.get("models"), list), "missing Lead history models")
+    seen = set()
+    for row in report["models"]:
+        need(isinstance(row, dict) and isinstance(row.get("counts"), dict), "invalid Lead history model row")
+        model = exact_hex(row.get("model"), 128, "Lead history model")
+        need(model not in seen, "duplicate Lead history model")
+        seen.add(model)
+        counts = row["counts"]
+        attempts = count(counts, "attempts")
+        need(count(counts, "mergedAttempts") <= attempts and count(counts, "riders") + attempts > 0
+             and "earliestAttempt" in counts, "invalid Lead history counts")
+        if "classMismatches" in counts:
+            need(count(counts, "classMismatches") <= attempts + counts["riders"], "invalid class mismatch count")
+        earliest = counts["earliestAttempt"]
+        if attempts == 0:
+            need(earliest is None, "unexpected earliest Attempt")
+            continue
+        need(isinstance(earliest, dict) and first_daa <= count(earliest, "daa") <= pin["daa"]
+             and 0 < count(earliest, "blue") <= pin["blue"], "invalid earliest Attempt")
+        for key in ("claim", "class", "acceptedBlock", "carryingBlock"):
+            exact_hex(earliest.get(key), 128, key)
+        at_tip = earliest["acceptedBlock"] == pin["block"]
+        need((earliest["blue"] == pin["blue"]) == at_tip and (not at_tip or earliest["daa"] == pin["daa"])
+             and earliest["acceptedBlock"] != prior and (at_tip or blocks > 1),
+             "earliest Attempt conflicts with the selected interval")
+        need(type(earliest.get("dedicatedDebit")) is bool and "epoch" in earliest,
+             "missing Lead history debit type")
+        if earliest["dedicatedDebit"]:
+            need(earliest["epoch"] is None, "dedicated debit has an ordinary epoch")
+        else:
+            need(count(earliest, "epoch") <= earliest["daa"], "invalid ordinary debit epoch")
+        merged = earliest["carryingBlock"] != earliest["acceptedBlock"]
+        need((merged and counts["mergedAttempts"] > 0) or (not merged and counts["mergedAttempts"] < attempts),
+             "inconsistent earliest Attempt carrier")
+        for key in ("reservedBlockUnits", "reservedRewardSompi"):
+            count(earliest, key)
+
+
+def _check_history_extension(part, report):
+    """A later release can reduce the live balance, never erase its earlier write."""
+    need(all(report["unattributed"][k] >= v for k, v in part["unattributed"].items()),
+         "unattributed history changed category")
+    for early, full, event, fields in (
+        (part["models"], report["models"], "earliestAttempt", ("attempts", "mergedAttempts", "riders")),
+        (part["execBudget"]["owners"], report["execBudget"]["owners"], "earliestWrite",
+         ("reservations", "offers", "handoffs", "updates", "deletions", "rewardReductions",
+          "windowReleases", "closes", "consumptions")),
+    ):
+        previous = {r["model"]: r["counts"] for r in early}
+        later = {r["model"]: r["counts"] for r in full}
+        need(previous.keys() <= later.keys(), "history lost a budget owner")
+        for owner, counts in later.items():
+            base = previous.get(owner, {})
+            need(all(counts[k] >= base.get(k, 0) for k in fields), "history lost a budget event")
+            if event == "earliestAttempt":
+                extra = counts["attempts"] - base.get("attempts", 0)
+                need(counts["mergedAttempts"] - base.get("mergedAttempts", 0) <= extra,
+                     "changed earlier merged Attempt attribution")
+                if "classMismatches" in base or "classMismatches" in counts:
+                    need("classMismatches" in counts and (not base or "classMismatches" in base)
+                         and 0 <= counts["classMismatches"] - base.get("classMismatches", 0)
+                         <= extra + counts["riders"] - base.get("riders", 0), "changed earlier class attribution")
+            if base.get(event) is not None:
+                need(counts[event] == base[event], "earliest accepted event changed")
+            elif counts[event] is not None:
+                need(counts[event]["blue"] > part["blue"] and counts[event]["daa"] >= part["daa"],
+                     "new event predates the common cutoff")
+
+
+def check_common_history(report, pin, first, through):
+    """Keep the full stopped tip bound, even if the shared cutoff is earlier."""
+    check_lead_history(report, pin, first)
+    if through is None:
+        need("commonPrefix" not in report, "unexpected common prefix")
+        return
+    exact_hex(through, 128, "common selected block")
+    common = report.get("commonPrefix")
+    only_fields(common, ("pin", "history"), "common prefix")
+    anchor, part = common["pin"], common["history"]
+    only_fields(anchor, ("genesis", "params", "schedule", "block", "parent", "blue", "daa",
+                         "utxoCommitment", "parentStateRoot", "vestingStateRoot"), "common pin")
+    for name in ("block", "parent", "utxoCommitment", "parentStateRoot", "vestingStateRoot"):
+        exact_hex(anchor[name], 128, name)
+    need(all(anchor[k] == pin[k] for k in ("genesis", "params", "schedule"))
+         and anchor["block"] == through and anchor["parent"] != through
+         and all(type(anchor[k]) is int and 0 < anchor[k] <= pin[k] for k in ("blue", "daa")),
+         "different common anchor")
+    check_lead_history(part, anchor, first)
+    need("commonPrefix" not in part and "execBudget" in part and "execBudget" in report
+         and all(part[k] == report[k] for k in ("priorBlock", "priorDaa"))
+         and part["execBudget"]["writes"] <= report["execBudget"]["writes"]
+         and part["unattributedAttempts"] <= report["unattributedAttempts"],
+         "different common interval")
+    _exec_extension(part, report)
+    skipped = report["checkedBlocks"] - part["checkedBlocks"]
+    if through == pin["block"]:
+        need(anchor == pin and part == {k: v for k, v in report.items() if k != "commonPrefix"},
+             "common tip does not reproduce full history")
+    else:
+        need(0 < skipped <= pin["blue"] - anchor["blue"] and (skipped == 1) == (through == pin["parent"])
+             and anchor["parent"] not in (pin["block"], pin["parent"]),
+             "out of order common prefix")
+        need(skipped != 1 or pin["parentStateRoot"] == anchor["vestingStateRoot"],
+             "direct child does not commit the common post-state")
+        _check_history_extension(part, report)
+    return anchor, part
 
 
 def archive_in_namespace(cfg, run, parent, input_digest):
@@ -657,10 +942,18 @@ def archive_in_namespace(cfg, run, parent, input_digest):
     app, copied = overlay_copy(area, cfg)
     for key in ("binary", "profile", "pin"):
         need(sha(cfg[key]) == cfg[key + "Sha256"], f"changed {key} before audit")
+    first = cfg.get("leadHistoryFirstDaa")
+    name = "lead-history" if first is not None else "market"
+    mode = ["--lead-history", str(first)] if first is not None else []
+    through = cfg.get("leadHistoryThroughBlock")
+    if through is not None:
+        need(first is not None, "common block requires Lead history mode")
+        mode.extend(["--through", through])
+    report_path = run / f"{name}.json"
     started = time.monotonic()
     try:
-        with (run / "market.json").open("xb") as out, (run / "market.log").open("xb") as err:
-            status = subprocess.run([cfg["binary"], app / DATA_DIRECTORY, cfg["profile"], cfg["pin"]],
+        with report_path.open("xb") as out, (run / f"{name}.log").open("xb") as err:
+            status = subprocess.run([cfg["binary"], *mode, app / DATA_DIRECTORY, cfg["profile"], cfg["pin"]],
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=area).returncode
     finally:
         need(sha(backup / "files.json") == cfg["backupManifestSha256"], "archive manifest changed")
@@ -668,19 +961,28 @@ def archive_in_namespace(cfg, run, parent, input_digest):
         need(total == copied["bytes"], "archive changed")
         save(run / "preserved.json", dict(manifestSha256=cfg["backupManifestSha256"], bytes=total,
                                           files=copied["files"], namespace=scope))
-    need(status == 0, f"archival audit unavailable (exit {status}), inspect market.log")
-    report = read(run / "market.json")
+    need(status == 0, f"archival audit unavailable (exit {status}), inspect {name}.log")
+    report = read(report_path)
     pin = cfg["checkpoint"]
-    need(report["activationAllowed"] is False and report["scope"] == "recorded_market_liabilities_only"
-         and all(report[k] == pin[k] for k in ("genesis", "params", "schedule", "block", "blue", "daa", "vestingStateRoot")),
-         "wrong market audit scope or anchor")
-    exact_hex(report["reconciliation"], 128, "market reconciliation")
-    need(all(type(report[k]) is int and report[k] == 0 for k in ("openOrders", "unpaidRefunds", "unpaidSales", "unsettledLegs")),
-         "recorded liabilities remain")
-    save(run / "receipt.json", dict(schema="misaka.recorded-market-audit/v1", activationAllowed=False,
-         marketSettlementVerified=False, inputSha256=input_digest, pinSha256=cfg["pinSha256"],
+    if first is not None:
+        check_common_history(report, pin, first, through)
+        receipt = dict(schema="misaka.selected-lead-history/v1", scope=report["scope"], ledgerWrites=False,
+                       firstDaa=first, historyDigest=report["historyDigest"], checkedBlocks=report["checkedBlocks"],
+                       priorBlock=report["priorBlock"], priorDaa=report["priorDaa"],
+                       unattributedAttempts=report["unattributedAttempts"])
+        if through is not None:
+            receipt["leadHistoryThroughBlock"] = through
+    else:
+        need(report["activationAllowed"] is False and report["scope"] == "recorded_market_liabilities_only"
+             and all(report[k] == pin[k] for k in ("genesis", "params", "schedule", "block", "blue", "daa", "vestingStateRoot")),
+             "wrong market audit scope or anchor")
+        exact_hex(report["reconciliation"], 128, "market reconciliation")
+        need(all(type(report[k]) is int and report[k] == 0 for k in ("openOrders", "unpaidRefunds", "unpaidSales", "unsettledLegs")),
+             "recorded liabilities remain")
+        receipt = dict(schema="misaka.recorded-market-audit/v1", marketSettlementVerified=False)
+    save(run / "receipt.json", dict(receipt, activationAllowed=False, inputSha256=input_digest, pinSha256=cfg["pinSha256"],
          binarySha256=cfg["binarySha256"], profileSha256=cfg["profileSha256"],
-         reportSha256=sha(run / "market.json"), sourceManifestSha256=cfg["backupManifestSha256"],
+         reportSha256=sha(report_path), sourceManifestSha256=cfg["backupManifestSha256"],
          seconds=time.monotonic() - started, freeAfter=check_space(run, cfg)))
     sync_directory(run)
 
@@ -689,7 +991,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output-parent", type=Path, required=True, help="writable work volume outside the backup")
-    parser.add_argument("--market-archive", action="store_true", help="only inspect recorded liabilities on a fresh overlay")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--market-archive", action="store_true", help="only inspect recorded liabilities on a fresh overlay")
+    mode.add_argument("--lead-history", type=int, metavar="FIRST_DAA",
+                      help="inspect selected Lead history from this positive DAA on a fresh overlay using the archive input schema")
     parser.add_argument("--execute", action="store_true", help="run the private Linux migration verification")
     parser.add_argument("--namespace-child-of", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--child-input-sha256", help=argparse.SUPPRESS)
@@ -700,24 +1005,30 @@ def main():
     path = canonical(args.input)
     output = canonical(args.output_parent)
     input_pin = sha(path)
-    cfg = archive_inputs(path, output) if args.market_archive else validate(path, output)
+    archive = args.market_archive or args.lead_history is not None
+    cfg = archive_inputs(path, output, first_daa=args.lead_history) if archive else validate(path, output)
     check_space(output, cfg)
     if args.namespace_child_of is not None:
         need(args.execute and args.namespace_child_of > 1 and input_pin == args.child_input_sha256
              and output.name.startswith("migration-run-") and not any(output.iterdir()),
              "invalid or used migration namespace input")
         try:
-            execute = archive_in_namespace if args.market_archive else run_in_namespace
+            execute = archive_in_namespace if archive else run_in_namespace
             execute(cfg, output, args.namespace_child_of, input_pin)
         except BaseException as error:
-            save(output / "failed.json", dict(outcome="failed", inputSha256=input_pin, expectedCheckpoint=cfg["checkpoint"],
-                                              reason=str(error)))
+            failure = dict(outcome="failed", inputSha256=input_pin, expectedCheckpoint=cfg["checkpoint"], reason=str(error))
+            if args.lead_history is not None:
+                failure.update(scope="selected_lead_history_only", firstDaa=args.lead_history, activationAllowed=False)
+            save(output / "failed.json", failure)
             sync_directory(output)
             raise
         return
     if not args.execute:
-        print(json.dumps(dict(outcome="inputs-checked-only", inputSha256=input_pin,
-                              expectedCheckpoint=cfg["checkpoint"], backup=cfg["backup"])))
+        preview = dict(outcome="inputs-checked-only", inputSha256=input_pin,
+                       expectedCheckpoint=cfg["checkpoint"], backup=cfg["backup"])
+        if args.lead_history is not None:
+            preview.update(scope="selected_lead_history_only", firstDaa=args.lead_history, activationAllowed=False)
+        print(json.dumps(preview))
         return
     run = Path(tempfile.mkdtemp(prefix="migration-run-", dir=output))
     command = [tool("unshare"), "--net", "--mount", "--propagation", "private", "--fork", "--kill-child=SIGTERM",
@@ -726,6 +1037,8 @@ def main():
                "--child-input-sha256", input_pin]
     if args.market_archive:
         command.append("--market-archive")
+    elif args.lead_history is not None:
+        command.extend(["--lead-history", str(args.lead_history)])
     process = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
                                env=dict(PATH=SYSTEM_PATH, LANG="C", HOME=str(run)))
     try:
@@ -733,7 +1046,7 @@ def main():
     except KeyboardInterrupt:
         os.killpg(process.pid, signal.SIGTERM)
         try:
-            process.wait(timeout=15 if args.market_archive else cfg["shutdownTimeoutSeconds"] + 15)
+            process.wait(timeout=15 if archive else cfg["shutdownTimeoutSeconds"] + 15)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()

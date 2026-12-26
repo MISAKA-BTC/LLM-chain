@@ -1,10 +1,14 @@
 # ADR — 設計を選んだ理由
 
+MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[自律運転の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)・[日程・復旧・Job受付の必須3条件](../rfc/0020-devnet-release-and-migration.md#autonomy-gates)
+
+Mainnet初回必須（P0）　[Devnet・Testnet・MainnetのPALW共通化と同値検査の7項目](../rfc/0020-devnet-release-and-migration.md#palw-network-parity)・[判断理由](../adr/0020-devnet-activation-and-document-governance.md#palw-network-parity)
+
 [総合入口](../README.md) · [番号順](INDEX.md) · [分野別](TOPICS.md) · [旧参照対応](MAPPING.md) · [RFC](../rfc/README.md)
 
 ADRは背景、決定、判断理由、比較した選択肢、帰結を記す。実装上の正本は同じ番号のRFCであり、数式・データ形式・状態遷移・検査条件をADRへ重複記載しない。
 
-共通ランタイムを基準に独自実装の責任を定める理由はADR-0002、BFTで採用後のルールを更新する理由はADR-0007へ集約します。
+共通ランタイムを基準に独自実装の責任を定める理由はADR-0002、採用後のルール更新を将来候補とする理由はADR-0007へ集約します。
 
 20本に統合し、旧235本の本文は削除する。旧本文のarchive、履歴コピー、v1/v2別体系は作らない。対応表は過去の参照の読み替えに限る。提案は提案のまま残し、文書整理によって採択・有効化されたものと扱わない。
 

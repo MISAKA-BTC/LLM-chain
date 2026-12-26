@@ -111,34 +111,59 @@ impl TransactionValidator {
         &self, tx: &(impl VerifiableTransaction + Sync), daa: u64,
         registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     ) -> TxResult<()> {
-        use kaspa_consensus_core::{
-            Hash64, hashing::sighash::Mldsa87SigHashReusedValuesUnsync,
-            mldsa87_primitives::p2pkh_mldsa87_payload, pq_accounts::{internal_address, native},
-        };
-        let network = Hash64::from_bytes(registry.header.policy.network_domain);
-        let legacy_cache = SigHashReusedValuesUnsync::new();
-        let pq_cache = Mldsa87SigHashReusedValuesUnsync::new();
+        use kaspa_consensus_core::hashing::sighash::{Mldsa87SigHashReusedValuesSync, Mldsa87SigHashReusedValuesUnsync};
         if !registry.pq_normal_active(daa).map_err(|_| TxRuleError::PqInputUnauthorized(0))? {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
-        for (index, (input, entry)) in tx.populated_inputs().enumerate() {
-            let lock = kaspa_txscript::script_class::parse_evm_deposit_lock(&entry.script_public_key);
-            let owner_script = lock.as_ref().map_or(&entry.script_public_key, |lock| &lock.refund_script_public_key);
-            let owner = p2pkh_mldsa87_payload(owner_script).ok_or(TxRuleError::PqInputUnauthorized(index))?;
-            let policy = registry.pq_account(owner, internal_address(network, owner))
-                .map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
-            if let Some(policy) = policy {
-                let expected_ops = if policy.require_both_for_spend { 2 } else { 1 };
-                if input.sig_op_count != expected_ops ||
-                    !native::verify(policy, native::digest(network, tx, index, &pq_cache), &input.signature_script) {
-                    return Err(TxRuleError::PqInputUnauthorized(index));
-                }
-            } else {
-                TxScriptEngine::from_transaction_input(tx, input, index, entry, &legacy_cache, &self.sig_cache)
-                    .with_script_policy(ScriptPolicy::PQ_ONLY)
-                    .execute()
-                    .map_err(|err| map_script_err(err, input))?;
+        let n = tx.inputs().len();
+        // A direct validator caller must not initialize a second (global) pool.
+        if n <= CHECK_SCRIPTS_PARALLELISM_THRESHOLD || rayon::current_thread_index().is_none() || rayon::current_num_threads() == 1 {
+            let legacy = SigHashReusedValuesUnsync::new();
+            let pq = Mldsa87SigHashReusedValuesUnsync::new();
+            return (0..n).try_for_each(|i| self.check_registered_input(tx, registry, i, &legacy, &pq));
+        }
+        let legacy = SigHashReusedValuesSync::new();
+        let pq = Mldsa87SigHashReusedValuesSync::new();
+        // A bad prefix cannot schedule an arbitrarily long suffix. Every
+        // input uses the same selected generation, including on cache hits.
+        for start in (0..n).step_by(32) {
+            if let Some(error) = (start..n.min(start + 32)).into_par_iter()
+                .find_map_first(|i| self.check_registered_input(tx, registry, i, &legacy, &pq).err())
+            {
+                return Err(error);
             }
+        }
+        Ok(())
+    }
+
+    fn check_registered_input(
+        &self, tx: &impl VerifiableTransaction,
+        registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        index: usize,
+        legacy_cache: &impl kaspa_consensus_core::hashing::sighash::SigHashReusedValues,
+        pq_cache: &impl kaspa_consensus_core::hashing::sighash::Mldsa87SigHashReusedValues,
+    ) -> TxResult<()> {
+        use kaspa_consensus_core::{
+            Hash64, mldsa87_primitives::p2pkh_mldsa87_payload, pq_accounts::{internal_address, native},
+        };
+        let network = Hash64::from_bytes(registry.header.policy.network_domain);
+        let (input, entry) = tx.populated_input(index);
+        let lock = kaspa_txscript::script_class::parse_evm_deposit_lock(&entry.script_public_key);
+        let owner_script = lock.as_ref().map_or(&entry.script_public_key, |lock| &lock.refund_script_public_key);
+        let owner = p2pkh_mldsa87_payload(owner_script).ok_or(TxRuleError::PqInputUnauthorized(index))?;
+        let policy = registry.pq_account(owner, internal_address(network, owner))
+            .map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
+        if let Some(policy) = policy {
+            let expected_ops = if policy.require_both_for_spend { 2 } else { 1 };
+            if input.sig_op_count != expected_ops ||
+                !native::verify(policy, native::digest(network, tx, index, pq_cache), &input.signature_script) {
+                return Err(TxRuleError::PqInputUnauthorized(index));
+            }
+        } else {
+            TxScriptEngine::from_transaction_input(tx, input, index, entry, legacy_cache, &self.sig_cache)
+                .with_script_policy(ScriptPolicy::PQ_ONLY)
+                .execute()
+                .map_err(|err| map_script_err(err, input))?;
         }
         Ok(())
     }
@@ -323,13 +348,18 @@ pub fn check_scripts_par_iter(
     policy: ScriptPolicy,
 ) -> TxResult<()> {
     let reused_values = SigHashReusedValuesSync::new();
-    (0..tx.inputs().len()).into_par_iter().try_for_each(|idx| {
+    // Independent verification can finish in either order. Report the
+    // lowest failing input exactly as the sequential validator does, with
+    // no per-input result vector and no additional pool.
+    let first_error = (0..tx.inputs().len()).into_par_iter().find_map_first(|idx| {
         let (input, utxo) = tx.populated_input(idx);
         TxScriptEngine::from_transaction_input(tx, input, idx, utxo, &reused_values, sig_cache)
             .with_script_policy(policy)
             .execute()
-            .map_err(|err| map_script_err(err, input))
-    })
+            .err()
+            .map(|err| map_script_err(err, input))
+    });
+    first_error.map_or(Ok(()), Err)
 }
 
 pub fn check_scripts_par_iter_pool(
@@ -864,6 +894,32 @@ mod conservation_tests {
     }
 
     #[test]
+    fn parallel_scripts_report_the_same_first_error_with_multiple_failures() {
+        use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint, UtxoEntry};
+        use kaspa_txscript::ScriptPolicy;
+        let validator = test_validator();
+        let pools = [1, 2, 4].map(|n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap());
+        for first_empty in [false, true] {
+            let mut tx = outputs_only_tx(native_subnet(), &[1]);
+            let mut entries = vec![];
+            for i in 0..8 {
+                let script = if (i == 0) == first_empty { vec![] } else { vec![0x51] };
+                tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(Default::default(), i), script, 0, 0));
+                entries.push(UtxoEntry::new(1, ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x00])), 0, false));
+            }
+            tx.finalize();
+            let tx = PopulatedTransaction::new(&tx, entries);
+            let expected = super::check_scripts_sequential(&validator.sig_cache, &tx, ScriptPolicy::LEGACY);
+            assert!(expected.is_err());
+            assert_eq!(matches!(expected, Err(TxRuleError::SignatureEmpty(_))), first_empty);
+            for pool in &pools {
+                let result = super::check_scripts_par_iter_pool(&validator.sig_cache, &tx, pool, ScriptPolicy::LEGACY);
+                assert_eq!(result, expected);
+            }
+        }
+    }
+
+    #[test]
     fn strict_conservation_holds_for_every_tx() {
         // A tx obeys Σ outputs ≤ inputs with fee = inputs − outputs, and any
         // over-spend (mint) is rejected — on every subnetwork, no exemption.
@@ -962,6 +1018,17 @@ mod positive_relay_full_script_tests_v2 {
         let too_low = Some((4_000, 0.5));
         assert_eq!(relay(&tx, &registry, too_low), Err(TxRuleError::FeerateTooLow));
         assert_eq!(relay(&tx, &registry, Some((4_000, below))), Err(TxRuleError::PqInputUnauthorized(0)));
+        // A stale generation fails identically even with multiple failing
+        // inputs and an already populated script cache.
+        let mut stale = tx.clone();
+        let mut other = stale.inputs[0].clone();
+        other.previous_outpoint.index += 1;
+        stale.inputs.push(other);
+        let stale = PopulatedTransaction::new(&stale, vec![entry.clone(), entry.clone()]);
+        for threads in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            assert_eq!(pool.install(|| tv.check_registered_inputs(&stale, 10, &registry)), Err(TxRuleError::PqInputUnauthorized(0)));
+        }
         assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Err(TxRuleError::PqInputUnauthorized(0)));
         let mut locked = tx.clone();
         locked.inputs[0].sequence = 9; // Input DAA 2, first spend at DAA 11.

@@ -272,8 +272,8 @@ pub struct CycleTermsV1 {
     /// Independent RoundRefV2 IDs, not the old native mining-round hash.
     pub exec_round: Hash64,
     pub panel_round: Hash64,
-    /// Frozen prior queue state. The later accepted EXEC close is linked by a
-    /// native receipt and cannot appear in the registration that creates it.
+    /// Round source fixed before EXEC. Legacy plans bind the frozen queue
+    /// parent and independent plans bind the earlier signed lease parent.
     pub source_anchor: Hash64,
     /// Root over immutable inner job offers, excluding these outer wrappers.
     pub registration_set: Hash64,

@@ -1,0 +1,84 @@
+{
+  "bondCheckpoint": {
+    "block": "61e9d1deac3e66a1ca664a92b294ad9b73d549abe4863291f119121b2e8f5902a37082f56c523e16486d9fa5d8000b3358b955a7b09f339a54287ce6d7eaad93",
+    "daa": 32106,
+    "receiptSha256": "179e6a5a287fa58d7ded4d0b8fe196d9bb27305e4c121ede0afb852f5a6851ec",
+    "summary": {
+      "checkedSeats": 4,
+      "consentVerified": false,
+      "distinctPublicKeys": 16,
+      "enrollmentVerified": false,
+      "manifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "ownerHosts": 3,
+      "votesVerified": false
+    }
+  },
+  "bondReview": {
+    "blockPrefix": "61e9d1deac3e",
+    "elapsedSeconds": {
+      "IBM": 12.314,
+      "seat5": 3.381,
+      "seat7": 8.079
+    },
+    "reviewSha256": "94d51cf3b87aa004f419e574ba5dcaca459b78a336d8d2e5b18e496748659c0e"
+  },
+  "chainReaders": 3,
+  "diagnosticOnly": true,
+  "enrollmentVerified": false,
+  "issuerFeeTemplate": {
+    "daa": 32106,
+    "reads": 29,
+    "seconds": 1.281,
+    "virtual": 32106
+  },
+  "operations": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "preflight": [
+    {
+      "ballotJournalPresent": false,
+      "ownerSlots": [
+        0
+      ],
+      "sameService": true,
+      "slot": 0
+    },
+    {
+      "ballotJournalPresent": false,
+      "ownerSlots": [
+        1
+      ],
+      "sameService": true,
+      "slot": 1
+    },
+    {
+      "ballotJournalPresent": false,
+      "ownerSlots": [
+        2,
+        3
+      ],
+      "sameService": true,
+      "slot": 2
+    },
+    {
+      "ballotJournalPresent": false,
+      "ownerSlots": [],
+      "sameService": true,
+      "slot": 3
+    }
+  ],
+  "publicProfileReleased": false,
+  "readerFix": "5b7b54afd5",
+  "startupOnly": {
+    "fence": 32101,
+    "measurementSha256": "91df592f91c70a0b5c6b4a81ae528fc0d8103a73c2d81b5b8eb40c2603f87914",
+    "network": "testnet-12",
+    "params": "16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c",
+    "platform": "linux-x86_64",
+    "schedule": "dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd",
+    "sha256": {
+      "SHA256SUMS": "13e0dd383e732eb9aa916ef0f08dcb02654187b5b337f85cf5d0142db0c78012",
+      "class-declarations.tar.gz": "1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3",
+      "profile.json": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed",
+      "release.json": "706af6a39ed4db5d5d5843407142670c78d873bf0d93cc9ed4090aad91cf50eb"
+    }
+  }
+}

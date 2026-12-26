@@ -1,0 +1,209 @@
+{
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T20:05:06+09:00",
+    "block": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 31975,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 340,
+  "network": "testnet-12",
+  "operations": "23c4f009387ec5fe9dbe4755484aab09f9b52eac",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ordinaryRead": {
+    "checked": "2026-12-18T20:05:16+09:00",
+    "elapsedMs": 19045,
+    "observations": {
+      "kaspad-t12.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a",
+            "blue": 130561,
+            "daa": 31975,
+            "palwCommitment": "8a026498e206a192a05e058fc6fb47fddf26039c0b7c2eb385b09940bcdb398d69260d4c75c995e3a6a8ce5602c9bedd9474b2f821117d783c09fbedc6c8cb1b",
+            "parent": "2a808d4e8a1e20d1261086e094529d9fcc76e5489b1caa8cfdcfeac790c0dc87ba8dae5803f54bfc93f8bebf9cbb974b8882c7e50ae825b4a5410afc2f25d57e",
+            "parentDaa": 31974,
+            "utxoCommitment": "4672ec9db1ebb4dfe22c6f13f2940b89523a0f514bc4b55d67cdf2b2bb6d02f83541f516c313b4c7c9e20c0e98e97cae8a76a69f603bf3691c03cd994ed61737"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "583ff7fa5669199e7962bca4428d2c91e9283251e2070511839acaa5deeb47f0",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "6181954ea12ef8a922ac39ec48c4bc861e4445145fb08a1e9863dc150d44d759"
+          },
+          "unit": "kaspad-t12.service",
+          "virtualDaa": 31975
+        },
+        "signingAllowed": false,
+        "unit": "kaspad-t12.service"
+      },
+      "misaka-t12-node0.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a",
+            "blue": 130561,
+            "daa": 31975,
+            "palwCommitment": "8a026498e206a192a05e058fc6fb47fddf26039c0b7c2eb385b09940bcdb398d69260d4c75c995e3a6a8ce5602c9bedd9474b2f821117d783c09fbedc6c8cb1b",
+            "parent": "2a808d4e8a1e20d1261086e094529d9fcc76e5489b1caa8cfdcfeac790c0dc87ba8dae5803f54bfc93f8bebf9cbb974b8882c7e50ae825b4a5410afc2f25d57e",
+            "parentDaa": 31974,
+            "utxoCommitment": "4672ec9db1ebb4dfe22c6f13f2940b89523a0f514bc4b55d67cdf2b2bb6d02f83541f516c313b4c7c9e20c0e98e97cae8a76a69f603bf3691c03cd994ed61737"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "583ff7fa5669199e7962bca4428d2c91e9283251e2070511839acaa5deeb47f0",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "6181954ea12ef8a922ac39ec48c4bc861e4445145fb08a1e9863dc150d44d759"
+          },
+          "unit": "misaka-t12-node0.service",
+          "virtualDaa": 31975
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-node0.service"
+      },
+      "misaka-t12-seat5.service": {
+        "result": null,
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat5.service"
+      },
+      "misaka-t12-seat7.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a",
+            "blue": 130561,
+            "daa": 31975,
+            "palwCommitment": "8a026498e206a192a05e058fc6fb47fddf26039c0b7c2eb385b09940bcdb398d69260d4c75c995e3a6a8ce5602c9bedd9474b2f821117d783c09fbedc6c8cb1b",
+            "parent": "2a808d4e8a1e20d1261086e094529d9fcc76e5489b1caa8cfdcfeac790c0dc87ba8dae5803f54bfc93f8bebf9cbb974b8882c7e50ae825b4a5410afc2f25d57e",
+            "parentDaa": 31974,
+            "utxoCommitment": "4672ec9db1ebb4dfe22c6f13f2940b89523a0f514bc4b55d67cdf2b2bb6d02f83541f516c313b4c7c9e20c0e98e97cae8a76a69f603bf3691c03cd994ed61737"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "583ff7fa5669199e7962bca4428d2c91e9283251e2070511839acaa5deeb47f0",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "6181954ea12ef8a922ac39ec48c4bc861e4445145fb08a1e9863dc150d44d759"
+          },
+          "unit": "misaka-t12-seat7.service",
+          "virtualDaa": 31975
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat7.service"
+      }
+    },
+    "ordinarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+    "querySha256": "c79fc19c2070c352c9da7d3a8d0b0d97c58d3ce81ac7adefedd5dfe4479e3feb",
+    "referenceSha256": "3508d9aa3c6900a817eec5113f6f2c9b17aaa2d987818207cb1412284a4899d5",
+    "releaseRefused": true,
+    "source": "23c4f009387ec5fe9dbe4755484aab09f9b52eac"
+  },
+  "scope": "Three running services compared against four retained reward outputs and four reserve rows before and after read-only CLI review. One watcher had a transient ValueError and recovered on the next observation. No cause inferred. Stopped build node excluded from the read, four-service distribution refused. No claim of complete asset conservation, successor comparison, registration, vote or mining permission.",
+  "subset": 33,
+  "watch": {
+    "checked": "2026-12-18T20:05:12+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31975,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a"
+      },
+      {
+        "daa": 31975,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31975,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "10befcabfa3e16d6155611789d97531ecec0d64130403760158d523443d187b78a9fc52198d7ee47f1d917303b8f08847910d90a118002f22f18260fb7a9139a"
+      }
+    ]
+  }
+}

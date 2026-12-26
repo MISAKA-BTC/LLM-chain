@@ -8,8 +8,20 @@ use kaspa_consensus_core::{
     evm::{MAX_DEPOSIT_CLAIMS_PER_EVM_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
     mass::{ContextualMasses, Mass, NonContextualMasses},
     merkle::calc_hash_merkle_root,
-    tx::TransactionOutpoint,
+    subnets::SUBNETWORK_ID_NATIVE,
+    tx::{Transaction, TransactionOutpoint},
 };
+
+// Bound speculation before mass admission. Only small native spends have
+// predictable scratch space (in particular the duplicate-input set).
+const ISOLATION_WINDOW: usize = 128;
+
+fn can_split(txs: &[Transaction]) -> bool {
+    (64..=ISOLATION_WINDOW).contains(&txs.len())
+        && txs.iter().all(|tx| {
+            tx.subnetwork_id == SUBNETWORK_ID_NATIVE && tx.payload.is_empty() && tx.inputs.len() <= 8 && tx.outputs.len() <= 8
+        })
+}
 
 impl BlockBodyProcessor {
     pub fn validate_body_in_isolation(self: &Arc<Self>, block: &Block) -> BlockProcessResult<Mass> {
@@ -121,7 +133,7 @@ impl BlockBodyProcessor {
             ));
         }
         let daa = block.header.daa_score;
-        let pq = self.evm_pq_auth_from_daa.filter(|cut| daa >= *cut).map(|_| (self.genesis.hash, daa));
+        let pq = self.evm_pq_auth_from_daa.filter(|(cut, _)| daa >= *cut).map(|(_, falcon)| (self.genesis.hash, daa, falcon));
         crate::processes::evm::admit_evm_payload_txs(&block.evm_payload, pq)
             .map_err(|(i, reason)| RuleError::EvmPayloadTxInadmissible(i, reason))?;
         Ok(())
@@ -192,9 +204,32 @@ impl BlockBodyProcessor {
     }
 
     fn check_transactions_in_isolation(self: &Arc<Self>, block: &Block) -> BlockProcessResult<()> {
-        for tx in block.transactions.iter() {
-            if let Err(e) = self.transaction_validator.validate_tx_in_isolation(tx) {
-                return Err(RuleError::TxInIsolationValidationFailed(tx.id(), e));
+        // Never create a global pool on a direct caller's thread.
+        let parallel = self.thread_pool.current_num_threads() > 1 && self.thread_pool.current_thread_index().is_some();
+        self.precheck_transactions(&block.transactions, parallel)
+    }
+
+    fn precheck_transactions(&self, txs: &[Transaction], parallel: bool) -> BlockProcessResult<()> {
+        let check = |slice: &[Transaction]| {
+            slice.iter().try_for_each(|tx| {
+                self.transaction_validator
+                    .validate_tx_in_isolation(tx)
+                    .map_err(|e| RuleError::TxInIsolationValidationFailed(tx.id(), e))
+            })
+        };
+        if !parallel || txs.len() <= 64 {
+            return check(txs);
+        }
+        check(&txs[..1])?; // coinbase
+        for chunk in txs[1..].chunks(ISOLATION_WINDOW) {
+            if can_split(chunk) {
+                let (left, right) = chunk.split_at(chunk.len() / 2);
+                let (first, second) = rayon::join(|| check(left), || check(right));
+                // Preserve the serial error even if the right half fails first.
+                first?;
+                second?;
+            } else {
+                check(chunk)?;
             }
         }
         Ok(())
@@ -540,6 +575,31 @@ mod tests {
                 vec![],
             ),
         ];
+
+        // Exercise the actual isolation validator independently of the later
+        // duplicate-ID, mass, and UTXO conflict checks.
+        let n = super::ISOLATION_WINDOW;
+        let mut batch = vec![txs[1].clone(); 2 * n + 1];
+        batch[0] = txs[0].clone();
+        assert!(super::can_split(&batch[1..=n]));
+        assert!(!super::can_split(&batch[..n]));
+        assert!(!super::can_split(&batch[1..]));
+        assert!(!super::can_split(&batch[1..64]));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let compare = |items: &[Transaction]| {
+            let serial = body_processor.precheck_transactions(items, false);
+            let parallel = pool.install(|| body_processor.precheck_transactions(items, true));
+            assert_eq!(format!("{serial:?}"), format!("{parallel:?}"));
+            serial
+        };
+        compare(&batch).unwrap();
+        batch[2 * n].inputs.clear();
+        assert!(compare(&batch).is_err());
+        batch[n + 1].version = u16::MAX;
+        assert!(compare(&batch).is_err());
+        batch[1].payload.push(1);
+        assert!(!super::can_split(&batch[1..=n]));
+        assert!(compare(&batch).is_err());
 
         // Compute the merkle root from the block transactions so the header
         // commitment is correct-by-construction (Hash64).

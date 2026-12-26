@@ -25,14 +25,17 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5,
+                 *, next_suite='dc'*64, next_exec=None):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
+        if purpose == 'EXEC' and next_exec is not None:
+            freeze = bytes.fromhex(next_exec)
         opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + release_gap*i, common_expiry or 355 + release_gap*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
-    terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
+    terms = dict(next_suite=next_suite, next_schedule=schedule.hex(), service_from_daa=300,
                  service_until_exclusive=400, evidence_until_exclusive=415, exposure_sompi=10, max_candidates=8)
     raw = bytes.fromhex(terms['next_suite']) + schedule + struct.pack('<4QI', 300, 400, 415, 10, 8)
     plan['rounds']['ROLE']['freezePolicy'] = r.hash_bytes('MISAKA/TB1/common-role/terms/v1', raw).hex()
@@ -120,7 +123,7 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_immediate_preview_checks_template_clock_and_parent_commitment(self):
         from unittest.mock import Mock
         body, manifest = bytes(1708), bytes(10520)
-        dag = dict(network='testnet-12', sink='tip')
+        dag = dict(network='testnet-12', sink='tip', virtualParentHashes=['tip'], virtualDaaScore=12)
         root = 'ab' * 64
         parent = dict(hash='tip', daaScore=12, blueScore=17)
         candidate = dict(daaScore=12, blueScore=20, parentsByLevel=[['tip']], palwStateRoot=root)
@@ -134,14 +137,26 @@ class CommonRecoveryTest(unittest.TestCase):
                 rpc = Mock()
                 rpc.call.side_effect = [dag, {'genesisHash': r.GENESIS}, {'isSynced': True},
                                         {'block': {'header': parent}},
-                                        {'isSynced': True, 'block': {'header': candidate | template_change}},
-                                        dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)), dag]
+                                        {'isSynced': True, 'block': {'header': candidate | template_change,
+                                          'transactions': [{'subnetworkId': '01'+'00'*19}]}},
+                                        dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)),
+                                        {'isSynced': True, 'block': {'header': candidate,
+                                          'transactions': [{'subnetworkId': '01'+'00'*19}]}}, dag]
                 if template_change or reply_change:
                     with self.assertRaisesRegex(ValueError, 'differs'):
                         r.review_selected_assignment(rpc, body, manifest, b'', 'address')
                 else:
                     self.assertEqual(r.review_selected_assignment(rpc, body, manifest, b'', 'address')['committedRoot'], root)
                     self.assertTrue(rpc.call.call_args_list[5].args[1]['key'].endswith('/12/20'))
+
+    def test_template_slots_exclude_competitors_and_allow_payments(self):
+        coin = dict(subnetworkId="01"+"00"*19)
+        pay = dict(subnetworkId="00"*20)
+        r.check_recovery_template_slots(dict(transactions=[coin, pay]))
+        for rows in ([], [pay], [coin, coin], [coin, {}], [coin, dict(subnetworkId="xx"*20)],
+                     [coin, pay, dict(subnetworkId="4b"+"00"*19)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                r.check_recovery_template_slots(dict(transactions=rows))
 
     def test_native_preview_rejects_wrong_genesis_and_unsynced_peer(self):
         from unittest.mock import Mock
@@ -192,6 +207,26 @@ class CommonRecoveryTest(unittest.TestCase):
                 else:
                     result = r.review_role_continuation(plan, terms, opening, profile)
                     self.assertEqual(result['roleHandoverBlueGaps'], dict(initial=14, rolling=14, minimum=14))
+
+    def test_cli_needs_visibility_after_role_and_certificate_in_both_generations(self):
+        from unittest.mock import patch
+        profile = dict(publicationPolicy='TB1HCR01', maxOpenAssignments=4, partition=[100]*6,
+                       phases={p: [[1]*6 for _ in range(9)] for p in proposal()['rounds']})
+        with patch.object(r, 'check_public_carriers'):
+            for initial, rolling in ((14, 16), (15, 16), (16, 14), (16, 15), (16, 16)):
+                plan = proposal()
+                plan['rounds']['ROLE']['vssAndFreezeBlue'][5] = 600 - initial
+                terms, opening = continuation(plan, blue_stride=160 + rolling)
+                # A native opening can meet the original 14-position lower bound.
+                native = r.review_role_continuation(plan, terms, opening, profile)
+                self.assertEqual(native['roleHandoverBlueGaps']['minimum'], 14)
+                if min(initial, rolling) < 16:
+                    which = 'initial' if initial < 16 else 'rolling'
+                    with self.assertRaisesRegex(ValueError, f'{which} ROLE handover needs at least 16'):
+                        r.review_role_continuation(plan, terms, opening, profile, parent_carriage=True)
+                else:
+                    cli = r.review_role_continuation(plan, terms, opening, profile, parent_carriage=True)
+                    self.assertEqual(cli['roleHandoverBlueGaps'], dict(initial=16, rolling=16, minimum=16))
 
     def test_rolling_capacity_can_exceed_initial_handover_capacity(self):
         from unittest.mock import patch
@@ -449,6 +484,29 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
+            for suite, execution in ((r.PREVIEW_SUITE, r.PREVIEW_EXEC), (r.G1_SUITE, r.G1_EXEC),
+                                     (r.RC3_VECTOR_SUITE, r.RC3_VECTOR_EXEC)):
+                for field in ('suite', 'exec', 'next_suite', 'next_exec'):
+                    candidate = json.loads(json.dumps(plan))
+                    if field == 'suite':
+                        candidate['suite'] = suite
+                    if field == 'exec':
+                        candidate['rounds']['EXEC']['freezePolicy'] = execution
+                    next_terms, next_opening = continuation(candidate,
+                        next_suite=suite if field == 'next_suite' else plan['suite'],
+                        next_exec=execution if field == 'next_exec' else plan['rounds']['EXEC']['freezePolicy'])
+                    opening_path.write_bytes(next_opening)
+                    candidate_args = args.copy()
+                    candidate_args[2] = save('unsigned-plan', candidate)
+                    candidate_args += ['--role-continuation', save('unsigned-terms', next_terms), str(opening_path)]
+                    for option in ('--review-out', '--body-out', '--carrier-out'):
+                        errors = StringIO()
+                        command = [option if arg == '--review-out' else arg for arg in candidate_args]
+                        with self.subTest(field=field, option=option, suite=suite), patch('sys.argv', command), \
+                                redirect_stderr(errors), self.assertRaises(SystemExit):
+                            r.main()
+                        self.assertIn('unsigned preview or G1 policies', errors.getvalue())
+                        self.assertFalse(packet.exists())
             for gap in (7, 8, 9):
                 candidate = json.loads(json.dumps(plan))
                 candidate_terms, candidate_opening = continuation(candidate, close_gap=gap)
@@ -586,11 +644,23 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(tuple(close[k] for k in ('missingCloseBlue', 'reachedReleaseDaa', 'withinScoreWindow')), expected)
 
     def test_original_room_waits_for_certificate_daa_and_separate_original(self):
-        rows = [(None, i, i // 2, 1000 * i) for i in range(12)]
-        # Freeze at 6, batch at 7, certificate at 8, observation at 9, Original at 10.
-        self.assertEqual(r.original_intake_room(rows, 0, 11, 3, 5), 1000)
-        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 5))
-        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 4))
+        rows = [(None, i, i // 2, 1000 * i) for i in range(13)]
+        # The selected head first reaches release at 6. Freeze at 7, batch
+        # at 8, certificate at 9, observation at 10, Original at 11.
+        self.assertEqual(r.earliest_publication(rows, 0, 3, 5, len(rows)), 9)
+        self.assertIsNone(r.earliest_publication(rows, 0, 3, 5, 9))
+        self.assertEqual(r.original_intake_room(rows, 0, 12, 3, 5), 1000)
+        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 5))
+        self.assertIsNone(r.original_intake_room(rows, 0, 12, 3, 4))
+
+    def test_publication_requires_selected_release_before_vote_and_room_before_expiry(self):
+        rows = [(None, i, i, 1000 * i) for i in range(10)]
+        # A freeze at height 6 would fit a deadline of 9 only if the holder
+        # could vote before its selected head reaches 6.
+        self.assertIsNone(r.earliest_publication(rows, 0, 6, 9, 10))
+        self.assertEqual(r.earliest_publication(rows, 0, 6, 10, 10), 9)
+        # If release is already visible, only the three-edge depth applies.
+        self.assertEqual(r.earliest_publication(rows, 0, 3, 7, 10), 6)
 
     def test_original_waits_for_authenticated_child_even_when_blue_jumps(self):
         rows = [(None, i * 3, i, 1000 * i) for i in range(10)]
@@ -599,6 +669,43 @@ class CommonRecoveryTest(unittest.TestCase):
         rows[7] = (None, 21, 7, 7950)
         self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 50)
 
+    def test_local_packets_require_distinct_clear_exec_and_original_slots(self):
+        rows = [(None, i * 3, i, 1000 * i) for i in range(11)]
+
+        def room(*busy):
+            return r.original_intake_room(rows, 0, 10, 1, 7, occupied=busy, local_packets=True)
+
+        self.assertIsNone(room(0))
+        self.assertEqual(room(7), 2000)  # The observing child is not a submission.
+        self.assertEqual(room(9), 1000)
+        self.assertIsNone(room(8, 9))
+        self.assertEqual(r.original_intake_room(rows, 0, 10, 1, 7, occupied=(0, 8, 9)), 2000)
+
+    def test_cli_final_waits_for_both_observing_children(self):
+        rows = [(None, i, 32, 100*i) for i in range(10)]
+        self.assertIsNone(r.earliest_paid_final(rows[:6], 2))
+        self.assertEqual(r.earliest_paid_final(rows[:7], 2), 6)
+        self.assertEqual(r.earliest_paid_final(rows, 2, occupied={3, 5}), 6)
+        self.assertEqual(r.earliest_paid_final(rows, 2, occupied={4, 7}), 8)
+        self.assertEqual(r.earliest_paid_final(rows, 2, replay_ms=101), 7)
+        self.assertIsNone(r.earliest_paid_final(rows, 2, occupied={6, 7, 8, 9}))
+        self.assertIsNone(r.earliest_paid_final(rows, None))
+        with self.assertRaises(ValueError):
+            r.earliest_paid_final(rows, 2, replay_ms=-1)
+
+    def test_cli_final_matches_exhaustive_packet_schedules(self):
+        # Enumerate both choices independently, including repeated DAA and
+        # occupancy at the two observing headers. No time credit before read.
+        rows = [(None, i, i // 2, 10*i) for i in range(10)]
+        for mask in range(1 << 8):
+            busy = {i for i in range(2, 10) if mask & (1 << (i - 2))}
+            for replay in (0, 10, 11, 31):
+                feasible = [final for approval in range(3, 10) for final in range(approval+2, 10)
+                            if approval not in busy and final not in busy
+                            and rows[approval][3] - rows[2][3] >= replay]
+                self.assertEqual(r.earliest_paid_final(rows, 1, occupied=busy, replay_ms=replay),
+                                 min(feasible, default=None))
+
     def test_panel_publication_after_original_slot(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
         rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 4], releaseFromDaa=3, deadlineExclusiveDaa=8),
@@ -606,15 +713,15 @@ class CommonRecoveryTest(unittest.TestCase):
         def review():
             return r.joint_ready_projection(rounds, 0, 0, rows[::-1])['panelAfterIntakeSlot']
         self.assertEqual(review()['publishedInWindow'], 1)
-        # Publication is row 22; approval needs two seconds and Final a distinct child.
+        # PANEL at 22, visible at 23. Two seconds to approval 25, observed at 26, Final at 27.
         def project(count):
             history = [(None, i, i // 2, 1000 * i) for i in reversed(range(count))]
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000)['postFinalTiming']
-        self.assertEqual(project(25)['complete'], 0)
-        self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
+        self.assertEqual(project(27)['complete'], 0)
+        self.assertEqual(project(28)['minExecCloseToFinalDaa'], 27 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
         # EXEC certificate at 10, observation at 11, last Original at 15.
-        history = [(None, i, i // 2, 1000 * i) for i in reversed(range(26))]
+        history = [(None, i, i // 2, 1000 * i) for i in reversed(range(28))]
         def with_miner(ms):
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000,
                                             miner_execution_ms=ms)['postFinalTiming']
@@ -888,6 +995,18 @@ class CommonRecoveryTest(unittest.TestCase):
         incomplete = handover(rows[:-1])
         self.assertIsNone(incomplete['exclusiveDaaOffsetFromFreeze'])
         self.assertIsNone(incomplete['assignmentToCertificate'])
+
+    def test_cli_certificate_needs_one_more_visible_child(self):
+        rows = [(str(i), i, i // 2, i * 1000) for i in range(13)]
+        def review(sample):
+            return r.short_freeze_timing(sample[::-1], authenticated_handover=True,
+                                         parent_carriage=True)['ordinaryHandover']
+        self.assertIsNone(review(rows[:-1])['assignmentToCertificate'])
+        report = review(rows)
+        self.assertEqual(report['assignmentToCertificate']['minMs'], 6000)
+        self.assertEqual(report['minimumActivationEdgesFromAssignment'], 8)
+        self.assertEqual(report['exclusiveDaaOffsetFromAssignment'], 4)
+        self.assertEqual(report['exclusiveDaaOffsetFromFreeze'], 7)
 
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []

@@ -1,0 +1,153 @@
+{
+  "controller": {
+    "acceptedAt": 31891,
+    "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+    "authority": null,
+    "authorized": 0,
+    "bindingTxHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+    "bindingTxId": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d",
+    "carrier": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+    "carrierCount": 2,
+    "carrierRoot": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+    "checked": "2026-12-18T19:34:59+09:00",
+    "daa": 31964,
+    "firstInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "models": 7,
+    "parentDaa": 31963,
+    "peers": 3,
+    "point": "5310a7c00ac0be79a1a2e33f836b176c12f65ead2e4d6ef838159519b209aee46db447dd346464a1ec74c67edc4048cbcf1d137471995689d545403fa417d3bc",
+    "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+    "proposalInput": 6081138664,
+    "virtual": 31964,
+    "voting": 0
+  },
+  "hostChecks": {
+    "checked": "2026-12-18T19:35:24+09:00",
+    "probeSha256": "5b3c775a9050d09f53c3042ab43c85be5e389bfa2be24e5d38890dbab689173c",
+    "samples": [
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          0
+        ],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "elapsedMs": 1351,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "5310a7c00ac0be79a1a2e33f836b176c12f65ead2e4d6ef838159519b209aee46db447dd346464a1ec74c67edc4048cbcf1d137471995689d545403fa417d3bc",
+            "blue": 130525,
+            "daa": 31964,
+            "palwCommitment": "447c43c45438ff8005e67049072ffdcad63b488838aa313f08811817607545a10d0a4a69b28d1b7a4001e49e1f6b08f50813e4c78df0af1c80c39aa9d978d32f",
+            "parent": "fbe5deebad1c8a8eb334067d5ec84b11f0903aea3e354c4832d69f4509b1d15e7d9dd7202e11755ab0693234fe5cac685d7ed3c073aa31b553d3beda3a88cfe6",
+            "parentDaa": 31963,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31964
+        },
+        "sameService": true,
+        "slot": 0,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "elapsedMs": 1060,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "5310a7c00ac0be79a1a2e33f836b176c12f65ead2e4d6ef838159519b209aee46db447dd346464a1ec74c67edc4048cbcf1d137471995689d545403fa417d3bc",
+            "blue": 130525,
+            "daa": 31964,
+            "palwCommitment": "447c43c45438ff8005e67049072ffdcad63b488838aa313f08811817607545a10d0a4a69b28d1b7a4001e49e1f6b08f50813e4c78df0af1c80c39aa9d978d32f",
+            "parent": "fbe5deebad1c8a8eb334067d5ec84b11f0903aea3e354c4832d69f4509b1d15e7d9dd7202e11755ab0693234fe5cac685d7ed3c073aa31b553d3beda3a88cfe6",
+            "parentDaa": 31963,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31964
+        },
+        "sameService": true,
+        "slot": 2,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          1
+        ],
+        "result": null,
+        "sameService": true,
+        "slot": 1,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "elapsedMs": 1267,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "tip": {
+            "block": "5310a7c00ac0be79a1a2e33f836b176c12f65ead2e4d6ef838159519b209aee46db447dd346464a1ec74c67edc4048cbcf1d137471995689d545403fa417d3bc",
+            "blue": 130525,
+            "daa": 31964,
+            "palwCommitment": "447c43c45438ff8005e67049072ffdcad63b488838aa313f08811817607545a10d0a4a69b28d1b7a4001e49e1f6b08f50813e4c78df0af1c80c39aa9d978d32f",
+            "parent": "fbe5deebad1c8a8eb334067d5ec84b11f0903aea3e354c4832d69f4509b1d15e7d9dd7202e11755ab0693234fe5cac685d7ed3c073aa31b553d3beda3a88cfe6",
+            "parentDaa": 31963,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31964
+        },
+        "sameService": true,
+        "slot": 3,
+        "watchRunning": true
+      }
+    ]
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "isolated": "Synthetic CLI signature scripts and isolated committee keys. Rejected wrong native ID, swapped IDs, changed signature, mass and missing hash list before reservation. Native CLI proposal and quorum not yet run with enrolled committee.",
+  "macTests": 302,
+  "network": "testnet-12",
+  "operations": "e808165e7e85cf0e556c539a3ba2f7a93876009b",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Matched existing 1.7B binding ID, signed hash, body root, acceptance and unspent proposal input on ordinary live nodes and from the controller. No new public signatures, votes, payments, deployment or activation.",
+  "targetSubset": 52
+}

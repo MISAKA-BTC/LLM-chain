@@ -1945,6 +1945,35 @@ impl PalwProducerService {
                     required_source = Some((job, contract));
                 }
             }
+            // The isolated source worker shares the selected parent with the
+            // heartbeat controller. An empty queue must never start an unrelated
+            // BASE attempt. Pin the exact request through the existing draw and
+            // submission checks, including when the class has ordinary room.
+            #[cfg(feature = "private-integration-config")]
+            if self.consensus_config.params.is_paid_devnet()
+                && std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_some()
+                && required_source.is_none()
+            {
+                if !facts.is_base_class
+                    || !kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(
+                        &self.consensus_config.params, facts.daa_score,
+                    )
+                {
+                    continue;
+                }
+                let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST") else { continue };
+                let Ok(Some((job, contract))) = source_request::read(
+                    std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point,
+                ) else { continue };
+                let parent = facts.chain_point;
+                let daa = facts.daa_score;
+                if session.clone().spawn_blocking(move |consensus| {
+                    consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
+                }).await.is_err() {
+                    continue;
+                }
+                required_source = Some((job, contract));
+            }
             // **ADR-0165 §00.9: how long a claim has waited for an anchor** — the DAA at which `binder_due` last turned true and has
             // stayed so, so the floor producer's anchor duty (below) fires only for a claim that has waited, never for one the
             // operators' own REAL attempts are about to anchor.
@@ -2133,12 +2162,17 @@ impl PalwProducerService {
             let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor,
                 &mut projection_retry, required_source, None, None).await;
             let network_lost = self.network_draw_lost.load(std::sync::atomic::Ordering::Relaxed);
-            self.flow_context.update_palw_runtime(|r| record_attempt_v1(r, draws, network_lost, produced, &outcome));
+            self.flow_context.update_palw_runtime(|r| {
+                record_attempt_v1(r, draws, network_lost, produced, &outcome);
+                if facts.is_base_class && model_one && matches!(&outcome, Ok(Some(_))) {
+                    let submitted = std::time::Instant::now();
+                    last_floor_submission = Some(submitted);
+                    let interval = std::time::Duration::from_millis(self.consensus_config.params.target_time_per_block());
+                    r.begin_base_cadence(submitted, interval);
+                }
+            });
             match outcome {
                 Ok(Some((hash, claim))) => {
-                    if facts.is_base_class && model_one {
-                        last_floor_submission = Some(std::time::Instant::now());
-                    }
                     draws += 1;
                     produced += 1;
                     if facts.bond_class_share.is_some() {

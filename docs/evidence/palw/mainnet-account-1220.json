@@ -1,0 +1,286 @@
+{
+  "source": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7",
+  "harness": "91d667e0afe020464ea045f1a4056380f7f5cbe5",
+  "platform": "aarch64-apple-darwin",
+  "rustc": "1.93.0",
+  "cargoLock": "ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1",
+  "env": {
+    "CARGO_INCREMENTAL": 0,
+    "CARGO_BUILD_JOBS": 2,
+    "CARGO_PROFILE_DEV_DEBUG": 0,
+    "CARGO_PROFILE_TEST_DEBUG": 0,
+    "RUST_MIN_STACK": 67108864,
+    "RUSTY_KASPA_EXPECTED_COMMIT": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7"
+  },
+  "tests": [
+    {
+      "revision": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7",
+      "log": "accountbuild.log",
+      "sha256": "ef5ba1f9718482fd511351152f5a53502a5d9096797d7e37625c0106ccac7c80",
+      "command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--config",
+        "profile.dev.package.kaspa-consensus-core.opt-level=0",
+        "--config",
+        "profile.dev.package.kaspa-consensus.opt-level=0",
+        "--config",
+        "profile.dev.package.kaspad.strip=\"symbols\"",
+        "--config",
+        "profile.dev.package.misaka-cli.strip=\"symbols\"",
+        "-p",
+        "kaspad",
+        "--bin",
+        "misaka-rfc12-private-node",
+        "-p",
+        "misaka-cli",
+        "--bin",
+        "misaka",
+        "--features",
+        "kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm",
+        "--test",
+        "paid_falcon_account",
+        "--timings"
+      ],
+      "seconds": 293.53,
+      "exit": -2,
+      "minimumFreeBytes": 12918521856
+    },
+    {
+      "revision": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7",
+      "log": "accountlink.log",
+      "sha256": "2038db196144edcdad7086d8ca246955b4c0a04bc18f88f29c71542a029ddd28",
+      "command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--config",
+        "profile.dev.package.kaspa-consensus-core.opt-level=0",
+        "--config",
+        "profile.dev.package.kaspa-consensus.opt-level=0",
+        "--config",
+        "profile.dev.package.kaspad.strip=\"symbols\"",
+        "--config",
+        "profile.dev.package.misaka-cli.strip=\"symbols\"",
+        "-p",
+        "kaspad",
+        "--bin",
+        "misaka-rfc12-private-node",
+        "-p",
+        "misaka-cli",
+        "--bin",
+        "misaka",
+        "--features",
+        "kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm",
+        "--test",
+        "paid_falcon_account",
+        "--timings"
+      ],
+      "seconds": 5.26,
+      "exit": 0,
+      "minimumFreeBytes": 13223510016
+    },
+    {
+      "revision": "91d667e0afe020464ea045f1a4056380f7f5cbe5",
+      "log": "accounttest.log",
+      "sha256": "5fbe45e456fef6ca861621abf411e772c34b3dcab16d41f84475d74445893c9b",
+      "command": [
+        "rustc",
+        "--edition=2024",
+        "--test",
+        "misaka/apps/cli/tests/paid_falcon_account.rs",
+        "-C",
+        "debuginfo=0",
+        "-C",
+        "strip=symbols",
+        "-L",
+        "dependency=$CHECKS/target/debug/deps",
+        "-o",
+        "$CHECKS/paid-account-test-2",
+        "--cfg",
+        "feature=\"paid-devnet\"",
+        "--cfg",
+        "feature=\"private-paid-fixture\"",
+        "--extern",
+        "kaspa_pq_validator_core=$CHECKS/target/debug/deps/libkaspa_pq_validator_core-89852b111cd83c23.rlib",
+        "--extern",
+        "libcrux_ml_dsa=$CHECKS/target/debug/deps/liblibcrux_ml_dsa-58cdd374973d4d63.rlib",
+        "--extern",
+        "serde_json=$CHECKS/target/debug/deps/libserde_json-84fe02639edf3489.rlib",
+        "--extern",
+        "kaspa_rpc_core=$CHECKS/target/debug/deps/libkaspa_rpc_core-4870016ffd7bea8a.rlib",
+        "--extern",
+        "borsh=$CHECKS/target/debug/deps/libborsh-c57124d88bb5020f.rlib",
+        "--extern",
+        "misaka_cli=$CHECKS/target/debug/deps/libmisaka_cli-07fe375004f4a8a8.rlib",
+        "--extern",
+        "kaspa_hashes=$CHECKS/target/debug/deps/libkaspa_hashes-4860cd78ee543f32.rlib",
+        "--extern",
+        "kaspa_consensus_core=$CHECKS/target/debug/deps/libkaspa_consensus_core-97aa6f0fa64e2734.rlib"
+      ],
+      "seconds": 1.77,
+      "exit": 0,
+      "minimumFreeBytes": 13726265344
+    },
+    {
+      "revision": "91d667e0afe020464ea045f1a4056380f7f5cbe5",
+      "log": "accountpy.log",
+      "sha256": "aeae64912173a85d3e799f57ca4bac0b742d79d73775f5d8febb9c4e853711bf",
+      "command": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_fast_paid_restore",
+        "test_gc2_rolling_genesis",
+        "test_paid_mature_checkpoint",
+        "test_paid_model_settlement",
+        "test_paid_post_relay_resume",
+        "test_paid_replay_publication_recovery",
+        "test_pruned_retention_cycles",
+        "test_moe3_ordinary_trade_readback",
+        "test_compare_market_load",
+        "test_paid_cycle_capacity",
+        "test_measure_pruned_market_failure",
+        "test_paid_end_reply",
+        "test_auction_four",
+        "test_auction_round",
+        "test_auction_payments",
+        "test_paid_autonomous_four",
+        "test_auction_mdc",
+        "test_auction_stage",
+        "test_auction_switch",
+        "test_paid_devnet_checkpoint_four",
+        "test_auction_depth"
+      ],
+      "seconds": 2.3076566660311073,
+      "exit": 0,
+      "passed": 195,
+      "cwd": "scripts/drills/tests"
+    }
+  ],
+  "scope": "Private devnet-1 cold copies before activation. Separate offline signatures and synthetic input. No active RPC submission, inclusion, live recovery, reorg or IBD.",
+  "publicDeployment": false,
+  "mainnetActivation": false,
+  "restore": {
+    "scope": "pre-PQ database upgrade, no keys, no mining",
+    "refusals": [
+      [
+        "expected selected hash and owner",
+        "missing active PQ point"
+      ],
+      [
+        "expected selected hash and owner",
+        "missing active PQ point"
+      ],
+      [
+        "expected selected hash and owner",
+        "missing active PQ point"
+      ],
+      [
+        "expected selected hash and owner",
+        "missing active PQ point"
+      ]
+    ],
+    "source": "15845020c1230a955c246bceb47a582635de5a2e",
+    "candidate": "cad21c2d1fcaa70b4ee550264c1ca563b51d72d7",
+    "checkpoint": {
+      "block": "5798cb601b382e0268a15d350985cb8e2a245e6f8da7f695d855d15ed7b65ea962ecc39c135921e34eb58c42e99b93972112a53c0c1f258346d0a181aa90804d",
+      "parent": "15e4208559558a10d1a45634df465f37abf9d0c83753e808642f368357666d7d2745f0c22eec4104ed62e0e1166fd73525a52348847527b8e3aec5978459bbbd",
+      "daa": 0,
+      "blue": 1,
+      "palwCommitment": "c8f3947c9985d01c32eacb9ec8d1fbbbbf3e989cae5f642b9cc8e98fdcf139e47ca7e3db97b10a0ec89bcec283946523ca636585a1a35739e98988a14dfe86bb",
+      "utxoCommitment": "5173c9be25fb78342b1dfa5011b57aca7812ae592f0b5be3cc796bea08a4217bcdf8d68b44f8a5a321213c8d5b59c0918ef3a9e0fd3b83d927b018ca1fd21cfc",
+      "genesis": "15e4208559558a10d1a45634df465f37abf9d0c83753e808642f368357666d7d2745f0c22eec4104ed62e0e1166fd73525a52348847527b8e3aec5978459bbbd",
+      "params": "966d87d6d13e211815d320f0bbfeddcb36280c858be9a728d6d840e8b4a9e65f",
+      "schedule": "73274278595d71d2551830721f0d7f31a8dced9b614bb7cedbbdfe5144fd80e2",
+      "parentStateRoot": "c8f3947c9985d01c32eacb9ec8d1fbbbbf3e989cae5f642b9cc8e98fdcf139e47ca7e3db97b10a0ec89bcec283946523ca636585a1a35739e98988a14dfe86bb",
+      "parentDaa": 0
+    },
+    "money": {
+      "entriesSha256": "56f47945f684841666b9177afc447801480e86958eb1c462a2d68f0c1b114e71",
+      "count": 9,
+      "sompi": 999999920000000000
+    },
+    "carriage": {
+      "parent": "15e4208559558a10d1a45634df465f37abf9d0c83753e808642f368357666d7d2745f0c22eec4104ed62e0e1166fd73525a52348847527b8e3aec5978459bbbd",
+      "root": "c8f3947c9985d01c32eacb9ec8d1fbbbbf3e989cae5f642b9cc8e98fdcf139e47ca7e3db97b10a0ec89bcec283946523ca636585a1a35739e98988a14dfe86bb",
+      "bytes": 42727,
+      "sha256": "35f24bb46f92f7ee642f64c29a204f2a66f5c1ada3a2ccdb72e17ddd535d6cbb"
+    }
+  },
+  "wallet": {
+    "activationDaa": 41,
+    "committedBy": "5798cb601b382e0268a15d350985cb8e2a245e6f8da7f695d855d15ed7b65ea962ecc39c135921e34eb58c42e99b93972112a53c0c1f258346d0a181aa90804d",
+    "committedRoot": "c8f3947c9985d01c32eacb9ec8d1fbbbbf3e989cae5f642b9cc8e98fdcf139e47ca7e3db97b10a0ec89bcec283946523ca636585a1a35739e98988a14dfe86bb",
+    "generation": 4,
+    "genesis": "15e4208559558a10d1a45634df465f37abf9d0c83753e808642f368357666d7d2745f0c22eec4104ed62e0e1166fd73525a52348847527b8e3aec5978459bbbd",
+    "owner": null,
+    "paramsId": "966d87d6d13e211815d320f0bbfeddcb36280c858be9a728d6d840e8b4a9e65f",
+    "parentDaa": 0,
+    "phase": "before-pq",
+    "recoveryGeneration": 1,
+    "recoverySeats": 4,
+    "registerFrom": 42,
+    "registryAvailable": false,
+    "root": "c8f3947c9985d01c32eacb9ec8d1fbbbbf3e989cae5f642b9cc8e98fdcf139e47ca7e3db97b10a0ec89bcec283946523ca636585a1a35739e98988a14dfe86bb",
+    "scheduleId": "73274278595d71d2551830721f0d7f31a8dced9b614bb7cedbbdfe5144fd80e2",
+    "selectedParent": "15e4208559558a10d1a45634df465f37abf9d0c83753e808642f368357666d7d2745f0c22eec4104ed62e0e1166fd73525a52348847527b8e3aec5978459bbbd",
+    "spendFrom": 48,
+    "suite": 42
+  },
+  "offline": {
+    "cli": "15a015278214286920d1f200f8cc059e004669593bf6d6bc0aaa531a750a626a",
+    "openssl": "OpenSSL 3.6.3 9 Jun 2026 (Library: OpenSSL 3.6.3 9 Jun 2026)",
+    "offline": true,
+    "results": [
+      {
+        "operation": "register",
+        "generation": 0,
+        "dual": false,
+        "payloadBytes": 37149,
+        "otherDomainRefused": true
+      },
+      {
+        "operation": "rotate",
+        "generation": 1,
+        "dual": true,
+        "payloadBytes": 74224,
+        "otherDomainRefused": true
+      },
+      {
+        "operation": "recover",
+        "generation": 2,
+        "dual": true,
+        "payloadBytes": 69597,
+        "otherDomainRefused": true
+      }
+    ],
+    "falconPublicBytes": 897,
+    "noOverwrite": true,
+    "nativeTest": "7c1b434b3d78959134aa3dda504ad4d1f7965f037a31c4dd8c34dea2e36b6b2c",
+    "charges": [
+      "generation=0 payload=37149 fee=691875 mass=55350/178560/278",
+      "generation=1 payload=74224 fee=1155312 mass=92425/326860/467"
+    ]
+  },
+  "node": "98c3c48392f393f4c1572849d8295d9867cc4c52187602f08d8976df2cbd84da",
+  "failedSyntheticCap": {
+    "operation": "rotate",
+    "capSompi": 1000000,
+    "requiredSompi": 1155312,
+    "beforeFeeSignature": true
+  },
+  "evidence": {
+    "peer-account-cad21c2d1f/inspection.json": "e94ea2374ac800473c17d1dd2273b43be065817b3a5ca00cb3ff96992aaaa772",
+    "peer-account-cad21c2d1f/restored-checkpoint.json": "29f96ffbac327584f1dca0bf2ce4ef2587c68fe0cb3b44981c90441ebcc9e50f",
+    "peer-account-cad21c2d1f/restored-wallets.json": "1d9ac01f5ba010efea3b39ca147507b68571b105f9ccfe36707aa2d4778fe39a",
+    "peer-account-cad21c2d1f.log": "cadbce17620ef62a4e03b57110da8ef9d59067e8f7edc704e4a4c94fdf77530c",
+    "accountwallet.json": "632693667cc69b39357a986da718a9b7ab0e1ce3100b7b668bf95b8b4b66944b",
+    "account-linked.sha256": "83ab22c7a8014967f29748731eb7b357259f55bedeb3c0225a9b3a295c92e9ca"
+  }
+}

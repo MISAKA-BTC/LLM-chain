@@ -1,6 +1,9 @@
 //! Offline only. Use a fresh Linux overlay above a read-only stopped archive.
 //! The independent checkpoint and state root must describe this exact tip. No rollback,
 //! service startup, network access, profile fallback or adoption of the result.
+#[path = "t12-market-close/lead_history.rs"]
+mod lead_history;
+
 use kaspa_consensus::{
     consensus::{Consensus, factory::MultiConsensusManagementStore},
     model::stores::{
@@ -39,7 +42,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pin {
     genesis: Hash64,
@@ -163,8 +166,33 @@ fn check_history_rows(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [root, overrides, checkpoint] = args.as_slice() else {
-        return Err("expected FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
+    // The offline receipt checks the actual reader image, not the node or
+    // checkout beside it. Keep the full build ID reachable even after LTO.
+    if matches!(args.as_slice(), [flag] if flag == "--source-commit") {
+        let id = kaspad_lib::revision::hash_str().ok_or("missing archive reader build revision")?;
+        if id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid archive reader build revision".into());
+        }
+        println!("{id}");
+        return Ok(());
+    }
+    let (native_only, history_from, through, paths) = match args.as_slice() {
+        [flag, paths @ ..] if flag == "--native-scope" => (true, None, None, paths),
+        [flag, from, option, block, paths @ ..] if flag == "--lead-history" && option == "--through" => {
+            let daa = from.to_str().ok_or("invalid first DAA")?.parse::<u64>()?;
+            let id = block.to_str().ok_or("invalid common block")?.parse::<Hash64>()?;
+            (false, Some(daa), Some(id), paths)
+        }
+        [flag, from, paths @ ..] if flag == "--lead-history" => {
+            let daa = from.to_str().ok_or("invalid first DAA")?.parse::<u64>()?;
+            (false, Some(daa), None, paths)
+        }
+        paths => (false, None, None, paths),
+    };
+    let [root, overrides, checkpoint] = paths else {
+        return Err(
+            "expected [--native-scope | --lead-history FIRST_DAA [--through SELECTED_BLOCK]] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into(),
+        );
     };
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
     let overrides: OverrideParams = serde_json::from_slice(&fs::read(overrides)?)?;
@@ -198,7 +226,8 @@ fn main() -> Result<()> {
     if (block, state.state_root()) != (pin.block, pin.vesting_state_root) {
         return Err("independent post-state pin differs from the archive tip".into());
     }
-    drop(state);
+    // Keep the authenticated tip for the offline walk only.
+    let history = history_from.map(|first| (first, state, params.clone()));
     let config = ConfigBuilder::new(params).skip_adding_genesis().set_archival().build();
     let (tx, _rx) = async_channel::unbounded();
     audit_log(format_args!("T12 market archive retained tip matched; checking cold startup"));
@@ -224,6 +253,30 @@ fn main() -> Result<()> {
         return Err("archive selected path or commitment differs from pin".into());
     }
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
+    if let Some((first, state, profile)) = history {
+        let statuses = DbStatusesStore::new(db, Empty);
+        let report = lead_history::scan(&consensus, &store, &statuses, &profile, &pin, state, first, through)?;
+        if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
+            return Err("archive changed during Lead history scan".into());
+        }
+        println!("{report}");
+        return Ok(());
+    }
+    if native_only {
+        let totals = consensus.t12_pq_native_scope_at_tip_v1(anchor, None)?.totals();
+        if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
+            return Err("archive changed during native scope scan".into());
+        }
+        println!(
+            "{}",
+            json!({"scope":"precut_native_utxo_measurement_only","activationAllowed":false,
+            "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
+            "vestingStateRoot":pin.vesting_state_root,"utxoCommitment":pin.utxo_commitment,
+            "nativeCount":totals.native_count,"nativeSompi":totals.native_sompi.to_string(),
+            "otherCount":totals.other_count,"otherSompi":totals.other_sompi.to_string()})
+        );
+        return Ok(());
+    }
     audit_log(format_args!("T12 market archive selected point matched; checking history row availability"));
     let bodies = DbBlockTransactionsStore::new(db.clone(), Empty);
     let statuses = DbStatusesStore::new(db, Empty);

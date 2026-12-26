@@ -1,0 +1,412 @@
+{
+  "additionalFilters": [
+    "first_lead",
+    "autonomous_",
+    "mad2_profile",
+    "moe3_award::funding_tests",
+    "palw_bond_budget_v1::preflight",
+    "moe3_migration",
+    "mad2_rotation",
+    "palw_bond_budget_v1",
+    "palw_user_status_v1",
+    "palw_tb1::common_role::handover::generation",
+    "mdc24",
+    "moe3_order::",
+    "moe3::auction",
+    "finder40",
+    "court_recovery",
+    "bmr1_distinct",
+    "t26_t81",
+    "fast_cycle",
+    "parallel_jobs",
+    "unsigned_capacity",
+    "canonical_final_index",
+    "absent_candidates",
+    "autonomous_t12",
+    "common_admission",
+    "palw_gc2",
+    "palw_g14",
+    "pq_fence",
+    "falcon",
+    "unsigned_316",
+    "tb1::common_role",
+    "duty_keys",
+    "worker_forfeiture",
+    "court_recovery_never",
+    "panel_gain_fixture",
+    "restricted_model_authority",
+    "active_class_without_committee",
+    "moe3",
+    "scheduled_palw_fence",
+    "pq_inventory",
+    "palw_model_tier",
+    "palw_rfc0018",
+    "evm_market::",
+    "unsigned_capacity",
+    "independent_stock_shortfalls",
+    "court_legacy_queue",
+    "kernel_class_quote",
+    "final_preflight_separates",
+    "spec1_production_schedule",
+    "rfc18_gate_c",
+    "the_tiered_roll",
+    "common_role",
+    "autonomous_missing_service",
+    "autonomous_archive_only",
+    "restored_legacy_cash",
+    "signed_action"
+  ],
+  "binarySha256": "e94fd1b8602c82f521cf4dd0690288930b5ca5fde7656d34ade85cbe0917dee0",
+  "binarySource": "e8b7174bfca4d31d7f4eaf2dda4787b1552586ae",
+  "comparisons": {
+    "continuous": {
+      "arms": [
+        {
+          "admit_ns": null,
+          "arm": "solo",
+          "backlog": 0,
+          "cancel_ns": null,
+          "cancelled": 0,
+          "clob_ns": null,
+          "close_ns": null,
+          "contract": "continuous",
+          "cpu_s": 8.065837,
+          "db_ns": null,
+          "durable_actions": 0,
+          "exit": 0,
+          "hits": 0,
+          "issued_actions": 0,
+          "late": 0,
+          "max_bytes": 0,
+          "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "peak_burst_backlog": 0,
+          "rates": {
+            "auction_filled_orders_s": null,
+            "cancel_attempts_s": 0.0,
+            "continuous_matches_s": 0.0,
+            "durable_batches_s": 0.0,
+            "order_attempts_s": 0.0,
+            "successful_cancels_s": 0.0
+          },
+          "rss_bytes": 71122944,
+          "seconds": 8.010070584,
+          "tokens": 27945,
+          "tokens_s": 3488.7333022782263,
+          "total_bytes": 0,
+          "trades": 0,
+          "verified": 0,
+          "wall_s": 8.126501583028585
+        },
+        {
+          "admit_ns": [
+            266458,
+            271750
+          ],
+          "arm": "reference",
+          "backlog": 0,
+          "cancel_ns": [
+            266167,
+            272083
+          ],
+          "cancelled": 857,
+          "clob_ns": [
+            27336,
+            41122
+          ],
+          "close_ns": [
+            56292,
+            89000
+          ],
+          "contract": "continuous",
+          "cpu_s": 5.093983,
+          "db_ns": [
+            224334,
+            581583
+          ],
+          "durable_actions": 9600,
+          "exit": 0,
+          "hits": 0,
+          "issued_actions": 9600,
+          "late": 0,
+          "max_bytes": 36763,
+          "output": "8d51195403460bdd2bbe8afbac3bf2514525fbd3c39b3499064455a5af1315aec98fe7e14f796d9e7a4783df0efec8259086f4bb82980b5057f7c3dac16ec254",
+          "peak_burst_backlog": 112,
+          "rates": {
+            "auction_filled_orders_s": null,
+            "cancel_attempts_s": 761.0094433542919,
+            "continuous_matches_s": 1676.5989298899242,
+            "durable_batches_s": 47.56309020964324,
+            "order_attempts_s": 3044.0377734171675,
+            "successful_cancels_s": 339.6797359138688
+          },
+          "rss_bytes": 76464128,
+          "seconds": 2.52296475,
+          "tokens": 8545,
+          "tokens_s": 3386.888382011679,
+          "total_bytes": 3774436,
+          "trades": 4230,
+          "verified": 19200,
+          "wall_s": 2.6427215000148863
+        },
+        {
+          "admit_ns": [
+            137292,
+            141458
+          ],
+          "arm": "fast",
+          "backlog": 0,
+          "cancel_ns": [
+            137167,
+            140708
+          ],
+          "cancelled": 857,
+          "clob_ns": [
+            22871,
+            31789
+          ],
+          "close_ns": [
+            55542,
+            86084
+          ],
+          "contract": "continuous",
+          "cpu_s": 2.655926,
+          "db_ns": [
+            221333,
+            435959
+          ],
+          "durable_actions": 9600,
+          "exit": 0,
+          "hits": 9600,
+          "issued_actions": 9600,
+          "late": 0,
+          "max_bytes": 36763,
+          "output": "8d51195403460bdd2bbe8afbac3bf2514525fbd3c39b3499064455a5af1315aec98fe7e14f796d9e7a4783df0efec8259086f4bb82980b5057f7c3dac16ec254",
+          "peak_burst_backlog": 112,
+          "rates": {
+            "auction_filled_orders_s": null,
+            "cancel_attempts_s": 1474.7998370936098,
+            "continuous_matches_s": 3249.168391096859,
+            "durable_batches_s": 92.17498981835061,
+            "order_attempts_s": 5899.199348374439,
+            "successful_cancels_s": 658.2830522860539
+          },
+          "rss_bytes": 79396864,
+          "seconds": 1.3018715840000001,
+          "tokens": 4401,
+          "tokens_s": 3380.5177515880087,
+          "total_bytes": 3774436,
+          "trades": 4230,
+          "verified": 9600,
+          "wall_s": 1.3774071668740362
+        }
+      ],
+      "binary_sha256": "e94fd1b8602c82f521cf4dd0690288930b5ca5fde7656d34ade85cbe0917dee0",
+      "checks": {
+        "all_verified": true,
+        "cancellations": true,
+        "contract": true,
+        "drain": true,
+        "durable_actions": true,
+        "faster_match": true,
+        "identical_results": true,
+        "latency": true,
+        "match_latency": true,
+        "palw": true,
+        "resources": true,
+        "trades": true
+      },
+      "contract": "continuous",
+      "fixture_sha256": "d56eb4fbbcb24659c0f1e6fa70ff8f85ac2a99b836202bedb6979ed46c1f09e7",
+      "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "scope": "component measurements only",
+      "source": "d9401c061a00abb165829a29182e89ad79be8f3f"
+    },
+    "listing": {
+      "arms": [
+        {
+          "admit_ns": null,
+          "arm": "solo",
+          "backlog": 0,
+          "cancel_ns": null,
+          "cancelled": 0,
+          "clob_ns": null,
+          "close_ns": null,
+          "contract": "listing",
+          "cpu_s": 8.047877,
+          "db_ns": null,
+          "durable_actions": 0,
+          "exit": 0,
+          "hits": 0,
+          "issued_actions": 0,
+          "late": 0,
+          "max_bytes": 0,
+          "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "peak_burst_backlog": 0,
+          "rates": {
+            "auction_filled_orders_s": 0.0,
+            "cancel_attempts_s": 0.0,
+            "continuous_matches_s": null,
+            "durable_batches_s": 0.0,
+            "order_attempts_s": 0.0,
+            "successful_cancels_s": 0.0
+          },
+          "rss_bytes": 71122944,
+          "seconds": 8.010188625,
+          "tokens": 27702,
+          "tokens_s": 3458.345526788391,
+          "total_bytes": 0,
+          "trades": 0,
+          "verified": 0,
+          "wall_s": 8.079258874990046
+        },
+        {
+          "admit_ns": [
+            265583,
+            270000
+          ],
+          "arm": "reference",
+          "backlog": 0,
+          "cancel_ns": [
+            266584,
+            273125
+          ],
+          "cancelled": 1920,
+          "clob_ns": null,
+          "close_ns": [
+            172625,
+            187000
+          ],
+          "contract": "listing",
+          "cpu_s": 5.102614,
+          "db_ns": [
+            204042,
+            353750
+          ],
+          "durable_actions": 9600,
+          "exit": 0,
+          "hits": 0,
+          "issued_actions": 9600,
+          "late": 0,
+          "max_bytes": 12147,
+          "output": "14ad0dd64ed99ac18aaa7cdd23755911a588c0234572242423b33a03a7a4a708c26a4ec608ac5a6d8b11f71dc24b236422fdf544d37f6441f9eb6396b0f64095",
+          "peak_burst_backlog": 112,
+          "rates": {
+            "auction_filled_orders_s": 1142.6035449149522,
+            "cancel_attempts_s": 759.888744799691,
+            "continuous_matches_s": null,
+            "durable_batches_s": 47.49304654998069,
+            "order_attempts_s": 3039.554979198764,
+            "successful_cancels_s": 759.888744799691
+          },
+          "rss_bytes": 74301440,
+          "seconds": 2.5266856669999997,
+          "tokens": 8558,
+          "tokens_s": 3387.0457697894562,
+          "total_bytes": 827252,
+          "trades": 0,
+          "verified": 19200,
+          "wall_s": 2.6059387498535216
+        },
+        {
+          "admit_ns": [
+            136833,
+            141334
+          ],
+          "arm": "fast",
+          "backlog": 0,
+          "cancel_ns": [
+            136750,
+            139792
+          ],
+          "cancelled": 1920,
+          "clob_ns": null,
+          "close_ns": [
+            54125,
+            73250
+          ],
+          "contract": "listing",
+          "cpu_s": 2.650567,
+          "db_ns": [
+            195000,
+            258417
+          ],
+          "durable_actions": 9600,
+          "exit": 0,
+          "hits": 9600,
+          "issued_actions": 9600,
+          "late": 0,
+          "max_bytes": 12147,
+          "output": "14ad0dd64ed99ac18aaa7cdd23755911a588c0234572242423b33a03a7a4a708c26a4ec608ac5a6d8b11f71dc24b236422fdf544d37f6441f9eb6396b0f64095",
+          "peak_burst_backlog": 112,
+          "rates": {
+            "auction_filled_orders_s": 2223.2126971482858,
+            "cancel_attempts_s": 1478.5481047886071,
+            "continuous_matches_s": null,
+            "durable_batches_s": 92.40925654928795,
+            "order_attempts_s": 5914.1924191544285,
+            "successful_cancels_s": 1478.5481047886071
+          },
+          "rss_bytes": 76824576,
+          "seconds": 1.298571209,
+          "tokens": 4400,
+          "tokens_s": 3388.3394068072243,
+          "total_bytes": 827252,
+          "trades": 0,
+          "verified": 9600,
+          "wall_s": 1.3659382089972496
+        }
+      ],
+      "binary_sha256": "e94fd1b8602c82f521cf4dd0690288930b5ca5fde7656d34ade85cbe0917dee0",
+      "checks": {
+        "all_verified": true,
+        "cancellations": true,
+        "contract": true,
+        "drain": true,
+        "durable_actions": true,
+        "faster_close": true,
+        "identical_results": true,
+        "latency": true,
+        "palw": true,
+        "resources": true
+      },
+      "contract": "listing",
+      "fixture_sha256": "51e4e834c93aae1e7e11bbe9bcfd2f85b89c80cdf8d8488f6fa5b7a7796662f3",
+      "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+      "scope": "component measurements only",
+      "source": "d9401c061a00abb165829a29182e89ad79be8f3f"
+    }
+  },
+  "explicitFixtureTests": [
+    "palw_bond_budget_v1::first_lead::t12::tests::first_lead_t12_actual_profile_roundtrip",
+    "palw_model_market_v1::moe3::auction::load::compare_market_load",
+    "palw_model_market_v1::moe3::auction::load::prepare_market_load",
+    "palw_state_v2::tests::first_lead_capture::first_lead_t12_selected_parent_budget_fold",
+    "palw_state_v2::tests::first_lead_capture::first_lead_t12_selected_parent_ordinary_only",
+    "palw_tb1::mad2_profile::t12::tests::autonomous_t12_pins_existing_ledger_without_genesis_activation"
+  ],
+  "extraPassed": 458,
+  "features": [
+    "default",
+    "evm",
+    "pq-only"
+  ],
+  "filteredOut": 6632,
+  "integratedSource": "63a63e777ca6a25607a5ab3e552bbc2412a5b7aa",
+  "priorPassed": 52,
+  "profiles": {
+    "T12_FIRST_PARENT": "6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148",
+    "T12_FIRST_PROFILE": "86eac052bef657014ced0974587d170882a85a680e34c6025ed4561831dcbcb0",
+    "T12_PRIOR_PROFILE": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed"
+  },
+  "scope": "Public-profile local core tests and component loads only. Report source denotes harness checkout. No live deployment or end-to-end latency.",
+  "sha256": {
+    "auth.log": "708c0bfa9e1790eef96807daccf6af264e1bf9750cef4b7fb8f61525245541f3",
+    "broader.log": "75edf76f55d536186fc1ce227f268239d4e8f7d46b3f16b8fe6314663bb7fcc6",
+    "check.log": "962c806c7502e0e23be1ea489fb332ad488299e54d959df1682e738f25e07816",
+    "selected.log": "f4d77c8bab88b55e1653fbf2871a51f3409d8359cc8e451d7ee309dc9b44a9c2"
+  },
+  "stillIgnored": [
+    "palw_state_v2::moe3_migration::tests::testnet12_existing_qwen_and_base_migration_journal",
+    "palw_tb1::mad2_profile::t12::tests::autonomous_t12_selected_preflight"
+  ]
+}

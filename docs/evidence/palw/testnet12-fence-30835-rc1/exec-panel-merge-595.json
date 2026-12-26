@@ -1,0 +1,107 @@
+{
+  "candidateChange": "7ee46d495e9809c5f538d54e75d7abd983cbef6c",
+  "checks": {
+    "failed": 0,
+    "logSha256": "d2c5d3828d7a52330ea502c2f1fdd6b4bfdbc38b0af8c11dd74a539e0d65ce86",
+    "metadataSha256": "5d940d9af607d52f2d2c41c687ea88bb6c95b467b660968d16d400b1846f6239",
+    "passed": 19,
+    "scope": "View, signing journal, miner reservations, extracted PANEL helpers and synthetic timing test. Full CLI suite not run on this revision.",
+    "tests": [
+      "operator_watch_limit_never_extends_the_selected_panel_contract",
+      "candidate_view::tests::same_sink_merge_wakes_both_watchers_but_parent_reordering_does_not",
+      "panel_checks_the_actual_merge_clock_before_signing_funding_or_retry",
+      "candidate_view::tests::candidate_requires_the_selected_tip_exact_parents_and_virtual_clock",
+      "candidate_view::tests::exact_exec_close_may_arrive_at_the_same_tip_but_the_candidate_must_survive_review",
+      "public_clocks_synthetic_signed_close",
+      "signing_journal::tests::completed_packet_publish_after_crash_preserves_every_byte_and_never_overwrites",
+      "signing_journal::tests::preflight_is_read_only_and_an_ambiguous_parallel_stage_blocks_before_calling_signers",
+      "signing_journal::tests::retained_grant_with_missing_scope_cannot_become_a_fresh_journal",
+      "stale_panel_template_after_same_sink_merge_requires_a_retry",
+      "signing_journal::tests::crash_after_intent_never_authorizes_another_signature",
+      "miner_signing::tests::ambiguous_or_missing_miner_records_do_not_authorize_signing",
+      "signing_journal::tests::missing_or_corrupted_completion_cannot_be_replaced",
+      "signing_journal::tests::crash_after_completed_stage_restores_identical_bytes_without_fresh_token",
+      "signing_journal::tests::restart_cannot_change_scope_parent_expiry_key_fee_or_payload",
+      "signing_journal::tests::another_stage_can_start_only_after_its_own_unspent_intent_is_created",
+      "miner_signing::tests::completed_reservation_identifies_its_original_parent_on_restart",
+      "miner_signing::tests::miner_packet_survives_payee_failure_only_for_that_parent",
+      "signing_journal::tests::stage_bounds_and_lost_intent_preserve_the_reservation"
+    ]
+  },
+  "deployed": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "candidate": {
+      "blue": 131276,
+      "daa": 32249,
+      "palwStateRoot": "547e6249ff68583f11bf9074d3da490f868d7c53c560c467bd7a4f6f1259c87087ec6f0d130216078e62ea1add849d84fdfe25fc88a24c8e16045c66a859224f",
+      "parents": [
+        "2d2fae03f5f59d538badcd8c21b5c48b9b185c0112ff97de6d30c3fd07f9020ec517acb660298ab7193153ccae08a08b7051ffcae12dbddeea53ec6306ff1f32"
+      ]
+    },
+    "matched": "Selected state, post-state root and two synchronized templates per peer, bracketing the model and asset reads. Only the projected template fields were replayed.",
+    "measuredAtJST": "2026-12-19T08:47:16.749684",
+    "peers": 4,
+    "selected": {
+      "block": "2d2fae03f5f59d538badcd8c21b5c48b9b185c0112ff97de6d30c3fd07f9020ec517acb660298ab7193153ccae08a08b7051ffcae12dbddeea53ec6306ff1f32",
+      "blue": 131275,
+      "daa": 32248,
+      "virtualDaa": 32249
+    },
+    "snapshot": {
+      "assetsSha256": "ee3b6a49a92708072e3d084390bd5b152bddf0e050e307c9beeb6d8a30bc7b86",
+      "authorized": 0,
+      "committee": false,
+      "models": 7,
+      "viewSha256": "42d2a229003ba891ba939fe767fb78221e7c9f6d21d473ea4f4d5490f952a193"
+    },
+    "sourceSha256": "d5088df049e2ea310fa16cc12e8ff65c2b217f23668075fc6027b734915bb440",
+    "templateSamplesEach": 2
+  },
+  "replay": {
+    "blueJumps": [
+      [
+        130976,
+        130978,
+        2
+      ],
+      [
+        130978,
+        130980,
+        2
+      ],
+      [
+        131035,
+        131037,
+        2
+      ],
+      [
+        131059,
+        131061,
+        2
+      ]
+    ],
+    "description": "269 historical headers matched across four archived peers. Recomputed all hashes. Simulated the virtual view from each child and required the recorded selected parent; previous virtual states were not sampled live.",
+    "edges": 268,
+    "flatDaa": 134,
+    "headerSource": "tb1-rc3-room-580.json",
+    "headers": 269,
+    "inputSha256": "e4629d74e7799febeb307789537401648dc00facc5207ab0af2b314acb69857d",
+    "matchingTemplateViews": 4,
+    "multipleParents": 6,
+    "mutationsRejected": [
+      "candidate.blue",
+      "candidate.daa",
+      "candidate.parents",
+      "divergingPeer",
+      "header.blueScore",
+      "header.daaScore",
+      "header.nonce",
+      "header.palwStateRoot",
+      "header.timestamp",
+      "selected"
+    ]
+  },
+  "replaySource": "2fa9abc8332c8ed1e5f780be0dc23d0d1021ed25",
+  "scope": "Mac CLI test-target metadata and focused module tests with cached dependencies. No Linux build, signature, submission, delivery or authorization. EXEC deadlines synthetic.",
+  "source": "892ae0b1a2338005971471784045de95520d7cee"
+}

@@ -23,6 +23,8 @@ class Bank:
         self.waiting = {}
         self.classes = Counter()
         self.limits = {}
+        self.refusals = Counter()
+        self.first_refusal = {}
 
     def refusal(self, row):
         # Same locked snapshot as MemoryBudget::charge_observed. No charge
@@ -66,6 +68,20 @@ class Bank:
         flag(b"min_live", live == minimum)
         require(row.get(b"kind") == (b"local" if n(b"bytes") > minimum else b"external"), "incorrect refusal kind")
 
+        # Count one decision even when multiple local ceilings tie. External
+        # vetoes occurred after local admission and have no local cause.
+        reason = "external"
+        if row[b"kind"] == b"local":
+            reason = "+".join(name for name, value in (("total", total), ("class", left), ("live", live))
+                              if value == minimum)
+        key = kind.decode() + ":" + reason
+        self.refusals[key] += 1
+        # Bank sequence, not log write order, determines the first refusal.
+        if key not in self.first_refusal:
+            self.first_refusal[key] = dict(seq=self.seq, requestedBytes=n(b"bytes"), localAvailableBytes=minimum,
+                                           pendingBytes=self.pending, hostBytes=reading(b"host_bytes"),
+                                           cgroupBytes=reading(b"cgroup_bytes"))
+
     def record(self, row, charged=0, promised=0, kind=None):
         seq = number(row.get(b"seq", b""))
         require(seq > self.seq and seq not in self.waiting, "duplicate bank sequence")
@@ -90,8 +106,8 @@ class Bank:
         require(len(self.waiting) < 4096, "bank sequence gap or excessive reordering")
 
 
-def inspect(lines):
-    return _inspect(lines, loopback=False)
+def inspect(lines, *, refusals=False):
+    return _inspect(lines, loopback=False, refusals=refusals)
 
 
 def inspect_loopback_leases(lines):
@@ -99,7 +115,7 @@ def inspect_loopback_leases(lines):
     return _inspect(lines, loopback=True)
 
 
-def _inspect(lines, *, loopback):
+def _inspect(lines, *, loopback, refusals=False):
     # Cache allocations are not traced. Different leases can log out of bank
     # sequence order after dropping the usage lock. Track ownership by id.
     active, seen, latest = {}, set(), {}
@@ -205,12 +221,16 @@ def _inspect(lines, *, loopback):
     if loopback:
         return dict(scope="synthetic-loopback-leases", leases=len(seen), chargedBytes=charged["Transport"],
                     returnedBytes=returned["Transport"], lastReleaseSeqReservedPending=releases, logSha256=digest.hexdigest())
-    return dict(scope="observed-leases-only", observedLeasesReleased=True, leases=len(seen),
+    result = dict(scope="observed-leases-only", observedLeasesReleased=True, leases=len(seen),
                 events=counts, chargedBytes=charged, returnedBytes=returned, logBytes=size, shutdownOffset=shutdown,
                 logSha256=digest.hexdigest(), lastReleaseSeqReservedPending=releases)
+    if refusals:
+        result["refusalsByBank"] = {str(key): dict(bank.refusals) for key, bank in banks.items()}
+        result["firstRefusalByBank"] = {str(key): bank.first_refusal for key, bank in banks.items()}
+    return result
 
 
-def inspect_log(log):
+def inspect_log(log, *, refusals=False):
     exit_file = log.with_name(log.stem + "-exit.json")
     raw = exit_file.read_bytes()
     status = json.loads(raw)
@@ -219,7 +239,7 @@ def inspect_log(log):
             ("forced", "timedOut", "groupRemaining", "killWaitTimedOut")), "unclean shutdown")
     before = log.stat()
     with log.open("rb") as stream:
-        result = inspect(stream)
+        result = inspect(stream, refusals=refusals)
     after = log.stat()
     length = status["preStopLogBytes"]
     require(type(length) is int and 0 < length <= result["shutdownOffset"], "shutdown precedes stop request")
@@ -232,5 +252,7 @@ def inspect_log(log):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+")
-    for path in parser.parse_args().logs:
-        print(json.dumps(inspect_log(path)), flush=True)
+    parser.add_argument("--refusals", action="store_true", help="include verified rejection counts by bank and limiting resource")
+    args = parser.parse_args()
+    for path in args.logs:
+        print(json.dumps(inspect_log(path, refusals=args.refusals)), flush=True)

@@ -83,9 +83,18 @@ impl Write for TimedStream {
 // A single authorized frame, including its existing tag. Partial writes
 // continue on the same TimedStream and never renew the handshake deadline.
 pub(super) fn write_frame<const N: usize>(out: &mut impl Write, parts: [&[u8]; N]) -> io::Result<()> {
+    write_checked_frame(out, parts, || Ok(()))
+}
+
+// The connection or a short write may have consumed the last eligible
+// clock edge. Never restart the frame or renew the socket deadline.
+pub(super) fn write_checked_frame<const N: usize>(
+    out: &mut impl Write, parts: [&[u8]; N], check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut slices = parts.map(IoSlice::new);
     let mut rest = &mut slices[..];
     while rest.iter().any(|part| !part.is_empty()) {
+        check()?;
         match out.write_vectored(rest) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => IoSlice::advance_slices(&mut rest, n),
@@ -272,6 +281,29 @@ mod frame_tests {
             result.unwrap();
             assert_eq!(sink.bytes, expected);
             assert_eq!(sink.calls, expected.len().div_ceil(limit) + usize::from(limit == 3));
+        }
+    }
+
+    #[test]
+    fn relay_checks_the_view_after_connect_and_each_partial_write() {
+        struct Short(Vec<u8>);
+        impl Write for Short {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(&bytes[..bytes.len().min(2)]);
+                Ok(bytes.len().min(2))
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        for allowed in [0, 1] {
+            let writes = std::cell::Cell::new(0);
+            let mut out = Short(Vec::new());
+            let err = write_checked_frame(&mut out, [b"SRP1".as_slice(), b"body"], || {
+                if writes.get() == allowed { return Err(io::ErrorKind::WouldBlock.into()); }
+                writes.set(writes.get() + 1);
+                Ok(())
+            }).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(out.0, &b"SRP1"[..allowed * 2]);
         }
     }
 

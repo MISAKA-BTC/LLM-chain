@@ -12,6 +12,19 @@ from testnet12_migration_copy import prepare
 
 
 class OfflineMigration(unittest.TestCase):
+    def test_virtual_reward_boundary(self):
+        a, b = "ab"*64, "cd"*64
+        tip = dict(block=a, daa=31562)
+        dag = dict(sink=a, virtualDaaScore=31562, virtualParentHashes=[b, a])
+        point = migration.evaluation_point(dag, tip)
+        self.assertEqual(point, dict(parents=[a, b], virtualDaa=31562, nextDaa=31563))
+        self.assertEqual(migration.evaluation_point(dict(dag, virtualParentHashes=[a, b]), tip), point)
+        self.assertEqual(migration.evaluation_point(dict(dag, virtualDaaScore=31565), tip)["nextDaa"], 31565)
+        self.assertEqual(migration.evaluation_point(dag, dict(tip, daa=2**64-1))["nextDaa"], 2**64-1)
+        for change in (dict(virtualDaaScore=True), dict(virtualDaaScore=2**64), dict(sink=b),
+                       dict(virtualParentHashes=[a,a]), dict(virtualParentHashes=[b]), dict(virtualParentHashes=[])):
+            self.assertRaises(ValueError, migration.evaluation_point, dag | change, tip)
+
     def test_snapshot_rejects_stale_and_nonconserving_reads_even_without_next_daa(self):
         from unittest.mock import Mock
         native = dict(available=True, tipDaa=42, nextDaa=43, liveRows=1, latchedRows=0, reporterPendingRows=0,
@@ -24,10 +37,14 @@ class OfflineMigration(unittest.TestCase):
         settlement = dict(available=True, sinkDaa=42, daaScore=0, safeFrontierDaa=18, safeFrontierBlueScore=98,
                           settled=True, depth=0, depthIsLowerBound=True, pendingAnchors=2, uncertifiedFinalAnchors=1)
 
-        def read(amounts, frontier, **extra):
+        def read(amounts, frontier, *, pin=None, **extra):
             rpc = Mock()
             rpc.call.side_effect = [dict(vesting, native=native | amounts, **extra), settlement | frontier]
-            return migration.economic_snapshot(rpc, {"daa": 42, "block": "cd"*64})
+            return migration.economic_snapshot(rpc, {"daa": 42, "block": "cd"*64}, expected_post_root=pin)
+
+        self.assertEqual(read({}, {}, pin="ab"*64), read({}, {}))
+        with self.assertRaisesRegex(ValueError, "stopped post-state"):
+            read({}, {}, pin="ab"*64, stateRoot="ac"*64)
 
         self.assertEqual(read({}, {})["amounts"]["liveSompi"], "4")
         # The empty filter queries all rows even though the page limit is one.
@@ -118,6 +135,15 @@ class OfflineMigration(unittest.TestCase):
             path.write_text(json.dumps(cfg))
             with patch.object(migration, "backup_manifest_sha", return_value="a"*64):
                 self.assertEqual(migration.archive_inputs(path, output)["checkpoint"], pin)
+                self.assertEqual(migration.archive_inputs(path, output, first_daa=3)["leadHistoryFirstDaa"], 3)
+                path.write_text(json.dumps(dict(cfg, leadHistoryThroughBlock=pin["block"])))
+                with self.assertRaisesRegex(ValueError, "requires Lead history"):
+                    migration.archive_inputs(path, output)
+                self.assertEqual(migration.archive_inputs(path, output, first_daa=3)["leadHistoryThroughBlock"], pin["block"])
+                path.write_text(json.dumps(cfg))
+                for first in (True, 0, -1, 4):
+                    with self.assertRaisesRegex(ValueError, "Lead history start"):
+                        migration.archive_inputs(path, output, first_daa=first)
                 (root / "pin").write_text(json.dumps(dict(pin, daa=True)))
                 with self.assertRaisesRegex(ValueError, "changed archival input"):
                     migration.archive_inputs(path, output)
@@ -125,6 +151,195 @@ class OfflineMigration(unittest.TestCase):
                 path.write_text(json.dumps(cfg))
                 with self.assertRaisesRegex(ValueError, "invalid pinned scores"):
                     migration.archive_inputs(path, output)
+
+    @staticmethod
+    def lead_report():
+        pin = dict(genesis="a"*128, params="b"*64, schedule="c"*64, block="d"*128, parent="e"*128, blue=100,
+                   daa=120, utxoCommitment="f"*128, vestingStateRoot="1"*128, parentStateRoot="2"*128)
+        earliest = dict(claim="3"*128, **{"class": "4"*128}, acceptedBlock="5"*128, carryingBlock="6"*128,
+                        daa=112, blue=95, epoch=4, dedicatedDebit=False, reservedBlockUnits=1, reservedRewardSompi=320084650080)
+        rows = [dict(model="7"*128, counts=dict(attempts=1, mergedAttempts=1, riders=0, earliestAttempt=earliest)),
+                dict(model="8"*128, counts=dict(attempts=0, mergedAttempts=0, riders=1, earliestAttempt=None))]
+        report = dict(pin, scope="selected_lead_history_only", activationAllowed=False, ledgerWrites=False,
+                      historyDigest="9"*128, firstDaa=110, priorBlock="a1"*64, priorDaa=108, checkedBlocks=8,
+                      models=rows, unattributedAttempts=2, unattributed=dict(missingBudget=1, attempts=0, riders=1))
+        del report["parent"]
+        del report["parentStateRoot"]
+        return pin, report
+
+    def test_lead_history_needs_pinned_interval_and_consistent_attempts(self):
+        pin, report = self.lead_report()
+        migration.check_lead_history(report, pin, 110)
+        migration.check_lead_history(dict(report, firstDaa=120, checkedBlocks=1, priorBlock=pin["parent"],
+                                          models=[]), pin, 120)
+        row = report["models"][0]
+        for change in (dict(scope="recorded_market_liabilities_only"), dict(activationAllowed=True), dict(ledgerWrites=0),
+                       dict(firstDaa=109), dict(priorDaa=110), dict(priorBlock=pin["block"]), dict(checkedBlocks=0),
+                       dict(checkedBlocks=1), dict(checkedBlocks=True), dict(historyDigest="f"*64), dict(daa=120.0),
+                       dict(utxoCommitment="b"*128), dict(vestingStateRoot="9"*128), dict(unattributedAttempts=False),
+                       dict(unattributedAttempts=-1), dict(unattributedAttempts=0), dict(unattributed={}), dict(models={}), dict(models=[row, row])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                migration.check_lead_history(report | change, pin, 110)
+        for change in (dict(attempts=True), dict(riders=-1), dict(mergedAttempts=2), dict(earliestAttempt=None),
+                       dict(earliestAttempt=dict(row["counts"]["earliestAttempt"], daa=109))):
+            invalid = dict(row, counts=row["counts"] | change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                migration.check_lead_history(dict(report, models=[invalid]), pin, 110)
+
+    def test_history_keeps_dedicated_debits_out_of_ordinary_epochs(self):
+        pin, report = self.lead_report()
+        counts = report["models"][0]["counts"]
+        first = counts["earliestAttempt"]
+        first.update(epoch=None, dedicatedDebit=True)
+        migration.check_lead_history(report, pin, 110)
+        for change in (dict(epoch=2**64-1), dict(epoch=0), dict(dedicatedDebit=False), dict(dedicatedDebit=1),
+                       dict(carryingBlock=first["acceptedBlock"]), dict(acceptedBlock=report["priorBlock"]),
+                       dict(acceptedBlock=pin["block"]), dict(blue=pin["blue"]),
+                       dict(acceptedBlock=pin["block"], blue=pin["blue"])):
+            counts["earliestAttempt"] = first | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                migration.check_lead_history(report, pin, 110)
+
+    def test_prefix_refuses_different_branch_missing_writes_or_mixed_anchor(self):
+        pin, history = self.lead_report()
+        history["execBudget"] = dict(checkedBlocks=8, writes=0, owners=[])
+        shared = dict(history, commonPrefix=dict(pin=pin, history=history))
+        migration.check_common_history(shared, pin, 110, pin["block"])
+        for through, value in ((None, shared), (pin["parent"], shared), (pin["block"], history),
+                               (pin["block"], dict(shared, historyDigest="f"*128)),
+                               (pin["block"], dict(shared, commonPrefix=dict(pin=dict(pin, daa=True), history=history)))):
+            with self.subTest(through=through), self.assertRaises(ValueError):
+                migration.check_common_history(value, pin, 110, through)
+
+    def test_shared_cut_keeps_owner_and_event_identity_across_same_daa_child(self):
+        from copy import deepcopy
+        anchor, part = self.lead_report()
+        tip = dict(anchor, block="12"*64, parent=anchor["block"], blue=101,
+                   parentStateRoot=anchor["vestingStateRoot"], vestingStateRoot="ab"*64)
+        event = dict(block=anchor["block"], daa=120, blue=100, reservation="31"*64, fundingTransaction="32"*64,
+                     fundingIndex=1, origin="moe2Exec", acceptedDaa=120, expiresAt=130, oldRewardSompi=None, newRewardSompi=7)
+        counts = dict(reservations=1, offers=0, handoffs=0, updates=0, deletions=0, rewardReductions=0,
+                      windowReleases=0, closes=0, consumptions=0, earliestWrite=event)
+        part["execBudget"] = dict(checkedBlocks=8, writes=1, owners=[dict(model="7"*128, counts=counts)])
+        part["models"][0]["counts"]["classMismatches"] = 1
+        full = dict(deepcopy(part), block=tip["block"], blue=101, checkedBlocks=9,
+                    vestingStateRoot=tip["vestingStateRoot"], commonPrefix=dict(pin=anchor, history=part))
+        full["execBudget"].update(checkedBlocks=9, writes=2)
+        full["execBudget"]["owners"][0]["counts"]["deletions"] = 1
+        migration.check_common_history(full, tip, 110, anchor["block"])
+        with self.assertRaisesRegex(ValueError, "direct child"):
+            migration.check_common_history(full, dict(tip, parentStateRoot="13"*64), 110, anchor["block"])
+        for edit in (
+            lambda r: r["models"].pop(),
+            lambda r: r["models"][0]["counts"].update(classMismatches=0),
+            lambda r: r["models"][0]["counts"]["earliestAttempt"].update(claim="a"*128),
+            lambda r: r["execBudget"]["owners"][0].update(model="8"*128),
+            lambda r: r["execBudget"]["owners"][0]["counts"]["earliestWrite"].update(fundingIndex=2),
+            lambda r: r["unattributed"].update(attempts=1, riders=0),
+        ):
+            changed = deepcopy(full)
+            edit(changed)
+            migration.check_lead_history(changed, tip, 110)
+            with self.assertRaises(ValueError):
+                migration.check_common_history(changed, tip, 110, anchor["block"])
+
+    def test_archive_overlay_dispatch_preserves_source_and_separates_receipts(self):
+        from unittest.mock import Mock, patch
+        pin, history = self.lead_report()
+        market = dict(pin, scope="recorded_market_liabilities_only", activationAllowed=False, reconciliation="c"*128,
+                      openOrders=0, unpaidRefunds=0, unpaidSales=0, unsettledLegs=0)
+        history["execBudget"] = dict(checkedBlocks=history["checkedBlocks"], writes=0, owners=[])
+        shared = dict(history, commonPrefix=dict(pin=pin, history=history))
+        for first, report, valid in ((110, history, True), (110, shared, True), (110, market, False),
+                                     (None, market, True), (None, history, False)):
+            with self.subTest(first=first, scope=report["scope"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                run, backup = root / "run", root / "backup"
+                run.mkdir()
+                backup.mkdir()
+                (backup / "files.json").write_text("{}")
+                cfg = dict(backup=str(backup), backupManifestSha256=migration.sha(backup / "files.json"),
+                           checkpoint=pin, minimumFreeBytes=0)
+                for key in ("binary", "pin", "profile"):
+                    path = root / key
+                    path.write_text(json.dumps(pin if key == "pin" else {}))
+                    cfg[key], cfg[key+"Sha256"] = str(path), migration.sha(path)
+                if first is not None:
+                    cfg["leadHistoryFirstDaa"] = first
+                if "commonPrefix" in report:
+                    cfg["leadHistoryThroughBlock"] = pin["block"]
+                app = run / "archive/app"
+
+                def fake_tool(args, **kwargs):
+                    flags = ["--lead-history", "110"] if first is not None else []
+                    if "commonPrefix" in report:
+                        flags += ["--through", pin["block"]]
+                    self.assertEqual(args, [cfg["binary"], *flags, app / migration.DATA_DIRECTORY, cfg["profile"], cfg["pin"]])
+                    self.assertEqual(kwargs["cwd"], run / "archive")
+                    kwargs["stdout"].write(json.dumps(report).encode())
+                    return Mock(returncode=0)
+
+                with (patch.object(migration, "prepare_process_limits"),
+                      patch.object(migration, "isolated", return_value={"backupReadOnly": True}) as isolate,
+                      patch.object(migration, "overlay_copy", return_value=(app, dict(bytes=100, files=2))) as overlay,
+                      patch.object(migration, "verify_tree", return_value=100) as verify,
+                      patch.object(migration.subprocess, "run", side_effect=fake_tool)):
+                    if valid:
+                        migration.archive_in_namespace(cfg, run, 10, "a"*64)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "scope or anchor"):
+                            migration.archive_in_namespace(cfg, run, 10, "a"*64)
+                isolate.assert_called_once_with(10, backup)
+                overlay.assert_called_once_with(run / "archive", cfg)
+                verify.assert_called_once_with(backup / "datadir", {})
+                self.assertTrue(migration.read(run / "preserved.json")["namespace"]["backupReadOnly"])
+                self.assertEqual((run / "receipt.json").exists(), valid)
+                if valid:
+                    receipt = migration.read(run / "receipt.json")
+                    name = "lead-history" if first is not None else "market"
+                    self.assertEqual(receipt["reportSha256"], migration.sha(run / f"{name}.json"))
+                    self.assertFalse(receipt["activationAllowed"])
+                    if first is not None:
+                        self.assertFalse((run / "market.json").exists())
+                        self.assertEqual(receipt["historyDigest"], history["historyDigest"])
+                        self.assertEqual(receipt.get("leadHistoryThroughBlock"), cfg.get("leadHistoryThroughBlock"))
+                        self.assertEqual(receipt["unattributedAttempts"], 2)
+                        self.assertIs(receipt["ledgerWrites"], False)
+                    else:
+                        self.assertEqual(receipt["schema"], "misaka.recorded-market-audit/v1")
+                        self.assertIs(receipt["marketSettlementVerified"], False)
+
+    def test_lead_history_preflight_and_private_child_require_explicit_mode(self):
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root / "input.json"
+            path.write_text("{}")
+            pin, _ = self.lead_report()
+            argv = ["audit", "--input", str(path), "--output-parent", str(root), "--lead-history", "110"]
+            with (patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"),
+                  patch.object(migration.os, "uname", return_value=Mock(machine="x86_64")),
+                  patch.object(migration.os, "umask"), patch.object(migration.signal, "signal"),
+                  patch.object(migration, "archive_inputs", return_value=dict(checkpoint=pin, backup="backup")) as inputs,
+                  patch.object(migration, "check_space"), patch.object(migration, "tool", return_value="unshare"),
+                  patch.object(migration.subprocess, "Popen") as launch, patch("builtins.print") as output):
+                migration.main()
+                launch.assert_not_called()
+                inputs.assert_called_once_with(path, root, first_daa=110)
+                self.assertEqual(json.loads(output.call_args.args[0])["firstDaa"], 110)
+                argv.append("--execute")
+                launch.return_value.wait.return_value = 1
+                with self.assertRaisesRegex(SystemExit, "verification failed"):
+                    migration.main()
+                command = launch.call_args.args[0]
+                self.assertEqual(command[-2:], ["--lead-history", "110"])
+                self.assertIn("--net", command)
+                self.assertIn("--mount", command)
+                self.assertNotIn("--market-archive", command)
+                argv.append("--market-archive")
+                with patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                    migration.main()
+                launch.assert_called_once()
 
     def test_failed_archive_preserves_source_record_without_receipt(self):
         from unittest.mock import Mock, patch
@@ -269,7 +484,7 @@ class OfflineMigration(unittest.TestCase):
                 if tag != "legacy-recovery":
                     self.assertFalse((work / "recovery").exists())
                 current.write_bytes(node.encode())
-                return dict(economicSnapshot={}, obligations={}, parentCarriage={}, checkpoint=config["checkpoint"])
+                return dict(evaluationPoint={}, economicSnapshot={}, obligations={}, parentCarriage={}, checkpoint=config["checkpoint"])
 
             with (patch.object(migration, "prepare_process_limits"), patch.object(migration, "isolated", return_value={}),
                   patch.object(migration, "helpers", return_value=(prepare, None, None)),

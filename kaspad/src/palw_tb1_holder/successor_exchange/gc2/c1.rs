@@ -152,7 +152,8 @@ impl Worker {
         if !found {
             return Err(unavailable("P2 positive ballot has no paid selected replay assignment"));
         }
-        handover_votes::current(native, view.0, view.1)
+        handover_votes::current(native, view.0, view.1)?;
+        stream.write_all(&[super::super::super::gateway_delivery::RETAINED])
     }
     pub(super) fn poll_c1(&mut self, native: &dyn ConsensusApi, view: View, root: &Path, settings: &Settings) -> io::Result<()> {
         let Some(params) = self.c1_params.as_ref() else { return Ok(()) };

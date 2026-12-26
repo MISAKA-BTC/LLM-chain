@@ -1,0 +1,533 @@
+{
+  "sourceBase": "e7ada10585",
+  "design": "cfaf249d5d",
+  "network": "testnet-12",
+  "profile": "RC3",
+  "predecessorKeysMatched": 4,
+  "successorKeysMatched": 4,
+  "holderDirections": {
+    "before": 9,
+    "after": 12,
+    "total": 12
+  },
+  "signedActions": {
+    "confirmedOn": 4,
+    "observationDaa": 32754,
+    "acceptingDaa": 32521,
+    "assignment": "pending",
+    "resubmitted": false
+  },
+  "serviceDaa": 368,
+  "finalWidth": 16,
+  "localPackets": true,
+  "successorPublicationLead": "firstCandidateOnly",
+  "samples": [
+    {
+      "name": "early",
+      "firstDaa": 32444,
+      "lastDaa": 32523,
+      "sourceSha256": "de53fd074e71ca6774b2909701147ef9789dc6c51cadbea884e5571852667010",
+      "origins": 157,
+      "fixed": [
+        {
+          "entering": 157,
+          "outcomes": {
+            "missingCutByServiceEnd": 75,
+            "lateFinal": 6,
+            "occupiedExecClose": 17,
+            "timingAndSlots": 49,
+            "occupiedRecovery": 10
+          },
+          "continuing": 49
+        },
+        {
+          "entering": 49,
+          "outcomes": {
+            "missingCutByServiceEnd": 28,
+            "timingAndSlots": 16,
+            "occupiedExecClose": 5
+          },
+          "continuing": 16
+        },
+        {
+          "entering": 16,
+          "outcomes": {
+            "timingAndSlots": 9,
+            "missingCutByServiceEnd": 5,
+            "occupiedExecClose": 2
+          },
+          "continuing": 9
+        },
+        {
+          "entering": 9,
+          "outcomes": {
+            "timingAndSlots": 3,
+            "occupiedExecClose": 2,
+            "missingCutByServiceEnd": 4
+          },
+          "continuing": 3
+        }
+      ],
+      "reanchored": {
+        "96": [
+          49,
+          0,
+          0,
+          0
+        ],
+        "100": [
+          49,
+          0,
+          0,
+          0
+        ],
+        "104": [
+          49,
+          0,
+          0,
+          0
+        ],
+        "108": [
+          49,
+          13,
+          2,
+          0
+        ],
+        "112": [
+          49,
+          21,
+          5,
+          1
+        ],
+        "116": [
+          49,
+          7,
+          1,
+          0
+        ],
+        "120": [
+          49,
+          0,
+          0,
+          0
+        ]
+      },
+      "sensitivity": {
+        "392": {
+          "100": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "116": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "394": {
+          "100": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "116": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "396": {
+          "100": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "116": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "398": {
+          "100": [
+            12,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            12,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            12,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            12,
+            0,
+            0,
+            0
+          ],
+          "116": [
+            12,
+            5,
+            3,
+            1
+          ]
+        },
+        "400": {
+          "100": [
+            26,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            26,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            26,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            26,
+            5,
+            1,
+            0
+          ],
+          "116": [
+            26,
+            12,
+            7,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "name": "late",
+      "firstDaa": 32523,
+      "lastDaa": 32754,
+      "sourceSha256": "13090e64e46f9f2fa33f0306e925df928cdf5137c8e220b12082e16ec7b66c4e",
+      "origins": 462,
+      "fixed": [
+        {
+          "entering": 462,
+          "outcomes": {
+            "lateClose": 340,
+            "missingCutByServiceEnd": 122
+          },
+          "continuing": 0
+        },
+        {
+          "entering": 0,
+          "outcomes": {},
+          "continuing": 0
+        },
+        {
+          "entering": 0,
+          "outcomes": {},
+          "continuing": 0
+        },
+        {
+          "entering": 0,
+          "outcomes": {},
+          "continuing": 0
+        }
+      ],
+      "reanchored": {
+        "96": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "100": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "104": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "108": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "112": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "116": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "120": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "sensitivity": {
+        "392": {
+          "100": [
+            14,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            14,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            14,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            14,
+            5,
+            0,
+            0
+          ],
+          "116": [
+            14,
+            5,
+            0,
+            0
+          ]
+        },
+        "394": {
+          "100": [
+            97,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            97,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            97,
+            0,
+            0,
+            0
+          ],
+          "112": [
+            97,
+            41,
+            6,
+            4
+          ],
+          "116": [
+            97,
+            61,
+            37,
+            22
+          ]
+        },
+        "396": {
+          "100": [
+            164,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            164,
+            0,
+            0,
+            0
+          ],
+          "108": [
+            164,
+            34,
+            1,
+            0
+          ],
+          "112": [
+            164,
+            100,
+            36,
+            16
+          ],
+          "116": [
+            164,
+            38,
+            2,
+            0
+          ]
+        },
+        "398": {
+          "100": [
+            200,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            200,
+            3,
+            0,
+            0
+          ],
+          "108": [
+            200,
+            87,
+            24,
+            6
+          ],
+          "112": [
+            200,
+            119,
+            62,
+            35
+          ],
+          "116": [
+            200,
+            0,
+            0,
+            0
+          ]
+        },
+        "400": {
+          "100": [
+            161,
+            0,
+            0,
+            0
+          ],
+          "104": [
+            161,
+            34,
+            2,
+            1
+          ],
+          "108": [
+            161,
+            94,
+            53,
+            27
+          ],
+          "112": [
+            161,
+            34,
+            6,
+            0
+          ],
+          "116": [
+            161,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "issuedRecovery": false,
+  "publicActivation": false,
+  "publicFourGenerationsVerified": false,
+  "startup": {
+    "peers": 4,
+    "tip": "46f5a6e0ccaa398451f8c7019dc775b8e0f7a2897c018a3b9d272f8923fcda4e8791cdc6c00059558b6adc78e982685fd8a64a7061bd9ed31a07100343c2ea10",
+    "daa": 32761,
+    "blue": 132315,
+    "candidateBlue": 132316,
+    "stage": "ReviewInitialRecovery",
+    "reason": "ExpiredUnusedBootstrap",
+    "submitted": false,
+    "seats": 24,
+    "feeChecks": 5,
+    "adopted": false
+  }
+}

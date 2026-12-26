@@ -861,20 +861,27 @@ impl PalwKernelRouteStateV1 {
             pending.checked_source(&receipt).map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?;
             Some(pending.claim())
         } else { None };
-        // Every issuance, including a pre-funding-binding award, consumes one attempt.
-        // An additional reverse pointer could make the same terminal receipt attest to two attempts.
-        let mut consumed_attempts = std::collections::BTreeSet::new();
+        // Only legacy awards consume the 32-byte index. GC2 consumes its full
+        // Original attempt instead, even when its container label matches an
+        // unrelated historical award. Track alias ownership by Claim.
+        let mut legacy_attempt_owners = std::collections::BTreeSet::new();
         for ((_, key), raw) in aux.range((TABLE, b"MOE3a".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3a")) {
             let owner: Hash64 = borsh::from_slice(raw)?;
-            if key.len() != 5 + 32 || !consumed_attempts.insert(owner) {
+            if key.len() != 5 + 32 || !legacy_attempt_owners.insert(owner) {
                 return Err(corrupt());
             }
         }
         for ((_, key), raw) in aux.range((TABLE, b"MOE3r".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3r")) {
             let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| corrupt())?);
-            if !consumed_attempts.remove(&claim) { return Err(corrupt()); }
+            // Funding-bound receipts are checked against their actual attempt
+            // below. Pre-binding receipts still require exactly one legacy row.
+            if !aux.contains_key(&(TABLE, row(b'U', claim.as_byte_slice())))
+                && (!legacy_attempt_owners.remove(&claim)
+                    || crate::palw_state_v2::gc2_original_receipt::read_source(self, claim)?.is_some()) {
+                return Err(corrupt());
+            }
             let receipt: AwardReceipt = borsh::from_slice(raw)?;
             receipt.check_conservation().map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
@@ -907,7 +914,6 @@ impl PalwKernelRouteStateV1 {
                 }
             }
         }
-        if !consumed_attempts.is_empty() { return Err(corrupt()); }
         for ((_, key), _) in aux.range((TABLE, b"MOE3L".to_vec())..)
             .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3L")) {
             if key.len() != 69 || !aux.contains_key(&(TABLE, row(b'r', &key[5..]))) {
@@ -995,7 +1001,8 @@ impl PalwKernelRouteStateV1 {
                         attempt:funding.attempt,reservation:receipt.reservation};
                     crate::palw_state_v2::gc2_original_receipt::consumption_matches_source(self,&source,reference,receipt.work)?
                 }
-                None=>aux.get(&(TABLE, attempt_key)).map(Vec::as_slice)==Some(claim.as_slice()),
+                None => legacy_attempt_owners.remove(&slot_owner)
+                    && aux.get(&(TABLE, attempt_key)).map(Vec::as_slice) == Some(claim.as_slice()),
             };
             if funding.output_value < actual_issued || funding.source_daa > receipt.deadline
                 || !owns_attempt
@@ -1003,6 +1010,8 @@ impl PalwKernelRouteStateV1 {
                 return Err(corrupt());
             }
         }
+        // An orphan or a second, legacy ownership row for a GC2 Claim.
+        if !legacy_attempt_owners.is_empty() { return Err(corrupt()); }
         if service_marker.is_some() != matched_service_marker || reserve_markers.iter().any(|(_, marker, matched)| marker.is_some() != *matched) {
             return Err(corrupt());
         }
@@ -3013,14 +3022,19 @@ mod case_alias_cache_tests {
         let now = 99;
         let capacity = 3;
         route.positive_gate_c_schedule_v2.extend([(b'A', now, assignment), (b'P', 100, other)]);
-        assert!(route.owns_open_assignment_draw_slot_v2(now, assignment));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now, other));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now + 1, assignment));
+        // RFC-0010: the schedule stores the inclusive last DAA. Callers
+        // pass the original exclusive deadline (the last DAA plus one).
+        let result_before_daa = now + 1;
+        assert!(route.owns_open_assignment_draw_slot_v2(result_before_daa, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa, other));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa - 1, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa + 1, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(0, assignment));
         assert_eq!(route.positive_draw_slots_v2(now, capacity), 2);
         assert_eq!(route.positive_draw_slots_v2(now + 1, capacity), 1);
 
         assert!(route.positive_gate_c_schedule_v2.remove(&(b'A', now, assignment)));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa, assignment));
         assert_eq!(route.positive_draw_slots_v2(now, capacity), 1);
         assert!(route.positive_gate_c_schedule_v2.insert((b'P', 110, subject)));
         assert!(route.owns_undrawn_p_slot_v2(110, subject));

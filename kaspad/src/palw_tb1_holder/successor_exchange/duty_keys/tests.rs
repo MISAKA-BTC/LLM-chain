@@ -137,3 +137,459 @@ fn original_v7_and_schedule_intents_are_disjoint_after_restart() {
     assert!(worker.reserve_intent(&Intent { assignment: h(9), ..original.clone() }, 19).is_err());
     assert!(worker.reserve_intent(&Intent { parent_authority: h(10), assignment: h(11), ..original }, 19).is_err());
 }
+
+fn ordinary_params() -> Params {
+    let overrides = serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../misaka/apps/dnsseeder/tests/t12-24618.json"
+    ))).unwrap();
+    kaspa_consensus_core::config::params::palw_t12_shipped_params().override_params(overrides).unwrap()
+}
+
+fn ordinary_terms() -> DutyKeyPolicyTermsV1 {
+    let params = ordinary_params();
+    let mut terms = worker(Path::new(".")).terms;
+    terms.version = 3;
+    terms.genesis = params.genesis.hash;
+    terms.consensus_params = params.consensus_params_id();
+    terms.consensus_schedule = params.consensus_schedule_id();
+    terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+    terms.not_before_daa = 32_101;
+    terms.expires_daa = 33_000;
+    terms.drain_until_daa = 33_100;
+    terms.maximum_service_until_daa = 34_000;
+    terms.maximum_evidence_until_daa = 35_000;
+    terms
+}
+
+#[test]
+fn ordinary_t12_policy_binds_both_signatures_to_its_public_scope() {
+    use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::{DUTY_KEY_OWNER_DOMAIN, DUTY_KEY_WORKER_DOMAIN};
+    let terms = ordinary_terms();
+    let message = borsh::to_vec(&terms).unwrap();
+    let sign = |seed, domain: &[u8]| {
+        let key = ml_dsa_87::generate_key_pair([seed; 32]);
+        let proof = ml_dsa_87::sign(&key.signing_key, &message, domain, [0; 32]).unwrap();
+        (faster_hex::hex_string(key.verification_key.as_slice()), faster_hex::hex_string(proof.as_ref()))
+    };
+    let (owner_key_hex, owner_signature_hex) = sign(41, DUTY_KEY_OWNER_DOMAIN);
+    let (worker_key_hex, worker_signature_hex) = sign(42, DUTY_KEY_WORKER_DOMAIN);
+    let mut policy = SignedDutyKeyPolicyV1 { terms, owner_key_hex, worker_key_hex, owner_signature_hex, worker_signature_hex };
+    policy.verify().unwrap();
+    std::mem::swap(&mut policy.owner_signature_hex, &mut policy.worker_signature_hex);
+    assert!(policy.verify().is_err());
+    std::mem::swap(&mut policy.owner_signature_hex, &mut policy.worker_signature_hex);
+    policy.terms.maximum_role_exposure_sompi += 1;
+    assert!(policy.verify().is_err());
+    policy.terms.maximum_role_exposure_sompi -= 1;
+    policy.terms.version = 1;
+    assert!(policy.verify().is_err());
+}
+
+#[test]
+fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
+    let mut params = ordinary_params();
+    let terms = ordinary_terms();
+    terms.check_finite().unwrap();
+    let unconfigured = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    assert!(!ordinary_scope(&unconfigured, terms.profile, terms.not_before_daa));
+    assert!(!ordinary_scope(&params, terms.profile, 24_617));
+    assert!(ordinary_scope(&params, terms.profile, 24_618));
+    check_profile(&params, &terms).unwrap();
+    assert!(check_profile(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &terms).is_err());
+    for version in [1, 2, 4] {
+        let other = DutyKeyPolicyTermsV1 { version, ..terms.clone() };
+        assert!(check_profile(&params, &other).is_err());
+    }
+    let invalid = |other: DutyKeyPolicyTermsV1| assert!(other.check_finite().is_err());
+    invalid(DutyKeyPolicyTermsV1 { worker: terms.owner, ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { channels: [h(9); 3], ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { profile: h(9), ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { genesis: h(9), ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { maximum_bindings: 3, ..terms.clone() });
+    assert!(check_profile(&params, &DutyKeyPolicyTermsV1 { consensus_schedule: kaspa_hashes::Hash::default(), ..terms.clone() }).is_err());
+    params.palw_tb1_common_capacity = None;
+    assert!(!ordinary_scope(&params, terms.profile, terms.not_before_daa));
+}
+
+#[test]
+fn ordinary_t12_resumes_same_key02_only_without_using_isolated_pools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ordinary = worker(dir.path());
+    ordinary.params = ordinary_params();
+    ordinary.terms = ordinary_terms();
+    ordinary.id = ordinary.terms.id().unwrap();
+    assert!(ordinary.original_binding());
+    assert!(!ordinary.uses_v7_fee_pools());
+    let scheduled = intent(4, 8, 1);
+    assert!(ordinary.check_shape(&scheduled).is_err());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..scheduled };
+    assert_eq!(original.wire_format().0, b"TB1KEY02");
+    assert!(ordinary.reserve_intent(&original, 32_100).is_err());
+    assert_eq!(ordinary.reserve_intent(&original, 32_101).unwrap(), 0);
+    ordinary.intents.clear();
+    ordinary.restore_intents().unwrap();
+    assert_eq!(ordinary.reserve_intent(&original, 33_000).unwrap(), 0);
+    assert!(ordinary.time(33_000, true).is_err());
+    assert!(ordinary.reserve_intent(&Intent { assignment: h(55), ..original.clone() }, 32_102).is_err());
+    assert!(ordinary.reserve_intent(&original, 33_100).is_err());
+}
+
+fn ordinary_worker(root: &Path) -> Worker {
+    let mut source = worker(root);
+    source.params = ordinary_params();
+    source.terms = ordinary_terms();
+    source.id = source.terms.id().unwrap();
+    source
+}
+
+#[test]
+fn ordinary_t12_payer_must_name_this_worker_and_share_a_fresh_daa() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = ordinary_worker(dir.path());
+    let ids = std::collections::HashSet::from([source.id()]);
+    let check = |window| source.check_staged_funding(&ids, false, window);
+    assert!(check(None).is_err());
+    assert!(check(Some(32_000..32_101)).is_err());
+    assert!(check(Some(33_000..33_100)).is_err());
+    check(Some(32_100..32_102)).unwrap();
+    check(Some(32_999..33_100)).unwrap();
+    let window = Some(32_101..33_000);
+    assert!(source.check_staged_funding(&ids, true, window.clone()).is_err());
+    assert!(source.check_staged_funding(&std::collections::HashSet::from([h(9)]), false, window).is_err());
+}
+
+#[test]
+fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let path = dir.path().join(source.name(0, "intent"));
+    assert_eq!(source.signing_record(&original, 32_101, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(source.signing_record(&original, 32_101, true).is_err(), "missing keys");
+    assert!(!path.exists());
+    std::fs::create_dir(dir.path().join("common-87-keys")).unwrap();
+    for (i, name) in ["resident-duty-owner-87.seed", "common-87-keys/common-signing-87.seed",
+        "common-87-keys/common-channel-EXEC-87.seed", "common-87-keys/common-channel-PANEL-87.seed",
+        "common-87-keys/common-channel-ROLE-87.seed"].iter().enumerate() {
+        seed(&dir.path().join(name), 41 + i as u8);
+    }
+    assert!(source.signing_record(&original, 32_101, true).is_err(), "missing storage key");
+    assert!(!path.exists());
+    seed(&dir.path().join("common-87-keys/storage.key"), 49);
+    assert_eq!(source.signing_record(&original, 32_101, true).unwrap(), (0, None));
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    assert_eq!(restarted.signing_record(&original, 32_999, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(restarted.signing_record(&original, 32_999, true).unwrap(), (0, None));
+    assert!(restarted.signing_record(&original, 33_000, true).is_err());
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    // Only reopen the recorded bytes here. Native verification still runs in sign().
+    let saved = original.quote_packet();
+    retain_once(dir.path(), &restarted.name(0, "packet"), &saved).unwrap();
+    assert_eq!(restarted.signing_record(&original, 33_099, false).unwrap(), (0, Some(saved)));
+    assert!(restarted.signing_record(&original, 33_100, false).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(restarted.signing_record(&original, 32_999, true).is_err());
+    assert!(!path.exists(), "missing journal must not be regenerated");
+}
+
+#[test]
+fn ordinary_t12_started_key02_requires_the_original_packet_without_reopening_keys() {
+    let custody = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut worker = ordinary_worker(custody.path());
+        worker.journal = journal.path().into();
+        worker.restore_intents().unwrap();
+        worker
+    };
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let mut first = reopen();
+    first.reserve_intent(&original, 32_101).unwrap();
+    assert_eq!(reopen().signing_record(&original, 32_102, true).unwrap(), (0, None));
+
+    // Journal boundary only. The quote is never submitted to native verification.
+    let packet = original.quote_packet();
+    let name = format!("common-role-keys-{}-{}", original.assignment, original.seat);
+    retain_once(custody.path(), &name, &packet[8..8 + common_keys::BODY_LEN]).unwrap();
+    let mut restarted = reopen();
+    let error = restarted.signing_record(&original, 32_102, true).unwrap_err();
+    assert!(error.to_string().contains("SigningStateUncertain"));
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    let other = Intent { seat: 1, ..original.clone() };
+    restarted.check_unsigned_key02(&other).unwrap();
+    assert!(restarted.reserve_intent(&other, 32_102).is_err());
+
+    let path = restarted.name(0, "packet");
+    retain_once(journal.path(), &path, &packet).unwrap();
+    assert_eq!(reopen().signing_record(&original, 33_099, false).unwrap(), (0, Some(packet)));
+    assert!(reopen().signing_record(&original, 33_100, true).is_err());
+    std::fs::remove_file(journal.path().join(path)).unwrap();
+    assert!(reopen().signing_record(&original, 32_102, true).is_err());
+}
+
+#[test]
+fn ordinary_t12_owner_checks_the_retained_request_before_signing() {
+    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let other = ordinary_worker(dir.path());
+    let guard = source.lock_key02().unwrap();
+    assert_eq!(other.lock_key02().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    drop(guard);
+    assert!(other.lock_key02().unwrap().is_some());
+
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let index = source.reserve_intent(&original, 32_101).unwrap();
+    let binding = CommonDutyKeyBinding {
+        network: h(1), assignment: original.assignment, seat: original.seat, operator: h(10),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), 0)),
+        signing_key: source.keys[1], channels: source.terms.channels,
+    };
+    // Exercise the policy and journal part of the guard only. Native
+    // possession and selection checks run before it in authorize_proofs.
+    let mut request = vec![0; local_keys::COMMON_ROLE_KEY_PROOF_BYTES];
+    let retained = borsh::to_vec(&original).unwrap().len() + common_keys::BODY_LEN + request.len() + common_keys::PAYLOAD_LEN;
+    assert!(retained <= 2 * common_keys::SCHEDULE_PAYLOAD_LEN);
+    request[..8].copy_from_slice(b"TB1KPF01");
+    request[8..8 + common_keys::BODY_LEN].copy_from_slice(&borsh::to_vec(&binding).unwrap());
+    let check = |b: &CommonDutyKeyBinding| source.check_owner_request(index, &original, b, &request);
+    assert!(check(&binding).is_err());
+    retain_once(dir.path(), &source.name(index, "request"), &request).unwrap();
+    check(&binding).unwrap();
+    assert!(check(&CommonDutyKeyBinding { assignment: h(99), ..binding.clone() }).is_err());
+    assert!(check(&CommonDutyKeyBinding { seat: 1, ..binding.clone() }).is_err());
+    assert!(check(&CommonDutyKeyBinding { signing_key: source.keys[0], ..binding.clone() }).is_err());
+    for i in 0..3 {
+        let mut changed = binding.clone();
+        changed.channels[i] = h(99);
+        assert!(check(&changed).is_err());
+    }
+    let mut changed = request.clone();
+    changed[10] ^= 1;
+    assert!(source.check_owner_request(index, &original, &binding, &changed).is_err());
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    assert!(restarted.signing_record(&original, 32_102, true).is_err(),
+        "a request alone must never trigger a second signature");
+    retain_once(dir.path(), &source.name(index, "packet"), &original.quote_packet()).unwrap();
+    assert!(check(&binding).is_err(), "an existing original closes owner signing");
+}
+
+#[test]
+fn ordinary_t12_orphan_request_cannot_start_a_new_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    retain_once(dir.path(), &source.name(0, "request"), b"TB1KPF01").unwrap();
+    assert!(source.restore_intents().is_err());
+    assert!(source.intents.is_empty());
+}
+
+#[test]
+fn expired_predecessor_keeps_the_original_intent_for_a_selected_reorg() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let end = Some(32_460);
+    assert_eq!(worker.reserve_intent(&original, 32_101).unwrap(), 0);
+    let saved = original.quote_packet();
+    retain_once(dir.path(), &worker.name(0, "packet"), &saved).unwrap();
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    for (parent, candidate) in [(32_459, 32_460), (32_460, 32_460), (32_461, 32_459)] {
+        assert_eq!(Worker::binding_open(end, parent, candidate).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    assert!(restarted.incoming_phase([32_302, 32_310, 32_460], 32_460));
+    Worker::binding_open(end, 32_459, 32_459).unwrap();
+    assert_eq!(restarted.signing_record(&original, 32_459, false).unwrap(), (0, Some(saved)));
+    assert_eq!(restarted.intents, vec![original]);
+    Worker::binding_open(None, 32_460, 32_460).unwrap();
+}
+
+#[test]
+fn ordinary_t12_activation_waits_for_all_predecessor_windows_without_extending_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let deadlines = [32_302, 32_310, 32_460];
+    assert!(!source.incoming_phase(deadlines, 32_459));
+    assert!(source.incoming_phase(deadlines, 32_460));
+    assert!(!source.incoming_phase([32_461, 32_310, 32_460], 32_460));
+    // Only a native builder can authorize the service start and Blue lead.
+    assert!(source.incoming_phase(deadlines, 32_469));
+    for version in [1, 2] {
+        source.terms.version = version;
+        assert!(!source.incoming_phase(deadlines, 32_469));
+    }
+}
+
+#[test]
+fn ordinary_t12_incoming_authority_is_bound_to_one_enrolled_successor_seat() {
+    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let source = ordinary_worker(dir.path());
+    let next = h(9);
+    let mut roster: Vec<_> = (0u8..4).map(|seat| CommonDutyKeyBinding {
+        network: h(1), assignment: next, seat, operator: h(10 + u64::from(seat)),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), u32::from(seat))),
+        signing_key: [seat; 2592], channels: source.terms.channels,
+    }).collect();
+    assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), None);
+    roster[2].signing_key = source.keys[1];
+    assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), Some(2));
+    assert_eq!(source.incoming_seat(Some(2), next, &roster).unwrap(), Some(2));
+    assert_eq!(source.incoming_seat(None, next, &roster).unwrap(), None);
+    for generation in [0, 3, u16::MAX] {
+        assert!(source.incoming_seat(Some(generation), next, &roster).is_err());
+    }
+    assert!(source.incoming_seat(Some(1), h(10), &roster).is_err());
+    assert!(source.incoming_seat(Some(1), next, &roster[..3]).is_err());
+    roster[2].channels.swap(0, 1);
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+    roster[2].channels = source.terms.channels;
+    roster[3].signing_key = source.keys[1];
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+    roster[3].signing_key = [3; 2592];
+    roster.swap(0, 1);
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+}
+
+#[test]
+fn ordinary_t12_changed_candidate_cannot_create_a_binding_intent() {
+    use super::super::funding::CandidateGuard;
+    struct Moving;
+    impl ConsensusApi for Moving {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(9) }
+        fn get_virtual_daa_score(&self) -> u64 { 32_150 }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let clock = CandidateGuard::for_packet(original.wire_format().0, Some(8)).unwrap();
+    let err = source.sign(&Moving, h(90), 0, &original, true, clock).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert!(source.intents.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn six_successor_intents_restore_without_reopening_the_signed_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut source = ordinary_worker(dir.path());
+        let width = common_keys::SCHEDULE_PAYLOAD_LEN as u64;
+        source.terms.maximum_successor_generations = 6;
+        source.terms.maximum_bindings = 6;
+        source.terms.maximum_signed_bytes = 6 * width;
+        source.terms.maximum_retained_bytes = 12 * width;
+        source.id = source.terms.id().unwrap();
+        source.restore_intents().unwrap();
+        source
+    };
+    let rotation = |generation: u16| Intent {
+        parent_assignment: h(99 + u64::from(generation)),
+        parent_authority: h(199 + u64::from(generation)),
+        generation,
+        assignment: h(100 + u64::from(generation)),
+        seat: (generation % 4) as u8,
+        terms: Hash64::default(),
+        proposal: Vec::new(),
+    };
+    for generation in 1..=6 {
+        let next = rotation(generation);
+        let index = usize::from(generation - 1);
+        let mut current = reopen();
+        assert_eq!(current.intents.len(), index);
+        assert_eq!(current.reserve_intent(&next, 32_150).unwrap(), index);
+        let mut restored = reopen();
+        assert_eq!(restored.reserve_intent(&next, 32_150).unwrap(), index);
+        let conflict = Intent { seat: (next.seat + 1) % 4, ..next };
+        assert!(restored.reserve_intent(&conflict, 32_150).is_err());
+    }
+    let mut exhausted = reopen();
+    assert_eq!(exhausted.intents.len(), 6);
+    assert!(exhausted.reserve_intent(&rotation(7), 32_150).is_err());
+    assert!(exhausted.reserve_intent(&rotation(6), 33_100).is_err());
+}
+
+#[cfg(feature = "private-integration-config")]
+#[test]
+fn isolated_duty_intent_requires_the_original_packet_even_before_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    // Journal-only fixture. No signable policy, native eligibility or elected seat.
+    let reopen = || {
+        let mut w = worker(dir.path());
+        w.terms.version = 4;
+        w.terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+        w.id = w.terms.id().unwrap();
+        w.restore_intents().unwrap();
+        w
+    };
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let mut first = reopen();
+    let index = first.reserve_intent(&original, 5).unwrap();
+    let mut restarted = reopen();
+    for daa in [6, 10, 20, 7] {
+        assert!(restarted.signing_record(&original, daa, true).is_err());
+    }
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    let saved = original.quote_packet();
+    let name = first.name(index, "packet");
+    retain_once(dir.path(), &name, &saved).unwrap();
+    let mut restored = reopen();
+    assert_eq!(restored.signing_record(&original, 19, false).unwrap(), (0, Some(saved)));
+    assert!(restored.signing_record(&original, 20, true).is_err());
+    std::fs::write(dir.path().join(name), b"TB1KEY02").unwrap();
+    assert!(restored.signing_record(&original, 7, true).is_err());
+}
+
+#[cfg(feature = "private-integration-config")]
+#[test]
+fn isolated_316_six_role_windows_restore_exactly_six_bindings_through_g7() {
+    // Journal and clock boundaries only. Quote bytes never pass native admission.
+    let dir = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut w = worker(dir.path());
+        let width = common_keys::SCHEDULE_PAYLOAD_LEN as u64;
+        w.terms.version = 4;
+        w.terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+        w.terms.maximum_successor_generations = 6;
+        w.terms.maximum_bindings = 6;
+        w.terms.maximum_signed_bytes = 6 * width;
+        w.terms.maximum_retained_bytes = 12 * width;
+        w.terms.expires_daa = 5 + 7 * 316;
+        w.terms.drain_until_daa = w.terms.expires_daa + 144;
+        w.terms.maximum_service_until_daa = w.terms.expires_daa;
+        w.terms.maximum_evidence_until_daa = w.terms.drain_until_daa;
+        w.id = w.terms.id().unwrap();
+        w.restore_intents().unwrap();
+        w
+    };
+    for g in 1..=6u16 {
+        let n = u64::from(g);
+        let end = 5 + n * 316;
+        let original = Intent {
+            parent_assignment: h(n + 2), parent_authority: h(20 + n), generation: g,
+            assignment: h(n + 3), seat: (g % 4) as u8, terms: Hash64::default(), proposal: vec![],
+        };
+        let mut w = reopen();
+        let i = w.reserve_intent(&original, end - 2).unwrap();
+        assert_eq!(i, usize::from(g - 1));
+        let bytes = original.quote_packet();
+        retain_once(dir.path(), &w.name(i, "packet"), &bytes).unwrap();
+        let mut restarted = reopen();
+        for (selected, candidate) in [(end - 1, end), (end, end), (end + 1, end - 1)] {
+            assert!(Worker::binding_open(Some(end), selected, candidate).is_err());
+        }
+        // The original selected view returns. No extra reservation, changed
+        // seat, replacement signature or fresh admission is permitted.
+        Worker::binding_open(Some(end), end - 2, end - 1).unwrap();
+        assert_eq!(restarted.signing_record(&original, end - 1, false).unwrap(), (i, Some(bytes)));
+        let changed = Intent { seat: (original.seat + 1) % 4, ..original };
+        assert!(restarted.reserve_intent(&changed, end - 1).is_err());
+        assert_eq!(restarted.intents.len(), i + 1);
+    }
+    let mut w = reopen();
+    let extra = Intent { terms: Hash64::default(), proposal: vec![], ..intent(27, 10, 7) };
+    assert!(w.reserve_intent(&extra, 5 + 6 * 316).is_err());
+    assert_eq!(w.intents.len(), 6);
+}

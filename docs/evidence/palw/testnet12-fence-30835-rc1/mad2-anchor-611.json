@@ -1,0 +1,31 @@
+{
+  "observedJst": "2026-12-19T09:28:53+09:00",
+  "peers": 4,
+  "sourceSha256": "cddc3215ba1d1fb77cd1b28649c2f35f05b2577a744bf0f45ec89c68798d5c8f",
+  "view": "tb1-recovery-anchor",
+  "headerFields": [
+    "daa",
+    "blue",
+    "isChainBlock"
+  ],
+  "tipDaa": 32264,
+  "tipBlue": 131307,
+  "anchor": {
+    "anchor": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+    "parentFinalityPoint": "71a1294808e080afe71b84d620cdb9bc1adfdb2f434cab56dbae2c7f6c142449e345ecc8d6d6c2cb9264af5e8e8925521c4128598615f48ecf7e1c20e45a7b4c",
+    "point": "cc8c7476c775f5b9129e4d61aca3701f15c108ddde4f0cd1ee735203d2a851c102988cb6ff3141f9968948c829b0548f8666ed124762f0b34f1276e05bfc3348",
+    "stable": false
+  },
+  "rootHeader": [
+    32019,
+    130705,
+    true
+  ],
+  "originHeader": [
+    32121,
+    131018,
+    true
+  ],
+  "authorized": 0,
+  "committee": false
+}

@@ -73,15 +73,45 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay.path(0, 1, {0: 1})
 
+    def test_fresh_receipts_require_observation_children_even_with_a_blue_jump(self):
+        def scan(panel=20, busy=(), end=33, fresh=True, jump=False):
+            rows = trace(*(i if not jump or i < 10 else i+1 for i in range(end)))
+            plan = dict(EXEC=dict(vssAndFreezeBlue=[1,2,3,4,5,rows[10][1]], releaseFromDaa=13, deadlineExclusiveDaa=19),
+                        PANEL=dict(vssAndFreezeBlue=[1,2,3,4,5,rows[panel][1]], releaseFromDaa=22, deadlineExclusiveDaa=29))
+            return intake(rows, 0, {}, plan, Counter(), {k:[1]*4 for k in plan}, 20,
+                          occupied=set(busy), local_packets=True, fresh_registration=fresh)
+        self.assertEqual(scan(busy=[6,7,8], jump=True, fresh=False), "timingOnly")
+        self.assertEqual(scan(busy=[6,7,8], jump=True), "noJointReady")
+        self.assertEqual(scan(busy=[6,7], jump=True), "timingOnly")
+        self.assertEqual(scan(panel=19), "noIntakeRoom")
+        self.assertEqual(scan(busy=[18]), "noIntakeRoom")
+        self.assertEqual(scan(busy=[20]), "occupiedPanelClose")
+        self.assertEqual(scan(end=31), "incompleteTail")
+        self.assertEqual(scan(end=32), "timingOnly")
+
     def test_optimistic_publication_requires_the_final_child_and_original(self):
-        plan = dict(EXEC=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 10], releaseFromDaa=14, deadlineExclusiveDaa=19),
-                    PANEL=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 19], releaseFromDaa=23, deadlineExclusiveDaa=29))
+        plan = dict(EXEC=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 10], releaseFromDaa=13, deadlineExclusiveDaa=19),
+                    PANEL=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 19], releaseFromDaa=22, deadlineExclusiveDaa=29))
         def run(n, width):
             return intake(trace(*range(n)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, width)
-        self.assertEqual(run(29, 18), "timingOnly")
-        self.assertEqual(run(28, 18), "incompleteTail")
-        self.assertEqual(run(29, 17), "lateFinal")
-        plan["EXEC"]["releaseFromDaa"] = 15
+        self.assertEqual(run(30, 19), "timingOnly")
+        self.assertEqual(run(29, 19), "incompleteTail")
+        self.assertEqual(run(30, 18), "lateFinal")
+        def busy(*occupied):
+            return intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, 19,
+                          occupied=set(occupied))
+        self.assertEqual(busy(6, 7, 8, 9), "noJointReady")
+        self.assertEqual(busy(14), "noIntakeRoom")
+        self.assertEqual(busy(23), "lateFinal")
+        self.assertEqual(busy(6, 7, 8, 15, 16, 24, 25), "timingOnly")
+        # Publication 25, selected observations 26 and 28, packet slots 27 and 29.
+        for occupied, expected in [({26, 28}, "timingOnly"), ({27}, "lateFinal"), ({29}, "lateFinal"),
+                                   ({27, 30}, "lateFinal")]:
+            with self.subTest(occupied=occupied):
+                self.assertEqual(intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan},
+                                        19, occupied=occupied, local_packets=True), expected)
+                self.assertEqual(busy(*occupied), "timingOnly")
+        plan["EXEC"]["releaseFromDaa"] = 14
         self.assertEqual(run(29, 18), "noIntakeRoom")
         plan["EXEC"]["releaseFromDaa"] = 20
         self.assertEqual(run(29, 18), "panelBeforeExecRelease")

@@ -1,0 +1,312 @@
+{
+  "version": "1.0",
+  "goal_id": "LLMarket-T12-AUTONOMY-P0",
+  "mode": "declarative_rules_not_executable_runtime",
+  "agent_budget": {
+    "primary": 1,
+    "max_concurrent": 2,
+    "optional_read_only_auditor": 1,
+    "nested_delegation": false
+  },
+  "states": [
+    "BASELINE",
+    "DISCOVER",
+    "DESIGN",
+    "DESIGN_REVIEW",
+    "IMPLEMENT",
+    "STATIC_VERIFY",
+    "FREEZE_BUILD",
+    "PREFLIGHT",
+    "ISOLATED_VERIFY",
+    "INDEPENDENT_AUDIT",
+    "AUTHORIZED_LIVE_VERIFY",
+    "FINAL_ACCEPT",
+    "DONE",
+    "DIAGNOSE",
+    "BLOCKED"
+  ],
+  "initial_state": "BASELINE",
+  "terminal_state": "DONE",
+  "results": [
+    "PASS",
+    "FAIL",
+    "BLOCKED",
+    "UNMEASURED",
+    "NOT_APPLICABLE"
+  ],
+  "edges": [
+    {
+      "from": "BASELINE",
+      "event": "PASS",
+      "to": "DISCOVER"
+    },
+    {
+      "from": "DISCOVER",
+      "event": "PASS",
+      "to": "DESIGN"
+    },
+    {
+      "from": "DESIGN",
+      "event": "PASS",
+      "to": "DESIGN_REVIEW"
+    },
+    {
+      "from": "DESIGN_REVIEW",
+      "event": "PASS",
+      "to": "IMPLEMENT"
+    },
+    {
+      "from": "IMPLEMENT",
+      "event": "PASS",
+      "to": "STATIC_VERIFY"
+    },
+    {
+      "from": "STATIC_VERIFY",
+      "event": "PASS",
+      "to": "FREEZE_BUILD"
+    },
+    {
+      "from": "FREEZE_BUILD",
+      "event": "PASS",
+      "to": "PREFLIGHT"
+    },
+    {
+      "from": "PREFLIGHT",
+      "event": "PASS",
+      "to": "ISOLATED_VERIFY"
+    },
+    {
+      "from": "ISOLATED_VERIFY",
+      "event": "PASS",
+      "to": "INDEPENDENT_AUDIT"
+    },
+    {
+      "from": "INDEPENDENT_AUDIT",
+      "event": "PASS",
+      "to": "AUTHORIZED_LIVE_VERIFY"
+    },
+    {
+      "from": "AUTHORIZED_LIVE_VERIFY",
+      "event": "PASS",
+      "to": "FINAL_ACCEPT"
+    },
+    {
+      "from": "FINAL_ACCEPT",
+      "event": "PASS",
+      "to": "DONE"
+    },
+    {
+      "from": "BASELINE",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "DISCOVER",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "DESIGN",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "DESIGN_REVIEW",
+      "event": "FAIL",
+      "to": "DESIGN"
+    },
+    {
+      "from": "IMPLEMENT",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "STATIC_VERIFY",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "FREEZE_BUILD",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "PREFLIGHT",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "ISOLATED_VERIFY",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "INDEPENDENT_AUDIT",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "AUTHORIZED_LIVE_VERIFY",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "FINAL_ACCEPT",
+      "event": "FAIL",
+      "to": "DIAGNOSE"
+    },
+    {
+      "from": "BASELINE",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "DISCOVER",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "DESIGN",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "DESIGN_REVIEW",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "IMPLEMENT",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "STATIC_VERIFY",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "FREEZE_BUILD",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "PREFLIGHT",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "ISOLATED_VERIFY",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "INDEPENDENT_AUDIT",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "AUTHORIZED_LIVE_VERIFY",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "FINAL_ACCEPT",
+      "event": "BLOCKED",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "DESIGN_DEFECT",
+      "to": "DESIGN"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "IMPLEMENTATION_DEFECT",
+      "to": "IMPLEMENT"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "BUILD_ENVIRONMENT",
+      "to": "FREEZE_BUILD"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "TEST_ENVIRONMENT",
+      "to": "PREFLIGHT"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "ISOLATED_OBSERVATION_INSUFFICIENT",
+      "to": "ISOLATED_VERIFY"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "LIVE_OBSERVATION_INSUFFICIENT",
+      "to": "AUTHORIZED_LIVE_VERIFY"
+    },
+    {
+      "from": "DIAGNOSE",
+      "event": "MISSING_AUTHORITY_OR_SAFETY",
+      "to": "BLOCKED"
+    },
+    {
+      "from": "BLOCKED",
+      "event": "NEW_EVIDENCE_OR_AUTHORIZATION",
+      "to": "DISCOVER"
+    }
+  ],
+  "limits": {
+    "same_hypothesis_reproduction_before_diagnose": 2,
+    "unresolved_same_root_loop_before_block_or_audit": 3,
+    "override_by_safety_stop": true
+  },
+  "required_acceptance_ids": [
+    "D01",
+    "D02",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06",
+    "T07",
+    "T08",
+    "T09",
+    "T10",
+    "T11"
+  ],
+  "evidence_fields": [
+    "goal_id",
+    "stage",
+    "run_id",
+    "source_sha",
+    "dirty_digest",
+    "rfc_revision",
+    "profile",
+    "genesis",
+    "artifact_sha",
+    "node_ids",
+    "selected_point",
+    "daa",
+    "blue",
+    "fixture_or_live",
+    "inputs",
+    "result",
+    "reason",
+    "evidence_paths",
+    "dependencies",
+    "time",
+    "next_edge"
+  ],
+  "constraints": [
+    "No new public authority",
+    "No protocol or security gate weakening",
+    "No fabricated evidence",
+    "No duplicate funds or signatures",
+    "No activation of unadopted proposal",
+    "Block public gate if mandatory independent audit missing",
+    "Pass only with verified evidence"
+  ],
+  "rule_document": "AGENT_GRAPH.md"
+}

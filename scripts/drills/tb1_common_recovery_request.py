@@ -10,6 +10,8 @@ commonRolesActivationDaa and stagePolicyId from the adopted configuration.
 Hashes use canonical lowercase hex. Sign the raw --body-out bytes with pure
 ML-DSA-87 and the exact printed context. The published predecessor manifest
 supplies verification keys. The program uses public data only.
+For offline G1 candidate review use --unsigned-g1 --help as a separate mode.
+That mode can neither export signable bytes nor contact a node.
 """
 import argparse
 import hashlib
@@ -38,6 +40,60 @@ def uint(value, bits=64):
     if type(value) is not int or not 0 <= value < 2**bits:
         raise ValueError(f'expected an unsigned {bits}-bit integer')
     return value
+
+
+def generation_rule_id(rules):
+    optional = "".join(" " + name for name in ("receipt_calendar", "restart") if isinstance(rules, dict) and name in rules)
+    fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift" + optional)
+    receipt = rules.get("receipt_calendar", False)
+    if type(receipt) is not bool:
+        raise ValueError("expected a boolean receipt calendar")
+    cuts, windows = rules["blue_after_result"], rules["daa_after_start"]
+    if not (isinstance(cuts, list) and isinstance(windows, list)
+            and all(isinstance(row, list) and all(type(n) is int for n in row) for row in cuts+windows)
+            and len(cuts) == len(windows) == 3 and uint(rules["max_shift"], 8) <= 15
+            and all(len(row) == 6 and row[0] >= 8 and all(a < b for a, b in zip(row, row[1:])) for row in cuts)
+            and cuts[0][-1] >= max(cuts[0][4], cuts[1][4])+(3 if receipt else 2) and cuts[0][-1]+9 <= cuts[1][-1] < cuts[2][-1]
+            and all(len(row) == 2 and 0 < row[0] < row[1] for row in windows)
+            and windows[0][1] <= windows[1][0] and windows[1][1] <= windows[2][0]):
+        raise ValueError("invalid generation envelope")
+    prior = digest(rules["prior_params"], 32) + digest(rules["prior_schedule"], 32) + digest(rules["genesis"], 64)
+    values = [rules["activation_daa"], *(n for row in cuts+windows for n in row)]
+    wire = prior + struct.pack("<25QB", *map(uint, values), rules["max_shift"])
+    domain = "MISAKA/TB1/selected-generation/"
+    calendar = hash_bytes(domain + ("rules/v2" if receipt else "rules/v1"), wire)
+    if "restart" not in rules:
+        return calendar.hex()
+    restart = rules["restart"]
+    names = "normal_until_offset from_offset until_offset"
+    fields(restart, names)
+    normal, start, end = (uint(restart[k]) for k in names.split())
+    if not 0 < normal <= start < end <= windows[0][0]:
+        raise ValueError("invalid TB1 restart windows")
+    return hash_bytes(domain + "restart/v1", calendar + struct.pack("<3Q", normal, start, end)).hex()
+
+
+def review_generation_opening(proposal, terms, rules, opening, result_blue, shift):
+    """Compare one Rules::candidate after terms review. No inference about selection or capacity."""
+    start = uint(terms["service_from_daa"])
+    span = uint(terms["service_until_exclusive"]) - start
+    if (terms["next_schedule"] != generation_rule_id(rules) or uint(shift, 8) > rules["max_shift"]
+            or rules["daa_after_start"][2][1] > span or len(opening) != 400):
+        raise ValueError("invalid G1 opening, commitment or shift")
+    origin = uint(result_blue)
+    if origin <= proposal["rounds"]["ROLE"]["vssAndFreezeBlue"][-1]:
+        raise ValueError("ROLE result must follow the initial ROLE cut")
+    expected = bytearray()
+    for purpose, cuts, window in zip(("EXEC", "PANEL", "ROLE"), rules["blue_after_result"],
+                                     rules["daa_after_start"], strict=True):
+        expected.extend(struct.pack("<8Q", *(uint(origin + n + shift) for n in cuts),
+                                    *(uint(start + n) for n in window)))
+        expected.extend(bytes(64) if purpose == "ROLE" else digest(proposal["rounds"][purpose]["freezePolicy"], 64))
+    expected.extend(struct.pack("<QQ", 0, span))
+    if opening != expected:
+        raise ValueError("G1 opening differs from the derived rounds or stride")
+    return dict(openingSha256=hashlib.sha256(opening).hexdigest(), roleResultBlue=origin, shift=shift,
+                blueStride=0, daaStride=span, selectedResultConfirmed=False, firstAdmissibleShiftConfirmed=False)
 
 
 def fields(obj, names):
@@ -287,10 +343,15 @@ def external_mass_review(profile, protected):
     return report
 
 
+CONTROL_RATE = 10
+CONTROL_FLOOR = 250_000
+CONTROL_PREMIUM_DIVISOR = 4
+
+
 def control_fee(payload_bytes):
     """One funded control with one input and one change, no rent or replacement."""
-    minimum = 10 * carrier_load(1, payload_bytes)['computeMass']
-    return max(250_000, minimum + minimum // 4)
+    minimum = CONTROL_RATE * carrier_load(1, payload_bytes)['computeMass']
+    return max(CONTROL_FLOOR, minimum + minimum // CONTROL_PREMIUM_DIVISOR)
 
 
 def mining_publication_fees(report):
@@ -456,6 +517,34 @@ def paid_original_window(rounds, short_freeze):
 # Testnet-12 common duties at 24618, profile SHA256 39f25c9b…6522f9.
 # Cross-checked against both native parameter sets in testnet12_tb1_shared.rs.
 PUBLIC_T12_RECOVERY = '161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e'
+
+# RFC-0006 §9.2 reserves both sets for unsigned comparisons. Keep the
+# identifiers shared with the preview and G1 tools, including on the legacy
+# rolling path where a different opening could otherwise reuse them.
+_SUITE_LABEL = b'AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256'
+PREVIEW_SUITE = hash_bytes('MISAKA/testnet-12/TB1/preview-only/suite/v1', _SUITE_LABEL).hex()
+PREVIEW_EXEC = hash_bytes('MISAKA/testnet-12/TB1/preview-only/EXEC/v1', bytes.fromhex(PUBLIC_T12_RECOVERY)).hex()
+G1_CONTEXT = bytes.fromhex(GENESIS + PUBLIC_T12_RECOVERY + ADOPTED_STAGE_POLICY_ID)
+G1_SUITE = hash_bytes('MISAKA/TB1/testnet12/generation/suite/v1', G1_CONTEXT + _SUITE_LABEL).hex()
+G1_EXEC = hash_bytes('MISAKA/TB1/testnet12/generation/EXEC/v1',
+                     G1_CONTEXT + bytes.fromhex(G1_SUITE) + b'MOE3/FOW1/unique-ticket/short-freeze').hex()
+
+
+# RC3 interop vectors, not an adoption record. The review at 95fd3b44bd
+# binds the definitions to review SHA256 25ada7878f1e383d67974844c86aa519af2dce916d0039f6321217256ba0203d.
+# Do not use either digest on a public first or successor request.
+RC3_VECTOR_SUITE = ('a0aee0b39d88ec2a2841ae1c06612e4e2ffd98a07b8f2b06e05e617406351ff0'
+                   '5c7388ca55f9a054b8e61eb8cea4cf84d6bfe1b4859a91a17f3b0f88dc127fe3')
+RC3_VECTOR_EXEC = ('f16ba1a13c3d90169fa650d999e49bd74cdca9350874b10062af0d932844d2c9'
+                   '1dcd71880eb4bad18c4245b53a524609463fdacc94cc194cac2d30b7739f6df1')
+
+
+def check_public_export_policies(proposal, terms, opening):
+    """Check the reviewed first plan and its committed successor before public export."""
+    policies = {proposal['suite'], proposal['rounds']['EXEC']['freezePolicy'], terms['next_suite'], opening[64:128].hex()}
+    if {p.lower() for p in policies}.intersection((
+            PREVIEW_SUITE, PREVIEW_EXEC, G1_SUITE, G1_EXEC, RC3_VECTOR_SUITE, RC3_VECTOR_EXEC)):
+        raise ValueError('public recovery export cannot use unsigned preview or G1 policies')
 
 
 def public_paid_duty(ruleset):
@@ -799,7 +888,18 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                       'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
 
 
-def short_freeze_timing(samples, *, authenticated_handover=False):
+def handover_offsets(*, parent_carriage):
+    """Earliest selected children after ROLE publication, assuming empty slots."""
+    # The CLI sees a selected block's state through its child. bind-tb1-keys
+    # needs the assignment; fund-tb1-epoch-start needs the certificate.
+    # The native handover preview and ballots can read the fourth binding
+    # at the current tip. Each of the four bindings uses a distinct block.
+    observe = int(parent_carriage)
+    certificate = observe + 4 + 1
+    return certificate, certificate + observe + 1
+
+
+def short_freeze_timing(samples, *, authenticated_handover=False, parent_carriage=False):
     """Replay depth and publication dependencies on a newest-first selected header sample."""
     from statistics import median
 
@@ -864,8 +964,9 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
         # ROLE publication creates the four successor duties. Each binding is
         # the sole lifecycle transaction of its block. TB1HCR01 reads all four
         # bindings from its selected parent, before the old ROLE deadline.
-        windows = [(start, assigned, assigned + 5) for start, assigned in published.items()
-                   if assigned + 5 < len(rows)]
+        certificate, activation = handover_offsets(parent_carriage=parent_carriage)
+        windows = [(start, assigned, assigned + certificate) for start, assigned in published.items()
+                   if assigned + certificate < len(rows)]
         def exclusive_offset(origins):
             return max((rows[end][2] - rows[origin][2] + 1 for origin, end in origins), default=None)
         report['ordinaryHandover'] = dict(
@@ -876,6 +977,12 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
             incompleteAtTip=len(rows) - len(windows),
             assumption='Immediate four successor key registrations after ROLE assignment, then predecessor certificate. '
                        'Earliest inclusion only; excludes vote collection, other traffic and activation.')
+        if parent_carriage:
+            report['ordinaryHandover'].update(
+                certificateEdgesFromAssignment=certificate, minimumActivationEdgesFromAssignment=activation,
+                assumption='A child exposes ROLE assignment before four key registrations. Native ballots and '
+                           'certificate preview read the fourth binding at tip. Another child exposes the '
+                           'certificate before CLI activation. Excludes collection time, traffic and service waits.')
     return report
 
 
@@ -1007,11 +1114,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                                 if room < miner_execution_ms:
                                     miner_too_late += 1
                                 elif panel_replay_ms is not None:
-                                    # A Final reads an approval already visible on its parent.
-                                    approve = next((j for j in range(pub + 1, len(rows) - 1)
-                                                    if rows[j][3] - rows[pub][3] >= panel_replay_ms), None)
-                                    if approve is not None:
-                                        final = rows[approve + 1]
+                                    index = earliest_paid_final(rows, pub, replay_ms=panel_replay_ms)
+                                    if index is not None:
+                                        final = rows[index]
                                         final_offsets.append(final[2] - close_daa)
                                         final_elapsed.append(final[3] - rows[panel_ix][3])
                                         exec_to_final_ms.append(final[3] - rows[bisect_right(blues, base + close) - 1][3])
@@ -1035,8 +1140,8 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                     maxPanelCloseToFinalHeaderMs=max(final_elapsed, default=None),
                     minExecCloseToFinalHeaderMs=min(exec_to_final_ms, default=None),
                     withinTenMinutesOfExecClose=sum(ms <= 600_000 for ms in exec_to_final_ms),
-                    assumptions='An eligible Original and G14 seat, replay starts at publication, first eligible approval block, '
-                                'Final in its child. No traffic, propagation, fee or execution guarantee.'),
+                    assumptions='An eligible Original and G14 seat, replay starts at the child committing PANEL, '
+                                'Final follows the child committing approval. No traffic, propagation, fee or execution guarantee.'),
                 panelAfterIntakeSlot=dict(closeReachedReleaseDaa=late_panel, publishedInWindow=published_panel,
                                           insufficientSuffix=incomplete_panel, expired=expired_panel,
                                           maxCloseToPublicationHeaderMs=max(publication_ms, default=None)),
@@ -1048,21 +1153,72 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                       'funding, actual inclusion, EXEC publication and prior VSS phase success.')
 
 
-def original_intake_room(rows, close, panel, release, expiry):
-    """RFC-0006 §6.1: a child authenticates EXEC before a later Original."""
+# A selected header authenticates its parent's state. The ordinary CLI
+# sees the PANEL draw at publication+1 and the approval at approval+1.
+# Neither observation can carry a response to itself. Equal DAA is legal.
+PAID_FINAL_CHILDREN = 4
+
+
+def earliest_paid_final(rows, publication, *, replay_ms=None, occupied=()):
+    """Earliest ordinary CLI Final index, before applying the signed DAA cap.
+
+    A local G14 or Final packet cannot displace an existing specialized
+    transaction. Observation headers need no reserved packet slot. With
+    replay_ms=None use only selected order, never synthetic timestamps.
+    """
+    if replay_ms is not None and replay_ms < 0:
+        raise ValueError("negative Panel replay duration")
+    if publication is None or publication + PAID_FINAL_CHILDREN >= len(rows):
+        return None
+    observed = publication + 1
+    for approval in range(observed + 1, len(rows) - 2):
+        if approval in occupied:
+            continue
+        if replay_ms is not None and rows[approval][3] - rows[observed][3] < replay_ms:
+            continue
+        # Delaying approval cannot produce an earlier free Final slot.
+        return next((i for i in range(approval + 2, len(rows)) if i not in occupied), None)
+    return None
+
+
+def original_intake_room(rows, close, panel, release, expiry, *, occupied=(), local_packets=False):
+    """RFC-0006 §6.1: a child authenticates EXEC before a later Original.
+
+    LocalMad2::combined_selection cannot add a pinned EXEC or Original
+    alongside unrelated lifecycle traffic. Ordinary RPC submission has a
+    separate selector, so keep its timing upper bound distinct.
+    """
+    if local_packets and close in occupied:
+        return None
     # A certificate at panel-2 leaves only its observing child before close.
     # That child cannot also carry the miner's response to its own header.
-    publication = earliest_publication(rows, close, release, expiry, panel - 2)
+    publication = earliest_publication(rows, close, release, expiry, panel - 2, occupied=occupied)
     if publication is None:
         return None
-    return rows[panel - 1][3] - rows[publication + 1][3]
+    last = panel - 1
+    if local_packets:
+        while last > publication + 1 and last in occupied:
+            last -= 1
+        if last <= publication + 1:
+            return None
+    return rows[last][3] - rows[publication + 1][3]
 
 
-def earliest_publication(rows, close, release, expiry, end):
-    """First freeze carrier, batch and certificate on oldest-first rows, before end index."""
+def earliest_publication(rows, close, release, expiry, end, *, occupied=()):
+    """Earliest ordinary TB1 worker publication, with an exclusive end index.
+
+    The short-freeze carrier is checked at inclusion, but non-event holders
+    reserve their votes only after observing release_from_daa on the selected
+    head (common/release.rs). A candidate reaching that DAA cannot carry the
+    resulting votes yet. Keep this separate from GC2 event-linked service.
+    """
     for freeze in range(close + 4, end - 2):
+        # Short-freeze is a singleton lifecycle carrier. The batch and
+        # certificate are not singletons under the ordinary ROLE selector.
+        if freeze in occupied:
+            continue
         parent = rows[freeze - 1]
-        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[freeze][2] < release:
+        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or parent[2] < release:
             continue
         publication = freeze + 2
         return publication if rows[publication][2] < expiry else None
@@ -1276,7 +1432,8 @@ def projected_replay_calendar(profile, proposal, successor, rolling, initial_bou
                 additionalPartitionBytes=max(0, io-profile['partition'][3]))
 
 
-def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False):
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False,
+                             parent_carriage=False):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1336,7 +1493,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             # Three confirmation edges, certificate, batch and ROLE publication,
             # four successor key bindings, predecessor certificate, activation,
             # then two blue positions before the first successor exchange cut.
-            minimum_gap = 3 + 3 + 4 + 1 + 1 + 2
+            _, activation = handover_offsets(parent_carriage=parent_carriage)
+            minimum_gap = 3 + 3 + activation + 2
             first_cut = min(c[0] for c in cuts)
             gaps = dict(initial=first_cut - old['ROLE']['vssAndFreezeBlue'][5],
                         rolling=first_cut + blue_stride - rounds['ROLE']['vssAndFreezeBlue'][5])
@@ -1441,7 +1599,49 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12", genesis=GENESIS):
+def check_recovery_template_slots(block):
+    """A preview on the parent alone cannot see a competing lifecycle in the current template."""
+    rows = block.get('transactions')
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('missing recovery template transactions')
+    for index, tx in enumerate(rows):
+        subnet = tx.get('subnetworkId') if isinstance(tx, dict) else None
+        if (not isinstance(subnet, str) or len(subnet) != 40 or bytes.fromhex(subnet).hex() != subnet
+                or (index == 0) != (subnet == '01' + '00' * 19)):
+            raise ValueError('invalid recovery template subnetwork or coinbase')
+        if subnet == '4b' + '00' * 19:
+            raise ValueError('competing lifecycle in recovery template, reacquire a fresh candidate')
+
+
+def recovery_candidate(template, head, dag, expected=None):
+    """Bind a synchronized template to the virtual view, including same-sink merges."""
+    block = template['block']
+    h = block['header']
+    levels = h.get('parentsByLevel')
+    parents = levels[0] if isinstance(levels, list) and levels else None
+    virtual = dag.get('virtualParentHashes')
+    if (template.get('isSynced') is not True or dag.get('sink') != head['hash']
+            or not isinstance(parents, list) or not isinstance(virtual, list)
+            or not all(isinstance(p, str) for p in parents + virtual)
+            or head['hash'] not in parents or len(set(parents)) != len(parents)
+            or sorted(parents) != sorted(virtual)
+            or type(h.get('daaScore')) is not int or type(h.get('blueScore')) is not int
+            or type(dag.get('virtualDaaScore')) is not int or dag['virtualDaaScore'] != h['daaScore']
+            or h['daaScore'] < uint(head['daaScore']) or h['blueScore'] <= uint(head['blueScore'])):
+        raise ValueError('recovery template differs from the pinned candidate or virtual view')
+    root = h['palwStateRoot']
+    digest(root, 64)
+    current = dict(daa=uint(h['daaScore']), blue=uint(h['blueScore']), parents=sorted(parents), palwStateRoot=root)
+    if expected is not None and (current != expected or type(expected['daa']) is not int or type(expected['blue']) is not int):
+        raise ValueError('recovery template differs from the pinned candidate')
+    check_recovery_template_slots(block)
+    return current
+
+
+def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12",
+                               genesis=GENESIS, expected_candidate=None):
+    if expected_candidate is not None and pay_address is None:
+        raise ValueError('pinned common recovery preview requires a template')
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != network or rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
@@ -1456,16 +1656,10 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
     template_root = None
     key = f'{tip}/{packet.hex()}'
     if pay_address is not None:
-        template = rpc.call('getBlockTemplate', dict(payAddress=pay_address, extraData=[]))
-        candidate = template['block']['header']
-        parents = candidate['parentsByLevel']
-        if (template.get('isSynced') is not True or not parents or tip not in parents[0]
-                or int(candidate['daaScore']) < int(head['daaScore'])
-                or int(candidate['blueScore']) <= int(head['blueScore'])):
-            raise ValueError('recovery template differs from the synchronized selected tip')
-        clock = [uint(int(candidate[name])) for name in ('daaScore', 'blueScore')]
+        args = dict(payAddress=pay_address, extraData=[])
+        candidate = recovery_candidate(rpc.call('getBlockTemplate', args), head, dag, expected_candidate)
+        clock = [candidate['daa'], candidate['blue']]
         template_root = candidate['palwStateRoot']
-        digest(template_root, 64)
         key += f'/{clock[0]}/{clock[1]}'
     response = rpc.call('getPalwFenceSchedule', {
         'view': 'tb1-common-recovery-preview', 'key': key,
@@ -1474,15 +1668,24 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
         raise ValueError('native common recovery preview unavailable')
     review = json.loads(response['viewJson'])
     assignment = hash_bytes(KEY_BOUND_RECOVERY_CONTEXT, body).hex()
-    if (review['point'] != tip or int(response['nowDaa']) != int(head['daaScore'])
-            or (clock is not None and (review.get('candidateClock') != clock or review.get('committedRoot') != template_root))
-            or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()
-            or rpc.call('getBlockDagInfo')['sink'] != tip):
+    if (review['point'] != tip or uint(response['nowDaa']) != int(head['daaScore'])
+            or (clock is not None and (review.get('candidateClock') != clock
+                                       or any(type(v) is not int for v in review['candidateClock'])
+                                       or review.get('committedRoot') != template_root))
+            or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()):
         raise ValueError('native recovery preview differs from the proposal or selected tip')
+    # An unchanged tip does not imply the template is still available.
+    # A new lifecycle may have taken the slot during the native preview.
+    fresh = rpc.call('getBlockTemplate', args) if clock is not None else None
+    latest = rpc.call('getBlockDagInfo')
+    if latest.get('network') != network or latest.get('sink') != tip:
+        raise ValueError('native recovery preview differs from the selected network or tip')
+    if clock is not None:
+        recovery_candidate(fresh, head, latest, candidate)
     result = dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
                   commonRecoveryRuleset=review['commonRecoveryRuleset'])
     if clock is not None:
-        result.update(candidateClock=clock, committedRoot=template_root)
+        result.update(candidateClock=clock, committedRoot=template_root, lifecycleSlotClear=True)
     return result
 
 
@@ -1515,6 +1718,15 @@ def assemble(body, manifest, votes, witness, approved, openssl, *, quorum_only=F
 
 
 def main():
+    import sys
+    if sys.argv[1:2] == ["--unsigned-g1"]:
+        # A separate parser keeps all legacy signing, output and RPC switches unavailable.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
+        try:
+            import testnet12_tb1_generation_candidate as candidate
+            return candidate.main(sys.argv[2:])
+        finally:
+            sys.path.pop(0)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('manifest', type=Path, help='original bootstrap manifest JSON')
     p.add_argument('proposal', type=Path)
@@ -1679,7 +1891,8 @@ def main():
                                       proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
                                   jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples,
                                                                    panel_replay_ms=args.panel_replay_ms, miner_execution_ms=args.miner_execution_ms),
-                                  closeDepth=short_freeze_timing(samples, authenticated_handover=True),
+                                  closeDepth=short_freeze_timing(samples, authenticated_handover=True,
+                                                                 parent_carriage=not local),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
@@ -1699,10 +1912,13 @@ def main():
             if local:
                 paid_duty = (local['courtTiming'] if expected_stage_policy == SHORT_DEVNET_STAGE_POLICY_ID
                              else json.loads(Path(economics).read_bytes())['palw_common_duty'])
+            opening = schedule_path.read_bytes()
             continuation = review_role_continuation(
-                proposal, terms, schedule_path.read_bytes(),
+                proposal, terms, opening,
                 reviewed_policy['profile'] if reviewed_policy else None,
-                paid_duty=paid_duty)
+                paid_duty=paid_duty, parent_carriage=bool(exporting and not local))
+            if exporting and not local:
+                check_public_export_policies(proposal, terms, opening)
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)

@@ -373,6 +373,10 @@ fn the_seat_is_judged_against_each_tier_and_a_tier_that_cannot_hold_the_class_is
     let tiers = vec![SeatShare { name: "tiny".into(), bytes: 1 << 20 }, SeatShare { name: "big".into(), bytes: 8 << 30 }];
     let r = run(&dir, &Options { seat_shares: tiers, ..opts(Depth::Shape) }).expect("preflight");
     assert_eq!(r.verdict.mine.status, StageStatus::Ok);
+    let text = r.render();
+    assert!(text.contains("Technical checks only"));
+    assert!(text.contains("BaseCompatible") && text.contains("effective MAD2 BFT YES"));
+    assert!(text.contains("Check mining authorization on the selected chain"));
     assert!(r.notes.iter().any(|n| n.contains("only big can hold the class")), "{:?}", r.notes);
     // No tier holds it: a blocker with the numbers.
     let r = run(&dir, &Options { seat_shares: vec![SeatShare { name: "none".into(), bytes: 0 }], ..opts(Depth::Shape) })

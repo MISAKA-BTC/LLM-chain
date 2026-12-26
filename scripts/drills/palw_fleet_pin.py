@@ -26,7 +26,7 @@ class SelectionLost(ValueError):
     """A well-formed reply explicitly placed the requested block off chain."""
 
 
-def selected(rpc, block):
+def selected(rpc, block, *, with_acceptance=False):
     body = rpc.call("getBlock", dict(hash=block, includeTransactions=False))["block"]
     header, verbose = body["header"], body["verboseData"]
     require(header["hash"] == verbose["hash"] == hash64(block) and type(verbose["isChainBlock"]) is bool,
@@ -36,7 +36,38 @@ def selected(rpc, block):
                utxoCommitment=hash64(header["utxoCommitment"]))
     if not verbose["isChainBlock"]:
         raise SelectionLost("pinned block is not selected on this node")
+    if with_acceptance:
+        row["acceptedIdMerkleRoot"] = hash64(header["acceptedIdMerkleRoot"])
     return row
+
+
+def read_checkpoint(rpc, block, *, include_parent_daa):
+    hash64(block)
+    node = identity(rpc)
+    header = selected(rpc, block)
+    page = rpc.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
+    require(page["available"], f"node cannot reconstruct pinned state: {page.get('reason')}")
+    require(page["header"]["hash"] == block and page["parentHeader"]["hash"] == header["parent"]
+            and page["offset"] == 0 and page["totalBytes"] > 0, "state carriage names a different checkpoint")
+    at = dict(header, genesis=node["genesis"], params=node["params"], schedule=node["schedule"],
+              parentStateRoot=hash64(page["stateRoot"]))
+    if include_parent_daa:
+        at["parentDaa"] = unsigned(page["parentHeader"]["daaScore"])
+        require(at["parentDaa"] <= header["daa"], "selected parent DAA exceeds checkpoint")
+    return node, at
+
+
+def confirm_checkpoint(rpc, node, common, *, include_selected_daa):
+    block = common["block"]
+    require(identity(rpc) == node, "peer or import generation changed")
+    current = selected(rpc, block)
+    require(current["parent"] == common["parent"], "pinned parent changed")
+    if include_selected_daa:
+        require(all(current[field] == common[field] for field in current), "selected header changed")
+        node["selectedDaa"] = current["daa"]
+    dag = rpc.call("getBlockDagInfo")
+    node.update(sink=hash64(dag["sink"]), virtualDaa=dag["virtualDaaScore"])
+    return node
 
 
 def observe(peers, block, *, map_peers=map, include_selected_daa=False, include_parent_daa=False):
@@ -44,37 +75,26 @@ def observe(peers, block, *, map_peers=map, include_selected_daa=False, include_
     require(len(peers) == 4, "exactly four nodes required")
 
     def first(rpc):
-        node = identity(rpc)
-        header = selected(rpc, block)
-        page = rpc.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
-        require(page["available"], f"node cannot reconstruct pinned state: {page.get('reason')}")
-        require(page["header"]["hash"] == block and page["parentHeader"]["hash"] == header["parent"]
-                and page["offset"] == 0 and page["totalBytes"] > 0, "state carriage names a different checkpoint")
-        at = dict(header, genesis=node["genesis"], params=node["params"], schedule=node["schedule"],
-                  parentStateRoot=hash64(page["stateRoot"]))
-        if include_parent_daa:
-            at["parentDaa"] = unsigned(page["parentHeader"]["daaScore"])
-            require(at["parentDaa"] <= header["daa"], "selected parent DAA exceeds checkpoint")
-        return node, at
+        return read_checkpoint(rpc, block, include_parent_daa=include_parent_daa)
 
+    def confirm(rpc, node, common):
+        return confirm_checkpoint(rpc, node, common, include_selected_daa=include_selected_daa)
+
+    return observe_phases(peers, block, first, confirm, map_peers=map_peers)
+
+
+def observe_phases(peers, block, first, confirm, *, map_peers=map):
+    """Keep the same two barriers when each phase runs over authenticated host channels."""
+    hash64(block)
+    require(len(peers) == 4, "exactly four nodes required")
     nodes, checkpoints = zip(*map_peers(first, peers))
     common = checkpoints[0]
+    require(common["block"] == block, "checkpoint block changed")
     require(len({node["peer"] for node in nodes}) == 4, "duplicate node identity")
     require(all(at == common for at in checkpoints), "pinned ledger or consensus identity differs")
 
     # A reorg or a pruning import while the remaining peers were read invalidates this observation.
-    def confirm(rpc, node):
-        require(identity(rpc) == node, "peer or import generation changed")
-        current = selected(rpc, block)
-        require(current["parent"] == common["parent"], "pinned parent changed")
-        if include_selected_daa:
-            require(all(current[field] == common[field] for field in current), "selected header changed")
-            node["selectedDaa"] = current["daa"]
-        dag = rpc.call("getBlockDagInfo")
-        node.update(sink=hash64(dag["sink"]), virtualDaa=dag["virtualDaaScore"])
-        return node
-
-    checked = list(map_peers(confirm, peers, nodes))
+    checked = list(map_peers(lambda rpc, node: confirm(rpc, node, common), peers, nodes))
     return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=checked)
 
 

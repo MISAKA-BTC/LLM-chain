@@ -640,7 +640,7 @@ function modelDisplay(classId) {
   const d = c ? MODEL_DISPLAY[c.name] : null;
   if (d && c) return { ...d, code: c.name, spec: c.model, known: true };
   // **Degrade honestly.** The chain can report more classes than this table names:
-  // a class registered permissionlessly has no display entry until somebody adds one. An unknown
+  // a newly listed class has no display entry until somebody adds one. An unknown
   // model says so and shows its id — never a blank, and never a guess.
   return { name: null, sub: "This model has no name on the explorer yet.", size: null, icon: "？",
            code: c ? c.name : null, spec: c ? c.model : null, known: false };
@@ -671,7 +671,7 @@ function registryProtocolView(node, tipDaa) {
 }
 function claimRulesView() {
   return `<div class="note"><b>Current protocol specification</b><br>
-    MAD2 admits compatible models by a quorum of distinct signers on its frozen roster. All admitted models have allocation coefficient <b>1.0</b> and one POSITION market each.
+    New models require BaseCompatible and an effective MAD2 BFT YES decision (<code>BFT_DECISION</code>) from a quorum of distinct signers on the frozen roster. All admitted models have allocation coefficient <b>1.0</b> and one POSITION market each.
     <br>G14 selects one eligible verifier other than the producer for full re-execution. Public evidence can be submitted directly to Court. Follow the original claim through Final, the FOW1 Ticket, award acceptance and settlement.
     <br>Earlier claims retain the duties and deadlines of their acceptance profile. Independent Gate C certification applies to legacy contracts.</div>`;
 }
@@ -695,6 +695,24 @@ function registrySettlementView(s) {
     `<div class="kv">${rows.map(([k,v]) => `<div class="row"><div class="key">${k}</div><div class="val">${v}</div></div>`).join("")}</div>` +
     (typeof nativeReadinessView === "function" ? nativeReadinessView(s.nativeReadiness) : "");
 }
+// Attach only to registered class IDs, never line names or EVM facade IDs.
+// Bound concurrent image reads and drop detached cards after a repaint.
+async function scanModelArtwork(generation, compact) {
+  if (!window.MisakaModelNft || generation !== routeGen) return;
+  const slots = Array.from(viewFor(generation).querySelectorAll("[data-model-art]"));
+  if (!slots.length) return;
+  const sink = (await palwRead("getBlockDagInfo"))?.sink;
+  if (!sink) return;
+  // A node verifies at most one bundle at a time. Competing reads from
+  // the same registry page would make valid images disappear as "busy".
+  for (const slot of slots) {
+    if (generation !== routeGen) break;
+    if (!slot.isConnected) continue;
+    await window.MisakaModelNft.show(slot, palwRead, slot.dataset.modelArt, sink,
+      () => generation === routeGen && slot.isConnected, compact);
+  }
+}
+
 async function renderRegistry() {
   const __g = routeGen;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -715,7 +733,7 @@ async function renderRegistry() {
       const name = d.name || (m && m.found && m.modelName) || "Registered model";
       const size = !c.isBaseClass && Number(c.artifactBytes) > 0 ? `${(Number(c.artifactBytes) / 1e9).toFixed(2)} GB` : null;
       return `<a class="card" href="#/models/${encodeURIComponent(id)}" style="display:block;text-align:left">
-        <b style="font-size:15px">${d.icon} ${esc(name)}</b>
+        <span${!c.isBaseClass && typeof c.classId === "string" && /^[0-9a-f]{128}$/.test(id) ? ` data-model-art="${id}"` : ""}><b style="font-size:15px">${d.icon} ${esc(name)}</b></span>
         <span style="display:block;color:var(--mut);margin:2px 0 8px">${esc(d.name ? d.sub : "Registered execution class")}${m && Number(m.nCtx) > 0 ? ` · context ${num(m.nCtx)}` : ""}</span>
         <span style="display:block">${c.isBaseClass ? "Built-in idle fallback" : `${num(c.inflightClaims || c.inflightNow || 0)} claims in flight`}</span>
         <span style="display:block;color:var(--mut)">Node-reported state: ${stateBadge(c.state)}</span>
@@ -729,6 +747,7 @@ async function renderRegistry() {
       <p style="color:var(--mut)">AI execution classes on the MISAKA network. <b>${num(cls.length)}</b> classes · <b>${num(live.length)}</b> with claims in flight. Built-in fallback is counted separately from real-model work.</p>
       ${registryProtocolView(node, r.tipDaa)}${claimRulesView()}<div class="cards">${cards || "No models reported."}</div>${tech}<div id="settleBox"></div>`;
     wireTech(paint);
+    void scanModelArtwork(__g, true);
     const s = await palwRead("getPalwSettlement", {daaScore: Number(r.tipDaa || 0)});
     if (__g !== routeGen || curSeg() !== "registry") return;
     const box = document.getElementById("settleBox");
@@ -1189,6 +1208,7 @@ async function renderModelClass(arg){
   if (curSeg() !== "models") return;
   const finalHead = `<div class="crumbs"><a href="#/">Home</a> › <a href="#/registry">Models</a> › ${esc(scanClaimClassName(classId))}</div>`;
   viewFor(__g).innerHTML = finalHead + `<h1 class="page">${esc(scanClaimClassName(classId))} <span class="dim" style="font-size:13px">model class</span></h1>
+    ${((okm && m.classId === classId) || regRow) && !regRow?.isBaseClass && /^[0-9a-f]{128}$/.test(classId) ? `<div data-model-art="${classId}"></div>` : ""}
     <div class="kv">${kv.map(x => `<div class="row"><div class="key">${x[0]}</div><div class="val">${x[1]}</div></div>`).join("")}</div>
     <h2 class="sec">Producers (${prod.size})</h2>
     <div class="note">${prod.size ? Array.from(prod, ([b, n]) => `<span class="scan-chip mono" title="${esc(b)}">${esc(short(b, 8))} · ${n} claim(s)</span>`).join("") : "No producer of this class among the bonds this page has seen (those that produced a round block in its window)."}</div>
@@ -1202,6 +1222,7 @@ async function renderModelClass(arg){
     <h2 class="sec">Claims (${claims.length}) <span class="dim" style="font-size:13px">Final / Court / Expired · rounds spent/permitted</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th class="num">Accepted DAA</th><th>Rounds</th><th>Producer</th></tr></thead>
       <tbody>${claimHtml || `<tr><td colspan="5" class="dim">no claim of this class among the known producers</td></tr>`}</tbody></table></div>`;
+  void scanModelArtwork(__g, false);
 }
 
 // ---- claim page: #/claim/<claim id>[/<executor bond>]
@@ -3726,7 +3747,7 @@ const LLM_CLASSES = [
     name:"QWEN25-A16-8K", model:"Qwen/Qwen2.5-1.5B/graph-v7@8192 · W8A16 static PTQ, 8k held context (genesis row; Prefetching → Probation once 7 seats prove readiness after the grace)", tag:"llm" },
   { id:"74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
     name:"QWEN25-A16-2M", model:"Qwen/Qwen2.5-1.5B/graph-v7@2097152 · W8A16 static PTQ, 2M held context (genesis row; closed at launch by rule — no claims until a flag day installs its measured row)", tag:"llm" },
-  // This catalog supplies names for the genesis classes. Permissionless classes are enumerated
+  // This catalog supplies names for the genesis classes. Additional classes are enumerated
   // from getPalwModelRegistry and use getPalwModel.modelName when the chain declares one.
 ];
 const LLM_CLASS_BY_ID = Object.fromEntries(LLM_CLASSES.map(c=>[c.id, c]));
@@ -5270,11 +5291,12 @@ function mtpRegisterSection(){
       <div class="row"><div class="key">LLM verification (C5)</div><div class="val">
         Hold a class artifact on a bonded panel seat (on testnet-12 builds the seat duties are always on for a bonded node; no flag).
         Every <b>Valid</b> receipt you sign on a claim that becomes final is <b>2 points</b>.</div></div>
-      <div class="row"><div class="key">register a model (C5)</div><div class="val">
-        Register a new model class through your running node (<span class="hash">misaka model add</span> — never a second
-        <span class="hash">kaspad</span> with the same bond: on testnet-12 two processes on one bond can get it slashed):
-        <b>1,000 points</b> to the registering bond's payout address, once per class.
-        <div class="dim" style="font-size:12px;margin-top:4px">Only a registration the chain accepted counts; genesis classes, and a dormant class registered again, do not.</div></div></div>
+      <div class="row"><div class="key">class registration (C5)</div><div class="val">
+        The legacy scoring rule credits <b>1,000 points</b> to the registering bond's payout address once per accepted class.
+        Genesis classes and repeat registrations of dormant classes are excluded.
+        <div class="dim" style="font-size:12px;margin-top:4px">New models require BaseCompatible and an effective MAD2 BFT YES decision
+        under RFC-0007. A class registration or points award alone does not authorize mining.
+        Never run two nodes with the same bond because it can be slashed.</div></div></div>
       <div class="row"><div class="key">transact (C3)</div><div class="val">
         1 point per <b>100</b> accepted transactions your address funds, up to <b>100 points per epoch</b>.</div></div>
       <div class="row"><div class="key">run a node (C1)</div><div class="val">

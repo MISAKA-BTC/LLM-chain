@@ -4227,6 +4227,30 @@ impl VirtualStateProcessor {
         fence.check_retained_state(&header, state).map_err(|why| unavailable(why).into())
     }
 
+    /// Only cold start and the authenticated import path can afford the
+    /// registry scan. Ordinary reorg steps keep the per-point receipt check.
+    pub(super) fn check_pq_restored_state(
+        &self,
+        point: BlockHash,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    ) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        self.check_t12_pq_retained_state(point, Some(state))?;
+        if point == self.genesis.hash && state.last_point().is_none() {
+            return Ok(());
+        }
+        #[cfg(feature = "private-integration-config")]
+        if self.native_redemption_params_v33.is_paid_devnet() {
+            self.native_redemption_params_v33.check_paid_falcon_restore(state)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored paid Falcon registry", why))?;
+        }
+        if let Ok(Some(fence)) = &self.t12_pq_fence {
+            fence.check_restored_registry(state)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored T12 PQ registry", why))?;
+        }
+        Ok(())
+    }
+
     /// A post-cut pruning snapshot requires an independent authorized PQ
     /// origin. A peer's header and state commitment do not establish it.
     pub(super) fn check_t12_pq_pruning_target(&self, header: &Header) -> Result<(), PalwLocalTransitionFaultV1> {
@@ -4382,6 +4406,7 @@ impl VirtualStateProcessor {
             common_role_release_v2: testnet_common_tb1 && point.block != self.genesis.hash
                 && self.native_redemption_params_v33.palw_common_role_release_v2_active_at(daa_score),
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
+            moe3_burn_only: self.native_redemption_params_v33.moe3_burn_only_at(daa_score),
             winner_service_capacity: self.native_redemption_params_v33.palw_winner_service_capacity_at(daa_score),
             winner_tb1_mass_partition: self.native_redemption_params_v33.palw_shared_winner_mass_at(daa_score),
             // Split filing only says witness carriage is available. The fold
@@ -4400,6 +4425,8 @@ impl VirtualStateProcessor {
             bmr1_funding: None,
             bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
+            t12_model_authority_cut: self.native_redemption_params_v33.palw_t12_model_authority.map(|f| f.activation_daa),
+            autonomous_genesis_models: if common_admission { self.autonomous_genesis_models.clone() } else { None },
             model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
@@ -4407,6 +4434,7 @@ impl VirtualStateProcessor {
             paid_devnet_rules: self.native_redemption_params_v33.paid_devnet_transition_rules_at(daa_score),
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
+            tb1_booking: None,
             gc2_dealer_plan: None,
             gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None,
             gc2_dealer_stage_debits: Vec::new(), gc2_panel_enrollments: Vec::new(), gc2_selected_frames: Vec::new(),
@@ -4418,11 +4446,13 @@ impl VirtualStateProcessor {
             private_moe2_exec_close: None,
             // Attached only by the candidate owner after selected-parent authentication.
             pq_t12_step: None,
-            pq_authority_profile: self.evm_pq_launch.filter(|profile| daa_score >= profile.activation_daa),
+            pq_authority_profile: self.native_redemption_params_v33.native_pq_launch().filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
+            batch_protected_before: None,
+            batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: self.palw_protected_planning_v3

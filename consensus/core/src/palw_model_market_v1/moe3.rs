@@ -1,5 +1,7 @@
 //! RFC-0068 integer accounting, independent of the legacy whole-POSITION market.
 //! The caller authenticates the coinbase source, model weights and pre-draw limits.
+pub mod auction;
+pub mod mdc24;
 pub mod reservation;
 pub mod trade;
 

@@ -1,0 +1,15 @@
+{
+  "observedJst": "2026-12-19T09:39:10+09:00",
+  "peers": 4,
+  "sourceSha256": "bf8790945465ff9301ae9f9d27d942de99c6ee9057648f94ab0f3dd36a8aa03e",
+  "tipDaa": 32268,
+  "tipBlue": 131315,
+  "tip": "a2aa130843c29d3aacf66ba0c3d7f01170a752e3bade542d1d8c842663a4b7cde7a560a2e7024cfeb5bda7d9a874a6a14623f9e4ff5a1c5dc805beb507c39e86",
+  "fundingInputSompi": 2776218151,
+  "collateralSompi": 93906221001040,
+  "submitted": false,
+  "capitalDigest": "788c4212f447bf8e903d86984ecdb4a4a082fae40dc312ce5186e9b10e555d8d",
+  "assigned": false,
+  "authorized": 0,
+  "committee": false
+}

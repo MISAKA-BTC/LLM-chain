@@ -114,7 +114,7 @@ pub fn require_key_file_mode(_path: &str) -> Result<(), CliError> {
 /// NFS mount that ignores the mode, a umask of 0177 that yields 0400). SA-1 says a key file that
 /// is not 0600 is not written, so the mode is READ BACK and a wrong one takes the file with it —
 /// leaving a half-written secret at a mode nobody checked is the failure this guard exists for.
-fn write_key_file_0600(path: &str, bytes: &[u8]) -> Result<(), CliError> {
+pub(crate) fn write_key_file_0600(path: &str, bytes: &[u8]) -> Result<(), CliError> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true); // O_EXCL: never clobber an existing key
     #[cfg(unix)]

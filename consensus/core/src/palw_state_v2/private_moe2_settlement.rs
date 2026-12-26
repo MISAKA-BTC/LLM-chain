@@ -1,5 +1,7 @@
 //! Private post-block accounting. The caller owns the block delta, the branch's
 //! settlement book and the authenticated claim release. No public object dispatch.
+//! Only the integration harness may mutate a detached settlement book. Native
+//! replay uses fold_exec_award_v1 and the complete transition delta, including GC2.
 use super::*;
 use crate::block::Block;
 use crate::coinbase::{MOE2_EXEC_AWARD_MARKER_TAG, coinbase_payload_extra_data, private_moe2_award_marker};
@@ -566,6 +568,9 @@ pub(super) fn fold_exec_award_v1(
         })?
         .ok_or_else(|| refuse(Moe2SettlementError::ReservationMismatch))?
         .map_err(refuse)?;
+    super::moe3_order::batch::mdc::history::old_award(
+        builder, claim, work, slot.reservation_key(), award.payees.miner, award.release.reward,
+    )?;
     // Full-width consumption is a separate authenticated aux row in this
     // same native journal. Its position precedes the work receipt for redo/undo.
     let gc2 = super::gc2_original_receipt::retain_attempt_consumption(builder, source.reference, work)?;
@@ -776,6 +781,7 @@ impl PalwChainStateV2 {
     /// Append both monetary legs at the end of this block's current delta.
     /// The budget engine sources its own funds and liability from the post-state
     /// at this position, including other activity earlier in the same block.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn settle_private_moe2(
         &mut self,
         config: &Params,
@@ -789,6 +795,7 @@ impl PalwChainStateV2 {
     }
 
     /// Legacy private settlement for a claim without a canonical work identity.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn settle_private_moe2_exec_slot(
         &mut self,
         config: &Params,
@@ -810,6 +817,7 @@ impl PalwChainStateV2 {
     /// EXEC input and resolves equivalent profiles to the same canonical key.
     /// It also validates the other coinbase outputs, the worker plan and its
     /// placement before entering this accounting fold.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn settle_private_moe2_exec_work(
         &mut self,
         config: &Params,
@@ -830,6 +838,7 @@ impl PalwChainStateV2 {
     /// Attach a resolved award to the candidate's ordinary state transition.
     /// Use the live fold state for the execution price and the native parent
     /// for the reservation. The native delta is the complete undo record.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn fold_private_moe2_exec_award(
         &mut self,
         config: &Params,
@@ -863,6 +872,7 @@ impl PalwChainStateV2 {
     /// reservation. The block owner supplies the authenticated price-anchor
     /// state, signed slot, claim/work binding and worker allocation. The
     /// candidate header and ordinary delta must both name the supplied parent.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn settle_private_moe2_exec_award(
         &mut self,
         config: &Params,
@@ -954,6 +964,7 @@ impl PalwChainStateV2 {
     }
 
     /// Disconnect a settlement whose admission was created in the award block.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn revert_private_moe2_exec_award(
         &mut self,
         config: &Params,
@@ -970,6 +981,7 @@ impl PalwChainStateV2 {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "private-integration-config"))]
     fn settle_private_moe2_exec(
         &mut self,
         config: &Params,
@@ -1027,6 +1039,7 @@ impl PalwChainStateV2 {
     /// ordinary native delta. Unwind multiple settlements newest first.
     /// A journal from another branch, or a later write in this block, must
     /// leave both the native state and the accounting book untouched.
+    #[cfg(any(test, feature = "private-integration-config"))]
     pub fn revert_private_moe2_exec_slot(
         &mut self,
         config: &Params,
@@ -1100,6 +1113,7 @@ impl PalwChainStateV2 {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "private-integration-config"))]
     fn settle_private_moe2_funding(
         &mut self,
         config: &Params,

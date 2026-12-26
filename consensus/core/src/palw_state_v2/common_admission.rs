@@ -9,6 +9,48 @@ use crate::palw_tb1::mad2_admission::{retirement, review};
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
+// The private roster, proposal and ballot variants predate common admission.
+// Reject them at both restricted folds, independent of any fixture flags.
+fn outside_restricted_authority(update: &Qf1TerminalUpdate) -> bool {
+    use mad2_admission::control::Action;
+    match update {
+        Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)
+        | Qf1TerminalUpdate::AdmissionAuthority(_) | Qf1TerminalUpdate::AdmissionOpening(_)
+        | Qf1TerminalUpdate::AdmissionBallot { .. } => true,
+        Qf1TerminalUpdate::ModelSafety(control) => !matches!(control.control.action, Action::Stop { .. }),
+        _ => false,
+    }
+}
+
+pub(super) fn check_autonomous_authority(update: Option<&Qf1TerminalUpdate>) -> Result<(), PalwStateV2Error> {
+    let denied = match update {
+        Some(Qf1TerminalUpdate::RetirementReview(_) | Qf1TerminalUpdate::ModelRetirement(_)) => true,
+        // Markets come from the authenticated genesis list. Enrolling the
+        // committee later must never install a model or skip owner funding.
+        Some(Qf1TerminalUpdate::CommonAuthority { funded, genesis_models, .. }) => funded.is_none() || !genesis_models.is_empty(),
+        _ => update.is_some_and(outside_restricted_authority),
+    };
+    if denied {
+        return Err(PalwStateV2Error::DeltaMismatch("decision outside autonomous model authority"));
+    }
+    Ok(())
+}
+
+// New reviews cannot open at/after the cut. A rejection or certificate
+// still requires the exact selected pre-cut opening, collateral, original
+// authority, deadline and quorum. No migration-generated votes or releases.
+pub(super) fn check_migrated_authority(update: Option<&Qf1TerminalUpdate>) -> Result<(), PalwStateV2Error> {
+    let denied = match update {
+        Some(Qf1TerminalUpdate::CommonAuthority { .. }) => true,
+        Some(Qf1TerminalUpdate::RetirementReview(case)) => case.opening_model().is_some(),
+        _ => update.is_some_and(outside_restricted_authority),
+    };
+    if denied {
+        return Err(PalwStateV2Error::DeltaMismatch("decision outside migrated T12 model authority"));
+    }
+    Ok(())
+}
+
 fn review_limit(policy: Option<crate::palw_bmr1_consent::Policy>, governance_limit: Option<u64>) -> u64 {
     match (policy, governance_limit) {
         (Some(policy), Some(limit)) => policy.max_review_daa.min(limit),
@@ -207,6 +249,8 @@ impl PalwChainStateV2 {
         let point = self.last_point()?;
         let authority = self.mad2_admission_authority()?;
         let profile = self.model_governance_profile_at(params, point.daa_score)?;
+        if params.restricted_model_authority_at(point.daa_score)
+            && !matches!(control.action, mad2_admission::control::Action::Stop { .. }) { return None; }
         if authority.policy != control.policy || control.version != authority.version || point.block != control.parent
             || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
         self.safety_next(control)?;
@@ -399,6 +443,41 @@ impl PalwChainStateV2 {
             && self.common_admission_conflict(anchor).is_none()).then_some(p)
     }
 
+    /// A plan follows the selected first proposal, never the current committee.
+    /// A YES consumes the pending row. Only its unconsumed registration pointer
+    /// may keep that same plan alive, and only until the original deadline.
+    pub(crate) fn first_exec_plan_live(&self, model: Hash64, anchor: Hash64, now: u64) -> bool {
+        let Some(route) = self.kernel_route.as_ref() else { return false };
+        let head: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b'm', &model.as_bytes()));
+        if head != Some((anchor, 1)) || self.common_admission_conflict(anchor).is_some()
+            || self.first_lead_market_position(model).is_some() || self.moe3_market(model).is_some()
+            || self.legacy_market_closed_for_new_order(model) || self.model_market(&model).is_some()
+            || self.common_model_stopped(model) || self.retirement_review(model).is_some_and(|case| case.active(now))
+        {
+            return false;
+        }
+        let pending: Option<AdmissionProposal> = route.aux_row(TABLE, &key(b'j', &anchor.as_bytes()));
+        let proposal = match (pending, self.first_admission_decision(anchor)) {
+            (Some(proposal), None) => proposal,
+            (None, Some((block, vote))) if vote.yes && vote.anchor == anchor
+                && route.aux_row::<Hash64>(TABLE, &key(b'o', &model.as_bytes())) == Some(block) => vote.proposal,
+            _ => return false,
+        };
+        if proposal.model != model || proposal.generation != 1 || now >= proposal.deadline_exclusive
+            || self.retired_artifact(proposal.artifact_root)
+        {
+            return false;
+        }
+        // Existing HEX64 classes may open their first atom market directly.
+        // A whole-market migration and an ordinary re-registration cannot.
+        match self.class(&model) {
+            Some(class) => self.registered_hex64_opening_matches(model, anchor)
+                && class.artifact_root == proposal.artifact_root && self.tir_class_v1(&model).is_some()
+                && self.check_registered_hex64_market(model).is_ok() && !self.registered_market_requires_migration(model),
+            None => !self.registered_hex64_opening_matches(model, anchor),
+        }
+    }
+
     /// Generation permitted by the selected branch when opening a new model proposal.
     pub fn next_admission_generation(&self, model: Hash64, daa: u64) -> Option<u64> {
         let route = self.kernel_route.as_ref()?;
@@ -435,7 +514,7 @@ impl PalwChainStateV2 {
         if profile.is_some_and(|p| daa >= p.service_until_exclusive)
             && mad2_admission::carrier(txs, mad2_admission::QUORUM_TAG).is_none()
             && !matches!(review::carrier_terms(txs).map(|t| t.action), Some(review::Action::Reject { .. })) { return None; }
-        if profile.is_none_or(|p| p.service_grant)
+        if !params.restricted_model_authority_at(daa) && profile.is_none_or(|p| p.service_grant)
             && let Some((authorization, marker)) = (match policy {
                 Some(p) => crate::palw_bmr1_service::verify_authorized(txs, network, authority, parent, daa, p),
                 None => mad2_admission::service::Plan::verify(txs, network, authority, parent, daa),
@@ -457,6 +536,7 @@ impl PalwChainStateV2 {
         if profile.is_none_or(|p| p.retirement_review_grant)
             && let Some(case) = review::verify(txs, network, review_authority, parent, daa, |terms| {
                 if terms.action == review::Action::Open {
+                    if params.restricted_model_authority_at(daa) { return None; }
                     if let Some(p) = policy {
                         if terms.case_id != crate::palw_bmr1_consent::public_case_id(network, p, terms) { return None; }
                     } else if profile.is_none() && !params.private_common_admission() { return None; }
@@ -479,6 +559,10 @@ impl PalwChainStateV2 {
                 self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
                     self.model_safety_scope(control.model, params, daa)))
         {
+            if params.restricted_model_authority_at(daa)
+                && !matches!(control.control.action, mad2_admission::control::Action::Stop { .. }) {
+                return None;
+            }
             if profile.is_some_and(|p| control.control.deadline > p.service_until_exclusive) { return None; }
             self.safety_next(&control.control)?;
             return Some((control.marker, Qf1TerminalUpdate::ModelSafety(control)));
@@ -533,6 +617,105 @@ impl PalwChainStateV2 {
         }
         Ok(())
     }
+}
+
+pub(super) const OPENING_PREFIX: &[u8] = b"FIRSTL01/market/";
+pub(super) const OPENING_HEAD: &[u8] = b"FIRSTL01/head";
+
+impl PalwChainStateV2 {
+    pub(crate) fn first_lead_market_position(&self, model: Hash64) -> Option<u64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &[OPENING_PREFIX, model.as_byte_slice()].concat())
+    }
+}
+
+/// Selected block order, independent of node time and DAA jumps. Models
+/// opened by a single block share a rank. Re-registration cannot move it.
+pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64) -> Result<(), PalwStateV2Error> {
+    if builder.params.first_lead_policy.is_none()
+        || builder.params.first_lead_testnet12.is_some_and(|f| point.daa_score < f.activation_daa)
+    {
+        return Ok(());
+    }
+    let route = builder.state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing market opening ledger"))?;
+    let key = [OPENING_PREFIX, model.as_byte_slice()].concat();
+    if route.aux.contains_key(&(TABLE, key.clone())) {
+        return Err(PalwStateV2Error::DeltaMismatch("duplicate first Lead opening"));
+    }
+    let head = route.aux.get(&(TABLE, OPENING_HEAD.to_vec()))
+        .map(|bytes| borsh::from_slice::<(Hash64, u64)>(bytes)).transpose()
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid opening history"))?;
+    let position = match head {
+        None => 0,
+        Some((block, rank)) if block == point.block => rank,
+        Some((_, rank)) => rank.checked_add(1).ok_or(PalwStateV2Error::DeltaMismatch("opening position overflow"))?,
+    };
+    if head != Some((point.block, position)) {
+        builder.write_kernel_row_encoded_v1(TABLE, OPENING_HEAD, Some(&(point.block, position)))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&position))?;
+    Ok(())
+}
+
+// This path is limited to a first MAD2 YES. Moving an old market,
+// reapproval and genesis installation must not recreate a first right.
+fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
+    model: Hash64, generation: u64, anchor: Hash64) -> Result<(), PalwStateV2Error> {
+    note_opening(builder, point, model)?;
+    if generation == 1 && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa) {
+        let position = builder.state.first_lead_market_position(model)
+            .ok_or(PalwStateV2Error::DeltaMismatch("missing first EXEC opening position"))?;
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |b, _, j| {
+            crate::palw_bond_budget_v1::first_exec::on_admitted_opening(b, model, position, anchor, point.daa_score, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
+    Ok(())
+}
+
+/// Assign after the last accepted opening so ties use model ID. A common
+/// PREPARED also starts the clock for an already funded listing, even at
+/// the last block of an epoch. The pre-block tick alone credits the carve.
+pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
+    let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    else { return Ok(()) };
+    let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
+    if !head.is_some_and(|(block, _)| block == point.block)
+        && builder.state.tb1_common_preparation_assignment(point.block).is_none()
+    {
+        return Ok(());
+    }
+    let params = builder.params;
+    let mirror = params.bond_budget().ok_or(PalwStateV2Error::InvalidParams("missing EXEC budget"))?;
+    let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
+    let cut = builder.extras.current_protocol_cut;
+    let n = builder.state.bond_budget().map_or(0, |b| b.models.len());
+    builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::rows(n.saturating_add(1)), |book, state, j| {
+        crate::palw_bond_budget_v1::first_exec::tick(book, state, mirror, fence, price, point.daa_score, cut, 0, j)
+    })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
+        .map_err(PalwStateV2Error::InvalidParams)
+}
+
+pub(super) fn activate_genesis_models(
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    models: &[(Hash64, Hash64)],
+) -> Result<(), PalwStateV2Error> {
+    let cut = builder.extras.current_protocol_cut.ok_or(PalwStateV2Error::DeltaMismatch("missing model activation"))?;
+    if !builder.extras.private_common_admission || point.daa_score < cut || models.is_empty() {
+        return Err(PalwStateV2Error::DeltaMismatch("incomplete autonomous genesis profile"));
+    }
+    if parent.last_point().is_some_and(|p| p.daa_score >= cut) {
+        return Ok(());
+    }
+    super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+    for &(model, artifact) in models {
+        super::moe3_migration::begin_genesis_market(builder, point, model, artifact)?;
+        if builder.state.moe3_market(model).is_some() {
+            note_opening(builder, point, model)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn install_genesis_market(
@@ -591,6 +774,8 @@ pub(super) fn apply_registration(
             key(b'n', &model.as_bytes()),
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
+        super::moe3_order::batch::venue::opened(builder, point, model)?;
+        note_admitted_opening(builder, point, model, vote.proposal.generation, vote.anchor)?;
     }
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
@@ -614,7 +799,16 @@ pub(super) fn record_opening(
         key(b'm', &p.model.as_bytes()),
         Some(borsh::to_vec(&(point.block, p.generation)).expect("fixed generation")),
     )?;
-    builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))
+    builder.write_kernel_row(TABLE, key(b'j', &point.block.as_bytes()), Some(borsh::to_vec(&p).expect("bounded proposal")))?;
+    if builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+        && builder.state.first_exec_plan_live(p.model, point.block, point.daa_score)
+    {
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
+            crate::palw_bond_budget_v1::first_exec::plan_opening(book, p.model, point.block, p.deadline_exclusive, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
+    Ok(())
 }
 
 pub(super) fn record_decision(
@@ -631,6 +825,14 @@ pub(super) fn record_decision(
     }
     builder.write_kernel_row(TABLE, key(b'j', &vote.anchor.as_bytes()), None)?;
     let model = vote.proposal.model;
+    if !vote.yes && vote.proposal.generation == 1
+        && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
+    {
+        builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |book, _, j| {
+            crate::palw_bond_budget_v1::first_exec::reject_plan(book, model, vote.anchor, j)
+        })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
+            .map_err(PalwStateV2Error::InvalidParams)?;
+    }
     let hex64_opening = builder.state.registered_hex64_opening_matches(model, vote.anchor);
     if hex64_opening {
         builder.write_kernel_row(TABLE, retirement_key(REGISTERED_HEX64_OPENING, model), None)?;
@@ -647,6 +849,8 @@ pub(super) fn record_decision(
             } else {
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
+                super::moe3_order::batch::venue::opened(builder, point, model)?;
+                note_admitted_opening(builder, point, model, vote.proposal.generation, vote.anchor)?;
             }
         }
         // Reapproval on an already initialized market leaves inventory, balances,
@@ -792,6 +996,11 @@ pub(super) fn apply_safety(
     point: &PalwBlockContextV2,
     control: &mad2_admission::control::Control,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.t12_model_authority_cut.is_some_and(|cut| point.daa_score >= cut)
+        && !matches!(control.action, mad2_admission::control::Action::Stop { .. })
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("release outside migrated T12 authority"));
+    }
     let count = builder.state.safety_next(control).ok_or(PalwStateV2Error::DeltaMismatch("model safety predecessor changed"))?;
     let (stop, active) = match control.action {
         mad2_admission::control::Action::Stop { .. } => (point.block, true),

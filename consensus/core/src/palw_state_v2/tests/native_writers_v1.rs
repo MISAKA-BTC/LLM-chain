@@ -61,6 +61,47 @@ fn zero_capacity(builder: &mut TransitionBuilder<'_>) -> std::sync::Arc<NativeDe
 }
 
 #[test]
+fn autonomous_genesis_market_without_committee_survives_reorg_and_snapshot() {
+    let p = params();
+    let (parent, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let mut extras = PalwTransitionExtrasV1 {
+        private_common_admission: true,
+        current_protocol_cut: Some(101),
+        autonomous_genesis_models: Some(vec![(h64(1), h64(11))].into()),
+        kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(1),
+            ruleset_digest: h64(2),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let fold = |parent: &PalwChainStateV2, height, daa, extras: &PalwTransitionExtrasV1| {
+        apply_palw_transition_v2_with_extras(parent, &p, &ctx(height, daa, height), &[], None,
+            false, false, false, false, extras)
+    };
+    assert!(parent.mad2_admission_authority().is_none());
+    assert!(!parent.model_mining_authorized_at_cut(h64(1), 102, Some(101)));
+    let (active, delta) = fold(&parent, 2, 102, &extras).unwrap();
+    assert!(active.mad2_admission_authority().is_none());
+    assert!(active.model_mining_authorized_at_cut(h64(1), 102, Some(101)));
+    assert!(!active.model_mining_authorized_at_cut(h64(2), 102, Some(101)));
+    assert!(active.moe3_market(h64(1)).is_some());
+    assert_eq!(apply_delta_v2(&parent, &delta, &p).unwrap(), active);
+    assert_eq!(revert_delta_v2(&active, &delta, &p).unwrap(), parent);
+    let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&active)).unwrap();
+    let recovered = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&p, Some(active.state_root())).unwrap();
+    let (next, _) = fold(&recovered, 3, 102, &extras).unwrap();
+    assert_eq!(active.moe3_market(h64(1)), next.moe3_market(h64(1)));
+    assert!(next.model_mining_authorized_at_cut(h64(1), 102, Some(101)));
+    extras.autonomous_genesis_models = Some(vec![(h64(1), h64(12))].into());
+    assert!(fold(&parent, 2, 102, &extras).is_err());
+    extras.autonomous_genesis_models = None;
+    let (legacy, _) = fold(&parent, 2, 102, &extras).unwrap();
+    assert!(legacy.moe3_market(h64(1)).is_none());
+    assert!(!legacy.model_mining_authorized_at_cut(h64(1), 102, Some(101)));
+}
+
+#[test]
 fn ordinary_registration_keeps_routing_profile_without_certification_or_price_index_changes() {
     let old = params();
     let (parent, _) = apply(&PalwChainStateV2::genesis(), &old, &ctx(1, 100, 1), &register_class_and_bond(), None);

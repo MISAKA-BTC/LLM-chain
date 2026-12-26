@@ -1,0 +1,37 @@
+{
+  "anchor": {
+    "anchor": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+    "parentFinalityPoint": "2254eac27db6a14bc3e3bc247bdfa241942cafa6f79639cb25151c60b94509d16142d39dbdf43e857782acad8808d9160932952a34b9514bebc63dcb61f84e65",
+    "point": "54caff5773c5dc9aebe237170ce8da7ed8ea430dd709477e10a0bf6a8b381eab345bc6e78fc9da430f360d542133bda14f79ce8d97632788c5efb50a1a6e5042",
+    "stable": false
+  },
+  "authorized": 0,
+  "committee": false,
+  "headerFields": [
+    "daa",
+    "blue",
+    "isChainBlock"
+  ],
+  "observedJst": "2026-12-19T09:42:33+09:00",
+  "originHeader": [
+    32121,
+    131018,
+    true
+  ],
+  "peers": 4,
+  "priorReceiptSha256": "0b816d1e8d4cd4653acb554657b6288872c12983b49cc34a94d6b4bb39c4ff29",
+  "receiptReaderCommit": "548f67b56a8d6d98b3e85ba9acea63e8808c0f45",
+  "receipts": [
+    null,
+    null
+  ],
+  "rootHeader": [
+    32022,
+    130715,
+    true
+  ],
+  "sourceSha256": "4eddd81b0d5381cd3fb9fa101f7cf5408478438ed323c6654930acb51edc28e6",
+  "tipBlue": 131317,
+  "tipDaa": 32269,
+  "view": "tb1-recovery-anchor"
+}

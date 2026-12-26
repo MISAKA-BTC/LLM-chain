@@ -15,10 +15,11 @@ pub(super) fn provision(dir: &Path, round: Hash64) -> io::Result<()> {
 }
 
 pub(super) fn reserve(dir: &Path, round: Hash64, message: &[u8]) -> io::Result<()> {
-    check_reservation(dir, round, message, true)
+    check_reservation(dir, round, message, true).map(|_| ())
 }
 
-fn check_reservation(dir: &Path, round: Hash64, message: &[u8], allow_new: bool) -> io::Result<()> {
+// Only the process that appended the intent may invoke the signer.
+pub(super) fn check_reservation(dir: &Path, round: Hash64, message: &[u8], allow_new: bool) -> io::Result<bool> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -42,7 +43,8 @@ fn check_reservation(dir: &Path, round: Hash64, message: &[u8], allow_new: bool)
     } else if saved != message {
         return Err(invalid("conflicting or incomplete short freeze vote reservation"));
     }
-    file.sync_all()
+    file.sync_all()?;
+    Ok(saved.is_empty())
 }
 
 pub(super) fn record(
@@ -82,7 +84,12 @@ pub(super) fn record_bound(
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    reserve(dir, round, message)?;
+    check()?;
+    if !check_reservation(dir, round, message, true)? {
+        return Err(invalid("SigningStateUncertain: reserved TB1 vote missing its signed bytes"));
+    }
+    // The durable reservation can span the final DAA edge. Keep the lock
+    // even when the original view has closed before signing.
     check()?;
     let signature =
         ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
@@ -90,8 +97,8 @@ pub(super) fn record_bound(
     let mut vote = Vec::with_capacity(1 + signature.as_slice().len());
     vote.push(seat);
     vote.extend_from_slice(signature.as_slice());
-    check()?;
     retain_once(dir, &name, &vote)?;
+    check()?;
     Ok(vote)
 }
 
@@ -114,6 +121,45 @@ mod tests {
         statement.close = h(7);
         assert!(record(dir.path(), &statement, 1, &key, || Ok(())).is_err());
         assert_eq!(std::fs::metadata(path).unwrap().len(), 72);
+    }
+
+    #[test]
+    fn expiry_after_freeze_reservation_prevents_signing_and_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(17);
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([9; 32]);
+        provision(dir.path(), id).unwrap();
+        let lock = dir.path().join(format!("vote-lock-{id}"));
+        let initial = std::fs::metadata(&lock).unwrap().len();
+        let blocked = record_bound(dir.path(), id, 0, &key, b"role", DOMAIN, || {
+            if std::fs::metadata(&lock)?.len() > initial { return Err(io::ErrorKind::WouldBlock.into()); }
+            Ok(())
+        });
+        assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(std::fs::metadata(&lock).unwrap().len() > initial);
+        let retry = record_bound(dir.path(), id, 0, &key, b"role", DOMAIN, || Ok(()));
+        assert!(retry.unwrap_err().to_string().contains("SigningStateUncertain"));
+        assert!(!dir.path().join(format!("freeze-vote-{id}-0")).exists());
+    }
+
+    #[test]
+    fn lost_response_restores_vote_but_orphaned_intent_never_resigns() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(7);
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8;32]);
+        provision(dir.path(),id).unwrap();
+        let calls = std::cell::Cell::new(0);
+        assert!(record_bound(dir.path(),id,0,&key,b"one",DOMAIN,|| {
+            calls.set(calls.get()+1);
+            if calls.get()==4 {Err(io::ErrorKind::WouldBlock.into())} else {Ok(())}
+        }).is_err());
+        let saved = dir.path().join(format!("freeze-vote-{id}-0"));
+        let bytes = std::fs::read(&saved).unwrap();
+        assert_eq!(record_bound(dir.path(),id,0,&key,b"one",DOMAIN,||Ok(())).unwrap(),bytes);
+        std::fs::remove_file(&saved).unwrap();
+        let err = record_bound(dir.path(),id,0,&key,b"one",DOMAIN,||Ok(())).unwrap_err();
+        assert!(err.to_string().contains("SigningStateUncertain"));
+        assert!(!saved.exists());
     }
 
     #[test]

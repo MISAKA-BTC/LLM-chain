@@ -1,0 +1,187 @@
+{
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T19:50:17+09:00",
+    "block": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 31969,
+    "trackedBalancesUnchanged": true
+  },
+  "macTransportTests": 7,
+  "network": "testnet-12",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "packaging": {
+    "deterministic": true,
+    "modifiedDependencyRejected": true,
+    "symlinkRejected": true
+  },
+  "scope": "Ordinary SSH comparison only. Stopped node has no CLI comparison. Read-only cycle. Inspection of the successor binary, handoff, public signatures, votes and receipts remain outstanding.",
+  "transport": {
+    "checked": "2026-12-18T19:49:39+09:00",
+    "durationMs": 20017,
+    "moduleCount": 99,
+    "observations": {
+      "kaspad-t12.service": {
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0",
+            "blue": 130542,
+            "daa": 31969,
+            "palwCommitment": "6c57bc6dfaa6113ce1fafd22b551e14de6b96cbeb44b2a963e1b2de6a8efc5b2f62d7e9232f90ec53da7258c8fef30ff1706bfc9bcfe2f34c28d325693e3cde0",
+            "parent": "a9fcb966908326730847db419d28fa527b3c4cdead17dcfc48e811e91a6ff64108f083820f914f37f1eee5a2b82dcea2acabbd0a74fdd6b0078d2c095362841c",
+            "parentDaa": 31968,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "3a5cd3ffcbb1b78eb9e1ca67988c094eccd87daf33ab4401ba78f607c89f4a44",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "unit": "kaspad-t12.service",
+          "virtualDaa": 31969
+        },
+        "signingAllowed": false,
+        "unit": "kaspad-t12.service"
+      },
+      "misaka-t12-node0.service": {
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0",
+            "blue": 130542,
+            "daa": 31969,
+            "palwCommitment": "6c57bc6dfaa6113ce1fafd22b551e14de6b96cbeb44b2a963e1b2de6a8efc5b2f62d7e9232f90ec53da7258c8fef30ff1706bfc9bcfe2f34c28d325693e3cde0",
+            "parent": "a9fcb966908326730847db419d28fa527b3c4cdead17dcfc48e811e91a6ff64108f083820f914f37f1eee5a2b82dcea2acabbd0a74fdd6b0078d2c095362841c",
+            "parentDaa": 31968,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "3a5cd3ffcbb1b78eb9e1ca67988c094eccd87daf33ab4401ba78f607c89f4a44",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "unit": "misaka-t12-node0.service",
+          "virtualDaa": 31969
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-node0.service"
+      },
+      "misaka-t12-seat5.service": {
+        "result": null,
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat5.service"
+      },
+      "misaka-t12-seat7.service": {
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0",
+            "blue": 130542,
+            "daa": 31969,
+            "palwCommitment": "6c57bc6dfaa6113ce1fafd22b551e14de6b96cbeb44b2a963e1b2de6a8efc5b2f62d7e9232f90ec53da7258c8fef30ff1706bfc9bcfe2f34c28d325693e3cde0",
+            "parent": "a9fcb966908326730847db419d28fa527b3c4cdead17dcfc48e811e91a6ff64108f083820f914f37f1eee5a2b82dcea2acabbd0a74fdd6b0078d2c095362841c",
+            "parentDaa": 31968,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "3a5cd3ffcbb1b78eb9e1ca67988c094eccd87daf33ab4401ba78f607c89f4a44",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "unit": "misaka-t12-seat7.service",
+          "virtualDaa": 31969
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat7.service"
+      }
+    },
+    "ordinarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+    "packageSourcesSha256": "ed79eea7dadbb3a832830ac95a8f6c7214b887e24ba82d47a31042a7e965d12f",
+    "source": "189f3b2337d1250da6864ab43e59259795f66907"
+  },
+  "watch": {
+    "checked": "2026-12-18T19:50:06+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31969,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0"
+      },
+      {
+        "daa": 31969,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31969,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "74f6c0db6fec5fe16a73a84d924056e7740b798f356b4f0f1527462694da10aaee7f920ca3d12d3108bc1220d9ef589fdb6b705dc029fe4965c8cd8d6f0451f0"
+      }
+    ]
+  }
+}

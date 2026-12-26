@@ -31,8 +31,10 @@ pub(super) struct Signer {
     #[serde(default)]
     args: Vec<String>,
     actor: Hash64,
-    bond: TransactionOutpoint,
+    pub(super) bond: TransactionOutpoint,
     funding: PathBuf,
+    #[serde(skip)]
+    reserved_funding: Option<Hash64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +44,8 @@ struct Request {
     assignment: Hash64,
     preparation: Hash64,
     parent: Hash64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_blue: Option<u64>,
     candidate_daa: u64,
     closure: Vec<u8>,
     actor: Hash64,
@@ -60,8 +64,28 @@ struct Authority {
 
 impl Signer {
     pub(super) fn inspect_funding(&self, spent: &mut HashSet<TransactionOutpoint>) -> CliResult {
-        let funding: Funding = serde_json::from_slice(&read(&self.funding, 64 << 10).map_err(error)?).map_err(error)?;
-        funding.inspect_payer(spent).map_err(error)
+        self.read_funding()?.0.inspect_payer(spent).map_err(error)
+    }
+
+    /// Pin exactly the bytes consumed by the payer journal, including cap and payer path.
+    /// Inspecting the grant does not follow the referenced seed.
+    pub(super) fn reserve_funding(&mut self) -> Result<Hash64, CliError> {
+        let (_, digest) = self.read_funding()?;
+        self.reserved_funding = Some(digest);
+        Ok(digest)
+    }
+
+    pub(super) fn read_funding(&self) -> Result<(Funding, Hash64), CliError> {
+        let bytes = read(&self.funding, 64 << 10).map_err(error)?;
+        let digest = signing_journal::digest(&bytes)?;
+        if self.reserved_funding.is_some_and(|pin| pin != digest) {
+            return Err(error("PANEL funding changed after finite series input reservation"));
+        }
+        Ok((serde_json::from_slice(&bytes).map_err(error)?, digest))
+    }
+
+    pub(super) fn funding_pin(&self) -> Option<Hash64> {
+        self.reserved_funding
     }
 }
 
@@ -71,6 +95,18 @@ pub(super) fn from_bytes(bytes: &[u8]) -> Result<Vec<Signer>, CliError> {
         return Err(error("expected one to three PANEL payee signers"));
     }
     Ok(signers)
+}
+
+/// A tip retry replaces the child session but preserves the series reservation.
+pub(super) fn retry(bytes: &[u8], pins: &[Option<Hash64>]) -> Result<Vec<Signer>, CliError> {
+    let mut group = from_bytes(bytes)?;
+    if group.len() != pins.len() {
+        return Err(error("PANEL retry changed the reserved signer count"));
+    }
+    for (signer, pin) in group.iter_mut().zip(pins) {
+        signer.reserved_funding = *pin;
+    }
+    Ok(group)
 }
 
 pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
@@ -131,10 +167,16 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         || closure.qual_root != pair.exec_qual()
         || closure.policy_root != epoch.plan.rounds[0].freeze_policy.as_bytes()
         || head.daa_score > request.candidate_daa
-        || head.blue_score >= pair.exec().close_blue_score
+        || epoch.has_selected_joint() != request.candidate_blue.is_some()
+        || (!epoch.has_selected_joint() && head.blue_score >= pair.exec().close_blue_score)
         || !pair.exec().accepts_exec_close_at(pair.exec().close_blue_score, request.candidate_daa)
     {
         return Err(error("PANEL direction differs from the qualified EXEC schedule"));
+    }
+    if let Some(blue) = request.candidate_blue
+        && misaka_cli::paid_registration::edge::review(&node.client,&node.params,&view.state,request.preparation,
+            &pair,&head,blue,request.candidate_daa).await.map_err(error)?.is_none() {
+        return Err(error("PANEL direction missed the selected EXEC edge"));
     }
     let actor = ml_dsa_87::generate_key_pair(seed(&local.actor_seed).map_err(error)?);
     let owner = ml_dsa_87::generate_key_pair(seed(&local.bond_seed).map_err(error)?);
@@ -206,6 +248,7 @@ pub(super) async fn attach_journaled(
     state: &PalwChainStateV2,
     assignment: Hash64,
     parent: Hash64,
+    blue: u64,
     daa: u64,
     packet: &mut serde_json::Value,
     signers: Vec<Signer>,
@@ -227,28 +270,22 @@ pub(super) async fn attach_journaled(
     let policy = public_panel_policy(&node.params, daa).map_err(error)?;
     let mut planned = Vec::new();
     for (index, signer) in signers.into_iter().enumerate() {
-        let fee_bytes = read(&signer.funding, 64 << 10).map_err(error)?;
-        let fee_digest = signing_journal::digest(&fee_bytes)?;
-        let fee: Funding = serde_json::from_slice(&fee_bytes).map_err(error)?;
+        let (fee, fee_digest) = signer.read_funding()?;
         if !inputs.insert(fee.point) || state.qf1_supplier_input_reserved(fee.point) || state.bond(&PalwBondKeyV2(fee.point)).is_some()
         {
             return Err(error("PANEL carrier fee input is reserved or repeated"));
         }
         let bond = PalwBondKeyV2(signer.bond);
         let payout = state.bond(&bond).ok_or_else(|| error("unknown PANEL payee bond"))?.payout_payload;
-        if !policy.candidates.iter().any(|(actor, _)| *actor == signer.actor)
-            || payees.len() >= 3
-            || payees.iter().any(|(actor, key, _)| *actor == signer.actor || *key == bond)
-        {
-            return Err(error("PANEL signer is duplicate or outside the authorized candidate set"));
-        }
         let expected = (signer.actor, bond, payout);
-        payees.push(expected);
+        add_direction(&policy.candidates, &mut payees, expected)?;
         let request = Request {
             genesis: node.params.genesis.hash,
             assignment,
             preparation,
             parent,
+            candidate_blue: state.tb1_common_prepared_epoch(preparation).map_err(error)?
+                .filter(|e|e.has_selected_joint()).map(|_|blue),
             candidate_daa: daa,
             closure: borsh::to_vec(&closure).map_err(error)?,
             actor: signer.actor,
@@ -328,6 +365,62 @@ pub(super) async fn attach_journaled(
     Ok(Attachment::Complete)
 }
 
+fn add_direction(
+    candidates: &[(Hash64, u64)],
+    payees: &mut Vec<panel_payee::Payee>,
+    expected: panel_payee::Payee,
+) -> CliResult {
+    if !candidates.iter().any(|(actor, _)| *actor == expected.0)
+        || payees.len() >= 3
+        || payees.iter().any(|(actor, bond, _)| *actor == expected.0 || *bond == expected.1)
+    {
+        return Err(error("PANEL signer is duplicate or outside the authorized candidate set"));
+    }
+    payees.push(expected);
+    Ok(())
+}
+
+fn check_planned_payees(
+    candidates: &[(Hash64, u64)],
+    mut retained: Vec<panel_payee::Payee>,
+    planned: impl IntoIterator<Item = panel_payee::Payee>,
+    (executor, producer, miner_bond): (Hash64, Hash64, PalwBondKeyV2),
+) -> CliResult {
+    for payee in planned {
+        add_direction(candidates, &mut retained, payee)?;
+    }
+    let paid = retained.into_iter().filter_map(|(actor, bond, _)| (bond != miner_bond).then_some(actor)).collect();
+    check_draw_payees(candidates, executor, producer, &paid)
+}
+
+/// Check only whether the supplied directions and planned signers can cover
+/// this draw. No signer is called. The signed group is still verified later.
+pub(super) fn check_before_registration(
+    params: &kaspa_consensus_core::config::params::Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    report: &serde_json::Value,
+    chain: &[u8; 64],
+    retained: &[&[u8]],
+    signers: &[Signer],
+    actors: (Hash64, Hash64, PalwBondKeyV2),
+) -> CliResult {
+    if serde_json::from_value::<Hash64>(report["executorActor"].clone()).map_err(error)? != actors.0 {
+        return Err(error("registered executor differs from Original authorization"));
+    }
+    let policy = public_panel_policy(params, daa).map_err(error)?;
+    let freeze: Hash64 = serde_json::from_value(report["freeze"].clone()).map_err(error)?;
+    let verified = panel_payee::verify_payloads(state, chain, &freeze.as_bytes(), daa, retained.iter().copied()).map_err(error)?;
+    let mut planned = Vec::with_capacity(signers.len());
+    for signer in signers {
+        let bond = PalwBondKeyV2(signer.bond);
+        let row = state.bond(&bond).filter(|row| row.registered_daa <= daa)
+            .ok_or_else(|| error("missing PANEL payee bond at EXEC close"))?;
+        planned.push((signer.actor, bond, row.payout_payload));
+    }
+    check_planned_payees(&policy.candidates, verified, planned, actors)
+}
+
 pub(crate) fn check_coverage(
     params: &kaspa_consensus_core::config::params::Params,
     daa: u64,
@@ -365,6 +458,27 @@ fn check_draw_payees(candidates: &[(Hash64, u64)], executor: Hash64, producer: H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn individual_preflight_combines_retained_directions_and_planned_signers() {
+        let [a, b, c, producer] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let candidates = [(a, 1), (b, 1), (c, 1)];
+        let bond = |n| PalwBondKeyV2(TransactionOutpoint::new(producer, n));
+        let actors = (a, producer, bond(0));
+        let first = (b, bond(1), b);
+        let second = (c, bond(2), c);
+        let check = |retained, planned: Vec<_>| check_planned_payees(&candidates, retained, planned, actors);
+        assert!(check(vec![], vec![]).is_err());
+        assert!(check(vec![first], vec![]).is_err());
+        assert!(check(vec![first], vec![second]).is_ok());
+        assert!(check(vec![first, second], vec![]).is_ok());
+        assert!(check(vec![], vec![second, first]).is_ok());
+        assert!(check(vec![first], vec![(c, bond(0), c)]).is_err());
+        assert!(check(vec![first], vec![(c, bond(1), c)]).is_err());
+        assert!(check(vec![first], vec![(b, bond(3), b), second]).is_err());
+        assert!(check(vec![first], vec![(producer, bond(3), producer), second]).is_err());
+        assert!(check_planned_payees(&candidates, vec![], [second], (a, b, bond(0))).is_ok());
+    }
 
     #[test]
     fn every_possible_independent_draw_has_a_payee() {

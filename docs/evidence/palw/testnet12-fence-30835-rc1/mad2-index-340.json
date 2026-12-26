@@ -1,0 +1,89 @@
+{
+  "authority": null,
+  "authorized": 0,
+  "firstFeeCheckMs": [
+    6704,
+    8682
+  ],
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "macTests": 306,
+  "matchedOrdinaryInputs": {
+    "firstInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e"
+  },
+  "models": 7,
+  "network": "testnet-12",
+  "operations": "f919f3ec270ed7fae896e37edc144682fa265877",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "remote": {
+    "checked": "2026-12-18T19:39:45+09:00",
+    "probeSha256": "1e09f5f96468265f88c3e88353a6042835a25121155d23d421216b2a618895ce",
+    "samples": [
+      {
+        "daa": 31966,
+        "firstMs": 7277,
+        "point": "3b15b7ec302fd3fe0ce1ff1225986b8fed40bb71979f6d9e9a9006488426ddc7c5cce87011d1739a9476c042e022b0155f4a6034ce7699e85abdc44a02981c85",
+        "slot": 0,
+        "stats": [
+          {
+            "count": 16901,
+            "replyBytes": 1916,
+            "size": 9199668,
+            "transportMs": 2110
+          },
+          {
+            "count": 16901,
+            "replyBytes": 1238,
+            "size": 9199668,
+            "transportMs": 1296
+          }
+        ],
+        "virtual": 31966
+      },
+      {
+        "daa": 31966,
+        "firstMs": 8682,
+        "point": "3b15b7ec302fd3fe0ce1ff1225986b8fed40bb71979f6d9e9a9006488426ddc7c5cce87011d1739a9476c042e022b0155f4a6034ce7699e85abdc44a02981c85",
+        "slot": 2,
+        "stats": [
+          {
+            "count": 16901,
+            "replyBytes": 1916,
+            "size": 9199668,
+            "transportMs": 1389
+          },
+          {
+            "count": 16901,
+            "replyBytes": 1238,
+            "size": 9199668,
+            "transportMs": 851
+          }
+        ],
+        "virtual": 31966
+      },
+      {
+        "daa": 31966,
+        "firstMs": 6704,
+        "point": "3b15b7ec302fd3fe0ce1ff1225986b8fed40bb71979f6d9e9a9006488426ddc7c5cce87011d1739a9476c042e022b0155f4a6034ce7699e85abdc44a02981c85",
+        "slot": 3,
+        "stats": [
+          {
+            "count": 16901,
+            "replyBytes": 1916,
+            "size": 9199668,
+            "transportMs": 1718
+          },
+          {
+            "count": 16901,
+            "replyBytes": 1238,
+            "size": 9199668,
+            "transportMs": 1057
+          }
+        ],
+        "virtual": 31966
+      }
+    ]
+  },
+  "scope": "Read-only authenticated SSH sample on three ordinary services, with the fourth stopped for the build. Compared the full local index with the selected virtual outputs and earlier matching input snapshots. No sign, send or reservation. Sizes measure canonical JSON, excluding SSH and test wrapper overhead. firstMs includes the two-grant check only. No end-to-end timing.",
+  "voting": 0
+}

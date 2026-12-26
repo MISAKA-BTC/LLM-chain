@@ -1,0 +1,387 @@
+{
+  "cadence": {
+    "checked": "2026-12-18T21:24:33+09:00",
+    "intervalsMs": [
+      140007,
+      23129,
+      140011,
+      16356,
+      140013,
+      9226,
+      140016,
+      6475,
+      140007,
+      26873,
+      140008,
+      5566,
+      140005,
+      2962,
+      140005,
+      6610,
+      140006,
+      13980,
+      140025
+    ],
+    "peers": 3,
+    "rows": [
+      {
+        "block": "299ceb9a5b6aefacd78b57d18c216d5014975e95e6a39d8a105637d644779db1b78b49d85d9f999aa1c115da43cb796e1a72073d01dd4972b788834008806ad0",
+        "blue": 130632,
+        "daa": 31996,
+        "parent": "eef71922c99fbe62698dd4445f32171cb6b0f88ce055df38ea6c215d4a74ddb27797f45eae5c821a1a30878337d2e923de66c2690886f40caaf919d6decc6720",
+        "timestamp": 1797595141919
+      },
+      {
+        "block": "48e88668aba2f65e9ea57cb2a96261fe118df0923796f25f96bb182e4b5f2bd25a878ca1adc004aa4f4948e8d1809798eb58c18941dbcd5b02364842826bd1b7",
+        "blue": 130633,
+        "daa": 31996,
+        "parent": "299ceb9a5b6aefacd78b57d18c216d5014975e95e6a39d8a105637d644779db1b78b49d85d9f999aa1c115da43cb796e1a72073d01dd4972b788834008806ad0",
+        "timestamp": 1797595281926
+      },
+      {
+        "block": "d7bb6b95d7d7f6acbeb2d7a1fd5d78d455798414b6238c9e12ec6657ae4259aa6dba3cd43c62a113f262fa99da2f6b81cd4509917db174bd5e0a2a8af2cb19df",
+        "blue": 130634,
+        "daa": 31997,
+        "parent": "48e88668aba2f65e9ea57cb2a96261fe118df0923796f25f96bb182e4b5f2bd25a878ca1adc004aa4f4948e8d1809798eb58c18941dbcd5b02364842826bd1b7",
+        "timestamp": 1797595305055
+      },
+      {
+        "block": "458269e9d25635fb2da3d50b56479167d8eb3df88845f30fa5ebb765c90e4101d6c77242abc400080cd417562bdba27132026ec7bc777cc7e380ecdaa9bb6b2b",
+        "blue": 130636,
+        "daa": 31997,
+        "parent": "d7bb6b95d7d7f6acbeb2d7a1fd5d78d455798414b6238c9e12ec6657ae4259aa6dba3cd43c62a113f262fa99da2f6b81cd4509917db174bd5e0a2a8af2cb19df",
+        "timestamp": 1797595445066
+      },
+      {
+        "block": "1b675e93c362590355bb1533c67b5e51c0829651ceffbacde17e3df6d856a855b90b0af6cde1fe982b9c2becc964df189d831146b5d60503dab8e00efe03d22e",
+        "blue": 130637,
+        "daa": 31998,
+        "parent": "458269e9d25635fb2da3d50b56479167d8eb3df88845f30fa5ebb765c90e4101d6c77242abc400080cd417562bdba27132026ec7bc777cc7e380ecdaa9bb6b2b",
+        "timestamp": 1797595461422
+      },
+      {
+        "block": "88b7427b6aa31bc1406f68b304c8d7929805583e0b2df002fde2068fc10e12a5647e331c69d2eb526487580200e1f1579ba8b963d25360f9ae62779c85f3c382",
+        "blue": 130639,
+        "daa": 31998,
+        "parent": "1b675e93c362590355bb1533c67b5e51c0829651ceffbacde17e3df6d856a855b90b0af6cde1fe982b9c2becc964df189d831146b5d60503dab8e00efe03d22e",
+        "timestamp": 1797595601435
+      },
+      {
+        "block": "8d80cfd96efcb1066ea470d05e004ba26670be25ee164926db7aa939709f18c69a437e045c56d9b3cf9036d23ee339410a7b119701f2bc1f8633714cd2ba7074",
+        "blue": 130641,
+        "daa": 31999,
+        "parent": "88b7427b6aa31bc1406f68b304c8d7929805583e0b2df002fde2068fc10e12a5647e331c69d2eb526487580200e1f1579ba8b963d25360f9ae62779c85f3c382",
+        "timestamp": 1797595610661
+      },
+      {
+        "block": "c6d47b918593b52bd1e5fa5add65ecc2a86a7d0b2ff33d75f779463d312c2390d039e24116ed99e1f235787a2474d4ba194b08d6abd6f91a1179d73bc28ecfcb",
+        "blue": 130643,
+        "daa": 31999,
+        "parent": "8d80cfd96efcb1066ea470d05e004ba26670be25ee164926db7aa939709f18c69a437e045c56d9b3cf9036d23ee339410a7b119701f2bc1f8633714cd2ba7074",
+        "timestamp": 1797595750677
+      },
+      {
+        "block": "222bbd1420912533fffe0a9cf81110b6d7756c97e179618d75a5d7921fc692f2ba88636d6e240996129248f0fce03cdc2284b71e6f718ac422f96078a946cbf2",
+        "blue": 130644,
+        "daa": 32000,
+        "parent": "c6d47b918593b52bd1e5fa5add65ecc2a86a7d0b2ff33d75f779463d312c2390d039e24116ed99e1f235787a2474d4ba194b08d6abd6f91a1179d73bc28ecfcb",
+        "timestamp": 1797595757152
+      },
+      {
+        "block": "66890973c5fb42a7f882922ee834a128748f24f309f375799232779f798e143dc415cbb4136d769b0108ec602f146496b4f33696e896b695c5eb8e5853146964",
+        "blue": 130646,
+        "daa": 32000,
+        "parent": "222bbd1420912533fffe0a9cf81110b6d7756c97e179618d75a5d7921fc692f2ba88636d6e240996129248f0fce03cdc2284b71e6f718ac422f96078a946cbf2",
+        "timestamp": 1797595897159
+      },
+      {
+        "block": "a80e3e7982e611bf06d6503fcaf36d92862c680a49da083eb32d7cbdf9c542b08bd0131d351c38149891b6b43c846123e0f948bb6efce58759ccea157b93746a",
+        "blue": 130647,
+        "daa": 32001,
+        "parent": "66890973c5fb42a7f882922ee834a128748f24f309f375799232779f798e143dc415cbb4136d769b0108ec602f146496b4f33696e896b695c5eb8e5853146964",
+        "timestamp": 1797595924032
+      },
+      {
+        "block": "02d7ee49889b1bf306a25567dcc6c8a49a930e5d453ae10fa3d849e5593132c0f89e4e36f67899502bf7bfe11e1a59314200605e84467d20d71459be41a4b67e",
+        "blue": 130649,
+        "daa": 32001,
+        "parent": "a80e3e7982e611bf06d6503fcaf36d92862c680a49da083eb32d7cbdf9c542b08bd0131d351c38149891b6b43c846123e0f948bb6efce58759ccea157b93746a",
+        "timestamp": 1797596064040
+      },
+      {
+        "block": "8541931d53d727608adda0c64d5f6eec18b89752086bec2f004a30bd627e17658f92a7f2ca6a3d6b18dd720d0df5f6c136307fd00aee8c2ba30f3e7304c936b8",
+        "blue": 130650,
+        "daa": 32002,
+        "parent": "02d7ee49889b1bf306a25567dcc6c8a49a930e5d453ae10fa3d849e5593132c0f89e4e36f67899502bf7bfe11e1a59314200605e84467d20d71459be41a4b67e",
+        "timestamp": 1797596069606
+      },
+      {
+        "block": "55bc89665ed7555998c3c37e589ee213ec6dc38d172524f11a051f0eb99a02cf26522fede37e5d7ed36d8a81d937d6b9f251091aeebbba9165d32b8a05189a5f",
+        "blue": 130652,
+        "daa": 32002,
+        "parent": "8541931d53d727608adda0c64d5f6eec18b89752086bec2f004a30bd627e17658f92a7f2ca6a3d6b18dd720d0df5f6c136307fd00aee8c2ba30f3e7304c936b8",
+        "timestamp": 1797596209611
+      },
+      {
+        "block": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703",
+        "blue": 130654,
+        "daa": 32003,
+        "parent": "55bc89665ed7555998c3c37e589ee213ec6dc38d172524f11a051f0eb99a02cf26522fede37e5d7ed36d8a81d937d6b9f251091aeebbba9165d32b8a05189a5f",
+        "timestamp": 1797596212573
+      },
+      {
+        "block": "97382f8de86d08962cd01aa04a6644379cc0ba156bd5398103520a67780fbe8cf85f4b27fb32a4d112d7719f298b1ad1f8f62a55f6d769d6aca90227d036bd12",
+        "blue": 130655,
+        "daa": 32003,
+        "parent": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703",
+        "timestamp": 1797596352578
+      },
+      {
+        "block": "dd26e6bbe0ab65d036597688e2f816ab63308b5bd8ab2ef273959b31e3adb85ac5054e7727b38434808cad024003d15dc841962f8fa33ba12ce9b9c2342ab870",
+        "blue": 130657,
+        "daa": 32004,
+        "parent": "97382f8de86d08962cd01aa04a6644379cc0ba156bd5398103520a67780fbe8cf85f4b27fb32a4d112d7719f298b1ad1f8f62a55f6d769d6aca90227d036bd12",
+        "timestamp": 1797596359188
+      },
+      {
+        "block": "5c36beabcc27c9c1aba8c1cebcdcd0a18a9061279a3121b63da0ce57dc3c591fe5c636c2ce9d315618dbd17ca009f508de604bb927dfcf522d57c4315fa72319",
+        "blue": 130658,
+        "daa": 32004,
+        "parent": "dd26e6bbe0ab65d036597688e2f816ab63308b5bd8ab2ef273959b31e3adb85ac5054e7727b38434808cad024003d15dc841962f8fa33ba12ce9b9c2342ab870",
+        "timestamp": 1797596499194
+      },
+      {
+        "block": "98006bfb691216596671c4dae8d7d9b9d47b5c130d36cdcc60dbc518cb82abae73c02ae37600a85e2120061feb57a1890a5f605c739ac6eda760846c943af920",
+        "blue": 130659,
+        "daa": 32005,
+        "parent": "5c36beabcc27c9c1aba8c1cebcdcd0a18a9061279a3121b63da0ce57dc3c591fe5c636c2ce9d315618dbd17ca009f508de604bb927dfcf522d57c4315fa72319",
+        "timestamp": 1797596513174
+      },
+      {
+        "block": "1dc696a159ec44a18e12160951ab38e037c3c01a28458004c1237a11af8ed7ff3416516c6b01ec81534546d50a0fa018ae4e67c8ea5b54f670ec8afcb17462e6",
+        "blue": 130661,
+        "daa": 32005,
+        "parent": "98006bfb691216596671c4dae8d7d9b9d47b5c130d36cdcc60dbc518cb82abae73c02ae37600a85e2120061feb57a1890a5f605c739ac6eda760846c943af920",
+        "timestamp": 1797596653199
+      }
+    ]
+  },
+  "combined": {
+    "checked": "2026-12-18T21:28:00+09:00",
+    "durationsMs": [
+      [
+        2419,
+        1994,
+        2347
+      ],
+      [
+        2365,
+        1746,
+        2340
+      ],
+      [
+        2339,
+        1701,
+        2396
+      ],
+      [
+        2476,
+        1774,
+        2434
+      ],
+      [
+        2344,
+        1679,
+        2349
+      ],
+      [
+        2344,
+        2138,
+        2409
+      ],
+      [
+        2447,
+        2014,
+        2294
+      ],
+      [
+        2499,
+        1783,
+        2567
+      ],
+      [
+        2446,
+        1656,
+        2314
+      ]
+    ],
+    "initialAgeMs": 14867,
+    "openMs": 32606,
+    "selection": {
+      "block": "a9814730b780d5e833c78ba83bcf402ba10a2245074dc78449882f286cc1ecdc87096fa48d2f51ef74941de134fef0f123420e5d9b78123978f07b1c7610c03e",
+      "daa": 32007,
+      "parentDaa": 32006,
+      "view": "f8efde1d8a9bd3be6f989c26f04946b3b15a4d94826cb95a0466e40c10eafea6",
+      "virtual": 32007
+    },
+    "serviceSha256": "3a77a493e3bb53e4a5c307ddb1284f9ca969633ede97fb0be80004a16ceb9eea",
+    "totalMs": 59615,
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ]
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T21:27:56+09:00",
+    "block": "a9814730b780d5e833c78ba83bcf402ba10a2245074dc78449882f286cc1ecdc87096fa48d2f51ef74941de134fef0f123420e5d9b78123978f07b1c7610c03e",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 32007,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 334,
+  "network": "testnet-12",
+  "operations": "b6792336ef0d21703c9c9228df47eeb7735ec632",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ordinaryBaseline": {
+    "checked": "2026-12-18T21:21:02+09:00",
+    "rows": [
+      {
+        "reads": [
+          952,
+          1202,
+          926
+        ],
+        "setup": 7626,
+        "total": 16454,
+        "unchanged": true,
+        "unit": "misaka-t12-node0.service"
+      },
+      {
+        "reads": [
+          653,
+          558,
+          561
+        ],
+        "setup": 4064,
+        "total": 14887,
+        "unchanged": true,
+        "unit": "misaka-t12-seat7.service"
+      },
+      {
+        "reads": [
+          2074,
+          2054,
+          2120
+        ],
+        "setup": 8729,
+        "total": 21629,
+        "unchanged": true,
+        "unit": "kaspad-t12.service"
+      }
+    ],
+    "source": "79cf9fc93437bab7a261796d98e0343d13731665"
+  },
+  "postCandidateRustDiff": [
+    "consensus/src/processes/pruning_proof/validate.rs",
+    "scripts/ops/testnet12_mad2_quote.rs",
+    "scripts/ops/testnet12_paid_producer.rs"
+  ],
+  "scope": "Three ordinary services. Timing columns are first service inspection, RPC observations and second inspection. Nine reads, one tip. Historical header intervals only. Excludes successor profile, actual crossing, owner signatures, enrollment, funding, submission. No public changes.",
+  "serviceReader": {
+    "checked": "2026-12-18T21:23:55+09:00",
+    "digest": "3a77a493e3bb53e4a5c307ddb1284f9ca969633ede97fb0be80004a16ceb9eea",
+    "durationsMs": [
+      2304,
+      2488,
+      2325,
+      2376
+    ],
+    "openMs": 13462,
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ]
+  },
+  "watch": {
+    "checked": "2026-12-18T21:27:45+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 32007,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "a9814730b780d5e833c78ba83bcf402ba10a2245074dc78449882f286cc1ecdc87096fa48d2f51ef74941de134fef0f123420e5d9b78123978f07b1c7610c03e"
+      },
+      {
+        "daa": 32007,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "a9814730b780d5e833c78ba83bcf402ba10a2245074dc78449882f286cc1ecdc87096fa48d2f51ef74941de134fef0f123420e5d9b78123978f07b1c7610c03e"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 32007,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "a9814730b780d5e833c78ba83bcf402ba10a2245074dc78449882f286cc1ecdc87096fa48d2f51ef74941de134fef0f123420e5d9b78123978f07b1c7610c03e"
+      }
+    ]
+  }
+}

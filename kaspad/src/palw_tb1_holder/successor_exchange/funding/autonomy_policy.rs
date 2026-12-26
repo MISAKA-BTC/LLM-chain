@@ -4,6 +4,10 @@
 mod change;
 #[path = "income.rs"]
 mod income;
+mod continuation;
+mod group;
+#[path = "reservation_limits.rs"]
+mod reservation_limits;
 use super::{bounded_packet, invalid};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{Hash64, config::Config, tx::TransactionOutpoint};
@@ -34,6 +38,8 @@ pub(in crate::palw_tb1_holder) enum SourceClass {
     EarnedServiceIncome,
     /// Actual v2 Job fee lock plus an explicit new resident-group fee-plan token.
     NativeOriginalReservation,
+    /// Bound by the selected ROLE fee grant and the local named source policy.
+    NativeTb1Reservation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -76,6 +82,7 @@ fn decode_hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
 }
 
 pub(in crate::palw_tb1_holder) struct Policy {
+    continuation: Option<continuation::Grant>,
     terms: AutonomousOperationPolicyV1,
     id: Hash64,
     reservations: BTreeMap<Hash64, Reservation>,
@@ -94,11 +101,13 @@ pub(super) struct PacketCost<'a> {
     pub fee_cap: u64,
     pub pending_input: u64,
     pub pending_storage: u64,
+    /// Only for isolated-role-split-v4. True selects output zero's lineage.
+    pub seat_source: Option<bool>,
 }
 
 impl<'a> PacketCost<'a> {
     pub(super) fn single(payload: &'a [u8], fee_cap: u64) -> Self {
-        Self { payload, fee_cap, pending_input: 0, pending_storage: 0 }
+        Self { payload, fee_cap, pending_input: 0, pending_storage: 0, seat_source: None }
     }
 
     fn affordable(
@@ -124,7 +133,10 @@ impl Policy {
         fee_plan: Hash64,
         payer: &ml_dsa_87::MLDSA87VerificationKey,
     ) -> io::Result<Option<Self>> {
-        let Some(raw) = bounded_packet(&root.join("autonomous-operation-policy-v1.json"), MAX_POLICY_BYTES)? else { return Ok(None) };
+        let Some(raw) = bounded_packet(&root.join("autonomous-operation-policy-v1.json"), MAX_POLICY_BYTES)? else {
+            continuation::Grant::check_absent(root)?;
+            return Ok(None);
+        };
         let signed: SignedPolicy = serde_json::from_slice(&raw)?;
         signed.terms.validate()?;
         let key = ml_dsa_87::MLDSA87VerificationKey::new(decode_hex::<2592>(&signed.verification_key_hex)?);
@@ -143,6 +155,7 @@ impl Policy {
         // Canonical body and signature are retained independently of the input filename.
         super::super::retain_once(root, &format!("autonomous-policy-{id}"), &[body.as_slice(), signature.as_ref()].concat())?;
         let mut policy = Self {
+            continuation: continuation::Grant::open(root, id, &signed.terms, &raw, payer)?,
             terms: signed.terms,
             id,
             reservations: BTreeMap::new(),
@@ -152,27 +165,86 @@ impl Policy {
             income: Default::default(),
             change: Default::default(),
         };
+        if policy.continuation.is_some() && (!policy.has_split_sources() || policy.terms.authorized_sources.len() < 3) {
+            return Err(invalid("TB1 continuation requires separate seat, shared and successor sources"));
+        }
         policy.restore_income(root)?;
         policy.restore_changes(root)?;
-        let mut missing = false;
-        for index in 0..policy.terms.maximum_actions as usize {
-            let name = format!("autonomous-reservation-{}-{index}", policy.id);
-            match bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)? {
-                Some(bytes) => {
-                    if missing {
-                        return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap"));
-                    }
-                    let record: Reservation =
-                        borsh::from_slice(&bytes).map_err(|_| invalid("SigningStateUncertain: corrupt autonomy reservation"))?;
-                    policy.check_new(&record)?;
-                    policy.add(record)?;
-                }
-                None => missing = true,
-            }
-        }
+        policy.restore_reservations(root)?;
+        policy.check_pending_pin(root)?;
         policy.validate_changes(root)?;
         policy.reconcile_changes(root)?;
         Ok(Some(policy))
+    }
+
+    fn restore_reservations(&mut self, root: &Path) -> io::Result<()> {
+        for index in 0..self.terms.maximum_actions as usize {
+            let name = format!("autonomous-reservation-{}-{index}", self.id);
+            let Some(bytes) = bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)? else { continue };
+            // A multi-action file consumes several logical indices. Any file
+            // inside its span, or beyond a missing prefix, is inconsistent.
+            if index != self.reservations.len() {
+                return Err(invalid("SigningStateUncertain: autonomy reservation journal has a gap or overlap"));
+            }
+            let records = group::decode(self.id, index, &bytes)?;
+            if records.len() > 1 && self.continuation.is_some() {
+                return Err(invalid("resident group cannot reuse single-action continuation authority"));
+            }
+            for record in records {
+                if let Some(grant) = &self.continuation {
+                    grant.restore(index, &record)?;
+                }
+                self.check_new(&record)?;
+                self.add(record)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_resident_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if self.continuation.is_some() || !(3..=4).contains(&records.len()) {
+            return Err(invalid("resident group lacks independent fee authority"));
+        }
+        self.reserve_group(root, config, records)
+    }
+
+    pub(super) fn check_booking_group(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if self.continuation.is_some() || !(2..=group::MAX_BOOKING).contains(&records.len())
+            || records[0].source_class != SourceClass::SpendableNative
+            || records[1..].iter().any(|r| r.source_class != SourceClass::NativeTb1Reservation)
+        {
+            return Err(invalid("invalid TB1 booking funding authority"));
+        }
+        let retained = records.iter().filter(|r| self.has_reservation(r.action)).count();
+        if retained != 0 && retained != records.len() {
+            return Err(invalid("partial TB1 fee commitment cannot fund a new booking"));
+        }
+        self.preflight_members(records)
+    }
+
+    pub(super) fn reserve_booking_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
+        self.check_booking_group(config, &records)?;
+        self.reserve_group(root, config, records)
+    }
+
+    fn reserve_group(&mut self, root: &Path, config: &Config, records: Vec<Reservation>) -> io::Result<()> {
+        self.preflight_members(&records)?;
+        let mut fresh: Vec<_> = records.into_iter().filter(|r| !self.has_reservation(r.action)).collect();
+        match fresh.len() {
+            0 => return Ok(()),
+            1 => return self.reserve(root, config, fresh.remove(0)),
+            _ => {}
+        }
+        let index = self.reservations.len();
+        let bytes = group::encode(self.id, index, &fresh)?;
+        if bytes.len() > MAX_RESERVATION_BYTES {
+            return Err(invalid("resident group exceeds journal limit"));
+        }
+        super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
+        for record in fresh { self.add(record)?; }
+        Ok(())
     }
 
     fn check_new(&self, record: &Reservation) -> io::Result<()> {
@@ -254,6 +326,22 @@ impl Policy {
         Ok(binding)
     }
 
+    pub(super) fn has_split_sources(&self) -> bool {
+        let roots = &self.terms.authorized_sources;
+        (2..=64).contains(&roots.len()) && self.terms.confirmed_change.is_some()
+            && self.terms.service_income.is_none() && self.terms.gc2_profile.is_none() && self.terms.fast_final_profile.is_none()
+            && roots[0].transaction_id != Hash64::default()
+            && roots.iter().enumerate().all(|(i, p)| p.transaction_id == roots[0].transaction_id && p.index == i as u32)
+    }
+
+    pub(super) fn independent_of(&self, points: &HashSet<TransactionOutpoint>) -> bool {
+        self.terms.authorized_sources.iter().all(|point| !points.contains(point))
+            && points.iter().all(|point| !self.change.contains(*point))
+            && self.reservations.values().all(|r| r.sources.iter().all(|point| !points.contains(point)))
+    }
+
+    pub(super) fn sponsor_id(&self) -> Hash64 { self.id }
+
     pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
         self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
             && self.terms.authorized_sources.len() == expected.len()
@@ -265,8 +353,15 @@ impl Policy {
         self.reserved_input = self.reserved_input.checked_add(record.input_sompi).ok_or_else(|| invalid("input budget overflow"))?;
         self.signed_bytes =
             self.signed_bytes.checked_add(record.signed_bytes).ok_or_else(|| invalid("signed byte budget overflow"))?;
+        if let Some(grant) = &mut self.continuation {
+            grant.remember(record.action, self.reservations.len());
+        }
         self.reservations.insert(record.action, record);
         Ok(())
+    }
+
+    pub(super) fn admission_window(&self) -> std::ops::Range<u64> {
+        self.terms.not_before_daa..self.terms.expires_daa
     }
 
     pub(super) fn has_reservation(&self, action: Hash64) -> bool {
@@ -287,6 +382,12 @@ impl Policy {
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry, SourceClass)>> {
         self.terms.check_params(&config.params)?;
+        if self.has_continuation() {
+            self.check_continuation_action(action, native.get_virtual_daa_score())?;
+        }
+        if cost.seat_source.is_some() && !self.has_split_sources() {
+            return Err(invalid("missing split ROLE source authority"));
+        }
         let prior = self.reservations.get(&action).cloned();
         let fresh = prior.is_none();
         let room = self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input)
@@ -342,6 +443,11 @@ impl Policy {
             {
                 continue;
             }
+            if let Some(individual) = cost.seat_source
+                && self.from_seat_source(point)? != individual
+            {
+                continue;
+            }
             if fresh && !cost.affordable(config, point, &entry, room)? {
                 continue;
             }
@@ -392,11 +498,24 @@ impl Policy {
         if records.len() != 3 {
             return Err(invalid("resident Final requires three funded carriers"));
         }
+        self.preflight_members(records)
+    }
+
+    pub(super) fn preflight_original(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if records.len() != 4 || records[0].source_class != SourceClass::NativeOriginalReservation
+            || records[1..].iter().any(|r| r.source_class == SourceClass::NativeOriginalReservation) {
+            return Err(invalid("Original requires its own locked fee and three independent carriers"));
+        }
+        self.preflight_members(records)
+    }
+
+    fn preflight_members(&self, records: &[Reservation]) -> io::Result<()> {
         let mut actions = HashSet::new();
         let mut sources = HashSet::new();
         for record in records {
             if !actions.insert(record.action) || record.sources.len() != 1 || !sources.insert(record.sources[0]) {
-                return Err(invalid("resident Final requires distinct actions and fee inputs"));
+                return Err(invalid("resident group requires distinct actions and fee inputs"));
             }
             self.check_reservation(record)?;
             if borsh::object_length(record)? > MAX_RESERVATION_BYTES {
@@ -408,7 +527,16 @@ impl Policy {
 
     pub(in crate::palw_tb1_holder) fn reserve(&mut self, root: &Path, config: &Config, record: Reservation) -> io::Result<()> {
         self.terms.check_params(&config.params)?;
+        self.check_continuation_action(record.action, record.admitted_daa)?;
         self.check_reservation(&record)?;
+        if let Some(grant) = &self.continuation {
+            if let Some(original) = self.reservations.get(&record.action) {
+                grant.recheck(original)?;
+            } else {
+                grant.check_source(self.reservations.len(), &record)?;
+            }
+            grant.retain(record.action)?;
+        }
         if self.reservations.contains_key(&record.action) {
             return Ok(());
         }
@@ -443,6 +571,14 @@ pub(in crate::palw_tb1_holder) fn reservation(
         .ok_or_else(|| invalid("autonomous output amount overflows"))?;
     let fee = input.checked_sub(output).ok_or_else(|| invalid("autonomous output exceeds its source"))?;
     let unsigned = borsh::to_vec(prepared.unsigned_transaction())?.len() as u64;
+    priced_reservation(action, binding, coins, source_class, fee, input, unsigned, selected_tip, import_epoch, admitted_daa)
+}
+
+pub(super) fn priced_reservation(
+    action: Hash64, binding: &[u8], coins: &[(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)],
+    source_class: SourceClass, fee: u64, input: u64, unsigned: u64,
+    selected_tip: Hash64, import_epoch: u64, admitted_daa: u64,
+) -> io::Result<Reservation> {
     let signatures = (coins.len() as u64).checked_mul(3 + 4628 + 3 + 2592).ok_or_else(|| invalid("signature bytes overflow"))?;
     Ok(Reservation {
         action,
@@ -526,6 +662,121 @@ mod tests {
             import_epoch: 1,
             admitted_daa: 10,
         }
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn continuation_is_scoped_latches_revocation_and_never_refills_a_parent() {
+        use misaka_palw_remote::tb1_exposure::resident_authority::legacy::continuation::{
+            ContinuationTermsV1, FILE, DOMAIN as SCOPE_DOMAIN,
+        };
+        let (_, key, mut parent) = fixture();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        parent.genesis = Hash64::from_u64_word(23);
+        parent.authorized_sources = (0..4).map(|i| TransactionOutpoint::new(point(1).transaction_id, i)).collect();
+        parent.confirmed_change = Some(ConfirmedChangeAuthorityV1 { maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 2000 });
+        save(path, &key, &parent);
+        let worker = Hash64::from_u64_word(76);
+        let scope = ContinuationTermsV1 {
+            version: 1, genesis: parent.genesis, payer: parent.payer, operation_policy: digest(&[DOMAIN,
+                borsh::to_vec(&parent).unwrap().as_slice()].concat()), duty_policy: worker,
+            not_before_daa: 10, expires_daa: 18, maximum_pending_actions: 3,
+            maximum_pending_input_sompi: 4000, protected_input_sompi: 1000,
+        };
+        let install = |terms: &ContinuationTermsV1| {
+            let signature = ml_dsa_87::sign(&key.signing_key, &borsh::to_vec(terms).unwrap(), SCOPE_DOMAIN, [0; 32]).unwrap();
+            std::fs::write(path.join(FILE), serde_json::to_vec(&serde_json::json!({
+                "terms": terms, "verification_key_hex": hex(key.verification_key.as_slice()), "signature_hex": hex(signature.as_ref())
+            })).unwrap()).unwrap();
+        };
+        let load = || Policy::open(path, parent.genesis, parent.fee_plan, &key.verification_key);
+        for wrong in [
+            ContinuationTermsV1 { expires_daa: 21, ..scope.clone() },
+            ContinuationTermsV1 { maximum_pending_actions: 4, ..scope.clone() },
+            ContinuationTermsV1 { operation_policy: worker, ..scope.clone() },
+        ] {
+            install(&wrong);
+            assert!(load().is_err());
+        }
+        install(&scope);
+        let mut policy = load().unwrap().unwrap();
+        let row = record(1);
+        assert!(policy.bind_continuation(parent.payer, worker, row.action, 10).is_err());
+        policy.bind_continuation(worker, worker, row.action, 10).unwrap();
+        policy.check_continuation_action(row.action, 10).unwrap();
+        assert!(policy.check_continuation_action(record(2).action, 10).is_err());
+        // An oversized first root must not starve the other seat input.
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        struct SeatLedger(Hash64);
+        impl ConsensusApi for SeatLedger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&self.0.as_bytes());
+                Some(UtxoEntry::new(if point.index == 0 { 3001 } else { 3000 }, script, 1, false))
+            }
+        }
+        let lane = super::super::role::FeeUse::Seat;
+        let available = policy.available_role_sources(path, &SeatLedger(parent.payer), row.action, lane).unwrap();
+        assert_eq!(available, Some(HashSet::from([parent.authorized_sources[1]])));
+        let source = path.join(format!("tb1-source-v1-{}-0", policy.id));
+        let pinned = borsh::to_vec(&(row.action, row.sources[0], row.input_sompi)).unwrap();
+        let grant = policy.continuation.as_ref().unwrap();
+        assert!(grant.check_source(0, &row).is_err());
+        std::fs::write(&source, &pinned).unwrap();
+        grant.check_source(0, &row).unwrap();
+        grant.retain(row.action).unwrap();
+        // Interrupted after owner signature and child mandate. Keep only this
+        // original action eligible. Do not charge it before the reservation.
+        let interrupted = load().unwrap().unwrap();
+        assert_eq!(interrupted.reserved_fees, 0);
+        assert!(interrupted.available_role_sources(path, &SeatLedger(parent.payer), row.action, lane).is_err());
+        assert_eq!(interrupted.role_sources(path, row.action, lane).unwrap(), Some(HashSet::from([row.sources[0]])));
+        assert!(interrupted.role_sources(path, record(2).action, lane).is_err());
+        // A payer intent here means a formerly committed reservation went
+        // missing. Never treat the tail as a fresh source after restart.
+        let orphan = path.join(format!("funded-action-{}.intent", row.action));
+        std::fs::write(&orphan, row.binding.as_byte_slice()).unwrap();
+        assert!(load().is_err());
+        std::fs::remove_file(orphan).unwrap();
+        policy.bind_continuation(worker, parent.payer, row.action, 10).unwrap();
+        assert!(policy.continuation.as_ref().unwrap().retain(row.action).is_err());
+        policy.check_new(&row).unwrap();
+        super::super::super::retain_once(path, &format!("autonomous-reservation-{}-0", policy.id), &borsh::to_vec(&row).unwrap()).unwrap();
+        let mut restored = load().unwrap().unwrap();
+        assert_eq!(restored.reserved_fees, 100);
+        for wrong in [
+            (worker, row.sources[0], row.input_sompi),
+            (row.action, parent.authorized_sources[1], row.input_sompi),
+            (row.action, row.sources[0], row.input_sompi + 1),
+        ] {
+            std::fs::write(&source, borsh::to_vec(&wrong).unwrap()).unwrap();
+            assert!(load().is_err());
+            assert!(restored.role_sources(path, row.action, lane).is_err());
+        }
+        std::fs::remove_file(&source).unwrap();
+        assert!(load().is_err());
+        std::fs::write(&source, &pinned).unwrap();
+        assert_eq!(load().unwrap().unwrap().reserved_fees, 100);
+        let mut next = record(2);
+        next.sources = vec![parent.authorized_sources[1]];
+        restored.bind_continuation(worker, parent.payer, next.action, 12).unwrap();
+        assert!(restored.check_new(&next).is_err());
+        assert!(restored.check_continuation_send(18).is_err());
+        restored.check_continuation_send(17).unwrap();
+        let stop = path.join("tb1-continuation-stop-v1");
+        std::fs::write(&stop, b"stop").unwrap();
+        let standby = load().unwrap().unwrap();
+        std::fs::remove_file(stop).unwrap();
+        assert!(standby.check_continuation_send(17).is_err());
+        assert!(restored.check_continuation_send(17).is_err());
+        assert!(load().unwrap().unwrap().check_continuation_send(17).is_err());
+        std::fs::remove_file(path.join(FILE)).unwrap();
+        assert!(load().is_err());
     }
 
     #[test]
@@ -642,6 +893,69 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_role_publication_reopens_only_its_original_fee_reservation() {
+        use super::super::{Entry, Fees, Plan, action_id, role::Lane};
+        use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (config, key, mut terms) = fixture();
+        let (worker, assignment) = (Hash64::from_u64_word(51), Hash64::from_u64_word(52));
+        let genesis = terms.genesis;
+        let packet = "joint-ready.packet";
+        let row = |packet: &str, n| Entry {
+            assignment, packet: packet.into(), outpoint: format!("{}:0", point(n).transaction_id),
+        };
+        let plan = Plan {
+            genesis,
+            maximum_fee_sompi: 100,
+            entries: vec![
+                row(packet, 1),
+                row("role-freeze.packet", 3),
+                Entry { assignment: worker, packet: DUTY_KEY_FEE_TOKEN.into(), outpoint: "ordinary-policy".into() },
+            ],
+        };
+        plan.validate().unwrap();
+        terms.fee_plan = plan_id(&borsh::to_vec(&plan).unwrap());
+        terms.maximum_total_fees_sompi = 300;
+        let named = action_id(genesis, assignment, packet).unwrap();
+        let resident = action_id(genesis, worker, &format!("role-{assignment}-{packet}")).unwrap();
+        assert_ne!(named, resident);
+        for (first, expected) in [(named, Lane::Named), (resident, Lane::Resident)] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            std::fs::write(root.join("common-fees.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+            let seed = root.join("ready-fee.seed");
+            std::fs::write(&seed, [68; 32]).unwrap();
+            std::fs::set_permissions(seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+            save(root, &key, &terms);
+            let open = || Fees::open(root, genesis, false, None).unwrap().unwrap();
+            std::fs::write(root.join("resident-duty-key-authority-v1"), worker.as_bytes()).unwrap();
+            let lane = |fees: &Fees| fees.ordinary_role_lane(genesis, fees.retained_role_worker.unwrap(), assignment, packet).unwrap();
+            let mut fees = open();
+            assert_eq!(lane(&fees), Lane::Named);
+            assert_eq!(fees.named_inputs, HashSet::from([point(1), point(3)]));
+            assert_eq!(fees.ordinary_role_lane(genesis, worker, assignment, "epoch-start.packet").unwrap(), Lane::Resident);
+            assert_eq!(fees.ordinary_role_lane(genesis, worker, worker, packet).unwrap(), Lane::Resident);
+            let reservation = |action| Reservation { action, ..record(if action == named { 1 } else { 2 }) };
+            fees.policy.as_mut().unwrap().reserve(root, &config, reservation(first)).unwrap();
+            let mut restored = open();
+            assert_eq!(lane(&restored), expected);
+            assert_eq!(restored.ordinary_role_lane(genesis, worker, assignment, "role-freeze.packet").unwrap(), Lane::Named);
+            let policy = restored.policy.as_mut().unwrap();
+            let retry = Reservation { admitted_daa: 25, import_epoch: 2, selected_tip: worker, ..reservation(first) };
+            policy.reserve(root, &config, retry).unwrap();
+            assert_eq!(policy.reservations.len(), 1);
+            assert_eq!(policy.reserved_fees, 100);
+            // Simulate both historical IDs having been reserved by the old binary.
+            let other = if first == resident { named } else { resident };
+            policy.reserve(root, &config, reservation(other)).unwrap();
+            let conflict = open();
+            assert_eq!(lane(&conflict), Lane::Conflict);
+            assert_eq!(conflict.policy.unwrap().reservations.len(), 2);
+        }
+    }
+
+    #[test]
     fn policy_signature_binds_genesis_plan_owner_and_finite_limits() {
         let root = tempfile::tempdir().unwrap();
         let (_, key, terms) = fixture();
@@ -687,7 +1001,7 @@ mod tests {
         let ledger = Ledger(vec![coin(1, 1), coin(2, 13_000_000), coin(3, 10_000_000)]);
         let root = tempfile::tempdir().unwrap();
         let mut policy = Policy {
-            terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
             reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
         };
         let cost = PacketCost::single(b"FOW1FN01", 1_000_000);
@@ -712,10 +1026,188 @@ mod tests {
     }
 
     #[test]
+    fn split_role_reopens_change_on_its_original_side_after_restart() {
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        struct Ledger(BTreeMap<u32, (TransactionOutpoint, UtxoEntry)>);
+        impl ConsensusApi for Ledger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.0.values().find_map(|(p, e)| (*p == point).then(|| e.clone()))
+            }
+            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                Ok(Vec::new())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (config, key, mut terms) = fixture();
+        terms.maximum_fee_per_action_sompi = 1_000_000;
+        terms.maximum_total_fees_sompi = 3_000_000;
+        terms.maximum_reserved_input_sompi = 30_000_000;
+        terms.maximum_signed_bytes = 100_000;
+        terms.maximum_retry_bytes = 500_000;
+        terms.confirmed_change = Some(ConfirmedChangeAuthorityV1 {
+            maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 20_000_000,
+        });
+        let seat = point(1);
+        let shared = TransactionOutpoint::new(seat.transaction_id, 1);
+        terms.authorized_sources = vec![seat, shared];
+        save(dir, &key, &terms);
+        let reopen = || Policy::open(dir, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
+        let mut ledger = Ledger(BTreeMap::from([(0, (seat, entry.clone())), (1, (shared, entry.clone()))]));
+        let select = |p: &mut Policy, ledger: &Ledger, individual, action| {
+            let cost = PacketCost { seat_source: Some(individual), ..PacketCost::single(b"split-fixture", 1_000_000) };
+            p.select_ordinary(dir, ledger, &config, ledger.get_sink(), 0, action, cost, &|_| false).unwrap().map(|v| v.0)
+        };
+        let mut policy = reopen();
+        assert!(policy.has_split_sources());
+        let action = record(7).action;
+        let next = record(8).action;
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            &config, &key.verification_key, shared, &entry, b"split-fixture".to_vec(), 1_000_000,
+        ).unwrap();
+        let row = reservation(action, b"joint", &[(shared, entry)], SourceClass::SpendableNative,
+            &prepared, ledger.get_sink(), 0, 10).unwrap();
+        policy.reserve(dir, &config, row.clone()).unwrap();
+        let reserved = (policy.reserved_fees, policy.reserved_input, policy.signed_bytes);
+        let stale = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
+            || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
+        drop(policy);
+        let mut policy = reopen();
+        assert_eq!(select(&mut policy, &ledger, false, next), None);
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let mut retry = row;
+        retry.admitted_daa = 11;
+        let mut changed = retry.clone();
+        changed.binding = digest(b"changed");
+        assert!(policy.reserve(dir, &config, changed).is_err());
+        policy.reserve(dir, &config, retry).unwrap();
+        assert_eq!(reserved, (policy.reserved_fees, policy.reserved_input, policy.signed_bytes));
+        let tx = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
+            || Ok(())).unwrap();
+        drop(policy);
+        let mut policy = reopen();
+        // Unselected shared payment stays reserved. Its retry cannot consume the seat output.
+        assert_eq!(select(&mut policy, &ledger, false, next), None);
+        assert_eq!(select(&mut policy, &ledger, true, next), Some(seat));
+        assert_eq!(select(&mut policy, &ledger, true, action), None);
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let change = TransactionOutpoint::new(tx.id(), 0);
+        let coin = UtxoEntry::new(tx.outputs[0].value, tx.outputs[0].script_public_key.clone(), 11, false);
+        ledger.0.insert(1, (change, coin));
+        assert_eq!(policy.selected_payments(&ledger).unwrap(), HashSet::from([action]));
+        let live = ledger.0.remove(&1).unwrap();
+        assert!(policy.selected_payments(&ledger).unwrap().is_empty());
+        ledger.0.insert(1, live);
+        assert!(!policy.from_seat_source(change).unwrap());
+        assert!(policy.from_seat_source(seat).unwrap());
+        assert!(policy.from_seat_source(point(99)).is_err());
+        ledger.0.remove(&0);
+        assert_eq!(select(&mut policy, &ledger, true, next), None);
+        policy.terms.authorized_sources.reverse();
+        assert!(!policy.has_split_sources());
+    }
+
+    #[test]
+    fn original_group_checks_all_four_before_reserving_and_reuses_only_the_same_prefix() {
+        let (config, _, mut terms) = fixture();
+        terms.authorized_sources.push(point(4));
+        terms.maximum_actions = 4;
+        let mut policy = Policy {
+            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let mut group = [record(1), record(2), record(3), record(4)];
+        group[0].source_class = SourceClass::NativeOriginalReservation;
+        for member in &mut group { member.fee_sompi = 38; }
+        assert!(policy.preflight_original(&config, &group).is_err());
+        assert!(policy.reservations.is_empty());
+        group[3].fee_sompi = 36;
+        policy.preflight_original(&config, &group).unwrap();
+        policy.add(group[0].clone()).unwrap();
+        policy.preflight_original(&config, &group).unwrap();
+        assert!(policy.preflight_original(&config, &group[..3]).is_err());
+        group[0].source_class = SourceClass::SpendableNative;
+        assert!(policy.preflight_original(&config, &group).is_err());
+        group[0].source_class = SourceClass::NativeOriginalReservation;
+        group[3].sources = group[0].sources.clone();
+        assert!(policy.preflight_original(&config, &group).is_err());
+        assert_eq!(policy.reservations.len(), 1);
+    }
+
+    #[test]
+    fn resident_group_restart_conflict_and_old_partial_reservation() {
+        let (config, key, terms) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save(root, &key, &terms);
+        let open = || Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let mut group = vec![record(1), record(2), record(3)];
+        for row in &mut group { row.fee_sompi = 50; }
+        let mut original = open();
+        original.reserve(root, &config, group[0].clone()).unwrap();
+        let mut stale = open();
+        original.reserve_resident_group(root, &config, group.clone()).unwrap();
+        let mut other = group.clone();
+        other[2].binding = Hash64::from_u64_word(99);
+        assert!(stale.reserve_resident_group(root, &config, other).is_err());
+        assert_eq!(stale.reservations.len(), 1);
+        let mut restored = open();
+        restored.reserve_resident_group(root, &config, group.clone()).unwrap();
+        assert_eq!((restored.reservations.len(), restored.reserved_fees, restored.reserved_input), (3, 150, 3000));
+        let overlap = root.join(format!("autonomous-reservation-{}-2", restored.id));
+        assert!(!overlap.exists());
+        std::fs::write(overlap, borsh::to_vec(&group[2]).unwrap()).unwrap();
+        assert!(Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).is_err());
+    }
+
+    #[test]
+    fn conflicting_final_groups_publish_only_one_complete_snapshot() {
+        let (config, key, terms) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save(root, &key, &terms);
+        let open = || Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let first = open();
+        let second = open();
+        let barrier = std::sync::Barrier::new(2);
+        let submit = |mut policy: Policy, variant| {
+            let mut group = vec![record(1), record(2), record(3)];
+            for row in &mut group {
+                row.fee_sompi = 50;
+                row.binding = Hash64::from_u64_word(variant);
+            }
+            policy.preflight_final(&config, &group).unwrap();
+            barrier.wait();
+            let result = policy.reserve_resident_group(root, &config, group);
+            if result.is_err() { assert!(policy.reservations.is_empty()); }
+            result.is_ok()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let task = scope.spawn(|| submit(first, 41));
+            let b = submit(second, 42);
+            (task.join().unwrap(), b)
+        });
+        assert_ne!(a, b);
+        let restored = open();
+        assert_eq!(restored.reservations.len(), 3);
+        assert_eq!(restored.reserved_fees, 150);
+        let winner = Hash64::from_u64_word(if a { 41 } else { 42 });
+        assert!(restored.reservations.values().all(|r| r.binding == winner));
+    }
+
+    #[test]
     fn resident_final_preflight_checks_cumulative_limits_before_any_reservation() {
         let (config, _, terms) = fixture();
         let mut policy = Policy {
-            terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
             reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
         };
         let mut group = [record(1), record(2), record(3)];

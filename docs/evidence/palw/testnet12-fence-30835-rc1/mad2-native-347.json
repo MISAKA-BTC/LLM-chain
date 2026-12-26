@@ -1,0 +1,319 @@
+{
+  "historicalProfileRehearsal": {
+    "checked": "2026-12-18T20:34:01+09:00",
+    "elapsedMs": 6756,
+    "historicalActivation": 31877,
+    "historicalProfilePins": {
+      "native": "2fdbf3bd6dfcc239d80a147c16f344c5b95471072b4724716c294e21d311bf18",
+      "node": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+      "profile": "435a69f94ea72a9c8e41b2e945965c2de6f3de249b006cd917fe604adb1ea1ee",
+      "seeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38",
+      "tip": "5f6e035f754a5f832873748f12375f74da5f72901c84cc8c650d6aaa8590a5af"
+    },
+    "last": [
+      {
+        "block": "b526df43c69a90cd2d9c5b60ff2d9eb57c2093a3ed12f9d8edbed02b0ecfb97a78211c8eb676ae0a959624bf20871735eded59e18d3bb47c75df2dc8610e5e91",
+        "daa": 31985,
+        "parents": [
+          "0c79da8b7ef926ffe049340aa8ca8edabf3bc8501f42994f41a91ac26ec7c88643b2a15b9d18584cfd9b198e0ef0864a43443b4c02bbb6342b7ca4147eed19fc",
+          "b526df43c69a90cd2d9c5b60ff2d9eb57c2093a3ed12f9d8edbed02b0ecfb97a78211c8eb676ae0a959624bf20871735eded59e18d3bb47c75df2dc8610e5e91"
+        ],
+        "virtual": 31986
+      },
+      {
+        "block": "4a0c6364ebcaa696f5b8cf37e99a2aaea0c7f61d22a9ad9680d59f2b4744fb35d2b0fe1a6c66185521bf9835003bd2617d186426f1f3992182dc5a00e8f25025",
+        "daa": 31986,
+        "parents": [
+          "4a0c6364ebcaa696f5b8cf37e99a2aaea0c7f61d22a9ad9680d59f2b4744fb35d2b0fe1a6c66185521bf9835003bd2617d186426f1f3992182dc5a00e8f25025",
+          "c2832ca5cc4cf7f050a57aa201818bdaf9400f5e8a52a2fcf272d902ca50fdbdc1f9f3de32c364d1bbbce2fcc12fe5ddb3b1413f7e3f544be2b1005bc2465d52"
+        ],
+        "virtual": 31986
+      },
+      {
+        "block": "4a0c6364ebcaa696f5b8cf37e99a2aaea0c7f61d22a9ad9680d59f2b4744fb35d2b0fe1a6c66185521bf9835003bd2617d186426f1f3992182dc5a00e8f25025",
+        "daa": 31986,
+        "parents": [
+          "4a0c6364ebcaa696f5b8cf37e99a2aaea0c7f61d22a9ad9680d59f2b4744fb35d2b0fe1a6c66185521bf9835003bd2617d186426f1f3992182dc5a00e8f25025",
+          "c2832ca5cc4cf7f050a57aa201818bdaf9400f5e8a52a2fcf272d902ca50fdbdc1f9f3de32c364d1bbbce2fcc12fe5ddb3b1413f7e3f544be2b1005bc2465d52"
+        ],
+        "virtual": 31986
+      }
+    ],
+    "sample": {
+      "captured": "2026-12-18T20:33:54+09:00",
+      "elapsedMs": 2094,
+      "initial": {
+        "block": "b526df43c69a90cd2d9c5b60ff2d9eb57c2093a3ed12f9d8edbed02b0ecfb97a78211c8eb676ae0a959624bf20871735eded59e18d3bb47c75df2dc8610e5e91",
+        "daa": 31985,
+        "parents": [
+          "0c79da8b7ef926ffe049340aa8ca8edabf3bc8501f42994f41a91ac26ec7c88643b2a15b9d18584cfd9b198e0ef0864a43443b4c02bbb6342b7ca4147eed19fc",
+          "b526df43c69a90cd2d9c5b60ff2d9eb57c2093a3ed12f9d8edbed02b0ecfb97a78211c8eb676ae0a959624bf20871735eded59e18d3bb47c75df2dc8610e5e91"
+        ],
+        "virtual": 31986
+      }
+    },
+    "setupTimesMs": [
+      12173,
+      17026
+    ],
+    "source": "4b789348a8bd6fe5c15e6a1eb269b4f201a7619f",
+    "stable": false,
+    "timings": {
+      "kaspad-t12.service": {
+        "decodeAndPreviewMs": 1832,
+        "elapsedMs": 6464,
+        "sameService": true
+      },
+      "misaka-t12-node0.service": {
+        "decodeAndPreviewMs": 1331,
+        "elapsedMs": 5114,
+        "sameService": true
+      },
+      "misaka-t12-seat7.service": {
+        "decodeAndPreviewMs": 624,
+        "elapsedMs": 2997,
+        "sameService": true
+      }
+    },
+    "totalWithLiveReadsMs": 9261
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T20:31:29+09:00",
+    "block": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 31985,
+    "trackedBalancesUnchanged": true
+  },
+  "macMAD2": 287,
+  "macOther": 136,
+  "network": "testnet-12",
+  "operations": "5270bc259d2d1f3d9fc44d978e8b94ec610d271c",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ordinaryRead": {
+    "checked": "2026-12-18T20:31:41+09:00",
+    "elapsedMs": 18477,
+    "observations": {
+      "kaspad-t12.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08",
+            "blue": 130595,
+            "daa": 31985,
+            "palwCommitment": "c84fefff6486fcace65bb0ec4b852dc3a554b5bd781aa32364109bc7a2a3f0778ffdfcdaece4f6c322427c81fb8a00a6cba4508ac0829a43326bca256fead861",
+            "parent": "a8e6b0c02517cd6d57a09e17626218ec4384396dcf52dfd677e231ffb11d14a932d22c1193bee8ab785f00bd1334b73e06f75be8fcf582a1c71a49019e837d15",
+            "parentDaa": 31984,
+            "utxoCommitment": "bcfe9fde3f77a9e59e8da1688ad028e933d82bc022ffb5a34d009a5bac8fa86dd4d0d78b1dc8e9d29e75235f2a3184f37f3be90270881596308d43011a6b704d"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "afe6ad6f0ece324652e96b1bc7183aa03218601043a9e57d6eccd8f8c8592096",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "2879e7b6adaf55428cc23ccabbca63a2424da3bcb5385d8b91c562d540d31db9"
+          },
+          "unit": "kaspad-t12.service",
+          "virtualDaa": 31985
+        },
+        "signingAllowed": false,
+        "unit": "kaspad-t12.service"
+      },
+      "misaka-t12-node0.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08",
+            "blue": 130595,
+            "daa": 31985,
+            "palwCommitment": "c84fefff6486fcace65bb0ec4b852dc3a554b5bd781aa32364109bc7a2a3f0778ffdfcdaece4f6c322427c81fb8a00a6cba4508ac0829a43326bca256fead861",
+            "parent": "a8e6b0c02517cd6d57a09e17626218ec4384396dcf52dfd677e231ffb11d14a932d22c1193bee8ab785f00bd1334b73e06f75be8fcf582a1c71a49019e837d15",
+            "parentDaa": 31984,
+            "utxoCommitment": "bcfe9fde3f77a9e59e8da1688ad028e933d82bc022ffb5a34d009a5bac8fa86dd4d0d78b1dc8e9d29e75235f2a3184f37f3be90270881596308d43011a6b704d"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "afe6ad6f0ece324652e96b1bc7183aa03218601043a9e57d6eccd8f8c8592096",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "2879e7b6adaf55428cc23ccabbca63a2424da3bcb5385d8b91c562d540d31db9"
+          },
+          "unit": "misaka-t12-node0.service",
+          "virtualDaa": 31985
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-node0.service"
+      },
+      "misaka-t12-seat5.service": {
+        "result": null,
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat5.service"
+      },
+      "misaka-t12-seat7.service": {
+        "reader": {
+          "importEpoch": 0,
+          "peerSha256": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7"
+        },
+        "result": {
+          "activationAllowed": false,
+          "checkpoint": {
+            "block": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08",
+            "blue": 130595,
+            "daa": 31985,
+            "palwCommitment": "c84fefff6486fcace65bb0ec4b852dc3a554b5bd781aa32364109bc7a2a3f0778ffdfcdaece4f6c322427c81fb8a00a6cba4508ac0829a43326bca256fead861",
+            "parent": "a8e6b0c02517cd6d57a09e17626218ec4384396dcf52dfd677e231ffb11d14a932d22c1193bee8ab785f00bd1334b73e06f75be8fcf582a1c71a49019e837d15",
+            "parentDaa": 31984,
+            "utxoCommitment": "bcfe9fde3f77a9e59e8da1688ad028e933d82bc022ffb5a34d009a5bac8fa86dd4d0d78b1dc8e9d29e75235f2a3184f37f3be90270881596308d43011a6b704d"
+          },
+          "expiredAt": 28714,
+          "feeInputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "issuerRefusalExit": 1,
+          "ordinaryCliSha256": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "reviewSha256": "afe6ad6f0ece324652e96b1bc7183aa03218601043a9e57d6eccd8f8c8592096",
+          "signingAuthorized": false,
+          "successorCommit": null,
+          "successorCompared": false,
+          "successorRelease": null,
+          "tracked": {
+            "balancesSha256": "1f9a3ec0f9d4aa93ce7ed4bd6b14984b1db47d3dc964491da8c87d7328bd9c6d",
+            "parentsSha256": "2879e7b6adaf55428cc23ccabbca63a2424da3bcb5385d8b91c562d540d31db9"
+          },
+          "unit": "misaka-t12-seat7.service",
+          "virtualDaa": 31985
+        },
+        "signingAllowed": false,
+        "unit": "misaka-t12-seat7.service"
+      }
+    },
+    "ordinarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+    "querySha256": "c79fc19c2070c352c9da7d3a8d0b0d97c58d3ce81ac7adefedd5dfe4479e3feb",
+    "referenceSha256": "3508d9aa3c6900a817eec5113f6f2c9b17aaa2d987818207cb1412284a4899d5",
+    "releaseRefused": true,
+    "source": "5270bc259d2d1f3d9fc44d978e8b94ec610d271c"
+  },
+  "scope": "Three active ordinary services only. Temporary native decode and argument reconstruction used archived material for 31877. The concurrent live observation was timed separately. No successor comparison, profile installation, service change, signature, registration or vote. The missing fourth node was intentionally stopped for the release build.",
+  "selectedRecheck": {
+    "balancesUnchanged": true,
+    "checked": "2026-12-18T20:29:59+09:00",
+    "incompleteObservation": "2026-12-18T11:27:15.962339+00:00",
+    "point": {
+      "block": "ecc825690576e9c5ef7487e067450477ccf64626878dd930f1827899bfad4675d253edec63cf70a33ab4c1c92bf6b004978bce5a38406102dba8df57cb72f721",
+      "blue": 130588,
+      "daa": 31983,
+      "palwCommitment": "d46418515dff3a80e76a65202ca09b9153addc5c61c1405fb093f7db059eaeddecf96621c49fa1082fbf7ffd739ccd61d83f5710a2e94861c1746b4b3ddee3d3",
+      "parent": "b313c6ad8d008c7098ab31e1aae14566debc73d5c51c375b58f581376129e9dbfa502add0025cb92c58cb786a732541261a0e49dc1306c1f184b1f0e51fca6b3",
+      "utxoCommitment": "8a173d122a57a8bfab1536b56c53741d03082f45e1bcd29eabca27732d8753e28abd95f03c1a4b097187e6fad1c17cd810b1867a2ef8c81697125f5a9d768575"
+    },
+    "recheckedSelectedOn": 3,
+    "tip": {
+      "block": "a8e6b0c02517cd6d57a09e17626218ec4384396dcf52dfd677e231ffb11d14a932d22c1193bee8ab785f00bd1334b73e06f75be8fcf582a1c71a49019e837d15",
+      "blue": 130593,
+      "daa": 31984,
+      "palwCommitment": "0b7df856bcf78a9df35d2179af8a66639afdb2612a700880d012fd9ac41b10caf939dae69b0e94d4f653ae1622a16d95e2b034a3e8c705e64a7beba27cb10bae",
+      "parent": "67f23025898aa004ae5c749df973782fd9e332e74f385dd0e7af8d2f3f181ed49592a76ab4534a88742e31d91d5ae30bcf670a28b932478b34ec993da4cfe24f",
+      "utxoCommitment": "2eddf8988852db0b7662908c9ba28994b764126db4b1aa189e43cdfe8ea2f869f8201e1ba97bd12ca3568c9134c26a15ba4b26e5166fc2f7b3a9aaa3a91cfaf7"
+    },
+    "unresolvedChecks": [
+      "AssertionError"
+    ]
+  },
+  "watch": {
+    "checked": "2026-12-18T20:31:20+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31985,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08"
+      },
+      {
+        "daa": 31985,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31985,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "2b90040d5a268402c9ab748e7bb2185fcf85964968767545cd48a9bb7331329f7d8823423eb0116555e58371de065939c13a2300e872c745bfdd1ab269a80d08"
+      }
+    ]
+  }
+}

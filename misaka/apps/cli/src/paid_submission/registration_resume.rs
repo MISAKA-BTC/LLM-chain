@@ -233,13 +233,13 @@ pub(super) async fn drive(
             .map_err(error)?;
         let result = match route {
             super::ExecDraftRoute::Individual => submit_saved_using(ctx, &stage, Some(node)).await,
-            super::ExecDraftRoute::ConnectedNode => send_exec_draft(node, node, &stage, &transactions, tx, &header, &close, miner.slot()).await,
+            super::ExecDraftRoute::ConnectedNode => send_exec_draft(node, node, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await,
             super::ExecDraftRoute::Producer(endpoint) => {
                 let producer_ctx = Ctx { rpc: Some(endpoint.clone()), ..ctx.clone() };
                 let producer = wallet::connect(&producer_ctx).await?;
                 super::check_paid_profile(&producer).await?;
                 if let Some(anchor) = checkpoint { anchor.check(&producer).await?; }
-                send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &close, miner.slot()).await
+                send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await
             }
         };
         if let Err(e) = result {
@@ -258,6 +258,7 @@ async fn send_exec_draft(
     transactions: &[Transaction],
     carrier: &Transaction,
     header: &kaspa_rpc_core::RpcHeader,
+    selected: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     close: &ExecCloseCarrier<'_>,
     slot: u64,
 ) -> CliResult {
@@ -266,8 +267,16 @@ async fn send_exec_draft(
     let programs: Vec<_> = transactions.iter().filter(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)).collect();
     let [program] = programs.as_slice() else { return Err(error("shared EXEC draft requires one signed program")); };
     let (blue, daa) = super::lifecycle_inclusion_clock(node, header, carrier).await?;
-    if !close.closure.round.accepts_exec_close_at(blue, daa) {
-        return Err(error("shared EXEC draft is outside the selected close window"));
+    super::first_exec::review_saved(node, selected, header, close, blue, daa).await?;
+    if super::first_exec::configured(&node.params) {
+        if stage.pinned_block != header.hash || selected.last_point().map(|point| point.block) != Some(stage.source_parent) {
+            return Err(error("saved EXEC draft differs from its pinned state parent"));
+        }
+        if super::lifecycle_inclusion_clock(node, header, carrier).await? != (blue, daa)
+            || worker_sink(node).await? != stage.pinned_block
+        {
+            return Err(error("shared EXEC draft candidate changed during budget review"));
+        }
     }
     let request = SubmitPaidExecDraftRequest {
         genesis: stage.genesis, pinned_block: stage.pinned_block, source_parent: stage.source_parent, candidate_daa: daa,

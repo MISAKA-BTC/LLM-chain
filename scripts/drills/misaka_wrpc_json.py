@@ -52,13 +52,20 @@ class WsRpc:
         self.sock.sendall(header + mask + masked)
 
     def _read(self, n):
-        while len(self.buf) < n:
+        if len(self.buf) >= n:
+            out, self.buf = self.buf[:n], self.buf[n:]
+            return out
+        # A full address page can arrive in thousands of short reads.
+        # Never recopy the entire received prefix for every socket fragment.
+        pending = bytearray(self.buf)
+        while len(pending) < n:
             chunk = self.sock.recv(65536)
             if not chunk:
                 raise RuntimeError("the server closed the connection")
-            self.buf += chunk
-        out, self.buf = self.buf[:n], self.buf[n:]
-        return out
+            pending.extend(chunk)
+        self.buf = bytes(pending[n:])
+        del pending[n:]
+        return bytes(pending)
 
     def _recv_frame(self):
         b0, b1 = self._read(2)

@@ -6,6 +6,42 @@ use super::*;
 use crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot;
 
 impl PalwBondBudgetStateV1 {
+    /// Run one FastJob reservation on its bounded read set. The release
+    /// indexes are outputs only. No journal or partial book escapes.
+    pub(crate) fn preview_fast_job_reward(
+        &self,
+        bond: PalwBondKeyV2,
+        model: Hash64,
+        claim: Hash64,
+        reserve: impl FnOnce(&mut Self) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1>,
+    ) -> Result<PalwBudgetVectorV1, PalwBudgetRefusalV1> {
+        use PalwHoldViewV1::{Burst, Day, Liability};
+        let mut next = Self::from_header(self.header.clone());
+        next.unattributed_income = self.unattributed_income;
+        for key in [
+            bond,
+            palw_bond_hold_shadow_bond_v1(Day, &bond),
+            palw_bond_hold_shadow_bond_v1(Burst, &bond),
+            palw_bond_hold_shadow_bond_v1(Liability, &bond),
+        ] {
+            if let Some(row) = self.bonds.get(&key) {
+                next.bonds.insert(key, *row);
+            }
+        }
+        for key in [claim, palw_bond_hold_shadow_claim_v1(Day, &claim), palw_bond_hold_shadow_claim_v1(Burst, &claim)] {
+            if let Some(row) = self.claims.get(&key) {
+                next.claims.insert(key, *row);
+            }
+        }
+        // Both carvings reduce ordinary room even for an unrelated model.
+        for key in [model, first_exec::pool(), first_exec::key(model), first_lead::split_key()] {
+            if let Some(row) = self.models.get(&key) {
+                next.models.insert(key, *row);
+            }
+        }
+        reserve(&mut next)
+    }
+
     pub(crate) fn adopt_fast_job_offer_v1(
         &mut self,
         old: Hash64,

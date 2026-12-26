@@ -29,6 +29,8 @@ shutil.copytree(sys.argv[1],sys.argv[2])
         self.script = self.script.replace('/proc/sys/kernel/random/boot_id', str(self.tmp / 'boot'))
         self.script = (self.script.replace('/root/bmr1-rollout-e4da2f2-20261202', str(self.root))
                        .replace('/root/palw-update-2b67d21d6.prep', str(self.backups))
+                       .replace('/root/palw-update-7ad4e4638.prep', str(self.tmp / 'ordinary'))
+                       .replace('/root/palw-node-candidate-7ad4e4638', str(self.tmp))
                        .replace('/run/misaka-palw', str(self.ledger))
                        .replace('a06ff785065856f9096594dc5683b0293b53991a30150d051a279a5bbdf1c942',
                                 hashlib.sha256(self.helper.read_bytes()).hexdigest()))
@@ -55,10 +57,21 @@ esac''',
         if os.uname().sysname != 'Linux':
             self.script = self.script.replace('-aHAX --numeric-ids', '-aH')
 
-    def invoke(self, unit='misaka-t12-node0.service', second='1'):
+    def invoke(self, unit='misaka-t12-node0.service', second='1', source=None):
         env = dict(os.environ, FIXTURE=str(self.tmp), SECOND=second, PATH=str(self.tmp)+':'+os.environ['PATH'])
-        return subprocess.run(['bash', '-s', '--', unit], input=self.script, text=True, capture_output=True,
+        return subprocess.run(['bash', '-s', '--', unit] + ([] if source is None else [source]), input=self.script, text=True, capture_output=True,
                               env=env, timeout=15)
+
+    def test_ordinary_only_from_current_launcher(self):
+        unit = 'kaspad-t12.service'
+        self.assertNotEqual(self.invoke(unit, source='other').returncode, 0)
+        self.assertNotEqual(self.invoke(unit, source='7ad4e4638').returncode, 0)
+        cmd = self.tmp/'systemctl'
+        cmd.write_text(cmd.read_text().replace('path=$FIXTURE/launcher', 'path=$FIXTURE/start-candidate'))
+        (self.tmp/'launcher').rename(self.tmp/'start-candidate')
+        result = self.invoke(unit, source='7ad4e4638')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.splitlines()[0]).parent, self.tmp/'ordinary')
 
     def test_relay_without_ledger(self):
         result = self.invoke('kaspad-t12.service')

@@ -1,0 +1,40 @@
+{
+  "atJST": "2026-12-19T09:18:38.762383",
+  "deployed": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "observation": {
+    "assetsSha256": "77721189ade6c932bbc729b1d21776a525d0594fab44e6d6a359d4f64788d817",
+    "authorized": 0,
+    "committee": false,
+    "models": 7,
+    "parents": [
+      "ef03c54b187fcca209a50feefb85a6d8c3597c611853420b896d1f6001b17f66a1854091d2b11a758b7f0d59ab5697a3399c1f3aa2c4f52bfb80d3675d35fcad"
+    ],
+    "point": {
+      "block": "ef03c54b187fcca209a50feefb85a6d8c3597c611853420b896d1f6001b17f66a1854091d2b11a758b7f0d59ab5697a3399c1f3aa2c4f52bfb80d3675d35fcad",
+      "blue": 131300,
+      "daa": 32260,
+      "nowDaa": 32261,
+      "palwCommitment": "f96721fcbd6e1c6a9c2e64b7e96b73f6ecdbce39942637a5dbb5897b891cf3d217c31d5319dab82e84194c9e4ba8e3abda2f46c17183824672fec4d50cdb9542",
+      "parent": "45038f1de3a1399f15eb1d49c90f6af0b3cddd2eca413070fa24599a1cc6fcd9199417771ac8445c1514aea0b4cd0d05a2378d9da5b908b10471817d11abe9d0",
+      "utxoCommitment": "9fa4031ff88c67d8b8a60b642667dc5a142c94d07db6446257e79535606bedfbe6ef81057c27d01d5cc1ac8e8cc97c1d11da4efdc93b7b7baa3bb670f5d3018c",
+      "virtualDaa": 32261
+    },
+    "viewSha256": "eb4e54fb917a3cef5d402a93b33832306f29e520b5d258ed87a0f3c712f998bb"
+  },
+  "peers": 4,
+  "receiptSha256": "6b4b015d390a799a863c19944e33c0e8e8fde4a19ce7021dc5330e5a88108ebb",
+  "scope": "Read-only status. Selected outputs and tracked reserves. Previously captured RPC replies replayed locally. Matching child clock does not establish submission, authorization or inclusion.",
+  "source": "3cd9952d3e856741d8b24354ef01366f064d34e0",
+  "testLogSha256": {
+    "initial": "6c5f67a400aaa1f24ef160bacb3555dc6d8bdf6951dd1c749b8f102582c4d651",
+    "ops": "4174f4edf78e342aa3686db3589cba59d11e60d5d8b76219a8b832c8321e54be"
+  },
+  "unsignedPreviewChecks": {
+    "childClockMatches": true,
+    "childOccupied": false,
+    "occupiedRejected": 4,
+    "openMatched": 8,
+    "selectedChild": "01d6dc127596874062a3c34ab76a134493a55240b059467e8fea26e1870652a723aaf0b73711827f2fe0166d1bd0320503256c5737e9c54b724f08cb9019b799",
+    "source": "tb1-recovery-review-602.json"
+  }
+}

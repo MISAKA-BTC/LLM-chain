@@ -18,6 +18,7 @@ import struct
 from review_smol_committee_terms import read_manifest, SEAT_PRINCIPAL
 from smol_admission_carriers import SERVICE_MANIFEST, point
 import testnet12_mad2_first_preflight as first
+import testnet12_selected_carrier as carrier
 from testnet12_public_fence_observe import WsRpc, observe, selected, read_committed_court_rows
 import testnet12_public_fence_preflight as gate
 from testnet12_public_fence_preflight import require, uint
@@ -142,6 +143,12 @@ def crossing(peer, stage):
     return child
 
 
+def model_digest(data):
+    # Keep the public summary compact while comparing the entire opening,
+    # authority, decision, competing quorums and allocation across services.
+    return sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def model_status(peer, model, cp, virtual):
     reply = peer.call("getPalwFenceSchedule", dict(view="mad2-admission", key=model))
     require(reply["available"] is True and reply["found"] is True, "unavailable_model")
@@ -158,6 +165,14 @@ def model_status(peer, model, cp, virtual):
             and (data["effectiveAdmissionYes"] is None or type(data["effectiveAdmissionYes"]) is bool)
             and (data["marketMigrationWaitingClaim"] is None or gate.digest64(data["marketMigrationWaitingClaim"])),
             "invalid_model_status")
+    require((not data["miningAuthorized"] or data["authorized"])
+            and (not data["authorized"] or not data["stopped"])
+            and (not data["burnPaused"] or data["stopped"]), "contradictory_model_authorization")
+    # A pending migration may still be scanning holders, with no waiting claim.
+    # The transition installing the live MOE3 market removes the pending row.
+    require(not (data["marketExists"] and data["marketMigrationPending"])
+            and (data["marketMigrationWaitingClaim"] is None or data["marketMigrationPending"]),
+            "contradictory_market_migration")
     alloc = data["selectedEpochAllocation"]
     epoch = data["selectedAllocationEpoch"]
     boundary = data["nextAllocationBoundaryDaa"]
@@ -174,7 +189,7 @@ def model_status(peer, model, cp, virtual):
     status = {k: data[k] for k in (*flags, "marketMigrationWaitingClaim", "effectiveAdmissionYes",
                                                   "selectedEpochAllocation", "selectedAllocationEpoch",
                                                   "nextAllocationBoundaryDaa")}
-    return row["authority"], dict(status, nowDaa=now, commonAdmissionActive=active)
+    return row["authority"], dict(status, nowDaa=now, commonAdmissionActive=active, modelViewSha256=model_digest(data))
 
 
 def authority_transition(rows, current, cp, stage=None):
@@ -203,8 +218,8 @@ def accepted_child(peer, receipt):
                                                       minConfirmationCount=None))
     added, groups = path["addedChainBlockHashes"], path["acceptedTransactionIds"]
     require(path["removedChainBlockHashes"] == [] and added and groups
-            and groups[0]["acceptingBlockHash"] == added[0], "missing_first_acceptance_group")
-    child = selected(peer, added[0])
+            and len(added) == len(groups) and groups[0]["acceptingBlockHash"] == added[0], "missing_first_acceptance_group")
+    child = selected(peer, added[0], with_acceptance=True)
     require(child["parent"] == block and child["blue"] > receipt["blue"] and child["daa"] >= receipt["daa"],
             "wrong_first_acceptance_child")
     accepted = groups[0]["acceptedTransactionIds"]
@@ -234,7 +249,34 @@ def check_service_rows(committed, latest, receipt, release, seats):
     return operators
 
 
-def registration_pair(peer, receipt, accepted, stage, opening, manifest):
+def verify_first_commitments(body, block, accepted, child_root):
+    """Recompute the two roots from an ordered body and the whole first acceptance group."""
+    header, txs = body["header"], body["transactions"]
+    ids = [tx["verboseData"]["transactionId"] for tx in txs]
+    require(ids and ids == body["verboseData"]["transactionIds"] and len(ids) == len(set(ids)) and all(gate.digest64(t) for t in ids),
+            "first_block_transaction_ids")
+    # The registration block commits its own body, but its first selected
+    # child commits all accepted IDs, including unrelated merge transactions.
+    # Neither the verbose hashes nor membership of the two IDs binds both.
+    require(carrier.chained(header["acceptedIdMerkleRoot"], accepted) == child_root,
+            "wrong_first_acceptance_root")
+    hashes = {}
+    for txid, tx in zip(ids, txs, strict=True):
+        try:
+            digest = carrier.transaction_hash(tx)
+            identity = carrier.transaction_hash(tx, identifier=True)
+        except (KeyError, TypeError, OverflowError) as exc:
+            raise ValueError("incomplete first submission transaction") from exc
+        require(identity == txid
+                and tx["verboseData"].get("hash") == digest
+                and tx["verboseData"]["blockHash"] == block, "different signed first submission body")
+        hashes[txid] = digest
+    require(carrier.root((bytes.fromhex(hashes[t]) for t in ids), carrier.BODY).hex() == header["hashMerkleRoot"],
+            "wrong_first_body_root")
+    return hashes
+
+
+def registration_pair(peer, receipt, accepted, stage, opening, manifest, *, child_root):
     """Check this deployment's ordered roster and two carriers. Not a general consensus rule."""
     terms = bytes.fromhex(manifest["mad2TermsHex"])
     require(stage["admission_plan"] == manifest["planId"] and opening[4:].startswith(terms),
@@ -255,12 +297,10 @@ def registration_pair(peer, receipt, accepted, stage, opening, manifest):
             and view["isHeaderOnly"] is False and view["selectedParentHash"] == receipt["parent"]
             and header["daaScore"] == receipt["daa"] and header["blueScore"] == receipt["blue"],
             "wrong_first_block_body")
-    ids = [tx["verboseData"]["transactionId"] for tx in txs]
-    require(ids == view["transactionIds"] and len(ids) == len(set(ids)) and all(gate.digest64(t) for t in ids),
-            "first_block_transaction_ids")
+    hashes = verify_first_commitments(body, receipt["block"], accepted, child_root)
     expected = [bytes.fromhex(manifest["mad2EnrollmentPayloadHex"]), b"MAD2BD01" + consent]
     found = {}
-    for txid, tx in zip(ids, txs, strict=True):
+    for txid, tx in zip(hashes, txs, strict=True):
         if tx["subnetworkId"] != "4b" + "00"*19:
             continue
         data = bytes.fromhex(tx["payload"])
@@ -274,7 +314,6 @@ def registration_pair(peer, receipt, accepted, stage, opening, manifest):
     require(len(found) == 2, "incomplete_first_pair")
     pair, inputs = zip(*(found[data] for data in expected))
     require(len(set(inputs)) == 2 and bonds.isdisjoint(inputs), "reused_first_fee_or_service_bond")
-    hashes = {tx["verboseData"]["transactionId"]: tx["verboseData"].get("hash") for tx in txs}
     return dict(transactionHashes=[hashes[t] for t in pair], enrollmentId=pair[0], consentId=pair[1], feeInputSha256=[sha256(i.encode()).hexdigest() for i in inputs],
                 openingSha256=sha256(opening).hexdigest(), manifestSha256=SERVICE_MANIFEST,
                 matchedSeats=len(bonds), ownerSignaturesIndependentlyVerified=False)
@@ -347,7 +386,8 @@ def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None
         require(committed[key] == rows[key], "changed_first_registration_history")
     manifest_bytes = SERVICE_SEATS.read_bytes()
     manifest = read_manifest(stage["activation_daa"], manifest_bytes)
-    pair = registration_pair(peer, receipt, accepted, stage, committed[opening], manifest)
+    pair = registration_pair(peer, receipt, accepted, stage, committed[opening], manifest,
+                             child_root=child["acceptedIdMerkleRoot"])
     release = first_view["serviceEnd"] + first.EVIDENCE_WINDOW
     operators = check_service_rows(committed, rows, receipt, release, manifest["serviceSeats"])
     if owner_stage_id is not None:
@@ -375,25 +415,7 @@ def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=N
                 "missing or changed first submission boundary")
 
     def inspect(peer, cp, parent, rows):
-        view = history(rows, stage, parent["daa"])
-        edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
-        if stage and edge is None:
-            a = stage["adoption_anchor"]
-            if pending_anchor(cp, a["block"], a["daa_score"], a["blue_score"]):
-                view["phase"] = "awaiting_child_of_anchor"
-        if edge and parent["daa"] < stage["activation_daa"]:
-            require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
-                    "unexpected_crossing_tip")
-            view["phase"] = "awaiting_child_of_crossing"
-        if submission is not None:
-            require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
-        if view["phase"] == "registered":
-            receipt = selected(peer, view["registrationBlock"])
-            require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
-                    "wrong_registration_block")
-            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
-                                                  submission=submission)
-        return dict(history=view, crossing=edge)
+        return inspect_history(peer, cp, parent, rows, stage, owner_stage_id=owner_stage_id, submission=submission)
 
     report = collect_four(peers, identity, models, inspect, stage)
     if submission is not None:
@@ -402,14 +424,59 @@ def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=N
     return report
 
 
+def inspect_history(peer, cp, parent, rows, stage, *, owner_stage_id=None, submission=None):
+    view = history(rows, stage, parent["daa"])
+    edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
+    if stage and edge is None:
+        a = stage["adoption_anchor"]
+        if pending_anchor(cp, a["block"], a["daa_score"], a["blue_score"]):
+            view["phase"] = "awaiting_child_of_anchor"
+    if edge and parent["daa"] < stage["activation_daa"]:
+        require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
+                "unexpected_crossing_tip")
+        view["phase"] = "awaiting_child_of_crossing"
+    if submission is not None:
+        require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
+    if view["phase"] == "registered":
+        receipt = selected(peer, view["registrationBlock"])
+        require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
+                "wrong_registration_block")
+        view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
+                                              submission=submission)
+    return dict(history=view, crossing=edge)
+
+
+def read_peer(peer, cp, virtual, models, inspect, stage):
+    parent = selected(peer, cp["parent"])
+    require(parent["daa"] == cp["parentDaa"], "parent_daa_changed")
+    rows = read_committed_court_rows(peer, cp)
+    evidence = inspect(peer, cp, parent, rows)
+    readings = [model_status(peer, key, cp, virtual) for key in models]
+    authority = readings[0][0]
+    require(all(same == authority for same, _ in readings), "model_authorities_differ")
+    authority_transition(rows, authority, cp, stage)
+    return dict(parent=parent, **evidence, currentAuthority=authority,
+                models=dict(zip(models, (v for _, v in readings), strict=True)))
+
+
 def collect_four(peers, identity, models, inspect, stage=None):
     """Read one committed parent per peer inside the same pair of stable snapshots."""
     gate.validate_model_ids(models)
     require(len(peers) == 4, "four_peers_required")
     block = peers[0].call("getBlockDagInfo")["sink"]
 
+    def read(peer, cp, virtual):
+        return read_peer(peer, cp, virtual, models, inspect, stage)
+
+    return collect_phases(peers, identity, block, observe, read)
+
+
+def collect_phases(peers, identity, block, read_fleet, read):
+    """Two complete, matched fleet snapshots enclosing every per-peer read."""
+    require(len(peers) == 4, "four_peers_required")
+
     def snapshot(pool):
-        report = observe(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
+        report = read_fleet(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
         cp = report["checkpoint"]
         for item in [cp, *report["nodes"]]:
             require(all(item[k] == identity[k] for k in gate.IDENTITY), "wrong_live_profile")
@@ -422,22 +489,10 @@ def collect_four(peers, identity, models, inspect, stage=None):
                 and len({n["virtualDaa"] for n in nodes}) == 1, "tip_changed")
         return report
 
-    def read(peer):
-        parent = selected(peer, cp["parent"])
-        require(parent["daa"] == cp["parentDaa"], "parent_daa_changed")
-        rows = read_committed_court_rows(peer, cp)
-        evidence = inspect(peer, cp, parent, rows)
-        readings = [model_status(peer, key, cp, virtual) for key in models]
-        authority = readings[0][0]
-        require(all(same == authority for same, _ in readings), "model_authorities_differ")
-        authority_transition(rows, authority, cp, stage)
-        return dict(parent=parent, **evidence, currentAuthority=authority,
-                    models=dict(zip(models, (v for _, v in readings), strict=True)))
-
     with ThreadPoolExecutor(4) as pool:
         before = snapshot(pool)
         cp, virtual = before["checkpoint"], before["nodes"][0]["virtualDaa"]
-        results = list(pool.map(read, peers))
+        results = list(pool.map(lambda peer: read(peer, cp, virtual), peers))
         after = snapshot(pool)
     require(before["nodes"] == after["nodes"] and before["checkpoint"] == after["checkpoint"], "import_or_tip_changed")
     require(len({json.dumps(v, sort_keys=True, allow_nan=False) for v in results}) == 1, "peer_views_differ")

@@ -34,6 +34,7 @@ use misaka_palw_tir_exec::{
 use serde::Deserialize;
 use std::{fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}};
 
+pub mod worker_timing;
 // Producer proposals and immutable selected replay inputs remain different
 // types. Both retain all 512 bits; only legacy execution renders attempt32.
 enum WorkerInput {
@@ -601,17 +602,64 @@ pub fn review_final(
     let post_final = daa < deadline
         && state.permits_early_paid_final(params, source.reference.claim, source.reference.close)?;
     if (daa < deadline && !post_final) || state.tb1_exec_certificate(source.reference.close).is_none() {
-        return Err(FinalNotReady.into());
+        return wait_for_final(state, parent, source, close);
     }
-    source.reference.check_parent_reservation(state, daa)?;
-    if state.private_moe2_attempt_work(&source.reference.attempt).is_some() {
-        return Err("Final attempt already attributed to settled work".into());
+    let selected = state.last_point().filter(|point| point.block == parent).ok_or("Final review parent changed")?;
+    let ready = final_reservation_ready(selected.daa_score, daa, |at| source.reference.check_parent_reservation(state, at))?;
+    // Follow the same Original-bound consumption lookup as Final admission.
+    // A GC2 container label alone does not identify the accepted attempt.
+    source.reference.check_parent_unspent(state)?;
+    if !ready {
+        return wait_for_final(state, parent, source, close);
     }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
-    Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
-        .ok_or_else(|| FinalNotReady.into())
+    if let Some(marker) = Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut()) {
+        return Ok(marker);
+    }
+    wait_for_final(state, parent, source, close)
+}
+
+// A merge can cross the EXEC or deferred award expiry in the template
+// alone. Recheck the exact same reservation on the committed parent. This
+// can only defer review, never authorize the late template or move a cutoff.
+fn final_reservation_ready(
+    parent_daa: u64, candidate_daa: u64, check: impl Fn(u64) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    if candidate_daa < parent_daa {
+        return Err("Final candidate predates its selected parent");
+    }
+    match check(candidate_daa) {
+        Ok(()) => Ok(true),
+        Err(_) if parent_daa < candidate_daa && check(parent_daa).is_ok() => Ok(false),
+        Err(reason) => Err(reason),
+    }
+}
+
+fn wait_for_final(
+    state: &PalwChainStateV2, parent: Hash64, source: Moe2AwardSource<'_>, close: &kaspa_consensus_core::block::Block,
+) -> Result<[u8; 64], Box<dyn std::error::Error>> {
+    // The reservation can outlive the signed Final window. A Court hold
+    // cannot move that window. Only the committed parent can end the wait.
+    let claim = source.reference.claim;
+    if state.qf1_has_post_final_contract(claim) && state.minimal_selected_work(claim)?.is_none() {
+        let receipt = state.tb1_exec_close_receipt(source.reference.close).ok_or("missing Final EXEC receipt")?;
+        let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(close, &receipt, source.reference.slot)
+            .map_err(|_| "invalid Final EXEC registration")?;
+        let terms = registration.post_final.ok_or("missing signed Final window")?;
+        let point = state.last_point().filter(|p| p.block == parent).ok_or("Final review parent changed")?;
+        return Err(pending_final_error(point.daa_score, terms.last_final_daa));
+    }
+    Err(FinalNotReady.into())
+}
+
+fn pending_final_error(parent_daa: u64, last_final_daa: u64) -> Box<dyn std::error::Error> {
+    if parent_daa > last_final_daa {
+        "selected parent passed the signed Final deadline".into()
+    } else {
+        FinalNotReady.into()
+    }
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -635,7 +683,7 @@ fn prepare_offline(
     // No online reviewer means no suspension. Preserve the synchronous API even
     // inside a runtime, and fail closed if an offline path ever starts waiting.
     use std::task::{Context, Poll, Waker};
-    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None, None));
+    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None, None, None));
     match preparation.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => Err("offline HEX64 preparation unexpectedly requires asynchronous work".into()),
@@ -658,6 +706,34 @@ impl std::fmt::Display for CandidateTipChanged {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("selected tip changed during template review") }
 }
 impl std::error::Error for CandidateTipChanged {}
+
+/// A merge can put the candidate beyond the G14 window while the
+/// selected tip still permits a child at its own DAA.
+#[derive(Debug)]
+pub struct ApprovalClockWait;
+
+impl std::fmt::Display for ApprovalClockWait {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("only the candidate has reached the G14 approval deadline")
+    }
+}
+impl std::error::Error for ApprovalClockWait {}
+
+pub fn check_approval_clock(
+    tip_daa: Option<u64>, candidate_daa: u64, hard_end: u64, duty_deadline: u64,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let end = hard_end.min(duty_deadline);
+    if tip_daa.is_some_and(|daa| daa > candidate_daa) {
+        return Err("G14 candidate predates its selected tip".into());
+    }
+    if candidate_daa < end {
+        return Ok(end);
+    }
+    if tip_daa.is_some_and(|daa| daa < end) {
+        return Err(ApprovalClockWait.into());
+    }
+    Err("G14 approval outside the selected Court adjudication window".into())
+}
 
 /// A new winner can be reconsidered on the same certified EXEC. Never used
 /// for a replay, an existing duty, an expired registration or a different vote.
@@ -796,6 +872,14 @@ async fn reviewed_candidate_clock(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
     claim_group: bool,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    let block = reviewed_candidate_block(client, params, header, fee, claim_group).await?;
+    Ok((block.header.blue_score, block.header.daa_score))
+}
+
+pub(crate) async fn reviewed_candidate_block(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
+    claim_group: bool,
+) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
     let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
     let mut attempt = 0;
@@ -818,7 +902,7 @@ async fn reviewed_candidate_clock(
     {
         return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
     }
-    Ok((block.header.blue_score, block.header.daa_score))
+    Ok(block)
 }
 
 async fn read_supplier_inputs(
@@ -873,7 +957,7 @@ pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_online_request(client, params, state, path, header, Request::load(path)?).await
+    prepare_online_request(client, params, state, path, header, Request::load(path)?, None).await
 }
 
 /// The miner's local authorization selects a slot and funding. The selected close
@@ -884,7 +968,28 @@ pub struct MinerAuthorization {
     path: PathBuf,
 }
 
+/// The same public grants consumed by the Mine operation. No signer is opened.
+pub struct PublicMinerFunding<'a> {
+    pub carriers: &'a [Funding; 3],
+    pub publication: Option<&'a Funding>,
+    pub replies: Option<[TransactionOutpoint; 2]>,
+    pub reply_ceiling: u64,
+}
+
 impl MinerAuthorization {
+    pub fn public_funding(&self) -> Result<PublicMinerFunding<'_>, &'static str> {
+        let Operation::Mine { supplier, fees, .. } = &self.request.operation else {
+            return Err("expected miner authorization");
+        };
+        let offer = supplier.as_ref();
+        Ok(PublicMinerFunding {
+            carriers: fees,
+            publication: offer.map(|s| &s.publication_fee),
+            replies: offer.map(|s| s.response_inputs),
+            reply_ceiling: offer.map_or(0, |s| s.maximum_total_fee),
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         Self::from_bytes(path, &read(path, 64 << 10)?)
     }
@@ -926,6 +1031,11 @@ impl MinerAuthorization {
         }
         self.check_protected_bonds(spent)?;
         Ok(actor_id(&producer.verification_key))
+    }
+
+    pub fn protected_bonds(&self) -> Result<impl Iterator<Item = TransactionOutpoint>, Box<dyn std::error::Error>> {
+        let Operation::Mine { producer_bond, supplier, .. } = &self.request.operation else { return Err("expected miner authorization".into()); };
+        Ok(std::iter::once(*producer_bond).chain(supplier.as_ref().map(|s| s.bond)))
     }
 
     pub fn check_protected_bonds(&self, funds: &std::collections::HashSet<TransactionOutpoint>) -> Result<(), Box<dyn std::error::Error>> {
@@ -984,14 +1094,27 @@ impl MinerAuthorization {
     pub fn check_proposed_slot(&self, params: &Params, state: &PalwChainStateV2, close: &ExecCloseCarrier<'_>)
         -> Result<(), Box<dyn std::error::Error>> {
         let (bytes, registration) = close.proposed_registration(self.slot()).map_err(|e| format!("invalid proposed miner slot: {e:?}"))?;
-        let (owner, _, bond_key) = self.mining_actors(state)?;
+        self.check_slot_terms(params, state, bytes, registration).map(|_| ())
+    }
+
+    /// Match the owner's planned slot and price the future Original before
+    /// reserving a signature. The actual carrier is still checked on submission.
+    pub fn check_unsigned_slot(&self, params: &Params, state: &PalwChainStateV2, context: &[u8])
+        -> Result<(Hash64, Hash64, PalwBondKeyV2), Box<dyn std::error::Error>> {
+        let row = ExecRegistration::inspect_context(context).map_err(|e| format!("invalid unsigned miner slot: {e:?}"))?;
+        self.check_slot_terms(params, state, context.len(), row)
+    }
+
+    fn check_slot_terms(&self, params: &Params, state: &PalwChainStateV2, bytes: usize, registration: ExecRegistration<'_>)
+        -> Result<(Hash64, Hash64, PalwBondKeyV2), Box<dyn std::error::Error>> {
+        let (owner, producer, bond_key) = self.mining_actors(state)?;
         let bond = state.bond(&bond_key).ok_or("missing Original producer bond")?;
         if owner != actor_id(&ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner))
             || registration.beneficiary != bonded_beneficiary(&bond_key, bond.payout_payload) {
             return Err("proposed registration differs from authorized miner owner or producer beneficiary".into());
         }
         self.check_original_mass(params, bytes, registration.gc2_terms.map(|_| registration.job_tokens))?;
-        Ok(())
+        Ok((owner, producer, bond_key))
     }
 
     /// Price the miner's single-input, single-change Original carriers before paying for registration.
@@ -1043,9 +1166,17 @@ pub async fn mine_selected_registration(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     authorization: MinerAuthorization, header: &kaspa_rpc_core::RpcHeader, close: kaspa_consensus_core::block::Block,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    mine_selected_registration_timed(client, params, state, authorization, header, close, None).await
+}
+
+pub async fn mine_selected_registration_timed(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    authorization: MinerAuthorization, header: &kaspa_rpc_core::RpcHeader, close: kaspa_consensus_core::block::Block,
+    timing: Option<&mut worker_timing::WorkerTiming>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let MinerAuthorization { mut request, path } = authorization;
     request.close_block = SourceBody::Loaded(Box::new(close));
-    prepare_online_request(client, params, state, &path, header, request).await
+    prepare_online_request(client, params, state, &path, header, request, timing).await
 }
 
 #[derive(Clone, Deserialize)]
@@ -1208,6 +1339,13 @@ impl AssignmentClaimAuthorization {
     pub async fn prepare(&self, client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params,
         state: &PalwChainStateV2, header: &kaspa_rpc_core::RpcHeader, close: Hash64, original: Hash64,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.prepare_timed(client, params, state, header, close, original, None).await
+    }
+
+    pub async fn prepare_timed(&self, client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params,
+        state: &PalwChainStateV2, header: &kaspa_rpc_core::RpcHeader, close: Hash64, original: Hash64,
+        timing: Option<&mut worker_timing::WorkerTiming>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let mut request: Request = serde_json::from_slice(&self.bytes)?;
         match &mut request.operation {
             Operation::Replay { original_block, .. } | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } =>
@@ -1215,16 +1353,30 @@ impl AssignmentClaimAuthorization {
             _ => return Err("unexpected assignment operation".into()),
         }
         request.close_block = SourceBody::Selected { block_hash: close };
-        prepare_online_request(client, params, state, &self.path, header, request).await
+        prepare_online_request(client, params, state, &self.path, header, request, timing).await
     }
 }
 
 async fn prepare_online_request(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader, mut request: Request,
+    timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.online = true;
-    request.close_block.resolve_online(client, state).await?;
+    match &mut request.operation {
+        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+        | Operation::Final { original_block, .. } => {
+            // Both bodies are bound to this selected snapshot. Limit concurrency
+            // to these two reads and preserve close-first validation errors.
+            let (close, original) = tokio::join!(
+                request.close_block.resolve_online(client, state),
+                original_block.resolve_online(client, state),
+            );
+            close?;
+            original?;
+        }
+        _ => request.close_block.resolve_online(client, state).await?,
+    }
     if let Operation::Mine { supplier: Some(offer), .. } | Operation::Original { supplier: Some(offer), .. } = &mut request.operation {
         let close = request.close_block.open(state)?;
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
@@ -1236,12 +1388,8 @@ async fn prepare_online_request(
         }
         request.close_block = SourceBody::Loaded(Box::new(close));
     }
-    match &mut request.operation {
-        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
-        | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => {
-            original_block.resolve_online(client, state).await?;
-        }
-        _ => {}
+    if let Operation::Award { original_block, .. } = &mut request.operation {
+        original_block.resolve_online(client, state).await?;
     }
     let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }
         | Operation::Award { source_block: None, .. }) {
@@ -1268,18 +1416,23 @@ async fn prepare_online_request(
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
+        let selected = original_window::selected_epoch(state, receipt.preparation)?;
         // No inference, signatures or proposal for a late candidate. The
         // follower rechecks the selected slot and clock without a fresh draw.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
             && original_window::FinalClockWait::needed(header.daa_score, clock.daa, registration.post_final.map(|terms| terms.last_final_daa))
         {
-            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            if !selected {
+                Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            } else if state.qf1_original_for_slot(close.hash(), request.slot)?.is_some() {
+                return Err("Original slot already consumed".into());
+            }
             return Err(original_window::FinalClockWait.into());
         }
         // Check before requesting a GC2 proposal, which may already be
         // unavailable for this template. Never defer a consumed slot.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
-            && let Some(blue) = clock.earliest_blue
+            && !selected && let Some(blue) = clock.earliest_blue
             && blue > header.blue_score.saturating_add(1)
             && let Some(point) = state.last_point()
             && let Some(pair) = state.tb1_prepared_mining_pair(receipt.preparation, point.block)?
@@ -1309,7 +1462,7 @@ async fn prepare_online_request(
         } else { None }
     } else { None };
     Box::pin(prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(),
-        gc2_proposal.as_ref(), Some((client, header)), panel_wait)).await
+        gc2_proposal.as_ref(), Some((client, header)), panel_wait, timing)).await
 }
 
 pub fn gc2_tip_mentions_slot(tip: &kaspa_consensus_core::block::Block, close: Hash64, slot: u64) -> bool {
@@ -1346,6 +1499,7 @@ async fn prepare_with_tip(
     gc2_proposal: Option<&kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1>,
     online: Option<(&kaspa_wrpc_client::KaspaRpcClient, &kaspa_rpc_core::RpcHeader)>,
     panel_wait: Option<PanelClockWait>,
+    mut timing: Option<&mut worker_timing::WorkerTiming>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
@@ -1364,7 +1518,14 @@ async fn prepare_with_tip(
     let preparing_original = matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. });
     if preparing_original && panel_wait.is_none() {
         let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
-        Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        let preparation = state.tb1_exec_close_receipt(close.hash()).ok_or("missing Original preparation")?.preparation;
+        if original_window::selected_epoch(state, preparation)? {
+            let (client, tip) = online.ok_or("selected Original needs the live reservation clock")?;
+            let review = original_window::review(client, state, tip, close.hash(), request.slot, Some((earliest_blue, intake_daa))).await?;
+            if !review.due { return Err(MiningTemporarilyPaused.into()); }
+        } else {
+            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+        }
     }
     let (receipt, cert) = state.read_certified_exec(point.block, close.hash())?;
     let (context, registration, _) =
@@ -1710,6 +1871,8 @@ async fn prepare_with_tip(
             disclosure.extend_from_slice(&token.to_le_bytes());
         }
         let marker = review_final(params, state, point.block, intake_daa, source, &close, &original, &disclosure[TAG.len()..])?;
+        original_window::require_follow(state, online, source.reference,
+            clock.earliest_blue.ok_or("missing Final candidate Blue")?, intake_daa, true).await?;
         let terms = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(state, source.reference, intake_daa, marker)?;
         let txs = [
             fund(&config, a, FINAL_TAG.to_vec())?,
@@ -1869,6 +2032,7 @@ async fn prepare_with_tip(
             let (body, answer) = infer(&artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos,
                 journal.as_mut().map(|out| out as &mut dyn Write),
                 tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)), observation.as_ref())?;
+            if let Some(clock) = timing.as_deref_mut() { clock.execution_finished(); }
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
             if (mine || registration.ticket_qualified_panel) && !registration.ticket_qualifies(&body.ticket)? {
                 if let Some(o) = &observation { o.paid_ticket(None); }
@@ -1891,7 +2055,10 @@ async fn prepare_with_tip(
                 Ok((path, journal_bytes))
             }).transpose()?;
             let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
-            let fast_journal = if registration.fast_final.is_some() {
+            // A certified attempt pins the draw. Persist the randomized
+            // Original signatures before returning to the original.json
+            // writer, including on the ordinary G14 path.
+            let original_journal = if registration.fast_final.is_some() || registration.ticket_qualified_panel {
                 let supplier_pin = supplier.as_ref().map(|(fee, terms, funding, policy, signer)|
                     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                     let message = funding.message(*terms,&chain,&award,&registration.key,encoded.as_slice().try_into()?,*policy);
@@ -1904,7 +2071,7 @@ async fn prepare_with_tip(
                     "cycle":registration.fast_final,"claim":claim,"body":hex(&encoded),"close":close.hash(),"certificate":cert.certificate(),
                     "owner":kaspa_hashes::blake2b_512_address_payload(owner.verification_key.as_slice()),
                     "producer":kaspa_hashes::blake2b_512_address_payload(producer.verification_key.as_slice()),
-                    "producerBond":key,"producerSequence":state.bmr1_source(key).map(|s|s.sequence),
+                    "producerBond":key,"producerSequence":registration.fast_final.and_then(|_|state.bmr1_source(key).map(|s|s.sequence)),
                     "producerLiability":state.bond_budget().and_then(|b|b.claim_row(&slot.reservation_key())).map(|r|r.liability_sompi.to_string()),
                     "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?],
                     "supplier":supplier_pin,"input":input.gc2_journal()});
@@ -1968,7 +2135,7 @@ async fn prepare_with_tip(
             }
             Ok(packet)
             };
-            if let Some((scope,authority))=fast_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
+            if let Some((scope,authority))=original_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
             else { create_packet()? }
         }
         Operation::Replay { original_block, panel_seed, replay_directory, history_filing_directory, responsibility, fees: [reply_fee, reference_fee] } => {
@@ -1983,10 +2150,10 @@ async fn prepare_with_tip(
                 return Err("G14 approval requires a pending Original in its Court window".into());
             }
             let draw = state.qf1_bound_panel_draw(chain, reference.claim, point.block).ok_or("missing G14 duty")?;
-            let approval_end = state.qf1_hard_end(reference.claim).ok_or("missing G14 approval horizon")?.min(draw.deadline);
-            if intake_daa >= approval_end {
-                return Err("G14 approval outside the selected Court adjudication window".into());
-            }
+            let approval_end = check_approval_clock(
+                online.map(|(_, header)| header.daa_score), intake_daa,
+                state.qf1_hard_end(reference.claim).ok_or("missing G14 approval horizon")?, draw.deadline,
+            )?;
             let panel = ml_dsa_87::generate_key_pair(seed(&panel_seed)?);
             let actor = actor_id(&panel.verification_key);
             let producer_key = state.qf1_original_producer(reference.claim, original.hash()).ok_or("missing Original producer")?;
@@ -2100,6 +2267,11 @@ async fn prepare_with_tip(
                     Err(e) => return Err(e.into()),
                 }
             }
+            if let Some(clock) = timing.as_deref_mut() { clock.execution_finished(); }
+            // A mismatch must be actionable even before the approval slot.
+            // Retain the matching replay before rechecking the signing clock.
+            original_window::require_follow(state, online, reference,
+                clock.earliest_blue.ok_or("missing G14 candidate Blue")?, intake_daa, false).await?;
             let fast_journal = if registration.fast_final.is_some() {
                 let responsibility_pin=responsibility.as_ref().map(|(liability,owner,fee)|
                     -> Result<serde_json::Value,Box<dyn std::error::Error>> {
@@ -2344,9 +2516,16 @@ impl Funding {
     pub fn prepare_holder_payment(&self, config: &Config, payload: Vec<u8>)
         -> Result<kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, Box<dyn std::error::Error>>
     {
+        self.prepare_holder_payment_with_quote(config, payload).map(|(prepared, _)| prepared)
+    }
+
+    pub fn prepare_holder_payment_with_quote(&self, config: &Config, payload: Vec<u8>)
+        -> Result<(kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote),
+            Box<dyn std::error::Error>>
+    {
         let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
         let entry = UtxoEntry::new(self.output.value, self.output.script_public_key.clone(), self.accepting_daa, false);
-        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config, &key.verification_key, self.point, &entry, payload, self.fee_cap,
         )?)
     }
@@ -2732,6 +2911,11 @@ mod miner_funding_tests {
                 "reuse_response_change":true,"publication_fee":funding(4)}}});
         let parse = |value: &serde_json::Value| MinerAuthorization::from_bytes(Path::new("mine.json"), &serde_json::to_vec(value).unwrap()).unwrap();
         let miner = parse(&request);
+        let public = miner.public_funding().unwrap();
+        assert_eq!(public.carriers.each_ref().map(|f|f.point), [point(1),point(2),point(3)]);
+        assert_eq!(public.publication.unwrap().point, point(4));
+        assert_eq!(public.replies, Some([point(5),point(6)]));
+        assert_eq!(public.reply_ceiling, 100);
         let state = PalwChainStateV2::genesis();
         assert!(miner.check_registration_funding(&state, [point(11), point(12)]).is_ok());
         for i in [1, 2, 3, 4, 5, 6, 9, 10] {
@@ -2756,6 +2940,36 @@ mod miner_funding_tests {
 #[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn final_waits_only_for_a_candidate_expiry_with_the_original_reservation_still_open() {
+        for (exec, award) in [(20, 24), (24, 20), (20, 20)] {
+            let check = |daa| {
+                if daa >= award { return Err("award expired"); }
+                if daa >= exec { return Err("EXEC expired"); }
+                Ok(())
+            };
+            for candidate in [20, 25] {
+                assert_eq!(final_reservation_ready(19, candidate, check), Ok(false));
+            }
+            // A later template may still use the last eligible DAA.
+            assert_eq!(final_reservation_ready(19, 19, check), Ok(true));
+            assert_eq!(final_reservation_ready(20, 20, check), Err(check(20).unwrap_err()));
+            assert!(final_reservation_ready(20, 25, check).is_err());
+            assert!(final_reservation_ready(20, 19, check).is_err());
+        }
+        for reason in ["missing reservation", "wrong slot", "consumed"] {
+            assert_eq!(final_reservation_ready(19, 20, |_| Err(reason)), Err(reason));
+        }
+    }
+
+    #[test]
+    fn pending_court_cannot_extend_the_inclusive_final_deadline() {
+        for parent in [19, 20] {
+            assert!(pending_final_error(parent, 20).is::<FinalNotReady>());
+        }
+        assert!(!pending_final_error(21, 20).is::<FinalNotReady>());
+    }
 
     #[test]
     fn court_handoff_is_bound_to_the_accepted_original_block() {

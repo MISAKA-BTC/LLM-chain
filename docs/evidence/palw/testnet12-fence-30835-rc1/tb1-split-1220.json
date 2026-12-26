@@ -1,0 +1,1259 @@
+{
+  "profile": "MSKPDV02 / devnet-1 / macOS / EVM / private-integration-clock",
+  "scope": "private diagnostic only",
+  "previousLedger": {
+    "blue": 741,
+    "virtualDaa": 370,
+    "individualUpper": [
+      526,
+      0,
+      0,
+      0
+    ],
+    "bound": 3,
+    "required": 9,
+    "modified": false
+  },
+  "isolatedWorker": {
+    "commit": "59d9d644a8caa7fb74a35c560b8971d7afa0d8f3",
+    "tree": "82f793adb1da50115622697c66f72fb6f4c565d1",
+    "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "args": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "--timings",
+      "-j2",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-palw-remote",
+      "--lib",
+      "--tests",
+      "--features",
+      "kaspad/evm,kaspad/private-integration-clock"
+    ],
+    "logSha256": "89a0fc929c5144780f7e7d79082d46e49eb90b993c7035add46be73fb4af5412",
+    "minFreeBytes": 13872037888,
+    "elapsedSampleSec": 154,
+    "exit": 0
+  },
+  "splitAccounting": "ef24082aa82d2a48722593f19c20eab111e52138",
+  "offlineStager": {
+    "commit": "49d1f4b592486a4523a46ec7e0eb2cc55db82a82",
+    "tree": "0903e98bbff71f5f448ee1e82d1a225ebb422e39",
+    "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "args": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "--timings",
+      "-j2",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-palw-remote",
+      "--example",
+      "tb1-isolated-split",
+      "--features",
+      "kaspad/evm,kaspad/private-integration-clock"
+    ],
+    "logSha256": "85a8123a4304cc5dad7d7faf4b1c8dfff6bf0658c4ad119dc7d9006b984e2166",
+    "minFreeBytes": 14171287552,
+    "elapsedSampleSec": 147,
+    "exit": 0
+  },
+  "operations": {
+    "tests": 195,
+    "source": "38c16241bc8aa304a9717386fa3c840f1273ba18",
+    "logSha256": "4a405f8be7a753cff73419b3d625ef7d155cfe8ba63559abdc72d15a6664a546"
+  },
+  "standalone": {
+    "extractedRustTests": 20,
+    "pythonPolicyAndNativePlan": 1,
+    "nativeSplitMass": 1,
+    "stagerJournal": 1,
+    "fullCargoSuite": false,
+    "logs": [
+      "3324654ad30b2810352d49e9cd1a433b2f805f716f20becf372ffa7615160332",
+      "b0b76574ca3afd92a6aaa2f52f84e560b541f66dfb20308af1a8cdf3add3c437"
+    ]
+  },
+  "simulated": {
+    "sharedSelected": 1,
+    "sharedUnselected": 3,
+    "readyUpper": 12,
+    "oneSeatRolledBack": 9,
+    "twoSeatsRolledBack": 6,
+    "required": 9,
+    "scope": "synthetic closed journals, three roots per seat",
+    "successfulGenerationsClaimed": 0
+  },
+  "nativeFixture": {
+    "feeSompi": 1000000,
+    "fanout": [
+      3,
+      8,
+      12,
+      16,
+      18
+    ],
+    "storageMass": [
+      3200,
+      25200,
+      57200,
+      102000,
+      129200
+    ],
+    "maxMass": [
+      30660,
+      32400,
+      57200,
+      102000,
+      129200
+    ],
+    "chosen": 16,
+    "eachSompi": 624937500
+  },
+  "compressedIntermediates": [
+    {
+      "name": "kaspad_lib-ff474e5d25eaf154",
+      "meta": ".fingerprint/kaspad-ff474e5d25eaf154/test-lib-kaspad_lib.json",
+      "sourceBytes": 460488816,
+      "storedBytes": 147432523,
+      "mode": "0o700",
+      "sha256": "a6dea4330cc70af6914c0a3a907523a40a6651c36009c856f5571688c080d65c",
+      "before": 13969698816,
+      "after": 14204026880
+    },
+    {
+      "name": "kaspa_consensus_core-03cba9aa00147289",
+      "meta": ".fingerprint/kaspa-consensus-core-03cba9aa00147289/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 388148704,
+      "storedBytes": 116840469,
+      "mode": "0o700",
+      "sha256": "3589a5fb752fe5f211130164e1b8567afa10572a3efed7c3484ac44b4e390bd9",
+      "before": 14204010496,
+      "after": 14411534336
+    },
+    {
+      "name": "misaka_palw_remote-723f9b7a5dcab782",
+      "meta": ".fingerprint/misaka-palw-remote-723f9b7a5dcab782/test-lib-misaka_palw_remote.json",
+      "sourceBytes": 205863184,
+      "storedBytes": 64770634,
+      "mode": "0o700",
+      "sha256": "3ccb54cb3d360105d74b73120fc5e62f453f59dc41d4d0eed48b73583d4512e5",
+      "before": 14411538432,
+      "after": 14552031232
+    },
+    {
+      "name": "kaspa_consensus_core-962265814ffff550",
+      "meta": ".fingerprint/kaspa-consensus-core-962265814ffff550/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 200208896,
+      "storedBytes": 74624321,
+      "mode": "0o700",
+      "sha256": "ed6b631f70743ef0e76555e50a1391a50ef1540dcfb05bd959a9b69f9650c8da",
+      "before": 14552043520,
+      "after": 14583439360
+    },
+    {
+      "name": "libkaspa_consensus_core-88940b00c8ea94d8.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-88940b00c8ea94d8/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116636994,
+      "storedBytes": 35306180,
+      "mode": "0o600",
+      "sha256": "a6d05497aa494cd10619ce8a4d58b4043970ad361baf2b7bb72e17947e590ca3",
+      "before": 14583435264,
+      "after": 14664699904
+    },
+    {
+      "name": "libkaspa_consensus_core-2d823435674b83ca.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-2d823435674b83ca/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116620307,
+      "storedBytes": 35279703,
+      "mode": "0o600",
+      "sha256": "6b33bc007a1758f01e61ed5dc8c16404886cf9cc6a02f54f7db25c40214b96c7",
+      "before": 14664699904,
+      "after": 14721466368
+    },
+    {
+      "name": "libkaspa_consensus_core-39309137a432de86.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-39309137a432de86/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116203016,
+      "storedBytes": 35172314,
+      "mode": "0o600",
+      "sha256": "743ade1160b1ba34cf11b3f3c04cecddd63934d4cee2fafc7700256c7f00a57c",
+      "before": 14721466368,
+      "after": 14743986176
+    },
+    {
+      "name": "libkaspa_consensus_core-5d214544f6811089.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-5d214544f6811089/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116202243,
+      "storedBytes": 35175918,
+      "mode": "0o600",
+      "sha256": "114fb941e80bb54bf19e487cad3efa7cc98370d1ca65f253db06d6680a754fad",
+      "before": 14743998464,
+      "after": 14790049792
+    }
+  ],
+  "freshPrivateManifestSha256": "1585090c34230b9f255e592c8e79f42f5aaad4a193fdd340dd17308e8c86cc12",
+  "public": {
+    "signed": false,
+    "submitted": false,
+    "recovered": false,
+    "activated": false,
+    "deployed": false
+  },
+  "fourGenerationsVerified": false,
+  "candidate": {
+    "build": {
+      "commit": "38c16241bc8aa304a9717386fa3c840f1273ba18",
+      "tree": "99aa677cd3445dfd2ff014a0810bf26859bb5ee0",
+      "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+      "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "build",
+        "--locked",
+        "--offline",
+        "--timings",
+        "-j2",
+        "-p",
+        "kaspad",
+        "-p",
+        "misaka-cli",
+        "-p",
+        "misaka-palw-remote",
+        "-p",
+        "kaspa-consensus-core",
+        "--bin",
+        "misaka-rfc12-private-node",
+        "--bin",
+        "misaka",
+        "--example",
+        "tb1-isolated-split",
+        "--example",
+        "verify-paid-devnet",
+        "--features",
+        "kaspad/evm,kaspad/private-integration-clock,misaka-cli/paid-devnet"
+      ],
+      "logSha256": "5de007d416be972cc91738e288112c79641008789358cef8c24d023133ac56e7",
+      "minFreeBytes": 14000984064,
+      "elapsedSampleSec": 944,
+      "exit": 0
+    },
+    "artifacts": {
+      "misaka-rfc12-private-node": {
+        "size": 473701376,
+        "sha256": "52aa5aca22721db08df6bdd06a85a3a592dcb59932edfcae3546e9555b33ce7b",
+        "embedded": true
+      },
+      "misaka": {
+        "size": 257389920,
+        "sha256": "adda7bc637ee2f3b14cec4b5337375ddc178a406fb7067690227d52d2c2b72ee",
+        "embedded": true
+      },
+      "tb1-isolated-split": {
+        "size": 3381920,
+        "sha256": "133e204b470dcf9c59071384cee3e0cd363fc8c70f42043ed9b3263d7f9734c6",
+        "embedded": false
+      },
+      "verify-paid-devnet": {
+        "size": 84499312,
+        "sha256": "594da46fcd3b6762a45c6bfad117ac0b10ca5a3a329c45f6fa56dea5fbb28d43",
+        "embedded": false
+      }
+    },
+    "headGuardPassed": false,
+    "postBuildHead": "dc61764c97",
+    "sourceDiff": "docs/*.md only; node and CLI embedded pin verified separately",
+    "releaseQualified": false
+  },
+  "splitPreview": {
+    "commit": "f29ecb484a",
+    "tests": 195,
+    "batches": [
+      64,
+      5
+    ],
+    "synthetic": true
+  },
+  "isolatedLedger": {
+    "genesis": "677752e5a6336000c1e1b58f0f543c3e21336ab170d143f8947a915933ba576e0fcc003d50fdba1ec1b91bee1005520817b66859c9ed90606a0c1a2e2c0a8ca7",
+    "point": {
+      "sink": "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3",
+      "daa": 45,
+      "blue": 92,
+      "virtual": 46,
+      "timestamp": 1797785399158,
+      "parentRoot": "73f956b06dc61bd3cdc00b2684a1c319d77fa8101134a2b8b95030bef87d08927bdc2e5e3c2730fe5a0275b6439e4ab0ff4a46a7f6cd06b3c208f24897e88d24",
+      "parent": "6dbaa9fdc288137ad04ffb5cb08da72c1ea809fa281d8f78537780c3c870fbd2fb96f3859172611ff88cde2fdd4a79c915905045e7a2e4748bf42a6a853e4c4d"
+    },
+    "indexCount": 81,
+    "totals": {
+      "payments": 4,
+      "feesSompi": {
+        "split-3": 1000000,
+        "split-2": 1000000,
+        "split-1": 1000000,
+        "split-0": 1000000
+      },
+      "totalSompi": 999999999996000000,
+      "workerCoinbaseSompi": {
+        "split-0": 900000,
+        "split-1": 900000,
+        "split-2": 900000,
+        "split-3": 900000
+      },
+      "indexedSompi": 999999999999600000
+    },
+    "agreements": 4,
+    "configurationFiles": 24,
+    "verifiedDutyMandates": 4,
+    "verifiedPayerMandates": 4,
+    "transactions": {
+      "split-0": {
+        "transactionId": "eed3ab3d45cf64474f4c86eb340ae8f2b39a77d03174354a8787c6eefcb630ff46655942ab15f805e63e400f1dc2b2b1e8dfa96d056017a276f466f16beee832",
+        "inclusionBlock": "465031e3dab703cee00d0c50f9fba019e078242f3e09dfa186fd7f295de0f61b8a2a22587d114ed813a0f284adff2993273b1d8056cc6055b43464be416f7938",
+        "acceptingDaa": 42,
+        "rewardAcceptingDaa": 43
+      },
+      "split-1": {
+        "transactionId": "7a3c24a027c295676b864e345b757878fbc8e370f5a85fdbef78d51a32a5c85f53b8d6a0e375e845671b42fd4f441b9b2f6df8f4e42b52f58384288d0f2f8ab8",
+        "inclusionBlock": "fafba0d914c8d6be1c350ba0944af1bdb213effcab64cc3b7059e925da09e1d9b1af7634d58f446a562b87edac992994022a8f6d90f4b3beea09a509393f91b7",
+        "acceptingDaa": 43,
+        "rewardAcceptingDaa": 44
+      },
+      "split-2": {
+        "transactionId": "d8853a1aca727dee71221712901fd6dc3607f29ec1e95776e854430f838f5812f93877ddbc6a51a53ae6762fb9438c2f76d2e920bbba59323bb087203e5af1fd",
+        "inclusionBlock": "dfbfa0e3c2cfa7e3aedfb96f750bf398f3362e64e8430d3d39a59a103d74684fb7ef709a0ca82fe82de28bf17252beb1503e2f08620452609b8b667523693284",
+        "acceptingDaa": 44,
+        "rewardAcceptingDaa": 45
+      },
+      "split-3": {
+        "transactionId": "3b88e12118f2f50829d57a281d2a1751ea6542bb6b4920a20af08155567f4c806540800c28d5858cea7417ab3c54ed7b2eb7611942b6e2a5c8845f439134e4db",
+        "inclusionBlock": "6dbaa9fdc288137ad04ffb5cb08da72c1ea809fa281d8f78537780c3c870fbd2fb96f3859172611ff88cde2fdd4a79c915905045e7a2e4748bf42a6a853e4c4d",
+        "acceptingDaa": 45,
+        "rewardAcceptingDaa": 46
+      }
+    },
+    "accountingFix": "1f75734242",
+    "regression": 195,
+    "restartedAfterFirst": true,
+    "unattended": false,
+    "verifiedSha256": "f462a32c5d77099eec1cfbe7510134800c7fa0b12e73a863a5b9dfbc26d8e295",
+    "holderListeners": 4,
+    "feeOutputsCheckedPerPeer": 69,
+    "preflight": {
+      "matchingPeers": 4,
+      "observerSessionsSha256": "612b8c864be9eb76198f3f7ad3f980424ade568d7ffe5dfcf8cd283d171de0f5",
+      "selected": "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3",
+      "virtualParents": [
+        "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3"
+      ],
+      "virtualDaa": 46,
+      "daa": 45,
+      "blue": 92,
+      "allocation": {
+        "payments": 4,
+        "feesSompi": {
+          "split-2": 1000000,
+          "split-3": 1000000,
+          "split-0": 1000000,
+          "split-1": 1000000
+        },
+        "totalSompi": 999999999996000000,
+        "workerCoinbaseSompi": {
+          "split-0": 900000,
+          "split-1": 900000,
+          "split-2": 900000,
+          "split-3": 900000
+        },
+        "indexedSompi": 999999999999600000
+      },
+      "preparation": "absent",
+      "recovery": "absent",
+      "signingAuthorized": false,
+      "submitted": false
+    }
+  },
+  "additionalCompressed": [
+    {
+      "name": "kaspa_consensus-46e86ad3be373774",
+      "meta": ".fingerprint/kaspa-consensus-46e86ad3be373774/test-lib-kaspa_consensus.json",
+      "sourceBytes": 461138816,
+      "storedBytes": 155064504,
+      "mode": "0o700",
+      "sha256": "0a3b786a27e22eeae6177eebf2d4f99d3bc254b82f6ba35366f6b2a36333ab13",
+      "before": 13749698560,
+      "after": 13743976448
+    },
+    {
+      "name": "misaka_palw_remote-55144e6ce32ed5b1",
+      "meta": ".fingerprint/misaka-palw-remote-55144e6ce32ed5b1/test-lib-misaka_palw_remote.json",
+      "sourceBytes": 127371888,
+      "storedBytes": 44877937,
+      "mode": "0o700",
+      "sha256": "6f61dce9f004edd50a9a4c5ffc85196223db9486f72ca88178fe13ed98f28460",
+      "before": 13743964160,
+      "after": 13826347008
+    },
+    {
+      "name": "kaspa_p2p_flows-7415b9cb9c6e5456",
+      "meta": ".fingerprint/kaspa-p2p-flows-7415b9cb9c6e5456/test-lib-kaspa_p2p_flows.json",
+      "sourceBytes": 203927616,
+      "storedBytes": 61565907,
+      "mode": "0o700",
+      "sha256": "75cd63074b3d6668c9c98145bdc691589d487f26d82462d03b4112502d60717a",
+      "before": 13826342912,
+      "after": 13764329472
+    },
+    {
+      "name": "kaspa_consensus_core-1e82c51d5e467e3e",
+      "meta": ".fingerprint/kaspa-consensus-core-1e82c51d5e467e3e/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 197872224,
+      "storedBytes": 73968245,
+      "mode": "0o700",
+      "sha256": "5424c5d58448d0684f8f466fc470327e78b5160d88670a6f8945b6c8b498a5c8",
+      "before": 13764325376,
+      "after": 13756878848
+    },
+    {
+      "before": 13755645952,
+      "after": 14184157184,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rlib",
+      "raw": 580396808,
+      "compressed": 151722863,
+      "sha256": "d62719e376e23783fdfad169de4770da6293d8bec9db5cb94f8ccb5d00621025"
+    },
+    {
+      "before": 14184181760,
+      "after": 14293635072,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rmeta",
+      "raw": 193937618,
+      "compressed": 67697239,
+      "sha256": "0106ab47449671a4cee872efab21c81fe06206aaf3d5878c3466eb5226f0bcd7"
+    }
+  ],
+  "isolatedAdmission": {
+    "blue": 293,
+    "daa": 146,
+    "feesSompi": {
+      "bond-0": 652062,
+      "bond-1": 652062,
+      "bond-2": 652062,
+      "bond-3": 652062,
+      "recovery": 554025,
+      "split-0": 1000000,
+      "split-1": 1000000,
+      "split-2": 1000000,
+      "split-3": 1000000
+    },
+    "indexedSompi": 999999999999283774,
+    "keys": 4,
+    "payments": 9,
+    "peers": 4,
+    "selected": "3cbf8f66ea443a0fb6c26c4cef559761163b087b9990f00933958f8f0dfa5460d03b274f2e8a6b00883d31be945694801a22068e5e147184eb45378a082cdc1e",
+    "totalSompi": 999999999992837727,
+    "workerCoinbaseSompi": {
+      "bond-0": 586856,
+      "bond-1": 586856,
+      "bond-2": 586856,
+      "bond-3": 586856,
+      "recovery": 498623,
+      "split-0": 900000,
+      "split-1": 900000,
+      "split-2": 900000,
+      "split-3": 900000
+    },
+    "workers": [
+      498623,
+      586856,
+      586856,
+      586856,
+      586856
+    ],
+    "matchingPeers": 4,
+    "checkedFeeSources": 69,
+    "status": "UNSIGNED_ISOLATED_PREVIEW",
+    "previewDaa": 141,
+    "previewBlue": 283,
+    "candidateClock": [
+      141,
+      284
+    ],
+    "recovery": "authorized",
+    "stages": [
+      {
+        "name": "recovery",
+        "txid": "0a4ca14bbebcbc47c31ec3d5a8eedfdfebbf7ec7867bc3336d04e73b4ceedbd4e4875792a39ae6ab57e31528f949e882d74e7fb590b1011ffc9dff57577fc1e0",
+        "blue": 284,
+        "acceptance": "6f8bff86e8ca1e5844d65d2b3dc230f727a1ced885dcc5b69f1a352d401706823748cd16859a34b16bb0a4c5bdd774c8e081f52cff47ab3dfffdb9457e4340b1",
+        "daa": 142,
+        "rewardDaa": 142
+      },
+      {
+        "name": "bond-3",
+        "txid": "3cae6d316415e2278cc5402b80b2796356eba0650c9d704d1ccf301e8c22ff04b587c3ecfdafae601bdd7bf9c42e819b4a93dddbad869a98510f640929340671",
+        "blue": 286,
+        "acceptance": "93c75ec84ba130e652d4a5331edcdda5681506dabcde7e45cb28c8aabe2d21c66ab8627c8b09700e16a16314a93ca1be33ffdace333b90651a1e64f097fea251",
+        "daa": 143,
+        "rewardDaa": 143
+      },
+      {
+        "name": "bond-2",
+        "txid": "2addc8b31d143744bee9b3403bddc95dd93e625268c017ec2f6ccb99390bdf46c06530b8d76c385f11afb7158e745ca1ee0d78e0a7630509494a907d1a53d50f",
+        "blue": 288,
+        "acceptance": "bd89a52ee27a42a22746a678e4ea6818e587c4945d61298e1b1342fdb9052ab3c531b8d187b314449d91d51751ff7bc7c1e8ea0b84bb5c1ea20ed43d639fc2bd",
+        "daa": 144,
+        "rewardDaa": 144
+      },
+      {
+        "name": "bond-1",
+        "txid": "cdc148296bdb3e2ded4a75c86d41ab3ad0d39d191ae1938f5224b1b2c271b98d378e6f693e4cd723b07b8b43224492d496163d22f3bc88bc2556969463c98ed2",
+        "blue": 290,
+        "acceptance": "22ff720f9c4dd76a7ab2e29d8b5d6fd9e886733b414eae39976b81f98cb7bca4de50b0825d8014d7817995fe425ca080b1d1572d49257261c8c80a4e022200c8",
+        "daa": 145,
+        "rewardDaa": 145
+      },
+      {
+        "name": "bond-0",
+        "txid": "61ba24706af600921c8ad4fa32b942adcdf412a9c754d0fbcb207f67349eca0bac685e6cd942b26e9a36a92c49c3c66d8fcfc2a3805c0a47d7b9765f11a1bb7a",
+        "blue": 292,
+        "acceptance": "3cbf8f66ea443a0fb6c26c4cef559761163b087b9990f00933958f8f0dfa5460d03b274f2e8a6b00883d31be945694801a22068e5e147184eb45378a082cdc1e",
+        "daa": 146,
+        "rewardDaa": 146
+      }
+    ]
+  },
+  "privateJoint": {
+    "receipt": {
+      "matchingPeers": 4,
+      "selected": "cd255063816d56bd120d1ae97ea144bd95a388de7dd0a98c3ed094b5add310e98172466848abd16b87b0cd052fa19735d2fc14e4a9a5dc0d6273d65abff4ba57",
+      "blue": 628,
+      "daa": 313,
+      "rounds": {
+        "EXEC": {
+          "purpose": "EXEC",
+          "readyHolders": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "qualifiedDealers": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "dealerQuorumMet": true,
+          "jointPreparationConfirmed": false,
+          "readyCut": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+          "roundRef": "b51021199a72b665ef486ac64a8b35e2825981d991db532253a2494d4732ba0ad464ea6eb67bb32e8b40de52c28f868263ff3ec3ce0ecca9e6cc9baba07c437b"
+        },
+        "PANEL": {
+          "purpose": "PANEL",
+          "readyHolders": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "qualifiedDealers": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "dealerQuorumMet": true,
+          "jointPreparationConfirmed": false,
+          "readyCut": "649e5078d24b517baba47cc359251a678f77d7e23181b8f7e251d218b556d8bd567e87f74b1251bb88878015a8ac0ad08698969384dbed04d5e3756b8e0097ef",
+          "roundRef": "af6f6d791a42ac7bd529fd32d485e63cc2def41fa7fc40e56378af61d3aedf29240912710a69a4b6cb79fed46a29a1b9f91f83562ce94a290735df2c9ab99da9"
+        }
+      },
+      "jointPreparationConfirmed": true,
+      "jointBlock": "cd255063816d56bd120d1ae97ea144bd95a388de7dd0a98c3ed094b5add310e98172466848abd16b87b0cd052fa19735d2fc14e4a9a5dc0d6273d65abff4ba57",
+      "transactionId": "a8521f3fa03c5dd3edbd6259c0e6b5b587d0b6f2f3465c077917daca066eb34833b68c3bb5f08199b9bd27e1e3c3175b16f5f14abf581bbd69671ea69e0f1e3e"
+    },
+    "firstParent": {
+      "bond": 3,
+      "slot": 1,
+      "fee": 250000,
+      "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+      "reservation": "105ed2d110d30db642072546c1b27eb13374633a55abbb08a1688ef539b23c5f",
+      "originalAbsent": true
+    },
+    "rotated": {
+      "sink": "1a730abaf8b80c84fb4c716e45cff88e384710b2d2a45554e1a8e2ced44dfa9cc26f0e069b6c74b6064a24e1d49a2dd7cac2c244bef955dedd572023f65278fa",
+      "daa": 313,
+      "blue": 627,
+      "virtual": 313,
+      "timestamp": 1797881880509,
+      "parentRoot": "5c24f185240cd2b1473874e084d6d708b9814c6abb314520ea65b3236355406e310dce28a8f783dafffb7a4f9eedaa83ace2ef6f62b49c5890cc0b37650ee67c",
+      "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47"
+    },
+    "intent": {
+      "checked": {
+        "bond": 2,
+        "changeSompi": 624687500,
+        "feeSompi": 250000,
+        "seat": 1,
+        "source": {
+          "index": 1,
+          "transactionId": "d8853a1aca727dee71221712901fd6dc3607f29ec1e95776e854430f838f5812f93877ddbc6a51a53ae6762fb9438c2f76d2e920bbba59323bb087203e5af1fd"
+        }
+      },
+      "point": {
+        "blue": 627,
+        "daa": 313,
+        "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+        "parentRoot": "5c24f185240cd2b1473874e084d6d708b9814c6abb314520ea65b3236355406e310dce28a8f783dafffb7a4f9eedaa83ace2ef6f62b49c5890cc0b37650ee67c",
+        "sink": "1a730abaf8b80c84fb4c716e45cff88e384710b2d2a45554e1a8e2ced44dfa9cc26f0e069b6c74b6064a24e1d49a2dd7cac2c244bef955dedd572023f65278fa",
+        "timestamp": 1797881880509,
+        "virtual": 313
+      },
+      "txid": "a8521f3fa03c5dd3edbd6259c0e6b5b587d0b6f2f3465c077917daca066eb34833b68c3bb5f08199b9bd27e1e3c3175b16f5f14abf581bbd69671ea69e0f1e3e"
+    },
+    "fundingBound": {
+      "holders": [
+        {
+          "bond": 3,
+          "reservations": 9,
+          "reservedFeesSompi": 2554000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "uncertainSharedReservations": 1,
+          "sharedInputsReserved": 1
+        },
+        {
+          "bond": 2,
+          "reservations": 9,
+          "reservedFeesSompi": 2554000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        },
+        {
+          "bond": 1,
+          "reservations": 8,
+          "reservedFeesSompi": 2304000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        },
+        {
+          "bond": 0,
+          "reservations": 8,
+          "reservedFeesSompi": 2304000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        }
+      ],
+      "limit": {
+        "bonds": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "newActionsUpperBound": [
+          526,
+          526,
+          527,
+          527
+        ],
+        "usableReadyUpperBound": 12,
+        "requiredReady": 9,
+        "insufficientForFreshRoleReady": false
+      }
+    },
+    "readyFeesSompi": 9216000,
+    "templatePeers": 4,
+    "unattended": false,
+    "tests": 197,
+    "diagnostic": "8c585d6223",
+    "initialRestartExitCodes": [
+      -2,
+      -2,
+      -2,
+      -2
+    ],
+    "secondAttemptExitCodes": [
+      -2
+    ],
+    "sequentialExitCodes": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "recompressed": [
+    {
+      "before": 13084422144,
+      "after": 13128589312,
+      "source": "kaspad_lib-ff474e5d25eaf154.gz",
+      "xz": true
+    },
+    {
+      "before": 13128572928,
+      "after": 13860823040,
+      "source": "kaspa_consensus_core-03cba9aa00147289.gz",
+      "xz": true
+    },
+    {
+      "before": 13860818944,
+      "after": 13882834944,
+      "source": "misaka_palw_remote-723f9b7a5dcab782.gz",
+      "xz": true
+    },
+    {
+      "before": 13882830848,
+      "after": 13907607552,
+      "source": "kaspa_consensus_core-962265814ffff550.gz",
+      "xz": true
+    },
+    {
+      "before": 13907603456,
+      "after": 13916606464,
+      "source": "libkaspa_consensus_core-88940b00c8ea94d8.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13916606464,
+      "after": 13925797888,
+      "source": "libkaspa_consensus_core-2d823435674b83ca.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13925793792,
+      "after": 13934784512,
+      "source": "libkaspa_consensus_core-39309137a432de86.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13934780416,
+      "after": 13944205312,
+      "source": "libkaspa_consensus_core-5d214544f6811089.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13944201216,
+      "after": 13997342720,
+      "source": "kaspa_consensus-46e86ad3be373774.gz",
+      "xz": true
+    },
+    {
+      "before": 13997338624,
+      "after": 14013652992,
+      "source": "misaka_palw_remote-55144e6ce32ed5b1.gz",
+      "xz": true
+    },
+    {
+      "before": 14013648896,
+      "after": 14044086272,
+      "source": "kaspa_p2p_flows-7415b9cb9c6e5456.gz",
+      "xz": true
+    },
+    {
+      "before": 14044082176,
+      "after": 14068240384,
+      "source": "kaspa_consensus_core-1e82c51d5e467e3e.gz",
+      "xz": true
+    },
+    {
+      "before": 14068236288,
+      "after": 14118604800,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rlib.gz",
+      "xz": true
+    },
+    {
+      "before": 14118600704,
+      "after": 14141542400,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rmeta.gz",
+      "xz": true
+    }
+  ],
+  "isolatedRoleReady": {
+    "report": {
+      "matchingPeers": 4,
+      "selected": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "blue": 878,
+      "daa": 438,
+      "purpose": "ROLE",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "readyCut": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "roundRef": "72483498ecb0807d8518a2e39831b90d183c5d4574bf6cbd78ec4db6a5c9a511e9429819896613411bd95140ca5967a8687b194ac119061629879f5d6b51cb01"
+    },
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 2,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      },
+      {
+        "bond": 1,
+        "reservations": 12,
+        "reservedFeesSompi": 3456000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      },
+      {
+        "bond": 0,
+        "reservations": 12,
+        "reservedFeesSompi": 3456000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      }
+    ],
+    "point": {
+      "blue": 878,
+      "daa": 438,
+      "parent": "f701db7d3768566c52bf08cd73025fd2f4e33d82673f9bc31e8564372dc6a2805acedae22b30c67f526bfe6b78c05b88cde02285cda04de781e15cc8e44e8711",
+      "parentRoot": "2a8ede47ec2556c8af36af1724b16a6eff742b9ae8bac6c9ca1dd1be5c5e6309c85371275810606ab907366de47f86a7dae8981ebcf53ecce397fc5c52f410a0",
+      "sink": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "timestamp": 1797926759157,
+      "virtual": 439
+    },
+    "indexCount": 99,
+    "indexedSompi": 999999999997876374,
+    "feeTotalSinceRegistration": 14074000,
+    "confirmedReadyPayments": 48,
+    "nonCoinbaseSompi": 999999999978763727,
+    "outputDigest": "060926c7881da44795f7007a2cb34a05ad5dedf3cd15debf24ee31b19f6c0d3f",
+    "jointRechecked": true,
+    "verifiedGenerations": 0
+  },
+  "isolatedFreezeConflict": {
+    "point": {
+      "sink": "41e59e3d1c79f6638c7b844e1fff26a12983da4663c56b5ca39a120243a08fe3b400751e8e2d92099a899b2e0b73a857451d66a6c015b265282bab0cabc981ac",
+      "daa": 450,
+      "blue": 901,
+      "virtual": 450,
+      "timestamp": 1797930959154,
+      "parentRoot": "28162381ed428146baa5c56bb23956ee65a7de92c9c7267a38ba7ecf538d9c608e741dd4ae22aba67557717ebd556bd8341d41263cd1af4a29536a15bd899798",
+      "parent": "f2dc06913a60dd466c2bc91bab0c5a9c558a222200944f6ec6b95363e02d76d6a687218522b0372054e44be9741638b315dfa9e2ca592e00b43a3a22514d2d04"
+    },
+    "candidateBlue": 902,
+    "candidateDaa": 450,
+    "templateSha256": "d20cf48368ecba00c8f1980f71d6c79b8452dfc987a34741b1c9263866733573",
+    "payloadSha256": "9aceed4d3da31f3ae9bebf2fde42ca8e418c8e7dea27b3a78dbde58b21cd4d9f",
+    "matchingTerms": 4,
+    "templateCounts": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "distinctInputsPerTemplate": 4,
+    "feePerTransactionSompi": 250000,
+    "submitted": false
+  },
+  "isolatedFreeze": {
+    "commit": "7a95936a64cf263cb281d1a86c865dc33c3c0382",
+    "binary": {
+      "size": 473705168,
+      "sha256": "e26e1124df9f4911e89fe141c1f997a779f4327177afacfc1ab8b79a96d9de4f",
+      "embedded": true
+    },
+    "exitCode": 0,
+    "point": {
+      "sink": "890cd3c725d607b9d093bd9e7f23b5077fd039d782cc300388984516ae137eb1354ebead1a0e64e3563eef4d21e7d9c1ac9c8b229505170d85e6126a31911492",
+      "daa": 450,
+      "blue": 902,
+      "virtual": 451,
+      "timestamp": 1797931320334,
+      "parentRoot": "08b1a9f15abc28427926b8aea94ad9cef7387d4946c57c6c7f85c00d7105d3055c68079d171610ed4819fbbb0624803eeee5b352604748f7ac323adb3c77fd29",
+      "parent": "41e59e3d1c79f6638c7b844e1fff26a12983da4663c56b5ca39a120243a08fe3b400751e8e2d92099a899b2e0b73a857451d66a6c015b265282bab0cabc981ac"
+    },
+    "matchingPeers": 4,
+    "templateCounts": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "templateSha256": "e10f379f5bdc7283cd2a5ed6e1e5cdcd3ec9e7b9cbed9bbfafefa7e937b79427",
+    "feeSompi": 250000,
+    "payment": "126393d953f47e5a41a80e87c292f9c909bb927abf414dcecb8d94b771ae76552b2c6c33e7e3496476816ecb6383fbb1c28e8b4fe7029c4bb1c4a1e40d33fd37",
+    "inputIndex": 2,
+    "unchangedOutputs": 98,
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 14,
+        "reservedFeesSompi": 3956000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 2,
+        "reservations": 14,
+        "reservedFeesSompi": 3956000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 1,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 0,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      }
+    ],
+    "stage": "AwaitingRolePublication",
+    "deadlineExclusiveDaa": 485,
+    "verifiedGenerations": 0,
+    "resultSha256": "6650ba1382d0312920623d17bed57703ba4c9e3ea2e9b1b2a7e676dc28b3a3f9"
+  },
+  "isolatedShortFreeze": {
+    "point": {
+      "sink": "b1c8b2e0615621e92b6262f7085181b2f45b136f6572d140e0993f6df87407400768698ea03aca9332c4eaa32cb7625f6f8c413d6765d77cdd585042815fe737",
+      "daa": 453,
+      "blue": 908,
+      "virtual": 454,
+      "timestamp": 1797933359478,
+      "parentRoot": "a1235daf6509e8d1d34797f9bc3009873087f6013a578b29f781514f0dd06e3a548dcbafc91a57b073aaefae3d96b6a05cbf6c70b57f80ca5c224f332c0f815d",
+      "parent": "2dd7667558da303d679863b7e75fb5598336c96881150bb019d501f656b56fd302c9696cfab00532ae2b534ad4ca027c6bcaffe776e5301299472f8173347a54"
+    },
+    "feeSompi": 405975,
+    "payment": "475b78ace73ecf2b49655d50527b88eb886c9443eee24de8132bf2b0364c76dee658f286709ce1394676b8ba7f12202c092dcd1c5cb8d0719295dd91aaa1317b",
+    "matchingPeers": 4,
+    "previousCoinbaseSompi": 225000,
+    "unchangedOutputs": 99,
+    "resultSha256": "3dc505105ee49d7fa89db28041d1896758e503dae1625d1a43fc174e60ec0d6e",
+    "stage": "AwaitingRolePublication",
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 16,
+        "reservedFeesSompi": 4781450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 2,
+        "reservations": 16,
+        "reservedFeesSompi": 4781450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 1,
+        "reservations": 15,
+        "reservedFeesSompi": 4531450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 0,
+        "reservations": 15,
+        "reservedFeesSompi": 4531450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 2
+      }
+    ]
+  },
+  "isolatedReleaseConflict": {
+    "templatesSha256": "801fdb1693df51c5166eb4486be5e9eec868d5d03708d8365c1d221461aa2024",
+    "candidateBlue": 909,
+    "templateCounts": [
+      4,
+      3,
+      3,
+      3
+    ],
+    "distinctInputsPerTemplate": [
+      4,
+      3,
+      3,
+      3
+    ],
+    "feePerTransactionSompi": 419475,
+    "holderSlotsPerTemplate": [
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          3
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ]
+    ],
+    "sameRoundQualificationAndFreeze": true,
+    "submitted": false
+  },
+  "publicReadOnly1220": {
+    "peers": 4,
+    "selectedBlock": "ab9c4815e2fcf0a3f74465b7678b5a89f4f53c26853141154fe42717d9f81df66b2b51a068cad8766dc3dded8547b1fb932e554718436e41f2feea24b85847ee",
+    "selectedDaa": 32942,
+    "blue": 132681,
+    "miningAuthorized": 3,
+    "models": 7,
+    "smolPendingPromotionDaa": 33520,
+    "initialRecovery": "absent",
+    "nextFenceDaa": null
+  },
+  "isolatedUnifiedBuild": {
+    "commit": "9c6c51e7187bd7e8a9a93eff1204fd5e141496eb",
+    "sha256": {
+      "misaka-rfc12-private-node": "e8fa6c684c9c2a74784bac81dcf83659ab96eee58f559307a7a2721abeff0a0a",
+      "misaka": "c7b9da7290b320ce861db04d5cb31f152e34974facfa16edf35537337ce0d0c3"
+    },
+    "selected": [
+      {
+        "blue": 909,
+        "daa": 454,
+        "sink": "6759af223af69bb2cf9b5891dfaa58ed26fb8a39552f6a14ec1d746ed7ecd126b262518bc8816eb430bc931f22850d0ed972e9a51621d9ac7e0e530dd9a3d484"
+      },
+      {
+        "blue": 910,
+        "daa": 454,
+        "sink": "1120a330fb5d732e02371f9b59902ffca5dbe7a6ceb2ff09827dc800d449fbc7650b05f8045eb6d874c337ce8531b6619b0dce639ec8df08c04a72232f6582e7"
+      }
+    ],
+    "payments": [
+      {
+        "blue": 909,
+        "stage": "AwaitingRolePublication",
+        "fee": 419475,
+        "coins": 101
+      },
+      {
+        "blue": 910,
+        "stage": "AwaitingSuccessorKeys",
+        "fee": 250000,
+        "coins": 102
+      }
+    ],
+    "derivedSchedule": true,
+    "unattendedGenerations": 0
+  },
+  "isolatedKeys912": {
+    "frozenBonds": [
+      6,
+      7,
+      3,
+      2,
+      1,
+      0,
+      5,
+      4
+    ],
+    "unconfiguredCandidates": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "selectedBonds": [
+      7,
+      6,
+      0,
+      2
+    ],
+    "unconfiguredSelected": [
+      6,
+      7
+    ],
+    "signingAuthorized": false,
+    "selectedBlue": 912,
+    "selectedDaa": 455,
+    "keysRegistered": 2,
+    "templateCounts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "matchingNodes": 4,
+    "rosterParentRootReaders": 2,
+    "unattendedGenerations": 0,
+    "feeSompiPerKey": 652062
+  },
+  "standbyAndPredecessor": {
+    "nodeCommit": "9c6c51e7187bd7e8a9a93eff1204fd5e141496eb",
+    "helperCommit": "219bae097b",
+    "matchingNodes": 8,
+    "freshIbdNodes": 4,
+    "ibdBlue": 912,
+    "ibdDaa": 455,
+    "splitFeesSompi": 4000000,
+    "unattendedGenerations": 0,
+    "staleTemplatesAfterCertificate": 8,
+    "templateFix": "ef4193a1c6",
+    "templateFixRetestedOnLedger": false,
+    "receipts": [
+      {
+        "kind": "incoming3",
+        "txid": "5bdf29a42f465881c4d36836aec9a72a23f5f9e89323c8d7697f2732a8e9a8b8a8c965d45e7c4d84426c61cebd17dac32de821f57fb7dfa482a088d0a4d66236",
+        "feeSompi": 652062,
+        "selected": "bf8c727799cba82024c4011c43ca84dcaec642486031b58993fd93785bb62a05c4add9051eb9ca7b917fbb765cc7f354ea5a64a539cd7b81db5fb338fdac9896",
+        "daa": 460,
+        "blue": 921,
+        "stage": "AwaitingSuccessorKeys",
+        "registered": 3,
+        "serviceFromDaa": 509
+      },
+      {
+        "kind": "incoming4",
+        "txid": "8b718e4878230cf589705cf17b365dfae12d14f3cd9c85505b335a9966256b17bf2f0f85100c9e3bacad8152315498b3c49f8af6857b2764f39574057b773713",
+        "feeSompi": 652062,
+        "selected": "17c24e85e848a7318629eb4e003432eb0beef3b7cbf71d44ede5ebed0107945b908461818b41d56e2166b1844b35e6bd6364a4d1deb0cb4403e2c5d2e67b8554",
+        "daa": 460,
+        "blue": 922,
+        "stage": "AwaitingCertificate",
+        "registered": 4,
+        "serviceFromDaa": 509
+      },
+      {
+        "kind": "certificate",
+        "txid": "84bd62024a9101bb24fe5a8194e78da8aae6b350dbfbdd8251cdcc4082f459a4c26db9e819290d232c3132f68fb3d7f6929487087af005c967677deeb760be5d",
+        "feeSompi": 406162,
+        "selected": "7fda16344da9adf6231c0d9cc940f3ab4239dae5b97ed61fc6db383ef52750d487cdb1933ba4a17b7b6141e02efdfc5c3f588bfbf19ab3030f375f6a0616a60d",
+        "daa": 461,
+        "blue": 923,
+        "stage": "WaitingForService",
+        "registered": 4,
+        "serviceFromDaa": 509
+      }
+    ]
+  }
+}

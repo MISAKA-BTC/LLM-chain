@@ -116,6 +116,7 @@ impl PalwChainStateV2 {
             || self.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && points.contains(&e.funding_outpoint))
             || self.gc2_native_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
             || self.fast_job_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
+            || self.tb1_edge_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
             || self.minimal_review_fee_locked_outpoints()?.iter().any(|pt| points.contains(pt)))
     }
     pub fn external_payout_lock(&self, id: Hash64) -> io::Result<Option<LockRow>> {

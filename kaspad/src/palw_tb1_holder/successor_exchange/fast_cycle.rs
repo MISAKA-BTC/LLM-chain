@@ -467,9 +467,8 @@ impl Worker {
         let active = self.active.as_mut().ok_or_else(|| bad("job dispatcher lost worker authority"))?;
         active.authority.check_dispatch(native.get_virtual_daa_score())?;
         let Some(source) = &mut active.jobs else { return Ok(None); };
-        source.complete_pending(&active.root,&active.authority,native,tip,epoch)?;
         // Drain already signed offers while new-payload admission is paused.
-        Ok(source.fundable(&active.root, native, &active.params, tip, epoch)?.map(|packet| (active.authority.id(), packet)))
+        Ok(source.fundable(&active.root, &active.authority, native, &active.params, tip, epoch)?.map(|packet| (active.authority.id(), packet)))
     }
     pub fn receive(
         &mut self,

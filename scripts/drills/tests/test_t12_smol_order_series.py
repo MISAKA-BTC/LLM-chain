@@ -25,11 +25,22 @@ class SelectedOrdersTests(unittest.TestCase):
                 series.check_smol_winner(dict(winner, **{key:'00'*64}))
 
     def test_distribution_before_any_market_orders(self):
+        self.distribution(False)
+
+    def test_distribution_pins_the_same_override_for_final_position_and_market(self):
+        self.distribution(True)
+
+    def test_final_and_distribution_require_the_same_fleet(self):
+        for field in ('params', 'schedule', 'genesis', 'importEpoch', 'peer', 'order', 'boolEpoch'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'observer'):
+                self.distribution(False, field)
+
+    def distribution(self, override, drift=None):
         import t12_smol_order_series as series
         final, source, award, child = 'final', 'source', 'award', 'child'
         claim = dict(claim='claim', attempt='attempt', winner=self.smol_winner(), finalBlock=final,
                      payout='payer', minerBond=dict(transactionId='bond', index=3), close='close', slot=1, reservation='res')
-        fleet = dict(checkpoint=dict(genesis='network', parent=award, parentStateRoot='root', palwCommitment='commit'),
+        fleet = dict(checkpoint=dict(genesis='network', params='params', schedule='schedule', parent=award, parentStateRoot='root', palwCommitment='commit'),
                      nodes=[dict(peer=str(i), importEpoch=2) for i in range(4)])
         position = dict(claim='claim', attempt='attempt', model=series.SMOL, creator='registered', bondPayout='payer',
                         minerBondTx='bond', minerBondIndex=3, reservation='res', awardSource=source, awardBlock=award,
@@ -47,11 +58,34 @@ class SelectedOrdersTests(unittest.TestCase):
                                    end=child, funding_block=[], max_blocks=4)
             def stub(name, **kw):
                 return stack.enter_context(patch.object(series, name, **kw))
-            stub('collect_final', return_value=dict(final=claim, fleet=fleet))
+            if override:
+                args.profile = Path(root)/'deployed.json'
+                args.profile.write_bytes(b'{}')
+            def verify_final(*fields):
+                profile = fields[-1]
+                if override:
+                    args.profile.write_bytes(b'changed after Final')
+                    self.assertEqual(profile.read_bytes(), b'{}')
+                else:
+                    self.assertIsNone(profile)
+                earlier = dict(checkpoint=dict(fleet['checkpoint'], parent=final),
+                               nodes=[dict(n) for n in fleet['nodes']])
+                if drift in ('params', 'schedule', 'genesis'):
+                    earlier['checkpoint'][drift] = 'other'
+                if drift == 'importEpoch':
+                    earlier['nodes'][1]['importEpoch'] += 1
+                if drift == 'peer':
+                    earlier['nodes'][1]['peer'] = 'new'
+                if drift == 'order':
+                    earlier['nodes'].reverse()
+                if drift == 'boolEpoch':
+                    earlier['nodes'][1]['importEpoch'] = True
+                return dict(final=claim, fleet=earlier)
+            final_reader = stub('collect_final', side_effect=verify_final)
             stub('observe', return_value=fleet)
             stub('pinned_carriage', return_value=dict(parent=award, root='root'))
             stub('selected_orders', side_effect=interval)
-            stub('read_committed_state', side_effect=[(dict(parent=source), {}), (dict(parent=award), {})])
+            state_reader = stub('read_committed_state', side_effect=[(dict(parent=source), {}), (dict(parent=award), {})])
             stub('check_trade', return_value={'minerAtoms':'12'})
             stub('block_read', return_value=dict(header=dict(hash=source, daaScore=15)))
             reader = stack.enter_context(patch.object(series.subprocess, 'check_output',
@@ -59,6 +93,12 @@ class SelectedOrdersTests(unittest.TestCase):
             result = series.collect(args, [Mock() for _ in range(4)])
             self.assertEqual(result['awardFunding']['acceptingBlock'], child)
             self.assertEqual(reader.call_count, 2)
+            snapshot = final_reader.call_args.args[-1]
+            config = str(snapshot) if override else '-'
+            self.assertEqual([call.args[0][2] for call in reader.call_args_list], [config]*2)
+            self.assertEqual([call.args[1] for call in state_reader.call_args_list], [config]*2)
+            if override:
+                self.assertFalse(snapshot.exists())
             self.assertEqual(json.loads((args.output/'position-distribution.json').read_text()), result)
             self.assertFalse((args.output/'order-series.json').exists())
 
@@ -105,6 +145,10 @@ class SelectedOrdersTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 order_creator_fees(prior, dict(after, **changed), 101)
         self.assertEqual(order_creator_fees(prior, prior, 0)['queuedSompi'], 0)
+        absent = dict(prior, terms=None)
+        self.assertEqual(order_creator_fees(absent, absent, 0)['queuedSompi'], 0)
+        with self.assertRaises(ValueError):
+            order_creator_fees(absent, absent, 1)
 
     def test_order_cash_flow_includes_both_network_fees_and_requires_funding_evidence(self):
         orders = {side: dict(networkFeeSompi=fee, unresolvedFeeInputs=[]) for side, fee in [('buy','3'), ('sell','0')]}
@@ -115,8 +159,29 @@ class SelectedOrdersTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'sell network fee unresolved'):
                 order_cash_flow(dict(orders, sell=dict(orders['sell'], **change)), moves)
 
+    def test_burn_only_registered_purchase_and_sale_at_the_acceptance_boundary(self):
+        from t12_smol_order_series import burn_only_purchase
+        start = dict(burnOnly=False, stateDaa=99, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+                     holders=20, minerPosition=5, retired=0, issued=1020, marketPayouts={'old': ['owner', 1]}, poolPhiIn='5')
+        after = dict(start, burnOnly=True, stateDaa=100, realCash=1950, inventory=513,
+                     holders=507, minerPosition=492, marketPayouts={})
+        buy = dict(side='buy', deadline=101, maxWindowDaa=4000, terms=dict(grossSompi=1000, minAtoms='487'))
+        self.assertEqual(order_delta(start, after, buy),
+                         dict(atoms='487', grossSompi=1000, netSompi=950, burnSompi=50, creatorSompi=0))
+        self.assertEqual(burn_only_purchase(start, after)['queuedSompi'], 0)
+        for bad in (dict(marketPayouts={'new': ['owner', 1]}), dict(poolPhiIn='6'), dict(marketPayouts=None)):
+            with self.assertRaises(ValueError):
+                burn_only_purchase(start, dict(after, **bad))
+        for flag in (False, 1, None):
+            with self.assertRaises(ValueError):
+                order_delta(start, dict(after, burnOnly=flag), buy)
+        sold = dict(start, burnOnly=True, stateDaa=101, realCash=1001)
+        sell = dict(side='sell', deadline=101, maxWindowDaa=4000, terms=dict(atoms='487', minNetSompi=902))
+        self.assertEqual(order_delta(after, sold, sell),
+                         dict(atoms='487', grossSompi=949, netSompi=902, burnSompi=47, creatorSompi=0))
+
     def test_registered_order_deltas_and_refusal(self):
-        before = dict(stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+        before = dict(burnOnly=False, stateDaa=100, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
                       holders=20, minerPosition=5, retired=0, issued=1020)
         buy = dict(side='buy', deadline=101, maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))
         after = dict(before, stateDaa=101, realCash=1095, inventory=914, holders=106, minerPosition=91)
@@ -131,7 +196,7 @@ class SelectedOrdersTests(unittest.TestCase):
                 order_delta(prior, following, order)
 
     def test_signed_window_at_acceptance_including_both_boundaries(self):
-        before = dict(stateDaa=98, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
+        before = dict(burnOnly=False, stateDaa=98, realCash=1000, virtualCash=0, seedFloor=10, inventory=1000,
                       holders=20, minerPosition=5, retired=0, issued=1020)
         after = dict(before, stateDaa=100, realCash=1095, inventory=914, holders=106, minerPosition=91)
         buy = dict(side='buy', maxWindowDaa=4000, terms=dict(grossSompi=101, minAtoms='86'))

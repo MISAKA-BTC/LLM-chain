@@ -1,0 +1,26 @@
+{
+  "auditSha256": "bd034762ee04acaa2a8c0f5649af3eb6b5f91415a85da0345d042712a6acedeb",
+  "authorized": 0,
+  "carriageSha256": "ec97703d3f57f69cdc360e9123e0960778a9833560542329483b5635785e1337",
+  "child": "a2b96d7266713c5016120bb38b40702ace66f22a64c3cd634f89e18a28b59a65faa6b69a0426c8e895724fbb9367b3e191dea8b31024b83c2d338efc54c00466",
+  "classesPerPeer": 7,
+  "cliMacSha256": "183cad7fd1d168218236011fcf9607bfa33f269cc114ea88528325edee335568",
+  "cliSource": "5446d8b5a14c5b9d746f0b3b8cd0898a79a21024",
+  "daa": 32225,
+  "deployedCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "discardedAttempt": {
+    "acceptedChecks": 0,
+    "failedCommands": 5,
+    "startDaa": 32224
+  },
+  "identicalCliReviewsSha256": "d22733f0769089df8dc58e99c74a59ebdcc79c277dd4f9fea6aac1800e07879b",
+  "macVerifierSha256": "8f1300aa8534f4054f5bdaf3ab09fac0b761b0acb69e01b1fe7254aa49afaea3",
+  "matched": 28,
+  "observedAt": "2026-12-18T22:43:41.616664+00:00",
+  "parent": "417de8e7278d6b3a53526b938a8bf3cd8984061e8bdb7fe282ad73a863934c85fcb318df692b3cc41be3578e090b7597dd8a787efb96224a25af1090a0518780",
+  "parentDaa": 32224,
+  "peers": 4,
+  "scope": "Read-only individual CLI requests over Borsh compared with independently restored JSON RPC snapshots. No public vote, enrollment, Job, or release.",
+  "snapshotSha256": "09fefcc3296dab80160b4e03b3ab3505672c010b86fd853c8f93a4725227e686",
+  "verifierCommit": "daa3d3f0663ff8ec6adb6eef1127aaa70bca65a8"
+}

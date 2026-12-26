@@ -1224,11 +1224,20 @@ fn eligible_weight_never_exceeds_the_protocol_budget() {
         );
     }
     // And the volume side: the fold refuses by name, off a room it does not let a class widen.
-    let fold = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-    let body = &fold[..fold.find("\n#[cfg(test)]").expect("the tests follow the fold")];
-    assert!(body.lines().count() > 30_000, "the whole fold is scanned, not a prefix a column-0 `#[cfg(test)]` cut short");
+    let body = reward_fold_source();
     assert!(body.contains("ClassNotAdmitting"), "a class that does not admit is refused by name");
     assert!(body.contains("panel_room_v1"), "and the room a class has is the network's replay budget, not an allowance of its own");
+}
+
+/// Test-only imports occur between production items. Use the same boundary
+/// that the fold assembler uses to insert its split modules.
+fn reward_fold_source() -> &'static str {
+    let (fold, _) = crate::palw_state_v2::palw_state_v2_fold_source_v1()
+        .split_once("\n#[cfg(test)]\npub(crate) mod tests;")
+        .expect("the main test module follows the assembled fold");
+    assert!(fold.lines().count() > 30_000, "the entire fold must be scanned");
+    assert!(fold.contains(include_str!("palw_state_v2/transition_builder.rs")), "missing the split transition builder");
+    fold
 }
 
 /// **Fork determinism.** ADR-0145 §8: "Archival, pruned, IBD, pruning-proof join and post-reorg
@@ -1573,13 +1582,19 @@ fn a_derived_basis_changes_the_unit_the_collateral_is_denominated_in() {
 /// defect was a MISSING call, and no behavioural fixture can fail for a call that is not there.
 #[test]
 fn the_difficulty_seed_reads_no_registrant_declaration() {
-    let source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-    let fold = &source[..source.find("\n#[cfg(test)]").expect("the tests follow the fold")];
-    assert!(fold.lines().count() > 30_000, "the whole fold is scanned, not a prefix a column-0 `#[cfg(test)]` cut short");
+    let fold = reward_fold_source();
 
-    let sites: Vec<&str> = fold.match_indices("attempt_target_seed_v1(").map(|(at, _)| &fold[at.saturating_sub(220)..at]).collect();
-    assert!(sites.len() >= 2, "both live seeding sites are still here ({})", sites.len());
+    let sites: Vec<&str> = fold
+        .match_indices("attempt_target_seed_v1(")
+        .filter(|(at, _)| !fold[..*at].rsplit('\n').next().unwrap().contains("//"))
+        .map(|(at, _)| {
+            let before = &fold[..at];
+            &before[before.char_indices().rev().nth(219).map_or(0, |(i, _)| i)..]
+        })
+        .collect();
+    assert_eq!(sites.len(), 2, "inspect both live calls, excluding examples in comments");
     for (n, before) in sites.iter().enumerate() {
+        assert!(before.contains(".class_seed_pwu("), "seeding site {n} lost its canonical source");
         assert!(
             !before.contains("palw_max_exposure_pwu_of_rule_v1"),
             "seeding site {n} still takes its pwu from the class's declared rule"
@@ -1603,9 +1618,7 @@ fn the_difficulty_seed_reads_no_registrant_declaration() {
 /// preserve. This pins the rule so a later branch cannot tidy it into uniformity.
 #[test]
 fn the_price_unit_stays_raw_because_it_is_a_denominator() {
-    let source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-    let fold = &source[..source.find("\n#[cfg(test)]").expect("the tests follow the fold")];
-    assert!(fold.lines().count() > 30_000, "the whole fold is scanned, not a prefix a column-0 `#[cfg(test)]` cut short");
+    let fold = reward_fold_source();
     let at = fold.find("fn work_price_unit_at(").expect("the work price is still here");
     let end = fold[at..].find("\n    /// ").map(|n| at + n).unwrap_or(fold.len());
     let body = &fold[at..end];
@@ -1646,9 +1659,7 @@ fn the_price_unit_stays_raw_because_it_is_a_denominator() {
 /// every production construction of it must name `canonical_work_daa` rather than inherit it.
 #[test]
 fn every_construction_of_the_admission_fences_names_the_canonical_work_height() {
-    let (fold, _) = crate::palw_state_v2::palw_state_v2_fold_source_v1()
-        .split_once("\n#[cfg(test)]\npub(crate) mod tests;")
-        .expect("the fold and its split modules precede the main test module");
+    let fold = reward_fold_source();
     // Individual test-only imports occur among production items. A cfg(test)
     // on one item cannot mark the end of the fold or of another processor file.
     let sources = [("palw_state_v2.rs", fold), ("processor.rs", crate::palw_source_guard_v1::palw_processor_source_v1())];

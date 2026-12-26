@@ -1,6 +1,8 @@
 //! **`VirtualStateProcessor`: palw methods** — moved out of `processor.rs` (2026-10-13, a behaviour-preserving split: the methods are the same; each keeps the reach it had).
 
 use super::*;
+#[path = "merge_fee_scope.rs"]
+mod merge_fee_scope;
 
 #[path = "native_checkpoint_headers_v1.rs"]
 mod native_checkpoint_headers_v1;
@@ -98,7 +100,10 @@ impl VirtualStateProcessor {
         let state_params = self.palw_state_params_v2.as_ref()?;
         let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
         let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
-            kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view(tx, self.genesis.hash, view);
+            kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                        tx, self.genesis.hash, view,
+                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_daa_score >= p.activation_daa),
+                    );
         self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
     }
 
@@ -523,7 +528,10 @@ impl VirtualStateProcessor {
             .map(|tx| {
                 let spendable = tx.inputs.iter().all(|input| UtxoView::get(&virtual_read.utxo_set, &input.previous_outpoint).is_some());
                 let funded_buy = spendable && self.palw_current_protocol_active_at(virtual_state.daa_score)
-                    && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view(tx, self.genesis.hash, &virtual_read.utxo_set);
+                    && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                        tx, self.genesis.hash, &virtual_read.utxo_set,
+                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
+                    );
                 (spendable, funded_buy)
             })
             .collect();
@@ -574,10 +582,11 @@ impl VirtualStateProcessor {
         let assignment_prover = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_prover_funding_locks_v2(&state);
         let assignment_invalid = assignment.is_err() || positive_case.is_err() || assignment_prover.is_err();
         let gate = Arc::new(PalwMempoolBondGate {
+            tb1_fees: (tip, self.tb1_fee_grants_at(&state, now_daa)?),
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
-                || self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
+                || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
             .then(|| (tip, Arc::clone(&state))),
@@ -5044,10 +5053,12 @@ impl VirtualStateProcessor {
     /// Reads the RAW mergeset transactions — the same set the acceptance loop iterates — rather
     /// than acceptance data, because acceptance data does not exist yet at this point in the walk,
     /// and that is precisely why the collateral was spendable in its own registering block.
-    pub(in crate::pipeline::virtual_processor) fn palw_v2_bonds_declared_in_mergeset(
+    pub(in crate::pipeline::virtual_processor) fn palw_v2_mergeset_spend_scope(
         &self,
         ctx: &UtxoProcessingContext,
-    ) -> std::collections::HashSet<TransactionOutpoint> {
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        daa: u64,
+    ) -> Result<(std::collections::HashSet<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants), PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
         // Check every source whose ordinary inputs can be accepted on this
         // SecurityParent, including principal declared by an effective GC2 sibling.
@@ -5060,6 +5071,10 @@ impl VirtualStateProcessor {
         };
         let mut mergeset_txs:Vec<_>=blocks.into_iter()
             .flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
+        // The TB1 fee exception is consulted only for a spend. Scan *all*
+        // inputs before filtering any lifecycle payloads, including all
+        // effective GC2 siblings. Do not infer emptiness from a block tag.
+        let has_inputs = merge_fee_scope::has_spend(&mergeset_txs);
         // Positive's reserved carrier can never be a legacy BondRegistered.
         // This raw mergeset scan has no admission clock; do not decode its body
         // even on a future private Positive branch just to find bond outputs.
@@ -5067,14 +5082,16 @@ impl VirtualStateProcessor {
             tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                 || !kaspa_consensus_core::palw_lifecycle_objects_v2::palw_positive_lifecycle_payload_v2(&tx.payload)
         });
-        kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_v2(&mergeset_txs)
+        let declared = kaspa_consensus_core::palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_v2(&mergeset_txs)
             .objects
             .iter()
             .filter_map(|carried| match &carried.object {
                 PalwConsensusObjectV2::BondRegistered { bond, .. } => Some(bond.0),
                 _ => None,
             })
-            .collect()
+            .collect();
+        let grants = if has_inputs { self.tb1_fee_grants_at(state, daa)? } else { Default::default() };
+        Ok((declared, grants))
     }
 
     /// The locked-collateral set at the node's own virtual DAA, for the wallet's input selector
@@ -5146,6 +5163,28 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         now_daa: u64,
     ) -> Result<std::collections::HashSet<TransactionOutpoint>, PalwLocalTransitionFaultV1> {
+        self.palw_v2_locks_and_tb1_inputs(state, now_daa).map(|(locked, _)| locked)
+    }
+
+    // The GC2, fast job and review fee exceptions must never spend a TB1
+    // reservation. Keep these points in the principal exclusion set as
+    // well as the ordinary spend gate. Reuse grants across transactions.
+    pub(in crate::pipeline::virtual_processor) fn tb1_fee_grants_at(
+        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, daa: u64,
+    ) -> Result<kaspa_consensus_core::palw_state_v2::Tb1FeeGrants, PalwLocalTransitionFaultV1> {
+        if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
+            return Ok(Default::default());
+        }
+        self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(&self.native_redemption_params_v33, history, daa)).map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn palw_v2_locks_and_tb1_inputs(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        now_daa: u64,
+    ) -> Result<(std::collections::HashSet<TransactionOutpoint>, Vec<TransactionOutpoint>), PalwLocalTransitionFaultV1> {
         // Both clocks, after the liveness escape; past the fence the gate also reads what the bond
         // still stands behind — its reservations and its live slashable locks (2026-09-24 DoS
         // audit, fix #1). One predicate for the lock and the burn beside it.
@@ -5161,16 +5200,20 @@ impl VirtualStateProcessor {
         out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
+        let reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?;
+        out.extend(reserved.iter().copied());
         out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
-        if self.palw_bond_params_v2.is_none() {return Ok(out);}
+        if self.palw_bond_params_v2.is_none() {return Ok((out, reserved));}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
                 out.insert(key.0);
             }
         }
-        Ok(out)
+        Ok((out, reserved))
     }
 
     /// **The one withdrawal gate both UTXO sites read** (ADR-0152 B-3, S-SPEC §3.10, §9 P3):

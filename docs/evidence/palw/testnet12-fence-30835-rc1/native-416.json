@@ -1,0 +1,96 @@
+{
+  "activated": false,
+  "stopIssued": false,
+  "attempts": [
+    {
+      "operations": "736fa77c84de8f68ee410bc1da522c4e4c41363f",
+      "intentSha256": "25181dd64790c9a48831d7c8ee8f00e281f5d484f8b3998ff7c061168cc5cf56",
+      "selectedDaa": 32094,
+      "activationCandidate": 32095,
+      "captureSeconds": 2.697,
+      "elapsedSeconds": 13.704,
+      "rejected": {
+        "kaspad-t12.service": "moved"
+      },
+      "verified": {
+        "misaka-t12-seat5.service": {
+          "decodeMs": 1058,
+          "hostMs": 5748
+        },
+        "misaka-t12-seat7.service": {
+          "decodeMs": 1151,
+          "hostMs": 5394
+        },
+        "misaka-t12-node0.service": {
+          "decodeMs": 1091,
+          "hostMs": 6361
+        }
+      }
+    },
+    {
+      "operations": "1eccdf1522c89f9228faa296e9657a20202f5c03",
+      "intentSha256": "1078609f615bcfa59748ebd65cabc109db6a758e4642e28eef8f05edc9634e88",
+      "selectedDaa": 32095,
+      "activationCandidate": 32096,
+      "captureSeconds": 2.435,
+      "elapsedSeconds": 11.761,
+      "rejected": {
+        "kaspad-t12.service": "moved",
+        "misaka-t12-node0.service": "moved",
+        "misaka-t12-seat5.service": "moved",
+        "misaka-t12-seat7.service": "moved"
+      },
+      "verified": {}
+    },
+    {
+      "operations": "1eccdf1522c89f9228faa296e9657a20202f5c03",
+      "intentSha256": "dcb69430614f888b74cbe89862d142c58c8bee4a6def24f8bf1b2c7a489eed6c",
+      "selectedDaa": 32096,
+      "activationCandidate": 32097,
+      "captureSeconds": 2.103,
+      "elapsedSeconds": 11.263,
+      "rejected": {
+        "kaspad-t12.service": "moved"
+      },
+      "verified": {
+        "misaka-t12-seat5.service": {
+          "decodeMs": 1239,
+          "hostMs": 6378
+        },
+        "misaka-t12-seat7.service": {
+          "decodeMs": 786,
+          "hostMs": 5427
+        },
+        "misaka-t12-node0.service": {
+          "decodeMs": 1504,
+          "hostMs": 6849
+        }
+      }
+    },
+    {
+      "operations": "1eccdf1522c89f9228faa296e9657a20202f5c03",
+      "intentSha256": "aea2a10d01601cafbb8640006621674c5002096a2faa8c0ad390b6ae961c379c",
+      "selectedDaa": 32097,
+      "activationCandidate": 32098,
+      "captureSeconds": 2.685,
+      "elapsedSeconds": 12.185,
+      "rejected": {
+        "kaspad-t12.service": "moved"
+      },
+      "verified": {
+        "misaka-t12-seat5.service": {
+          "decodeMs": 1140,
+          "hostMs": 6338
+        },
+        "misaka-t12-seat7.service": {
+          "decodeMs": 878,
+          "hostMs": 5019
+        },
+        "misaka-t12-node0.service": {
+          "decodeMs": 1501,
+          "hostMs": 6846
+        }
+      }
+    }
+  ]
+}

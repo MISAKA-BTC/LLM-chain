@@ -142,15 +142,16 @@ impl Deserializer for GetPalwCourtStateRequest {
 /// | `view` | `key` |
 /// |---|---|
 /// | `claim-lifecycle` | a chain or kernel-route claim id (128 hex): Final / SecurityCertified / held / void, typed codes, Gate C k/m |
-/// | `model-tier` | a class id, or empty for every class: tier, source, `c`, `κ` |
+/// | `model-tier` | a class id, or empty for every class, returning historical tier, source, `c`, `κ` |
 /// | `arming` | empty: G14 route families armed now, Gate C, pinned records and waivers |
 /// | `bond-budget` | `<txid>:<index>`: caps, window, open claims (design op 250's reader) |
 /// | `claim-budget` | a claim id: reservation, consumption, `reuse_not_before` (design 251) |
 /// | `model-allocation` | a model id, or empty for every row: `S_m`, `A_m`, `ΣA`, available, reserved, tier (design 252) |
+/// | `capital-preflight` | JSON `preflight::Request` for one bond and its continuity targets, at most 16 KiB |
 /// | `capital-assignment` | `<txid>:<index>`: effective / pending assignments (design 253) |
 ///
 /// A node built before the view kinds refuses a version-2 request (an error, never a fence schedule mistaken for the view).
-/// | `kernel-classes` | empty: every kernel class — id, artifact root, tier, attested (lane J1) |
+/// | `kernel-classes` | empty for every kernel class with id, artifact root, candidate coefficient and attestation |
 /// | `kernel-job` | a kernel job id: pending / claimed / final / security-certified / settled / defaulted, escrow (lane J1) |
 /// | `kernel-result` | a kernel job id: the claim's generated token ids, provisional or certified (lane J1) |
 /// | `panelDaDisclosure/v1` | a 128-hex PanelDa claim id: disclosure duty (ADR-0206, lane panelda-ux) |

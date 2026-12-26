@@ -677,7 +677,12 @@ impl QualifiedExecPanel {
                 close_blue_score: schedule.vss_and_freeze_blue[5], release_from_daa: schedule.release_from_daa,
                 deadline_exclusive_daa: schedule.deadline_exclusive_daa,
             };
-            let mut hash = Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/common-mining-qualification/v1")
+            let domain = if epoch.paid_round(purpose) != epoch.round_ref(purpose) {
+                b"MISAKA/TB1/testnet12/common-mining-qualification/v2"
+            } else {
+                b"MISAKA/TB1/testnet12/common-mining-qualification/v1"
+            };
+            let mut hash = Sha3_512::new().chain_update(domain)
                 .chain_update(round.id()).chain_update(reservation.purpose_commitment(purpose).as_byte_slice())
                 .chain_update(borsh::to_vec(&joint.rounds[i])?);
             for (key, channels) in epoch.keys.iter().zip(&epoch.channels) {

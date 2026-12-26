@@ -1,0 +1,110 @@
+{
+  "auditorCommit": "a9239a08f8c80c831385fc3f2b5fbe0c1a367079",
+  "captureTimeJST": [
+    "2026-12-19T04:58:05.071445",
+    "2026-12-19T05:06:30.882380"
+  ],
+  "laterAudit": "mad2-frontier-496.json",
+  "limits": [
+    "Offline PALW transition only. The original signed pair was never sent by this test.",
+    "UTXOs read at virtual DAA 32164. No full historical UTXO reconstruction.",
+    "Synthetic empty successors use the original header timing, bits and subsidy. No live enrollment, mining, settlement or latency result.",
+    "Escrow fields are diagnostic. No disposition of legacy liabilities is inferred."
+  ],
+  "negativeCases": [
+    {
+      "case": "divergent third parent copy",
+      "errorSha256": "fbf08f095ccf8e2959c1bf15b0350fac3e609e5a0f24a5adb8e7f5c3dab728a9",
+      "exit": 101
+    },
+    {
+      "case": "incorrect profile",
+      "errorSha256": "aedb288d3eacb4fd1142ef723fa5a46013e7b23a6d879e94968ba4098f697093",
+      "exit": 101
+    }
+  ],
+  "result": {
+    "baselineExact": true,
+    "before": 0,
+    "blocked": [
+      {
+        "auditReceiptsPerClaim": 1,
+        "claimSetSha256": "6f56f8855dea8ed77302cb540bbb6d0ec9cb790f2725af60b7255176e3ce2d81",
+        "count": 15,
+        "deadline": null,
+        "escrowFieldTotalSompi": 4801269751200,
+        "firstDaa": 21613,
+        "label": "PALW-BASE-0",
+        "lastDaa": 23522,
+        "onTurnCountPerClaimHistogram": {
+          "5": 15
+        },
+        "openCourts": 0,
+        "requiredPerClaim": 2,
+        "serviceBondOverlapPerClaimHistogram": {
+          "1": 15
+        },
+        "status": "ReceiptLicensed"
+      }
+    ],
+    "broadcast": false,
+    "coldUndoRedo": true,
+    "deadlineExclusive": 36197,
+    "deltaEntries": 37,
+    "deltaSha256": "6d43e5eb84c32ff277ebfcd494e45522f38ace554e3e3aa55bb81c959d6989ee",
+    "exposureEach": 20165333013,
+    "feeSignatures": 2,
+    "feesSompi": [
+      489762,
+      721562
+    ],
+    "fullBlockValidation": false,
+    "fundingReadDaa": 32164,
+    "laterAuthorized": 0,
+    "laterChild": "05dc99a1451803dd0b0bfc95705e400809e4d4de03e04b2474c027f6a9c41692d0c47dfa041cf993949af9caf715b2963357f350cd78939cf59b424178032106",
+    "laterParentDaa": 32165,
+    "migrationSteps": [
+      {
+        "authorized": 0,
+        "pending": 3,
+        "step": 0
+      },
+      {
+        "authorized": 1,
+        "pending": 2,
+        "step": 4
+      },
+      {
+        "authorized": 2,
+        "pending": 1,
+        "step": 5
+      },
+      {
+        "authorized": 2,
+        "pending": 1,
+        "step": 64
+      }
+    ],
+    "models": 7,
+    "offlineOnly": true,
+    "owners": 4,
+    "parentDaa": 32121,
+    "peers": 4,
+    "releaseDaa": 36261,
+    "resendAuthorized": false,
+    "trialAuthorizedAfterMigration": [
+      "Qwen2.5-1.5B A16 2M",
+      "Qwen2.5-1.5B A16 8K"
+    ],
+    "trialRoot": "e3669066e635de239738d17d7aee863369006cdafa5f28343457dec04e061b9941f8e001ac3bd41721c30d6d0f65d335713656b3d77d8a9570306e37923b746f"
+  },
+  "sha256": {
+    "binary": "8dbb3fbd982c03a340f5cc9d193d1cbd3030e0e24eddd42aa4dfb98c563abcce",
+    "fold": "70ddf11ade264341caaccffaf676105bf123ee8de1f815832a83e80b4fda8054",
+    "initialCapture": "809cb70c34f1337d81109c1551288f006e9c7ff49f2d920198e908a77d2f7639",
+    "laterCapture": "6b7f952ea100c93d0efc519bee8223b4e692834b3a9146526c1590f16acb99e1",
+    "report": "c852cf38a64624ee348b148a282b1ecacb00d3dd53cf3a3818479e309d190d92",
+    "source": "8812ed0193063be80ad89b8035746458847e6b4ed1d7459f2f8db22302c3f48f"
+  },
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}

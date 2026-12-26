@@ -3,6 +3,8 @@
 //! All roots must come from the authenticated selected-parent view, never RPC
 //! fields supplied by a transaction or the activation descriptor itself.
 pub mod market;
+mod native;
+pub use native::NativePqV1;
 pub mod precut;
 
 use crate::{
@@ -75,6 +77,7 @@ pub struct CheckedFence {
     at: u64,
     network: Hash64,
     parent: ParentInventoryV1,
+    parent_scheme: kaspa_muhash::MuHashScheme,
     id: Hash64,
 }
 
@@ -161,6 +164,7 @@ impl ApprovedCut {
 /// Resolve only the dedicated T12 cut. Isolated legacy launch rules on other
 /// networks are handled by their existing validator.
 pub fn checked_t12_fence(params: &Params) -> Result<Option<CheckedFence>, &'static str> {
+    params.check_native_pq_v1()?;
     resolve_runtime_fence(params, APPROVED_T12_PQ_FENCE)
 }
 
@@ -309,6 +313,11 @@ impl PqFenceV1 {
             prior.palw_public_gc2.map(|v| v.manifest().activation_daa),
             prior.palw_public_gc2.and_then(|v| v.public_minimal_activation()).map(|v| v.activation_daa),
             prior.palw_common_role_release_v2.map(|v| v.activation_daa),
+            prior.palw_tb1_generation.map(|v| v.activation_daa),
+            prior.palw_first_lead_t12.map(|v| v.activation_daa),
+            prior.palw_t12_model_authority.map(|v| v.activation_daa),
+            prior.palw_batch_auction.map(|v| v.activation_daa),
+            prior.palw_moe3_burn_only.filter(|f| *f != super::ForkActivation::never()).map(|f| f.daa_score()),
         ];
         if at == u64::MAX
             || a.daa_score >= at
@@ -354,6 +363,12 @@ impl PqFenceV1 {
         }
         let profile = next.evm_pq_launch.ok_or("missing target PQ rules")?;
         profile.validate_pins()?;
+        // This verifier is for the next T12 adoption only. Historical V1
+        // validation and native-only UTXO profiles do not pass through it.
+        let falcon = profile.falcon.ok_or("T12 adoption requires ordinary Falcon spending")?;
+        if falcon.genesis != self.genesis || falcon.generation != self.policy_generation {
+            return Err("Falcon schedule differs from the approved genesis or policy generation");
+        }
         if roster_id(profile.recovery_generation, profile.recovery_roster) != p.recovery_roster {
             return Err("recovery roster does not match the enrollment snapshot");
         }
@@ -395,7 +410,8 @@ impl PqFenceV1 {
         if id != approved_id {
             return Err("PQ fence differs from the independently pinned descriptor");
         }
-        Ok(CheckedFence { profile, at, network: self.network, parent: p, id })
+        let parent_scheme = prior.utxo_commitment_scheme_at(a.daa_score);
+        Ok(CheckedFence { profile, at, network: self.network, parent: p, parent_scheme, id })
     }
 }
 
@@ -502,6 +518,17 @@ impl CheckedFence {
     pub fn check_retained_state(&self, header: &Header, state: &PalwChainStateV2) -> Result<(), &'static str> {
         self.selected_anchor(header, state)?;
         self.check_retained_receipt(header.daa_score, state)
+    }
+
+    /// Only for cold start and authenticated snapshot installation. Never
+    /// walk the registry on every template, delta or selected-chain step.
+    pub fn check_restored_registry(&self, state: &PalwChainStateV2) -> Result<(), &'static str> {
+        let daa = state.last_point().ok_or("missing restored T12 point")?.daa_score;
+        self.check_retained_receipt(daa, state)?;
+        if let Some(route) = state.kernel_route_state_v1() {
+            route.check_first_falcon_registry(&self.profile, daa).map_err(|_| "T12 restored authority differs from profile")?;
+        }
+        Ok(())
     }
 
     fn check_retained_receipt(&self, daa_score: u64, state: &PalwChainStateV2) -> Result<(), &'static str> {
@@ -705,6 +732,9 @@ mod tests {
         let at = 9_000_013;
         let mut next = prior.clone();
         next.evm_pq_launch = Some(LaunchRules {
+            falcon: Some(crate::pq_accounts::FalconSchedule {
+                genesis: prior.genesis.hash, generation: 1, suite: 42, register_from: at + 1, spend_from: at + 2,
+            }),
             activation_daa: at,
             slh_verify_gas: 100.try_into().unwrap(),
             contracts: &[],
@@ -752,6 +782,32 @@ mod tests {
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
         (stage, prior, next)
+    }
+
+    #[test]
+    fn falcon_descriptor_rejects_rehashed_foreign_schedules() {
+        let (stage, prior, next) = fixture();
+        let f = next.evm_pq_launch.unwrap().falcon.unwrap();
+        use crate::pq_accounts::FalconSchedule;
+        for wrong in [
+            None,
+            Some(FalconSchedule { generation: f.generation + 1, ..f }),
+            Some(FalconSchedule { genesis: Hash64::from_u64_word(123), ..f }),
+            Some(FalconSchedule { register_from: stage.activation_daa - 1, ..f }),
+            Some(FalconSchedule { register_from: f.spend_from, ..f }),
+            Some(FalconSchedule { suite: 0, ..f }),
+        ] {
+            let mut target = next.clone();
+            target.evm_pq_launch.as_mut().unwrap().falcon = wrong;
+            let changed = PqFenceV1 {
+                next_params: target.consensus_params_id(), next_schedule: target.consensus_schedule_id(), ..stage
+            };
+            assert!(changed.check(&prior, &target, changed.id().unwrap()).is_err());
+        }
+        let mut other = next.clone();
+        other.evm_pq_launch.as_mut().unwrap().falcon = Some(FalconSchedule { suite: f.suite + 1, ..f });
+        assert_ne!(other.consensus_params_id(), next.consensus_params_id());
+        assert!(stage.check(&prior, &other, stage.id().unwrap()).is_err());
     }
 
     #[test]
@@ -854,6 +910,34 @@ mod tests {
     }
 
     #[test]
+    fn pq_inventory_must_be_captured_after_the_model_authority_cut() {
+        use crate::palw_tb1::mad2_profile::t12::Fence;
+        let (mut prior, first) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(first).unwrap();
+        let roster: &[[u8; 64]] = &[[1; 64], [2; 64], [3; 64], [4; 64]];
+        let (stage, _, _) = fixture_after(prior.clone(), roster);
+        let authority = Fence {
+            genesis: prior.genesis.hash,
+            activation_daa: stage.parent.anchor.daa_score,
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+        };
+        assert!(authority.valid(&prior));
+        prior.palw_t12_model_authority = Some(authority);
+
+        let (mut stage, prior, mut next) = fixture_after(prior, roster);
+        assert!(stage.check(&prior, &next, stage.id().unwrap()).is_ok());
+
+        stage.parent.anchor.daa_score = authority.activation_daa - 1;
+        next.t12_pq_rules = Some(stage.rules_pin().unwrap());
+        stage.next_params = next.consensus_params_id();
+        assert!(matches!(
+            stage.check(&prior, &next, stage.id().unwrap()),
+            Err("invalid or overlapping T12 PQ boundary")
+        ));
+    }
+
+    #[test]
     fn normal_t12_config_refuses_unpinned_pq_even_with_matching_params() {
         let (descriptor, prior, next) = fixture();
         assert!(matches!(checked_t12_fence(&prior), Ok(None)));
@@ -924,6 +1008,11 @@ mod tests {
         let (mut s, prior, mut next) = fixture();
         let h = Hash64::from_u64_word;
         let at = s.activation_daa;
+        use crate::{muhash::MuHashExtensions, tx::{TransactionOutpoint, UtxoEntry}, utxo::utxo_diff::UtxoDiff};
+        let source = UtxoEntry::new(37, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(305).as_bytes()), at - 20, false);
+        let outpoint = TransactionOutpoint::new(h(304), 0);
+        let scheme = prior.utxo_commitment_scheme_at(at - 1);
+        s.parent.utxo_commitment = kaspa_muhash::MuHash::from_utxo_with_scheme(&outpoint, &source, scheme).finalize();
         let header = Header::new_finalized(
             crate::constants::EVM_HEADER_VERSION, Default::default(), h(110), h(111), s.parent.utxo_commitment, 1, 0, 0, 0,
             at - 1, Default::default(), 8, h(112),
@@ -958,6 +1047,44 @@ mod tests {
             let other = MarketCloseV1 { reconciliation: h(303), ..close };
             assert_eq!(checked.check_archived_market(&parent, other), Err("T12 PQ archival market reconciliation differs"));
             assert_eq!(checked.check_archived_market(&parent, close), check_pq_market_drain(&parent));
+            {
+                use precut::{NativeCrossingV1, PrecutContextV1, PrecutInventoryV1, PrecutPointV1, PrecutRightsV1};
+                struct Free;
+                impl PrecutRightsV1 for Free {
+                    fn source_unencumbered(&self, _: PrecutPointV1, _: TransactionOutpoint, _: Hash64) -> Option<bool> {
+                        Some(true)
+                    }
+                    fn successor_available(&self, _: PrecutPointV1, _: Hash64, _: Hash64) -> Option<bool> {
+                        Some(true)
+                    }
+                }
+                let base = PrecutPointV1 { block: h(301), daa_score: at - 10, utxo_commitment: h(302) };
+                let ledger = PrecutInventoryV1::new(PrecutContextV1 {
+                    network: s.network, genesis: s.genesis, base, prior_policy: h(5), prior_policy_generation: 0,
+                    first_daa: at - 9, last_daa: at - 2, cut_daa: at,
+                }).unwrap();
+                let view = || NativeCrossingV1 {
+                    header: &header, state: &parent, utxo: header.utxo_commitment, evm: h(4), market: close, policy: (h(5), 0), child_daa: at + 1,
+                };
+                let scope = |limit| precut::NativeScopeV1::from_virtual(
+                    PrecutPointV1 { block: header.hash, daa_score: at - 1, utxo_commitment: header.utxo_commitment },
+                    scheme, &UtxoDiff::default(), [Ok((outpoint, source.clone()))], limit,
+                ).unwrap();
+                let selected = |p: PrecutPointV1| p == base || p.block == header.hash;
+                let reconcile = |v| checked.reconcile_native_precut(&ledger, v, scope(Some(1)), selected, &Free);
+                if pending {
+                    assert!(reconcile(view()).is_err());
+                } else {
+                    let out = reconcile(view()).unwrap();
+                    assert_eq!((out.migrated_total, out.frozen_total), (0, 37));
+                    assert!(reconcile(NativeCrossingV1 { utxo: h(333), ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { policy: (h(5), 1), ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { market: other, ..view() }).is_err());
+                    assert!(reconcile(NativeCrossingV1 { child_daa: at - 1, ..view() }).is_err());
+                    assert!(checked.reconcile_native_precut(&ledger, view(), scope(Some(1)), |p| p == base, &Free).is_err());
+                    assert!(checked.reconcile_native_precut(&ledger, view(), scope(None), selected, &Free).is_err());
+                }
+            }
             if pending {
                 assert_eq!(
                     checked.check_candidate_parent(&header, &parent, at, || Ok(s.parent)),
@@ -1001,6 +1128,7 @@ mod tests {
                 let cold = PalwStateCarriageV2::from_state(&child).into_state(&params, None).unwrap();
                 assert_eq!(cold.state_root(), child.state_root());
                 assert_eq!(checked.check_retained_state(&child_header, &cold), Ok(()));
+                assert_eq!(checked.check_restored_registry(&cold), Ok(()));
                 let mut legacy = stored.clone();
                 legacy.last_point = Some(point);
                 let legacy = legacy.into_state(&params, None).unwrap();
@@ -1026,6 +1154,8 @@ mod tests {
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
                 assert_eq!(checked.check_retained_state(&header, &undone), Ok(()));
+                assert_eq!(checked.check_restored_registry(&undone), Ok(()));
+                assert_eq!(checked.check_restored_registry(&legacy), Err("wrong or missing parent PQ receipt"));
                 assert_eq!(checked.check_candidate_parent(&header, &undone, at + 2, unavailable), Err("missing inventory"));
                 assert_eq!(
                     checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),

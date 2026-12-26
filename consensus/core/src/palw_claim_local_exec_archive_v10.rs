@@ -1059,7 +1059,24 @@ mod tests {
         let mut checked = 0usize;
         for entry in &b.entries {
             if let PalwDeltaEntryV2::ExecV2Row { table, key, old, new } = entry {
-                assert!(covers_native_event_v21(&b.state, point(2), ordinal, *table, key, old.as_deref(), new.as_deref()).unwrap());
+                use super::super::palw_claim_local_native_event_coverage_v21::{NativeHistoricalRoleV21, historical_role_v21};
+                use crate::palw_claim_local_v1::PalwClaimLocalRowOwnerV1;
+                let role = historical_role_v21(PalwClaimLocalRowOwnerV1::ExecV2, *table, key, old.as_deref(), new.as_deref()).unwrap();
+                let covered = covers_native_event_v21(&b.state, point(2), ordinal, *table, key, old.as_deref(), new.as_deref()).unwrap();
+                if *table == PALW_EXEC_V2_TABLE_JOBS_V1 {
+                    // The current Job index consumes ordinal zero but has no session or slice birth.
+                    assert_eq!(ordinal, 0);
+                    assert_eq!(role, NativeHistoricalRoleV21::CurrentOnly);
+                    assert!(!covered);
+                    assert!(old.is_none());
+                    assert_eq!(borsh::from_slice::<Hash64>(key).unwrap(), h(12));
+                    assert_eq!(borsh::from_slice::<Hash64>(new.as_deref().unwrap()).unwrap(), id);
+                    assert_eq!(b.state.exec_v2.jobs.get(&h(12)), Some(&id));
+                    ordinal += 1;
+                    continue;
+                }
+                assert!(matches!(role, NativeHistoricalRoleV21::Work(Work::ExecSession { .. } | Work::ExecSlice { .. })));
+                assert!(covered, "missing EXEC history at ordinal {ordinal}");
                 if old.is_none() {
                     assert!(!covers_native_event_v21(&b.state, point(3), ordinal, *table, key, None, new.as_deref()).unwrap());
                     assert!(!covers_native_event_v21(&b.state, point(2), ordinal + 1, *table, key, None, new.as_deref()).unwrap());
@@ -1072,6 +1089,7 @@ mod tests {
                 ordinal += 1;
             }
         }
+        assert_eq!(ordinal, 6);
         assert_eq!(checked, 5);
         b.claim_local_lock_point_v6 = Some(point(2));
         let audit_root = b.state.state_root();

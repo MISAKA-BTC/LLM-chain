@@ -39,6 +39,16 @@ heartbeat、次slot通知、イベント駆動、準備済みcheckpointを利用
 
 既存TFO3等の経路を用いる回帰試験は元familyを明示し、新FOW1/TB1の成功として数えない。新規公開profileの成功はそのprofile自身で確認する。
 
+<a id="tb1-vss-trials"></a>
+### 4.1 TB1の役務間通信を検証する手順（2026-12-21）
+
+[RFC-0006 §5.1](0006-tb1-randomness-and-release.md#tb1-vss-resilience) の変更では、実装差と時計の加速による影響を切り分ける。試験前にバイナリ、席数、接続構成、世代別の規則、元の各締切、資源上限、負荷、計測条件、終了条件を固定する。独立会期では鍵、genesis、DB、署名・支払履歴を分離する。
+
+1. **比較**　既存版と修正版を同じ進行条件で比較し、次に同じ修正版で進行速度だけを変える。過去記録を使う場合は異なる条件を併記する。既存版と修正版の双方で通常速度・加速条件を得られない場合は因果判定を保留する。加速中も実際の通信と保存は経過時間で測る。Ready の到着を見て選択履歴を止めたり、後から窓を広げたりした試行は無人合格に含めない。
+2. **計測**　世代、割当、用途、各席ごとに準備開始・資料交換・公開・受理を記録する。Blue、DAA、選択親、import 世代、異なる成功経路数、未着、接続失敗、再試行、保存待ちを区別する。端末間で時刻を引き算しない。同一端末の単調時計で初回準備から締切までの実時間、交換完了までの実時間、余裕を求める。欠測・中断・枝の不一致をゼロ時間や成功として補完しない。秘密の行、鍵、通信平文を報告に含めない。
+3. **障害**　隔離環境で行の遅着、1席の無応答と復帰、受領通知の消失、重複、破損、保存不足、再起動、再編、Pruned/Archival 同期を検証する。正常席の進行、復帰席の再試行、未確認時の保留、締切越えの拒否、再署名・二重支払の不在を確認する。故障中の成立を仮定せず、必要資料が届かなければ不成立を期待値とする。
+4. **判定**　受信と永続化、署名済み原本、ブロック収容、選択履歴での受理を分ける。dealer 別の Ready 席集合・VSS 終了・適格集合、EXEC と PANEL の共同 Ready、ROLE と後継の開始を各観測ノードで照合する。隔離での連続世代の合格と公開4台の同一有償 Claim の Final は別々に記録する。試験用の時計、空ブロック許可と取消は隔離専用とする。
+
 ## 5. 試行予算と資源
 
 試行数、wall time、RAM、disk、保存世代、最大Job、必要報酬・bondの支払可能額を開始前に検算する。落選を確認した同じ固定Ticketを繰り返し再評価せず、必要なら予算内で新規の正規試行を作る。
@@ -89,7 +99,7 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 
 ## 10. 共通ランタイム・独自実装・モデル別更新の受入試験
 
-対象はRFC-0002の実行契約と運用者責任、RFC-0007のMODEL_RULE_UPDATE、RFC-0012の個別責任である。以下は実装時の合格条件であり、表を設けたことを実行済みの証拠にしない。
+対象はRFC-0002の実行契約と運用者責任、RFC-0007のMODEL_RULE_UPDATE、RFC-0012の個別責任である。以下は実装時の合格条件であり、表を設けたことを実行済みの証拠にしない。MODEL_RULE_UPDATE固有の試験はMainnet初回公開前の必須条件から除外し、具体的な修正案件に対応する実装の発効前に行う。
 
 ### 10.1 短時間の必須境界
 
@@ -171,7 +181,7 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 | 13 | audit meshの追加当番：`palw_mesh_v1.rs`、`palw_mesh_fold_v1.rs`、`palw_panel/mesh.rs` | 専用当番・新規拘束・旧報酬sweepを`REMOVE` | 自由参加の監視、正規Court、客観的違反の立証報酬を`KEEP` |
 | 14 | Capped onboarding：旧model registry、`palw_onboarding_fold_v1.rs` | 試験採掘・追加席・準採用を作る経路を`REMOVE` | 登録artifactの技術互換検査とMAD2決定recordを`KEEP` |
 | 15 | interactive paid rounds V3：`palw_claim_interactive_v3.rs`、`palw_claim_challenge_fold_v2.rs`、SDK `claim_paid_v2.rs` | StageMessage/FundRound/LockRound/RoundReceiptと新規対話Finalを`REMOVE` | 旧enrollment・lock・原資・refundの完結を`HISTORY`。共有署名検査を`MOVE_SHARED` |
-| 16 | trap-or-nullと専用bounty：`palw_paid_claim_trap_v1.rs`、`palw_paid_claim_trap_fold_v1.rs` | 新規trap登録・deposit・抽選条件・専用報酬を`REMOVE` | 既受理deposit・held feeを元契約で清算。通常の不正反証・49/51回収を`KEEP` |
+| 16 | trap-or-nullと専用bounty：`palw_paid_claim_trap_v1.rs`、`palw_paid_claim_trap_fold_v1.rs` | 新規trap登録・deposit・抽選条件・専用報酬を`REMOVE` | 既受理deposit・held feeを元契約で清算。通常の不正反証・40/60回収を`KEEP` |
 | 17 | SWC1/CAD1等の追加抽選 | 新規の別consumer・追加credit・再当選を`REMOVE` | 共通仕事identity、一回会計、使用中の算術・符号化部品を保全 |
 | 18 | WorkBeacon・opt-in・seal-reveal：`palw_beacon_source_*`、`palw_claim_challenge_fold_v2.rs` | 新規の代替乱数source・専用役務・workerを`REMOVE` | 現行TB1・VSS・ML-KEM・公開復元を`KEEP`。旧releaseと資金義務は`HISTORY` |
 | 19 | MAS1全PASS自動採用：`palw_mas1.rs`、remote `tb1_exposure/qf1.rs` | 全PASSによる採用と常時不成立の旧NewMining入口を`REMOVE` | 現行技術互換・MAD2採否を`KEEP`。旧停止証明の型・domainは用途分離 |
@@ -245,7 +255,7 @@ GC2証明書に全TRACE・全モデル重みを添付させることを正常経
 監視者の直接取得、相手と対話しない自己完結した局所反証、Nodeの決定論的局所裁定を維持する。
 資料不足時の有界な公開要求と、公開資料Open/Part/Finishは、旧二者対話とは別機能として`KEEP`に分類する。
 独立した分割反証の保護容量を通常資料要求から隔離し、先着要求で元の反証権を失わせない。
-Court判定・個別実回収・49%立証報酬/51%burn・二重回収拒否を削除前後で照合する。
+Court判定・個別実回収・40%立証報酬/60%burn・二重回収拒否を削除前後で照合する。
 
 共通モデル資材はartifact root等の正規identityで共有し、参照中の別Claimがある間は削除しない。
 Claim固有TRACEは元Originalのcommitment、保持義務、期限、責任主体と結合する。
@@ -418,7 +428,7 @@ Header型、Borsh、binary serde、WRPC、P2P/RPC、独自import reader、native
 5. 正規経路から資料を取得し、攻撃fixtureの正解や秘密鍵を使わず完全再計算する。
 6. opening・局所反証を提出し、元Panelの同意なしでCourtが受理する。
 7. Miner・G14それぞれの元義務を判定し、実Bond残額を減らす。
-8. 発見報酬49%、burn51%、責任解除、未成熟原資の処分を全会計で確認する。
+8. 新版の発見報酬40%、burn60%、責任解除、未成熟原資の処分を全会計で確認する。最小単位で2と3に分割回収した場合、報酬増分は0と2、累計burnは3となる。発効境界前後の各100単位で旧版49/51・新版40/60を照合し、再編・再適用・IBDで支払総額と残余が一致すること。
 
 資料隠蔽・改変・一部欠落は別branchまたは別実行で試し、計算不正と供給義務違反を区別する。ROLE世代交代後の後参加検証者も含める。
 
@@ -437,7 +447,7 @@ Header型、Borsh、binary serde、WRPC、P2P/RPC、独自import reader、native
 | CT09 | 反証検閲・想定超過負荷 | 保証外を明示、未認証creditの解禁なし |
 | CT10 | 同じ不正を別立証者が再提出 | 二重回収・報酬の盗用なし |
 | CT11 | 正常受賞の完全成熟 | 診断フラグだけでなく実UTXOを一回支出 |
-| CT12 | 攻撃者への49%還流 | 純損失0.51Sのケースを経済評価へ反映 |
+| CT12 | 攻撃者への40%還流 | 純損失0.60Sのケースを経済評価へ反映 |
 | CT13 | Court中の別正常Claim | 正常採掘・認証・受賞を継続 |
 | CT14 | 回収/解放途中のcrash | 原子的復元と会計保存 |
 | CT15 | reorg、cold restore、pruned IBD | lot、receipt、権利、選択親、state root一致 |
@@ -515,7 +525,7 @@ VirtualState と GC2 sidecar は UTXO/PALW/EVM と同じ DB batch へ stage し�
 
 P2は明示採用した新規隔離manifestのversion=2、外部magic `MSKGC202`、全体ID domain `MISAKA/PALW/GC2/isolated-protocol-profile/v2` に限る。元のmanifest数量・上限・期限とdealer限定profile IDの導出を維持する。P1用の版1manifest・登録・未終端義務は元のbytesと署名で完結する。P2登録と元本・資源予約にはRFC-0011のP2規則を用いる。公開網の発効点や既存DBの移行時点はこの隔離契約から導出しない。
 
-For a P2 close, retain the original registration, native accepted enrollment locators, complete booked common pool, combined native stock/service and separate G14 and Gate C lot indices. Replay two valid threshold subsets with overlap through selected acceptance. Observe one stable work credit, the union of actual signers, signed position multiplicity and selected receipt identities. A timely public computational ruling must debit only those proven positions. Compare the cumulative 49 percent amount, burn, untouched bystanders, recovered source and restored journal across disconnect and restart. A late filing, forged vote, unfinished upload, or gossip-only subset supplies no such debit.
+For a P2 close, retain the original registration, native accepted enrollment locators, complete booked common pool, combined native stock/service and separate G14 and Gate C lot indices. Replay two valid threshold subsets with overlap through selected acceptance. Observe one stable work credit, the union of actual signers, signed position multiplicity and selected receipt identities. A timely public computational ruling must debit only those proven positions. Compare the cumulative amount at the original contract rate, burn, untouched bystanders, recovered source and restored journal across disconnect and restart. A late filing, forged vote, unfinished upload, or gossip-only subset supplies no such debit.
 
 An independent P2 replay worker uses the ordinary node option `--palw-tb1-custody-dir=<directory>`. In that directory, `gc2-panel-worker.json` contains `version` (2), `genesis`, `profile`, `panel`, `workerSeed`, and `model`. Supply the enrolled P2 panel ID and the real HEX64 TIR artifact path. For a continuous worker, substitute `workerActor` for `panel` using the public `workerActor` reported by P2 enrollment inspection. This selects the same enrolled signing identity across new registration IDs. Supply exactly one selector. The identities use the standard full-width hexadecimal encoding. The worker seed is the enrolled ML-DSA-87 signing seed in an owner-only regular file (raw 32 bytes or 64 hex digits). Relative paths resolve from the worker directory. Keep the seed and its sibling `gc2-positive-*.intent` and `.vote` files together on durable storage across restart and branch changes. Moving or cloning a seed into a different independent journal breaks the operator's non-equivocation guarantee.
 
@@ -601,7 +611,7 @@ DAA、blue、選択親辺数、壁時計を相互代用しない。採択済みp
 | GC2 | 共通Panelの両役務、同一ClaimのG14除外、定足数、資料、Bond、証明書、creditとfrontierの接続を確認する |
 | ROLE/TB1 | 既存Court予約を保ったまま、通常の後継ROLE計画・署名・release・certificate・発効が完結する |
 | 待機・期限 | 人数・資金・容量不足、資料欠落、期限不足で新規受付を保留し、既存義務を壊さず再開又は正規終端する |
-| 反証・回収 | G12の同一共謀Claimで第三者再実行、直接/分割証拠、両責任への実回収、49/51配分、二重回収拒否を確認する |
+| 反証・回収 | G12の同一共謀Claimで第三者再実行、直接/分割証拠、両責任への実回収、40/60配分、二重回収拒否を確認する |
 | 原資と返金 | 受賞原資、reservations、返金、未払い報酬、未消費権利が増殖・消失せず元契約どおり完結する |
 | 資料 | 共有資材、Claim別TRACE、公開要求、Court資料、保持・解放の上限と参照を確認する |
 | 障害と復旧 | 再起動、異常終了、遅延、分断・再合流、reorg、pruned/archival IBDから同じ状態を再現する |
@@ -698,7 +708,7 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 -  [palw_security_certification_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_v1.rs)、[palw_security_certification_fold_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_fold_v1.rs)。旧Gate Cの抽選・承認・責任・公開待ち・取消し。
 -  [palw_fork_choice.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_fork_choice.rs)。frontier、safe weight、live total、hashの現行比較。
 -  [split_cases.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs)、[split_filing.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/split_filing.rs)。累積used、active、断片費、完成時裁定。
--  [bmr1/qf1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/bmr1/qf1.rs)。責任予約、回収、累積49%、解除索引。
+-  [bmr1/qf1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/bmr1/qf1.rs)。責任予約、回収、元契約の累積配分、解除索引。
 -  [RFC-0004](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0004-fow1-execution-and-ticket.md)、[RFC-0013](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0013-model-work-accounting.md)、[PRINCIPLES.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/PRINCIPLES.md)。仕事・費用の区別、MWA1のPROPOSED状態、共通runtime方針。
 -  [common_role.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/common_role.rs)、[tb1_exposure.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/misaka/palw/remote/src/tb1_exposure.rs)。候補・曝露journal。
 -  [eth_rpc.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/kaspad/src/eth_rpc.rs)、[PLANS.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/PLANS.md)。確定表示と既存作業記録。PLANS記載を本RFCでの再実行結果とは扱わない。
@@ -776,6 +786,76 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 `21,600 / 600 = 36` は平均流入を仮定した参考であり最大在庫ではない。旧P2の約180 MB/pool、640 MiB stock、試験用service間隔を、新Minimalの必要保持量・採択上限・実効帯域へ自動代入しない。新しい計数でも上限に収まる証跡がなければ、容量問題の解消は未確認とする。
 
 <a id="600秒の開始周期と累積義務の公開前判定"></a>
+
+<a id="palw-liveness"></a>
+### PALWの自律運転と障害時の継続（P0・Mainnet初回公開の必須7項目）
+
+[権限境界](0001-principles-and-governance.md#palw-independence)を全試験に適用する。既存の活性・並列化試験と同じ入力と証跡を共有してよい。各行で通常経路、障害発生中の進行または正規保留、復帰後の終端を確認する。
+
+| 必須項目 | Mainnet相当の受入条件 |
+|---|---|
+| 1 [TB1非常復旧](0006-tb1-randomness-and-release.md#tb1-continuity) | 初回権使用後に通常開始担当が停止しても、事前認証された唯一の後継を期限内に一度起動する。相反、失効、定足数不足、再編で二重起動・再抽選がない。 |
+| 2 [G14予備担当](0008-g14-panel-and-verification.md#g14-reserve) | 正常時は正規1席、無応答時は固定順位で引き継ぐ。区間境界の同時応答、遅着、検閲、選択的棄権、資料不供給、不一致、全席停止を試す。原期限、反証優先、一回承認を照合する。 |
+| 3 [工程別資源解放](0015-dag-blocks-and-settlement.md#stage-resources) | 満杯時も既受理分を処理し、解放可能分だけ一回返す。未決事件・担保・件数上限の保持と独立案件の進行を照合する。 |
+| 4 [Finalの冗長搬送](0009-court-and-claim-final.md#final-relay) | 署名前後の停止、複数中継、期限切れ、同時反証、枝変更を試し、契約ごとの可否と同一ClaimのFinal・費用・責任の一回性を4台で確認する。 |
+| 5 [期限内実行判定](0014-exec-schedule-and-capacity.md#deadline-admission) | 期限直前・一致・直後、BlueとDAAの乖離、通信遅延、最大入力、予備切替を含め、実行不能な新規受付を事前に検出する。 |
+| 6 [TB1・PANEL・G14非同期化](#parallel-acceptance) | 低速・切断先があっても健全な宛先と別の役務が進み、合意結果・総送信予算・ノード負荷の全基準を満たす。 |
+| 7 [初回専用枠の公開発効](0012-bonds-budgets-and-slashing.md#first-lead) | 発効版の実際の設定で境界前後、同時配賦、片側不足、通常2件目、期替わり、既存予約移行を検証する。無効設定での試算だけでは未達とする。 |
+
+**共通のBFT停止試験。** ①genesisから委員サービス未起動、②追加済みモデルの稼働中に全委員サービス停止、③委員世代と報酬planの期限経過を検証する。独立したTB1・Panel・Courtの参加条件を満たし、委員の鍵・RPC・新票なしで通常の有償Job、Claim、完全再実行、Final、自然受賞、成熟、決済、後続Jobと障害復旧を追う。新規決議の不成立、既存停止の継続、権限外の解除・廃止・資産操作・規則変更・復旧票の拒否、未設定5%の有限精算を確認する。再起動・再編・IBD後に同じ選択点で4台のroot、予約と支払を照合する。
+
+<a id="autonomy-gates"></a>
+### 自律運転の必須3条件（P0・Mainnet初回公開を制約・未発効）
+
+上記7項目の1・5・6・7を具体化する。3条件を**すべて**満たすまでMainnet初回公開を保留する。既存の受入条件も維持する。
+
+| 条件 | 故障・境界試験 | 合格判定 |
+|---|---|---|
+| [受理起点の日程](0006-tb1-randomness-and-release.md#receipt-calendar) | 保全済みの公開履歴を再生し、進行比率の変動、Blue飛越、DAA据置・急進、受理子遅延、競合を隔離試験でも再現 | 全ノードの開始位置・拒否理由が一致。処理可能な範囲で第6世代までの無人交代、第6世代のEXEC・PANEL実受理と第7世代の準備開始を確認し、外枠超過時に別の日程へ署名しない |
+| [停止・期限切れ後の復旧](0006-tb1-randomness-and-release.md#expired-handover) | 初回権使用後の送信前後で停止、通常開始期限超過、復旧下限・上限、重複中継、再編、全認証失効、定足数・資料欠落 | 有効な事前認証があれば同じ後継だけが一度起動。不成立時は新規分のみ保留し、既存義務を保全。相反署名、再抽選、初回権の再発行ゼロ |
+| [Job一括審査](0014-exec-schedule-and-capacity.md#job-admission)と[予約](0012-bonds-budgets-and-slashing.md#atomic-job-reservation) | 資源ごとの単独不足、同時Jobの同一入力・容量競合、署名直前の親交代、不明送信、部分書込、再起動・再編・IBD | 不成立分の部分予約と二重使用ゼロ。予約・移管・解放・残債・rootが一致。独立Jobの進行、資源回復後の自動再判定を確認 |
+
+同一ソース・同一規則の配布候補を使い、実台帳を保全して隔離した更新試験と、Testnet12の正規手順による移行・運転を分けて記録する。署名鍵、資金、送信先は試験網ごとに分離する。意図的な障害注入は隔離限定。モデルBFT全席停止下で既認可モデルの復旧から有償Job、Claim、選出G14の完全再実行・承認、同じClaimの4台Final一致までを追う。手作業、診断専用値、異なる会期の部分成功を一連の無人合格に含めない。
+
+合意変更は旧契約の履歴再生、署名・原期限、資産保護、互換性、資源上限、全ノードの規則ID一致を確認した後、新しい版と将来のFenceで新規契約に限り導入する。旧契約への遡及、既存Fenceの移動、未採択の定数の有効化を禁止する。
+
+<a id="parallel-acceptance"></a>
+### 独立処理の並列化と負荷の受入試験（P0・Mainnet初回必須）
+
+[共通規則](0001-principles-and-governance.md#bounded-parallelism)を次の通常経路で検証する。各行で遅延のある仕事と独立した対照を同時に投入し、対照の進行と遅延解消後の正規復帰を追う。
+
+| 対象 | 障害条件と合格条件 |
+|---|---|
+| TB1・PANEL・P2P | 低速な資料配信と到達不能な送信先があっても、独立したVSS交換、後継準備、健全な宛先への配送が原期限に間に合う。 |
+| 採掘・G14・Court | あるモデルの上限到達、重い再実行、資料欠落、係争が他の適格なJob・Claimの進行を止めない。各Claimの選出席と検証内容を維持する。 |
+| 成熟・決済・BFT | 未成熟債務や未成立の決議を保留したまま、独立した支払と別案件の検査を進める。正規の決済・決議順を守る。 |
+| 市場・署名検証 | 特定市場への集中時も他市場とPALWが進み、競合資金、取消、価格時間順位、発行予算の結果が逐次参照と一致する。 |
+| DB・同期・復元 | 低速I/O、同期、再起動、再編、Pruned IBDで、同じ選択点の4台の状態root、予約、義務、決済が一致する。署名履歴は各保管先で重複と欠落を検査する。 |
+
+同一の標準機材、資源上限、入力、障害時刻、観測時間で変更前後を反復比較する。試験前に負荷、反復数、計測誤差の許容幅を固定する。通常時と混雑時の双方でCPU時間・ピーク使用率、ピークRSS、送受信量、DB読書き量、接続数、待ち行列を測る。未処理分の消化までの総消費と完了件数当たりの消費も比較する。
+
+合格には既存上限の遵守、計測誤差を超えるノード負荷増加の解消、独立処理の待機短縮、PALW処理量とp95・p99遅延の非劣化、追加の期限逸失ゼロを要する。投入数、拒否数、完了数、残件と最長待機を記録し、受付削減や未処理の持越しによる見かけの改善を除外する。並列度1と上限時、応答順を変えた場合にも同一の合意入力から同じ結果を得ること。
+
+### Mainnet初回の活性と自律復旧（P0・6項目・未発効）
+
+Mainnet相当の規則で次の6項目を検証する。既受理の配賦、原期限、署名、定足数、反証・成熟条件は変更しない。隔離短窓だけの成功は公開合格に数えない。
+
+| 対象 | 合格条件 |
+|---|---|
+| [初回資本配賦](0012-bonds-budgets-and-slashing.md#first-lead) | 初回配賦の発効と同じ状態遷移で、通常の累積がゼロでも両枠が揃えば初回1件を予約する。同時発効、順序同点、片側不足、部分成立で全ノードの配分と不足理由が一致する。 |
+| 採掘枠の累積 | 初回予約から要求予約への振替、通常枠での初回受付、2件目、競合、失効、期替わり、再編で両資源の予算超過・二重計上・初回権の再取得がない。総発行上限と適用される累積発行上限を照合する。 |
+| [TB1世代交代](0006-tb1-randomness-and-release.md) | [無人継続規則](0006-tb1-randomness-and-release.md#continuous-handover)に従い第6世代まで実動し、第7世代の準備開始を確認する。条件充足時の引継ぎ空白がなく、欠員時に未認証の後継を開始しない。 |
+| Claim上限 | 件数・役務・保管の各上限を個別に飽和させ、独立要求の継続と対象枠の正規解放後の再開を確認する。 |
+| [報酬成熟・資金拘束](0015-dag-blocks-and-settlement.md#job-pipeline) | 前件の成熟を待つ間に独立原資の後続Jobが開始し、依存する支出は保留される。各件のFinalから決済まで追跡する。 |
+| 低活動時の進行 | 少数起動、流入停止、役務離脱・復帰で不足理由と再開条件が一致し、条件回復後に手動の台帳変更なしで再開する。 |
+
+各試験で再起動・再編・IBD後の4台の予約、残高、未決義務、終端、状態rootを照合する。各待機の開始、阻害条件、条件充足、処理再開を記録し、合意上必要な待機時間と条件充足後の処理遅延を分けて報告する。
+
+#### TB1無人継続の実証条件
+
+同一の初期設定・同一系譜で第4→5、第5→6の両交代を通し、第6世代のEXEC・PANEL実受理と第7世代の準備開始を確認する。第5世代以降の割当別設定や支払取引の事前作成、途中の手動署名、資金追加、設定変更、手動再送を含む会期は無人合格に数えない。初代以外の候補が実際に選出され自動起動した証跡を求める。未観測時は選出を操作せず追跡を続ける。
+
+各世代で使用可能額、予約額・件数・最古年齢、実支出、釣銭、残余委任額、資料保持量、前任認証と開始位置を照合する。未採用候補、支払いだけが残る再編、通信断、再起動、IBD、委任失効を別途再現する。反復試験で解放可能な予約の残存ゼロ、未解決予約の上限遵守、必要原資の自動補充、重複支出・二重起動ゼロを確認する。有限の実証に加え、世代数を変えた再生で固定長配列や委任の打切りへの依存を検査する。
 
 ### 連続するJobの推論開始と累積義務の公開前判定
 
@@ -857,7 +937,7 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 
 | ID | 試験 | 合格条件 |
 | --- | --- | --- |
-| G14 | MOE3売買BurnによるMEV抑止 | [RFC-0016の損益検算](0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)に従い、採択候補と同じ整数会計で利益上限と必要率を算出する。対象範囲の各利益機会について、登録者分等の還流とその他費用を反映したBurn前純利益を実効Burn負担が厳密に上回り、Burn後に正のMEVが残らないこと。Burn前から非正のケースはBurn後も非正であること。通常売買の対照、損益分岐の等号と前後、同一台帳での曲線・残高・reserve・Burn累計も照合する。 |
+| G14 | MOE3売買BurnによるMEV抑止 | [RFC-0016の損益検算](0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)に従い、採択候補の整数会計で同条件の正常参加と操作を対にして比較する。登録者還流・費用を含む純利益差 ΔΠ と両経路の実効Burn負担差 ΔB を求める。Burn控除前の追加利益（ΔΠ＋ΔB）が正なら ΔΠ＜0、その他は ΔΠ≦0 を要求する。通常保有の利益は許容する。二重発行・二重決済は無条件に不合格とする。通常売買の対照、損益分岐の等号と前後、同一台帳での曲線・残高・reserve・Burn累計も照合する。 |
 | G15 | PALWの障害隔離・安全な継続と再開 | [RFC-0015の回復規則](0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)に従い、下表の条件を隔離4ノードで確認する。健全な経路の仕事と通常送金は安全条件を満たす範囲で継続し、保全停止が必要な経路は原因除去後に承認済み手続きで再開する。停止中と再開後の選択枝、safe/settled frontier、PALW・UTXO commitment、元期限・未決Bondを照合する。 |
 
 ### G15の障害別判定
@@ -874,7 +954,7 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 
 各ケースで、健全な対照の通常送金、Jobと認証の進捗、停止理由・開始点・再開点、再開に必要な時間とDAAを記録する。全モデル停止を含む確定保留のケースでは、通常の検証試験で競合支払いの片方だけが確定し、再起動・reorg後も二重消費が発生しないことを確認する。
 
-事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース49%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
+事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース40%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
 
 
 <a id="palw-exec-tx-market-acceptance"></a>
@@ -892,7 +972,7 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 | TX-03 | 固定した発行時点の前後と経済成熟の境界、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
 | TX-04 | TX-01と同一設定、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの後続Jobへの移行を確認し、実推論開始間隔を別途記録。認証weight/depth/frontierはTX数で増加しない |
 | TX-05 | 正常時、Final不足、SCHEDULE停止、全モデル停止、partition/再合流と復旧 | 正常時はPALW/EXEC主体。Heartbeat/BASEは最小限の復旧・時計用途で、無推論高BPS/weight/報酬/成熟を作らない。正規回復後は通常運転へ戻る |
-| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、burn・creator fee・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
+| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、5% burn・登録者手数料ゼロ・旧契約の支払保全・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
 | TX-07 | 暫定入金/売却益/報酬からの送金・bridge・API/モデル利用、出金競合・再送・crash | 暫定資産の外部流出0、保護済み同一要求の外部履行1回、未成熟採掘報酬支出なし。深いreorg/SafetyFaultで確定保留・既払いjournal維持 |
 | TX-08 | 長期未確定、最大suffix・候補枝・連鎖取引、RAM/disk/IO上限、restart/reorg/archival/pruned IBD | 有界保存・再生・RAM、超過前の受付制御、既存Court/TB1とPALW保護、全差分再生・root・会計・外部一回性一致 |
 
@@ -909,7 +989,8 @@ Testnet12 の公開前必須試験とする。TX-01〜08 と同じ通常経路�
 | 指標 | 計測区間と合格条件 |
 | --- | --- |
 | 正常時のブロック生成 | 実際の PALW Final の有限な EXEC_TX 生成権を使用する。選択履歴と消費記録に合致する PALW・EXEC_TX の生成間隔の最大値が **10秒以内**。事前固定した窓の先頭・末尾の停止も計上する。Heartbeat・BASE は停止防止・復旧専用。SLICE、未承認候補、競合枝、時計前進で間隔を埋めない |
-| POSITION 暫定購入・暫定売却 | 各注文の最初の通常送信から同じ取引の選択枝受付と本人の保有量・実準備金の約定差分が4ノードで一致するまで、購入・売却それぞれの最大値が **10秒以内**。未約定、単なる受信、後の再送からの計時を成功にしない。暫定成立は取消可能 |
+| POSITION 上場・連続市場（次版限定） | [RFC-0016 §11](0016-position-market-and-rewards.md#batch-auction)の全40回で各900,000 ms境界と36,000,000 ms切替の前後1 ms・境界上を試験する。最終回の残額解放、旧注文拒否、同一ブロック取消優先、価格時間順、部分約定、空板、停止、複数市場の時差、切替を跨ぐ再編・再起動・IBDで4台の価格、数量、予約、手数料、準備金、順位、rootを照合する。受付・収録・約定・決済を別計測し、板寄せに10秒約定条件を適用しない。 |
+| POSITION 暫定購入・暫定売却（旧逐次AMM版限定） | 各注文の最初の通常送信から同じ取引の選択枝受付と本人の保有量・実準備金の約定差分が4ノードで一致するまで、購入・売却それぞれの最大値が **10秒以内**。未約定、単なる受信、後の再送からの計時を成功にしない。暫定成立は取消可能 |
 | 安全なLMC出金 | 決済済みで利用可能な専用原資からの最初の出金要求から、原資と要求の双方が同じ保護履歴に入り、確認Work/depth・Court・全holdと一回性を満たし、受取先の正しい額の新規出力1件を4台で確認する。12月13日の改訂で出金の所要時間に合否上限を設けない。保護待ちを含む時間は参考値として記録する。隔離受領証だけでは未達。危険時は支払いを保留し、時間目標のために保護を省略しない |
 | 同時負荷 | 複数の採択済みモデルが実際に同時稼働し Court と GC2 が共有枠を競合する正常負荷区間も計時する。元のTB1・Court・GC2等の予約、Mass・検証量、元期限の遵守を照合する |
 | 障害と復旧 | reorg、同一原資の競合支出・再送、生成権枯渇と再供給を別々に発生させる。旧枝由来の支払い0、同一原資の有効支出は最大1件、資産流出・二重出金・既存契約の期限違反は全区間で0件。既払いと矛盾する深い再編では保全停止する。枯渇時の架空の権利再発行を禁止し、正規供給後の復帰時間を記録する |
@@ -943,3 +1024,133 @@ Minimal契約では選出の元集合、各役務の抽選、割当、実際の�
 同じ周期に複数leaseを投入し、他の所有者、未割当Job、支払完了済みのJobが通常Minerの処理順を占有しないことを調べる。全lease合計の件数と各leaseの内訳を同じ選択先端で確認する。2・4・8・16・32件の各規模について、契約上限を超える場合、既存利用分を引くと不足する場合、件数上は収まる場合を区別し、後者でもMass、検証量、原期限を照合する。
 
 受賞報告の保存時点までのMinerのイベント列を元ファイルの長さ・連番・SHA-256で照合する。停止時に追記分を含めても、同じMinerと起動時計、別々のEXEC、各予約の最初の推論開始と実測間隔が一致することを確認する。計測の成功から受賞・報酬拘束・独立性を推定しない。
+
+<a id="tb1-recovery-tests"></a>
+## TB1の世代交代・自律復旧・署名済み取引の受入試験（2026-12-20 構造採択・公開未発効）
+
+**DESIGN_ACCEPTED_NOT_ACTIVATED**。[RFC-0006 §9.2–9.3](0006-tb1-randomness-and-release.md#tb1-generation-clock)と[RFC-0019 §5.1](0019-clients-rpc-and-diagnostics.md#signed-action-recovery)を対象とする。試験前に契約版、時計、定足数、探索上限、容量・費用、再送条件、期待する停止理由を固定する。
+
+| 試験 | 合格条件 |
+|---|---|
+| 時計のずれ | DAA据置、Blue位置の飛び越し、同一先端での仮想親変更、合流、専用枠競合、各期限の直前・一致・直後を再生する。端末時計や到着順を変えても同じ認証状態から同じ日程または同じ不成立理由を得る |
+| 世代交代 | 初代から第6世代まで起点を途中で選び直さず、ROLE選出、鍵登録、前任認証、開始、EXEC・PANELの実受理を追う。前任満了と後継開始が同時でも二重起動しない。定足数不足、遅延、予約不足では該当する新規受付を停止する |
+| 初回復旧と再起動 | 通常初回、旧計画失効、復旧と通常後継の競合、復旧権の再使用、全台再起動、pruned IBDを区別する。二重適用、再抽選、曝露済み材料の再使用がなく、欠落時は該当役務を停止する |
+| 取引の障害注入 | 署名意図保存直後、署名直後、送信記録保存直後、引渡し後の応答消失、部分収録、受理後の再編を再現する。同じIDで署名が異なる場合も検出し、旧経路との並行送信、二重支出・発行・決済、再起動による予算復活を認めない |
+| 公開Testnet12 | 4台で同じ選択点、世代、割当、用途別の受理位置、予約残高、状態rootを照合する。同じ有償JobとClaimについて推論、G14の完全再実行と承認、資料供給・異議期間・Courtの条件、Finalまでを記録する。自然受賞、成熟、決済、後継Jobは個別に判定する |
+
+履歴反復は開始位置ごとの不成立理由を比較する試算に限る。[配賦とTB1候補の観測記録](../evidence/palw/testnet12-fence-30835-rc1/smol-assignment-tb1-744.json)の値を既定定数にしない。未署名照会、Heartbeat進行、ローカル再生を公開実証に数えない。
+
+**公開Testnet12の初回公開（2026-12-25 改訂）。** 公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。 [S6](../maintenance/testnet12-final-sessions.md#first-public-final)で選択枝と元契約を照合し、その場で記録する。後続Jobや受賞・決済は公開後に検証する。Mainnetおよび個別機能の発効条件は維持する。
+
+**初回Finalの検証順。** [初回有償Jobの独立進行と再検証](#first-job-final)に従い、隔離開発では、上場直後にRFC-0012 §3.5の専用額を確認し、正規の役務・資金・検証容量を確保できる最初の受付窓で1件目を優先する。通常配賦への振替、2件目の受理、後継世代への移行を初回Finalの追加条件にしない。共同Ready、受付時の署名・原期限、選出席の完全再実行、資料供給、異議およびCourtの条件は維持する。役務専用の収録位置と競合したときはその位置を保護し、契約内で次の適格な位置を使う。
+
+同一ClaimのEXEC・Original・PANEL・G14・Finalを追跡し、最後の取引群を受理した選択子で証跡を保存する。収録だけでは合格としない。後続Jobが先に完了した場合はJobと世代を区別する。再編時には選択枝で再照合し、孤立した記録を現行のFinalに数えない。隔離の初回受理、継続運転、公開初回復旧の適格性、公開4台のFinalは独立判定とする。
+
+構造採択後も、公開条件の確定前に実履歴別の全シフト、実際の予約と競合を照合する。通常のHolder・remoteを通る隔離台帳で最低6世代の連続無人運転、全台再起動・再編・DB復元・IBD、資産保存と二重払い防止を検査する。署名条件と公開定数の採択、4席の自動設定・費用委任・資料保管、必須検査の完了までは一回限りの公開初回復旧を署名しない。独立Fenceは正規selected DAA＋100を原則として計画し、事前に定数として固定しない。合意変更は隔離試験、旧履歴再生、DB復元、資産保護とTestnet実証を経て、採択した版付きFenceから新規対象に限定する。既存の署名・原期限・未決義務は元契約で処理する。合意結果を変えないローカル記録・診断の変更は別に検証する。
+
+<a id="reward-allocation-tests"></a>
+## 低活動時の決済と初回配賦の受入試験（Mainnet初回必須・未発効）
+
+[RFC-0015](0015-dag-blocks-and-settlement.md#low-activity-settlement)と[RFC-0012](0012-bonds-budgets-and-slashing.md#initial-allocation)の試験を旧二時計・新契約・利用者エスクローの適用範囲ごとに分ける。
+
+| 条件 | 合格条件 |
+|---|---|
+| 最後の受賞後にHeartbeatだけが進む | 成熟・支払いなし。探索途中と認証不足を区別し、無関係な解除可能分を滞留させない。旧時計に新規Finalを加算しない。 |
+| 残り1件の適格認証を独立原資の後続Jobで補う | 発注直後の停止・送信応答消失でも支出は一回。認証後もfrontier直前・係争中は拘束し、全条件成立後に一回だけ決済する。 |
+| 旧版の生成経路廃止、役務離脱、予算枯渇 | 不足理由と再開条件を照合し、自動増額・無限発注・別版流用なし。未解消の債務は未決と報告する。 |
+| 初回境界の直前・当該位置・直後 | T12の7モデルについて認可・原資種別・重み・拘束額・受付可否を比較する。単独配賦、複数同時、部分成立、第三者の先行、保留配賦の置換を試す。 |
+| 期首と整数境界 | 累積0、重み比3対1、累積11、拘束各1なら残量は期首に両方0、累積11で7と1。後者の要求2は累積12で初めて枠を満たす。ゼロ重み、上限超過、旧予約、エスクローを別々に検査する。 |
+| 受賞・配賦・成熟・出力をまたぐ再編、再起動、Pruned IBD | 同一選択位置で4台の状態root、時計、期別予約、成熟証跡、支払先・額、支出済み入力を照合する。旧枝の発注を再送する前に元取引を確認する。 |
+
+通常workerの変更と合意変更を分ける。合意変更は原契約互換、資産保存、公開Testnetでの実証と採択を経て対象版のFenceで有効化する。隔離試験の成功を公開完了に含めない。
+
+## Mainnet初回公開条件（2026-12-20）
+
+[初回公開計画](../maintenance/mainnet-initial-1220.md)の5項目を必須とする。初回配賦保護、最後の有償Job以後も独立原資と正規認証で再開できる報酬成熟・拘束回復、通常Account／EVMのFalcon-padded-512固定、上場時15分×40回のオークションと10合意時間後の連続注文板、確定・成熟Burnに連動するMDC-24を対象とする。MDC-24の数値・経済条件は実装候補固定までに採択する。未採択値を公開profileに入れない。
+
+既存債務は引継ぎ対象を明示する。旧認証が作れない引継ぎ債務は版付き移行の実証が必須。Testnet固有債務は別台帳で追跡する。RFC-0018の信頼起点認証、Pruned／Archival同期、旧DB復元、再編一致を同じ候補で試験する。MODEL_RULE_UPDATEとGenesisから全Workを再実行する同期は将来候補。設計採択、実装、公開Testnetの4台実証、Mainnet発効を別判定とする。
+
+上場時と連続売買の両段階で[RFC-0016 §11.6](../rfc/0016-position-market-and-rewards.md#batch-performance)の8項目すべてを初回必須とする。同一機材・入力で事前基準を満たし、4台の復元一致を実証するまで発効しない。
+
+<a id="palw-network-parity"></a>
+### Devnet・Testnet・MainnetのPALW共通化と同値検査（P0・Mainnet初回必須）
+
+[設計原則](../PRINCIPLES.md#palw-network-parity)に基づき、以下の7項目を全て要求する。[自律運転の7項目](#palw-liveness)も引き続き適用する。ここで定めるのは受入条件であり、共通経路の実装完了、3網の同値実証、公開発効はいずれも未確認。
+
+| 必須項目 | 合格に必要な確認 |
+|---|---|
+| 1. PALW合意処理を共通化 | 3網でTB1、Job、Ticket、Claim、G14、Court、Final、受賞・決済、再編・復元が同じ契約別の処理を通る。通常workerから合意受付、保存、再読込まで呼出先を照合する。 |
+| 2. Devnet専用の業務ロジックを廃止 | 隔離用の準備、負荷生成、時計、観測を業務処理から分離する。試験専用の受付、強制当選、代行署名、直接の台帳更新を通さない。旧契約を再生する処理は保つ。 |
+| 3. 同一配布バイナリを起動設定で切替 | [網固有の設定](0001-principles-and-governance.md#network-profile)で3網を選択する。同一配布対象内の実行物のSHA256一致、異なる網の設定混入の拒否、Fence前後の契約選択を確認する。 |
+| 4. 公開履歴の進行を隔離Devnetで再現 | 下記の公開区間と隔離区間を選択親子ごとに照合する。Blueが毎辺1ずつ進む試験だけでは合格にしない。 |
+| 5. 新規TB1の固定Blue依存を解消 | [実受理起点の新規版](0006-tb1-randomness-and-release.md#tb1-progress)で初回と後継の双方を検査する。T12のG1-316は採択済み・未発効の固有規則として別に検査する。 |
+| 6. 公開版と同じ予約・収録処理で隔離検証 | [共通の処理](0014-exec-schedule-and-capacity.md#tb1-carrier-protection)で既存義務とROLEを保護し、同時需要、拒否、実収録、実受理と取消を追う。履歴上の空きの試算だけでは足りない。 |
+| 7. 網間の状態遷移・会計を照合 | 下記の同値検査で成功、保留、拒否、期限切れ、再編、再起動、Pruned・Archival同期後の差分と残義務を比較する。 |
+
+**進行の再現**　公開網の識別子、区間両端、選択親子列と入力のダイジェストを固定する。各辺のBlue増分、DAA増分、合意時刻の進み、合流と収録負荷を順に記録する。Blue飛越、DAA据置、複数辺の混雑を含む区間を用い、再編は観測した旧枝と新枝を区別する。隔離側は専用のgenesis・鍵・資金で、ブロックの生成と伝播、取引投入を通じて再現する。合意値の書換えを禁止する。実現した列を記録し、一致しなかった条件と未観測の条件を明記する。合成入力の回帰、公開履歴の読取再生、隔離実動の結果を分ける。
+
+**同値の判定**　比較前に契約版、発効段階、合意パラメータ、初期残高・義務、入力順と進行条件を揃え、各網固有の主体・取引・受理点の対応を定める。各網で署名と参照関係を原本で検証する。同一網の同一履歴ではID・状態rootも一致させる。網間では識別子や署名のバイト一致を求めず、対応する入力ごとに次を照合する。
+
+- 受理・保留・拒否の理由、担当の適格性、段階順、期限の判定、予約の所有者・残量、消費・解放回数、未決のCourt・資料保管義務。
+- [受賞と決済](0015-dag-blocks-and-settlement.md)に伴う所有者・資産別の残高差、支出入力と生成出力、担保、手数料、報酬拘束、発行、burn、POSITION配分、決済frontier。[復元](0018-storage-pruning-and-ibd.md)後も整数の最小単位で一致し、重複計上がないこと。
+
+網固有の乱数で自然当選や担当が異なる場合は、その条件ごとに同じ遷移を比較する。抽選結果を合わせる操作は禁止する。短窓と公開期間、異なる契約版などで前提が揃わない組は比較対象外の理由と未検証範囲を残し、同値合格に数えない。差異があれば最初に分岐した辺、入力、期待値と実測値を保存し、解消まで当該項目は不合格とする。
+
+**証跡と権限**　各項目に固定コミット、実行物と設定のダイジェスト、適用規則、[段階別保存点](#tb1-stage-recheck)、試験結果を結び付ける。本検査では未発効の公開規則を隔離環境で検証し、公開台帳の参照は読取専用とする。初回Final、連続交代、公開初回復旧の資格、公開4台の同一ClaimのFinalを別々に判定する。検査結果から公開署名・送信・配備の許可や発効を導かない。
+
+### 隔離試験の準備上限と有償受付の分離
+
+初回有償試験では、初回専用枠または有効な通常配賦を台帳で確認し、最初に適格となった受付窓を使う。継続交代の試験で用いる世代番号や配賦の発効予定を初回Jobの開始条件にしない。配賦が未発効なら実際の配賦起点、期幅、受理期、熟成期数と準備に必要な余裕から最早受付点を求め、役務窓と照合する。予定や候補だけで原資の確保を認めない。
+
+試験の実時間は親監視の最初の承認起点から累積し、同一枠内の再試行も含める。開始前に準備完了と最後の観測の両方を見積もり、停止処理の余裕を残す。予測が上限に達する場合、同条件の試行を繰り返す前に、準備処理の短縮、検査対象の分離、または別途承認する試験計画を選ぶ。進行が止まった場合の見積もりは不明とする。DAA到達だけでworker起動済みとせず、上限前の実起動記録を照合する。試験の時間切れは未実証として記録し、公開契約の原期限、役務権限、発効境界を動かさない。
+
+<a id="first-job-final"></a>
+## 初回有償Jobの独立進行と再検証（2026-12-25・P0・Mainnet初回必須）
+
+モデルの正規認可と所定の発効を経て、原資、担保、役務、検証容量が揃った最初の有償Jobを対象とする。初回の成功条件は同一Job・同一Claimの正規G14完全再実行、承認と選択枝上のFinal受理。後続Job、委員交代回数、自然受賞、成熟、決済を開始・完了の条件に加えない。これらの継続試験、未決義務の履行、公開反証・Courtはそれぞれの契約に従う。
+
+| 必須条件 | 実行規則と反証試験 |
+|---|---|
+| 1. 版付き実行設定を一元化 | network、genesis、ソースと実行物、manifest、合意設定・日程、時計起点、接続先、モデル、Job、権限・予算を承認前に固定する。起動後の補完、版の推測、混在を拒否する。 |
+| 2. 初回と通常の処理を共通化 | 実際の受付契約から初回復旧または通常の担当を解決し、同じJob生成・検査・監督・受理処理へ渡す。前任の有無と発効条件は契約別に照合する。 |
+| 3. workerを事前起動して検査 | 署名・送信の権限を持たない検査モードで実バイナリの読取、接続設定と各役務の入力処理を試す。受付後に決まる値は実値で再検査し、失敗時は稼働権限を渡さない。 |
+| 4. Jobごとに独立して進める | 単独で予約可能なJobは1件で完結する。別Jobの入力、nonce、見積、担当、署名、受理、交代を要求しない。後続の未使用原資を流用しない。 |
+| 5. 事前検査を前倒しする | 既知の不足は会期開始前、台帳依存項目は選択親で検出する。権限・原資・担保・共有要求数・検証・保管・搬送の予約を一括で確定する。一部だけ確保できたときは新規予約を取り消し、既存義務を維持する。 |
+| 6. 実受理で遷移する | Joint Ready、EXEC、Original、PANEL、G14、Finalの各依存を正規の受理記録で解決する。候補生成や収録だけで進めない。対象確定後の独立した乱数公開、原期限、G14選出・完全再実行、係争条件を維持する。 |
+| 7. 状態保存と復旧を分離する | 選択枝、担当、実行設定、資金・署名記録、受付契約、受理親子と残義務を段階別に保存する。再検査は保存点から読取専用で開始できる。稼働再開には正規台帳との再照合、旧実行主体の失効、署名・予約の一意性を別途確認する。 |
+| 8. 障害を局所化する | 個別の入力不足・係争は該当Jobと依存処理に限定する。共通の選択枝、原資の所有、閾値、履歴の整合が不明なら共有範囲を停止する。再編時は孤立した受理を破棄し、二重署名・再送・再抽選・予算復活を防ぐ。 |
+
+**受入試験**　新規Jobを1件だけ用意し、2件目の状態を照会すると失敗する環境で、生成者を除く正規選出1席による完全再実行と承認を確認する。Final収録時、正規受理時、再起動時、再編後を区別し、公開Testnet12では4台で同一Claim、受理ブロックと状態を照合する。モデル管理BFTの追加投票を待たない。別の試験で、同時に投入した2件のうち片方だけに原資が不足する場合、役務停止、履歴欠損を検証する。単独成功で連続運転を認定しない。
+
+**再検査の範囲**　開発中は毎回Genesisから再実行する必要はない。Joint Readyと各工程の受理時に保存点を作成し、そのハッシュを独立に記録する。例としてG14処理のみを変更した場合、同一ClaimのPANEL受理までの履歴と当時の実行設定を照合し、G14の完全再実行から検査を再開する。一般に、変更された入力の最初の依存箇所から再検査する。設定・合意・履歴が非互換なら、互換な直前の保存点または必要な範囲の再同期に戻る。診断結果に署名権限は付かない。最終候補ではクリーンな起動からの通し実証も残す。既存契約の期限、乱数ラウンド、履歴の意味を変更しない。
+
+<a id="tb1-direct-round"></a>
+## TB1の第n回を先行回なしで検証する（2026-12-25、隔離検証案）
+
+[RFC-0006の継続型ラウンド](0006-tb1-randomness-and-release.md#independent-rounds)では以下の結果を別々に保存する。実行コストの目標は番号nに対して一定で、固定した席数と当該回の証拠量に依存する。先行回待ちは0、署名処理や実ノードでの合意時間は実測する。
+
+| 検査 | 入口と判定 |
+|---|---|
+| 単一回 | [tb1-direct-round](../../consensus/core/examples/tb1-direct-round.rs)に通番のみを渡す。時刻を進めず直接参照を作り、用途別の新規VSS、Ready、freeze署名、公開署名、復元を実行する。異なる3席の全組合せが4席と同じseedを返し、2席、重複、改変、異なる用途・通番・freezeを拒む。証明書の形式と復元結果を照合する。 |
+| 隣接回の障害 | 同じ委員の第102回で公開2席に制限し証明書未成立、第103回の別対象は新規材料で成立。102の遅着を103で拒否する。102の対象を移さない。 |
+| 保存履歴 | A 初回復旧、B 資金確定、C Ready、D Job受理、E Claim受理、F G14承認、G Final、H 決済・交代で取得する。各点に版、バイナリdigest、genesis、選択親・受理子・root、契約・任期、目的・通番、原期限、凍結対象、責任、開会点と原資確定点の両方、未消費入力と予約、署名・曝露記録への参照を束縛する。検証済み起点から必要差分だけを読み取り専用再生する。欠落・矛盾や互換性を失った変更では前の検証済み起点に戻す。鍵や未公開材料をfixtureにせず、既署名状態から再署名・送信しない。 |
+| 台帳とネットワーク | 同一選択点で全席の割当、原資とrootを照合。停止をVSS交換前・Ready後・公開途中で分け、Blue飛越・DAA停滞・収録遅延・再編・再起動・IBD・全席失効・後継遅延を注入する。無関係なJobの進行、同一Jobの再抽選なし、既存債務保全、枠の重複なしを確認する。保護枠と実負荷、失敗率、最長待ち、再開時間を記録する。 |
+| 統合候補 | 固定候補でGenesisから実Job、Claim、G14、Final、受賞・決済、後継Job、委員交代を通す。無人合格に途中介入・複数会期の合算を含めない。公開実績は別の実測が必要。 |
+
+単一回の例は合成の4席を一プロセスに置き、正常な私信交換と人工の選択点を使う。実台帳の正当性、長期侵害への耐性、預けた全資源の正規受理、分散運用での秘匿性・偏りや失効時の復旧を保証しない。A〜Hの取得と通常workerへの接続は別の実装課題である。
+
+<a id="tb1-stage-recheck"></a>
+## TB1の差分検査と保存点（2026-12-26、P0・Mainnet初回必須）
+
+個別修正のたびにGenesisから全世代を回す手順を廃止する。初回Final、交代の継続性、公開初回復旧の適格性、公開4台のFinalを異なる結果として記録する。[初回の単独進行](#first-job-final)と[新規の時計](0006-tb1-randomness-and-release.md#tb1-progress)を次の単位で検査する。
+
+| 変更の影響 | 最小の再検査 | 従前の結果の扱い |
+|---|---|---|
+| 記録、診断、表示 | 同じ入力で変更段階だけを再生し、受理結果と比較 | 変更のない通常経路を再運転しない |
+| 初回Job、Original、PANEL、G14、Final | 直前の整合した保存点から対象段階を再現し、影響のある後続を再検査 | 再検査中の後続は未確認。交代回数を前提にしない |
+| ROLE、引継ぎ | 対象交代の受理と次の準備、旧責任・予約を再生 | 初回の実績と別に記録する |
+| 時計、共通予約、合意、署名対象、保存形式、対象不明 | 影響が及ぶ最初の起点まで戻り、旧履歴、失効、競合、再編・再起動・IBDも確認 | 互換性が示せない保存点を使わない。必要なら新規隔離Genesisで統合する |
+
+共同Ready、EXEC、Original、PANEL、G14、Finalごとに収録親と実受理子のID、受理root、割当、判明済みのJob・Claim識別子、実行設定と入力ファイルのダイジェストを保存する。A〜Hの保全項目も各対象に適用する。未到達段階のファイルは要求しない。Blueは観測値と索引に限り、親子の隣接をBlue差1で推定しない。保存点のダイジェストは別管理し、異なる会期・枝・契約、履歴欠落、署名原本・入力の不一致を拒否する。再編前の記録は旧枝の診断に限る。再生は読取専用であり、署名・再送・資金再使用・稼働再開の権限を持たない。
+
+合否を変える修正が揃った固定候補で、通常経路の統合試験を一括実施する。公開初回復旧前の連続6交代（初代から第7世代の受理・鍵登録と次の準備）、復元、資産保護等の要件は維持する。短い再生・別会期の継ぎ合わせを無人連続実証に含めない。公開初回Finalには公開4台の同じ有償Claimの選択受理、正規G14の完全再実行・承認と元契約の条件を照合する。

@@ -537,6 +537,23 @@ fn validate_service_vector_snapshot_with_budget(
     Ok(())
 }
 
+fn unlent_mass(partition: [u64; 2], baseline: [u64; 2], used: [u64; 2]) -> Result<[u64; 2], &'static str> {
+    let mut free = partition;
+    for i in 0..2 {
+        let borrowed = used[i].saturating_sub(baseline[i]);
+        free[i] = partition[i].checked_sub(borrowed).ok_or("Court exceeds shared TB1 mass")?;
+    }
+    Ok(free)
+}
+
+#[test]
+fn only_court_mass_above_the_dedicated_slice_uses_tb1_supply() {
+    assert_eq!(unlent_mass([10, 20], [30, 40], [29, 40]), Ok([10, 20]));
+    assert_eq!(unlent_mass([10, 20], [30, 40], [35, 60]), Ok([5, 0]));
+    assert!(unlent_mass([10, 20], [30, 40], [41, 40]).is_err());
+    assert!(unlent_mass([10, 20], [30, 40], [30, 61]).is_err());
+}
+
 /// Allow only currently unreserved TB1 Mass under the original combined cap.
 /// No verification work, storage or room reserved for ordinary blocks is lent.
 fn shared_room(mut court: ServiceVector, partition: [u64; 2], used: [u64; 2]) -> Result<ServiceVector, &'static str> {
@@ -604,6 +621,16 @@ impl PalwChainStateV2 {
         let used = crate::palw_tb1::stage_capacity::future_mass_peak(self, blue, daa, None)
             .map_err(|_| "invalid selected TB1 calendar")?;
         shared_room(cap, partition, used)
+    }
+
+    /// Subtract only the part of existing Court occupancy that was lent by
+    /// TB1. The dedicated Court baseline is outside the TB1 partition.
+    pub(crate) fn tb1_unlent_mass(
+        &self, daa: u64, cap: ServiceVector, partition: [u64; 2],
+    ) -> Result<[u64; 2], &'static str> {
+        let route = self.kernel_route.as_ref().ok_or("missing selected Court route")?;
+        let used = self.service_occupancy(route, daa, ServiceVector::default(), false)?.used;
+        unlent_mass(partition, [cap.compute_mass, cap.transient_mass], [used.compute_mass, used.transient_mass])
     }
 
     pub(crate) fn tb1_mass_fits_winners(&self, daa: u64, cap: ServiceVector, partition: [u64; 2], used: [u64; 2])

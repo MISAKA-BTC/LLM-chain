@@ -50,7 +50,7 @@ impl LocalLeaseTerms for Terms {
     fn validate(&self, params:&Params, worker:&MLDSA87VerificationKey)->io::Result<()> {
         self.check_finite()?;
         let profile=params.palw_fast_final600.ok_or_else(||bad("lease policy lacks native profile"))?;
-        if self.version!=1 || self.genesis!=params.genesis.hash || self.profile!=profile.id()
+        if !(self.version==1 || (self.version==CycleLeaseV1::INDEPENDENT && params.is_paid_devnet())) || self.genesis!=params.genesis.hash || self.profile!=profile.id()
             || self.consensus_params!=params.consensus_params_id() || self.consensus_schedule!=params.consensus_schedule_id()
             || self.worker!=key_id(worker.as_slice())
             || [self.owner,self.initial_assignment,self.initial_authority].contains(&Hash64::default())
@@ -77,7 +77,7 @@ impl LocalLeaseTerms for Terms {
     }
     fn check_attempt(&self,attempt:&Attempt)->io::Result<()> {
         let l=&attempt.lease;
-        if attempt.seat>=4 || l.profile!=self.profile || l.first_sequence<self.first_sequence
+        if attempt.seat>=4 || l.version!=self.version || l.profile!=self.profile || l.first_sequence<self.first_sequence
             || l.end_sequence_exclusive>self.end_sequence_exclusive
             || l.end_sequence_exclusive.checked_sub(l.first_sequence).is_none_or(|n|n==0||n>self.cycles_per_lease)
             || l.per_seat_exposure_sompi!=self.per_seat_exposure_sompi || l.resources!=self.resources || l.phases!=self.phases
@@ -146,9 +146,9 @@ impl LeaseSource {
         view::current(native,tip,epoch)?;
         let message=attempt.lease.message();
         let proof=Consent{attempt:attempt.clone(),
-            owner_signature:*ml_dsa_87::sign(&self.owner.signing_key,&message,cycle::OWNER_DOMAIN,[0;32])
+            owner_signature:*ml_dsa_87::sign(&self.owner.signing_key,&message,attempt.lease.owner_domain(),[0;32])
                 .map_err(|_|bad("lease owner consent failed"))?.as_ref(),
-            worker_signature:*ml_dsa_87::sign(&key.signing_key,&message,cycle::WORKER_DOMAIN,[0;32])
+            worker_signature:*ml_dsa_87::sign(&key.signing_key,&message,attempt.lease.worker_domain(),[0;32])
                 .map_err(|_|bad("lease worker consent failed"))?.as_ref()};
         native::verify_seat(&proof,&context)?;
         retain_once(&self.root,&name,&borsh::to_vec(&proof)?)?;Ok(proof)

@@ -1,0 +1,375 @@
+{
+  "fixtureSha256": "a060de364a53400127c9f18502a03692d8229b4d71ee735d7f13a5d11b4845cd",
+  "mac": {
+    "cases": [
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 191,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 192,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 16,
+          "noTimelyFinal": 266,
+          "total": 284
+        },
+        "execOffsetDaa": 193,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 4,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 181,
+          "noTimelyFinal": 97,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 3021886,
+            "minimum": 2485685,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 194,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 2972637,
+            "minimum": 2485900,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 6,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 106,
+          "noTimelyFinal": 85,
+          "timingOnly": 85,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 2873182,
+            "minimum": 2332612,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 195,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 3021886,
+            "minimum": 2339551,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 3,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 72,
+          "noTimelyFinal": 40,
+          "timingOnly": 167,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 2686062,
+            "minimum": 2176858,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 196,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 2996976,
+            "minimum": 2183179,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 65,
+          "noTimelyFinal": 14,
+          "timingOnly": 203,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 2514418,
+            "minimum": 2005122,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 197,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 2996976,
+            "minimum": 2034033,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 65,
+          "timingOnly": 217,
+          "total": 284
+        }
+      }
+    ],
+    "finalWidth": 16,
+    "gapBlue": 16,
+    "minerMs": 11157,
+    "replayMs": 13500,
+    "scope": "Overlapping actual header timestamps as proxies. Hypothetical EXEC offsets. No Ready, ROLE, Mass, network, draw, award or public execution. EXEC close to Final is not the interval between inference starts.",
+    "signed": false,
+    "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+  },
+  "retainedSha256": "f8352c56605b0753c535c638ab5414aae82d034e344b361de7d7469f763e85cb",
+  "sensitivity": {
+    "cases": [
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 191,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 192,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 282,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 265,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 16,
+          "noTimelyFinal": 1,
+          "total": 284
+        },
+        "execOffsetDaa": 193,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 100,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 181,
+          "noTimelyFinal": 1,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 15,
+          "missingOrLatePanelClose": 2,
+          "noTimelyFinal": 267,
+          "total": 284
+        },
+        "execOffsetDaa": 194,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": null,
+            "minimum": null,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 61,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 106,
+          "noTimelyFinal": 115,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 3021886,
+            "minimum": 2485685,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 195,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 3015575,
+            "minimum": 2485685,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 32,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 72,
+          "noTimelyFinal": 85,
+          "timingOnly": 93,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 2873182,
+            "minimum": 2332612,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 196,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 3021886,
+            "minimum": 2339551,
+            "within600s": 0
+          },
+          "insufficientMinerTime": 4,
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 65,
+          "noTimelyFinal": 46,
+          "timingOnly": 167,
+          "total": 284
+        }
+      },
+      {
+        "empty": {
+          "execCloseToFinalMs": {
+            "maximum": 2686062,
+            "minimum": 2176858,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "timingOnly": 282,
+          "total": 284
+        },
+        "execOffsetDaa": 197,
+        "occupied": {
+          "execCloseToFinalMs": {
+            "maximum": 2996976,
+            "minimum": 2183179,
+            "within600s": 0
+          },
+          "missingOrLatePanelClose": 2,
+          "noExecOrOriginalSlot": 65,
+          "noTimelyFinal": 3,
+          "timingOnly": 214,
+          "total": 284
+        }
+      }
+    ],
+    "finalWidth": 16,
+    "gapBlue": 16,
+    "minerMs": 267188,
+    "replayMs": 267188,
+    "scope": "Overlapping actual header timestamps as proxies. Hypothetical EXEC offsets. No Ready, ROLE, Mass, network, draw, award or public execution. EXEC close to Final is not the interval between inference starts.",
+    "signed": false,
+    "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+  }
+}

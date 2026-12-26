@@ -29320,14 +29320,15 @@ mod rfc12_market_income {
     }
 
     #[test]
-    fn moe3_registered_trades_require_the_owner_and_any_entitled_contributor() {
+    fn moe3_only_legacy_registered_trades_require_the_owner_and_any_entitled_contributor() {
         let (_, mut state, model) = fixture(1_000_000);
         assert!(state.moe3_registered_payees_known(model));
         let removed = state.bonds.remove(&bond_key(2)).unwrap();
         assert!(!state.moe3_registered_payees_known(model));
         use crate::palw_model_market_v1::moe3::trade::Creator;
-        assert!(state.moe3_trade_payees_admitted(model, Creator::Registered, 249, Some(250)));
-        assert!(!state.moe3_trade_payees_admitted(model, Creator::Registered, 250, Some(250)));
+        assert!(state.moe3_trade_payees_admitted(model, Creator::LegacyRegistered, 249, Some(250)));
+        assert!(!state.moe3_trade_payees_admitted(model, Creator::LegacyRegistered, 250, Some(250)));
+        assert!(state.moe3_trade_payees_admitted(model, Creator::Registered, 250, Some(250)));
         assert!(state.moe3_trade_payees_admitted(model, Creator::Genesis, 250, Some(250)));
         state.model_lines.get_mut(&model).unwrap().contributor_permille_of_leg = 0;
         assert!(state.moe3_registered_payees_known(model));
@@ -29542,6 +29543,7 @@ mod evm_market {
         PalwTransitionExtrasV1 {
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
+            tb1_booking: None,
             gc2_dealer_plan: None,
             gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
             fast_job_original_proposal: None,
@@ -29558,6 +29560,9 @@ mod evm_market {
             common_role_release_v2: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
+            t12_model_authority_cut: None,
+            moe3_burn_only: false,
+            autonomous_genesis_models: None,
             model_review_limit_daa: None,
             model_evidence_window_daa: None,
             common_admission_kernel: None,
@@ -29590,6 +29595,8 @@ mod evm_market {
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
+            batch_protected_before: None,
+            batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: None,
@@ -29918,6 +29925,7 @@ mod evm_market {
         let dormant = PalwTransitionExtrasV1 {
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
+            tb1_booking: None,
             gc2_dealer_plan: None,
             gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
             fast_job_original_proposal: None,
@@ -29934,6 +29942,9 @@ mod evm_market {
             common_role_release_v2: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
+            t12_model_authority_cut: None,
+            moe3_burn_only: false,
+            autonomous_genesis_models: None,
             model_review_limit_daa: None,
             model_evidence_window_daa: None,
             common_admission_kernel: None,
@@ -29966,6 +29977,8 @@ mod evm_market {
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
+            batch_protected_before: None,
+            batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: None,
@@ -32071,6 +32084,7 @@ mod anchor_window_v1;
 // Lane BUDGET (ADR-0176 / ADR-0177): the bond budget through the fold — the unarmed fold byte for byte, the engine's creation,
 // its deltas and carriage, the capital assignment, and (milestone 3) every reward path's reservation and consumption.
 mod bond_budget_fold_v1;
+mod first_lead_capture;
 // RFC-0023 stage 1: the unresolved bound through the fold's floor rows.
 mod unresolved_bound_v1;
 

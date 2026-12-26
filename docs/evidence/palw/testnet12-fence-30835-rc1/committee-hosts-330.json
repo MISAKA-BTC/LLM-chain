@@ -1,0 +1,111 @@
+{
+  "activationVerified": false,
+  "authority": null,
+  "checked": "2026-12-18T18:24:50+09:00",
+  "livePeers": 3,
+  "liveViewSha256": "a8f4b75d88d1d6a7a8cfa29ec0481ee717552b3d661ad5383598ee9cb11ba2a4",
+  "models": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+      "miningAuthorized": false,
+      "voting": null
+    },
+    "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "miningAuthorized": false,
+      "voting": null
+    }
+  },
+  "network": "testnet-12",
+  "nodeChecked": "2026-12-18T18:25:02+09:00",
+  "probeSha256": "07c484f7f655b1daee4a08b43c3e4fbb82213a810a9db961574af7c07014c61f",
+  "samples": [
+    {
+      "authorities": 4,
+      "ballotJournalPresent": false,
+      "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+      "manifest": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "nodeState": "active",
+      "ordinaryLauncher": "4dae01cfd1a192573104110aff056cc09ab232d1dc8ca17a6550e679e0ab636a",
+      "ownerSlots": [
+        0
+      ],
+      "packetPresent": false,
+      "roster": "b15e7c41593e5c20458fbc5f4fc0014007bdc35655f127e8f265c5c40123e9869477f7b23452780ab16cdc1bd2b35feb8388bfbd492e6d72207cacb579cfe9b1",
+      "signaturesCreated": 0,
+      "slot": 0,
+      "stagedRootPresent": false
+    },
+    {
+      "authorities": 4,
+      "ballotJournalPresent": false,
+      "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+      "manifest": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "nodeState": "inactive",
+      "ordinaryLauncher": "a0c9547846176129fd3b60f5539ee2a455367f148716f1149ff8e91849e6074d",
+      "ownerSlots": [
+        1
+      ],
+      "packetPresent": false,
+      "roster": "b15e7c41593e5c20458fbc5f4fc0014007bdc35655f127e8f265c5c40123e9869477f7b23452780ab16cdc1bd2b35feb8388bfbd492e6d72207cacb579cfe9b1",
+      "signaturesCreated": 0,
+      "slot": 1,
+      "stagedRootPresent": false
+    },
+    {
+      "authorities": 4,
+      "ballotJournalPresent": false,
+      "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+      "manifest": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "nodeState": "active",
+      "ordinaryLauncher": "cae3fc6b6c63574b82a665d8c67f71c52f80aed7a579470061e02340b46623ab",
+      "ownerSlots": [
+        2,
+        3
+      ],
+      "packetPresent": false,
+      "roster": "b15e7c41593e5c20458fbc5f4fc0014007bdc35655f127e8f265c5c40123e9869477f7b23452780ab16cdc1bd2b35feb8388bfbd492e6d72207cacb579cfe9b1",
+      "signaturesCreated": 0,
+      "slot": 2,
+      "stagedRootPresent": false
+    },
+    {
+      "authorities": 4,
+      "ballotJournalPresent": false,
+      "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+      "manifest": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "nodeState": "active",
+      "ordinaryLauncher": "7c6e496fd5a755015a06dd5a18d6930d5b464752049d3913b106d2541a8ad380",
+      "ownerSlots": [],
+      "packetPresent": false,
+      "roster": "b15e7c41593e5c20458fbc5f4fc0014007bdc35655f127e8f265c5c40123e9869477f7b23452780ab16cdc1bd2b35feb8388bfbd492e6d72207cacb579cfe9b1",
+      "signaturesCreated": 0,
+      "slot": 3,
+      "stagedRootPresent": false
+    }
+  ],
+  "scope": "Ordinary launcher reconstruction and checksums, seeder, roster, candidate, custody metadata and inbox presence. No key material copied. Not evidence of owner consent, independence or readiness to sign.",
+  "selectedBlock": "39702d4129e164f5e40d528195008f8b30a22471c3168c00700f77b6035ca14e68d44dd9592c4303354cc1f2ee81f3b01a5fed0d2ac4b630525e27f77382701b",
+  "selectedDaa": 31937,
+  "signingAuthorized": false,
+  "source": "8d523385086f493cc8d655d7817b695f9871ed2a",
+  "trackedBalancesUnchanged": true
+}

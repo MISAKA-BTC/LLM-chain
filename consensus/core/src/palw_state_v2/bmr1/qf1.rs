@@ -31,6 +31,60 @@ const MINING_SUSPENSION: u8 = 16;
 const DEFERRED_RELEASE: u8 = 17;
 const RELEASE_CURSOR: u8 = 18;
 const MS_DUTY: u8 = 19;
+const FINDER40: u8 = 20;
+pub(super) const SERVICE40: u8 = 21;
+pub(super) const PRODUCER40: u8 = 22;
+const PRODUCER_RECOVERY: u8 = 23;
+mod producer_award;
+pub(in crate::palw_state_v2) use producer_award::open_producer;
+mod accounting;
+pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
+pub(super) use accounting::bind_producer;
+use crate::palw_bmr1::{CourtSplit, Finder40Fence, APPROVED_FINDER40};
+
+// Bind every role (including later G14 and GC2 duties) to the accepted
+// funding contract. No new row for historical obligations. A reorg removes
+// the binding together with the Original via the native kernel journal.
+fn bind_court_split(b: &mut TransitionBuilder<'_>, claim: Hash64, accepted: u64, profile: Hash64, fence: Option<Finder40Fence>)
+    -> Result<(), PalwStateV2Error>
+{
+    bind_split(b, FINDER40, claim, accepted, profile, fence)
+}
+
+fn bind_split(b: &mut TransitionBuilder<'_>, tag: u8, claim: Hash64, accepted: u64, profile: Hash64, fence: Option<Finder40Fence>)
+    -> Result<(), PalwStateV2Error>
+{
+    let Some(rule) = fence else { return Ok(()) };
+    let cut = rule.activation_daa;
+    if accepted < cut { return Ok(()) }
+    let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+    if route.header.policy.network_domain != rule.network_domain.as_bytes() { return Ok(()) }
+    if rule.responsibility_profile != profile { return Err(INVALID) }
+    let k = row(tag, claim.as_byte_slice());
+    if read::<(u64, u64)>(&b.state, k.clone())?.is_some() { return Err(INVALID) }
+    b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(cut, accepted)))
+}
+
+pub(in crate::palw_state_v2) fn split_from_route(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+) -> std::io::Result<CourtSplit> {
+    split_for(route, FINDER40, claim)
+}
+
+pub(super) fn split_for(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, tag: u8, claim: Hash64)
+    -> std::io::Result<CourtSplit>
+{
+    let Some(raw) = route.aux.get(&(TABLE, row(tag, claim.as_byte_slice()))) else {
+        return Ok(CourtSplit::Legacy49);
+    };
+    let (cut, accepted): (u64, u64) = borsh::from_slice(raw)?;
+    if accepted < cut { return Err(std::io::ErrorKind::InvalidData.into()); }
+    Ok(CourtSplit::Finder40)
+}
+
+pub(in crate::palw_state_v2) fn claim_split(state: &PalwChainStateV2, claim: Hash64) -> Result<CourtSplit, PalwStateV2Error> {
+    split_from_route(state.kernel_route.as_ref().ok_or(INVALID)?, claim).map_err(|_| INVALID)
+}
 use crate::palw_tb1::fast_court_consent::{DutyRoleV1,DutyTermsV1,VerifiedDutyConsentV1};
 
 fn deferred_key(claim: Hash64, role: u8) -> Vec<u8> {
@@ -191,6 +245,8 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
+        Some((&PRODUCER_RECOVERY, id)) if id.len() == 64 => producer_award::Payment::scan_native_wire_v1(frame),
+        Some((&(FINDER40 | SERVICE40 | PRODUCER40), id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
         Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
         Some((&RELEASE_CURSOR, [])) => <(Hash64,u8)>::scan_native_wire_v1(frame),
@@ -557,6 +613,7 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let execution = b.extras.bmr1_execution.ok_or(INVALID)?;
             let miner = Contract { block: o.block, execution,
                 model: o.class, profile: policy.id(), actor: owner, operator: owner, payout_at_acceptance, bond, index, cap, deadline: o.clocks.map_or(o.deadline, |clock| clock.liability_until + 1) };
+            bind_court_split(b, o.original, accepted, miner.profile, APPROVED_FINDER40)?;
             reserve(b, p.daa_score, o.original, MINER, miner)?;
             if let Some(cycle)=o.fast_final {
                 let registration=o.signed_local_registration.ok_or(INVALID)?.1;
@@ -724,7 +781,8 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
         }
         let previous = cumulative;
         cumulative += u128::from(debit);
-        let reward = (cumulative * 49 / 100 - previous * 49 / 100) as u64;
+        let split = claim_split(&b.state, claim)?;
+        let reward = split.individual_share(previous, debit) as u64;
         let receipt = RecoveryReceipt { claim, decision: p.block, case, evidence_case, evidence, funding: c.bond, lot: c.index,
             opening_sequence: lot.sequence, cap: c.cap, principal_debit: debit, finder_reserve: reward, initial_burn: debit - reward, filing_daa, finder_output: None, awarded: 0, terminal_burn: 0 };
         if b.state.consumed_offence(&offence).is_some() { return Err(INVALID); }
@@ -987,11 +1045,21 @@ impl Qf1TerminalUpdate {
     }
 }
 
+// A second settlement cannot remove a pending reserve without accounting
+// for its terminal disposition. Legacy offences without a receipt are unchanged.
+pub(in crate::palw_state_v2) fn has_court_reserve(state: &PalwChainStateV2, id: Hash64) -> bool {
+    state.kernel_route.as_ref().is_some_and(|r| [PRODUCER_RECOVERY, COLLECTION].into_iter()
+        .any(|tag| r.aux.contains_key(&(TABLE, row(tag, id.as_byte_slice())))))
+}
+
 pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_>, offence: Hash64, amount: u64, payee: Option<Hash64>)
     -> Result<(), PalwStateV2Error> {
     let key = row(COLLECTION, offence.as_byte_slice());
-    let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else { return Ok(()) };
-    if amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
+    let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
+        return producer_award::finish(b, offence, amount, payee);
+    };
+    if b.state.reward_pending(&offence).is_some() || receipt.finder_output.is_some()
+        || amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
         || receipt.initial_burn.checked_add(amount) != Some(receipt.principal_debit)
     { return Err(INVALID); }
     update_totals(b, |s| {
@@ -1041,6 +1109,9 @@ fn admit_finder(b: &mut TransitionBuilder<'_>, claim: Hash64, evidence: Hash64, 
 fn pay_finder(b: &mut TransitionBuilder<'_>, now: u64, offence: Hash64, winner: PalwRewardWinnerV1, amount: u64)
     -> Result<(), PalwStateV2Error> {
     use crate::palw_settlement_once_v1::{PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementLegV1, PalwSettlementObligationV1};
+    if b.state.reward_pending(&offence).is_some() || b.state.reporter_reward(&offence).is_some()
+        || b.state.pending_payout(&crate::palw_vesting_v1::palw_reporter_payout_key_v1(&offence)).is_some()
+    { return Err(INVALID); }
     b.bind_native_reporter_v1(now, offence, winner, amount, now)?;
     let once = b.settle_once_liable_v1(now, PalwSettlementObligationV1::of(PalwSettlementLegV1::ReporterAward, offence.as_bytes()),
         PalwSettlementConsumerV1::ReporterReveal, amount, PalwSettlementDebitV1::Held { amount },
@@ -1062,7 +1133,7 @@ pub(crate) fn award_service_key(claim: &[u8]) -> Vec<u8> {
     row(AWARD_SERVICE, claim)
 }
 
-fn service_key(policy: Hash64, period: u64) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn service_key(policy: Hash64, period: u64) -> Vec<u8> {
     row(SERVICE, &[policy.as_byte_slice().as_slice(), &period.to_be_bytes()].concat())
 }
 
@@ -1112,7 +1183,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
         | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
-        | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_)
+        | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)
         | Qf1TerminalUpdate::MinimalOperatorRegistration(_)
         | Qf1TerminalUpdate::MinimalReview(_)
         | Qf1TerminalUpdate::FastCycleLease(_)
@@ -1121,7 +1192,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::FastCyclePublication(_)
         | Qf1TerminalUpdate::FastExecClose(_)
         | Qf1TerminalUpdate::CommonHandover(..) | Qf1TerminalUpdate::CommonReleaseConflict(_)
-        | Qf1TerminalUpdate::CommonRoleAssignment(_) | Qf1TerminalUpdate::CommonJointReady(..)
+        | Qf1TerminalUpdate::CommonRoleAssignment(..) | Qf1TerminalUpdate::CommonJointReady(..) | Qf1TerminalUpdate::SelectedJoint(_)
         | Qf1TerminalUpdate::HolderLeaseOpen(_) | Qf1TerminalUpdate::HolderLeaseExpire(_))
 }
 
@@ -1312,6 +1383,12 @@ mod suspension_tests {
 
     #[test]
     fn timely_post_final_filing_collects_both_retained_lots_once() {
+        for (cut, expected) in [(None, 98), (Some(3), 98), (Some(2), 79), (Some(1), 79)] {
+            check_post_final_split(cut, expected);
+        }
+    }
+
+    fn check_post_final_split(cut: Option<u64>, expected: u128) {
         use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
         let id = Hash64::from_u64_word;
         let claim = id(1);
@@ -1328,6 +1405,21 @@ mod suspension_tests {
         b.write_kernel_row_encoded_v1(TABLE, &[POST_FINAL_CONTRACT.as_slice(),claim.as_byte_slice()].concat(), Some(&(terms, id(5)))).unwrap();
         let pending = key(b'O', &claim.as_bytes());
         b.write_kernel_row_encoded_v1(TABLE, &pending, Some(&(1u32, false))).unwrap();
+        let foreign = Finder40Fence { network_domain: id(99), responsibility_profile: id(8), activation_daa: 1 };
+        bind_court_split(&mut b, claim, 2, id(8), Some(foreign)).unwrap();
+        assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Legacy49);
+        let rule = cut.map(|activation_daa| Finder40Fence {
+            network_domain: id(3), responsibility_profile: id(8), activation_daa,
+        });
+        if expected == 79 {
+            assert!(bind_court_split(&mut b, claim, 2, id(9), rule).is_err());
+        }
+        bind_court_split(&mut b, claim, 2, id(8), rule).unwrap();
+        if expected == 79 {
+            assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Finder40);
+            assert_eq!(claim_split(&state, claim).unwrap(), CourtSplit::Legacy49);
+            assert!(bind_court_split(&mut b, claim, 2, id(8), rule).is_err());
+        }
         let mut duties = Vec::new();
         for (role, cap) in [(MINER, 101), (PANEL, 99)] {
             let owner = id(u64::from(role) + 100);
@@ -1346,18 +1438,67 @@ mod suspension_tests {
         let roles = [MINER, PANEL];
         collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 20), &roles).unwrap();
         assert_eq!(b.state.bmr1_supply_totals().unwrap().recovered, 0);
+        let filing = (id(11), id(12), 7u64);
+        b.write_kernel_row_encoded_v1(TABLE, &row(FILING, claim.as_byte_slice()), Some(&filing)).unwrap();
         for _ in 0..2 {
-            collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 7), &roles).unwrap();
+            collect_roles(&mut b, &point, claim, id(10), filing, &roles).unwrap();
         }
         let totals = b.state.bmr1_supply_totals().unwrap();
-        assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, 98, 102));
+        assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, expected, 200 - expected));
+        // Two separate offences with 101 and 99 collected. Legacy rounds
+        // across the filing. The new plan floors each offender independently.
+        accounting::audit(&b.state, rule).unwrap();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        let root = b.state.state_root();
+        for entry in journal.iter().rev() { apply_delta_entry(&mut b.state, entry, true).unwrap(); }
+        assert_eq!(b.state.state_root(), state.state_root());
+        accounting::audit(&b.state, rule).unwrap();
+        for entry in &journal { apply_delta_entry(&mut b.state, entry, false).unwrap(); }
+        assert_eq!(b.state.state_root(), root);
+        accounting::audit(&b.state, rule).unwrap();
+        if expected == 79 {
+            assert!(accounting::audit(&b.state, None).is_err());
+            let mut wrong = b.state.clone();
+            wrong.kernel_route.as_mut().unwrap().aux.remove(&(TABLE,row(FINDER40,claim.as_byte_slice())));
+            assert!(accounting::audit(&wrong, rule).is_err());
+        }
         for (role, c) in duties {
             let receipt = b.state.qf1_bmr1_recovery(offence_id(claim, role, c)).unwrap();
-            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, 49, 7));
+            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, if expected == 98 {49} else {c.cap * 40 / 100}, 7));
             let bond = b.state.bond(&c.bond).unwrap();
             assert_eq!((bond.collateral, bond.slashed), (100_000 - c.cap, c.cap));
             assert_eq!(b.state.bmr1_lot(c.bond, c.index).unwrap().remaining, 0);
+            let offence = offence_id(claim, role, c);
+            let payout = PalwPayoutV2 { payload: id(40), amount: receipt.finder_reserve };
+            let queue = crate::palw_vesting_v1::palw_reporter_payout_key_v1(&offence);
+            let mut inconsistent = b.state.clone();
+            inconsistent.reporter_rewards.insert(offence, payout);
+            assert!(accounting::audit(&inconsistent, rule).is_err());
+            assert!(finish_distribution(&mut b, offence, payout.amount, None).is_err());
+            b.write_reward_pending(offence, None).unwrap();
+            let mut paid = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+            paid.write_reporter_reward(offence, Some(payout)).unwrap();
+            finish_distribution(&mut paid, offence, payout.amount, Some(payout.payload)).unwrap();
+            accounting::audit(&paid.state, rule).unwrap();
+            paid.state.pending_payouts.insert(queue, payout);
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.reporter_rewards.remove(&offence);
+            accounting::audit(&paid.state, rule).unwrap();
+            paid.state.pending_payouts.insert(queue, PalwPayoutV2 { amount: payout.amount + 1, ..payout });
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.pending_payouts.insert(queue, PalwPayoutV2 { payload: id(41), ..payout });
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.pending_payouts.remove(&queue);
+            accounting::audit(&paid.state, rule).unwrap();
+            assert!(accounting::audit(&b.state, rule).is_err());
+            finish_distribution(&mut b, offence, receipt.finder_reserve, None).unwrap();
+            assert!(finish_distribution(&mut b, offence, receipt.finder_reserve, None).is_err());
+            accounting::audit(&b.state, rule).unwrap();
+            let mut burned = b.state.clone();
+            burned.pending_payouts.insert(queue, payout);
+            assert!(accounting::audit(&burned, rule).is_err());
         }
+        assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 200);
     }
 
     #[test]

@@ -1,0 +1,32 @@
+{
+  "block": "6c238885526cf8013a71f63a257654b9c7b10d5c5b03fb1c89399d0fc1c7331c40624cf35117bc2b8eb3f105c50dff175ba409132fb2a4d711038aaf6794f7e3",
+  "daa": 32054,
+  "peers": 3,
+  "activeOperators": 8,
+  "claims": 15,
+  "commonCandidates": 5,
+  "checkedFiles": 8,
+  "mismatches": 1,
+  "matchesOnActiveUnassignedNodes": 0,
+  "configuredEligibleCarriers": 0,
+  "independentCustodyVerified": false,
+  "signed": false,
+  "rejected": [
+    "peer",
+    "owner",
+    "missing",
+    "different",
+    "wrong-index",
+    "claimed",
+    "tip",
+    "duplicate"
+  ],
+  "scope": "Testnet12 only. Three RPC samples bracketed by selected parent checks. Earlier four bond proofs compared to current operator IDs. Separate service observations and two host-local public-key checks. No key material exported, no change of custody or activation.",
+  "inputs": {
+    "legacy.json": "2e0c97e9f686f4f0bbd76b2fc05ae4502608c70f662236497f11dd6844869ff0",
+    "result.json": "784708c853d71e0bc01c50d79b131139c1449bbcc42db436b4185e68cec0790f",
+    "duty.json": "c230df078a1fda58513e24d4931e6cb58f4edbb6c936788900b25046e6c99693",
+    "matched.json": "79887f8b04dd403929eb6c02024a981a6e67cc7464b51b1e876e7cbacc9b3d58",
+    "repeat.json": "25cb32a8abf6163ae2a04ac78eb87f2a1085ac6b6ea29c0ce70d67c5695ebc6f"
+  }
+}

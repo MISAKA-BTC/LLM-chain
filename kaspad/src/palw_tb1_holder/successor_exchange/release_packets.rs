@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
 };
 use std::{
     fs::OpenOptions,
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{SocketAddr, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -19,10 +19,7 @@ use std::{
 pub(super) const TAG: &[u8; 4] = b"SRP1";
 pub(super) const ORIGINAL_TAG: &[u8; 4] = b"SRP2";
 
-pub(super) fn name(round: Hash64, close: Hash64, seat: usize) -> String {
-    let locator = format!("common-role-release-{round}-{close}-{seat}");
-    format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex())
-}
+pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::packet_name as name;
 
 fn directory(root: &Path, assignment: Hash64) -> PathBuf {
     root.join(format!("common-tb1-{assignment}"))
@@ -101,9 +98,22 @@ pub(super) fn receive(
 #[derive(Default)]
 pub(super) struct Exchange {
     next: usize,
+    held_collector: bool,
+    role_source: Option<(Hash64, Hash64)>,
     last_send: Option<Instant>,
 }
 impl Exchange {
+    fn observe_role_source(&mut self, assignment: Hash64, close: Hash64) {
+        let source = (assignment, close);
+        if self.role_source != Some(source) {
+            self.role_source = Some(source);
+            // Never inherit the prior assignment's partially traversed ROLE
+            // cycle. Preserve the outstanding EXEC/PANEL turn and rate limit.
+            self.next = self.next.min(8);
+            self.held_collector = false;
+        }
+    }
+
     pub fn poll(
         &mut self,
         root: &Path,
@@ -119,10 +129,13 @@ impl Exchange {
             return Ok(());
         }
         let dir = directory(root, epoch.assignment);
+        if !original_mining && let Some(close) = closes[RecoveryPurpose::Role.ordinal() as usize] {
+            self.observe_role_source(epoch.assignment, close.block);
+        }
         let routes = if original_mining { 8 } else { 12 };
         for offset in 0..routes {
             let index = (self.next + offset) % routes;
-            let peer = index % 4;
+            let peer = super::role_route::peer(index, epoch.epoch_number, 2);
             if peer == seat {
                 continue;
             }
@@ -138,25 +151,51 @@ impl Exchange {
             if !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
                 continue;
             }
-            self.next = (index + 1) % routes;
             self.last_send = Some(Instant::now());
-            native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
             let timeout = Duration::from_millis(500);
-            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-            current(native, view.0, view.1)?;
-            if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? { return Ok(()); }
-            if original_mining {
-                stream.write_all(ORIGINAL_TAG)?;
-                stream.write_all(epoch.assignment.as_byte_slice())?;
-            } else {
-                stream.write_all(TAG)?;
-            }
-            stream.write_all(&[(index / 4) as u8, seat as u8, peer as u8])?;
-            stream.write_all(&(raw.len() as u16).to_be_bytes())?;
-            return stream.write_all(&raw);
+            let check = || {
+                let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
+                super::Exchange::handover_view(native, view.0, view.1, end)?;
+                if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            };
+            let ready = native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)
+                .and_then(|()| check());
+            (self.next, self.held_collector) = super::role_route::after_check(index, routes, self.held_collector, &ready);
+            ready?;
+            return super::timing::timed("release_connect_write_us", || {
+                let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
+                let (tag, id): (&[u8], &[u8]) = if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+                super::write_checked_frame(&mut stream, [tag, id, &[(index / 4) as u8, seat as u8, peer as u8],
+                    &(raw.len() as u16).to_be_bytes(), &raw], check)
+            });
         }
         Ok(())
     }
+}
+
+// A fourth unreadable share must not prevent three independent seats from
+// reaching native verification. After the first assembly only its original
+// seats are eligible, even if all three alternatives are now available.
+fn batch_records(dir: &Path, round: Hash64, close: Hash64, saved: Option<[u8; 3]>) -> io::Result<Vec<(usize, Vec<u8>)>> {
+    let mut records = Vec::new();
+    let mut unavailable = None;
+    for seat in 0..4 {
+        if saved.is_some_and(|seats| !seats.contains(&(seat as u8))) {
+            continue;
+        }
+        match read(&dir.join(name(round, close, seat))) {
+            Ok(Some(raw)) => records.push((seat, raw)),
+            Ok(None) => (),
+            Err(error) => unavailable = Some(error),
+        }
+    }
+    if records.len() < 3 && let Some(error) = unavailable {
+        return Err(error);
+    }
+    Ok(records)
 }
 
 pub(super) fn batch(
@@ -170,12 +209,9 @@ pub(super) fn batch(
     let close = gate.block;
     let round = epoch.round_ref(purpose);
     let dir = directory(root, epoch.assignment);
-    let mut records = Vec::new();
-    for seat in 0..4 {
-        if let Some(raw) = read(&dir.join(name(round, close, seat)))? {
-            records.push((seat, raw));
-        }
-    }
+    let ballot = format!("release-batch-{round}.seats");
+    let saved = super::handover_votes::read_record::<3>(&dir.join(&ballot))?;
+    let records = batch_records(&dir, round, close, saved)?;
     if records.len() < 3 || (gate.certificate.is_none() && !native.palw_tb1_batch_parent_stable(view.0, view.0, close, purpose)?) {
         return Ok(None);
     }
@@ -183,8 +219,6 @@ pub(super) fn batch(
     // A faulty point cannot suppress reconstruction from the other three seats.
     let order = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
     let mut rejected = None;
-    let ballot = format!("release-batch-{round}.seats");
-    let saved = super::handover_votes::read_record::<3>(&dir.join(&ballot))?;
     for indices in order {
         if indices[2] >= records.len() {
             continue;
@@ -291,4 +325,55 @@ pub(super) fn reference(
     }
     *cursor = Some(at);
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_role_resets_only_its_own_partial_turn() {
+        let a = Hash64::from_u64_word(1);
+        let b = Hash64::from_u64_word(2);
+        let c = Hash64::from_u64_word(3);
+        let sent = Some(Instant::now());
+        let mut relay = Exchange { next: 10, last_send: sent, held_collector: true, ..Exchange::default() };
+        relay.observe_role_source(a, b);
+        assert_eq!(relay.next, 8);
+        assert!(!relay.held_collector);
+        relay.held_collector = true;
+        relay.next = 11;
+        relay.observe_role_source(a, b);
+        assert_eq!(relay.next, 11);
+        assert!(relay.held_collector);
+        relay.observe_role_source(a, c);
+        assert!(!relay.held_collector);
+        assert_eq!(relay.next, 8);
+        relay.next = 5;
+        relay.observe_role_source(b, c);
+        assert_eq!(relay.next, 5);
+        assert_eq!(relay.last_send, sent);
+    }
+
+    #[test]
+    fn damaged_fourth_share_does_not_block_three_candidates_or_replace_a_pinned_seat() {
+        let root = tempfile::tempdir().unwrap();
+        let round = Hash64::from_u64_word(1);
+        let close = Hash64::from_u64_word(2);
+        let path = |seat| root.path().join(name(round, close, seat));
+        let candidates = |saved| batch_records(root.path(), round, close, saved);
+        std::fs::write(path(1), vec![0; MAX_SUCCESSOR_PACKET_BYTES + 1]).unwrap();
+        for seat in [0, 2, 3] {
+            std::fs::write(path(seat), [seat as u8]).unwrap();
+        }
+        let expected = vec![(0, vec![0]), (2, vec![2]), (3, vec![3])];
+        assert_eq!(candidates(None).unwrap(), expected);
+        assert_eq!(candidates(Some([0, 2, 3])).unwrap(), expected);
+        assert!(candidates(Some([0, 1, 2])).is_err());
+        std::fs::remove_file(path(3)).unwrap();
+        assert!(candidates(None).is_err());
+        std::fs::write(path(1), [1]).unwrap();
+        assert_eq!(candidates(Some([0, 2, 3])).unwrap().len(), 2);
+        assert_eq!(candidates(None).unwrap().len(), 3);
+    }
 }

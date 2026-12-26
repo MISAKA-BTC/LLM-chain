@@ -136,7 +136,7 @@ class ObservationTests(unittest.TestCase):
             if method == 'getPalwFenceSchedule' and args['view'] == 'moe3-market':
                 return dict(available=True, found=True, viewJson=json.dumps(dict(
                     selectedBlock=h(self.peer.tip), model=h(7), kind='palwMoe3Market', creator='registered',
-                    tradingAuthorized=True, tradeFeePayeesAdmitted=True)))
+                    tradingAuthorized=True, tradeFeePayeesAdmitted=True, tradeBurnPermille=50, tradeCreatorPermille=0)))
             answer = original(method, args)
             if method == 'getMoe3Position':
                 answer.update(quantityProfile='MOE3', decimals=8, root=h(22), balanceAtoms='4',
@@ -151,6 +151,7 @@ class ObservationTests(unittest.TestCase):
         self.assertLessEqual(row['readStartedNs'], row['observedMonotonicNs'])
         self.assertEqual(row['position']['balanceAtoms'], 4)
         self.assertEqual((row['position']['creator'], row['position']['virtualSompi']), ('registered', 100))
+        self.assertEqual((row['position']['tradeBurnPermille'], row['position']['tradeCreatorPermille']), (50, 0))
         self.assertEqual(row['destinations']['dedicated'][0]['outpoint']['transactionId'], h(11))
 
     def test_capture_keeps_fallback_and_distinguishes_confirmed_absence(self):

@@ -3,6 +3,8 @@
 use super::*;
 use std::os::fd::AsRawFd;
 
+mod receipt;
+
 struct Delivery {
     aad: Vec<u8>,
     path: std::path::PathBuf,
@@ -49,13 +51,46 @@ impl Delivery {
 }
 
 fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N]) -> io::Result<()> {
-    let directory = File::open(record.path.parent().expect("custody directory"))?;
-    // SAFETY: directory owns the descriptor through the final fsync. A crash releases the lock.
-    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
+    save_inner(record, storage, body, expected, SaveMode::Other)
+}
+
+enum SaveMode<'a> {
+    Other,
+    CommonReady,
+    CommonInbound(&'a dyn Fn() -> io::Result<()>),
+}
+
+// A common Holder shares the poll with peer handshakes and funded duties.
+// Return WouldBlock on contention so a new poll can recheck the selected
+// assignment and original cut. Other custody users keep their existing lock.
+fn lock_directory(path: &Path, nonblocking: bool) -> io::Result<File> {
+    let directory = File::open(path)?;
+    let flags = if nonblocking { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+    // SAFETY: the returned directory owns the descriptor through the final fsync.
+    if unsafe { libc::flock(directory.as_raw_fd(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    match record.read(storage) {
-        Ok(saved) if saved == expected => return directory.sync_all(),
+    Ok(directory)
+}
+
+fn save_inner<const N: usize>(
+    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N], mode: SaveMode<'_>,
+) -> io::Result<()> {
+    let directory = lock_directory(record.path.parent().expect("custody directory"), !matches!(mode, SaveMode::Other))?;
+    let inbound_view = match mode {
+        SaveMode::CommonInbound(current) => Some(current),
+        _ => None,
+    };
+    let inbound = inbound_view.is_some();
+    let commit = || {
+        if inbound {
+            receipt::link(record)?;
+        }
+        directory.sync_all()
+    };
+    let previous = if inbound { receipt::read::<N>(record, storage) } else { record.read::<N>(storage) };
+    match previous {
+        Ok(saved) if saved == expected => return commit(),
         Ok(_) => return Err(invalid("conflicting successor dealer delivery")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
@@ -76,9 +111,19 @@ fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expe
     file.write_all(&salt)?;
     file.write_all(&sealed)?;
     file.sync_all()?;
+    // The directory lock and pending-file sync can span a cut or reorg.
+    // Only a first publication needs this guard. Never unlink a retained
+    // original when the subsequent pre-acknowledgement check fails.
+    if let Some(current) = inbound_view
+        && let Err(error) = current()
+    {
+        std::fs::remove_file(&pending)?;
+        directory.sync_all()?;
+        return Err(error);
+    }
     std::fs::hard_link(&pending, &record.path)?;
     std::fs::remove_file(pending)?;
-    directory.sync_all()
+    commit()
 }
 
 /// Return the recipient's row and column for a subsequent cross-check. Its own

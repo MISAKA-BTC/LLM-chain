@@ -1,4 +1,7 @@
 //! The key holder's local node independently rechecks the current selected branch before signing.
+mod candidate;
+pub use candidate::RecoveryCandidate;
+
 use kaspa_consensus_core::Hash64;
 use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi};
 use kaspa_wrpc_client::{
@@ -34,7 +37,7 @@ async fn connect_local(port: u16) -> Result<KaspaRpcClient> {
 async fn selected_review_header(
     rpc: &KaspaRpcClient,
     params: &kaspa_consensus_core::config::params::Params,
-) -> Result<kaspa_rpc_core::RpcHeader> {
+) -> Result<(kaspa_rpc_core::RpcHeader, kaspa_rpc_core::GetBlockDagInfoResponse)> {
     let dag = rpc.get_block_dag_info().await?;
     let status = rpc.get_palw_node_status().await?;
     if dag.network != params.net
@@ -51,7 +54,27 @@ async fn selected_review_header(
     if head.hash != dag.sink {
         return Err("wrong review header".into());
     }
-    Ok(head)
+    Ok((head, dag))
+}
+
+pub fn checked_recovery_template(
+    head: &kaspa_rpc_core::RpcHeader,
+    dag: &kaspa_rpc_core::GetBlockDagInfoResponse,
+    template: &kaspa_rpc_core::GetBlockTemplateResponse,
+) -> Result<RecoveryCandidate> {
+    if !template.is_synced {
+        return Err("recovery requires a synchronized template".into());
+    }
+    if !candidate::recovery_slot(template.block.transactions.iter().map(|tx| &tx.subnetwork_id)) {
+        return Err("invalid coinbase or competing lifecycle in the recovery template; reacquire before signing".into());
+    }
+    let h = &template.block.header;
+    Ok(RecoveryCandidate::checked(
+        (head.hash, head.daa_score, head.blue_score),
+        (dag.sink, dag.virtual_daa_score, &dag.virtual_parent_hashes),
+        h.parents_by_level.first().ok_or("missing recovery template parents")?,
+        h.daa_score, h.blue_score, h.palw_state_root,
+    )?)
 }
 
 fn check_preview(response: &Value, tip: Hash64, assignment: Hash64, ruleset: kaspa_consensus_core::Hash,
@@ -76,14 +99,11 @@ pub(super) async fn confirm_common(
     let address = kaspa_txscript::extract_script_pub_key_address(payout_script, params.prefix())?;
     let rpc = connect_local(port).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let head = selected_review_header(&rpc, params).await?;
+        let (head, dag) = selected_review_header(&rpc, params).await?;
         let tip = head.hash;
-        let template = rpc.get_block_template(address, Vec::new()).await?;
+        let template = rpc.get_block_template(address.clone(), Vec::new()).await?;
+        let reviewed = checked_recovery_template(&head, &dag, &template)?;
         let candidate = &template.block.header;
-        if !template.is_synced || !candidate.parents_by_level.first().is_some_and(|parents| parents.contains(&tip))
-            || candidate.daa_score < head.daa_score || candidate.blue_score <= head.blue_score {
-            return Err("signing template does not extend the reviewed tip".into());
-        }
         // Before the signed window opens this is a feasibility check. Funding
         // rechecks the actual inclusion clock just before spending.
         let daa = candidate.daa_score.max(valid_from_daa);
@@ -91,8 +111,10 @@ pub(super) async fn confirm_common(
         let key = format!("{tip}/{}/{daa}/{blue}", faster_hex::hex_string(packet));
         let response = view(&rpc, "tb1-common-recovery-preview", key, head.daa_score).await?;
         check_preview(&response, tip, assignment, ruleset, candidate.palw_state_root, daa, blue)?;
-        if rpc.get_block_dag_info().await?.sink != tip {
-            return Err("selected common-duty authorization changed during review".into());
+        let fresh = rpc.get_block_template(address, Vec::new()).await?;
+        let latest = rpc.get_block_dag_info().await?;
+        if latest.network != params.net || checked_recovery_template(&head, &latest, &fresh)? != reviewed {
+            return Err("recovery parent, state or inclusion clock changed during review".into());
         }
         Ok(tip)
     })
@@ -115,19 +137,35 @@ pub async fn review_common_recovery_funding(
     amount: u64,
     accepting_daa: u64,
 ) -> Result<()> {
+    reviewed_recovery_funding(port, params, tip, daa, blue, carrier, approved, point, script, amount, accepting_daa).await?;
+    Ok(())
+}
+
+/// Return the exact inclusion view for the payer to recheck on its own connection.
+pub async fn reviewed_recovery_funding(
+    port: u16,
+    params: &kaspa_consensus_core::config::params::Params,
+    tip: Hash64,
+    daa: u64,
+    blue: u64,
+    carrier: &[u8],
+    approved: Hash64,
+    point: kaspa_consensus_core::tx::TransactionOutpoint,
+    script: &kaspa_consensus_core::tx::ScriptPublicKey,
+    amount: u64,
+    accepting_daa: u64,
+) -> Result<RecoveryCandidate> {
     use kaspa_consensus_core::palw_tb1::common_rebootstrap;
     let address = kaspa_txscript::extract_script_pub_key_address(script, params.prefix())?;
     let rpc = connect_local(port).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let head = selected_review_header(&rpc, params).await?;
+        let (head, dag) = selected_review_header(&rpc, params).await?;
         if (head.hash, head.daa_score, head.blue_score) != (tip, daa, blue) {
             return Err("funding tip or header clock changed".into());
         }
         let template = rpc.get_block_template(address.clone(), Vec::new()).await?;
+        let reviewed = checked_recovery_template(&head, &dag, &template)?;
         let candidate = &template.block.header;
-        if !template.is_synced || !candidate.parents_by_level.first().is_some_and(|parents| parents.contains(&tip)) {
-            return Err("recovery funding requires a synchronized template extending the reviewed tip".into());
-        }
         let candidate_daa = candidate.daa_score;
         let candidate_blue = candidate.blue_score;
         let packet = common_rebootstrap::signed_preview(carrier, params, candidate_daa, candidate_blue, approved)?;
@@ -156,10 +194,12 @@ pub async fn review_common_recovery_funding(
             }
             cursor = page.next_cursor;
         }
-        if rpc.get_block_dag_info().await?.sink != tip {
-            return Err("selected tip changed during fee review".into());
+        let fresh = rpc.get_block_template(address, Vec::new()).await?;
+        let latest = rpc.get_block_dag_info().await?;
+        if latest.network != params.net || checked_recovery_template(&head, &latest, &fresh)? != reviewed {
+            return Err("recovery parent, state or inclusion clock changed during review".into());
         }
-        Ok(())
+        Ok(reviewed)
     })
     .await;
     let _ = rpc.disconnect().await;

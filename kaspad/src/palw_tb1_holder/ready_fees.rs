@@ -289,6 +289,13 @@ fn prepared_history_filing(
     native.palw_qf1_history_filing_for(tip, claim, &evidence, Some(payer))
 }
 
+// Change is bound to the exact pair of packets. A mismatch for one case
+// cannot rule out a later duty using these points after a restart.
+fn defer_pair_retry<V>(scan: &mut Option<(V, Option<Hash64>)>, deferred: &mut bool, view: V, original: Hash64) {
+    *scan = Some((view, Some(original)));
+    *deferred = true;
+}
+
 impl PanelAnswer {
     fn discovered_reply(&mut self, native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64) -> io::Result<Option<MaterialReply>> {
         let daa = native.get_virtual_daa_score();
@@ -315,7 +322,7 @@ impl PanelAnswer {
                 Ok(Some(pair)) => return Ok(Some(pair)),
                 Ok(None) => (),
                 Err(e) if native.get_sink() != tip => return Err(e),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => self.deferred = true,
+                Err(e) if opening_source_unavailable(&e) => self.deferred = true,
                 Err(e) => kaspa_core::warn!("[palw-tb1-holder] unusable opening for {claim} at {opening:?}: {e}"),
             }
         }
@@ -855,6 +862,9 @@ impl ReadyFees {
             };
             let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])?
             else {
+                if answer.spec.discover_original {
+                    defer_pair_retry(&mut answer.scan, &mut answer.deferred, tip, original);
+                }
                 return Ok(None);
             };
             answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -921,6 +931,7 @@ impl ReadyFees {
                 None
             }
         };
+        let mut retry_draw = None;
         let (original_block, [packet, reference]) = if let Some(seat) = &plan.seat {
             let actor = actor_id(&seat.verification_key);
             let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
@@ -935,14 +946,16 @@ impl ReadyFees {
             // same pending transaction while its paired input is still available.
             let (packet, reference) = match end_material_request_for_draw(native, tip, draw, opening, seat, [0; 32]) {
                 Ok(pair) => pair,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
-                    // A pruned Original must not starve other eligible seats on this tip.
-                    plan.deferred_draw = true;
-                    plan.scan = Some((view, Some(draw.original)));
+                Err(e) if opening_source_unavailable(&e) && plan.spec.original.is_none() && native.get_sink() == tip => {
+                    // Re-fetch missing local history after visiting other seats.
+                    defer_pair_retry(&mut plan.scan, &mut plan.deferred_draw, view, draw.original);
                     return Ok(None);
                 }
                 Err(e) => return Err(e),
             };
+            if plan.spec.original.is_none() {
+                retry_draw = Some(draw.original);
+            }
             (draw.original_block, [packet, reference.encode().to_vec()])
         } else {
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
@@ -1067,7 +1080,7 @@ impl ReadyFees {
                         break;
                     }
                     Ok(None) => {}
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
+                    Err(error) if opening_source_unavailable(&error) && plan.spec.original.is_none() && native.get_sink() == tip => {
                         plan.deferred_draw = true
                     }
                     Err(error) => return Err(error),
@@ -1096,7 +1109,11 @@ impl ReadyFees {
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
             let Some(change) = material_pair_retry_inputs(native, tip, original_block, plan.points, [&packet, &reference])? else {
-                plan.scan = Some((view, None));
+                if let Some(original) = retry_draw {
+                    defer_pair_retry(&mut plan.scan, &mut plan.deferred_draw, view, original);
+                } else {
+                    plan.scan = Some((view, None));
+                }
                 return Ok(None);
             };
             plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -1346,6 +1363,28 @@ mod tests {
             assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
+    }
+
+    #[test]
+    fn deferred_material_retries_only_unavailable_history() {
+        use kaspa_database::prelude::StoreError;
+        assert!(opening_source_unavailable(&io::ErrorKind::NotFound.into()));
+        assert!(opening_source_unavailable(&io::ErrorKind::WouldBlock.into()));
+        assert!(opening_source_unavailable(&io::Error::other(StoreError::LocalResourceUnavailable("restoring".into()))));
+        assert!(!opening_source_unavailable(&invalid("opening commitment differs")));
+        assert!(!opening_source_unavailable(&io::ErrorKind::PermissionDenied.into()));
+    }
+
+    #[test]
+    fn unmatched_change_advances_only_the_original_cursor_and_revisits() {
+        let [tip, first, second] = [1, 2, 3].map(Hash64::from_u64_word);
+        let mut scan = None;
+        let mut deferred = false;
+        for original in [first, second] {
+            defer_pair_retry(&mut scan, &mut deferred, tip, original);
+            assert_eq!(scan, Some((tip, Some(original))));
+            assert!(deferred);
+        }
     }
 
     #[test]

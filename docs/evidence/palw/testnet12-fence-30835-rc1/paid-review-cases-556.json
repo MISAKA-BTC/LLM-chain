@@ -1,0 +1,417 @@
+{
+  "binarySha256": "5ff9ca8e231b8a37b869a94f142d5faacf82235798eebc74cae218dbcfb706f7",
+  "cases": [
+    {
+      "checkedAt": [
+        32129,
+        32130
+      ],
+      "models": [
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "name": "Qwen2.5-1.5B A16 2M",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "name": "SmolLM2-135M",
+          "vote": false,
+          "withoutDisclosure": [
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "name": "Qwen2.5-1.5B family A16 2K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "name": "Llama-3.2-3B-Instruct Uncensored",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "name": "Qwen2.5-1.5B A16 8K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "name": "PALW-BASE-0",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "name": "SmolLM2-1.7B-Instruct",
+          "vote": false,
+          "withoutDisclosure": [
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        }
+      ],
+      "stateRoot": "40f6161d893d5f75e9b6ae81fcb64b8a90bd2806b0f25e038eb51dcfcaa2f2bc3fbd292d044116650362ec5eb95cc083ecbd49846d6de47b81023d39f0351f7e"
+    },
+    {
+      "checkedAt": [
+        32129,
+        32130
+      ],
+      "models": [
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "name": "Qwen2.5-1.5B A16 2M",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "name": "SmolLM2-135M",
+          "vote": false,
+          "withoutDisclosure": [
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "name": "Qwen2.5-1.5B family A16 2K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "name": "Llama-3.2-3B-Instruct Uncensored",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "name": "Qwen2.5-1.5B A16 8K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "name": "PALW-BASE-0",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": true,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "name": "SmolLM2-1.7B-Instruct",
+          "vote": true,
+          "withoutDisclosure": [
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        }
+      ],
+      "stateRoot": "f3494826e42fe6bc0138e33a1addbacf7007a9eb94e8b974971368e2a93573feb2439565bebcd226206cd599b64db6d644d86e5fab7bd556a26ecd26464cfc70"
+    },
+    {
+      "checkedAt": [
+        32129,
+        32130
+      ],
+      "models": [
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "name": "Qwen2.5-1.5B A16 2M",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": true,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "name": "SmolLM2-135M",
+          "vote": true,
+          "withoutDisclosure": [
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "name": "Qwen2.5-1.5B family A16 2K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "name": "Llama-3.2-3B-Instruct Uncensored",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "name": "Qwen2.5-1.5B A16 8K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "name": "PALW-BASE-0",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "name": "SmolLM2-1.7B-Instruct",
+          "vote": false,
+          "withoutDisclosure": [
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        }
+      ],
+      "stateRoot": "1f0062544c6f65b654057d6633cef9269a39ea33eb7f1fce33f914f2a98cb27bb41a21b4b102cc311b19e282dee371306d1971e041f3dc589ebd09776415712a"
+    },
+    {
+      "checkedAt": [
+        32129,
+        32130
+      ],
+      "models": [
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "name": "Qwen2.5-1.5B A16 2M",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": true,
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "name": "SmolLM2-135M",
+          "vote": true,
+          "withoutDisclosure": [
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "name": "Qwen2.5-1.5B family A16 2K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "name": "Llama-3.2-3B-Instruct Uncensored",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": false,
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "name": "Qwen2.5-1.5B A16 8K",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": false,
+          "matchingDisclosureAccepted": false,
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "name": "PALW-BASE-0",
+          "vote": null,
+          "withoutDisclosure": [
+            "NO_REGISTERED_TIR",
+            "NO_EFFECTIVE_CONTAINER",
+            "NO_MINING_AUTHORIZATION",
+            "NO_MOE3_MARKET",
+            "NO_EFFECTIVE_MODEL_YES",
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        },
+        {
+          "authorized": true,
+          "matchingDisclosureAccepted": true,
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "name": "SmolLM2-1.7B-Instruct",
+          "vote": true,
+          "withoutDisclosure": [
+            "DISCLOSURE_NOT_SUPPLIED"
+          ]
+        }
+      ],
+      "stateRoot": "0f33118f9d72a2ec9d8d876212f672babccf4f5e7d7c8696f0b6659934da4c4343fb7a1ebb2d956aae40444379dd0231d0064f7f8a81dddefc3682fd125ea69f"
+    }
+  ],
+  "commit": "5446d8b5a14c5b9d746f0b3b8cd0898a79a21024",
+  "priorResultSha256": "5389f3678cfc46f21b0dfccaaf4f301187235f3eaf4cd73d3e1714a0338c6f7a",
+  "resultSha256": "c48d0e1f60d2a2007713431e71d594c8a06ead5b4f067e788717ad711f64d56a",
+  "scope": "Offline branches from the same test committee. Both disclosures checked on all seven rows. For each affirmative vote the matching disclosure passed and a truncated copy was rejected. No public signatures or admission."
+}

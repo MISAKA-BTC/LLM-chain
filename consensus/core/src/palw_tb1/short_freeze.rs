@@ -243,6 +243,9 @@ impl ShortFreeze {
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let event = !matches!(purpose, RecoveryPurpose::Role) && state.tb1_event_service(epoch.assignment)?;
         if daa >= schedule.deadline_exclusive_daa || (!event && daa < schedule.release_from_daa)
+            || !super::common_role::handover::generation::receipt::permits(
+                params, state, epoch.assignment, purpose, super::split_windows::Service::ShortFreeze, blue, daa,
+            )?
             || !state.tb1_service_permits_at(epoch.assignment, purpose, super::split_windows::Service::ShortFreeze, blue, daa)?
         {
             return Err(bad("short freeze certificate outside original window"));

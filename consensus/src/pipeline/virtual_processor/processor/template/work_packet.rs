@@ -134,6 +134,7 @@ impl VirtualStateProcessor {
         &self,
         state: &PalwChainStateV2,
         parent: Hash64,
+        blue: u64,
         daa: u64,
         stage: Kind,
         source: Moe2AwardSource<'_>,
@@ -174,6 +175,11 @@ impl VirtualStateProcessor {
             }
         }
         let Ok(close) = self.qf1_source_block_at(state, job.close) else { return Ok(false) };
+        if stage == Kind::Final && !self.paid_follow_due(state, job, blue, daa,
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::Final, Some(&close))
+            .map_err(|_| super::template_parent_fault_v1(super::PalwWeighFaultV2::NoOpinion))? {
+            return Ok(false);
+        }
         let Ok(original) = self.qf1_source_block_at(state, original) else { return Ok(false) };
         let chain = self.palw_network_domain_v2().as_bytes();
         let result = match stage {

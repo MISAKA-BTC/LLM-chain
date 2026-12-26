@@ -1,0 +1,363 @@
+{
+  "slots": [
+    {
+      "hash": "fcbe9d75d28e723e0d5ae79666718fd53aca1a7ef1274afbeabe0387393fd3f2d4a27f038f50f5a588eecff8033f98d739c8e619e55b8ec9d37798b82b53e694",
+      "daa": 32074,
+      "parentDaa": 32073,
+      "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+      "algo": 8,
+      "transactions": 1,
+      "ts": 1797607790188
+    },
+    {
+      "hash": "1d7fbbaeed91a875eb0f321cdff5b68f05a047970e4fd26b20627c36529bb81931895383495e19c8100051e9ed6d9ebb18934337ac68f6ef138a3cf9fbd40aca",
+      "daa": 32074,
+      "parentDaa": 32073,
+      "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+      "algo": 8,
+      "transactions": 1,
+      "ts": 1797607789550
+    }
+  ],
+  "samples": [
+    {
+      "timeNs": 1797607949269135000,
+      "rows": [
+        {
+          "unit": "misaka-t12-node0.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b",
+            "fcbe9d75d28e723e0d5ae79666718fd53aca1a7ef1274afbeabe0387393fd3f2d4a27f038f50f5a588eecff8033f98d739c8e619e55b8ec9d37798b82b53e694"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "selected": false,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607790188,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "misaka-t12-seat7.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "error": "WsRpcError"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "kaspad-t12.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b"
+          ],
+          "peers": {
+            "peerInfo": 8
+          },
+          "blocks": [
+            {
+              "error": "WsRpcError"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "timeNs": 1797607990442067000,
+      "rows": [
+        {
+          "unit": "misaka-t12-node0.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b",
+            "fcbe9d75d28e723e0d5ae79666718fd53aca1a7ef1274afbeabe0387393fd3f2d4a27f038f50f5a588eecff8033f98d739c8e619e55b8ec9d37798b82b53e694"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "selected": false,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607790188,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "misaka-t12-seat7.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "error": "WsRpcError"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "kaspad-t12.service",
+          "daa": 32075,
+          "sink": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "parents": [
+            "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+            "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b"
+          ],
+          "peers": {
+            "peerInfo": 8
+          },
+          "blocks": [
+            {
+              "error": "WsRpcError"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "timeNs": 1797608032412410000,
+      "rows": [
+        {
+          "unit": "misaka-t12-node0.service",
+          "daa": 32075,
+          "sink": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parents": [
+            "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "selected": false,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607790188,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "misaka-t12-seat7.service",
+          "daa": 32075,
+          "sink": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parents": [
+            "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+          ],
+          "peers": {
+            "peerInfo": 10
+          },
+          "blocks": [
+            {
+              "selected": false,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607790188,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        },
+        {
+          "unit": "kaspad-t12.service",
+          "daa": 32075,
+          "sink": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parents": [
+            "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+          ],
+          "peers": {
+            "peerInfo": 8
+          },
+          "blocks": [
+            {
+              "selected": false,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607790188,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            },
+            {
+              "selected": true,
+              "parent": "1df070df2b7210fd09424a630c5723852a49a4bad3477d4cee3d840a70097dcbbd32e3df5400c38c6de88de1dfcc6396a2a8e06f08bcc8a0fa45e97247bf18ec",
+              "ts": 1797607789550,
+              "blue": 130887,
+              "work": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110250ef23"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "comparison": {
+    "rows": [
+      {
+        "unit": "misaka-t12-node0.service",
+        "peerSha256": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34",
+        "checkpoint": {
+          "block": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parent": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "daa": 32075,
+          "blue": 130891,
+          "palwCommitment": "0d1c5bbd8cd973919c582bbfcd707e42e8ee230d862f2fc96a76aeb2390d17337e822cf5d0346bbb9ad69d860bc8f763393fcd50a0123555e5774a52ceb380c5",
+          "utxoCommitment": "55505395854c3f5dee5380ed8404c1d55e6a71bf52a0879ec2e085e0b50c3976184be22aee2c4c0d7c4285d0ad46536e5a1dd07e33acfef93fce21927d1df72c"
+        },
+        "virtual": 32075,
+        "parents": [
+          "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+        ],
+        "unchanged": true
+      },
+      {
+        "unit": "misaka-t12-seat7.service",
+        "peerSha256": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7",
+        "checkpoint": {
+          "block": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parent": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "daa": 32075,
+          "blue": 130891,
+          "palwCommitment": "0d1c5bbd8cd973919c582bbfcd707e42e8ee230d862f2fc96a76aeb2390d17337e822cf5d0346bbb9ad69d860bc8f763393fcd50a0123555e5774a52ceb380c5",
+          "utxoCommitment": "55505395854c3f5dee5380ed8404c1d55e6a71bf52a0879ec2e085e0b50c3976184be22aee2c4c0d7c4285d0ad46536e5a1dd07e33acfef93fce21927d1df72c"
+        },
+        "virtual": 32075,
+        "parents": [
+          "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+        ],
+        "unchanged": true
+      },
+      {
+        "unit": "kaspad-t12.service",
+        "peerSha256": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108",
+        "checkpoint": {
+          "block": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+          "parent": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+          "daa": 32075,
+          "blue": 130891,
+          "palwCommitment": "0d1c5bbd8cd973919c582bbfcd707e42e8ee230d862f2fc96a76aeb2390d17337e822cf5d0346bbb9ad69d860bc8f763393fcd50a0123555e5774a52ceb380c5",
+          "utxoCommitment": "55505395854c3f5dee5380ed8404c1d55e6a71bf52a0879ec2e085e0b50c3976184be22aee2c4c0d7c4285d0ad46536e5a1dd07e33acfef93fce21927d1df72c"
+        },
+        "virtual": 32075,
+        "parents": [
+          "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0"
+        ],
+        "unchanged": true
+      }
+    ],
+    "summary": {
+      "checkpoint": true,
+      "virtual": true,
+      "parents": true,
+      "unchanged": true
+    }
+  },
+  "mergeHeader": {
+    "acceptedIdMerkleRoot": "2a0abe8b5673e935be30a56249cd1a5224d03252883aface106a491b0df458490d47e458e2b32694e5d8c4a94d706f75038b95039754b946304836b074901e40",
+    "bits": 545259519,
+    "blueScore": 130891,
+    "blueWork": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110270ef25",
+    "daaScore": 32075,
+    "evmCommitmentRoot": "b0c2620e988b9a921c402157b85e282bb397c066f17a6b6352f86da76ad370daa2f9412371fcf77f81b11eddd50519d7db0855e92169e26ccdf9a9319d78fe1d",
+    "evmPayloadHash": "877fcd175efdb52807879d7fca7f28b3257f5afdc596c39557d1fe3d6c30f85c9d3da6c0a8bb8b96dfbbd2c136408414ad59cf473c1646042499566e02d676b1",
+    "hash": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+    "hashMerkleRoot": "3911928c30a83f389f5699b724113fa3c6bb3036b62357363eacb1368f892ad170c4866999e1e07c53552803733c6f8e4e1fac1d232f652e7cfff182a258cfc5",
+    "nonce": 21359058,
+    "overlayCommitmentRoot": "6efecf4f514d12728c96795702c7da94a7890bd3a90d8034e7faae9d81fdfff4edf46db30d8e66e72e60f3ea0b1d4888ddf9fa7c65eee269e721e3890a0d2884",
+    "palwCommitment": [],
+    "palwStateRoot": "0d1c5bbd8cd973919c582bbfcd707e42e8ee230d862f2fc96a76aeb2390d17337e822cf5d0346bbb9ad69d860bc8f763393fcd50a0123555e5774a52ceb380c5",
+    "parentsByLevel": [
+      [
+        "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+        "5ed2c4174b7e556fde9c545fc6396b2b01d16fed2130417b2d9bf865d16c5bb8c8056ea8b5e3e3401096ea482a1bfe31851cb5ee66830bc4555b3a21ecf9591b",
+        "fcbe9d75d28e723e0d5ae79666718fd53aca1a7ef1274afbeabe0387393fd3f2d4a27f038f50f5a588eecff8033f98d739c8e619e55b8ec9d37798b82b53e694"
+      ]
+    ],
+    "powAlgoId": 8,
+    "pruningPoint": "14f132d34f9bdbd625f92a0ac92f717ddf5eb88ada488defd0319a92bbe6577c9c019bf76f72b92aa475fbdfe91229318872ee9847f927cb8624bf67aa2a72c6",
+    "timestamp": 1797607940407,
+    "utxoCommitment": "55505395854c3f5dee5380ed8404c1d55e6a71bf52a0879ec2e085e0b50c3976184be22aee2c4c0d7c4285d0ad46536e5a1dd07e33acfef93fce21927d1df72c",
+    "version": 2
+  },
+  "recomputed": 3
+}

@@ -3160,7 +3160,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             registration.class_id = report.class_id.to_string();
             registration.processor_verdict = report.processor_verdict.clone();
             registration.reject_code = report.reject_code.clone();
-            checks = report.checks.iter().map(rpc_preflight_check).collect();
+            checks = rpc_preflight_checks(&report);
             if let Some(row) = class_row {
                 fill_registration_from_class(&mut registration, &row);
             }
@@ -4027,8 +4027,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             Some(block) => block,
             None => session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?,
         };
-        let served =
-            session.spawn_blocking(move |c| c.palw_state_carriage_page_v1(block, request.offset, request.limit_bytes as usize)).await;
+        let manager = self.consensus_manager.clone();
+        let served = session
+            .spawn_blocking(move |c| {
+                palw_carriage_from_current_instance(
+                    || manager.is_current_consensus_v1(c),
+                    || c.palw_state_carriage_page_v1(block, request.offset, request.limit_bytes as usize),
+                )
+            })
+            .await;
         match served {
             Err(reason) => Ok(GetPalwStateCarriageResponse { reason, ..Default::default() }),
             Ok(page) => Ok(GetPalwStateCarriageResponse {
@@ -4313,7 +4320,54 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
-        if matches!(request.view.as_str(), kaspa_rpc_core::market_payout::VIEW | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1") {
+        if matches!(request.view.as_str(), crate::model_nft::VIEW | crate::model_nft::SCOPE) {
+            let query = crate::model_nft::parse(&request.view, &request.key).map_err(|e| RpcError::General(e.to_string()))?;
+            static MODEL_NFT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = MODEL_NFT.try_acquire().map_err(|_| RpcError::General("model metadata reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, row) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("metadata reader changed")); }
+                let result = crate::model_nft::read(api, query)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("metadata reader changed")); }
+                Ok(result)
+            }).await.map_err(|_| RpcError::General("model metadata unavailable or invalid at the selected tip".into()))?;
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: row.is_some(), now_daa, view_json: row.unwrap_or_default(),
+            });
+        }
+        if request.view == kaspa_consensus_core::pq_accounts::wallet::VIEW {
+            if kaspa_consensus_core::pq_accounts::wallet::reader_launch(&self.config.params).is_none() {
+                return Err(RpcError::General("approved Falcon wallet profile required".into()));
+            }
+            let invalid = || RpcError::General("expected selected hash and owner as two full hex IDs".into());
+            let (tip, owner) = request.key.split_once(':').ok_or_else(invalid)?;
+            if tip.len() != 128 || owner.len() != 128 { return Err(invalid()); }
+            let tip = tip.parse::<kaspa_hashes::Hash64>().map_err(|_| invalid())?;
+            let owner = owner.parse::<kaspa_hashes::Hash64>().map_err(|_| invalid())?;
+            static ACCOUNT_QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = ACCOUNT_QUERY.try_acquire().map_err(|_| RpcError::General("account reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let row = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                let row = api.paid_pq_account_v1(tip, owner)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                Ok(row)
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            let view_json = serde_json::to_string(&row).map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: row.daa, view_json });
+        }
+        if matches!(
+            request.view.as_str(),
+            kaspa_rpc_core::market_payout::VIEW
+                | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
+                | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"
+        ) {
             let query = crate::resident_observation::parse(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let tip = query.tip();
@@ -4932,6 +4986,65 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: proposal.selected_daa,
                 view_json: serde_json::to_string(&proposal).map_err(|e| RpcError::General(e.to_string()))? });
         }
+        if request.view == "tb1-follow-clock" {
+            let bad = || RpcError::General("expected TIP/CLOSE/SLOT/CLAIM/g14|final".into());
+            if !(392..=413).contains(&request.key.len()) { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
+            let close = parse_hash64(parts.next().ok_or_else(bad)?, "close")?;
+            let index = parts.next().ok_or_else(bad)?;
+            let slot = index.parse::<u64>().map_err(|_| bad())?;
+            let claim = parse_hash64(parts.next().ok_or_else(bad)?, "claim")?;
+            let final_stage = match parts.next() { Some("g14") => false, Some("final") => true, _ => return Err(bad()) };
+            if slot.to_string() != index || parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("follow-up review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_follow_clock(tip, close, slot, claim, final_stage)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
+        if request.view == "tb1-original-clock" {
+            let bad = || RpcError::General("expected TIP/CLOSE/SLOT".into());
+            if !(259..=278).contains(&request.key.len()) { return Err(bad()); }
+            let (tip, rest) = request.key.split_once('/').ok_or_else(bad)?;
+            let (close, index) = rest.split_once('/').ok_or_else(bad)?;
+            let tip = parse_hash64(tip, "tip")?;
+            let close = parse_hash64(close, "close")?;
+            let slot = index.parse::<u64>().map_err(|_| bad())?;
+            if slot.to_string() != index { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("Original parent review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_original_clock(tip, close, slot)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
+        if request.view == "tb1-selected-exec-clock" {
+            let bad = || RpcError::General("expected TIP/PREPARATION".into());
+            if request.key.len() != 257 { return Err(bad()); }
+            let (tip, prep) = request.key.split_once('/').ok_or_else(bad)?;
+            let tip = parse_hash64(tip, "tip")?;
+            let prep = parse_hash64(prep, "preparation")?;
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("EXEC parent review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let review = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_tb1_selected_exec_clock(tip, prep)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: review.tip_daa,
+                view_json: serde_json::to_string(&review).map_err(|e| RpcError::General(e.to_string()))? });
+        }
         if request.view == "tb1-common-panel-intake" {
             let bad = || RpcError::General("expected TIP/CLOSE/DAA[/signed PANEL packet]".into());
             let mut parts = request.key.split('/');
@@ -5080,6 +5193,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa: daa,
                 view_json: serde_json::json!({"point":tip, "lease":row}).to_string() });
         }
+        if matches!(request.view.as_str(), "tb1-edge-status" | "tb1-edge-joint") {
+            if request.key.len() != 257 || self.config.params.palw_tb1_generation.is_none_or(|rules| rules.edge_commitments.is_none()) {
+                return Ok(GetPalwFenceScheduleResponse::default());
+            }
+            static EDGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = EDGE.try_acquire().map_err(|_| RpcError::General("TB1 reservation reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let config = self.config.clone();
+            let joint = request.view == "tb1-edge-joint";
+            let (now_daa, view_json) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                let row = crate::tb1_committee::edge::read(api, &config.params, &request.key, joint)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("TB1 reader changed")); }
+                Ok(row)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available:true, found:true, now_daa, view_json });
+        }
         if request.view == "tb1-successor-joint-ready" {
             let tip = request.key.parse::<kaspa_consensus_core::Hash64>()
                 .map_err(|_| RpcError::General("expected selected block hash".into()))?;
@@ -5175,7 +5308,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                         })
                     }
                     Ok(None) if params.palw_tb1_common_roles_active_at(now_daa) => {
-                        match session.spawn_blocking(move |api| api.palw_tb1_common_initial_recovery(tip)).await {
+                        match session.clone().spawn_blocking(move |api| api.palw_tb1_common_initial_recovery(tip)).await {
                             Ok(Some(row)) => serde_json::json!({
                                 "state":"authorized", "profile":"commonBondDuties", "authorizationBlock":row.block,
                                 "assignment":row.terms.assignment(), "generation":row.terms.generation,
@@ -5191,6 +5324,18 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             } else {
                 serde_json::json!({"state": "inactive"})
             };
+            let generation = if recovery["profile"] == "commonBondDuties" {
+                session.clone().spawn_blocking(move |api| {
+                    let mut status = None;
+                    api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                        status = Some(crate::tb1_committee::generation_status(state, tip, now_daa)?);
+                        Ok(())
+                    })?;
+                    status.ok_or_else(|| std::io::Error::other("missing TB1 generation view"))
+                }).await.unwrap_or_else(|_| serde_json::json!({"stage":"HistoryUnavailable", "signingAuthorized":false}))
+            } else {
+                serde_json::Value::Null
+            };
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
@@ -5205,6 +5350,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "selectedTip": tip.to_string(),
                 "selectedTipBlueScore": header.blue_score,
                 "initialRecovery": recovery,
+                "currentGeneration": generation,
                 "bootstrapPreparation": { "state": prepared_status, "block": prepared_block.map(|b| b.to_string()) },
                 "timingInput": if timing.is_some() { "verified_plan" } else { "supply_public_plan_borsh_hex_as_key" },
                 "timing": timing,
@@ -5276,6 +5422,16 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "model-allocation" if key.is_empty() => Some(V::ModelAllocation(None)),
             "model-allocation" => Some(V::ModelAllocation(Some(palw_user_view_hash64("model", key)?))),
             "capital-assignment" => Some(V::CapitalAssignment(palw_user_view_bond(key)?)),
+            "capital-preflight" => {
+                use kaspa_consensus_core::palw_bond_budget_v1::preflight::{Request, REQUEST_BYTES};
+                if key.len() > REQUEST_BYTES {
+                    return Err(RpcError::General("capital-preflight request too large".into()));
+                }
+                let request: Request = serde_json::from_str(key)
+                    .map_err(|_| RpcError::General("invalid capital-preflight request".into()))?;
+                request.vector(true).map_err(|why| RpcError::General(why.into()))?;
+                Some(V::CapitalPreflight(Box::new(request)))
+            }
             // Lane J1 (user journey): the kernel-route job views.
             "kernel-classes" => Some(no_key(V::KernelClasses)?),
             "kernel-job" => Some(V::KernelJob(palw_user_view_hash64("job", key)?)),
@@ -5306,7 +5462,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             other => {
                 return Err(RpcError::General(format!(
                     "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
-                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-migration-claims-page, moe3-wallet, moe3-bond, moe3-legacy-position, moe3-award, bmr1-retirement, mad2-admission, \
+                     model-allocation, capital-assignment, capital-preflight, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-migration-claims-page, moe3-wallet, moe3-bond, moe3-legacy-position, moe3-award, bmr1-retirement, mad2-admission, \
                      tb1-committee, pruned-storage, panelDaDisclosure/v1)"
                 )));
             }
@@ -7767,7 +7923,9 @@ fn palw_tir_preflight_report(
     );
     let (ok, code, message) = match (&gate, already) {
         (_, true) => (false, "CLASS_ALREADY_REGISTERED".to_string(), "the chain already holds this class id".to_string()),
-        (Ok(_), false) => (true, "ADMISSION_OK".to_string(), "admission v10 admits the IR class at the tip".to_string()),
+        (Ok(_), false) => {
+            (true, "ADMISSION_OK".to_string(), "the IR class passes the technical admission v10 checks at the tip".to_string())
+        }
         (Err(e), false) => (false, e.code().to_string(), e.to_string()),
     };
     report.checks.push(PalwModelPreflightCheckV1 { code: "TIR_ADMISSION_V10".to_string(), ok, message: message.clone() });
@@ -7777,10 +7935,23 @@ fn palw_tir_preflight_report(
     report
 }
 
-fn rpc_preflight_check(
-    check: &kaspa_consensus_core::palw_model_registration_v1::PalwModelPreflightCheckV1,
-) -> RpcPalwModelPreflightCheck {
-    RpcPalwModelPreflightCheck { code: check.code.clone(), ok: check.ok, message: check.message.clone() }
+fn rpc_preflight_checks(
+    report: &kaspa_consensus_core::palw_model_registration_v1::PalwModelPreflightReportV1,
+) -> Vec<RpcPalwModelPreflightCheck> {
+    let mut checks: Vec<_> = report
+        .checks
+        .iter()
+        .map(|c| RpcPalwModelPreflightCheck { code: c.code.clone(), ok: c.ok, message: c.message.clone() })
+        .collect();
+    // Scope the final technical check without inventing a successful vote check.
+    // Weightless classes end with CourtCovered instead of ADMISSION_OK.
+    if report.admissible
+        && let Some(check) = checks.last_mut().filter(|c| c.ok)
+    {
+        check.message.push_str(". ");
+        check.message.push_str(kaspa_consensus_core::palw_model_registration_v1::MODEL_ADMISSION_NOTE);
+    }
+    checks
 }
 
 fn rpc_preflight_response(
@@ -7798,7 +7969,7 @@ fn rpc_preflight_response(
         admissible: report.admissible,
         processor_verdict: report.processor_verdict.clone(),
         reject_code: report.reject_code.clone(),
-        checks: report.checks.iter().map(rpc_preflight_check).collect(),
+        checks: rpc_preflight_checks(report),
     }
 }
 
@@ -8306,6 +8477,20 @@ impl PalwRegistrationReadV1 {
     }
 }
 
+/// The page reader checks the import epoch within one consensus instance. A staging
+/// swap can retire that instance without changing its local epoch during the read.
+fn palw_carriage_from_current_instance<T>(current: impl Fn() -> bool, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    const CHANGED: &str = "PALW carriage consensus instance changed during observation";
+    if !current() {
+        return Err(CHANGED.into());
+    }
+    let page = read()?;
+    if !current() {
+        return Err(CHANGED.into());
+    }
+    Ok(page)
+}
+
 fn palw_settlement_read_agrees_v1(
     before_sink: kaspa_consensus_core::BlockHash,
     before_pruning: kaspa_consensus_core::BlockHash,
@@ -8447,6 +8632,25 @@ mod palw_settlement_read_tests {
     use kaspa_consensus_core::{BlockHash, pruning::PruningImportSessionStateV1};
 
     #[test]
+    fn carriage_rejects_a_retired_instance_even_if_its_page_read_succeeded() {
+        let current = std::cell::Cell::new(true);
+        let page = vec![7u8; 32];
+        assert_eq!(palw_carriage_from_current_instance(|| current.get(), || Ok(page.clone())).unwrap(), page);
+        let failed = palw_carriage_from_current_instance::<Vec<u8>>(|| current.get(), || Err("carriage import is incomplete".into()));
+        assert_eq!(failed.unwrap_err(), "carriage import is incomplete");
+        let swapped = palw_carriage_from_current_instance(
+            || current.get(),
+            || {
+                current.set(false);
+                Ok(page)
+            },
+        );
+        assert!(swapped.unwrap_err().contains("consensus instance changed"));
+        let retired = palw_carriage_from_current_instance::<Vec<u8>>(|| current.get(), || panic!("retired database was read"));
+        assert!(retired.is_err());
+    }
+
+    #[test]
     fn native_and_legacy_settlement_reads_cannot_cross_import_or_pruning_generations() {
         let sink = BlockHash::from_u64_word(1);
         let pruning = BlockHash::from_u64_word(2);
@@ -8473,6 +8677,37 @@ mod palw_settlement_read_tests {
 #[cfg(test)]
 mod palw_class_context_tests {
     use super::*;
+
+    #[test]
+    fn technical_class_preflight_preserves_verdict_and_requires_a_separate_model_decision() {
+        use kaspa_consensus_core::palw_model_registration_v1::{
+            PalwModelPreflightCheckV1 as Check, PalwModelPreflightReportV1 as Report, PalwModelRegistrationCodeV1 as Code,
+        };
+        for check in [
+            Check::from_code(Code::AdmissionOk, true),
+            Check::from_code(Code::CourtCovered, true),
+            Check { code: "TIR_ADMISSION_V10".into(), ok: true, message: "technical IR class checks passed".into() },
+        ] {
+            let mut report = Report::empty();
+            report.admissible = true;
+            report.processor_verdict = Code::AdmissionOk.code().to_string();
+            report.checks.push(check.clone());
+            let reply = rpc_preflight_response(true, 42, &report);
+            assert!(reply.admissible);
+            assert_eq!(reply.processor_verdict, "ADMISSION_OK");
+            assert_eq!(reply.checks.len(), 1);
+            let result = &reply.checks[0];
+            assert_eq!(result.code, check.code);
+            assert!(result.ok && result.message.starts_with(&check.message));
+            assert!(result.message.contains("BaseCompatible") && result.message.contains("BFT_DECISION"));
+        }
+        let mut refused = Report::empty();
+        let failure = Check::from_code(Code::ClassNotAttributable, false);
+        refused.checks.push(failure.clone());
+        let reply = rpc_preflight_response(true, 42, &refused);
+        assert!(!reply.admissible);
+        assert_eq!(reply.checks[0].message, failure.message);
+    }
 
     struct Ledger;
 

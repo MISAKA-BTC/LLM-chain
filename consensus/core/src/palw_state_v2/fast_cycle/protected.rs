@@ -39,7 +39,8 @@ pub(super) fn remaining(state:&PalwChainStateV2,lease:Hash64)->io::Result<u64>{
 pub fn available_retained_stock(state:&PalwChainStateV2,lease:Hash64)->io::Result<u64>{
     let row=state.fast_cycle_lease(lease)?.ok_or_else(||invalid("Court stock lost signed lease"))?;
     let used=stock::retained_stock(state,lease)?;
-    let available=row.lease.resources.0[5].checked_sub(used).and_then(|n|n.checked_sub(remaining(state,lease).ok()?))
+    let held = stock::outstanding(state, &row)?;
+    let available=row.lease.resources.0[5].checked_sub(used).and_then(|n| n.checked_sub(held))
         .ok_or_else(||invalid("Court stock exceeds existing lease capacity"))?;
     Ok(if row.closed(){0}else{available})
 }
@@ -67,14 +68,24 @@ pub(in crate::palw_state_v2) fn check_review_court_stock(state:&PalwChainStateV2
     let used=super::super::minimal_review::retained_bytes(state,lease).map_err(|_|invalid("Court stock review extent unavailable"))?;
     let available=available_retained_stock(state,lease)?;
     let held=remaining(state,lease)?;
-    if signed.closed()||required.checked_add(initial_bytes).is_none_or(|n|n>available)
-        ||used.checked_add(initial_review_bytes).and_then(|n|n.checked_add(held))
-            .and_then(|n|n.checked_add(row.remaining().ok()?))
-            .is_none_or(|n|n>policy.max_retained_bytes){
-        return Err(invalid("original lease has no room for protected fault and terminal receipts"))
+    if signed.closed() { return Err(invalid("original lease is closed")); }
+    let retained = required.checked_add(initial_bytes).ok_or_else(|| invalid("Court initial stock overflow"))?;
+    let review = used.checked_add(initial_review_bytes).and_then(|n| n.checked_add(held))
+        .and_then(|n| n.checked_add(row.remaining().ok()?)).ok_or_else(|| invalid("Court review stock overflow"))?;
+    check_stock_axes(lease, retained, available, review, policy.max_retained_bytes)
+}
+
+fn check_stock_axes(lease: Hash64, retained: u64, available: u64, review: u64, maximum: u64) -> io::Result<()> {
+    if retained > available || review > maximum {
+        // Keep the admission error kind. Only the unsigned preflight may
+        // translate this typed deficit into a retry on a later selection.
+        return Err(io::Error::new(io::ErrorKind::InvalidData, super::super::fast_jobs::ClaimCapacityHold::Lease {
+            lease, retained: retained.saturating_sub(available), review: review.saturating_sub(maximum),
+        }));
     }
     Ok(())
 }
+
 pub(in crate::palw_state_v2) fn reserve_review_court_stock(b:&mut super::super::TransitionBuilder<'_>,lease:Hash64,offer:Hash64)
     ->Result<(),PalwStateV2Error>{
     if read(&b.state,lease,offer).map_err(|_|INVALID)?.is_some(){return Err(INVALID)}
@@ -189,6 +200,19 @@ mod tests {
             entries:vec![PalwDeltaEntryV2::KernelRouteRow{table:TABLE,
                 key:protection_key(Hash64::from_u64_word(4),Hash64::from_u64_word(5)),
                 old:old.map(|v|borsh::to_vec(&v).unwrap()),new:new.map(|v|borsh::to_vec(&v).unwrap())}]}
+    }
+    #[test]
+    fn independent_stock_shortfalls_do_not_consume_another_lease() {
+        use crate::palw_state_v2::fast_jobs::ClaimCapacityHold;
+        let id = Hash64::from_u64_word;
+        for (retained, review) in [(2, 0), (0, 3), (2, 3)] {
+            let error = check_stock_axes(id(1), 10 + retained, 10, 20 + review, 20).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<ClaimCapacityHold>(),
+                Some(&ClaimCapacityHold::Lease { lease: id(1), retained, review }));
+            check_stock_axes(id(2), 10, 10, 20, 20).unwrap();
+        }
+        check_stock_axes(id(1), 12, 12, 23, 23).unwrap();
     }
     #[test]
     fn retained_reservation_cannot_be_deleted_resized_or_consumed_at_creation(){

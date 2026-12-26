@@ -44,27 +44,45 @@ Panelによる再実行、必要な範囲の確率的検査、公開資料、局
 
 以前の「実際のFinal間隔は最大600秒」という保証と合格条件は撤回する。自然当選間隔と正規Native Final間隔を別々に実測し、空振り・遅延・停止を記録する。G14と独立Gate Cの各1席、6時間の公開反証、帰責に基づくSlash、報酬成熟、既存契約・資産・責任の保全を維持する。
 
+<a id="palw-independence"></a>
+### PALWの自律運転とモデルBFTの権限境界（Mainnet初回必須）
+
+**MainnetでモデルBFTが決定できるのはモデルの追加と停止のみ。** この制限を各RFC・ADRの旧権限記述に優先する。追加には既定の技術互換と正規の採用決議、停止には対象と世代を固定した正規の停止決議を要する。委員の無応答、期限経過、別名登録から採否や停止解除を導出しない。
+
+genesisに固定された稼働可能なモデルと発効済みの認可は、各ノードが選択台帳から検証する。委員会未起動、全席停止、委員交代不能、役務報酬の受取先未確定でも、既存の有効なモデルでPALWを開始・継続・復旧できること。全モデルが停止済みなら、既存債務を処理し、新規採掘は適格なモデルの出現を待つ。
+
+TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、Court、Final、発行・成熟・決済、DAG選択、同期・再編のいずれにもBFTの稼働、追加投票、署名、承認済みモデルの再認可を要求しない。各役務固有の適格性、定足数、署名、原期限、証拠と資産保護は必須とする。障害時の代行権もBFTに与えない。[RFC-0001](rfc/0001-principles-and-governance.md#palw-independence)・[公開前の実証](rfc/0020-devnet-release-and-migration.md#palw-liveness)
+
+[Mainnet初回公開の必須3条件](rfc/0020-devnet-release-and-migration.md#autonomy-gates)は、実受理に基づくTB1日程、停止・満了時に事前認証の範囲内で再開する自律復旧、Job開始前の全資源の一括審査と予約である。復旧のために新規投票、管理者による時刻変更、抽選のやり直しを要求する構成は不合格とする。必要な権限が失われた場合は該当する新規受付だけを止め、既存の義務と独立案件を保護する。
+
+<a id="palw-network-parity"></a>
+### 3網で共通のPALW合意処理（P0・Mainnet初回必須）
+
+Devnet・Testnet・Mainnetは同じ配布バイナリを起動設定で切り替え、同じ契約に同じ状態遷移と会計規則を適用する。Devnet専用の業務ロジックを廃止し、[網固有の識別・認可・発効境界](rfc/0001-principles-and-governance.md#network-profile)を保つ。
+
+隔離Devnetで公開履歴の進み方を再現し、公開版と同じ予約・収録処理を通す。新規TB1は初回から後継まで固定Blueへの依存を解消し、既存契約とT12のG1-316は元の規則を守る。網間の状態遷移・会計の同値を含む[必須7項目](rfc/0020-devnet-release-and-migration.md#palw-network-parity)を検査する。初回Finalと世代交代は別に判定する。設計採択だけで実装完了・実証合格・公開発効を認めない。
+
 ## 3. モデル追加はBFTのみ
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。
 
 未知kernel、未定義codec、資料identityの不一致、有界checkerの欠落をYESで免除しない。モデル追加時に市場も原子的に作る。BFTモデル承認は個別claimの検証を代替しない。[RFC-0007](rfc/0007-bft-model-admission.md)。
 
-Miner・Panelの計算省略経路が発見された場合、BFTは専用のモデル別ルール更新決議により、既知の演算・checkerで表せる実行・Readout・trace・検証義務を新しい不変契約として追加できる。新規試行の契約はEXEC乱数公開前に固定し、旧claimは元契約で裁く。新primitiveや未定義の数値意味を追加するには明示的なprotocol upgradeが必要であり、BFT票だけで補わない。
+モデル別ルール更新は将来候補とする。MainnetのBFTに規則変更権は与えない。実行意味を変える場合は版付きprotocol upgradeと新規契約を要し、旧Claimは元契約で裁く。
 
 ## 4. 全モデル共通の管理・経済
 
 MOE3では全モデルが係数1.0、一意なPOSITION市場、同じBFT管理を持つ。genesisの差はcreator不在であり、停止免除や市場免除を設けない。稼働後にgenesis originを付ける追加経路、特別なfork経済分類を設けない。
 
-coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。通常売買はburn5%、正規creatorがあれば1%、いなければ0%。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
+coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。通常売買の市場手数料は全モデルで5%のburnのみ。BFTによる追加モデルも登録者手数料は0%。旧契約は受付時の規則で精算する。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
 
 ## 5. 停止・廃止・個人責任
 
 testnet-12 の新規公開契約では全モデルの停止・解除に用途別のBFT定足数を要求する。個別Claimの成功保留・未成功終端・反証裁定は元のCourt契約に従う。旧burn-pause契約の履歴では、正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
 
-BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。T12のPQ境界以後の暗号更新はRFC-0001 §11の明示された別用途authorityに限る。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
+MainnetではBFTの停止権を対象モデルの新規受付停止に限定する。T12の解除、BMR1の廃止決議、PQ専用暗号更新は対象profile限定で扱う。既受理契約の原期限・資産・責任と過去の正規決定は元規則で再生する。
 
-恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
+BMR1適用契約の恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの40%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
 
 ## 6. claimから台帳へ
 
@@ -87,3 +105,7 @@ MWA1の共通meter・仕事比例原資・EXEC量と600秒frontier目標は提�
 旧71RFC・235ADR本文の履歴・複製をこのdocsへ残さない。[RFC対応表](rfc/MAPPING.md)と[ADR対応表](adr/MAPPING.md)は参照解決だけに用いる。既存wire tag・署名domain・DB版・claim IDの変更はこの再編に含まれない。
 
 既受理claimの署名・元期限・責任は受付時規則を維持する。設計変更は実装・検証・公開有効化と別に管理し、具体的なactivationは対象ネットワークで明示する。[RFC-0020](rfc/0020-devnet-release-and-migration.md)。
+
+## Mainnet初回の署名境界（2026-12-20）
+
+[RFC-0001 §10.5.1](rfc/0001-principles-and-governance.md#evm-falcon-512)に従い、次版の通常Account／EVM支出にFalcon-padded-512を固定する。native UTXOはML-DSA-87、高保護操作と独立復旧は元の要件を維持する。既存profileと過去の検証を変更しない。

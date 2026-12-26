@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use kaspa_consensus_core::{Hash64, config::params::Params, tx::TransactionOutpoint};
 use kaspa_hashes::Hash;
 use std::{collections::HashSet, io, path::PathBuf};
+pub mod continuation;
 pub const OPERATION_DOMAIN: &[u8] = b"MISAKA/autonomous-operation-policy/v1";
 pub const MINIMAL_PAYMENT_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-payment-policy/v2";
 pub const WORKER_DOMAIN: &[u8] = b"MISAKA/autonomous-worker-policy/v1";
@@ -316,6 +317,12 @@ impl CommonFeePlanV1 {
                 || !packets.insert((entry.assignment, entry.packet.as_str())) {
                 return Err(invalid("common fee plan repeats or omits an exact packet scope"));
             }
+            if entry.packet == super::duty_keys::ISOLATED_SPLIT_FEE_TOKEN {
+                if entry.assignment == Hash64::default() || entry.outpoint != "ordinary-policy" || self.entries.len() != 1 {
+                    return Err(invalid("split ROLE requires a dedicated isolated mandate"));
+                }
+                continue;
+            }
             match entry.outpoint.as_str() {
                 "ordinary-policy" => {
                     if entry.assignment == Hash64::default() || !matches!(entry.packet.as_str(),
@@ -392,6 +399,17 @@ mod common_fee_plan_tests {
         assert!(initial.id().is_ok());
         assert!(plan("gc2-ready-0.packet", "gc2-reservation").validate().is_ok());
     }
+    #[test]
+    fn isolated_split_is_explicit_and_cannot_mix_with_other_services() {
+        let token = super::super::duty_keys::ISOLATED_SPLIT_FEE_TOKEN;
+        let mut split = plan(token, "ordinary-policy");
+        let old = plan("resident-role-publication-v1.packet", "ordinary-policy");
+        assert_ne!(split.id().unwrap(), old.id().unwrap());
+        assert!(plan(token, "service-income").validate().is_err());
+        split.entries.extend(old.entries);
+        assert!(split.validate().is_err());
+    }
+
     #[test]
     fn native_role_publication_requires_its_exact_new_payer_plan_scope() {
         let mut next = plan("resident-role-publication-v1.packet", "ordinary-policy");

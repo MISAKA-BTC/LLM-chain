@@ -17,6 +17,7 @@ import subprocess
 
 from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import (
+    check_generation_argv, check_generation_metadata, generation_pin,
     check_role_release_argv, check_role_release_metadata, checked_file, observation_indices, prepare, read, role_release_pin,
 )
 from paid_cycle_capacity import analyze as analyze_cycle_capacity
@@ -71,8 +72,10 @@ def inspect_candidate(candidate):
     params = candidate['profile']
     require(len(params) == 4 and params[0] == 'devnet-1' and sha256_file(Path(params[1])) == params[2], 'paid profile mismatch')
     role_args, role_metadata = role_release_pin(candidate.get('roleReleaseV2'), candidate['genesis'])
-    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params, *role_args], timeout=90))
+    generation_args, generation_metadata = generation_pin(candidate.get('tb1Generation'), candidate['genesis'])
+    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params, *role_args, *generation_args], timeout=90))
     check_role_release_metadata(native, role_metadata)
+    check_generation_metadata(native, generation_metadata)
     require(native['network'] == params[0] and native['manifestSha256'] == params[2] and native['genesis'] == candidate['genesis']
             and native['consensusParamsId'] == candidate['params'] and native['consensusScheduleId'] == candidate['schedule']
             and native['build']['sourceCommit'] == commit and native['build']['privateIntegrationConfig'] is True, 'native candidate pins differ')
@@ -264,7 +267,11 @@ def check_successor_caps(payer, original, per_action):
 def check_supplier_fees(worker, plan, bindings):
     path = checked_file(worker['manifest'])
     series = read(path)
-    require(series['genesis'] == plan['genesis'] and len(series['assignments']) == 2, 'wrong supplier series')
+    count = 2
+    if plan.get('observation') == 'isolated-first-final-v1':
+        from testnet12_tb1_edge_worker.scope import layout
+        count = layout(plan).jobs
+    require(series['genesis'] == plan['genesis'] and len(series['assignments']) == count, 'wrong supplier series')
     required = set()
     for slot, entry in enumerate(series['assignments']):
         request = read(path.parent / entry['mine_request'])
@@ -284,7 +291,7 @@ def check_supplier_fees(worker, plan, bindings):
             require(binding and binding[:4] == (slot, 'supplierResponse', index, integer(fee, 'response fee', 1))
                     and binding[5] == supplier['signer_seed'], 'wrong supplier response input, fee or signer')
             required.add(key)
-    require(len(required) == 4, 'supplier response inputs repeat')
+    require(len(required) == 2 * count, 'supplier response inputs repeat')
     return required
 
 
@@ -495,17 +502,21 @@ def distinct_paths(paths, label):
 
 def configured_nodes(run, candidate=None):
     topology=read(run/'local-nodes.json')
+    generation = topology.get('tb1Generation')
+    generation_args, _ = generation_pin(generation, None if candidate is None else candidate['genesis'])
     role_pin=topology.get('roleReleaseV2')
     if candidate is not None:
         require(candidate.get('roleReleaseV2')==role_pin, 'candidate and configured topology ROLE release pins differ')
-        if role_pin is not None:
+        require(candidate.get('tb1Generation') == generation, 'candidate and topology TB1 generation pins differ')
+        if role_pin is not None or generation is not None:
             require(topology.get('profile')==candidate['profile'], 'candidate and configured topology base profiles differ')
     role_args,_=role_release_pin(role_pin, None if candidate is None else candidate['genesis'])
     nodes=topology['node']
     require(isinstance(nodes,list) and len(nodes) in (4,8), 'expected four or eight configured candidate nodes')
     for node in nodes:
         check_role_release_argv(node['argv'], role_args)
-        if role_args:
+        check_generation_argv(node['argv'], generation_args)
+        if role_args or generation_args:
             require(node['argv'][:5]==['--paid-devnet-node', *topology['profile']],
                     'configured node does not select the pinned base profile')
     ports=[integer(node['ports']['json'],'RPC port',1) for node in nodes]
@@ -1007,6 +1018,15 @@ def holder_and_producer(run,candidate,sources,nodes=None):
                 applies='prepared local configuration; actual process environment and selected ROLE must be verified')
 
 
+def check_source_environment(launch, index, raw):
+    # A second reader could process the same parent while both Award
+    # followers were checking a different producer's BASE waiting state.
+    keys = ('MISAKA_MOE3_SOURCE_REQUEST=', 'MISAKA_PRIVATE_MOE3_SOURCE_REQUEST=', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR=')
+    actual = [item for item in raw if item.startswith(keys)]
+    expected = [f"MISAKA_MOE3_SOURCE_REQUEST={launch['sourceDirectory']}"] if index == launch['sourceProducer'] else []
+    require(actual == expected, 'running source request directory differs or has multiple producers')
+
+
 def runtime_binding(run, candidate, launch, nodes):
     """On the isolated Mac, bind each listening port to the actual executable and custody configuration."""
     import ctypes
@@ -1035,11 +1055,10 @@ def runtime_binding(run, candidate, launch, nodes):
         import hashlib
         require(hashlib.blake2b((custody[0]/'pending-successor-scope-v1.json').read_bytes()).hexdigest()==
                 env['MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B'],'running holder scope differs')
+        check_source_environment(launch,i,raw)
         if i==launch['sourceProducer']:
             policy=run/'claim-worker-launch/strict-source.json'
-            require('--palw-strict-carrier-policy='+str(policy) in argv and
-                    f"MISAKA_MOE3_SOURCE_REQUEST={launch['sourceDirectory']}" in raw,
-                    'source producer lacks its strict policy or finite request directory')
+            require('--palw-strict-carrier-policy='+str(policy) in argv, 'source producer lacks its strict policy')
         result.append(dict(node=i,pid=pid,port=port))
     require(len({r['pid'] for r in result})==len(nodes),'RPC listeners alias one process')
     return dict(nodeBinarySha256=candidate['nodeBinary']['sha256'],processes=result)
@@ -1085,21 +1104,36 @@ def retry_cut(attempt, limit):
     return checks.rows,index
 
 
-def inspect_launch(manifest_path,candidate):
+def check_award_source(source, fleet=None, *, single_final=False):
+    """The isolated eight-node plan binds all jobs to one shared three-request allowance."""
+    require(source and source['node'] == 0 and source['peer'] and source['sessionMaxRequests'] == 3
+            and source['maxRequests'] == ([3] if single_final is True else [3, 3]),
+            'wrong single Final source' if single_final else 'missing sealed two-job source producer or shared request limit')
+    if fleet is not None:
+        require(fleet['nodes'][source['node']]['peer'] == source['peer'],
+                'running source producer differs from award grants')
+
+
+def inspect_launch(manifest_path,candidate,*,award_source=None):
     require(manifest_path is not None,'supply --launch-manifest with the final normal worker topology and sealed grants')
     launch=read(manifest_path)
     require(launch['sourceCommit']==candidate['sourceCommit'] and launch['nodeBinary']==candidate['nodeBinary']
             and launch['workerBinary']==candidate['cliBinary'],'worker and node differ from candidate')
+    require(launch.get('tb1Generation') == candidate.get('tb1Generation'), 'launch and candidate TB1 generation pins differ')
     require(launch.get('roleReleaseV2')==candidate.get('roleReleaseV2'), 'launch and candidate ROLE release pins differ')
     inspections=[]
     pin,nodes,specs,workers,_,_=prepare(launch,authority_inspections=inspections)
     require(len(inspections)==len(workers),'validated native authority inspection count differs')
     require(pin['genesis']==candidate['genesis'],'launch genesis mismatch')
-    if candidate.get('roleReleaseV2') is not None:
+    if candidate.get('roleReleaseV2') is not None or candidate.get('tb1Generation') is not None:
         require(pin['manifestSha256']==candidate['profile'][2] and pin['consensusParamsId']==candidate['params']
                 and pin['consensusScheduleId']==candidate['schedule'], 'launch and candidate effective profiles differ')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']
     require(len(miners)==1,'one native series must cover the complete shared prospective job set')
+    if len(nodes) == 8:
+        check_award_source(pin.get('awardSource'))
+        if award_source is not None:
+            award_source.update(pin['awardSource'])
     details = [report if worker['command']=='follow-paid-claim' else None
                for worker,report in zip(launch['workers'],inspections)]
     return launch,nodes,miners[0][1],workers,details
@@ -1155,16 +1189,17 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
     if openings:
         checks.check('physical-volume-lower-bound','static',lambda:disk_report(run,openings,allnodes))
     launch_data=[]
+    award_source={}
     def sealed():
         require(checked is not None,'candidate binaries and source not verified')
-        launch_data.extend(inspect_launch(launch_path,candidate))
+        launch_data.extend(inspect_launch(launch_path,candidate,award_source=award_source))
         require(allnodes==launch_data[1] and observers==observation_indices(launch_data[0],len(allnodes)),
                 'running candidate topology differs from the pinned launch manifest')
         if fee_bindings is not None:
             require(funds_ok, 'unverified funding plan')
             series, = [w for w in launch_data[0]['workers'] if w['command'] == 'mine-paid-series']
             check_supplier_fees(series, pinned_plan(run, candidate), fee_bindings)
-        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),
+        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),awardSource=award_source,
                     candidates=len(allnodes),observationNodes=observers)
     checks.check('normal-miner-panel-final-award-authority','static',sealed)
     def connect(stack):
@@ -1191,8 +1226,12 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
             deadline=min((job['window']['latestExecCloseDaa'] for job in openings['jobs']), default=None) if openings else None
             connections=None
             if allpeers:
-                connections=checks.check('all-candidate-identities-and-connections','ledger',
-                                         lambda:candidate_connections(allpeers,candidate,deadline))
+                def connected():
+                    fleet=candidate_connections(allpeers,candidate,deadline)
+                    if award_source:
+                        check_award_source(award_source,fleet)
+                    return fleet
+                connections=checks.check('all-candidate-identities-and-connections','ledger',connected)
             else:
                 checks.block('all-candidate-identities-and-connections','ledger',connection_error)
             quote_error=None

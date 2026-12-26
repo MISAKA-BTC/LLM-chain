@@ -28,7 +28,7 @@ pub use release::{
     certificate_from_route,
 };
 pub(super) use release::{bind_publication, bind_round_freeze};
-pub(super) use transition::{advance, bind_packet};
+pub(super) use transition::{advance, bind_packet, independent_stock_floor, prepared_stock};
 pub use validation::retained_bytes;
 pub(crate) use validation::scan_row;
 pub(super) use validation::{check_delta, finish_delta, validate_restored_state, validate_state};
@@ -162,6 +162,11 @@ impl VerifiedCyclePacketV1 {
 
 fn derive_plan(state: &PalwChainStateV2, lease: Hash64, sequence: u64) -> io::Result<(CyclePlanV1, FastFinalProfileV1)> {
     let duty = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("cycle queue lacks native lease"))?;
+    if duty.lease.independent() {
+        let plan = CyclePlanV1::independent(&duty.lease, sequence).map_err(invalid)?;
+        plan.round_refs(&duty.lease, &duty.profile).map_err(invalid)?;
+        return Ok((plan, duty.profile));
+    }
     let queue = state.fast_cycle_queue(lease, sequence)?.ok_or_else(|| invalid("cycle lacks prior frozen job queue"))?;
     if queue.profile != duty.profile.id()
         || queue.inner_offer_ids.is_empty()
@@ -202,9 +207,10 @@ pub fn role_keys(state: &PalwChainStateV2, lease: Hash64) -> io::Result<[[u8; 25
 
 impl PalwChainStateV2 {
     /// Available before private BGW starts: it derives from the actual native
-    /// queue and finite lease, so holders never invent local round identifiers.
+    /// queue (legacy) or admitted independent preparation. No local round IDs.
     pub fn fast_vss_plan(&self, lease: Hash64, sequence: u64) -> io::Result<Option<(CyclePlanV1, [ExecutionRoundRefV2; 2])>> {
-        if self.fast_cycle_queue(lease, sequence)?.is_none() {
+        if self.fast_cycle_queue(lease, sequence)?.is_none()
+            && self.fast_vss_cycle(cycle_id(lease, sequence))?.is_none() {
             return Ok(None);
         }
         let (plan, profile) = derive_plan(self, lease, sequence)?;
@@ -407,3 +413,6 @@ impl NativeWireScanV1 for PreparationOutcomeV1 {
         Ok(row)
     }
 }
+
+#[cfg(test)]
+mod independent_tests;

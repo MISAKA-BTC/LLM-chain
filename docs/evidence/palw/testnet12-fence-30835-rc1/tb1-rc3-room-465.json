@@ -1,0 +1,486 @@
+{
+  "adopted": false,
+  "blueStride": 736,
+  "checkedSha256": "e69598a9b9f6ada77d37b2e4daf6cbd76c1e1faac1c55bb2927d786ea96a473a",
+  "cycleSensitivity": {
+    "afterFirstDaa": {
+      "blue": 67,
+      "daa": 33,
+      "generations": [
+        {
+          "continuing": 49,
+          "entering": 66,
+          "outcomes": {
+            "missingCutByServiceEnd": 17,
+            "timingAndSlots": 49
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 49,
+          "outcomes": {
+            "missingCutByServiceEnd": 12,
+            "panelBeforeExecRelease": 37
+          }
+        }
+      ],
+      "phases": 66
+    },
+    "before": {
+      "blue": 94,
+      "daa": 29,
+      "generations": [
+        {
+          "continuing": 0,
+          "entering": 58,
+          "outcomes": {
+            "missingCutByServiceEnd": 58
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 58
+    },
+    "extended": {
+      "blue": 71,
+      "daa": 34,
+      "generations": [
+        {
+          "continuing": 0,
+          "entering": 68,
+          "outcomes": {
+            "missingCutByServiceEnd": 43,
+            "panelBeforeExecRelease": 25
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 68
+    },
+    "fit": {
+      "blue": 61,
+      "daa": 29,
+      "generations": [
+        {
+          "continuing": 0,
+          "entering": 58,
+          "outcomes": {
+            "missingCutByServiceEnd": 33,
+            "panelBeforeExecRelease": 25
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 58
+    },
+    "newOnly": {
+      "blue": 10,
+      "daa": 5,
+      "generations": [
+        {
+          "continuing": 10,
+          "entering": 10,
+          "outcomes": {
+            "timingAndSlots": 10
+          }
+        },
+        {
+          "continuing": 10,
+          "entering": 10,
+          "outcomes": {
+            "timingAndSlots": 10
+          }
+        }
+      ],
+      "phases": 10
+    }
+  },
+  "daaStride": 368,
+  "finalWidth": 16,
+  "first": [
+    "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+    130976,
+    32101,
+    1797613279973
+  ],
+  "last": [
+    "2a8cccbc68ea883127c9ff64028f949dd64d1d56245001145987cfb1401e5216437d1fcac84664487af83bdf0d34db217995591b09057072a43bedaa50b071f1",
+    131047,
+    32135,
+    1797618862560
+  ],
+  "mergeHistory": [
+    {
+      "child": "93f513605dfa0e9752442a6788a14e8131be80f27f0ca4e5617d6c288e1e65819fdca726523d1a3f8227b24154fbf908584f4c2d3b2fbed7f9990dfefd6c63c4",
+      "childDaa": 32101,
+      "parent": "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+      "sideBlues": [
+        {
+          "block": "e6526c2ff3abb023b4c9bf7851ce6d9aab547caf791a493cd46b1984fbb3a041b1415a5fa847421dfe7444a589b3452a79c2556f08c4e45169bfe86f22919c18",
+          "eligible": true,
+          "heartbeat": false,
+          "offsetFromParentMs": -1211551
+        }
+      ],
+      "sideBodiesEligible": true,
+      "skippedBlue": 1
+    },
+    {
+      "child": "02629ad07bc6c11fae51dbcaaf80fcada1568e69ba114f2454399a29703d2faa97a6aefa9ba3b16b874332885d2ecc0153d370e0bcb5d63cfb5dbaf13b3ff8f9",
+      "childDaa": 32102,
+      "parent": "93f513605dfa0e9752442a6788a14e8131be80f27f0ca4e5617d6c288e1e65819fdca726523d1a3f8227b24154fbf908584f4c2d3b2fbed7f9990dfefd6c63c4",
+      "sideBlues": [
+        {
+          "block": "cc41c010db4f30c6885f5d39d8e2e1f4dcb3b2f845d5a7179b6878756e4269cb9f90e35f5b5deb6c362dd597d02c59f5fc76513f48810c90e52d56a0599592de",
+          "eligible": true,
+          "heartbeat": false,
+          "offsetFromParentMs": -1251876
+        }
+      ],
+      "sideBodiesEligible": true,
+      "skippedBlue": 1
+    },
+    {
+      "child": "88ddd5d28b339439a2f25a9ea9be92d3e9c0ed4fc0f7eed921a805df2d073fb8bebc0dd92a4c18cd1f8added3a62265d0e8c4b5e303b34fd7484b9b3a6325b3b",
+      "childDaa": 32130,
+      "parent": "b751418b02a8bbecb20cc54ab40e47b6cdab482efd99e751bfd7475d10317faa63952b4a2d268eb60c85bfd37e4c14c2ae20d0b82cc48bb2a6d47999c3ee80ad",
+      "sideBlues": [
+        {
+          "block": "48ac88f315d17dae1e073bd74986521de51ab0cc5964a7874c31634b2c46d0d50768be948e9a988147dc0ebc6021bfd4437a1c4657c787a9252adf7cd967ad05",
+          "eligible": false,
+          "heartbeat": true,
+          "offsetFromParentMs": 4
+        }
+      ],
+      "sideBodiesEligible": false,
+      "skippedBlue": 1
+    }
+  ],
+  "meterSha256": "18f8d0bf6ab1c54ea8cf2a8fab9a71c6fb33ca868a075eae4253087b971b1cbe",
+  "observation": {
+    "assetsSha256": "d25743cf9e9feadb63dd90de254f60bd7401867c6a15d75ce34de5ec7a403fd2",
+    "authorized": 0,
+    "committee": false,
+    "models": 7,
+    "parents": [
+      "2a8cccbc68ea883127c9ff64028f949dd64d1d56245001145987cfb1401e5216437d1fcac84664487af83bdf0d34db217995591b09057072a43bedaa50b071f1"
+    ],
+    "point": {
+      "block": "2a8cccbc68ea883127c9ff64028f949dd64d1d56245001145987cfb1401e5216437d1fcac84664487af83bdf0d34db217995591b09057072a43bedaa50b071f1",
+      "blue": 131047,
+      "daa": 32135,
+      "nowDaa": 32136,
+      "palwCommitment": "7199e72aaac4b89e325567948d43ef264853eba83c5145eb4c3e4d01739866ca14c190fce90da0b7a490a9afc01b73d0bbc0490b231b0a81576d4ecd7f2bcd9f",
+      "parent": "607c0b49880c78d6e5c728936e4f746e5dd030a3da1183ae7c28411e978a374d419b103204cb0e03cc7fcff37b5c3e2f216f1949508b21aededc9dfa6889f446",
+      "utxoCommitment": "0cd0b234fbb5e7495a2b46714ec33db5a3a9145828afd78eb536ac8c0ebd04b3ebfef4c8741603b9b540cb44539345b5555d17b84b003cf73e81709b390709f8",
+      "virtualDaa": 32135
+    },
+    "viewSha256": "8a01c0333a874e612bd1dc6cf14549a5dd63f1ce977924ecde25c26e0c3c1ef2"
+  },
+  "observed": {
+    "cuts": [
+      {
+        "allThrough": 13,
+        "covered": 14,
+        "cut": 56
+      }
+    ],
+    "firstUncovered": 120
+  },
+  "packing": {
+    "bodies": 69,
+    "bodyMassSha256": "afbf1fad10336090317326db732877f071608f254de6bcde7545c720136812ef",
+    "firstDaa": 32101,
+    "lastDaa": 32135,
+    "maxSelected": [
+      130933,
+      438052,
+      438052
+    ],
+    "partition": [
+      100000,
+      260000
+    ],
+    "protectedMassAdopted": false,
+    "scenarios": [
+      {
+        "court": 1,
+        "initial": {
+          "compact": {
+            "exclusiveSlots": {
+              "allFive": 14,
+              "incomplete": 55
+            },
+            "minimumBlocks": 5,
+            "stageFit": true
+          }
+        },
+        "partition": {
+          "columnFit": 52,
+          "emptyResidual": [
+            328799,
+            43716
+          ],
+          "selectorFit": 52,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        },
+        "protected": [
+          71201,
+          196284
+        ],
+        "sends": 1,
+        "single": {
+          "columnFit": 52,
+          "emptyResidual": [
+            334392,
+            54608
+          ],
+          "selectorFit": 52,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        }
+      },
+      {
+        "court": 1,
+        "initial": {
+          "compact": {
+            "exclusiveSlots": {
+              "allFive": 14,
+              "incomplete": 55
+            },
+            "minimumBlocks": 5,
+            "stageFit": true
+          }
+        },
+        "partition": {
+          "columnFit": 52,
+          "emptyResidual": [
+            309801,
+            13404
+          ],
+          "selectorFit": 52,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        },
+        "protected": [
+          90199,
+          226596
+        ],
+        "sends": 2,
+        "single": {
+          "columnFit": 52,
+          "emptyResidual": [
+            315394,
+            24296
+          ],
+          "selectorFit": 52,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        }
+      },
+      {
+        "court": 1,
+        "partition": {
+          "columnFit": 0,
+          "emptyResidual": [
+            290803,
+            -16908
+          ],
+          "selectorFit": 0,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        },
+        "protected": [
+          109197,
+          256908
+        ],
+        "sends": 3,
+        "single": {
+          "columnFit": 0,
+          "emptyResidual": [
+            296396,
+            -6016
+          ],
+          "selectorFit": 0,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        }
+      },
+      {
+        "court": 2,
+        "partition": {
+          "columnFit": 0,
+          "emptyResidual": [
+            295594,
+            -91944
+          ],
+          "selectorFit": 0,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        },
+        "protected": [
+          104406,
+          331944
+        ],
+        "sends": 0,
+        "single": {
+          "columnFit": 0,
+          "emptyResidual": [
+            301187,
+            -81052
+          ],
+          "selectorFit": 0,
+          "windows42Daa": {
+            "count": 0,
+            "maximum": null,
+            "minimum": null
+          }
+        }
+      }
+    ],
+    "scope": "Historical co-packing only. One-input standard shapes, low storage cost. Both Court byte budgets are 34000. Their simultaneous use is a sensitivity case. No admission, queue or deadline guarantee. Initial trials reserve unused Court space and exclude every existing lifecycle transaction from the five setup positions. The Court carrier cannot share these positions. Trials use candidate-relative clocks and a selected child gap. They do not model VSS exchange, valid signatures, selected transaction conflicts, future cuts or service. No signing input.",
+    "selected": 69,
+    "selectedLifecycleBlocks": 17,
+    "selectedNonempty": 17,
+    "selectedOccurrences": 20,
+    "single": [
+      94407,
+      249108
+    ],
+    "source": "RC3 selected bodies from crossing through preview",
+    "trial": "tb1-native-preview-462.json",
+    "txOccurrences": 20
+  },
+  "peers": 4,
+  "phases": {
+    "EXEC": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "PANEL": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "ROLE": [
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "previewSha256": "16675e726ce15b1570b0c4ced4f625a6a5e9be510ce91cb6b48c5398893597ad",
+  "relativeRounds": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        232,
+        296,
+        320,
+        344,
+        368,
+        392
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        56,
+        120,
+        144,
+        168,
+        192,
+        410
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        448,
+        512,
+        536,
+        560,
+        584,
+        608
+      ]
+    }
+  },
+  "replay": {
+    "clock": {
+      "answersSha256": "06a4ef0625fad9e56f0b691620a19ce3263b4f892fba126fba67ba3283f719a4",
+      "assumesAllRecentMembersInWindow": true,
+      "attemptTicks": [
+        true
+      ],
+      "distinctInputs": 1532,
+      "excludedFirstScore": 2,
+      "historicalMatches": 1142
+    },
+    "lead": {
+      "blue": {
+        "max": 1217,
+        "median": 1210,
+        "min": 1166
+      },
+      "complete": 410,
+      "latestBlue": 790,
+      "withinLead": 0
+    },
+    "throughSuccessorPreparation": {
+      "clockChanged": 5,
+      "clockConsistentWithDeferral": 26,
+      "complete": 410,
+      "exactObserved": 0,
+      "mixedOrIneligible": 379,
+      "panelBeforeExecRelease": 26,
+      "projectedExact": 31,
+      "projectedWithDeferral": 31,
+      "releaseReached": 0,
+      "suffixPending": 0,
+      "traceUnsupported": 0
+    }
+  },
+  "scope": "Historical replay includes the earlier profile. Sensitivity repeats score steps only, with no deferrals, propagation, conflicts or time estimates. Fit and extended overlap. Only newOnly is entirely subsequent. Packing keeps existing traffic and separate Court headroom.",
+  "signingInput": false,
+  "traceSha256": "356a5d4a8a76c190a12ed26d1158df578829a1e14c82acea9c94beb469f50e7b"
+}

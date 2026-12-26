@@ -168,9 +168,10 @@ pub fn palw_allocation_snapshot_v3(
 }
 
 impl PalwBondBudgetStateV1 {
-    /// Whether a `models` row is a V3 history or block-reservation row (never a live model row).
+    /// Whether a `models` row is history, a block reservation or a first Lead record (never a live model row).
     pub fn is_allocation_aux_row_v1(row: &PalwModelBudgetRowV1) -> bool {
         matches!(row.reserved_sompi, PALW_ALLOCATION_HISTORY_MARKER_V1 | PALW_ALLOCATION_BLOCKS_MARKER_V1)
+            || first_lead::is_record(row) || first_exec::is_record(row)
     }
 
     /// **Open allocation epoch `index` under a V3 policy** (the 2026-10-14 decision): promote seasoned assignments, take the
@@ -213,7 +214,7 @@ impl PalwBondBudgetStateV1 {
     /// once kept the unscaled `ΣA`, which let registered capital dilute the approved tier whatever `ρ` was). N registrations never
     /// multiply the tier's share; the approved tier keeps at least `1 − ρ` of the allocation.
     #[allow(clippy::too_many_arguments)]
-    pub fn roll_epoch_v3_tiered(
+    pub(crate) fn roll_epoch_v3_tiered(
         &mut self,
         policy: &PalwModelAllocationPolicyV1,
         index: u64,
@@ -348,7 +349,7 @@ impl PalwBondBudgetStateV1 {
             .models
             .get(&palw_allocation_blocks_key_v1(model, epoch.index))
             .map_or(0, |row| u64::try_from(row.capital).unwrap_or(u64::MAX));
-        palw_model_available_v1(accrued, &row.weight, &epoch.sum_a, reserved)
+        palw_model_available_v1(first_lead::ordinary(self, epoch.index, accrued, true), &row.weight, &epoch.sum_a, reserved)
     }
 
     /// The block-unit limit used for a priced lead or free-prompt claim. An empty allocation
