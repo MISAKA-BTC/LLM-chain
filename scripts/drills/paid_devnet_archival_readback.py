@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 import paid_native_pq_trial as native_pq
+from paid_archive_file import read_public
 from paid_devnet_checkpoint_four import archival_stores, check_reopen, digest, require_archival
 from protected_claim_observation import hash64, require, unsigned
 
@@ -61,14 +62,12 @@ def verify(manifest, phases, snapshots, stores):
 
 def readback(home):
     def read(name):
-        with (home / (name + ".json")).open("rb") as stream:
-            data = stream.read((1 << 20) + 1)
-        require(len(data) <= 1 << 20, "oversized checkpoint document")
-        return json.loads(data)
+        return json.loads(read_public(home, name + ".json", 1 << 20))
 
     inspection = read("inspection")
     manifest = inspection["manifest"]
-    require(digest(home / "paid-genesis-short-court.borsh") == manifest["manifestSha256"], "wrong genesis pin")
+    genesis = read_public(home, "paid-genesis-short-court.borsh", 1 << 20)
+    require(hashlib.sha256(genesis).hexdigest() == manifest["manifestSha256"], "wrong genesis pin")
     phases = {name: read(name) for name in PHASES}
     snapshots = {name: read(name + "-checkpoint") for name in PHASES[1:]}
     stores = archival_stores([home / f"node-{i}" for i in range(1, 5)])
@@ -82,10 +81,7 @@ def readback(home):
     trial = None
     if "nativePqTrial" in manifest or (home / "paid-native-pq.json").exists():
         require(pinned, "missing native trial shutdown identities")
-        path = home / "paid-native-pq.json"
-        with path.open("rb") as stream:
-            data = stream.read(16385)
-        require(len(data) <= 16384, "oversized native PQ settings")
+        data = read_public(home, "paid-native-pq.json", 16384)
         settings = json.loads(data)
         activation = unsigned(settings["activation_daa"])
         base = read("base-manifest")

@@ -82,6 +82,11 @@ def smollm2_opening():
             + layout + bytes.fromhex(candidate["tokenizerId"]))
 
 
+def check_smollm2_opening(opening):
+    if len(opening) != 14002 or hashlib.sha256(opening).hexdigest() != "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924":
+        raise ValueError("unexpected SmolLM2-1.7B genesis class opening")
+
+
 def predecessor_keys(custody, executable, *, fresh):
     """Use the holder CLI layout only for a new, exclusively created four-node drill."""
     seats = [d / "tb1-predecessor" for d in custody]
@@ -100,6 +105,20 @@ def predecessor_keys(custody, executable, *, fresh):
     for seat in seats:
         seat.mkdir(mode=0o700)
     return [public_key(seat / "signing.seed", executable) for seat in seats]
+
+
+def genesis_terms(isolation, predecessors, treasury, bonds, ballots, stops, resumes):
+    """Encode the fixed key assignments for the public manifest and its offline readback."""
+    keys = [treasury, *predecessors, *bonds, *ballots, *stops, *resumes]
+    if len(set(keys)) != 33 or len(keys) != 33 or any(len(k) != 2592 or not any(k) for k in keys):
+        raise ValueError("duplicate or invalid Devnet public key")
+    # Existing Tb1BootstrapPlan Borsh encoding. Blue positions precede their release windows.
+    safety = hashlib.sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + struct.pack(">QI", 1, 1) + b"".join(stops)).digest()
+    terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
+    assignment = hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
+    plan = assignment + b"".join(predecessors) + struct.pack("<11Q", 4, 6, 8, 10, 12, 16, 18, 24, 28, 30, 36)
+    terms = bytes.fromhex(RELEASE_PROFILE_SHA256) + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes)
+    return plan, terms
 
 
 def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, fresh_tb1=False):
@@ -122,21 +141,12 @@ def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, 
     ballots, stops, resumes = [
         [public_key(d / f"mad2-{role}.seed", executable) for d in custody] for role in ("ballot", "stop", "resume")
     ]
-    keys = [treasury, *predecessors, *bonds, *ballots, *stops, *resumes]
-    if len(set(keys)) != len(keys):
-        raise ValueError("duplicate Devnet public key")
-    # Existing Tb1BootstrapPlan Borsh encoding. Blue positions precede their release windows.
-    safety = hashlib.sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + struct.pack(">QI", 1, 1) + b"".join(stops)).digest()
-    terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
-    assignment = hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
-    plan = assignment + b"".join(predecessors) + struct.pack("<11Q", 4, 6, 8, 10, 12, 16, 18, 24, 28, 30, 36)
-    terms = bytes.fromhex(RELEASE_PROFILE_SHA256) + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes)
+    plan, terms = genesis_terms(isolation, predecessors, treasury, bonds, ballots, stops, resumes)
     manifest = b"MSKPDV01" + struct.pack("<IQQ", 1, 64, 128) + terms
     path = state / "paid-genesis-v1.borsh"
     if smollm2:
         opening = smollm2_opening()
-        if len(opening) != 14002 or hashlib.sha256(opening).hexdigest() != "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924":
-            raise ValueError("unexpected SmolLM2-1.7B genesis class opening")
+        check_smollm2_opening(opening)
         manifest = (b"MSKPDV09" if deferred_listing else b"MSKPDV02") + struct.pack("<IQQ", 1, 16, 40) + terms + opening
         path = state / "paid-genesis-v2.borsh"
         if short_court:

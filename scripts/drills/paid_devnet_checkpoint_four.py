@@ -19,6 +19,7 @@ import subprocess
 import time
 
 import paid_native_pq_trial as native_pq
+from paid_archive_file import read_public
 from mac_paid_devnet_genesis import RELEASE_PROFILE_SHA256, prepare
 from misaka_wrpc_json import WsRpc, WsRpcError
 from palw_devnet_spent import pinned_carriage
@@ -223,13 +224,13 @@ def archival_stores(stores):
     seen = set()
     result = []
     for store in stores:
+        require(not store.is_symlink(), "noncanonical node directory")
         base = store.resolve(strict=True)
         directory = base / "db/misaka-devnet-1/datadir/consensus"
         files = list(directory.glob("consensus-*/IDENTITY"))
         require(len(files) == 1 and files[0].is_file() and files[0].resolve(strict=True) == files[0],
                 "expected one canonical native consensus database")
-        with files[0].open("rb") as stream:
-            identity = stream.read(257)
+        identity = read_public(store, files[0].relative_to(base), 256)
         require(0 < len(identity) <= 256 and identity not in seen, "missing or duplicate RocksDB identity")
         seen.add(identity)
         result.append(dict(consensusDb=str(files[0].parent), identitySha256=hashlib.sha256(identity).hexdigest()))
