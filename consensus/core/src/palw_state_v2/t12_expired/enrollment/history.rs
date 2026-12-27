@@ -241,6 +241,15 @@ fn with_start<T>(
         }
         let verify = |s: &PalwChainStateV2| {
             let point = s.last_point().ok_or_else(invalid)?;
+            rows::check(s, draft, Some(&prior.incident))?;
+            let aux = &s.kernel_route.as_ref().ok_or_else(invalid)?.aux;
+            for (i, (receipt, packet)) in prior.seats.iter().enumerate() {
+                let bytes = aux.get(&(TABLE, key(draft.incident, i as u8))).ok_or_else(invalid)?;
+                let (head, body) = bytes.split_at(HEADER);
+                if head != borsh::to_vec(receipt)? || body != packet.as_ref() {
+                    return Err(invalid());
+                }
+            }
             if s.tb1_stage_reservation(id)?.ok_or_else(invalid)?.id() != prior.reservation {
                 return Err(invalid());
             }

@@ -23,7 +23,7 @@ pub(super) fn stored(state: &PalwChainStateV2, id: Hash64) -> io::Result<(PalwBl
     borsh::from_slice(bytes)
 }
 
-const START: &[u8] = b"TB1/T12/expired-keys/start/v1/";
+pub(super) const START: &[u8] = b"TB1/T12/expired-keys/start/v1/";
 fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
     [prefix, id.as_byte_slice()].concat()
 }

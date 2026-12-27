@@ -7,8 +7,8 @@ use super::*;
 /// For comparison on an unmodified T12 parent only. This is neither an
 /// adoption record nor authority to dispatch the experimental tags.
 pub struct ReviewContract {
-    draft: Draft,
-    rule: Hash64,
+    pub(super) draft: Draft,
+    pub(super) rule: Hash64,
 }
 
 impl ReviewContract {
@@ -68,6 +68,13 @@ pub(super) fn measure(params: &Params, parent: &PalwBlockContextV2, tx: &Transac
     let mass = calc.calc_non_contextual_masses(tx);
     let populated = PopulatedTransaction::new(tx, vec![entry]);
     let storage = calc.calc_contextual_masses(&populated).ok_or_else(invalid)?.storage_mass;
+    use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+    let envelope = NativeCarrierEnvelopeV22 {
+        max_payload_bytes: tx.payload.len() as u64,
+        max_storage_mass: mass.max(),
+        ..funded_control_envelope()
+    };
+    NativeCarriageMassParamsV22::from_consensus_params(params).check_transaction(&envelope, &populated).map_err(io::Error::other)?;
     if tx.mass() != storage || crate::mldsa87_primitives::authenticated_first_payer(&populated).is_none() {
         return Err(invalid());
     }

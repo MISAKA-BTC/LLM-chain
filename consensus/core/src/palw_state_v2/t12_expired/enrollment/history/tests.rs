@@ -25,6 +25,9 @@ pub(in crate::palw_state_v2::t12_expired::enrollment) struct Chain {
     generation: AtomicU64,
 }
 impl Chain {
+    pub(in crate::palw_state_v2::t12_expired::enrollment) fn candidate(&self) -> &Block {
+        self.blocks.last().unwrap()
+    }
     fn index(&self, id: Hash64) -> usize {
         self.blocks.iter().position(|b| b.hash() == id).unwrap()
     }
@@ -115,6 +118,36 @@ impl Chain {
         self.states[2].last_point.as_mut().unwrap().subsidy += 1;
         assert!(check(&self).is_err());
         self.states[2].last_point.as_mut().unwrap().subsidy -= 1;
+        // A valid historical source cannot hide a truncated or substituted
+        // receipt at the recovered tip. Do not mutate the historical rows.
+        let original = self.states.last().unwrap().clone();
+        let k = (TABLE, key(draft.incident, 0));
+        for case in 0..5 {
+            let rows = &mut self.states.last_mut().unwrap().kernel_route.as_mut().unwrap().aux;
+            let mut bytes = rows.remove(&k).unwrap();
+            match case {
+                0 => {}
+                1 => {
+                    bytes.pop();
+                    rows.insert(k.clone(), bytes);
+                }
+                2 => {
+                    bytes.push(0);
+                    rows.insert(k.clone(), bytes);
+                }
+                3 => {
+                    bytes[HEADER] ^= 1;
+                    rows.insert(k.clone(), bytes);
+                }
+                _ => {
+                    rows.insert(k.clone(), bytes.clone());
+                    rows.insert((TABLE, key(draft.incident, 4)), bytes);
+                }
+            }
+            assert!(check(&self).is_err());
+            *self.states.last_mut().unwrap() = original.clone();
+        }
+        assert_eq!(check(&self).unwrap(), result);
         self.generation.store(1, Ordering::SeqCst);
         assert_eq!(check(&self).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
@@ -227,5 +260,20 @@ impl ConsensusApi for WireView {
     }
     fn palw_bond_payout_payload_v2(&self, _: crate::palw_state_v2::PalwBondKeyV2) -> Option<Hash64> {
         None
+    }
+}
+
+// Historical reads must never use a live tip, even when it happens to agree.
+// The default API has no UTXOs. Supplying them is the block processor's job.
+pub(in crate::palw_state_v2::t12_expired::enrollment) struct Ancestry(pub Hash64, pub bool);
+impl ConsensusApi for Ancestry {
+    fn palw_tb1_batch_parent_stable(&self, tip: Hash64, parent: Hash64, anchor: Hash64, purpose: RecoveryPurpose) -> io::Result<bool> {
+        Ok(self.1 && tip == self.0 && parent == self.0 && anchor == proposal::anchor() && matches!(purpose, RecoveryPurpose::Role))
+    }
+    fn get_sink(&self) -> Hash64 {
+        panic!("read live tip during historical review")
+    }
+    fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
+        panic!("read virtual UTXO during historical review")
     }
 }

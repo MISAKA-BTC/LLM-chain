@@ -22,7 +22,9 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+mod block;
 pub(super) mod history;
+mod rows;
 mod wire;
 pub use wire::ReviewContract;
 
@@ -113,6 +115,7 @@ impl<'a> Enrollment<'a> {
             return Err(invalid());
         }
         let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
+        rows::check(state, parts.draft, None)?;
         let mut set = Self { parts, receipts: [None; 4] };
         for i in 0..4 {
             let Some(row) = rows.get(&(TABLE, key(set.parts.draft.incident, i as u8))) else { continue };
@@ -449,6 +452,30 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         assert_eq!(status, EnrollmentReview::Part { seat: i as u8, received: accepted });
         // A verifier with no wallet and no Transport sees the same transition.
         let parent_id = parent.last_point().unwrap().block;
+        use crate::{block::Block, utxo::utxo_collection::UtxoCollection};
+        let candidate = chain.candidate();
+        let historical = |stable, ctx: &PalwBlockContextV2, blk: &Block, utxos: &UtxoCollection| {
+            contract.review_block(&history::tests::Ancestry(parent_id, stable), params, &parent, parent_id, ctx, blk, &extras, utxos)
+        };
+        let mut unspent = UtxoCollection::new();
+        assert!(historical(true, &next, candidate, &unspent).is_err());
+        unspent.insert(original.inputs[0].previous_outpoint, entry.clone());
+        assert!(historical(false, &next, candidate, &unspent).is_err());
+        assert_eq!(historical(true, &next, candidate, &unspent).unwrap(), status);
+        if offset == 0 {
+            let mut ctx = next;
+            ctx.daa_score += 1;
+            assert!(historical(true, &ctx, candidate, &unspent).is_err());
+            let mut header = (*candidate.header).clone();
+            let mut txs = candidate.transactions.to_vec();
+            txs.push(original.clone());
+            let stale = Block::new(header.clone(), txs.clone());
+            assert!(historical(true, &next, &stale, &unspent).is_err());
+            header.hash_merkle_root = crate::merkle::calc_hash_merkle_root(txs.iter());
+            header.finalize();
+            let duplicate = Block::new(header, txs);
+            assert!(historical(true, &PalwBlockContextV2 { block: duplicate.hash(), ..next }, &duplicate, &unspent).is_err());
+        }
         let mut view = history::tests::WireView::new(&parent, &original, &entry);
         let check = |v: &history::tests::WireView, t: &Transaction| contract.review_wire(v, params, parent_id, &next, &extras, t);
         assert_eq!(check(&view, &original).unwrap(), status);
@@ -489,6 +516,22 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
     let activation = chain.append(params, &parent, Some(close.clone()));
+    let parent_id = parent.last_point().unwrap().block;
+    let inputs = crate::utxo::utxo_collection::UtxoCollection::from([(close.inputs[0].previous_outpoint, entry.clone())]);
+    assert!(
+        contract
+            .review_block(
+                &history::tests::Ancestry(parent_id, true),
+                params,
+                &parent,
+                parent_id,
+                &activation,
+                chain.candidate(),
+                &extras,
+                &inputs
+            )
+            .is_err()
+    );
     let view = history::tests::WireView::new(&parent, &close, &entry);
     // Fee data alone cannot prove four fresh collateral lots.
     assert!(contract.review_wire(&view, params, parent.last_point().unwrap().block, &activation, &extras, &close).is_err());
