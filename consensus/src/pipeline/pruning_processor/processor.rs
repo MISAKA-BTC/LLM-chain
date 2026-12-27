@@ -177,6 +177,8 @@ pub struct PruningProcessor {
     // At most one verified serving accumulator. Never persisted or reused
     // after an import epoch or cursor change.
     gc2_served: parking_lot::Mutex<Option<(u64,BlockHash,MuHash)>>,
+    gc2_link_sweep: parking_lot::Mutex<crate::model::stores::gc2_ledger::LinkSweep>,
+    gc2_body_sweep: parking_lot::Mutex<crate::model::stores::block_transactions::BodySweep>,
 
     // Pruning lock
     pruning_lock: SessionLock,
@@ -217,6 +219,8 @@ impl PruningProcessor {
             parents_manager: services.parents_manager.clone(),
             virtual_processor,
             gc2_served: Default::default(),
+            gc2_link_sweep: Default::default(),
+            gc2_body_sweep: Default::default(),
             pruning_lock,
             config,
             is_consensus_exiting,
@@ -267,6 +271,20 @@ impl PruningProcessor {
         }
     }
 
+    pub(crate) fn gc2_link_storage(&self) -> serde_json::Value {
+        if self.config.is_archival { return serde_json::Value::Null; }
+        let sweep = *self.gc2_link_sweep.lock();
+        serde_json::json!({"scanComplete":sweep.complete,"convertedThisInstance":sweep.rewritten,
+            "logicalBytesSavedThisInstance":sweep.saved})
+    }
+
+    pub(crate) fn gc2_body_storage(&self) -> serde_json::Value {
+        if self.config.is_archival { return serde_json::Value::Null; }
+        let sweep = *self.gc2_body_sweep.lock();
+        serde_json::json!({"scanComplete":sweep.complete,"completedPassesThisInstance":sweep.passes,"convertedThisInstance":sweep.rewritten,
+            "logicalBytesSavedThisInstance":sweep.saved})
+    }
+
     fn collect_public_prefix_page(&self) -> kaspa_database::prelude::StoreResult<usize> {
         if !self.config.is_archival && self.config.retention_period_days.is_none()
             && self.config.params.isolated_gc2_profile().is_some()
@@ -277,11 +295,11 @@ impl PruningProcessor {
     }
 
     pub fn worker(self: &Arc<Self>) {
-        // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
-        // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
+        // Retry a previously authorized interrupted move even when no
+        // further blocks arrive. Only a Process message can select a new point.
         let mut recovered = false;
         let idle_gc_interval = Duration::from_secs(60);
-        let mut gc_ticks = if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::after(idle_gc_interval) };
+        let mut gc_ticks = crossbeam_channel::after(idle_gc_interval);
         loop {
             let sink_ghostdag_data = crossbeam_channel::select! {
                 recv(self.receiver) -> message => match message {
@@ -290,7 +308,40 @@ impl PruningProcessor {
                 },
                 recv(gc_ticks) -> _ => {
                     let mut interval = idle_gc_interval;
-                    if recovered && !self.is_consensus_exiting.load(Ordering::Relaxed) {
+                    // Reader leases also exist on archival and idle nodes.
+                    // Their expiry never authorizes a persistent deletion.
+                    self.virtual_processor.gc2_expire_reader_paths_v1();
+                    if !recovered && !self.is_consensus_exiting.load(Ordering::Relaxed)
+                        && self.pruning_meta_stores.try_read().is_some_and(|m| !m.is_in_transitional_ibd_state())
+                    {
+                        recovered = self.recover_pruning_workflows_if_needed();
+                    }
+                    if recovered && !self.config.is_archival && !self.is_consensus_exiting.load(Ordering::Relaxed) {
+                        if self.config.params.isolated_gc2_profile().is_some() {
+                            // Single local writer, no observer lock across native history reads.
+                            let mut bodies = *self.gc2_body_sweep.lock();
+                            // Revisit raw appends that could not reserve compression at
+                            // write time. begin_page keeps an unfinished pass moving.
+                            {
+                                match self.virtual_processor.compact_gc2_body_page(&mut bodies) {
+                                    Ok(()) => {
+                                        *self.gc2_body_sweep.lock() = bodies;
+                                        if !bodies.complete { interval = Duration::from_secs(1); }
+                                    }
+                                    Err(error) => warn!("GC2 body storage migration deferred: {error}"),
+                                }
+                            }
+                            let mut scan = *self.gc2_link_sweep.lock();
+                            {
+                                match self.virtual_processor.compact_gc2_link_page(&mut scan) {
+                                    Ok(()) => {
+                                        *self.gc2_link_sweep.lock() = scan;
+                                        if !scan.complete { interval = Duration::from_secs(1); }
+                                    }
+                                    Err(error) => warn!("GC2 accepted-link storage migration deferred: {error}"),
+                                }
+                            }
+                        }
                         match self.collect_public_prefix_page() {
                             Ok(rows) if rows == VirtualStateProcessor::PREFIX_GC_BATCH => {
                                 // Yield to block processing between bounded commits. Recheck the
@@ -436,7 +487,10 @@ impl PruningProcessor {
 
     fn advance_pruning_point_if_possible(&self, sink_ghostdag_data: CompactGhostdagData) -> bool {
         let pruning_point_read = self.pruning_point_store.upgradable_read();
-        let (current_pruning_point, current_index) = pruning_point_read.pruning_point_and_index().unwrap();
+        let (current_pruning_point, current_index) = match pruning_point_read.pruning_point_and_index() {
+            Ok(pair) => pair,
+            Err(error) => { warn!("Pruning point read deferred: {error}"); return false; }
+        };
         let new_pruning_points = self.pruning_point_manager.next_pruning_points(sink_ghostdag_data, current_pruning_point);
 
         if let Some(new_pruning_point) = new_pruning_points.last().copied() {
@@ -462,16 +516,23 @@ impl PruningProcessor {
                 info!("GC2 pruning deferred before point movement: {why}");
                 return true;
             }
-            let retention_period_root = pruning_point_read.retention_period_root().unwrap();
-
-            // Update past pruning points and pruning point stores
+            let retention_period_root = match pruning_point_read.retention_period_root() {
+                Ok(root) => root,
+                Err(error) => { warn!("Retention root read deferred: {error}"); return false; }
+            };
+            let Some(new_pp_index) = current_index.checked_add(new_pruning_points.len() as u64) else {
+                warn!("Cannot advance exhausted pruning point index");
+                return false;
+            };
             let mut batch = WriteBatch::default();
             let mut pruning_point_write = RwLockUpgradableReadGuard::upgrade(pruning_point_read);
+            let history = self.past_pruning_points_store.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
             for (i, past_pp) in new_pruning_points.iter().copied().enumerate() {
-                self.past_pruning_points_store.insert_batch(&mut batch, current_index + i as u64 + 1, past_pp).unwrap();
+                if let Err(error) = history.insert_batch(&mut batch, current_index + i as u64 + 1, past_pp) {
+                    warn!("Pruning point sample deferred: {error}");
+                    return false;
+                }
             }
-            let new_pp_index = current_index + new_pruning_points.len() as u64;
-            pruning_point_write.set_batch(&mut batch, new_pruning_point, new_pp_index).unwrap();
 
             // For archival nodes, keep the retention root in place
             let adjusted_retention_period_root = if self.config.is_archival {
@@ -484,11 +545,21 @@ impl PruningProcessor {
                     warn!("GC2 retention held at {retention_period_root}: {why}");
                     retention_period_root
                 });
-                pruning_point_write.set_retention_period_root(&mut batch, physical).unwrap();
                 physical
             };
 
-            self.db.write(batch).unwrap();
+            if let Err(error) = pruning_point_write.commit_move(
+                &mut batch, new_pruning_point, new_pp_index, (!self.config.is_archival).then_some(adjusted_retention_period_root),
+                |batch| {
+                    let mut options = rocksdb::WriteOptions::default();
+                    options.set_sync(true);
+                    self.db.write_opt(batch, &options)?;
+                    Ok(())
+                },
+            ) {
+                warn!("Pruning point write deferred, rechecking durable move before GC: {error}");
+                return false;
+            }
             drop(pruning_point_write);
 
             trace!("New Pruning Point: {} | New Retention Period Root: {}", new_pruning_point, adjusted_retention_period_root);
@@ -1238,7 +1309,9 @@ impl PruningProcessor {
                 let retention_period_ms = (retention_period_days * 86400.0 * 1000.0).ceil() as u64;
 
                 // The target timestamp we would like to find a point below
-                let sink_timestamp_as_current_time = self.get_sink_timestamp();
+                let Ok(sink_timestamp_as_current_time) = self.headers_store.get_timestamp(self.get_sink()) else {
+                    return retention_period_root;
+                };
                 let retention_period_root_ts_target = sink_timestamp_as_current_time.saturating_sub(retention_period_ms);
 
                 // Iterate from the new pruning point to the prev retention root and search for the first point with enough days above it.
@@ -1253,7 +1326,7 @@ impl PruningProcessor {
                 while new_retention_period_root != retention_period_root {
                     let block = new_retention_period_root;
 
-                    let timestamp = self.headers_store.get_timestamp(block).unwrap();
+                    let Ok(timestamp) = self.headers_store.get_timestamp(block) else { return retention_period_root };
                     trace!("block | timestamp = {} | {}", block, timestamp);
                     if timestamp <= retention_period_root_ts_target {
                         trace!("block {} timestamp {} >= {}", block, timestamp, retention_period_root_ts_target);
@@ -1261,16 +1334,18 @@ impl PruningProcessor {
                         break;
                     }
 
-                    new_retention_period_root = self.pruning_samples_store.pruning_sample_from_pov(block).unwrap();
+                    let Ok(previous) = self.pruning_samples_store.pruning_sample_from_pov(block) else { return retention_period_root };
+                    if previous == block || self.is_consensus_exiting.load(Ordering::Relaxed)
+                        || !matches!(self.reachability_service.try_is_chain_ancestor_of(previous, block), Ok(true))
+                    {
+                        return retention_period_root;
+                    }
+                    new_retention_period_root = previous;
                 }
 
                 new_retention_period_root
             }
         }
-    }
-
-    fn get_sink_timestamp(&self) -> u64 {
-        self.headers_store.get_timestamp(self.get_sink()).unwrap()
     }
 
     fn get_sink(&self) -> BlockHash {

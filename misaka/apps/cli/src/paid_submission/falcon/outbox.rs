@@ -1,0 +1,290 @@
+//! One original per genesis, full owner and operation sequence. The parent,
+//! transport, candidate bytes and deadline bind the review, not the slot.
+mod receipt;
+pub use receipt::Receipt;
+use super::*;
+use crate::paid_submission::{
+    signing_journal::{Journal, Step, digest, private_directory, read},
+    write_new_json,
+};
+use serde::{Deserialize, Serialize};
+use std::{fs::File, path::Path};
+
+const LIMIT: usize = 4 * MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK + (2 << 20);
+
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Kind {
+    Carrier(kaspa_consensus_core::pq_accounts::wallet::Authority),
+    Possession,
+    Call,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    slot: Hash64,
+    kind: Kind,
+    evm_endpoint: bool,
+    committed_root: Hash64,
+    genesis: Hash64,
+    owner: Hash64,
+    terms: Hash64,
+    endpoint: Hash64,
+    profile: Hash64,
+    selected: Hash64,
+    parent: Hash64,
+    root: Hash64,
+    daa: u64,
+}
+
+pub(super) struct Outbox {
+    directory: PathBuf,
+    intent: Intent,
+    journal: Journal,
+    resumed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Attempt {
+    binding: Hash64,
+    selected: Hash64,
+    parent: Hash64,
+    root: Hash64,
+    attempt: u8,
+    remaining: u8,
+}
+
+fn status(directory: &Path, binding: Hash64) -> Result<&'static str, CliError> {
+    let marker = |name: &str| -> Result<bool, CliError> {
+        match read::<Hash64>(&directory.join(name), 4096)? {
+            Some(id) if id != binding => Err(error("account delivery marker differs from signed bytes")),
+            value => Ok(value.is_some()),
+        }
+    };
+    let dispatch = marker("dispatch.json")?;
+    let attempt = read::<Attempt>(&directory.join("attempt.json"), 4096)?;
+    if attempt.as_ref().is_some_and(|a| !dispatch || a.binding != binding || a.attempt != 1 || a.remaining != 0) {
+        return Err(error("invalid account dispatch attempt"));
+    }
+    match (marker("ready.json")?, dispatch, marker("ack.json")?) {
+        (false, true, true) if attempt.is_some() => Ok("rpc-acknowledged"),
+        (_, true, false) => Ok("dispatch-outcome-unknown"),
+        (true, false, false) => Ok("signed-not-dispatched"),
+        (false, false, false) => Ok("signed-no-dispatch-evidence"),
+        _ => Err(error("inconsistent account delivery markers")),
+    }
+}
+
+fn claim(directory: &Path, binding: Hash64) -> CliResult {
+    let ready = directory.join("ready.json");
+    if status(directory, binding)? != "signed-not-dispatched" {
+        return Err(error("no unused account dispatch grant; inspect the original packet"));
+    }
+    // Existing markers, including a crash before RPC, prevent another attempt.
+    write_new_json(&directory.join("dispatch.json"), &binding)?;
+    std::fs::remove_file(ready).map_err(error)?;
+    File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
+}
+
+impl Outbox {
+    pub(super) async fn open(
+        review: &account::Review<'_>, kind: Kind, sequence: impl Serialize, terms: impl Serialize, evm: Option<&str>, resumed: bool,
+    ) -> Result<Self, CliError> {
+        let params = &review.node.params;
+        let owner = review.owner;
+        let genesis = params.genesis.hash;
+        let slot = digest(&("account-client-v1", genesis, owner, sequence))?;
+        let endpoint = review.node.client.url().ok_or_else(|| error("missing account endpoint"))?;
+        let mut intent = Intent {
+            slot, kind, evm_endpoint: evm.is_some(), committed_root: review.view.committed_root,
+            genesis, owner, terms: digest(&terms)?, endpoint: digest(&(endpoint, evm))?,
+            profile: digest(&(params.net.to_string(), params.consensus_params_id(), params.consensus_schedule_id()))?,
+            selected: review.pinned, parent: review.view.parent, root: review.view.state_root, daa: review.daa,
+        };
+        let root = dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing account journal home"))?
+            .join(".misaka-account-v1");
+        let directory = root.join(slot.to_string());
+        let path = directory.join("review.json");
+        let journal = if resumed {
+            for dir in [&root, &directory] {
+                let meta = dir.symlink_metadata().map_err(error)?;
+                if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                    return Err(error("unprotected account journal"));
+                }
+            }
+            let prior = read::<Intent>(&path, 4096)?.ok_or_else(|| error("original account review missing"))?;
+            let journal = Journal::resume(&directory, digest(&prior)?)?;
+            if prior.daa > review.daa || (review.launch.falcon.is_none() && prior.selected != review.pinned) {
+                return Err(error("account review on an ineligible parent"));
+            }
+            let (original, header) = selected_carriage(review.node, prior.selected).await?;
+            intent.selected = prior.selected;
+            intent.parent = original.parent;
+            intent.root = original.state_root;
+            intent.committed_root = original.committed_root;
+            intent.daa = header.daa_score;
+            if prior != intent {
+                return Err(error("original account review, endpoint, contract or request differs"));
+            }
+            journal
+        } else {
+            private_directory(&root)?;
+            if directory.symlink_metadata().is_ok() {
+                return Err(error(format!("account operation {slot} reserved; inspect the original packet before --resume")));
+            }
+            let journal = Journal::open(&directory, digest(&intent)?)?;
+            write_new_json(&path, &intent)?;
+            journal
+        };
+        review.stable().await?;
+        Ok(Self { directory, intent, journal, resumed })
+    }
+
+    pub(super) fn original(&self) -> (Hash64, Hash64) {
+        (self.intent.selected, self.intent.parent)
+    }
+
+    pub(super) fn slot(&self) -> Hash64 {
+        self.intent.slot
+    }
+
+    pub(super) fn retain(&self, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<Vec<u8>, CliError> {
+        if !self.resumed {
+            let Step::Fresh(pending) = self.journal.begin::<String>("signed", &self.intent, LIMIT)? else {
+                return Err(error("account signature already recorded"));
+            };
+            let raw = sign()?;
+            pending.complete(&faster_hex::hex_string(&raw))?;
+        }
+        let hex = self.journal.inspect::<String>("signed", &self.intent, LIMIT)?
+            .ok_or_else(|| error("original account signature unavailable; preserve the reservation"))?;
+        let bytes = decode(&hex)?;
+        if bytes.is_empty() || faster_hex::hex_string(&bytes) != hex {
+            return Err(error("noncanonical saved account packet"));
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn grant(&self, bytes: &[u8]) -> Result<Hash64, CliError> {
+        let binding = digest(&(digest(&self.intent)?, faster_hex::hex_string(bytes)))?;
+        if !self.resumed {
+            write_new_json(&self.directory.join("ready.json"), &binding)?;
+        }
+        Ok(binding)
+    }
+
+    pub(super) fn reserve_input(&self, point: kaspa_consensus_core::tx::TransactionOutpoint, restoring: bool) -> CliResult {
+        crate::paid_submission::grant_inventory::client_grant(
+            self.intent.genesis, &self.directory, "pq-account-v1", self.intent.slot, digest(&self.intent)?, [point], restoring,
+        )
+    }
+
+    pub(super) async fn check_input(
+        &self, review: &account::Review<'_>, point: kaspa_consensus_core::tx::TransactionOutpoint,
+    ) -> CliResult {
+        wallet::ordinary_locks::check_node(review.node, None, [point]).await?;
+        if !crate::palw_position::reserved_inputs(self.intent.genesis, [point])?.is_empty() {
+            return Err(error("account fee reserved by a POSITION operation"));
+        }
+        self.reserve_input(point, true)
+    }
+
+    pub(super) fn delivery(&self, binding: Hash64) -> Result<&'static str, CliError> {
+        status(&self.directory, binding)
+    }
+
+    pub(super) fn dispatch(&self, binding: Hash64, review: &account::Review<'_>) -> CliResult {
+        let guard = File::open(&self.directory).map_err(error)?;
+        guard.try_lock().map_err(|_| error("account dispatch busy"))?;
+        claim(&self.directory, binding)?;
+        write_new_json(&self.directory.join("attempt.json"), &Attempt {
+            binding, selected:review.pinned, root:review.view.state_root, parent:review.view.parent, attempt:1, remaining:0,
+        })
+    }
+
+    pub(super) fn acknowledge(&self, binding: Hash64) -> CliResult {
+        let guard = File::open(&self.directory).map_err(error)?;
+        guard.try_lock().map_err(|_| error("account acknowledgement busy; inspect original operation"))?;
+        write_new_json(&self.directory.join("ack.json"), &binding)
+    }
+}
+
+pub(super) fn evm_id(raw: &[u8]) -> String {
+    use sha3::{Digest, Keccak256};
+    format!("0x{}", faster_hex::hex_string(&Keccak256::digest(raw)))
+}
+
+pub(super) fn verify_reply(raw: &[u8], reply: &serde_json::Value) -> CliResult {
+    if !reply.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&evm_id(raw))) {
+        return Err(error("Falcon response differs from the signed transaction; delivery unknown"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_consumed_account_grant_never_allows_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Hash64::from_u64_word(1);
+        let b = Hash64::from_u64_word(2);
+        assert!(claim(dir.path(), a).is_err());
+        write_new_json(&dir.path().join("ready.json"), &a).unwrap();
+        assert!(claim(dir.path(), b).is_err());
+        assert_eq!(status(dir.path(), a).unwrap(), "signed-not-dispatched");
+        claim(dir.path(), a).unwrap();
+        assert_eq!(status(dir.path(), a).unwrap(), "dispatch-outcome-unknown");
+        assert!(claim(dir.path(), a).is_err());
+        std::fs::remove_file(dir.path().join("dispatch.json")).unwrap();
+        assert!(claim(dir.path(), a).is_err());
+    }
+
+    #[test]
+    fn account_restore_never_reinvokes_the_signer_or_renews_an_attempt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("account");
+        let h = Hash64::from_u64_word;
+        let intent = Intent {
+            slot:h(1), kind:Kind::Call, evm_endpoint:true, committed_root:h(2), genesis:h(3),
+            owner:h(4), terms:h(5), endpoint:h(6), profile:h(7), selected:h(8), parent:h(9), root:h(10), daa:11,
+        };
+        let scope = digest(&intent).unwrap();
+        let journal = Journal::open(&dir, scope).unwrap();
+        let ledger = Outbox { directory:dir.clone(), intent, journal, resumed:false };
+        let raw = ledger.retain(|| Ok(vec![1, 2, 3])).unwrap();
+        let binding = ledger.grant(&raw).unwrap();
+        claim(&dir, binding).unwrap();
+        write_new_json(&dir.join("attempt.json"), &Attempt {
+            binding, selected:h(8), parent:h(9), root:h(10), attempt:1, remaining:0,
+        }).unwrap();
+        let mut intent = ledger.intent;
+        intent.endpoint = h(12);
+        assert!(Journal::resume(&dir, digest(&intent).unwrap()).is_err());
+        intent.endpoint = h(6);
+        intent.genesis = h(13);
+        assert!(Journal::resume(&dir, digest(&intent).unwrap()).is_err());
+        intent.genesis = h(3);
+        let journal = Journal::resume(&dir, digest(&intent).unwrap()).unwrap();
+        let restored = Outbox { directory:dir.clone(), intent, journal, resumed:true };
+        assert_eq!(restored.retain(|| panic!("unexpected signature")).unwrap(), raw);
+        assert_eq!(restored.grant(&raw).unwrap(), binding);
+        assert!(claim(&dir, binding).is_err());
+        restored.acknowledge(binding).unwrap();
+        assert_eq!(restored.delivery(binding).unwrap(), "rpc-acknowledged");
+        assert!(claim(&dir, binding).is_err());
+    }
+
+    #[test]
+    fn falcon_response_id_must_match_the_exact_original() {
+        let raw = b"synthetic call";
+        let id = json!(evm_id(raw));
+        verify_reply(raw, &id).unwrap();
+        assert!(verify_reply(b"another call", &id).is_err());
+        assert!(verify_reply(raw, &json!(null)).is_err());
+        assert!(verify_reply(raw, &json!("0x")).is_err());
+    }
+}

@@ -189,7 +189,7 @@ pub(crate) fn check_legacy_pair(state:&PalwChainStateV2,claim:Hash64,original:&B
     let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let work = HistoryWork::for_retention_audit_v1(domain.as_bytes(), state, claim, original, close)
         .map_err(|err| match err {
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => unavailable(why),
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => recovery::availability::native(why),
             kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => invalid(why),
         })?.ok_or_else(||unavailable("legacy winner registration unavailable"))?;
     legacy_binding(claim, claim, close.hash(), work.unclocked_legacy_source_v1())
@@ -206,12 +206,17 @@ fn legacy_close_cannot_replace_a_funded_clock_or_another_claim() {
 }
 
 fn verify_source_payload(db:&Arc<DB>,block:&Block)->io::Result<()> {
+    source_payload(db, block, false)
+}
+
+fn source_payload(db:&Arc<DB>,block:&Block, complete: bool)->io::Result<()> {
     use super::evm::{DbEvmPayloadStore,EvmPayloadStoreReader};
     use kaspa_database::prelude::StoreResultExt;
-    let payload=DbEvmPayloadStore::new(db.clone(),Empty).get(block.hash()).optional().map_err(unavailable)?;
+    let payload=DbEvmPayloadStore::new(db.clone(),Empty).get(block.hash()).optional().map_err(recovery::availability::completed)?;
     let present=payload.is_some();
     if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header,&payload.unwrap_or_default()){
         return Err(if present {invalid("Court EVM payload differs from source header")}
+            else if complete {invalid("completed Court inventory lacks a required EVM payload")}
             else {unavailable("Court source needs its retained EVM payload")})
     }
     Ok(())
@@ -223,10 +228,10 @@ pub(crate) fn available_body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->
     let headers=DbHeadersStore::new(db.clone(),Empty,Empty);
     let txs=DbBlockTransactionsStore::new(db.clone(),Empty);
     let header=match headers.get_header(block){
-        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(unavailable(e))
+        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(recovery::availability::completed(e))
     };
     let transactions=match txs.get(block){
-        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(unavailable(e))
+        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(recovery::availability::completed(e))
     };
     let body=Block::from_arcs(header,transactions);
     if body.is_header_only() || !body.transactions.iter().all(kaspa_consensus_core::tx::Transaction::id_is_current) {
@@ -235,7 +240,7 @@ pub(crate) fn available_body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->
     use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&body,block).map_err(|e| match e {
         NativeDecodeErrorV1::Decode(()) => invalid("Court body commitment mismatch"),
-        NativeDecodeErrorV1::Resource(why) => unavailable(why),
+        NativeDecodeErrorV1::Resource(why) => recovery::availability::native(why),
     })?;
     Ok(Some(body))
 }

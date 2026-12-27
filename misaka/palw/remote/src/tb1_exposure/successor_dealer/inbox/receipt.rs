@@ -52,6 +52,17 @@ pub(super) fn link(record: &Delivery) -> io::Result<()> {
     }
 }
 
+/// The independent exchange already authenticated its own wire scope.
+/// Keep the original associated data and seal. No common assignment or
+/// publication right is inferred from an acknowledgement.
+pub(super) fn retain_inbound(record: &Delivery, storage: &[u8; 32], body: &[u8], cross: bool) -> io::Result<()> {
+    if cross {
+        save_inner(record, storage, body, decode_fields::<2>(body)?, SaveMode::IndependentInbound)
+    } else {
+        save_inner(record, storage, body, decode_fields::<4>(body)?, SaveMode::IndependentInbound)
+    }
+}
+
 /// The channel authenticates the complete incoming record before this
 /// callback and only acknowledges a successful return. Losing the selected
 /// view during sync must never erase the original or acknowledge it early.
@@ -74,6 +85,31 @@ pub(super) fn accept(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_inbound_confirmation_requires_the_same_encrypted_row_or_cross() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [23; 32];
+        for (name, cross, len) in [("row", false, 264), ("cross", true, 132)] {
+            let record = Delivery { path: dir.path().join(name), aad: name.as_bytes().to_vec() };
+            let pin = retained(&record);
+            let mut body = vec![0; len];
+            retain_inbound(&record, &key, &body, cross).unwrap();
+            let original = fs::read(&record.path).unwrap();
+            assert_eq!(fs::metadata(&record.path).unwrap().ino(), fs::metadata(&pin.path).unwrap().ino());
+            for lost in [&record.path, &pin.path] {
+                fs::remove_file(lost).unwrap();
+                body[0] = 1;
+                assert!(retain_inbound(&record, &key, &body, cross).is_err());
+                assert!(!lost.exists());
+                body[0] = 0;
+                retain_inbound(&record, &key, &body, cross).unwrap();
+                assert_eq!(fs::read(lost).unwrap(), original);
+            }
+            let foreign = Delivery { path: record.path.clone(), aad: b"another-round".to_vec() };
+            assert!(retain_inbound(&foreign, &key, &body, cross).is_err());
+        }
+    }
 
     #[test]
     fn authenticated_retry_after_view_change_requires_the_same_durable_body() {

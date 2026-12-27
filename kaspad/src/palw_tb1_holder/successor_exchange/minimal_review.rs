@@ -144,6 +144,46 @@ fn candidate_disposition(candidate: io::Result<Option<u64>>) -> io::Result<Dispo
     }
 }
 
+// Only a transient *funding preview* for an already verified owner
+// statement may yield to another packet. History, signature and storage
+// errors are never converted into a successful readiness determination.
+fn owner_preview(
+    room: io::Result<bool>,
+    generation: Option<u64>,
+    recheck: impl FnOnce() -> io::Result<Option<u64>>,
+) -> io::Result<Disposition> {
+    match room {
+        Ok(true) => Ok(Disposition::Ready),
+        Ok(false) => Ok(Disposition::Waiting),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            let expected = generation.ok_or(io::ErrorKind::WouldBlock)?;
+            if recheck()? != Some(expected) { return Err(e); }
+            Ok(Disposition::Waiting)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// Only the read-only collector scan can yield a transient history miss to
+// another claim. The outer cursor write and the final funding/signing
+// callback are deliberately outside this conversion.
+fn scan_disposition(
+    generation: Option<u64>,
+    result: io::Result<Disposition>,
+    recheck: impl FnOnce() -> io::Result<Option<u64>>,
+) -> io::Result<Disposition> {
+    let state = match result {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock && generation.is_some() => Disposition::Waiting,
+        other => other?,
+    };
+    // A replay reader may itself have returned Waiting after a publication
+    // change. Neither that case nor a stale Ready may advance this pass.
+    if recheck()? != generation {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(state)
+}
+
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
@@ -217,9 +257,12 @@ impl Worker{
         // Read the candidate after releasing the schedule history guard.
         // Signed retries and already accepted statements never seek funding.
         if let Some(checked)=preview {
-            if !native.palw_minimal_review_funding_room_v1(tip,&checked,&body)? {
-                result=Some(Disposition::Waiting);
-            }
+            let generation = native.palw_producer_read_generation_v1();
+            let room = native.palw_minimal_review_funding_room_v1(tip, &checked, &body);
+            result = Some(owner_preview(room, generation, || {
+                kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+                Ok(native.palw_producer_read_generation_v1())
+            })?);
         }
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
     }
@@ -317,13 +360,20 @@ impl Worker{
         Ok(next)
     }
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
+        if self.rows.is_empty() { return Ok(None); }
+        let generation = native.palw_producer_read_generation_v1();
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
         // Keep the last examined action as the restart cursor. A full owner
         // queue or a superseded seat must yield to independent live approvals.
         for _ in 0..self.rows.len().min(8) {
             let index = self.next_index(Lane::Collector, self.cursor, native, tip)?;
             self.cursor = Some(index + 1);
             let row = &self.rows[index];
-            let result = self.disposition(native, tip, epoch, &row.payload, true);
+            let probe = self.disposition(native, tip, epoch, &row.payload, true);
+            let result = scan_disposition(generation, probe, || {
+                kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+                Ok(native.palw_producer_read_generation_v1())
+            });
             if let Some(sample) = self.observations.get_mut(&row.action)
                 && sample.observe_scan(epoch, &result)
             {
@@ -384,6 +434,66 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn owner_history_wait_yields_to_a_ready_review_and_preserves_the_original_observation() {
+        let mut sample = Observation { epoch: 5, ..queued_observation() };
+        let mut selected = None;
+        for (index, probe) in [Err(io::ErrorKind::WouldBlock.into()), Ok(Disposition::Ready)].into_iter().enumerate() {
+            let result = scan_disposition(Some(7), probe, || Ok(Some(7)));
+            if index == 0 {
+                assert!(!sample.observe_scan(5, &result));
+                assert!(sample.ready.is_pending());
+            }
+            if result.unwrap() == Disposition::Ready {
+                selected = Some(index);
+                break;
+            }
+        }
+        assert_eq!(selected, Some(1));
+    }
+
+    #[test]
+    fn changed_publication_or_import_stops_even_a_ready_or_already_deferred_scan() {
+        for state in [Disposition::Waiting, Disposition::Ready, Disposition::Complete, Disposition::Obsolete] {
+            for observed in [None, Some(8)] {
+                let result = scan_disposition(Some(7), Ok(state), || Ok(observed));
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            }
+            let moved = scan_disposition(Some(7), Ok(state), || Err(io::ErrorKind::WouldBlock.into()));
+            assert_eq!(moved.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        let blocked = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        assert!(scan_disposition(None, blocked(), || unreachable!()).is_err());
+        assert!(scan_disposition(Some(7), blocked(), || Ok(Some(8))).is_err());
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::PermissionDenied, io::ErrorKind::Unsupported] {
+            let failed = scan_disposition(Some(7), Err(kind.into()), || unreachable!());
+            assert_eq!(failed.unwrap_err().kind(), kind);
+        }
+    }
+
+    #[test]
+    fn waiting_owner_funding_leaves_the_current_scan_open_for_an_independent_approval() {
+        let waiting = owner_preview(Err(io::ErrorKind::WouldBlock.into()), Some(7), || Ok(Some(7))).unwrap();
+        assert_eq!(waiting, Disposition::Waiting);
+        assert_eq!(owner_preview(Ok(false), Some(7), || unreachable!()).unwrap(), Disposition::Waiting);
+        assert_eq!(owner_preview(Ok(true), Some(7), || unreachable!()).unwrap(), Disposition::Ready);
+        let mut observation = Observation::queued(5);
+        assert!(!observation.observe_scan(5, &Ok(waiting)));
+    }
+
+    #[test]
+    fn owner_funding_does_not_swallow_changed_views_or_permanent_errors() {
+        let blocked = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        for observed in [None, Some(8)] {
+            assert!(owner_preview(blocked(), Some(7), || Ok(observed)).is_err());
+        }
+        assert!(owner_preview(blocked(), None, || unreachable!()).is_err());
+        assert!(owner_preview(blocked(), Some(7), || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        for kind in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidData, io::ErrorKind::PermissionDenied] {
+            assert_eq!(owner_preview(Err(kind.into()), Some(7), || unreachable!()).unwrap_err().kind(), kind);
+        }
+    }
 
     #[test]
     fn collector_defers_unavailable_or_closed_candidates_without_retiring_the_seat() {

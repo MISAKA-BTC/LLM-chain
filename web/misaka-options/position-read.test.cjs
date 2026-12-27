@@ -18,9 +18,9 @@ function calls(...replies) {
   return { rpc, seen };
 }
 test('a changed parent refreshes the whole read exactly once', async () => {
-  const { rpc, seen } = calls({sink: old}, error(stale), {sink: fresh}, good);
+  const { rpc, seen } = calls({sink: old}, error(stale), {sink: fresh}, good, good, {sink:fresh});
   assert.deepEqual(await read(rpc, params, yes), { parent: fresh, view: good });
-  assert.deepEqual(seen, [old, fresh].flatMap(parent => [
+  assert.deepEqual(seen.slice(0,4), [old, fresh].flatMap(parent => [
     ['getSink', {}], ['getMoe3Position', {...params, parent, bondTxid: '', bondIndex: 0}]
   ]));
 });
@@ -264,7 +264,7 @@ function capacityDoc() {
 
 test('capacity shows accepted consensus rates and one Claim without promising admission', async () => {
   const doc = capacityDoc();
-  const {rpc, seen} = calls({sink:fresh},response(doc),{sink:fresh});
+  const {rpc, seen} = calls({sink:fresh},response(doc),response(doc),{sink:fresh});
   const text = await readCapacity(rpc,order,network,yes);
   assert.deepEqual(seen[1],['getPalwFenceSchedule',{view:doc.kind,key:fresh+'/'+order}]);
   assert.match(text,/0\.600000 BPS over 5000 ms/);
@@ -272,7 +272,7 @@ test('capacity shows accepted consensus rates and one Claim without promising ad
   assert.match(text,/100 issued · 2 reserved · 1 consumed/);
   assert.match(text,/do not guarantee/);
   assert.ok(text.includes(large));
-  const changed = calls({sink:fresh},response(doc),{sink:old});
+  const changed = calls({sink:fresh},response(doc),response(doc),{sink:old});
   await assert.rejects(readCapacity(changed.rpc,order,network,yes),/tip changed/);
 });
 
@@ -280,7 +280,7 @@ test('pending replay, unknown rate and a full suffix have different results', as
   const doc = capacityDoc();
   doc.claim = doc.sample.claimBudget = doc.sample.acceptedRate = null;
   doc.sample.suffixBlocks = {used:'20',limit:'20',remaining:'0'};
-  const run = () => readCapacity(calls({sink:fresh},response(doc),{sink:fresh}).rpc,'',network,yes);
+  const run = () => readCapacity(calls({sink:fresh},response(doc),...(doc.sample ? [response(doc)] : []),{sink:fresh}).rpc,'',network,yes);
   const text = await run();
   assert.match(text,/Blocks  20 of 20 · 0 left/);
   assert.match(text,/rate unavailable/);
@@ -311,7 +311,10 @@ test('capacity rejects mixed or rounded counters and wrong permit totals', async
 test('POSITION settlement requires consistent prefixes and zero external redemption', async () => {
   const prefix={block:fresh,root};
   const settlement={profile:old,safe:prefix,settled:prefix,settledAtoms:'77',externalAtoms:'0',status:'settled'};
-  const run = s => read(calls({sink:fresh},{...good,root,balanceAtoms:'77',settlement:s}).rpc,params,yes);
+  const run = s => {
+    const row = {...good,root,balanceAtoms:'77',settlement:s};
+    return read(calls({sink:fresh},row,row,{sink:fresh}).rpc,params,yes);
+  };
   await run(settlement);
   await run({...settlement,safe:{block:old,root},settled:{block:old,root},settledAtoms:'20',status:'provisional'});
   await run({...settlement,safe:null,settled:null,settledAtoms:null,status:'safetyStop'});
@@ -339,6 +342,7 @@ test('Chrome submits the actual order and capacity forms and clears stale output
       const $ = s => document.querySelector(s), CFG = {NETWORK_NAME:'testnet-12'}, wrpc = {url:'ws://localhost'};
       let requests = 0;
       const rpc = async (method,p) => {
+        if (method === 'getServerInfo') return {networkId:CFG.NETWORK_NAME, isSynced:true};
         if (method === 'getSink') return {sink:'${fresh}'};
         if (method !== 'getPalwFenceSchedule' || p.key !== '${fresh}/${order}') throw Error(method);
         requests++;
@@ -354,7 +358,7 @@ test('Chrome submits the actual order and capacity forms and clears stale output
         form.requestSubmit();
       }
       setTimeout(()=>{
-        if (requests !== 3 || !$('#positionOrderResult').textContent.includes('cancelled')
+        if (requests !== 4 || !$('#positionOrderResult').textContent.includes('cancelled')
             || !$('#marketCapacityResult').textContent.includes('0.200000 BPS')) return;
         $('#marketCapacity input').dispatchEvent(new Event('input',{bubbles:true}));
         if (!$('#marketCapacityResult').textContent && $('#positionOrderResult details'))
@@ -618,4 +622,52 @@ test('republication at the same tip cannot overwrite a saved comparison', async 
     assert.equal(seen.length,3);
     assert.equal(b.data.get(b.point()),before);
   }
+});
+
+test('same socket URL after disconnect cannot revive a pending display', () => {
+  const form = new EventTarget(), output = {isConnected:true,textContent:'old balance'};
+  const begin = track(form,output), previous = begin();
+  form.dispatchEvent(new Event('disconnected'));
+  assert.equal(previous(),false);
+  assert.doesNotMatch(output.textContent,/old balance/);
+  const current = begin();
+  assert.equal(current(),true);
+  assert.equal(previous(),false);
+});
+
+test('same tip republication changes capacity and account review', async () => {
+  const first = capacityDoc(), second = capacityDoc();
+  second.sample.generation = '1';
+  await assert.rejects(readCapacity(calls({sink:fresh},response(first),response(second)).rpc,order,network,yes),/publication changed/);
+  await assert.rejects(read(calls({sink:fresh},good,{...good,root}).rpc,params,yes),/publication changed/);
+});
+
+test('signed round preserves null, false and a budget child with a distinct producer index', async () => {
+  const market = capacityDoc(), m = market.sample;
+  m.claimBudget.budget = root.slice(0,-4)+'ffff';
+  Object.assign(m,{reserveBytesPerOrder:'3',reserveKeysPerOrder:'1',nextTemplateGlobalOrderCeiling:'2'});
+  const doc = {kind:'moe3-market-round-supply-v1',version:1,claim:order,tip:fresh,signedRound:large,
+    status:'observed',readOnly:true,admissionGuaranteed:false,signingAuthorized:false,externalWithdrawalAuthorized:false,
+    sample:{market,candidateDaa:'18',reservationStatus:'reserved',globalOrderCapacityExhausted:false,
+      globalOrderShortfalls:[],producer:{status:'lane-unobserved',claimPermit:null}}};
+  const run = async (d=doc) => {
+    const {rpc,seen}=calls({sink:fresh},response(d),response(d),{sink:fresh});
+    const text=await readCapacity(rpc,order,network,yes,large);
+    assert.equal(seen[1][1].key,[fresh,order,'round',large].join('/'));
+    return text;
+  };
+  assert.match(await run(),/Claim permit  Unknown/);
+  delete doc.sample.producer.claimPermit;
+  await assert.rejects(run(),/Inconsistent/);
+  doc.sample.producer={status:'other-purpose',claimPermit:false};
+  assert.match(await run(),/No matching permit/);
+  const lane=doc.sample.producer={status:'candidate-permit',claimPermit:true,childIndex:99,permitIndex:7,
+    permitId:root.slice(0,-4)+'0063',scheduleId:fresh,templateAnchor:order,reservation:old,
+    clockSlot:'1',scheduleGeneration:'2',scheduleRound:'3'};
+  assert.match(await run(),/Candidate only/);
+  lane.childIndex=7;
+  await assert.rejects(run(),/Inconsistent/);
+  await assert.rejects(run(market),/Inconsistent/);
+  for (const round of ['01','-1','18446744073709551616'])
+    await assert.rejects(readCapacity(calls().rpc,order,network,yes,round),/Inconsistent/);
 });

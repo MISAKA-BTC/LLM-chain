@@ -68,3 +68,21 @@ class TimingTest(unittest.TestCase):
         self.assertIsNone(self.rows['pace-200.json']['remainingMeanMsPerDaaExclusive'])
         self.sample(300,1454,3100)
         self.assertIsNone(self.rows['pace-300.json']['remainingMeanMsPerDaaExclusive'])
+
+    def test_completed_buckets_preserve_earlier_snapshot(self):
+        self.sample(0, 153, 900)
+        for i in range(100):
+            self.pace.completed_step(bool(i & 1), bool(i & 2), range(0, 80, 10))
+        self.sample(100, 203, 1000)
+        self.pace.completed_step(True, False, range(8))
+        self.sample(101, 204, 1001, generation=2)
+        self.assertEqual(self.rows['pace-0.json']['completedSteps'], {})
+        groups = self.rows['pace-100.json']['completedSteps']
+        self.assertEqual(set(groups), {'quiet', 'send', 'quiet+receipt', 'send+receipt'})
+        for row in groups.values():
+            self.assertEqual(row['count'], 25)
+            self.assertEqual(sum(v for k,v in row.items() if k.endswith('Ns')), 1750)
+        last = self.rows['pace-101.json']
+        self.assertEqual(last['completedSteps']['send']['advanceNs'], 251)
+        self.assertTrue(last['diagnosticOnly'])
+        self.assertFalse(last['qualification'])

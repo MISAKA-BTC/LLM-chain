@@ -94,3 +94,132 @@ fn trailing_bytes_match_real_default_bincode_and_both_store_paths() {
     assert_eq!(warm.get(hash).unwrap().iter().map(Transaction::id).collect::<Vec<_>>(), expected);
     assert_eq!(warm.rpc_transaction_ids_v1(hash).unwrap().ids, expected);
 }
+
+#[test]
+fn packed_inventory_row_recovers_after_refusal_but_never_accepts_bad_digest() {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::{Wait, completed};
+    let block = BlockHash::from_u64_word(405);
+    let key = kaspa_database::prelude::DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
+    let txs = (1..=30).map(|n| transaction(n, false)).collect::<Vec<_>>();
+    let original = bincode::serialize(&BlockBody(txs.into())).unwrap();
+    verify_body_row(key.as_ref(), &original, false).unwrap();
+    let mut packed = cold::pack(block, &original).unwrap();
+    let denied = cold::verify_body_with(key.as_ref(), &packed, true, |n| {
+        assert!(n > original.len() as u64);
+        Err(StoreError::LocalResourceUnavailable("held".into()))
+    }).map_err(completed).unwrap_err();
+    assert_eq!(Wait::classify(&denied), Some(Wait::Memory));
+    let verify = |bytes: &[u8]| verify_body_row(key.as_ref(), bytes, true).map_err(completed);
+    verify(&packed).unwrap();
+    packed[12] ^= 1;
+    for _ in 0..2 {
+        let error = verify(&packed).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(Wait::classify(&error), None);
+    }
+}
+
+#[test]
+fn retained_body_reopens_with_exact_projection_and_original_replay_meter() {
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let writer = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Count(2)).with_body_packing(true);
+    let reader = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Empty);
+    let block = BlockHash::from_u64_word(404);
+    let txs = (1..=30).map(|n| transaction(n, false)).collect::<Vec<_>>();
+    let original = bincode::serialize(&BlockBody(txs.clone().into())).unwrap();
+    let ids = txs.iter().map(Transaction::id).collect::<Vec<_>>();
+    let mut batch = WriteBatch::default();
+    writer.insert_batch(&mut batch, block, txs.into()).unwrap();
+    db.write(batch).unwrap();
+    let key = kaspa_database::prelude::DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
+    let packed = db.get(&key).unwrap().unwrap();
+    assert!(packed.len() + 128 <= original.len());
+    assert!(verify_body_row(key.as_ref(), &packed, false).is_err());
+    verify_body_row(key.as_ref(), &packed, true).unwrap();
+    assert_eq!(reader.rpc_transaction_ids_v1(block).unwrap().ids, ids);
+    assert_eq!(writer.rpc_transaction_ids_v1(block).unwrap().ids, ids);
+    assert_eq!(bincode::serialize(&BlockBody(reader.get(block).unwrap())).unwrap(), original);
+    assert!(reader.archive_transaction_with_limits_v2(block, 0, packed.len() as u64, u64::MAX).unwrap().is_err());
+    assert!(cold::decode(BlockHash::from_u64_word(405), &packed).is_err());
+    for position in [8, 12, packed.len()-1] {
+        let mut changed = packed.clone();
+        changed[position] ^= 1;
+        assert!(cold::decode(block, &changed).is_err());
+    }
+    let mut trailing = packed.clone();
+    trailing.extend_from_slice(&packed);
+    assert!(cold::decode(block, &trailing).is_err());
+    assert!(cold::decode(block, &packed[..packed.len()-1]).is_err());
+    assert!(cold::pack(block, &vec![1; cold::MAX+1]).is_none());
+}
+
+#[test]
+fn body_sweep_stops_before_replacement_and_resumes_across_mixed_rows() {
+    use kaspa_database::prelude::DbKey;
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let plain = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Empty);
+    let packed = plain.clone_with_new_cache(CachePolicy::Empty).with_body_packing(true);
+    let id = |i| BlockHash::from_bytes([i; 64]);
+    let key = |i| DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], id(i));
+    for i in 1..=6 {
+        let txs = (1..=20).map(|n| transaction(n, false)).collect::<Vec<_>>();
+        plain.insert(id(i), txs.into()).unwrap();
+        db.put(DbKey::new(&[DatabaseStorePrefixes::Gc2AcceptedLinksV1 as u8], id(i)), [1]).unwrap();
+    }
+    let before = db.get(key(1)).unwrap().unwrap();
+    let mut sweep = BodySweep::default();
+    let mut checks = 0;
+    assert!(packed.compact_bodies(&mut sweep, || {
+        checks += 1;
+        if checks == 6 { Err(StoreError::LocalResourceUnavailable("import changed".to_string())) } else { Ok(()) }
+    }).is_err());
+    assert_eq!(sweep.rewritten, 0);
+    assert_eq!(db.get(key(1)).unwrap().unwrap(), before);
+    packed.compact_bodies(&mut sweep, || Ok(())).unwrap();
+    assert_eq!(sweep.rewritten, 4);
+    assert!(!sweep.complete);
+    let mut restart = BodySweep::default();
+    packed.compact_bodies(&mut restart, || Ok(())).unwrap();
+    packed.compact_bodies(&mut restart, || Ok(())).unwrap();
+    assert!(restart.complete);
+    assert_eq!(restart.rewritten, 2);
+    for i in 1..=6 {
+        assert_eq!(bincode::serialize(&BlockBody(plain.get(id(i)).unwrap())).unwrap(), before);
+    }
+}
+
+#[test]
+fn body_sweep_revisits_deferred_appends_without_starving_late_keys() {
+    use kaspa_consensus_core::api::ChainHistoryScopeV1;
+    use kaspa_database::prelude::DbKey;
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let raw = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Empty);
+    let packed = raw.clone_with_new_cache(CachePolicy::Empty).with_body_packing(true);
+    let id = |i| BlockHash::from_bytes([i; 64]);
+    let scope = |epoch, point| ChainHistoryScopeV1 { import_epoch: epoch, pruning_point: id(point) };
+    let append = |i| {
+        raw.insert(id(i), (1..=20).map(|n| transaction(n, false)).collect::<Vec<_>>().into()).unwrap();
+        db.put(DbKey::new(&[DatabaseStorePrefixes::Gc2AcceptedLinksV1 as u8], id(i)), [1]).unwrap();
+    };
+    for i in 2..=7 { append(i); }
+    let mut cursor = BodySweep::default();
+    cursor.begin_page(scope(2, 2));
+    packed.compact_bodies(&mut cursor, || Ok(())).unwrap();
+    append(1);
+    cursor.begin_page(scope(2, 3));
+    packed.compact_bodies(&mut cursor, || Ok(())).unwrap();
+    assert_eq!((cursor.complete, cursor.passes, cursor.rewritten), (true, 1, 6));
+    cursor.begin_page(scope(2, 3));
+    assert!(!cursor.complete);
+    let busy = || Err(StoreError::LocalResourceUnavailable("capacity".into()));
+    assert!(packed.compact_bodies(&mut cursor, busy).is_err());
+    assert_eq!((cursor.passes, cursor.rewritten), (1, 6));
+    packed.compact_bodies(&mut cursor, || Ok(())).unwrap();
+    assert_eq!(cursor.rewritten, 7);
+    cursor.begin_page(scope(3, 3));
+    packed.compact_bodies(&mut cursor, || Ok(())).unwrap();
+    assert!(!cursor.complete);
+    packed.compact_bodies(&mut cursor, || Ok(())).unwrap();
+    cursor.begin_page(scope(3, 3));
+    assert_eq!((cursor.complete, cursor.passes, cursor.rewritten), (true, 2, 7));
+}

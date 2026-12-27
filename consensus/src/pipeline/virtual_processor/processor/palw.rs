@@ -5715,8 +5715,7 @@ impl VirtualStateProcessor {
                 }
             })
         };
-        let sink = self.gc2_virtual_ledger_tip_v1(captured)
-            .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
+        let sink = self.gc2_virtual_ledger_tip_store_v1(captured)?;
         // Release the local snapshot mutex before any native history read.
         let cached = self.palw_reader_snapshot.lock().as_ref()
             .filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
@@ -5753,7 +5752,7 @@ impl VirtualStateProcessor {
                 "native reader cannot authenticate sink {sink} from tip {tip_block}: reachability unavailable"
             )));
         }
-        let path = self.ledger_chain_path_v1(tip_block, sink)
+        let path = self.gc2_repair_path_v1(tip_block, sink)
             .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
@@ -5805,15 +5804,24 @@ impl VirtualStateProcessor {
         &self,
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {
+        self.palw_v2_state_at_with_undo_v1(at).map(|(point, state, _)| (point, state))
+    }
+
+    /// Report the source tip only for a direct, single undo. Snapshot recovery
+    /// remains available to callers but never seeds the repeated op 243 read.
+    pub(super) fn palw_v2_state_at_with_undo_v1(
+        &self,
+        at: BlockHash,
+    ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>, Option<BlockHash>)> {
         let params = self.palw_state_params_v2.as_ref()?;
         let store = self.palw_state_v2_store.read().clone();
         let (tip_block, tip_state) = store.load_tip_cached(params).ok().flatten()?;
         if tip_block == at {
             tip_state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
             self.check_minimal_gc2_activation_history_v1(&tip_state).ok()?;
-            return Some((tip_block, tip_state));
+            return Some((tip_block, tip_state, None));
         }
-        let path = self.ledger_chain_path_v1(tip_block, at).ok()?;
+        let path = self.gc2_repair_path_v1(tip_block, at).ok()?;
         let removed = &path.removed;
         let added = &path.added;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
@@ -5831,11 +5839,12 @@ impl VirtualStateProcessor {
                 );
                 state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
                 self.check_minimal_gc2_activation_history_v1(&state).ok()?;
-                Some((at, Arc::new(state)))
+                let undo = (removed.as_slice() == [tip_block] && added.is_empty()).then_some(tip_block);
+                Some((at, Arc::new(state), undo))
             }
             Err(e) => match store.load_pruning_snapshot_retained_v1(params) {
                 Ok(Some((snap_block, snap_state))) => {
-                    let snap_path = self.ledger_chain_path_v1(snap_block, at).ok()?;
+                    let snap_path = self.gc2_repair_path_v1(snap_block, at).ok()?;
                     let snap_removed = &snap_path.removed;
                     let snap_added = &snap_path.added;
                     match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
@@ -5851,7 +5860,7 @@ impl VirtualStateProcessor {
                             );
                             state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
                             self.check_minimal_gc2_activation_history_v1(&state).ok()?;
-                            Some((at, Arc::new(state)))
+                            Some((at, Arc::new(state), None))
                         }
                         Err(snap_err) => {
                             warn!(

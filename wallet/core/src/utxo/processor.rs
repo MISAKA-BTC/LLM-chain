@@ -275,6 +275,11 @@ impl UtxoProcessor {
         }
     }
 
+    pub(crate) fn payment_reservations_changed(&self) {
+        self.invalidate_palw_locks();
+        self.schedule_palw_refresh();
+    }
+
     fn invalidate_palw_locks(&self) {
         let mut locks = self.inner.palw_locks.lock().unwrap();
         self.inner.palw_lock_revision.fetch_add(1, Ordering::SeqCst);
@@ -323,6 +328,10 @@ impl UtxoProcessor {
         if view.network_id != self.network_id()? || view.daa_score != daa {
             return Err(palw_locks::unavailable());
         }
+        if crate::utxo::payments::held(self.network_id()?).await? != held {
+            return Err(Error::StaleUtxoObservation);
+        }
+        session()?;
         let locks = Arc::new(PalwLocks::from_checked(view, held));
         self.with_utxo_observation_generation(generation, || {
             let mut current = self.inner.palw_locks.lock().unwrap();
@@ -629,7 +638,7 @@ impl UtxoProcessor {
         Ok(())
     }
 
-    fn apply_selected_payments(&self, state: &crate::utxo::payments::State, generation: u64) -> Result<()> {
+    pub(super) fn apply_selected_payments(&self, state: &crate::utxo::payments::State, generation: u64) -> Result<()> {
         self.with_utxo_observation_generation(generation, || {
             let outgoing = self.outgoing().iter().map(|row| row.value().clone()).collect::<Vec<_>>();
             for tx in outgoing {
@@ -637,18 +646,19 @@ impl UtxoProcessor {
                     continue;
                 }
                 let Some(accepted) = state.acceptance(tx.id()) else { continue };
-                let previous = tx.acceptance_daa_score();
-                if previous == accepted.unwrap_or_default() {
+                // Equal DAAs can belong to two distinct accepting blocks.
+                let previous = tx.selected_block();
+                if previous == accepted.map(|(block, _)| block) {
                     continue;
                 }
                 let context = tx.originating_context();
                 let inputs = tx.utxo_entries().values().cloned().collect::<Vec<_>>();
-                if previous != 0 {
+                if previous.is_some() {
                     let record = crate::storage::TransactionRecord::new_reorg(context, tx.id(), &inputs);
                     self.try_notify(Events::Reorg { record })?;
-                    tx.tag_as_accepted_at_daa_score(0);
+                    tx.set_selected(None);
                 }
-                if let Some(daa) = accepted {
+                if let Some((_, daa)) = accepted {
                     use crate::storage::TransactionRecord;
                     let record = if tx.is_batch() {
                         TransactionRecord::new_batch(context, &tx, Some(daa))?
@@ -658,7 +668,7 @@ impl UtxoProcessor {
                         TransactionRecord::new_outgoing(context, &tx, Some(daa))?
                     };
                     self.try_notify(Events::Maturity { record })?;
-                    tx.tag_as_accepted_at_daa_score(daa);
+                    tx.set_selected(accepted);
                 }
             }
             Ok(())

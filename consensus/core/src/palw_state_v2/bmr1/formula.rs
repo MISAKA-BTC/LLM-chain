@@ -47,6 +47,40 @@ fn read(state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64) -> Result<Opt
     raw.map(|v| borsh::from_slice(v).map_err(|_| INVALID)).transpose()
 }
 
+/// Resolve the original price without repricing a legacy claim. A retired
+/// row can keep its historical pointer until the budget lifecycle ends.
+pub(super) fn restored_price(state: &PalwChainStateV2, lot: Lot, id: Hash64) -> Result<u64, PalwStateV2Error> {
+    let row = read(state, lot.funding, id)?.ok_or(INVALID)?;
+    if row.index != lot.index || row.model != lot.model || lot.purpose != Purpose::Mining {
+        return Err(INVALID);
+    }
+    if state.bmr1_retirement(row.model).is_some() {
+        return if lot.remaining == 0 { Ok(0) } else { Err(INVALID) };
+    }
+    if !lot.held || lot.remaining < row.required()
+        || lot.remaining > row.required() && review_hold::scheduled_case(state, lot.model).is_none()
+    {
+        return Err(INVALID);
+    }
+    Ok(row.required())
+}
+
+/// Every nonzero priced index must resolve back to this exact claim.
+pub(super) fn check_restored_price_row(
+    state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let row = read(state, bond, id)?.ok_or(INVALID)?;
+    if row.index == 0 {
+        return if row.required() == 0 { Ok(()) } else { Err(INVALID) };
+    }
+    let route = state.kernel_route.as_ref().ok_or(INVALID)?;
+    let lot = state.bmr1_lot_checked_v1(bond, row.index)?.ok_or(INVALID)?;
+    if route.aux_row::<Hash64>(TABLE, &owner(bond, row.index)) != Some(id) {
+        return Err(INVALID);
+    }
+    restored_price(state, lot, id).map(|_| ())
+}
+
 /// The priced escrow has its own claim and reverse-lot records. Review can
 /// freeze a larger balance than either obligation still authorizes.
 pub(super) fn priced_court_escrow(

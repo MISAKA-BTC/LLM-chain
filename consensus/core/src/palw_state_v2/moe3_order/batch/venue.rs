@@ -10,6 +10,8 @@ use crate::palw_model_market_v1::moe3::auction::{
 };
 use std::collections::btree_map::Entry;
 mod audit;
+mod replay;
+pub(super) use replay::check as check_replayed_trade;
 mod codec;
 mod continuous;
 mod independent;

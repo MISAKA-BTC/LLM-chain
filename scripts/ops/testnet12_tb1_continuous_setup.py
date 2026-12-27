@@ -22,6 +22,7 @@ Plan JSON fields:
     is an observed setup clock, never an override of the admission clock.
 """
 import argparse
+import errno
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
@@ -58,15 +59,33 @@ def decode(data):
 
 
 def read(path, *, private=False):
-    require(path.is_absolute() and path.resolve(strict=True) == path and path.suffix not in ('.seed', '.key'),
+    require(path.is_absolute() and path.anchor == '/' and '..' not in path.parts
+            and path.suffix not in ('.seed', '.key'),
             'expected an absolute document path without aliases')
-    with os.fdopen(os.open(path, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
+    # Darwin can reject symlinks in every component during the open. Keep
+    # resolving each time on other systems. No path or contents survive a call.
+    nofollow = getattr(os, 'O_NOFOLLOW_ANY', None)
+    if nofollow is None:
+        require(path.resolve(strict=True) == path, 'expected an absolute document path without aliases')
+        nofollow = os.O_NOFOLLOW
+    try:
+        fd = os.open(path, nofollow | os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError('expected an absolute document path without aliases') from error
+        raise
+    with os.fdopen(fd, 'rb') as stream:
         meta = os.fstat(stream.fileno())
         require(stat.S_ISREG(meta.st_mode) and (not private or (
             meta.st_nlink == 1 and meta.st_uid == os.geteuid() and not meta.st_mode & 0o077)),
             'expected a regular document with safe custody permissions')
-        data = stream.read((16 << 20) + 1)
-        require(0 < len(data) <= 16 << 20, 'empty or oversize document')
+        require(0 < meta.st_size <= 16 << 20, 'empty or oversize document')
+        data = stream.read(meta.st_size + 1)
+        def identity(st):
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+                    st.st_mode, st.st_nlink, st.st_uid)
+        require(len(data) == meta.st_size and identity(meta) == identity(os.fstat(fd)) == identity(path.lstat()),
+                'document changed during read')
         return data
 
 

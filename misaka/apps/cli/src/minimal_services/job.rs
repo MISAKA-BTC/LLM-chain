@@ -19,8 +19,12 @@ pub(crate) struct JobArgs {
     #[arg(long)] pub json:bool,
 }
 pub(super) async fn prepared(ctx:&Ctx,node:Option<&NodeView>,tip:Hash64,bytes:&[u8],offer:&JobOfferV1)->Result<Value,CliError>{
-    let (found,mut d)=document(ctx,"minimal-review-candidate-snapshot-v1",
-        format!("{tip}/{}",faster_hex::hex_string(bytes)),tip,1).await?;
+    let view = "minimal-review-candidate-snapshot-v1";
+    let query = format!("{tip}/{}",faster_hex::hex_string(bytes));
+    let (found,mut d) = match node {
+        Some(nv) => document_on(nv,view,query,tip,1).await?,
+        None => document(ctx,view,query,tip,1).await?,
+    };
     if !found||crate::minimal_review_job::observe(ctx,node,&mut d,tip,offer).await?!=bytes{
         return Err(fail("prepared Job or native frozen candidates changed before consent"))
     }Ok(d)
@@ -64,7 +68,18 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if offer.version!=2||offer.source_anchor!=a.pinned_block{return Err(fail("v2 Job must name the pinned parent"))}
     offer.job.validate().map_err(fail)?;review.validate().map_err(fail)?;
     let nv=crate::wallet::connect(ctx).await?;
+    let session = nv.client.read_session();
     let observation=prepared(ctx,Some(&nv),a.pinned_block,&bytes,&offer).await?;
+    #[cfg(unix)]
+    let destination = {
+        let post = observation.get("residentIntake").map(|v| v["nativePostStateRoot"].as_str()
+            .and_then(|raw| raw.parse::<Hash64>().ok()).ok_or_else(||fail("missing resident post-state root"))).transpose()?;
+        let destination=crate::paid_submission::manual_job::Destination::capture(&nv,&session,"review-job-v2",offer.id(),a.pinned_block,post).await?;
+        if let Some(intake)=observation.get("residentIntake") {
+            destination.require_epoch(&intake["importEpoch"])?;
+        }
+        destination
+    };
     let reward_public=reward_owner(&nv,&offer).await?;
     #[cfg(not(unix))]
     let mut output=create_output(&a.out)?;
@@ -111,10 +126,12 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         }
     };
     #[cfg(unix)]
-    let tx = crate::paid_submission::manual_job::sign_or_restore(
+    destination.check(&nv,&session).await?;
+    #[cfg(unix)]
+    let (tx, handoff) = crate::paid_submission::manual_job::sign_or_restore(
         &a.out,nv.params.genesis.hash,offer.job.id(),offer.cycle_sequence,observation.get("residentIntake").is_some(),
         [point,offer.original_fee.input,review.fee_input],
-        binding,sign,
+        destination,binding,sign,
     )?;
     #[cfg(not(unix))]
     let tx = { let tx=sign()?; save(&mut output,&tx)?; tx };
@@ -123,7 +140,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     {
         return Err(fail("saved Job carrier does not bind the prepared offer"));
     }
-    if observation.get("residentIntake").is_some() {
+    {
         let daa=observation["candidateDaa"].as_u64().ok_or_else(||fail("missing Job admission DAA"))?;
         let profile=nv.params.palw_fast_final600_at(daa).ok_or_else(||fail("missing resident Job profile"))?;
         let signed=kaspa_consensus_core::palw_fast_final600::offer::decode_and_verify(
@@ -134,34 +151,26 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if a.submit&&(prepared(ctx,Some(&nv),a.pinned_block,&bytes,&offer).await?!=observation||reward_owner(&nv,&offer).await?!=reward_public){
         return Err(fail("Job parent changed; saved transaction was not submitted"))
     }
-    if let Some((claim, id, income)) = &investment {
-        if tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != point || tx.outputs.len() != 1
-            || tx.outputs[0].script_public_key != entry.script_public_key
-            || tx.outputs[0].value.checked_add(fee) != Some(entry.amount)
-        {
-            return Err(fail("signed Job does not return the exact service payment change to its payer"));
-        }
-        let mut unsigned = tx.clone();
-        unsigned.inputs[0].signature_script.clear();
-        unsigned.finalize();
-        kaspa_pq_validator_core::palw_carrier::verify_retained_funded_transaction(
-            unsigned, vec![entry.clone()], &tx,
-        ).map_err(fail)?;
-        if a.submit {
-            income.recheck(&nv.client, &nv.params).await.map_err(fail)?;
-            crate::wallet::ordinary_locks::lifecycle_signed(&nv, &tx).await?;
-            #[cfg(unix)]
-            {
-                let mut dir = a.out.as_os_str().to_owned();
-                dir.push(".job-signatures");
-                let dispatch = serde_json::json!({"claim":claim,"income":id,"offer":offer.id(),"txid":tx.id()});
-                // An uncertain RPC outcome is never authorization to publish again.
-                crate::paid_submission::write_new_json(&Path::new(&dir).join("service-dispatch.json"), &dispatch)
-                    .map_err(|e|fail(format!("Job dispatch already recorded or unavailable: {}. Check palw service-income --claim {claim} --recipient {} --successor {}",
-                        e.msg,Hash64::from_bytes(payer.reward_spk_payload()),offer.id())))?;
-            }
-        }
+    if let Some((_, _, income)) = &investment {
+        if a.submit { income.recheck(&nv.client, &nv.params).await.map_err(fail)?; }
     }
+    if tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != point || tx.outputs.len() != 1
+        || tx.outputs[0].script_public_key != entry.script_public_key || tx.outputs[0].value.checked_add(fee) != Some(entry.amount)
+    {
+        return Err(fail("saved Job carrier differs from the reviewed fee input or change"));
+    }
+    let mut unsigned = tx.clone();
+    unsigned.inputs[0].signature_script.clear();
+    unsigned.finalize();
+    kaspa_pq_validator_core::palw_carrier::verify_retained_funded_transaction(
+        unsigned, vec![entry.clone()], &tx,
+    ).map_err(fail)?;
+    if a.submit && funding(&nv,&payer,&a.fee_input,&[]).await? != (point,entry.clone()) {
+        return Err(fail("service fee input changed since the original review"));
+    }
+    #[cfg(unix)]
+    if a.submit { handoff.send(&nv,&session,&a.out,&tx).await?; }
+    #[cfg(not(unix))]
     submit(&nv,&tx,a.submit).await?;
     let mut report=serde_json::json!({"version":2,"kind":"minimal-review-job","selectedBlock":a.pinned_block,
         "offer":offer.id(),"candidateSnapshot":review.candidate_snapshot,"transaction":tx.id(),"feeSompi":fee.to_string(),

@@ -1,5 +1,7 @@
 //! Checked historical owners. Transport/RPC readers retain invalid versus
 //! retryable causes; the existing NativeCoverage interfaces remain wrappers.
+mod rpc;
+pub(super) use rpc::ReaderPaths;
 use super::*;
 use super::gc2_history_v1::LedgerChainPathV1;
 use crate::{
@@ -44,15 +46,17 @@ fn order_error(error: OrderError<io::Error>) -> Error {
     match error {
         OrderError::Store(error) => error,
         // A bounded historical read cannot prove invalidity by exhaustion.
-        OrderError::MissingHeader(_) | OrderError::MissingAncestry(_)
-        | OrderError::Limit | OrderError::NativeUnavailable => pending(format!("GC2 effective history: {error:?}")),
+        OrderError::NativeUnavailable => crate::model::stores::gc2_bootstrap::recovery::availability::Wait::Memory.error("GC2 order workspace unavailable"),
+        OrderError::MissingHeader(_) | OrderError::MissingAncestry(_) =>
+            super::palw_historical_state_v1::missing_history_v1("GC2 effective history context missing"),
+        OrderError::Limit => pending(format!("GC2 effective history: {error:?}")),
         other => invalid(format!("GC2 effective history: {other:?}")),
     }
 }
 fn binding_error(error: HeaderBindingError) -> Error {
     match error {
         HeaderBindingError::Acceptance(OrderError::NativeUnavailable) =>
-            pending("GC2 actual-acceptance workspace unavailable"),
+            crate::model::stores::gc2_bootstrap::recovery::availability::Wait::Memory.error("GC2 actual-acceptance workspace unavailable"),
         // Here the complete, bounded accepted record is present. Its invalid
         // count/order/root is an inconsistency, not an absent record.
         other => invalid(format!("GC2 accepted fold: {other:?}")),
@@ -60,6 +64,31 @@ fn binding_error(error: HeaderBindingError) -> Error {
 }
 
 impl VirtualStateProcessor {
+    pub(crate) fn history_read_error_v1(error: io::Error) -> kaspa_consensus_core::errors::consensus::ConsensusError {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+        use super::palw_historical_state_v1::{HistoryGenerationChanged, MissingHistory};
+        let cause = error.get_ref();
+        let category = match error.kind() {
+            ErrorKind::Interrupted => H::Interrupted,
+            ErrorKind::InvalidData => H::InvalidData,
+            ErrorKind::NotFound => H::Source,
+            ErrorKind::WouldBlock if cause.is_some_and(|e| e.is::<HistoryGenerationChanged>()) => H::GenerationChanged,
+            ErrorKind::WouldBlock if cause.is_some_and(|e|
+                e.is::<HistoricalPathTooLong>() || e.is::<super::gc2_ancestry_v1::Gc2RouteContinuationV1>()) => H::Continue,
+            ErrorKind::WouldBlock if cause.is_some_and(|e| e.is::<MissingHistory>() ||
+                matches!(e.downcast_ref::<kaspa_database::prelude::StoreError>(),
+                    Some(kaspa_database::prelude::StoreError::KeyNotFound(_)))) => H::Source,
+            _ => match Wait::classify(&error) {
+                Some(Wait::Memory) => H::Memory,
+                Some(Wait::Storage) => H::Storage,
+                Some(Wait::Source) => H::Source,
+                None => H::Unavailable,
+            }
+        };
+        ConsensusError::History(category, error.to_string())
+    }
+
     /// Only a locally verified, matching four-DB adoption can introduce the first GC2 history.
     pub(crate) fn gc2_verified_bootstrap_v1(&self, profile: Gc2Profile)
         -> io::Result<crate::model::stores::gc2_bootstrap::VerifiedBootstrapV1> {
@@ -168,7 +197,49 @@ impl VirtualStateProcessor {
             }
             return Ok(audited);
         }
-        retained.ok_or_else(|| pending("SecurityParent has no retained post-transition native root"))
+        retained.ok_or_else(|| super::palw_historical_state_v1::missing_history_v1("SecurityParent has no retained post-transition native root"))
+    }
+
+    pub(crate) fn compact_gc2_body_page(
+        &self, sweep: &mut crate::model::stores::block_transactions::BodySweep,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        // Single pruning worker. Pin the import epoch through the whole
+        // bounded page, including its compare and batch publication.
+        let _pruning = self.pruning_lock.blocking_read();
+        let view = self.palw_historical_view_checked_v1()?;
+        sweep.begin_page(view.chain_history_scope_v1());
+        self.block_transactions_store.compact_bodies(sweep, || {
+            if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
+                return Err(StoreError::LocalResourceUnavailable("GC2 body compaction paused for storage".into()));
+            }
+            self.gc2_recovery_guard_v1(view).map_err(|e| match e.kind() {
+                ErrorKind::InvalidData => StoreError::DataInconsistency(e.to_string()),
+                _ => StoreError::LocalResourceUnavailable(e.to_string()),
+            })
+        }).map_err(reader_store_io_error)
+    }
+
+    pub(crate) fn compact_gc2_link_page(
+        &self, sweep: &mut crate::model::stores::gc2_ledger::LinkSweep,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        let _pruning = self.pruning_lock.blocking_read();
+        let view = self.palw_historical_view_checked_v1()?;
+        self.gc2_recovery_guard_v1(view)?;
+        let transient = |e: io::Error| if e.kind() == ErrorKind::InvalidData {
+            StoreError::DataInconsistency(e.to_string())
+        } else { StoreError::LocalResourceUnavailable(e.to_string()) };
+        sweep.begin_import(view.chain_history_scope_v1().import_epoch);
+        DbGc2LedgerStore::new(self.db.clone()).compact_links(sweep,
+            |block| self.gc2_accepted_link_inner_checked_v1(block).map(|link| link.record()).map_err(transient),
+            || {
+                if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
+                    return Err(StoreError::LocalResourceUnavailable("GC2 compaction paused for storage".into()));
+                }
+                self.gc2_recovery_guard_v1(view).map_err(transient)
+            },
+        ).map_err(reader_store_io_error)
     }
 
     pub(crate) fn gc2_accepted_link_checked_v1(&self, block: BlockHash) -> io::Result<Gc2AcceptedLink> {
@@ -191,12 +262,19 @@ impl VirtualStateProcessor {
             .get(block).map_err(reader_store_io_error)?;
         if status.is_invalid() { return Err(invalid("GC2 link names an ordinarily invalid block")); }
         if status != StatusUTXOValid { return Err(pending("GC2 block has no completed ordinary UTXO validation")); }
-        let record = DbGc2LedgerStore::new(self.db.clone()).accepted_record(block).map_err(reader_store_io_error)?
-            .ok_or_else(|| pending("accepted GC2 link sidecar is missing"))?;
+        // Recover only the duplicated identities. The raw row, even with
+        // the correct digest, still has to pass verify_parent and restore_link.
+        let expected = kaspa_consensus_core::palw_gc2::header::Gc2LinkRecord {
+            version: 1, profile: profile.id(), block, parent: pinned.declared_security_parent(),
+            parent_palw_commitment: header.palw_state_root, utxo_commitment: header.utxo_commitment,
+            ordered_acceptance_root: pinned.effective_order(),
+        };
+        let record = DbGc2LedgerStore::new(self.db.clone()).accepted_record(expected).map_err(reader_store_io_error)?
+            .ok_or_else(|| super::palw_historical_state_v1::missing_history_v1("accepted GC2 link sidecar is missing"))?;
         let order = self.gc2_effective_order_inner_checked_v1(profile, pinned.declared_security_parent(), header.direct_parents())?;
         let order = if profile.exec_annex_at(header.daa_score) {
             let body = self.block_transactions_store.get(block).map_err(reader_store_io_error)?;
-            let coinbase = body.first().ok_or_else(|| pending("GC2 annex history missing coinbase"))?;
+            let coinbase = body.first().ok_or_else(|| invalid("GC2 annex history missing coinbase"))?;
             if calc_hash_merkle_root(body.iter()) != header.hash_merkle_root { return Err(invalid("GC2 restored body differs")); }
             self.annex_plan(profile, &header, &coinbase.payload, order, None)?.0
         } else { order };
@@ -294,48 +372,18 @@ impl VirtualStateProcessor {
         &self, retention: BlockHash, from: BlockHash, to: BlockHash, added_limit: Option<usize>,
     ) -> io::Result<ChainPath> {
         self.gc2_checked_history_read_v1(|| {
-            if !self.gc2_is_chain_ancestor_inner_checked_v1(retention, from)? {
-                return Err(invalid("the queried hash does not have the retention root on its SecurityParent chain"));
-            }
-            let checked = self.gc2_chain_path_inner_checked_v1(from, to, false)?;
-            Ok(checked.into_limited_path(added_limit))
+            Ok(self.gc2_reader_delta_v1(Some(retention), from, to, added_limit)?.path)
         })
     }
 
-    pub(super) fn gc2_chain_path_checked_v1(
+    fn legacy_transition_path_v1(
         &self, from: BlockHash, to: BlockHash, candidate: bool,
     ) -> io::Result<LedgerChainPathV1> {
-        self.gc2_checked_history_read_v1(|| self.gc2_chain_path_inner_checked_v1(from, to, candidate))
-    }
-
-    pub(super) fn gc2_chain_path_inner_checked_v1(
-        &self, from: BlockHash, to: BlockHash, candidate: bool,
-    ) -> io::Result<LedgerChainPathV1> {
-        let profile = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile() {
-            let endpoint = |block| -> io::Result<u64> {
-                let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
-                check_history_header_v1(&header, block)?;
-                if header.version == GC2_HEADER_VERSION && !profile.active_at(header.daa_score) {
-                    return Err(invalid("v3 path endpoint precedes its adopted activation"));
-                }
-                Ok(header.daa_score)
-            };
-            let from_daa = endpoint(from)?;
-            let to_daa = if from == to { from_daa } else { endpoint(to)? };
-            if from == to && profile.active_at(from_daa) {
-                // An empty change set is still a claim about an accepted endpoint.
-                self.gc2_accepted_link_inner_checked_v1(from)?;
-            }
-            profile.active_at(from_daa.max(to_daa)).then_some(profile)
-        } else { None };
-        // Pruning depth bounds a local read slice, not the distance between
-        // the last resolved sink and the tip of a newly received body batch.
-        let limit = match profile {
-            Some(profile) => u64::from(profile.manifest().history.max_parent_reads),
-            None => self.native_redemption_params_v33.pruning_depth()
-                .checked_mul(2).and_then(|n| n.checked_add(2))
-                .ok_or_else(|| pending("legacy historical read budget overflow"))?,
-        };
+        // Called only before activation. The synchronous IBD writer can
+        // finish several bounded slices, checking the capture between them.
+        let limit = self.native_redemption_params_v33.pruning_depth()
+            .checked_mul(2).and_then(|n| n.checked_add(2))
+            .ok_or_else(|| pending("legacy historical read budget overflow"))?;
         let read_parent = |block, backwards: bool| {
             if candidate && !backwards {
                 self.gc2_declared_parent_inner_checked_v1(block)
@@ -343,7 +391,7 @@ impl VirtualStateProcessor {
                 self.gc2_security_parent_inner_checked_v1(block)
             }
         };
-        if !candidate || profile.is_some() || from == to {
+        if from == to {
             return checked_chain_path_v1(from, to, self.genesis.hash, limit, read_parent);
         }
 
@@ -353,7 +401,9 @@ impl VirtualStateProcessor {
         // Keep the charged walk local to this writer. Short paths need no
         // continuation, including during initial import.
         let view = self.palw_historical_view_checked_v1();
-        legacy_candidate_path_v1(from, to, self.genesis.hash, limit, read_parent, || {
+        legacy_candidate_path_v1(from, to, self.genesis.hash, limit, read_parent,
+            |left, right, _| self.reachability_service.try_is_dag_ancestor_of(left, right)
+                .map(|ancestor| !ancestor).map_err(reachability_error), || {
             self.check_shutdown_boundary().map_err(|_| pending("shutdown during legacy history traversal"))?;
             let epoch = view.as_ref().map_err(|_| pending("legacy history generation unavailable"))?;
             self.check_palw_historical_view_v1(epoch)
@@ -375,7 +425,7 @@ impl std::error::Error for HistoricalPathTooLong {}
 
 /// A complete chain delta is published in one operation. For an unusually
 /// large retained fork the single writer can keep these charged arrays while
-/// continuing traversal in bounded slices. RPC reads use a disposable walk.
+/// continuing traversal in bounded slices. Public reads use the separate bounded reader cache.
 struct PathWalkV1 {
     left:Vec<BlockHash>, right:Vec<BlockHash>,
     left_index:BTreeMap<BlockHash,usize>, right_index:BTreeMap<BlockHash,usize>,
@@ -385,26 +435,36 @@ struct PathWalkV1 {
 impl PathWalkV1 {
     fn new(from:BlockHash,to:BlockHash)->io::Result<Self>{
         let charged=path_requests_v1(1,1)?;
-        let owner=reserve_native_pending_requests_v1(charged).map_err(|error|pending(error.to_string()))?;
+        let owner=reserve_native_pending_requests_v1(charged).map_err(pending)?;
         let walk=Self{charged,owner,left:vec![from],right:vec![to],left_index:BTreeMap::from([(from,0)]),
             right_index:BTreeMap::from([(to,0)]),common:(from==to).then_some((0,0)),left_turn:true};
         if let Some(owner)=&walk.owner{owner.materialized_v1();}
         Ok(walk)
     }
-    fn advance(&mut self,genesis:BlockHash,limit:u64,mut parent:impl FnMut(BlockHash,bool)->io::Result<BlockHash>)->io::Result<bool>{
+    fn advance(&mut self,genesis:BlockHash,limit:u64,parent:impl FnMut(BlockHash,bool)->io::Result<BlockHash>)->io::Result<bool>{
+        self.advance_by(genesis, limit, parent, |_, _, turn| Ok(turn))
+    }
+
+    fn advance_by(
+        &mut self, genesis: BlockHash, limit: u64,
+        mut parent: impl FnMut(BlockHash, bool) -> io::Result<BlockHash>,
+        mut choose_left: impl FnMut(BlockHash, BlockHash, bool) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         let mut reads=0;
         while self.common.is_none() && reads<limit {
-            let backwards=self.left_turn;
+            let left = *self.left.last().ok_or_else(|| invalid("empty left path"))?;
+            let right = *self.right.last().ok_or_else(|| invalid("empty right path"))?;
+            let backwards = left != genesis && (right == genesis || choose_left(left, right, self.left_turn)?);
             let (own,index,other)=if backwards{(&mut self.left,&mut self.left_index,&self.right_index)}
                 else{(&mut self.right,&mut self.right_index,&self.left_index)};
             let last=*own.last().ok_or_else(||invalid("empty semantic walk"))?;
-            if last==genesis{self.left_turn=!backwards;continue;}
+            if last==genesis{return Err(invalid("semantic paths failed to join at genesis"));}
             let next=parent(last,backwards)?;
             if next==BlockHash::default()||index.contains_key(&next){return Err(invalid("cyclic or zero SecurityParent path"))}
             let position=own.len();
             let memory=path_requests_v1(position.checked_add(1).ok_or_else(||pending("semantic count overflow"))?,other.len())?;
             let add=memory.checked_sub(self.charged).ok_or_else(||pending("semantic reservation decreased"))?;
-            if let Some(owner)=&mut self.owner{owner.grow_pending_memory_v1(add).map_err(|why|pending(why.to_string()))?;}
+            if let Some(owner)=&mut self.owner{owner.grow_pending_memory_v1(add).map_err(pending)?;}
             self.charged=memory;index.insert(next,position);own.push(next);
             if let Some(owner)=&self.owner{owner.materialized_v1();}
             if let Some(&other_pos)=other.get(&next){self.common=Some(if backwards{(position,other_pos)}else{(other_pos,position)});}
@@ -427,7 +487,7 @@ impl VirtualStateProcessor{
     }
     pub(super) fn gc2_transition_path_v1(&self,from:BlockHash,to:BlockHash,candidate:bool)->io::Result<LedgerChainPathV1>{
         let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() else{
-            return self.gc2_chain_path_inner_checked_v1(from,to,candidate);
+            return self.legacy_transition_path_v1(from,to,candidate);
         };
         let at=|id|->io::Result<u64>{
             let header=self.headers_store.get_header(id).map_err(reader_store_io_error)?;
@@ -437,19 +497,39 @@ impl VirtualStateProcessor{
         };
         let a=at(from)?;
         let b=if from==to{a}else{at(to)?};
-        if !profile.active_at(a.max(b)){return self.gc2_chain_path_inner_checked_v1(from,to,candidate);}
+        if !profile.active_at(a.max(b)){return self.legacy_transition_path_v1(from,to,candidate);}
         if from==to{self.gc2_accepted_link_inner_checked_v1(from)?;}
         let view=self.palw_historical_view_checked_v1()?;
         let mut slot=self.gc2_transition_paths[usize::from(candidate)].lock();
         if slot.as_ref().is_none_or(|w|(w.from,w.to,w.view)!=(from,to,view)){
+            *slot = None; // release the old generation before reserving its replacement
             *slot=Some(TransitionWalkV1{from,to,view,walk:PathWalkV1::new(from,to)?,more:false});
         }
         let cursor=slot.as_mut().expect("initialized"); cursor.more=false;
-        let completed=cursor.walk.advance(self.genesis.hash,u64::from(profile.manifest().history.max_parent_reads),
-            |current,backwards|if candidate && !backwards {self.gc2_declared_parent_inner_checked_v1(current)}
-                else{self.gc2_security_parent_inner_checked_v1(current)})?;
-        self.check_palw_historical_view_v1(&view)?;
-        if !completed{
+        // A retained join may itself have no accessible parent. As in
+        // public reads, advance only a side which cannot be that join.
+        let completed = cursor.walk.advance_by(self.genesis.hash, u64::from(profile.manifest().history.max_parent_reads),
+            |current, backwards| {
+                self.check_shutdown_boundary().map_err(|_| Error::from(ErrorKind::Interrupted))?;
+                let next = if candidate && !backwards { self.gc2_declared_parent_inner_checked_v1(current)? }
+                    else { self.gc2_security_parent_inner_checked_v1(current)? };
+                if !self.reachability_service.try_is_dag_ancestor_of(next,current).map_err(reachability_error)? {
+                    return Err(invalid("GC2 transition parent lies outside the block's DAG past"));
+                }
+                Ok(next)
+            },
+            |left,right,_| self.reachability_service.try_is_dag_ancestor_of(left,right)
+                .map(|ancestor| !ancestor).map_err(reachability_error));
+        if let Err(error) = self.check_palw_historical_view_v1(&view) {
+            if error.kind() == ErrorKind::WouldBlock && !error.get_ref().is_some_and(|e|
+                e.is::<super::palw_historical_state_v1::HistoryGenerationChanged>()) {
+                cursor.more = true;
+            } else {
+                *slot = None;
+            }
+            return Err(error);
+        }
+        if !completed? {
             cursor.more=true;
             self.request_gc2_resolution();
             return Err(pending("GC2 complete reorg journal continues next bounded slice"));
@@ -463,14 +543,15 @@ impl VirtualStateProcessor{
 fn legacy_candidate_path_v1(
     from: BlockHash, to: BlockHash, genesis: BlockHash, limit: u64,
     mut parent: impl FnMut(BlockHash, bool) -> io::Result<BlockHash>,
+    mut choose_left: impl FnMut(BlockHash, BlockHash, bool) -> io::Result<bool>,
     mut check_view: impl FnMut() -> io::Result<()>,
 ) -> io::Result<LedgerChainPathV1> {
     if limit == 0 { return Err(pending("empty legacy history slice")); }
     let mut walk = PathWalkV1::new(from, to)?;
-    if !walk.advance(genesis, limit, &mut parent)? {
+    if !walk.advance_by(genesis, limit, &mut parent, &mut choose_left)? {
         check_view()?;
         loop {
-            let done = walk.advance(genesis, limit, &mut parent);
+            let done = walk.advance_by(genesis, limit, &mut parent, &mut choose_left);
             check_view()?;
             if done? { break; }
         }
@@ -566,11 +647,30 @@ mod checked_history_tests {
         assert_eq!(path.added,vec![h(5),h(6)]);
     }
     #[test]
+    fn gc2_transition_does_not_read_the_missing_parent_of_a_retained_join() {
+        let mut walk = PathWalkV1::new(h(2), h(8)).unwrap();
+        let mut read = Vec::new();
+        for step in 1..=6 {
+            let done = walk.advance_by(h(1), 1, |at, backwards| {
+                assert!(!backwards);
+                read.push(at);
+                let n = (3..=8).find(|&n| h(n) == at).ok_or_else(|| pending("beyond retained point"))?;
+                Ok(h(n-1))
+            }, |left, _, _| Ok(left != h(2))).unwrap();
+            assert_eq!(done, step == 6);
+        }
+        assert_eq!(read, (3..=8).rev().map(h).collect::<Vec<_>>());
+        let path = walk.finish().unwrap();
+        assert!(path.removed.is_empty());
+        assert_eq!(path.added, (3..=8).map(h).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn legacy_ibd_retains_the_join_across_slices_and_rechecks_the_generation() {
         let rows = graph();
         let read = |block, _| rows.get(&block).copied().ok_or_else(|| pending("missing link"));
         let mut calls = 0;
-        let path = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, || {
+        let path = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, |_,_,turn| Ok(turn), || {
             calls += 1;
             Ok(())
         }).unwrap();
@@ -579,7 +679,7 @@ mod checked_history_tests {
         assert_eq!(path.added, vec![h(5), h(6)]);
         for changed in [1, 2] {
             let mut count = 0;
-            let error = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, || {
+            let error = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, |_,_,turn| Ok(turn), || {
                 count += 1;
                 if count == changed { Err(pending("generation changed")) } else { Ok(()) }
             }).err().unwrap();
@@ -588,7 +688,7 @@ mod checked_history_tests {
         let mut broken = rows.clone();
         broken.remove(&h(5));
         let missing = legacy_candidate_path_v1(h(4), h(6), h(1), 2,
-            |block, _| broken.get(&block).copied().ok_or_else(|| pending("missing link")), || Ok(()));
+            |block, _| broken.get(&block).copied().ok_or_else(|| pending("missing link")), |_,_,turn| Ok(turn), || Ok(()));
         assert_eq!(missing.err().unwrap().kind(), ErrorKind::WouldBlock);
         assert!(checked_chain_path_v1(h(4), h(6), h(1), 2, read).is_err());
     }
@@ -662,5 +762,30 @@ mod p2p_ancestry_slice_tests {
             assert_eq!(p2p_ancestry_result_v1(Err(error)).unwrap_err().kind(), kind);
         }
         assert_eq!(p2p_ancestry_result_v1(Ok(false)).unwrap(), ChainAncestorSliceV1::Complete(false));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn history_api_preserves_typed_continuation_scope_capacity_and_faults() {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    use super::palw_historical_state_v1::{HistoryGenerationChanged, missing_history_v1};
+    for (err, expected) in [
+        (pending(HistoricalPathTooLong), H::Continue),
+        (pending(HistoricalPathTooLong.to_string()), H::Unavailable),
+        (pending(HistoryGenerationChanged), H::GenerationChanged),
+        (missing_history_v1("parent"), H::Source),
+        (Wait::Memory.error("reserve"), H::Memory),
+        (Wait::Storage.error("disk"), H::Storage),
+        (Wait::Source.error("mirror"), H::Source),
+        (Error::from(ErrorKind::Interrupted), H::Interrupted),
+        (Error::new(ErrorKind::InvalidData, HistoricalPathTooLong), H::InvalidData),
+    ] {
+        let kind = err.kind();
+        let converted = VirtualStateProcessor::history_read_error_v1(err).into_history_io_v1();
+        assert_eq!(converted.kind(), kind);
+        assert!(matches!(converted.get_ref().unwrap().downcast_ref::<ConsensusError>(),
+            Some(ConsensusError::History(actual, _)) if *actual == expected));
     }
 }

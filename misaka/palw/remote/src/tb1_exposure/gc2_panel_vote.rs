@@ -190,6 +190,7 @@ fn restored(directory: &Path, name: &str, intent: &VoteIntent, key: &[u8; 2592])
         return Err(invalid("the selected P2 registration already locked another positive vote"));
     }
     let Some(bytes) = optional_file(&directory.join(format!("{name}.vote")), SignedPanelVoteV2::BYTES)? else {
+        super::signed_original::unused(directory, name, locked.is_some())?;
         return Ok(None);
     };
     if locked.is_none() {
@@ -197,6 +198,7 @@ fn restored(directory: &Path, name: &str, intent: &VoteIntent, key: &[u8; 2592])
     }
     let vote: SignedPanelVoteV2 = borsh::from_slice(&bytes)?;
     intent.check(key, &vote)?;
+    super::signed_original::pin(directory, name, &body, &bytes)?;
     Ok(Some(vote))
 }
 
@@ -268,16 +270,23 @@ fn authorize_vote(
     seed_path: &Path,
     expected_key: &[u8; 2592],
 ) -> io::Result<SignedPanelVoteV2> {
+    if let Some(vote) = restored(directory, name, intent, expected_key)? {
+        return Ok(vote);
+    }
     let signer = ml_dsa_87::generate_key_pair(read_operator_seed(seed_path)?);
     if signer.verification_key.as_slice() != expected_key.as_slice() {
         return Err(invalid("P2 worker seed differs from paid selected panel"));
     }
-    retain_once(directory, &format!("{name}.intent"), &borsh::to_vec(intent)?)?;
+    let body = borsh::to_vec(intent)?;
+    retain_once(directory, &format!("{name}.intent"), &body)?;
+    super::signed_original::begin(directory, name, &body)?;
     let signature = ml_dsa_87::sign(&signer.signing_key, intent.message.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, [0; 32])
         .map_err(|_| invalid("P2 positive replay signing failed"))?;
     let vote = intent.with_signature(signature.as_slice().try_into().map_err(|_| invalid("P2 signature length"))?);
     intent.check(expected_key, &vote)?;
-    retain_once(directory, &format!("{name}.vote"), &borsh::to_vec(&vote)?)?;
+    let bytes = borsh::to_vec(&vote)?;
+    retain_once(directory, &format!("{name}.vote"), &bytes)?;
+    super::signed_original::pin(directory, name, &body, &bytes)?;
     Ok(vote)
 }
 
@@ -357,7 +366,8 @@ pub fn poll_local_vote_with_authority(
     };
     authority(&worker_scope(native)?)?;
     let recheck = || -> io::Result<()> {
-        if read_scope(native, native.get_sink(), slot, epoch, &cfg)?.as_ref() != Some(&scope) {
+        if optional_file(&root.join("gc2-panel-worker.json"),8192)?.as_deref()!=Some(raw.as_slice())
+            || read_scope(native, native.get_sink(), slot, epoch, &cfg)?.as_ref() != Some(&scope) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
@@ -460,6 +470,11 @@ mod tests {
         let mut changed = vote;
         changed.signature[0] ^= 1;
         assert!(accepted.check(&pk, &changed).is_err());
+        fs::remove_file(dir.path().join(format!("{name}.vote"))).unwrap();
+        assert!(authorize_vote(MatchedReplay(()), dir.path(), &name, accepted, &seed, &pk).is_err());
+        fs::remove_file(dir.path().join(format!("{name}.intent"))).unwrap();
+        assert!(authorize_vote(MatchedReplay(()), dir.path(), &name, rejected, &seed, &pk).is_err());
+        assert!(!dir.path().join(format!("{name}.vote")).exists());
     }
 
     #[test]
@@ -471,7 +486,7 @@ mod tests {
         assert!(restored(dir.path(), "r", &body, &[0; 2592]).is_err());
         fs::remove_file(dir.path().join("r.vote")).unwrap();
         retain_once(dir.path(), "r.intent", &borsh::to_vec(&body).unwrap()).unwrap();
-        assert!(restored(dir.path(), "r", &body, &[0; 2592]).unwrap().is_none());
+        assert!(restored(dir.path(), "r", &body, &[0; 2592]).is_err());
         assert!(restored(dir.path(), "r", &intent(10), &[0; 2592]).is_err());
     }
 }

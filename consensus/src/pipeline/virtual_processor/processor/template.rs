@@ -1192,7 +1192,7 @@ impl VirtualStateProcessor {
                         batch_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if initial_holds.contains(&tx.id()) {
-                        if let Some(factory) = selector_factory { factory.note_exec_limit_deferred(); }
+                        if let Some(factory) = selector_factory { factory.note_exec_held_order(tx); }
                         market_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !market_room_for(tx) {
@@ -1284,7 +1284,7 @@ impl VirtualStateProcessor {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if refill_holds.contains(&tx.id()) {
-                            if let Some(factory) = selector_factory { factory.note_exec_limit_deferred(); }
+                            if let Some(factory) = selector_factory { factory.note_exec_held_order(&tx); }
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !market_room_for(&tx) {
@@ -1306,6 +1306,7 @@ impl VirtualStateProcessor {
                             if tokenizer_room_for(&tx) {
                                 if primary { primary_kept = true; paid_primary_kept = paid_primary(&tx); }
                                 role_selection.kept(&tx);
+                                if let Some(factory) = selector_factory { factory.note_exec_refill_kept(&tx); }
                                 txs.push(tx);
                                 calculated_fees.push(fee);
                             } else {
@@ -1584,10 +1585,13 @@ impl VirtualStateProcessor {
             });
             Some((tx, inputs))
         });
-        let external_inputs = self.external_template_inputs(&virtual_state, &txs, virtual_utxo_view);
+        let external_inputs = self.external_template_inputs(&virtual_state, &txs, virtual_utxo_view, exec_deadline);
         drop(virtual_read);
-        let external_deferred = self.deferred_external_requests(&virtual_state, &external_inputs);
+        let external_deferred = external_inputs.as_deref()
+            .and_then(|inputs| self.deferred_external_requests(&virtual_state, inputs, exec_deadline))
+            .ok_or_else(|| RuleError::LocalExecTemplateExpired.with_attestation_template_drops(&dropped_attestation_shards))?;
         drop(external_inputs);
+        check_budget(&dropped_attestation_shards)?;
 
         if let Some((tx, inputs)) = booking_snapshot {
             let pruning = self.template_parent_pruning_guard_v1();

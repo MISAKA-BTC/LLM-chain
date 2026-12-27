@@ -601,11 +601,8 @@ impl Policy {
             if self.permits_income() && !self.journal.key_pool.is_key_action(action) {
                 let income = self.select_income(root, native, config, tip, action, cost, &unavailable);
                 if let Some(point) = view.probe(income)?
-                    && let Some(entry) = view.income_entry(point)?
+                    && let Some(entry) = self.confirm_income_entry(root, &view, action, point)?
                 {
-                    if !self.income.owns(point, entry.amount, 1) {
-                        return Err(invalid("earned source differs from its retained receipt"));
-                    }
                     return Ok(Some((point, entry, SourceClass::EarnedServiceIncome)));
                 }
             }

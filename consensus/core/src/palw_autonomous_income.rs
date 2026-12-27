@@ -2,6 +2,7 @@
 //! retained custody, a pending queue entry and a wallet's own change are not
 //! spendable income. The native reader checks the full path into one UTXO.
 pub mod credit;
+pub use drain::ServiceDrainProgressV1;
 mod drain;
 #[cfg(test)]
 mod tests;
@@ -81,7 +82,7 @@ struct Publication {
 fn stable(native: &(impl ConsensusApi + ?Sized), tip: Hash64) -> io::Result<Publication> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
     let (status, good) = native.pruning_import_status().map_err(io::Error::other)?;
-    if native.get_checked_sink_v1().map_err(io::Error::other)? != tip || native.is_consensus_in_transitional_ibd_state()
+    if native.get_checked_sink_v1().map_err(history_read)? != tip || native.is_consensus_in_transitional_ibd_state()
         || !good || status.active.is_some() || status.utxos_started || status.utxos_imported {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -91,26 +92,37 @@ fn stable(native: &(impl ConsensusApi + ?Sized), tip: Hash64) -> io::Result<Publ
     Ok(Publication { epoch: status.epoch, generation })
 }
 
+// A failed join of two selected-history records is no more conclusive
+// than a successful one when the publication changed between the reads.
+fn in_publication<T>(
+    native: &(impl ConsensusApi + ?Sized), tip: Hash64, read: impl FnOnce(Publication) -> io::Result<T>,
+) -> io::Result<T> {
+    let snapshot = stable(native, tip)?;
+    let result = read(snapshot);
+    if stable(native, tip)? != snapshot { return Err(io::ErrorKind::WouldBlock.into()); }
+    result
+}
+
 /// Bounded native discovery by existing custody key. A page cursor is only a
 /// scheduling hint: every chosen output is authenticated afresh by read().
 pub fn allocation_page(
     native: &(impl ConsensusApi + ?Sized), tip: Hash64, recipient: Hash64, after: Option<Hash64>,
 ) -> io::Result<(Vec<Hash64>, Option<Hash64>)> {
-    let epoch = stable(native, tip)?;
-    let mut result = None;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if result.is_some() { return Err(bad("income discovery repeated its selected snapshot")); }
-        if state.last_point().is_none_or(|point| point.block != tip) {
-            return Err(bad("income discovery snapshot differs from selected tip"));
-        }
-        let (events, next) = state.moe3_service_income_page(recipient, after, PAGE_ROWS)?;
-        let allocations = events.into_iter().map(|event| event.allocated_at)
-            .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-        result = Some((allocations, next));
-        Ok(())
-    })?;
-    if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-    result.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    in_publication(native, tip, |_| {
+        let mut result = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if result.is_some() { return Err(bad("income discovery repeated its selected snapshot")); }
+            if state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(bad("income discovery snapshot differs from selected tip"));
+            }
+            let (events, next) = state.moe3_service_income_page(recipient, after, PAGE_ROWS)?;
+            let allocations = events.into_iter().map(|event| event.allocated_at)
+                .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            result = Some((allocations, next));
+            Ok(())
+        })?;
+        result.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    })
 }
 
 /// Accept a selected queue backlog only while the complete original credit
@@ -152,10 +164,9 @@ fn read_origin(
     native: &(impl ConsensusApi + ?Sized), params: &Params, tip: Hash64, allocation: Hash64,
     recipient: Hash64, require_unspent: bool,
 ) -> io::Result<Option<NativeServiceIncomeV1>> {
-    let epoch = stable(native, tip)?;
-    let proof = read_in_publication(native, params, tip, allocation, recipient, require_unspent, epoch)?;
-    if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
-    Ok(proof)
+    in_publication(native, tip, |snapshot| {
+        read_in_publication(native, params, tip, allocation, recipient, require_unspent, snapshot)
+    })
 }
 
 fn spent_in_both_views(native: &(impl ConsensusApi + ?Sized), outpoint: TransactionOutpoint) -> io::Result<bool> {
@@ -168,7 +179,7 @@ fn history_read(error: crate::errors::consensus::ConsensusError) -> io::Error {
     use crate::errors::consensus::ConsensusError::{BlockNotFound, HeaderNotFound, MissingData};
     match error {
         BlockNotFound(_) | HeaderNotFound(_) | MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, error),
-        _ => io::Error::other(error),
+        _ => error.into_history_io_v1(),
     }
 }
 
@@ -184,7 +195,7 @@ pub fn checked_income_block(native: &(impl ConsensusApi + ?Sized), block: Hash64
 fn check_income_body(body: &crate::block::Block, block: Hash64) -> io::Result<()> {
     use crate::palw_native_resource_v1::NativeDecodeErrorV1::{Decode, Resource};
     crate::palw_tb1::verify_accepted_body(body, block).map_err(|err| match err {
-        Resource(_) => io::Error::from(io::ErrorKind::WouldBlock),
+        Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
         Decode(_) => bad("income body differs from its selected commitment"),
     })?;
     let coinbase = body.transactions.first().ok_or_else(|| bad("income body has no coinbase"))?;

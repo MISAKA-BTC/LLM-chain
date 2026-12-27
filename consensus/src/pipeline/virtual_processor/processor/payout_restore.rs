@@ -182,7 +182,7 @@ impl VirtualStateProcessor {
         let block = Block::from_arcs(header, body);
         kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, sink).map_err(|error| match error {
             NativeDecodeErrorV1::Decode(()) => invalid("payout coinbase body differs from selected header"),
-            NativeDecodeErrorV1::Resource(why) => unavailable(why),
+            NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
         })?;
         let coinbase = block.transactions.first().ok_or_else(|| invalid("selected payout coinbase missing"))?;
         // Batch writers can populate the hot cache before the durable write.
@@ -265,7 +265,7 @@ impl VirtualStateProcessor {
         if !delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
             return Ok(());
         }
-        let _script = reserve_native_requests_v1(2 * 69).map_err(unavailable)?;
+        let _script = reserve_native_requests_v1(2 * 69).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
         if matches_drain(&delta.entries, &coinbase.outputs) {
             return Ok(());
         }
@@ -277,7 +277,7 @@ impl VirtualStateProcessor {
         {
             let _payload = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&coinbase.payload)
                 .map_err(|error| match error {
-                    NativeDecodeErrorV1::Resource(why) => unavailable(why),
+                    NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
                     NativeDecodeErrorV1::Decode(_) => invalid("payout coinbase payload malformed"),
                 })?;
             let data = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload)

@@ -5,6 +5,8 @@ use super::*;
 use crate::model::stores::{
     gc2_bootstrap::{
         freshness,
+        recovery::progress::{Recorder, Stage},
+        recovery::availability::{self, Wait},
         recovery::{Generation, configured},
     },
     gc2_certificates::DbGc2CertificateArchive,
@@ -26,6 +28,7 @@ fn hold(why: impl std::fmt::Display) -> NativeCoverageV1 {
 pub(super) struct Import {
     generation: Arc<Generation>,
     checking: bool,
+    pub(super) allow_create: bool,
     profile: Gc2Profile,
     pub entry: ConsensusEntry,
     prior: Option<ConsensusEntry>,
@@ -61,22 +64,23 @@ fn valid_pin(key: u64, token: &[u8]) -> bool {
 fn valid_intent(key: u64, token: &[u8]) -> bool {
     (72..=200).contains(&token.len()) && valid_pin(key, &token[..72])
 }
-fn bind(db: &DB, token: &[u8]) -> ConsensusCreationResult<Vec<u8>> {
-    let id = db.get_db_identity().map_err(hold)?;
+fn bind_checked(db: &DB, token: &[u8]) -> io::Result<Vec<u8>> {
+    let invalid = |why: &'static str| io::Error::new(io::ErrorKind::InvalidData, why);
+    let id = db.get_db_identity().map_err(availability::database)?;
     if id.is_empty() || id.len() > 128 || !(72..=200).contains(&token.len()) {
-        return Err(hold("invalid GC2 transfer database identity"));
+        return Err(invalid("invalid GC2 transfer database identity"));
     }
     let mut bound = token[..72].to_vec();
     bound.extend_from_slice(&id);
     if token.len() == 72 {
         let mut iter = db.raw_iterator();
         iter.seek_to_first();
-        iter.status().map_err(hold)?;
+        iter.status().map_err(availability::database)?;
         if iter.valid() {
-            return Err(hold("GC2 unbound staging database is not empty"));
+            return Err(invalid("GC2 unbound staging database is not empty"));
         }
     } else if token != bound.as_slice() {
-        return Err(hold("GC2 transfer database identity changed"));
+        return Err(invalid("GC2 transfer database identity changed"));
     }
     Ok(bound)
 }
@@ -129,22 +133,41 @@ pub(super) fn retired_owner(meta: &MultiConsensusMetadata) -> StoreResult<Option
     Ok(Some(key))
 }
 
-fn read_incumbent(dir: &std::path::Path) -> ConsensusCreationResult<Arc<DB>> {
+// The management writer rereads durable metadata and syncs the WAL
+// before returning it. A failed sync can have committed either image.
+// No change to another property, owner or version may be overwritten.
+fn must_publish(
+    observed: &MultiConsensusMetadata, before: &MultiConsensusMetadata, after: &MultiConsensusMetadata,
+) -> io::Result<bool> {
+    if observed == after {
+        return Ok(false);
+    }
+    if observed == before {
+        return Ok(true);
+    }
+    Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 management owner changed during publication"))
+}
+
+fn invalid(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+fn read_incumbent(dir: &std::path::Path) -> io::Result<Arc<DB>> {
     let db = read_local(dir)?;
-    if db.get_pinned([DatabaseStorePrefixes::Gc2MarketSafetyStopV1 as u8]).map_err(hold)?.is_some() {
-        return Err(hold("prior market safety stop remains in force"));
+    if db.get_pinned([DatabaseStorePrefixes::Gc2MarketSafetyStopV1 as u8]).map_err(availability::database)?.is_some() {
+        return Err(io::Error::other("prior market safety stop remains in force"));
     }
     Ok(db)
 }
 
-fn read_local(dir: &std::path::Path) -> ConsensusCreationResult<Arc<DB>> {
-    if !fs::symlink_metadata(dir).map_err(hold)?.is_dir() {
-        return Err(hold("prior GC2 directory unavailable"));
+fn read_local(dir: &std::path::Path) -> io::Result<Arc<DB>> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(invalid("prior GC2 directory unavailable"));
     }
-    let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(hold)?;
+    let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(|e| Wait::Storage.error(e))?;
     let mut options = rocksdb::Options::default();
     options.set_max_open_files(32);
-    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, dir, false).map_err(hold)?;
+    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, dir, false).map_err(availability::database)?;
     Ok(Arc::new(DB::new(inner, guard)))
 }
 
@@ -156,38 +179,39 @@ fn discard_copy(
     entry: &ConsensusEntry,
     token: &[u8],
     detached: bool,
-    mut authorize: impl FnMut() -> ConsensusCreationResult<()>,
-) -> ConsensusCreationResult<()> {
+    mut authorize: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     use sha2::{Digest, Sha256};
     let original = root.join(&entry.directory_name);
     let trash = root.join(format!(".gc2-discard-{}", faster_hex::hex_string(&Sha256::digest(token))));
     let dir = |p: &std::path::Path| match fs::symlink_metadata(p) {
         Ok(info) if info.is_dir() => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        _ => Err(hold("invalid GC2 discard path")),
+        Err(e) => Err(e),
+        _ => Err(invalid("invalid GC2 discard path")),
     };
     let live = dir(&original)?;
     let pending = dir(&trash)?;
     if pending && (!detached || live) {
-        return Err(hold("GC2 discard path collision"));
+        return Err(invalid("GC2 discard path collision"));
     }
     if live {
-        if token.len() == 72 && fs::read_dir(&original).map_err(hold)?.next().is_none() {
+        if token.len() == 72 && fs::read_dir(&original)?.next().transpose()?.is_none() {
             authorize()?;
-            fs::remove_dir(&original).map_err(hold)?;
-            return fs::File::open(root).and_then(|dir| dir.sync_all()).map_err(hold);
+            fs::remove_dir(&original)?;
+            return fs::File::open(root).and_then(|dir| dir.sync_all());
         }
         let staged = read_incumbent(&original)?;
-        bind(&staged, token)?;
+        bind_checked(&staged, token)?;
         drop(staged);
         authorize()?;
-        fs::rename(&original, &trash).map_err(hold)?;
-        fs::File::open(root).and_then(|dir| dir.sync_all()).map_err(hold)?;
+        fs::rename(&original, &trash)?;
+        fs::File::open(root).and_then(|dir| dir.sync_all())?;
     }
     if live || pending {
-        fs::remove_dir_all(&trash).map_err(hold)?;
+        fs::remove_dir_all(&trash)?;
     }
-    fs::File::open(root).and_then(|dir| dir.sync_all()).map_err(hold)
+    fs::File::open(root).and_then(|dir| dir.sync_all())
 }
 
 // Retire exactly the DB whose heads and certificate archive were opened
@@ -198,15 +222,15 @@ fn retire_copy(
     active: &DB,
     prior: &ConsensusEntry,
     meta: &MultiConsensusMetadata,
-) -> ConsensusCreationResult<()> {
-    if retired_owner(meta).map_err(hold)? != Some(prior.key)
+) -> io::Result<()> {
+    if retired_owner(meta).map_err(availability::completed)? != Some(prior.key)
         || prior.directory_name != ConsensusEntry::from_key(prior.key).directory_name
     {
-        return Err(hold("GC2 prior generation owner differs"));
+        return Err(invalid("GC2 prior generation owner differs"));
     }
-    let verified = meta.props.get(VERIFIED).ok_or_else(|| hold("GC2 retirement lost publication"))?;
-    bind(active, verified)?;
-    let record = meta.props.get(RETIRING).ok_or_else(|| hold("GC2 retirement owner missing"))?;
+    let verified = meta.props.get(VERIFIED).ok_or_else(|| invalid("GC2 retirement lost publication"))?;
+    bind_checked(active, verified)?;
+    let record = meta.props.get(RETIRING).ok_or_else(|| invalid("GC2 retirement owner missing"))?;
     let mut prior_token = prior.key.to_le_bytes().to_vec();
     prior_token.extend_from_slice(&verified[8..72]);
     prior_token.extend_from_slice(&record[8 + verified.len()..]);
@@ -225,131 +249,135 @@ impl MultiConsensusManagementStore {
         self.write_generation_batch(batch)
     }
 
-    fn named(&self, key: u64) -> ConsensusCreationResult<ConsensusEntry> {
-        let entry = self.entries.read(key.into()).map_err(hold)?;
-        if entry.key != key || entry.directory_name != ConsensusEntry::from_key(key).directory_name {
-            return Err(hold("GC2 generation directory identity changed"));
-        }
-        Ok(entry)
+    fn named(&self, key: u64) -> io::Result<ConsensusEntry> {
+        self.checked_entry(key).map_err(availability::completed)
     }
 }
 
 impl Factory {
-    pub(super) fn recheck_verified_owner(&self, key: u64, db: &DB) -> ConsensusCreationResult<()> {
-        let meta = self.management_store.read().metadata.read().map_err(hold)?;
-        let token = meta.props.get(VERIFIED).ok_or_else(|| hold("missing GC2 published owner"))?;
-        if meta.current_consensus_key != Some(key) || !valid_intent(key, token) || token.len() <= 72 {
-            return Err(hold("GC2 published owner changed during open"));
-        }
-        bind(db, token)?;
-        Ok(())
+    pub(super) fn recheck_verified_owner(&self, key: u64, db: &DB, progress: &mut Recorder<'_>) -> ConsensusCreationResult<()> {
+        progress.retry(|_| {
+            let meta = self.management_store.read().writer_metadata().map_err(availability::completed)?;
+            let token = meta.props.get(VERIFIED).ok_or_else(|| invalid("missing GC2 published owner"))?;
+            if meta.current_consensus_key != Some(key) || !valid_intent(key, token) || token.len() <= 72 {
+                return Err(invalid("GC2 published owner changed during open"));
+            }
+            bind_checked(db, token)?;
+            Ok(())
+        }).map_err(hold)
     }
 
-    pub(super) fn recovery_import(&self) -> ConsensusCreationResult<Option<Import>> {
+    pub(super) fn recovery_import(&self, progress: &mut Recorder<'_>) -> ConsensusCreationResult<Option<Import>> {
+        // Re-read the durable intent on every attempt. Neither a management
+        // lock nor the previous staging reservation may cross a wait.
+        progress.retry(|_| self.prepare_import()).map_err(hold)
+    }
+
+    fn prepare_import(&self) -> io::Result<Option<Import>> {
         let mut store = self.management_store.write();
-        let mut meta = store.metadata.read().map_err(hold)?;
-        checking(&meta).map_err(hold)?;
+        let mut meta = store.writer_metadata().map_err(availability::completed)?;
+        checking(&meta).map_err(availability::completed)?;
         if let Some(discard) = meta.props.get(DISCARD)
             && (meta.props.get(PENDING) != Some(discard) || meta.props.contains_key(RETIRING))
         {
-            return Err(hold("invalid GC2 discard intent"));
+            return Err(invalid("invalid GC2 discard intent"));
         }
         let params = &self.config.params;
         let Some((profile, generation)) = params.isolated_gc2_profile().and_then(|p| configured(p).map(|g| (p, g))) else {
             if meta.props.contains_key(PENDING) || meta.props.contains_key(VERIFIED) || meta.props.contains_key(RETIRING) {
-                return Err(hold("reopen with the independently adopted GC2 generation"));
+                return Err(io::Error::other("reopen with the independently adopted GC2 generation"));
             }
             return Ok(None);
         };
-        generation.check_config(params, profile).map_err(hold)?;
-        generation.check_destination(&self.db_root_dir).map_err(hold)?;
-        freshness::ready(params, true).map_err(hold)?;
+        generation.check_config(params, profile)?;
+        generation.check_destination(&self.db_root_dir)?;
+        freshness::ready(params, true)?;
         if self.config.is_archival || self.wal_dir.is_some() {
-            return Err(hold("GC2 portable import requires pruning and generation-local WAL"));
+            return Err(io::Error::other("GC2 portable import requires pruning and generation-local WAL"));
         }
         // A fresh independently pinned adoption can supersede only an
         // unverified, unopened local transfer. Never reuse its rows.
         if let Some(active) = meta.current_consensus_key
             && self.open_generations.lock().get(&active).is_some_and(|r| r.strong_count() != 0)
         {
-            return Err(hold("GC2 active generation still has live owners"));
+            return Err(io::Error::other("GC2 active generation still has live owners"));
         }
         if let Some(token) = meta.props.get(VERIFIED) {
-            let key = meta.current_consensus_key.ok_or_else(|| hold("GC2 VERIFIED without active generation"))?;
+            let key = meta.current_consensus_key.ok_or_else(|| invalid("GC2 VERIFIED without active generation"))?;
             if !valid_intent(key, token) || token.len() <= 72 {
-                return Err(hold("GC2 VERIFIED record lacks the active database identity"));
+                return Err(invalid("GC2 VERIFIED record lacks the active database identity"));
             }
             let active = store.named(key)?;
             let current = read_local(&self.db_root_dir.join(&active.directory_name))?;
-            bind(&current, token)?;
+            bind_checked(&current, token)?;
         }
         // A power loss after VERIFIED but before retirement may outlive
         // the old adoption. Require a fresh independent adoption above, but
         // do not require *starting* the node under the expired one first.
-        if let Some(key) = retired_owner(&meta).map_err(hold)? {
-            let active = meta.current_consensus_key.ok_or_else(|| hold("lost GC2 active generation"))?;
+        if let Some(key) = retired_owner(&meta).map_err(availability::completed)? {
+            let active = meta.current_consensus_key.ok_or_else(|| invalid("lost GC2 active generation"))?;
             let active_entry = store.named(active)?;
             let retired = store.named(key)?;
             if self.open_generations.lock().get(&key).is_some_and(|r| r.strong_count() != 0) {
-                return Err(hold("retired GC2 generation still has live owners"));
+                return Err(io::Error::other("retired GC2 generation still has live owners"));
             }
             let mut count = 0;
             for row in store.entries.iterator() {
-                let (k, entry) = row.map_err(hold)?;
+                let (k, entry) = row.map_err(availability::iterator)?;
                 if k.as_ref() != entry.key.to_le_bytes() || (entry.key != key && entry.key != active) {
-                    return Err(hold("unrelated generation in GC2 retirement inventory"));
+                    return Err(invalid("unrelated generation in GC2 retirement inventory"));
                 }
                 count += 1;
             }
             if count != 2 {
-                return Err(hold("incomplete GC2 retirement inventory"));
+                return Err(invalid("incomplete GC2 retirement inventory"));
             }
             let current = read_incumbent(&self.db_root_dir.join(&active_entry.directory_name))?;
             let publication = DbGc2LedgerStore::new(current.clone())
                 .virtual_record()
-                .map_err(hold)?
-                .ok_or_else(|| hold("missing GC2 publication during retirement"))?;
+                .map_err(availability::completed)?
+                .ok_or_else(|| invalid("missing GC2 publication during retirement"))?;
             let state = CachedDbItem::<Arc<crate::model::stores::virtual_state::VirtualState>>::new(
                 current.clone(),
                 DatabaseStorePrefixes::VirtualState.into(),
             )
             .read()
-            .map_err(hold)?;
-            publication.check_view(profile, &state).map_err(hold)?;
-            generation.check_destination(&self.db_root_dir).map_err(hold)?;
-            freshness::ready(params, true).map_err(hold)?;
+            .map_err(availability::completed)?;
+            publication.check_view(profile, &state).map_err(availability::completed)?;
+            generation.check_destination(&self.db_root_dir)?;
+            freshness::ready(params, true)?;
             retire_copy(&self.db_root_dir, &current, &retired, &meta)?;
             drop(current);
-            store.finish_generation_removal(key, meta).map_err(hold)?;
-            meta = store.metadata.read().map_err(hold)?;
+            store.finish_generation_removal(key, meta).map_err(availability::completed)?;
+            meta = store.writer_metadata().map_err(availability::completed)?;
         }
         if let Some(token) = meta.props.get(PENDING) {
-            let key = meta.staging_consensus_key.ok_or_else(|| hold("recovery intent without staging owner"))?;
+            let key = meta.staging_consensus_key.ok_or_else(|| invalid("recovery intent without staging owner"))?;
             if key != meta.max_key_used
                 || meta.current_consensus_key.is_some_and(|active| active >= key)
                 || !valid_intent(key, token)
                 || self.open_generations.lock().get(&key).is_some_and(|r| r.strong_count() != 0)
             {
-                return Err(hold("inconsistent or live GC2 recovery intent"));
+                return Err(io::Error::other("inconsistent or live GC2 recovery intent"));
             }
             let detached = meta.props.contains_key(DISCARD);
             if detached || !token.starts_with(&mark(key, &generation.pin)) {
                 let abandoned = store.named(key)?;
                 let token = token.clone();
                 discard_copy(&self.db_root_dir, &abandoned, &token, detached, || {
-                    generation.check_destination(&self.db_root_dir).map_err(hold)?;
-                    freshness::ready(params, true).map_err(hold)?;
+                    generation.check_destination(&self.db_root_dir)?;
+                    freshness::ready(params, true)?;
                     if !detached {
                         meta.props.insert(DISCARD.to_vec(), token.clone());
-                        store.recovery_batch(&meta, None).map_err(hold)?;
+                        store.recovery_batch(&meta, None).map_err(availability::completed)?;
                     }
                     Ok(())
                 })?;
                 meta.props.remove(DISCARD);
                 meta.props.remove(CHECKING);
                 meta.props.remove(PENDING);
-                store.finish_generation_removal(key, meta).map_err(hold)?;
-                meta = store.metadata.read().map_err(hold)?;
+                store.finish_generation_removal(key, meta).map_err(availability::completed)?;
+                meta = store.writer_metadata().map_err(availability::completed)?;
             }
         }
         let prior = meta.current_consensus_key.map(|key| store.named(key)).transpose()?;
@@ -357,16 +385,16 @@ impl Factory {
             && meta.props.get(VERIFIED).is_some_and(|token| token.starts_with(&mark(active.key, &generation.pin)))
         {
             if meta.props.contains_key(PENDING) {
-                return Err(hold("another recovery is pending"));
+                return Err(io::Error::other("another recovery is pending"));
             }
             return Ok(None);
         }
         for item in store.entries.iterator() {
-            let (key, row) = item.map_err(hold)?;
+            let (key, row) = item.map_err(availability::iterator)?;
             if key.as_ref() != row.key.to_le_bytes()
                 || (Some(row.key) != meta.current_consensus_key && Some(row.key) != meta.staging_consensus_key)
             {
-                return Err(hold("reopen the current generation before staging a third GC2 copy"));
+                return Err(io::Error::other("reopen the current generation before staging a third GC2 copy"));
             }
         }
         let (entry, new) = match meta.staging_consensus_key {
@@ -378,23 +406,25 @@ impl Factory {
                 (store.named(key)?, false)
             }
             None if !meta.props.contains_key(PENDING) => {
-                let key = meta.max_key_used.checked_add(1).ok_or_else(|| hold("GC2 generation counter overflow"))?;
+                let key = meta.max_key_used.checked_add(1).ok_or_else(|| invalid("GC2 generation counter overflow"))?;
                 (ConsensusEntry::from_key(key), true)
             }
-            _ => return Err(hold("another staged generation exists, refusing to reuse or reset it")),
+            _ => return Err(io::Error::other("another staged generation exists, refusing to reuse or reset it")),
         };
         let path = self.db_root_dir.join(&entry.directory_name);
         match fs::symlink_metadata(&path) {
             Ok(info) if !new && info.is_dir() => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound && (new || meta.props.get(PENDING).is_some_and(|v| v.len() == 72)) => (),
-            _ => return Err(hold("GC2 staging path collision or missing bound transfer database")),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => return Err(invalid("GC2 staging path collision or missing bound transfer database")),
         }
         // Charge a full generation plus WAL and table-compaction space.
         let needed =
-            generation.bytes.checked_mul(3).and_then(|n| n.checked_add(256 << 20)).ok_or_else(|| hold("GC2 size overflow"))?;
+            generation.bytes.checked_mul(3).and_then(|n| n.checked_add(256 << 20)).ok_or_else(|| invalid("GC2 size overflow"))?;
         let mut import = Import {
             generation,
-            checking: checking(&meta).map_err(hold)?,
+            checking: checking(&meta).map_err(availability::completed)?,
+            allow_create: new || meta.props.get(PENDING).is_some_and(|v| v.len() == 72),
             profile,
             entry,
             prior,
@@ -408,21 +438,24 @@ impl Factory {
         if let Some(budget) = storage_budget::global() {
             budget.assign_path(import.path.clone(), StorageCategory::StagingDb);
             budget.refresh_measurement();
-            import.reservation = Some(budget.reserve(StorageCategory::StagingDb, needed).map_err(hold)?);
+            let Ok(reservation) = budget.reserve(StorageCategory::StagingDb, needed) else {
+                return Err(Wait::Storage.error("GC2 staging capacity unavailable"));
+            };
+            import.reservation = Some(reservation);
         }
         let allocated = if new { 0 } else { storage_budget::disk_usage(&import.path) };
         if allocated > needed {
-            return Err(hold("partial GC2 generation exceeds its reserved envelope"));
+            return Err(io::Error::other("partial GC2 generation exceeds its reserved envelope"));
         }
         let remaining = staging_headroom(needed, allocated);
         if storage_budget::volume_free_bytes(&self.db_root_dir).is_none_or(|free| free.saturating_sub(12u64 << 30) < remaining) {
-            return Err(hold("GC2 disk reserve unavailable"));
+            return Err(Wait::Storage.error("GC2 staging capacity unavailable"));
         }
         if new {
             meta.max_key_used = import.entry.key;
             meta.staging_consensus_key = Some(import.entry.key);
             meta.props.insert(PENDING.to_vec(), mark(import.entry.key, &import.generation.pin));
-            store.recovery_batch(&meta, Some(&import.entry)).map_err(hold)?;
+            store.recovery_batch(&meta, Some(&import.entry)).map_err(availability::completed)?;
         }
         Ok(Some(import))
     }
@@ -446,7 +479,7 @@ impl Import {
                 || view.headroom < budget.config().safety_margin_bytes
                 || view.scanned[StorageCategory::StagingDb.index()] > self.envelope
             {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation exceeds available storage budget"));
+                return Err(Wait::Storage.error("GC2 generation exceeds available storage budget"));
             }
         } else if storage_budget::disk_usage(&self.path) > self.envelope {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation exceeds staging envelope"));
@@ -458,105 +491,144 @@ impl Import {
         if storage_budget::global().is_some_and(|b| b.is_paused())
             || storage_budget::volume_free_bytes(&self.path).is_none_or(|free| free < (12u64 << 30))
         {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 staging disk pressure"));
+            return Err(Wait::Storage.error("GC2 staging disk pressure"));
         }
         Ok(())
     }
 
-    pub(super) fn read(&self, factory: &Factory, db: &Arc<DB>) -> ConsensusCreationResult<()> {
-        {
+    // Retry never treats the same key alone as proof of ownership.
+    fn confirm_owner(&self, factory: &Factory, db: &DB, progress: &mut Recorder<'_>) -> io::Result<()> {
+        let meta = factory.management_store.read().writer_metadata().map_err(availability::completed)?;
+        let owned = !meta.props.contains_key(DISCARD)
+            && meta.staging_consensus_key == Some(self.entry.key)
+            && meta.max_key_used == self.entry.key
+            && meta.current_consensus_key == self.prior.as_ref().map(|p| p.key)
+            && checking(&meta).map_err(availability::completed)? == self.checking
+            && meta.props.get(PENDING).is_some_and(|token| token.len() > 72
+                && token.starts_with(&mark(self.entry.key, &self.generation.pin)));
+        if !owned {
+            progress.generation_changed();
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 staging owner changed"));
+        }
+        bind_checked(db, &meta.props[PENDING])?;
+        self.measured(factory)
+    }
+
+    pub(super) fn read(&self, factory: &Factory, db: &Arc<DB>, progress: &mut Recorder<'_>) -> ConsensusCreationResult<()> {
+        progress.retry(|progress| {
             let mut store = factory.management_store.write();
-            let mut meta = store.metadata.read().map_err(hold)?;
-            let token = meta.props.get(PENDING).ok_or_else(|| hold("lost GC2 recovery intent"))?;
+            let mut meta = store.writer_metadata().map_err(availability::completed)?;
+            let token = meta.props.get(PENDING).ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "lost GC2 recovery intent"))?;
             if meta.props.contains_key(DISCARD)
                 || !token.starts_with(&mark(self.entry.key, &self.generation.pin))
                 || meta.staging_consensus_key != Some(self.entry.key)
                 || meta.max_key_used != self.entry.key
                 || meta.current_consensus_key != self.prior.as_ref().map(|p| p.key)
-                || self.checking != checking(&meta).map_err(hold)?
+                || self.checking != checking(&meta).map_err(availability::completed)?
             {
-                return Err(hold("GC2 staging owner changed before transfer"));
+                progress.generation_changed();
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 staging owner changed before transfer"));
             }
-            let bound = bind(db, token)?;
+            let bound = bind_checked(db, token)?;
             if token.len() == 72 {
-                db.flush_wal(true).map_err(hold)?;
-                fs::File::open(&self.path).and_then(|dir| dir.sync_all()).map_err(hold)?;
-                fs::File::open(&factory.db_root_dir).and_then(|dir| dir.sync_all()).map_err(hold)?;
+                db.flush_wal(true).map_err(availability::database)?;
+                fs::File::open(&self.path).and_then(|dir| dir.sync_all())?;
+                fs::File::open(&factory.db_root_dir).and_then(|dir| dir.sync_all())?;
                 meta.props.insert(PENDING.to_vec(), bound);
-                self.check(factory).map_err(hold)?;
-                store.recovery_batch(&meta, None).map_err(hold)?;
+                self.check(factory)?;
+                store.recovery_batch(&meta, None).map_err(availability::completed)?;
             }
-        }
-        let mut last = std::time::Instant::now();
-        self.generation
-            .restore(db, self.checking, || {
+            Ok(())
+        }).map_err(hold)?;
+        progress.retry(|progress| {
+            self.confirm_owner(factory, db, progress)?;
+            let mut last = std::time::Instant::now();
+            self.generation.restore(db, self.checking, progress, |p| self.confirm_owner(factory, db, p), || {
                 if last.elapsed() >= std::time::Duration::from_secs(30) {
                     self.measured(factory)?;
                     last = std::time::Instant::now();
                 }
                 self.check(factory)
-            })
-            .map_err(hold)?;
-        db.flush_wal(true).map_err(hold)
+            })?;
+            db.flush_wal(true).map_err(availability::database)
+        }).map_err(hold)
     }
 
-    pub(super) fn reopened(&self, factory: &Factory, db: &Arc<DB>) -> ConsensusCreationResult<()> {
-        self.measured(factory).map_err(hold)?;
-        self.generation.verify_inventory(db, || self.check(factory)).map_err(hold)?;
-        self.generation.verify(db, &factory.config.params, self.profile).map_err(hold)?;
-        let mut store = factory.management_store.write();
-        let mut meta = store.metadata.read().map_err(hold)?;
-        if meta.props.contains_key(DISCARD)
-            || checking(&meta).map_err(hold)? != self.checking
-            || meta.current_consensus_key != self.prior.as_ref().map(|p| p.key)
-        {
-            return Err(hold("GC2 generation changed during transfer"));
-        }
-        let intent = meta.props.get(PENDING).ok_or_else(|| hold("missing GC2 staging owner"))?;
-        if !intent.starts_with(&mark(self.entry.key, &self.generation.pin)) || intent.len() == 72 {
-            return Err(hold("GC2 staging owner changed after reopen"));
-        }
-        let bound = bind(db, intent)?;
-        meta.props.insert(CHECKING.to_vec(), bound);
-        checking(&meta).map_err(hold)?;
-        self.check(factory).map_err(hold)?;
-        store.recovery_batch(&meta, None).map_err(hold)
+    pub(super) fn reopened(&self, factory: &Factory, db: &Arc<DB>, progress: &mut Recorder<'_>) -> ConsensusCreationResult<()> {
+        let mut prefix = Default::default();
+        progress.retry(|progress| {
+            self.confirm_owner(factory, db, progress)?;
+            self.generation.verify_inventory(db, self.profile, &mut prefix, || self.check(factory))
+        }).map_err(hold)?;
+        progress.retry(|progress| {
+            self.confirm_owner(factory, db, progress)?;
+            self.generation.verify(db, &factory.config.params, self.profile)
+        }).map_err(hold)?;
+        // An ambiguous CHECKING write is idempotent only after the same
+        // key, pin and physical DB identity have all been re-read.
+        let mut wrote = false;
+        progress.retry(|progress| {
+            let mut store = factory.management_store.write();
+            let mut meta = store.writer_metadata().map_err(availability::completed)?;
+            let is_checking = checking(&meta).map_err(availability::completed)?;
+            if meta.props.contains_key(DISCARD)
+                || (is_checking != self.checking && !(wrote && is_checking))
+                || meta.current_consensus_key != self.prior.as_ref().map(|p| p.key)
+                || meta.staging_consensus_key != Some(self.entry.key)
+                || meta.max_key_used != self.entry.key
+                || !meta.props.get(PENDING).is_some_and(|intent| intent.len() > 72
+                    && intent.starts_with(&mark(self.entry.key, &self.generation.pin)))
+            {
+                progress.generation_changed();
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation changed during transfer"));
+            }
+            let bound = bind_checked(db, &meta.props[PENDING])?;
+            self.check(factory)?;
+            if !is_checking {
+                meta.props.insert(CHECKING.to_vec(), bound);
+                checking(&meta).map_err(availability::completed)?;
+                wrote = true;
+                store.recovery_batch(&meta, None).map_err(availability::completed)?;
+            }
+            Ok(())
+        }).map_err(hold)
     }
 
-    fn prior_heads(&self, factory: &Factory, db: &Arc<DB>) -> ConsensusCreationResult<Option<((BlockHash, BlockHash), Vec<u8>)>> {
+    fn prior_heads(&self, factory: &Factory, db: &Arc<DB>) -> io::Result<Option<((BlockHash, BlockHash), Vec<u8>)>> {
         let Some(entry) = &self.prior else { return Ok(None) };
         let dir = factory.db_root_dir.join(&entry.directory_name);
         let old = read_incumbent(&dir)?;
-        let prior_id = old.get_db_identity().map_err(hold)?;
-        if prior_id.is_empty() || prior_id.len() > 128 || prior_id == db.get_db_identity().map_err(hold)? {
-            return Err(hold("missing or duplicate GC2 generation identity"));
+        let invalid = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
+        let prior_id = old.get_db_identity().map_err(availability::database)?;
+        if prior_id.is_empty() || prior_id.len() > 128 || prior_id == db.get_db_identity().map_err(availability::database)? {
+            return Err(invalid("missing or duplicate GC2 generation identity"));
         }
-        if let Some(token) = factory.management_store.read().metadata.read().map_err(hold)?.props.get(VERIFIED) {
-            bind(&old, token)?;
+        if let Some(token) = factory.management_store.read().metadata.read().map_err(availability::completed)?.props.get(VERIFIED) {
+            bind_checked(&old, token)?;
         }
-        let previous = DbGc2LedgerStore::new(old.clone()).virtual_record().map_err(hold)?;
+        let previous = DbGc2LedgerStore::new(old.clone()).virtual_record().map_err(availability::completed)?;
         let prior_virtual = CachedDbItem::<Arc<crate::model::stores::virtual_state::VirtualState>>::new(
             old.clone(),
             DatabaseStorePrefixes::VirtualState.into(),
         )
         .read()
-        .map_err(hold)?;
+        .map_err(availability::completed)?;
         let meta = crate::model::stores::pruning_meta::PruningMetaStores::new(old.clone(), CachePolicy::Empty);
-        let prior_session = meta.import_session().map_err(hold)?;
+        let prior_session = meta.import_session().map_err(availability::completed)?;
         if prior_session.active.is_some()
             || prior_session.utxos_started
             || prior_session.utxos_imported
-            || !meta.try_pruning_utxoset_stable_flag().map_err(hold)?
-            || !meta.try_is_anticone_fully_synced().map_err(hold)?
+            || !meta.try_pruning_utxoset_stable_flag().map_err(availability::completed)?
+            || !meta.try_is_anticone_fully_synced().map_err(availability::completed)?
         {
-            return Err(hold("prior generation has an unfinished import"));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "prior generation has an unfinished import"));
         }
         let heads = if let Some(previous) = previous {
-            previous.check_view(self.profile, &prior_virtual).map_err(hold)?;
-            (previous.ledger_tip, previous.confirmed_head().ok_or_else(|| hold("prior confirmed head missing"))?)
+            previous.check_view(self.profile, &prior_virtual).map_err(availability::completed)?;
+            (previous.ledger_tip, previous.confirmed_head().ok_or_else(|| invalid("prior confirmed head missing"))?)
         } else {
-            if factory.management_store.read().metadata.read().map_err(hold)?.props.contains_key(VERIFIED) {
-                return Err(hold("a previously published GC2 recovery lost its ledger sidecar"));
+            if factory.management_store.read().metadata.read().map_err(availability::completed)?.props.contains_key(VERIFIED) {
+                return Err(invalid("a previously published GC2 recovery lost its ledger sidecar"));
             }
             let origin = crate::model::stores::gc2_bootstrap::recovery::previous_import(
                 &old,
@@ -564,8 +636,7 @@ impl Import {
                 self.profile,
                 &prior_virtual,
                 &meta,
-            )
-            .map_err(hold)?;
+            )?;
             (origin, origin)
         };
         let next = DbGc2CertificateArchive::new(db.clone());
@@ -576,59 +647,95 @@ impl Import {
                 }
                 Ok(())
             })
-            .map_err(hold)?;
+            .map_err(availability::completed)?;
         Ok(Some((heads, prior_id)))
     }
 
-    pub(super) fn commit(&self, factory: &Factory, db: &Arc<DB>, consensus: &Consensus) -> ConsensusCreationResult<()> {
-        let previous = self.prior_heads(factory, db)?;
+    pub(super) fn commit(&self, factory: &Factory, db: &Arc<DB>, consensus: &Consensus, progress: &mut Recorder<'_>) -> ConsensusCreationResult<()> {
+        progress.stage(Stage::CheckingHistory);
+        let previous = progress.retry(|_| self.prior_heads(factory, db)).map_err(hold)?;
         if !consensus.db_has_history {
             return Err(hold("GC2 recovery has no history"));
         }
         // Imported generations cannot borrow materials from the incumbent.
         // A later local reopen can instead replenish through ordinary IBD.
-        let (version, _, _) = consensus.checked_sink_generation_v1().map_err(hold)?;
-        consensus.require_materials(version).map_err(hold)?;
-        super::gc2_execution::check(consensus).map_err(hold)?;
-        consensus.virtual_processor.verify_recovery_v1(self.profile, self.generation.block(), previous.as_ref().map(|v|v.0), None).map_err(hold)?;
+        let (version, _, _) = progress.retry(|_| consensus.checked_sink_io_v1()).map_err(hold)?;
+        progress.stage(Stage::CheckingMaterials);
+        progress.retry(|_| consensus.require_recovery_materials(version)).map_err(hold)?;
+        progress.stage(Stage::CheckingExecution);
+        progress.retry(|_| super::gc2_execution::check(consensus)).map_err(hold)?;
+        progress.retry(|_| consensus.virtual_processor.verify_recovery_v1(
+            self.profile, self.generation.block(), previous.as_ref().map(|v|v.0), None,
+        )).map_err(hold)?;
         // Initialization and migrations must not have replaced the observed
         // roots between the physical scan and the checked publication.
-        self.generation.verify(db, &factory.config.params, self.profile).map_err(hold)?;
-        db.flush_wal(true).map_err(hold)?;
-        fs::File::open(&self.path).and_then(|dir| dir.sync_all()).map_err(hold)?;
-        fs::File::open(&factory.db_root_dir).and_then(|dir| dir.sync_all()).map_err(hold)?;
-        self.measured(factory).map_err(hold)?;
-        let mut store = factory.management_store.write();
-        let mut meta = store.metadata.read().map_err(hold)?;
-        let token = mark(self.entry.key, &self.generation.pin);
-        if meta.props.contains_key(DISCARD)
-            || !checking(&meta).map_err(hold)?
-            || meta.staging_consensus_key != Some(self.entry.key)
-            || !meta.props.get(PENDING).is_some_and(|intent| intent.starts_with(&token))
-            || meta.current_consensus_key != self.prior.as_ref().map(|p| p.key)
-        {
-            return Err(hold("GC2 generation changed before VERIFIED publication"));
-        }
-        let bound = bind(db, meta.props.get(PENDING).ok_or_else(|| hold("GC2 publication lost its staging owner"))?)?;
-        meta.props.remove(CHECKING);
-        meta.props.remove(PENDING);
-        if let Some(prior) = &self.prior {
-            let (_, id) = previous.ok_or_else(|| hold("GC2 prior identity missing"))?;
-            meta.props.insert(RETIRING.to_vec(), retirement(prior.key, &bound, &id));
-        }
-        meta.props.insert(VERIFIED.to_vec(), bound);
-        meta.current_consensus_key = meta.staging_consensus_key.take();
-        retired_owner(&meta).map_err(hold)?;
-        self.check(factory).map_err(hold)?;
-        store.recovery_batch(&meta, None).map_err(hold)?;
-        if let Some(prior) = &self.prior {
-            self.generation.check_destination(&factory.db_root_dir).map_err(hold)?;
-            freshness::ready(&factory.config.params, true).map_err(hold)?;
-            if factory.open_generations.lock().get(&prior.key).is_some_and(|r| r.strong_count() != 0) {
-                return Err(hold("GC2 retired generation is still owned"));
+        progress.retry(|_| self.generation.verify(db, &factory.config.params, self.profile)).map_err(hold)?;
+        progress.retry(|_| {
+            db.flush_wal(true).map_err(availability::database)?;
+            fs::File::open(&self.path)?.sync_all()?;
+            fs::File::open(&factory.db_root_dir)?.sync_all()?;
+            self.measured(factory)
+        }).map_err(hold)?;
+        progress.stage(Stage::Switching);
+        // Bind both images before the first write. If the sync result is
+        // ambiguous, reread the complete management image under the lock
+        // before retrying or accepting an already durable publication.
+        let (before, after) = progress.retry(|progress| {
+            let store = factory.management_store.read();
+            let before = store.writer_metadata().map_err(availability::completed)?;
+            if before.props.contains_key(DISCARD)
+                || !checking(&before).map_err(availability::completed)?
+                || before.staging_consensus_key != Some(self.entry.key)
+                || !before.props.get(PENDING).is_some_and(|intent| intent.starts_with(&mark(self.entry.key, &self.generation.pin)))
+                || before.current_consensus_key != self.prior.as_ref().map(|p| p.key)
+            {
+                progress.generation_changed();
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 generation changed before VERIFIED publication"));
             }
-            retire_copy(&factory.db_root_dir, db, prior, &meta)?;
-            store.finish_generation_removal(prior.key, meta).map_err(hold)?;
+            let bound = bind_checked(db, &before.props[PENDING])?;
+            let mut after = before.clone();
+            after.props.remove(CHECKING);
+            after.props.remove(PENDING);
+            if let Some(prior) = &self.prior {
+                let (_, id) = previous.as_ref().ok_or_else(|| invalid("GC2 prior identity missing"))?;
+                after.props.insert(RETIRING.to_vec(), retirement(prior.key, &bound, id));
+            }
+            after.props.insert(VERIFIED.to_vec(), bound);
+            after.current_consensus_key = after.staging_consensus_key.take();
+            retired_owner(&after).map_err(availability::completed)?;
+            Ok((before, after))
+        }).map_err(hold)?;
+        progress.retry(|progress| {
+            let mut store = factory.management_store.write();
+            let observed = store.writer_metadata().map_err(availability::completed)?;
+            let publish = must_publish(&observed, &before, &after).inspect_err(|_| progress.generation_changed())?;
+            bind_checked(db, &after.props[VERIFIED])?;
+            self.check(factory)?;
+            if publish {
+                store.recovery_batch(&after, None).map_err(availability::completed)?;
+            }
+            Ok(())
+        }).map_err(hold)?;
+        if let Some(prior) = &self.prior {
+            progress.stage(Stage::Retiring);
+            let mut retired = after.clone();
+            retired.props.remove(RETIRING);
+            progress.retry(|progress| {
+                let mut store = factory.management_store.write();
+                let observed = store.writer_metadata().map_err(availability::completed)?;
+                let remove = must_publish(&observed, &after, &retired).inspect_err(|_| progress.generation_changed())?;
+                bind_checked(db, &after.props[VERIFIED])?;
+                self.generation.check_destination(&factory.db_root_dir)?;
+                freshness::ready(&factory.config.params, true)?;
+                if !remove {
+                    return Ok(());
+                }
+                if factory.open_generations.lock().get(&prior.key).is_some_and(|r| r.strong_count() != 0) {
+                    return Err(io::Error::other("GC2 retired generation is still owned"));
+                }
+                retire_copy(&factory.db_root_dir, db, prior, &observed)?;
+                store.finish_generation_removal(prior.key, observed).map_err(availability::completed)
+            }).map_err(hold)?;
         }
         Ok(())
     }
@@ -644,10 +751,10 @@ mod tests {
         let staged = ConsensusEntry::from_key(12);
         let dir = root.path().join(&staged.directory_name);
         let db = kaspa_database::prelude::ConnBuilder::default().with_files_limit(16).with_db_path(dir.clone()).build().unwrap();
-        let token = bind(&db, &mark(12, &"ab".repeat(32))).unwrap();
+        let token = bind_checked(&db, &mark(12, &"ab".repeat(32))).unwrap();
         db.put([1], [1]).unwrap();
         drop(db);
-        assert!(discard_copy(root.path(), &staged, &token, false, || Err(hold("sync failure"))).is_err());
+        assert!(discard_copy(root.path(), &staged, &token, false, || Err(io::Error::other("sync failure"))).is_err());
         assert!(dir.is_dir());
         let trash = root.path().join(format!(".gc2-discard-{}", faster_hex::hex_string(&Sha256::digest(&token))));
         fs::create_dir(&trash).unwrap();
@@ -670,17 +777,17 @@ mod tests {
         };
         let pin = mark(4, &"ac".repeat(32));
         let staging = open("stage");
-        let bound = bind(&staging, &pin).unwrap();
+        let bound = bind_checked(&staging, &pin).unwrap();
         assert!(valid_intent(4, &bound));
         assert!(!valid_intent(5, &bound));
         assert!(!valid_intent(4, &bound[..71]));
         assert!(!valid_pin(4, &bound));
         staging.put([1], [2]).unwrap();
-        assert!(bind(&staging, &pin).is_err());
+        assert!(bind_checked(&staging, &pin).is_err());
         drop(staging);
         let reopened = open("stage");
-        assert_eq!(bind(&reopened, &bound).unwrap(), bound);
-        assert!(bind(&open("replacement"), &bound).is_err());
+        assert_eq!(bind_checked(&reopened, &bound).unwrap(), bound);
+        assert!(bind_checked(&open("replacement"), &bound).is_err());
     }
     #[test]
     fn switched_generation_never_retires_a_replacement_or_uses_a_foreign_active_db() {
@@ -695,7 +802,7 @@ mod tests {
         let id = old.get_db_identity().unwrap();
         drop(old);
         let active = open("consensus-007");
-        let token = bind(&active, &mark(7, &"ab".repeat(32))).unwrap();
+        let token = bind_checked(&active, &mark(7, &"ab".repeat(32))).unwrap();
         let mut meta = MultiConsensusMetadata::default();
         meta.max_key_used = 7;
         meta.current_consensus_key = Some(7);
@@ -714,6 +821,41 @@ mod tests {
         assert!(!dir.exists());
         retire_copy(root, &active, &prior, &meta).unwrap();
         assert!(root.join("replacement/CURRENT").exists());
+    }
+
+    #[test]
+    fn ambiguous_switch_retries_only_the_exact_prior_image_and_recognizes_the_synced_result() {
+        let mut old = MultiConsensusMetadata::default();
+        old.max_key_used = 9;
+        old.current_consensus_key = Some(8);
+        old.staging_consensus_key = Some(9);
+        let mut token = mark(9, &"ab".repeat(32));
+        token.extend_from_slice(b"active");
+        old.props.insert(PENDING.to_vec(), token.clone());
+        old.props.insert(CHECKING.to_vec(), token.clone());
+        let mut new = old.clone();
+        new.current_consensus_key = new.staging_consensus_key.take();
+        new.props.remove(PENDING);
+        new.props.remove(CHECKING);
+        new.props.insert(RETIRING.to_vec(), retirement(8, &token, b"prior"));
+        new.props.insert(VERIFIED.to_vec(), token.clone());
+        assert!(must_publish(&old, &old, &new).unwrap());
+        assert!(!must_publish(&new, &old, &new).unwrap());
+        let mut replaced = old.clone();
+        replaced.props.get_mut(PENDING).unwrap().push(0);
+        let mut other = new.clone();
+        other.props.insert(RETIRING.to_vec(), retirement(8, &token, b"other"));
+        let mut moved = old.clone();
+        moved.max_key_used = 10;
+        for state in [replaced, other, moved] {
+            let error = must_publish(&state, &old, &new).unwrap_err();
+            assert_eq!(Wait::classify(&error), None);
+        }
+        let mut clean = new.clone();
+        clean.props.remove(RETIRING);
+        assert!(must_publish(&new, &new, &clean).unwrap());
+        assert!(!must_publish(&clean, &new, &clean).unwrap());
+        assert!(must_publish(&old, &new, &clean).is_err());
     }
 
     #[test]

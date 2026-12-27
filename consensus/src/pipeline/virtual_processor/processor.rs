@@ -545,6 +545,8 @@ pub struct VirtualStateProcessor {
 
     // DB
     pub(super) db: Arc<DB>,
+    palw_history_replays: palw_historical_state_v1::HistoricalReplaysV1,
+    gc2_reader_paths: parking_lot::Mutex<gc2_history_checked_v1::ReaderPaths>,
     gc2_transition_paths:[parking_lot::Mutex<Option<gc2_history_checked_v1::TransitionWalkV1>>;2],
     gc2_ancestry:parking_lot::Mutex<gc2_ancestry_v1::Gc2Walks>,
     gc2_annex_cursor: parking_lot::Mutex<gc2_exec_annex::AnnexCursor>,
@@ -823,6 +825,7 @@ pub struct VirtualStateProcessor {
     /// LIVE-R1 N3: the PALW state AT the committed virtual sink, for the `palw_*` readers
     /// ([`Self::palw_v2_reader_state`]). Memory only, keyed by the sink it was derived at.
     pub(super) template_parent_snapshot_v1: template_parent_snapshot_v1::TemplateParentSnapshotCacheV1,
+    pub(super) carriage_prefix_v1: carriage_prefix_v1::CarriagePrefixCacheV1,
     pub(super) palw_reader_snapshot:
         parking_lot::Mutex<Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>>,
     /// LIVE-R1 N2: the consensus half of the partition watchdog — the run of resolves that settled after
@@ -1505,6 +1508,7 @@ mod receipt_template_v3;
 mod template_projection_v1;
 mod template;
 mod template_parent_snapshot_v1;
+mod carriage_prefix_v1;
 mod tb1_template_cuts;
 mod tokenizer_registration_admission_v1;
 mod tokenizer_registration_read_v1;
@@ -1596,6 +1600,8 @@ impl VirtualStateProcessor {
         }
         Self {
             receiver,
+            palw_history_replays: Default::default(),
+            gc2_reader_paths: Default::default(),
             gc2_transition_paths:Default::default(),
             gc2_ancestry:Default::default(),
             gc2_annex_cursor: Default::default(),
@@ -1800,6 +1806,7 @@ impl VirtualStateProcessor {
             native_readiness_memo: Default::default(),
             pruning_import_session_lock: Default::default(),
             template_parent_snapshot_v1: Default::default(),
+            carriage_prefix_v1: Default::default(),
             palw_reader_snapshot: Default::default(),
             palw_refusal_streak: Default::default(),
             palw_h1_guard: Default::default(),
@@ -2418,19 +2425,23 @@ impl VirtualStateProcessor {
                         .into());
                     }
                     Err(e) => {
-                        panic!(
-                            "the stored PALW V2 tip does not load under this build ({e}). A state written by another \
-                         PALW_STATE_V2_VERSION or ruleset is not migrated in place: this network re-genesises on a \
-                         ruleset change (ADR-0042 Decision 11, ADR-0075 §7), so wipe the datadir and resync from peers \
-                         announcing this build's fingerprint"
-                        )
+                        // Preserve the durable owner. A local DB failure never
+                        // authorizes resetting the tip or rejecting the block.
+                        let cause = crate::consensus::reader_store_io_error(e);
+                        if cause.kind() == std::io::ErrorKind::InvalidData {
+                            warn!("Stored PALW tip inconsistent; transition withheld: {cause}");
+                        } else {
+                            warn!("Stored PALW tip unavailable; transition deferred: {cause}");
+                        }
+                        return Err(PalwLocalTransitionFaultV1::Context(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable));
                     }
                 };
                 match loaded {
                     None => None,
                     Some((tip_block, tip_state)) if tip_block == from => Some(tip_state),
                     Some((tip_block, tip_state)) => {
-                        let path = self.ledger_chain_path_v1(tip_block, from)?;
+                        let path = self.gc2_repair_path_v1(tip_block, from)?;
                         let removed = &path.removed;
                         let added = &path.added;
                         let store = self.palw_state_v2_store.read().clone();
@@ -2481,7 +2492,7 @@ impl VirtualStateProcessor {
                                 // declaring the network invalid.
                                 match store.load_pruning_snapshot_retained_v1(params) {
                                     Ok(Some((snap_block, snap_state))) => {
-                                        let snap_path = self.ledger_chain_path_v1(snap_block, from)?;
+                                        let snap_path = self.gc2_repair_path_v1(snap_block, from)?;
                                         let snap_removed = &snap_path.removed;
                                         let snap_added = &snap_path.added;
                                         match crate::processes::palw_state_walk::walk_chain_path_retained_until_v1(
@@ -3734,6 +3745,11 @@ impl VirtualStateProcessor {
         // commit even though the staged records move into their store writer.
         let _native_class_carriages = palw_v2_staged.as_mut().and_then(|staged| staged.class_carriages.lease.take());
         let mut batch = WriteBatch::default();
+        // Resolve the immutable dependency before any cache-backed staged
+        // writes. Failure must not leave a partially staged candidate.
+        let multiset_delta = self.utxo_multisets_store.prepare_executed_delta(
+            current, gc2_link.as_ref().map(|link| link.multiset_parent()), &mergeset_diff, &multiset,
+        ).map_err(native_store_capacity_v1)?;
         let paid_certificate=gc2_debits.iter().any(|d|d.paid_certificate_locator().is_some());
         let mut gc2_archive=(!gc2_observed.is_empty() || paid_certificate).then(||self.gc2_certificate_archive.lock());
         let _gc2_archive_ticket=if let Some(archive)=gc2_archive.as_mut(){
@@ -3852,7 +3868,7 @@ impl VirtualStateProcessor {
             {
                 let mut movements = Vec::new();
                 for row in acceptance_data.iter() {
-                    let transactions = self.block_transactions_store.get(row.block_hash).unwrap();
+                    let transactions = self.block_transactions_store.get(row.block_hash).map_err(native_store_capacity_v1)?;
                     for accepted in &row.accepted_transactions {
                         let transaction = transactions
                             .get(accepted.index_within_block as usize)
@@ -3982,8 +3998,12 @@ impl VirtualStateProcessor {
         } else {
             None
         };
+        // The prepared link pins an executed SecurityParent descending
+        // from the adopted origin. Non-GC2 pruning may discard that parent.
+        self.utxo_multisets_store.insert_executed_batch(
+            &mut batch, current, multiset_delta, multiset,
+        ).map_err(native_store_capacity_v1)?;
         self.utxo_diffs_store.insert_batch(&mut batch, current, Arc::new(mergeset_diff)).unwrap();
-        self.utxo_multisets_store.insert_batch(&mut batch, current, multiset).unwrap();
         self.acceptance_data_store.insert_batch(&mut batch, current, Arc::new(acceptance_data)).unwrap();
         let rewarded_commit = if !rewarded_keys.is_empty() {
             Some(self.rewarded_epochs_store.insert_batch_tracked(&mut batch, current, Arc::new(rewarded_keys)).unwrap())
@@ -6930,10 +6950,7 @@ impl VirtualStateProcessor {
         })?;
         let token = PruningImportSessionV1 { point, epoch };
         let state = PruningImportSessionStateV1 { epoch, active: Some(token), utxos_started: false, utxos_imported: false };
-        let mut batch = WriteBatch::default();
-        meta.set_import_session(&mut batch, &state).map_err(unavailable)?;
-        meta.set_pruning_utxoset_stable_flag(&mut batch, false).map_err(unavailable)?;
-        self.write_pruning_import_barrier(batch);
+        meta.persist_import_markers(&self.db, Some(&state), Some(false), None).map_err(unavailable)?;
         Ok(token)
     }
 
@@ -6981,11 +6998,8 @@ impl VirtualStateProcessor {
     ) -> PruningImportResult<()> {
         let point = state.active.map(|t| t.point).unwrap_or_default();
         let mut meta = self.pruning_meta_stores.write();
-        let mut batch = WriteBatch::default();
-        meta.set_import_session(&mut batch, state)
-            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, format!("import phase: {e}")))?;
-        self.write_pruning_import_barrier(batch);
-        Ok(())
+        meta.persist_import_markers(&self.db, Some(state), None, None)
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, format!("import phase: {e}")))
     }
 
     pub(crate) fn append_pruning_import_utxos(
@@ -7069,15 +7083,15 @@ impl VirtualStateProcessor {
             self.check_pruning_import_target_v1(&header)?;
         }
         let mut meta = self.pruning_meta_stores.write();
-        let mut batch = WriteBatch::default();
-        if let Some(state) = state {
-            meta.set_import_session(&mut batch, state).expect("staging the UTXO import phase cannot fail");
-        }
-        meta.set_pruning_utxoset_stable_flag(&mut batch, false).expect("staging an incomplete UTXO import cannot fail");
-        self.write_pruning_import_barrier(batch);
+        let point = state.and_then(|s| s.active).map(|t| t.point).unwrap_or_default();
+        meta.persist_import_markers(&self.db, state, Some(false), None)
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, format!("before UTXO clear: {e}")))?;
         #[cfg(any(test, feature = "private-integration-config"))]
         self.pruning_import_crash_checkpoint("utxo-before-clear");
-        meta.utxo_set.clear().expect("clearing an authorized UTXO import cannot fail");
+        if let Err(error) = meta.utxo_set.clear() {
+            meta.invalidate_serving_cache();
+            return Err(PruningImportError::PruningPointImportContextUnavailable(point, format!("UTXO clear: {error}")));
+        }
         #[cfg(any(test, feature = "private-integration-config"))]
         self.pruning_import_crash_checkpoint("utxo-after-clear");
         Ok(())
@@ -7270,11 +7284,8 @@ impl VirtualStateProcessor {
             // Persist incomplete recovery with the position BEFORE a virtual UTXO copy.
             let pruning_point_read = self.pruning_point_store.read();
             require_target(pruning_point_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
-            let mut batch = WriteBatch::default();
-            let mut pruning_meta_write = self.pruning_meta_stores.write();
-            pruning_meta_write.set_utxoset_position(&mut batch, new_pruning_point).unwrap();
-            pruning_meta_write.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
-            self.write_pruning_import_barrier(batch);
+            self.pruning_meta_stores.write().persist_import_markers(&self.db, None, Some(false), Some(new_pruning_point))
+                .map_err(|e| unavailable("staged serving position", e))?;
         }
 
         // Preserve the existing metadata -> virtual copy lock order. Never wait for a
@@ -7416,6 +7427,7 @@ impl VirtualStateProcessor {
             let header=self.headers_store.get_header(point).map_err(|e|unavailable("target header",e))?;
             self.check_pruning_import_target_v1(&header)?;
         }
+        let busy = |what: &str| PruningImportError::PruningPointImportContextUnavailable(point, what.into());
         let mismatch = |what: &str| PruningImportError::PruningPointImportGenerationMismatch(point, what.into());
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().map_err(|e| unavailable("virtual state", e))?;
@@ -7434,18 +7446,18 @@ impl VirtualStateProcessor {
         })?;
         // Use try guards below virtual: a writer may itself need virtual. A busy
         // generation is incomplete, not permission to publish a stale import.
-        let pruning_read = self.pruning_point_store.try_read().ok_or_else(|| mismatch("pruning target is changing; retry"))?;
+        let pruning_read = self.pruning_point_store.try_read().ok_or_else(|| busy("pruning target is changing; retry"))?;
         if pruning_read.pruning_point().map_err(|e| unavailable("pruning-point store", e))? != point {
             return Err(mismatch("established pruning target changed"));
         }
-        let palw_read = self.palw_state_v2_store.try_read().ok_or_else(|| mismatch("PALW sidecar is changing; retry"))?;
+        let palw_read = self.palw_state_v2_store.try_read().ok_or_else(|| busy("PALW sidecar is changing; retry"))?;
         if self.palw_state_params_v2.is_some()
             && palw_read.tip_key().map_err(|e| unavailable("PALW tip", e))?.map(|(at, _)| at) != Some(point)
         {
             return Err(mismatch("PALW tip does not match the import target"));
         }
         let overlay_read =
-            self.pruning_overlay_snapshot_store.try_read().ok_or_else(|| mismatch("overlay sidecar is changing; retry"))?;
+            self.pruning_overlay_snapshot_store.try_read().ok_or_else(|| busy("overlay sidecar is changing; retry"))?;
         if point != self.genesis.hash
             && self.dns_params.is_some()
             && overlay_read.get().optional().map_err(|e| unavailable("overlay snapshot", e))?.map(|row| row.pruning_point)
@@ -7453,7 +7465,7 @@ impl VirtualStateProcessor {
         {
             return Err(mismatch("overlay snapshot does not match the import target"));
         }
-        let heads_read = self.evm_heads_store.try_read().ok_or_else(|| mismatch("EVM heads are changing; retry"))?;
+        let heads_read = self.evm_heads_store.try_read().ok_or_else(|| busy("EVM heads are changing; retry"))?;
         let header = self.headers_store.get_header(point).map_err(|e| unavailable("L1 header", e))?;
         if point != self.genesis.hash && header.daa_score >= self.evm_activation_daa_score {
             let execution = self.evm_header_store.get(point).map_err(|e| unavailable("EVM execution", e))?;
@@ -7464,7 +7476,7 @@ impl VirtualStateProcessor {
             }
             self.evm_state_store.get(point).map_err(|e| unavailable("EVM snapshot", e))?;
         }
-        let mut meta_write = self.pruning_meta_stores.try_write().ok_or_else(|| mismatch("UTXO import is changing; retry"))?;
+        let mut meta_write = self.pruning_meta_stores.try_write().ok_or_else(|| busy("UTXO import is changing; retry"))?;
         if meta_write.utxoset_position().map_err(|e| unavailable("UTXO position", e))? != point {
             return Err(mismatch("UTXO position does not match the import target"));
         }
@@ -7483,8 +7495,8 @@ impl VirtualStateProcessor {
                 return Err(mismatch("GC2 adopted predecessor changed before import completion"));
             }
         }
-        let mut batch = WriteBatch::default();
         let mut session = meta_write.import_session().map_err(|e| unavailable("import session", e))?;
+        let closing = session.active.is_some();
         if let Some(token) = session.active {
             if token.point != point || !session.utxos_started || !session.utxos_imported {
                 return Err(mismatch("session has not finalized this UTXO import"));
@@ -7492,15 +7504,13 @@ impl VirtualStateProcessor {
             session.active = None;
             session.utxos_started = false;
             session.utxos_imported = false;
-            meta_write.set_import_session(&mut batch, &session).map_err(|e| unavailable("closing import session", e))?;
         }
-        meta_write.set_pruning_utxoset_stable_flag(&mut batch, true).map_err(|e| unavailable("stable marker", e))?;
-        // Store writers update caches as they stage the batch. A failed durable
-        // commit is fatal, like the other consensus writes; returning would expose
-        // the cached true marker without its durable completion.
+        // Publish the session and stable bit to readers only after the
+        // synchronous batch, including all preceding sidecar WAL writes.
         #[cfg(any(test, feature = "private-integration-config"))]
         self.pruning_import_crash_checkpoint("import-before-complete");
-        self.write_pruning_import_barrier(batch);
+        meta_write.persist_import_markers(&self.db, closing.then_some(&session), Some(true), None)
+            .map_err(|e| unavailable("durable completion", e))?;
         #[cfg(any(test, feature = "private-integration-config"))]
         self.pruning_import_crash_checkpoint("import-after-complete");
         Ok(())
@@ -7865,9 +7875,10 @@ impl VirtualStateProcessor {
         // genesis. The child is the nearest header this import trusts that stands above the
         // pruning point, and a fence is monotone in DAA, so resolving at the child is the honest
         // reading of "the rule this state was built under".
-        let witness = self
-            .pruning_point_witness_child(pruning_point)
-            .and_then(|child| self.headers_store.get_header(child).ok())
+        let witness_read = |error: StoreError| PruningImportError::PruningPointImportContextUnavailable(
+            pruning_point, format!("local pruning witness: {error}"));
+        let witness = self.pruning_point_witness_child_checked_v1(pruning_point).map_err(witness_read)?
+            .map(|child| self.headers_store.get_header(child)).transpose().map_err(witness_read)?
             .map(|h| (h.palw_state_root, h.daa_score));
         // No child header to check against yet: REFUSE rather than write on trust. An unverifiable
         // carriage is exactly the one an attacker supplies, and the IBD can be retried once the
@@ -7884,7 +7895,7 @@ impl VirtualStateProcessor {
         let point_blue_score = self
             .ghostdag_store
             .get_blue_score(pruning_point)
-            .map_err(|_| PruningImportError::ImportedPalwStateHeaderMissing(pruning_point))?;
+            .map_err(witness_read)?;
         if carriage.safe_frontier_blue_score > point_blue_score {
             return Err(PruningImportError::ImportedPalwStateInvalid(
                 pruning_point,
@@ -7933,6 +7944,11 @@ impl VirtualStateProcessor {
                     kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(resource),
                 )
             }
+            kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(reason) => {
+                PruningImportError::PruningImportRuleError(
+                    kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(reason),
+                )
+            }
             other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
         })?;
         self.validate_minimal_gc2_activation_restore_v1(&state)
@@ -7940,6 +7956,11 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(resource) => {
                 PruningImportError::PruningImportRuleError(
                     kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(resource),
+                )
+            }
+            kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(reason) => {
+                PruningImportError::PruningImportRuleError(
+                    kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(reason),
                 )
             }
             other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
@@ -7965,7 +7986,10 @@ impl VirtualStateProcessor {
             ));
         }
         self.check_pq_restored_state(pruning_point, &state)
-            .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, e.to_string()),
+                _ => PruningImportError::PruningPointImportContextUnavailable(pruning_point, e.to_string()),
+            })?;
         // Install uses the actual typed, authenticated state and its rebuilt
         // indices, never the sender's byte length or local Serve metadata. Keep
         // this operation's demand reserved through the durable WAL barrier.
@@ -8087,41 +8111,39 @@ impl VirtualStateProcessor {
     /// write on trust, which is the same posture they already took when no child header was in
     /// hand: an unverifiable carriage is exactly the one an attacker supplies, and the IBD can be
     /// retried.
-    fn pruning_point_witness_child(&self, pruning_point: BlockHash) -> Option<BlockHash> {
-        let Ok(tip) = self.headers_selected_tip_store.read().get() else {
-            warn!("no header selected tip yet: refusing to pick a pruning-point witness on anything an attacker can grind");
-            return None;
+    fn pruning_point_witness_child_checked_v1(
+        &self, pruning_point: BlockHash,
+    ) -> kaspa_database::prelude::StoreResult<Option<BlockHash>> {
+        use crate::processes::reachability::ReachabilityError;
+        let tip = self.headers_selected_tip_store.read().get()?.hash;
+        // Read the immediate selected successor under a single reachability
+        // lock. No allocation proportional to all side children is needed.
+        let child = match self.reachability_service.try_selected_child(tip, pruning_point) {
+            Ok(child) => child,
+            Err(ReachabilityError::BadQuery) => return Ok(None),
+            Err(ReachabilityError::StoreError(e)) => return Err(e),
+            Err(e) => return Err(StoreError::DataInconsistency(e.to_string())),
         };
-        let children: Vec<BlockHash> = RelationsStoreReader::get_children(&self.relations_service, pruning_point)
-            .map(|c| c.read().iter().copied().collect())
-            .unwrap_or_default();
-        let mut witness = None;
-        for child in children {
-            if self.headers_store.get_header(child).is_err() {
-                continue;
-            }
-            if self.ghostdag_store.get_selected_parent(child).ok() != Some(pruning_point) {
-                continue; // commits a different parent's state — not this one
-            }
-            if self.statuses_store.read().get(child).ok() == Some(StatusDisqualifiedFromChain) {
-                continue; // the local consensus already refused this block; it witnesses nothing
-            }
-            // On the selected chain to the tip. `is_chain_ancestor_of` is inclusive, so a child
-            // that IS the tip qualifies.
-            if !self.reachability_service.try_is_chain_ancestor_of(child, tip.hash).unwrap_or(false) {
-                continue;
-            }
-            match witness {
-                None => witness = Some(child),
-                Some(seen) => {
-                    // Two children of one block cannot both be on one selected chain. If the stores
-                    // ever say otherwise, that is corruption, not a choice to make quietly.
-                    warn!("pruning point {pruning_point} has two selected-chain children ({seen}, {child}); refusing to witness");
-                    return None;
-                }
-            }
+        let header = self.headers_store.get_header(child)?;
+        gc2_history_checked_v1::check_history_header_v1(&header, child)
+            .map_err(|e| StoreError::DataInconsistency(e.to_string()))?;
+        let status = self.statuses_store.read().get(child)?;
+        if !status.is_valid() || status == StatusDisqualifiedFromChain {
+            return Ok(None);
         }
-        witness
+        if !header.direct_parents().contains(&pruning_point)
+            || self.ghostdag_store.get_selected_parent(child)? != pruning_point
+        {
+            return Err(StoreError::DataInconsistency("pruning witness selected parent differs".into()));
+        }
+        if self.headers_selected_tip_store.read().get()?.hash != tip {
+            return Ok(None);
+        }
+        Ok(Some(child))
+    }
+
+    fn pruning_point_witness_child(&self, pruning_point: BlockHash) -> Option<BlockHash> {
+        self.pruning_point_witness_child_checked_v1(pruning_point).ok().flatten()
     }
 
     pub fn import_pruning_point_overlay_snapshot(
@@ -8168,9 +8190,10 @@ impl VirtualStateProcessor {
         // honest child instead costs an attacker a chain that out-works the pruning point forward.
         // Pinned by `the_pruning_point_witness_is_the_selected_chain_child_not_a_side_block`, which
         // fails against the heaviest-child rule with the attacker's planted root demanded.
-        let verified_against = self.pruning_point_witness_child(pruning_point);
+        let verified_against = self.pruning_point_witness_child_checked_v1(pruning_point)
+            .map_err(|e| unavailable("selected witness", e))?;
         if let Some(child) = verified_against {
-            let committed = self.headers_store.get_header(child).map(|h| h.overlay_commitment_root).unwrap_or_default();
+            let committed = self.headers_store.get_header(child).map_err(|e| unavailable("witness header", e))?.overlay_commitment_root;
             if committed != got {
                 return Err(PruningImportError::ImportedOverlayCommitmentMismatch(pruning_point, got, committed));
             }
@@ -8183,7 +8206,7 @@ impl VirtualStateProcessor {
                 "[overlay-import] refusing the pruning-point overlay snapshot for {pruning_point}: no header whose selected parent is \
                  the pruning point is available to verify its commitment {got} against"
             );
-            return Err(PruningImportError::ImportedOverlayCommitmentMismatch(pruning_point, got, Hash64::default()));
+            return Err(PruningImportError::PruningPointImportContextUnavailable(pruning_point, "overlay witness unavailable".into()));
         }
         info!(
             "Importing the overlay snapshot of the pruning point {} ({} bonds, {} window blocks, reserve {})",

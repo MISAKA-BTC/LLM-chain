@@ -1,6 +1,8 @@
 //! Selected award and current POSITION ownership are different observations.
 //! An award is credited to a bond. Only the released wallet row backs new
 //! sell limits. This read never creates an order, transfer or redemption.
+mod metadata;
+
 use super::{market_amounts, read_position};
 use kaspa_consensus_core::{
     Hash64,
@@ -145,7 +147,11 @@ pub async fn read_holdings(
     bond: Option<PalwBondKeyV2>,
     claim: Option<Hash64>,
 ) -> Result<Value, String> {
-    let session = client.read_session();
+    let session = client.begin_observation(&format!("holdings/{model}/{owner}")).ok_or("POSITION observation limit reached")?;
+    let server = client.get_server_info().await.map_err(reason)?;
+    if !server.is_synced || server.network_id != params.net {
+        return Err("POSITION requires a synchronized node on the configured network".into());
+    }
     let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, tip).await?;
     let state = &view.state;
     let block = client.get_block(tip, false).await.map_err(reason)?;
@@ -153,6 +159,7 @@ pub async fn read_holdings(
     if hash(&header) != tip || header.daa_score < view.parent_daa || state.state_root() != view.state_root {
         return Err("different selected POSITION snapshot".into());
     }
+    let display = metadata::read(client, state, params, model, tip, header.daa_score).await;
     let profile = params.palw_tx_profile_at(header.daa_score).map(|p| p.id());
     let mut bond = bond;
     let award = if let Some(c) = claim {
@@ -218,7 +225,18 @@ pub async fn read_holdings(
             return Err("bond POSITION publication changed during review".into());
         }
     }
+    // The optional display is not part of the account. Never carry a cached
+    // icon forward after a missing, expired or different publication.
+    let display = match display {
+        Some(row) if metadata::read(client, state, params, model, tip, header.daa_score).await.as_ref() == Some(&row) => Some(row),
+        _ => None,
+    };
     let current = client.get_palw_acceptance_reads(Default::default()).await.map_err(reason)?;
+    let server = client.get_server_info().await.map_err(reason)?;
+    if !server.is_synced || server.network_id != params.net || server.virtual_daa_score != current.virtual_daa
+        || client.get_sink().await.map_err(reason)?.sink != tip {
+        return Err("POSITION synchronization changed during review".into());
+    }
     if !client.same_read_session(&session) || !current.available || current.sink != tip.to_string() || current.virtual_daa < header.daa_score {
         return Err("POSITION tip changed during account review".into());
     }
@@ -233,7 +251,7 @@ pub async fn read_holdings(
         "committedRoot":view.state_root,"selectedBlock":tip,"selectedDaa":header.daa_score.to_string(),
         "selectedRoot":live.root,"virtualDaa":current.virtual_daa.to_string(),
         "committedMdc24":mdc,"award":award,"nextNonce":live.next_nonce,
-        "committedModelMiningAuthorized":admitted,"committedListing":listing,
+        "modelMetadata":display,"committedModelMiningAuthorized":admitted,"committedListing":listing,
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,
         "committedOpenSellAtoms":reserved.to_string(),"committedTotalForShownAccountsAtoms":total.to_string(),
         "bond":held.map(|(b,n,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,

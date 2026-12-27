@@ -65,7 +65,7 @@ pub fn receive_with_capacity(
     let journal_bytes = manifest.journal.bytes;
     let tile_bytes = manifest.tiles.as_ref().map_or(0, |file| file.bytes);
     let store = StagingArchive::open(root, manifest.clone(), &selection.work)?;
-    let mut receipt = store.receipt(session.clone())?;
+    let mut receipt = store.initial_receipt(session.clone(), &selection.work)?;
     if !receipt.complete {
         check_capacity(remaining_bytes(journal_bytes, tile_bytes, &receipt)?)?;
     }
@@ -129,6 +129,21 @@ pub fn send_with_initial_receipt(
     sign: Signer<'_>,
     initial_receipt: impl FnOnce(&ArchiveReceipt),
 ) -> io::Result<()> {
+    send_with_proof(stream, directory, manifest, chain, provider_key, sign, initial_receipt).map(|_| ())
+}
+
+/// Keep the exact final provider frame for a bounded local audit record.
+/// A successful past upload is never evidence of possession after a restart.
+pub fn send_with_proof(
+    stream: &mut (impl Read + Write),
+    directory: &Path,
+    manifest: &ProviderArchiveV1,
+    chain: Hash64,
+    provider_key: &[u8],
+    sign: Signer<'_>,
+    initial_receipt: impl FnOnce(&ArchiveReceipt),
+) -> io::Result<([u8; 32], Vec<u8>)> {
+    super::super::payload_retirement::require_available(directory, manifest.claim)?;
     let mut initial_receipt = Some(initial_receipt);
     let bytes = serde_json::to_vec(manifest)?;
     if bytes.len() > 4096 {
@@ -141,6 +156,7 @@ pub fn send_with_initial_receipt(
         manifest,
         provider_key,
     )?;
+    super::super::payload_retirement::require_available(directory, manifest.claim)?;
     SignedArchiveMessage::authorize(&session, sign)?.write_frame(stream)?;
     let mut journal = super::super::open(directory, format!("original-{}.jsonl", manifest.claim))?;
     let mut tiles = manifest
@@ -150,11 +166,13 @@ pub fn send_with_initial_receipt(
         .transpose()?;
     let mut expected_receipt = None;
     loop {
-        let receipt = SignedArchiveMessage::read_frame(stream)?.verify_receipt(
+        let signed = SignedArchiveMessage::read_frame(stream)?;
+        let receipt = signed.verify_receipt(
             &session,
             manifest,
             provider_key,
         )?;
+        super::super::payload_retirement::require_available(directory, manifest.claim)?;
         if expected_receipt.is_some_and(|expected| expected != offsets(&receipt)) {
             return Err(invalid("provider receipt skipped or rewound an upload"));
         }
@@ -162,7 +180,9 @@ pub fn send_with_initial_receipt(
             observe(&receipt);
         }
         if receipt.complete {
-            return Ok(());
+            let mut frame = Vec::new();
+            signed.write_frame(&mut frame)?;
+            return Ok((session.nonce, frame));
         }
         let (source, part, offset, total) = if receipt.journal_offset < manifest.journal.bytes {
             (

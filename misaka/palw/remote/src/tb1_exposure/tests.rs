@@ -834,3 +834,25 @@ fn publisher_authenticates_transport_bytes_before_building_the_native_batch() {
     assert!(freeze.prepare_holder_batch(&[packets[0].clone(), changed], &QUALIFIED, limits).is_err());
     assert!(freeze.authenticate_release_packet(&packets[0], &QUALIFIED, 4).is_err());
 }
+
+#[test]
+fn original_tb1_release_survives_restart_and_lost_signature_stops_local_signing() {
+    let dir = tempdir().unwrap();
+    let key = &PUBLIC[0];
+    let q = qualified();
+    let values = shares(0);
+    let row = Tb1HolderRelease { context: original(), holder_slot: 0, shares: &values };
+    Tb1ExposureJournal::provision(dir.path(), ROUND, key, 0).unwrap();
+    let sign = |n| {
+        let mut holder = Tb1ExposureJournal::resume(dir.path(), ROUND, key, 0).unwrap();
+        holder.sign_release(&A, freeze(original()), &q, &row, LIMIT, &KEYS[0], [n; 32])
+    };
+    let first = sign(1).unwrap();
+    assert_eq!(first.as_slice(), sign(2).unwrap().as_slice());
+    let id = binding(ROUND, key).unwrap();
+    let file = dir.path().join(format!("tb1-release-{}.signature", faster_hex::hex_string(&id)));
+    fs::remove_file(&file).unwrap();
+    assert!(sign(3).is_err());
+    assert!(!file.exists());
+    assert!(location(dir.path(), &id).exists());
+}

@@ -665,6 +665,9 @@ pub(crate) struct PalwMarketCarrierSetV1 {
     next_seq: u64,
     /// Where the next sweep starts, as an arrival `seq` ([`Self::next_sweep_window`]).
     sweep_cursor: u64,
+    /// Exclusive arrival bound for a multi-block pass. New arrivals must
+    /// not indefinitely postpone rechecking the oldest locked inputs.
+    sweep_end: Option<u64>,
 }
 
 impl PalwMarketCarrierSetV1 {
@@ -681,25 +684,43 @@ impl PalwMarketCarrierSetV1 {
     pub(crate) fn remove(&mut self, id: &TransactionId) {
         if let Some(seq) = self.seq_of.remove(id) {
             self.by_seq.remove(&seq);
+            if self.by_seq.is_empty() {
+                self.sweep_end = None;
+                self.sweep_cursor = 0;
+            }
         }
     }
 
-    /// **The next `limit` market carriers for the gate sweep at a new block**, in arrival order from
-    /// where the last sweep stopped, wrapping round — [`PalwCarrierIndexV1::next_sweep_window`]'s
-    /// walk, over this set.
+    /// Return up to `limit` distinct live carriers. For a backlog, finish
+    /// the current pass before admitting a moving tail of new arrivals.
+    /// Only the gate sweep is affected, never fee or execution order.
     pub(crate) fn next_sweep_window(&mut self, limit: usize) -> Vec<TransactionId> {
         if self.by_seq.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let window: Vec<(u64, TransactionId)> = self
-            .by_seq
-            .range(self.sweep_cursor..)
-            .chain(self.by_seq.range(..self.sweep_cursor))
-            .take(limit)
-            .map(|(seq, id)| (*seq, *id))
-            .collect();
-        self.sweep_cursor = window.last().map_or(0, |(seq, _)| seq + 1);
-        window.into_iter().map(|(_, id)| id).collect()
+        let count = limit.min(self.by_seq.len());
+        let start = self.sweep_cursor;
+        let backlog = count < self.by_seq.len();
+        let end = if backlog { self.sweep_end.unwrap_or(self.next_seq) } else { self.next_seq };
+        let mut window = Vec::with_capacity(count);
+        let mut cursor = start;
+        for (&seq, &id) in self.by_seq.range(start..end).take(count) {
+            window.push(id);
+            cursor = seq + 1;
+        }
+        let wrap = window.len() < count;
+        if wrap {
+            // Skip the interval already visited in this call, including
+            // holes from removals. A reinserted ID has a fresh sequence.
+            let rest = self.by_seq.range(..start).chain(self.by_seq.range(end..));
+            for (&seq, &id) in rest.take(count - window.len()) {
+                window.push(id);
+                cursor = seq + 1;
+            }
+        }
+        self.sweep_cursor = cursor;
+        self.sweep_end = backlog.then_some(if wrap { self.next_seq } else { end });
+        window
     }
 
     #[cfg(test)]
@@ -799,6 +820,44 @@ mod tests {
             set.remove(&id(n));
         }
         assert!(set.len() == 0 && !set.contains(&id(2)) && set.next_sweep_window(4).is_empty());
+    }
+
+    #[test]
+    fn market_sweep_returns_to_old_inputs_even_with_a_full_new_tail_every_block() {
+        let mut set = PalwMarketCarrierSetV1::default();
+        for n in 1..=4 {
+            set.insert(id(n));
+        }
+        assert_eq!(set.next_sweep_window(2), [id(1), id(2)]);
+        set.insert(id(5));
+        set.insert(id(6));
+        assert_eq!(set.next_sweep_window(2), [id(3), id(4)]);
+        set.remove(&id(3));
+        set.remove(&id(4));
+        set.insert(id(7));
+        set.insert(id(8));
+        assert!(set.next_sweep_window(0).is_empty());
+        assert_eq!(set.next_sweep_window(2), [id(1), id(2)]);
+        set.insert(id(9));
+        set.insert(id(10));
+        assert_eq!(set.next_sweep_window(2), [id(5), id(6)]);
+        assert_eq!(set.next_sweep_window(2), [id(7), id(8)]);
+    }
+
+    #[test]
+    fn market_sweep_skips_removed_slots_and_never_repeats_an_id_across_a_partial_wrap() {
+        let mut set = PalwMarketCarrierSetV1::default();
+        for n in 1..=5 {
+            set.insert(id(n));
+        }
+        assert_eq!(set.next_sweep_window(2), [id(1), id(2)]);
+        set.remove(&id(1));
+        set.remove(&id(3));
+        set.insert(id(4));
+        set.insert(id(6));
+        assert_eq!(set.next_sweep_window(3), [id(5), id(2), id(4)]);
+        assert_eq!(set.next_sweep_window(usize::MAX), [id(6), id(2), id(5), id(4)]);
+        assert_eq!(set.ids(), [id(2), id(5), id(4), id(6)]);
     }
 
     /// The index follows the pool exactly: bytes and count come back to zero, and a lane key rides

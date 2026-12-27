@@ -28,6 +28,7 @@ pub(crate) struct PendingTransactionInner {
     pub(crate) addresses: Vec<Address>,
     /// Whether the transaction has been committed to the mempool via RPC
     pub(crate) is_submitted: AtomicBool,
+    signing_intent: std::sync::OnceLock<crate::utxo::payments::SigningIntent>,
     /// Payment value of the transaction (transaction destination amount)
     pub(crate) payment_value: Option<u64>,
     /// The index (position) of the change output in the transaction
@@ -106,6 +107,7 @@ impl PendingTransaction {
                 utxo_entries,
                 addresses,
                 is_submitted: AtomicBool::new(false),
+                signing_intent: std::sync::OnceLock::new(),
                 payment_value,
                 change_output_index,
                 change_output_value,
@@ -210,6 +212,9 @@ impl PendingTransaction {
     }
 
     fn check_context_palw_inputs(&self) -> Result<()> {
+        if self.inner.signing_intent.get().is_some() {
+            return Err(Error::custom("signed original already stored"));
+        }
         if let Some(context) = self.source_utxo_context() {
             if !context.network_matches_processor() {
                 return Err(Error::UtxoContextNetworkMismatch);
@@ -260,6 +265,63 @@ impl PendingTransaction {
         Ok(())
     }
 
+    /// Persist a single-use signing intent before invoking the account signer.
+    /// Keep synchronous and partial/offline signing APIs separate.
+    pub async fn try_sign_checked(&self, rpc: &Arc<DynRpcApi>) -> Result<()> {
+        let signer = self.generator().signer().as_ref().ok_or_else(|| Error::custom("no signer in tx generator"))?;
+        self.sign_online(rpc, || Ok(()), |tx| signer.try_sign(tx, self.addresses())).await
+    }
+
+    pub(crate) async fn sign_online(
+        &self,
+        rpc: &Arc<DynRpcApi>,
+        ensure_current: impl Fn() -> Result<()>,
+        sign: impl FnOnce(SignableTransaction) -> Result<SignableTransaction>,
+    ) -> Result<()> {
+        use crate::utxo::{palw_locks::requires_palw_locks, payments};
+        let session = payments::session_guard(rpc);
+        self.check_inputs_for_rpc(rpc).await?;
+        let network = self.generator().network_id();
+        let original = self.signable_transaction();
+        if self.inner.is_submitted.load(Ordering::SeqCst) || self.inner.signing_intent.get().is_some() {
+            return Err(Error::custom("payment already submitted or reserved"));
+        }
+        ensure_current()?;
+        session()?;
+        if !requires_palw_locks(network) {
+            return self.install_signatures(&original.tx, sign(original.clone())?);
+        }
+        // Drop also runs if the future is cancelled during a durable write.
+        struct Refresh<'a>(Option<&'a UtxoContext>);
+        impl Drop for Refresh<'_> {
+            fn drop(&mut self) {
+                if let Some(context) = self.0 {
+                    context.processor().payment_reservations_changed();
+                }
+            }
+        }
+        let _refresh = Refresh(self.source_utxo_context().as_ref());
+        let intent = payments::SigningIntent::reserve(network, &original, self.fees(), rpc).await?;
+        ensure_current()?;
+        session()?;
+        intent.check(rpc)?;
+        if self.transaction() != original.tx || self.inner.is_submitted.load(Ordering::SeqCst)
+            || self.source_utxo_context().as_ref().is_some_and(|ctx| {
+                !ctx.network_matches_processor()
+                    || self.generator().source_utxo_generation() != Some(ctx.processor().utxo_observation_generation())
+                    || !ctx.processor().try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc))
+            })
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let signed = sign(original.clone())?;
+        intent.seal(signed.tx.clone()).await?;
+        self.inner.signing_intent.set(intent).map_err(|_| Error::StaleUtxoObservation)?;
+        self.install_signatures(&original.tx, signed)?;
+        ensure_current()?;
+        session()
+    }
+
     /// Submit the transaction on the supplied rpc.
     pub async fn try_submit(&self, rpc: &Arc<DynRpcApi>) -> Result<RpcTransactionId> {
         self.try_submit_guarded(rpc, || Ok(())).await
@@ -277,7 +339,14 @@ impl PendingTransaction {
         let network = self.generator().network_id();
         let journaled = requires_palw_locks(network);
         let session = payments::session_guard(rpc);
-        self.check_inputs_for_rpc(rpc).await?;
+        let intent = self.inner.signing_intent.get();
+        if let Some(intent) = intent {
+            // Our input hold is already in the local balance. Verify it by
+            // exact signed bytes below and refresh remote locks at dispatch.
+            intent.check(rpc)?;
+        } else {
+            self.check_inputs_for_rpc(rpc).await?;
+        }
         let signed = self.transaction();
         if signed.id() != self.id() || !signed.id_is_current() {
             return Err(Error::Custom("signed payment id changed before submission".into()));
@@ -286,9 +355,14 @@ impl PendingTransaction {
         let context = self.source_utxo_context().as_ref();
         ensure_current()?;
         session()?;
-        if journaled {
-            payments::prepare(network, signed.clone(), rpc).await?;
-        }
+        let publication = if let Some(intent) = intent {
+            intent.claim(&signed, rpc).await?;
+            None
+        } else if journaled {
+            Some(payments::prepare(network, signed.clone(), rpc).await?)
+        } else {
+            None
+        };
         // Only one writer may dispatch. A cancellation from here on leaves
         // a durable, ambiguous reservation, never a newly signable input.
         let _lock = match context {
@@ -304,12 +378,14 @@ impl PendingTransaction {
                     return Err(Error::StaleUtxoObservation);
                 }
                 view.check(signed.inputs.iter().map(|input| input.previous_outpoint))?;
+                if let Some(intent) = intent {
+                    intent.check_publication().await?;
+                } else if let Some(publication) = &publication {
+                    publication.recheck(rpc.as_ref()).await?;
+                }
             }
             ensure_current()?;
             session()?;
-            if self.transaction() != signed {
-                return Err(Error::custom("signed payment changed before dispatch"));
-            }
             if let Some(ctx) = context {
                 let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
                 if !ctx.network_matches_processor()
@@ -317,12 +393,12 @@ impl PendingTransaction {
                 {
                     return Err(Error::StaleUtxoObservation);
                 }
-                self.mark_submitted()?;
+                self.mark_submitted(&signed)?;
                 ctx.register_outgoing_transaction(self, generation).map(Some).inspect_err(|_| {
                     self.inner.is_submitted.store(false, Ordering::SeqCst);
                 })
             } else {
-                self.mark_submitted()?;
+                self.mark_submitted(&signed)?;
                 Ok(None)
             }
         }.await;
@@ -330,14 +406,45 @@ impl PendingTransaction {
             Ok(submission) => submission,
             Err(error) => {
                 // No call to submit_transaction has occurred.
-                if journaled { payments::finish(network, self.id(), true).await?; }
+                if journaled {
+                    let retained = payments::unsent(network, self.id()).await;
+                    if let Some(ctx) = context { ctx.processor().payment_reservations_changed(); }
+                    retained?;
+                }
                 return Err(error);
             }
         };
         let result = rpc.submit_transaction(rpc_transaction, false).await
             .and_then(|actual| kaspa_rpc_core::payment_locks::payment_receipt(self.id(), actual))
             .map_err(Error::from);
-        let result = if journaled { session().and(result) } else { result };
+        // An obsolete rejection cannot release an input. Keep the durable
+        // dispatch ambiguous if the same peer re-imported at the same tip.
+        let result = if journaled {
+            let valid = async {
+                session()?;
+                ensure_current()?;
+                if let Some(intent) = intent {
+                    intent.check_publication().await?;
+                    intent.check(rpc)?;
+                } else if let Some(publication) = &publication {
+                    publication.recheck(rpc.as_ref()).await?;
+                } else {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                if let Some(ctx) = context {
+                    let processor = ctx.processor();
+                    if !ctx.network_matches_processor()
+                        || !processor.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, rpc))
+                        || self.generator().source_utxo_generation() != Some(processor.utxo_observation_generation())
+                    {
+                        return Err(Error::StaleUtxoObservation);
+                    }
+                }
+                ensure_current()?;
+                session()
+            }.await;
+            valid.and(result)
+        } else { result };
         if journaled {
             let rejected = matches!(&result, Err(Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(id, _))) if *id == self.id());
             if (result.is_ok() || rejected)
@@ -347,13 +454,21 @@ impl PendingTransaction {
                 log_warn!("Payment {} requires receipt reconciliation: {error}", self.id());
             }
         }
-        match (context, submission) {
+        let result = match (context, submission) {
             (Some(ctx), Some(submission)) => ctx.finish_outgoing_transaction(submission, result).await,
             _ => result,
+        };
+        if journaled && let Some(ctx) = context {
+            ctx.processor().payment_reservations_changed();
         }
+        result
     }
 
-    fn mark_submitted(&self) -> Result<()> {
+    fn mark_submitted(&self, original: &Transaction) -> Result<()> {
+        let current = self.inner.signable_tx.lock()?;
+        if &current.tx != original {
+            return Err(Error::custom("signed payment changed before dispatch"));
+        }
         if self.inner.is_submitted.swap(true, Ordering::SeqCst) {
             return Err(Error::custom("transaction already submitted"));
         }
@@ -368,9 +483,9 @@ impl PendingTransaction {
     pub fn try_sign(&self) -> Result<()> {
         self.check_context_palw_inputs()?;
         let signer = self.inner.generator.signer().as_ref().expect("no signer in tx generator");
-        let signed_tx = signer.try_sign(self.inner.signable_tx.lock()?.clone(), self.addresses())?;
-        *self.inner.signable_tx.lock().unwrap() = signed_tx;
-        Ok(())
+        let original = self.inner.signable_tx.lock()?.clone();
+        let signed = signer.try_sign(original.clone(), self.addresses())?;
+        self.install_signatures(&original.tx, signed)
     }
 
     #[cfg(feature = "legacy-secp256k1")]
@@ -382,12 +497,22 @@ impl PendingTransaction {
         Ok(sign_input(&verifiable_tx, input_index, private_key, hash_type))
     }
 
+    fn install_signatures(&self, original: &Transaction, signed: SignableTransaction) -> Result<()> {
+        let mut current = self.inner.signable_tx.lock()?;
+        if self.inner.is_submitted.load(Ordering::SeqCst) || &current.tx != original {
+            return Err(Error::custom("payment already submitted or concurrently modified"));
+        }
+        *current = signed;
+        Ok(())
+    }
+
     pub fn fill_input(&self, input_index: usize, signature_script: Vec<u8>) -> Result<()> {
         self.check_context_palw_inputs()?;
-        let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
-        mutable_tx.tx.inputs[input_index].signature_script = signature_script;
-        *self.inner.signable_tx.lock().unwrap() = mutable_tx;
-
+        let mut current = self.inner.signable_tx.lock()?;
+        if self.inner.is_submitted.load(Ordering::SeqCst) {
+            return Err(Error::custom("transaction already submitted"));
+        }
+        current.tx.inputs.get_mut(input_index).ok_or_else(|| Error::custom("invalid input index"))?.signature_script = signature_script;
         Ok(())
     }
 
@@ -395,6 +520,7 @@ impl PendingTransaction {
     pub fn sign_input(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<()> {
         self.check_context_palw_inputs()?;
         let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
+        let original = mutable_tx.tx.clone();
 
         let signature_script = {
             let verifiable_tx = &mutable_tx.as_verifiable();
@@ -402,15 +528,14 @@ impl PendingTransaction {
         };
 
         mutable_tx.tx.inputs[input_index].signature_script = signature_script;
-        *self.inner.signable_tx.lock().unwrap() = mutable_tx;
-
-        Ok(())
+        self.install_signatures(&original, mutable_tx)
     }
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn try_sign_with_keys(&self, privkeys: &[[u8; 32]], check_fully_signed: Option<bool>) -> Result<()> {
         self.check_context_palw_inputs()?;
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
+        let original = mutable_tx.tx.clone();
         let signed = sign_with_multiple_v2(mutable_tx, privkeys);
 
         let signed_tx = match signed {
@@ -424,8 +549,7 @@ impl PendingTransaction {
             }
         };
 
-        *self.inner.signable_tx.lock().unwrap() = signed_tx;
-        Ok(())
+        self.install_signatures(&original, signed_tx)
     }
 
     /*

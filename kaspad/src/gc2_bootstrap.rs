@@ -95,14 +95,18 @@ fn check_inventory_version(version:u16, post:Option<bool>, export:bool, activate
 // This list is not a trust anchor. It can only veto deletion or reuse.
 static AUDIT_PATHS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
 
+mod custody;
+
 pub(crate) fn validate_custody_paths(
     params: &Params, args: &crate::args::Args, db: &Path, network: &Path, standby: Option<&Path>, transfer: Option<[PathBuf; 3]>,
 ) -> io::Result<()> {
-    if params.isolated_gc2_profile().is_none() {
-        return Ok(());
-    }
+    // A reset, resync or schema upgrade can remove a journal even on a
+    // network without a bootstrap activation or a pinned generation.
     let mut paths = AUDIT_PATHS.get().cloned().unwrap_or_default();
-    paths.push(network.join("palw-panel"));
+    paths.extend(["palw-panel", "palw-retention", "palw-redemptions"].map(|dir| network.join(dir)));
+    let (providers, _, _) = misaka_palw_remote::transport::split_verifier_evidence_sources_v1(
+        args.palw_evidence_provider_dir.as_deref().unwrap_or(""));
+    paths.extend(providers);
     paths.extend(standby.map(Path::to_owned));
     paths.extend(transfer.into_iter().flatten());
     paths.extend([
@@ -110,13 +114,24 @@ pub(crate) fn validate_custody_paths(
         args.palw_tb1_holder_dir.as_deref(),
         args.palw_tb1_enroll_dir.as_deref(),
         args.palw_court_worker_dir.as_deref(),
-        args.palw_evidence_provider_dir.as_deref(),
+        args.palw_kernel_export_dir.as_deref(),
+        args.palw_kernel_relay_dir.as_deref(),
         args.palw_redemption_auth_dir.as_deref(),
         args.palw_canonical_capture_dir.as_deref(),
         args.palw_host_ledger_dir.as_deref(),
         #[cfg(feature = "private-integration-config")]
         args.private_extra_tb1_holder_dir.as_deref(),
     ].into_iter().flatten().map(PathBuf::from));
+    for root in [
+        args.palw_tb1_holder_dir.as_deref(),
+        #[cfg(feature = "private-integration-config")]
+        args.private_extra_tb1_holder_dir.as_deref(),
+    ].into_iter().flatten() {
+        custody::worker_paths(Path::new(root), &mut paths)?;
+    }
+    if let Some(wal) = args.rocksdb_wal_dir.as_deref() {
+        gc2_bootstrap::recovery::check_managed_paths(params, Path::new(wal), &paths)?;
+    }
     gc2_bootstrap::recovery::check_managed_paths(params, db, &paths)?;
     gc2_bootstrap::recovery::check_managed_paths(params, &network.join(kaspa_utils::storage_budget::STORAGE_TMP_DIR), &paths)
 }

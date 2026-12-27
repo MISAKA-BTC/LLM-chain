@@ -4,7 +4,6 @@ use crate::tb1_exposure::vss_link::{BootstrapVssLink, Phase};
 use kaspa_consensus_core::palw_tb1::{
     qualification::{Tb1Ready, Tb1Roster},
     ready_carrier::encode_ready,
-    signatures::{READY_CONTEXT, ready_message},
     vss_holder::VssHolder,
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey};
@@ -40,6 +39,7 @@ impl BootstrapReleaseDuty {
             return Err(invalid("TB1 Ready outbox cut differs from selected VSS end"));
         }
         self.journal.recover_ready_share(&row, storage)?;
+        self.journal.pin_ready(&row)?;
         if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
             return Err(Tb1CustodyError::ViewChanged { tip }.into());
         }
@@ -143,12 +143,60 @@ impl Tb1ExposureJournal {
         let Some(ready) = self.retain_vss_ready(native, &holder, round, end, plan, exchange, storage)? else {
             return Ok(None);
         };
-        let msg = ready_message(&ready, params.max_block_mass as usize).ok_or_else(|| invalid("invalid TB1 Ready message"))?;
+        if kaspa_consensus_core::palw_tb1::ready_carrier::READY_MESSAGE_BYTES > params.max_block_mass as usize {
+            return Err(invalid("invalid TB1 Ready message"));
+        }
         let mut entropy = [0; 32];
         SystemRandom::new().fill(&mut entropy).map_err(|_| io::Error::other("TB1 Ready entropy unavailable"))?;
-        let sig = ml_dsa_87::sign(&key.signing_key, &msg, READY_CONTEXT, entropy).map_err(|_| invalid("TB1 Ready signing failed"))?;
+        let sig = self.sign_ready_once(&ready, key, entropy)?;
         let packet =
             encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready }).ok_or_else(|| invalid("invalid TB1 Ready carrier"))?;
         Ok(Some(packet))
+    }
+}
+
+impl BootstrapReleaseDuty {
+    /// Read an older outbox before any new signing. Recover only the actual
+    /// signatures matching the independent private share/exposure records.
+    /// This does not mark the duty selected, sent or eligible for payment.
+    pub fn recover_originals(&mut self, outbox: &ReleaseOutbox, storage: &[u8; 32], limit: usize) -> io::Result<()> {
+        use crate::tb1_exposure::{signed_original, successor_dealer::common::retain_once};
+        use kaspa_consensus_core::palw_tb1::{
+            ready_carrier, release_batch_carrier::decode_release_batch, signatures::{RELEASE_CONTEXT, release_message}
+        };
+        use sha3::{Digest,Sha3_512};
+        let id = self.round.id();
+        let journal = &mut self.journal;
+        for dealer in 0..self.ready_ends.len() as u32 {
+            let packet = match outbox.read_ready(&id,journal.slot,dealer,ready_carrier::READY_PACKET_BYTES) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind()==io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let row = ready_carrier::verify_ready_packet(&packet,&id,journal.slot,dealer,&journal.key)
+                .ok_or_else(||invalid("invalid retained bootstrap Ready"))?;
+            journal.recover_ready_share(&row,storage)?;
+            journal.pin_ready(&row)?;
+        }
+        let packet = match outbox.read(&id,journal.slot,limit) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind()==io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let body = journal.read_record()?.ok_or_else(||invalid("original release lacks its exposure reservation"))?;
+        let rows=decode_release_batch(&packet,1,limit).map_err(|_|invalid("invalid bootstrap release packet"))?;
+        let signed=rows.first().ok_or_else(||invalid("empty release packet"))?.view();
+        let message=release_message(&signed.row,limit).ok_or_else(||invalid("invalid retained release"))?;
+        if signed.row.context.round_ref != id || signed.row.holder_slot != journal.slot as usize
+            || body[64..128]!=signed.row.context.qual_root || body[128..192]!=signed.row.context.freeze_id
+            || &body[192..256]!=Sha3_512::digest(&message).as_slice() {
+            return Err(invalid("bootstrap release differs from original custody"));
+        }
+        ml_dsa_87::portable::verify(&journal.key,&message,RELEASE_CONTEXT,signed.signature)
+            .map_err(|_|invalid("invalid original bootstrap release signature"))?;
+        let dir=journal.path.parent().ok_or_else(||invalid("missing bootstrap custody directory"))?;
+        let name=format!("tb1-release-{}",faster_hex::hex_string(&journal.id));
+        signed_original::pin(dir,&name,&message,signed.signature.as_slice())?;
+        retain_once(dir,&format!("{name}.signature"),signed.signature.as_slice())
     }
 }

@@ -1,11 +1,14 @@
 //! Detached, exact-point historical reads. No producer/template/sink memo is
 //! read, evicted or populated. Local capture metadata never contributes work.
 mod recovery;
+mod resume;
+pub(super) use resume::HistoricalReplaysV1;
 use super::*;
 use crate::{
     consensus::reader_store_io_error,
+    model::stores::gc2_bootstrap::recovery::availability::{self, Wait},
     model::stores::palw_state_v2::DbPalwStateV2Store,
-    processes::palw_state_walk::{PalwStateWalkError, walk_chain_path_retained_v1},
+    processes::palw_state_walk::PalwStateWalkError,
 };
 use kaspa_consensus_core::{
     palw_gc2::header::Gc2AcceptedLink,
@@ -19,6 +22,20 @@ fn pending(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
 }
 fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
     Error::new(ErrorKind::InvalidData, why)
+}
+
+/// An alternate local anchor may avoid an unavailable intermediate row.
+/// Capacity refusals and changed captures never carry this marker.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct MissingHistory(&'static str);
+
+#[derive(Debug, thiserror::Error)]
+#[error("historical import/pruning generation changed or incomplete")]
+pub(super) struct HistoryGenerationChanged;
+
+pub(super) fn missing_history_v1(why: &'static str) -> Error {
+    pending(MissingHistory(why))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +106,8 @@ pub(super) fn retained_inner_root_v1(
 }
 
 pub(super) fn walk_error(error: PalwStateWalkError) -> Error {
-    if error.native_capacity_v1().is_some() || error.native_context_v1().is_some() {
+    if let Some(capacity) = error.native_capacity_v1() { return availability::native(capacity); }
+    if error.native_context_v1().is_some() {
         // Native context absence is not evidence that the persisted transition
         // is wrong. Keep its original error as the source of a retry.
         return pending(error);
@@ -119,20 +137,20 @@ impl VirtualStateProcessor {
 
     pub(super) fn check_palw_historical_capture_v1(&self, view: &PalwHistoricalViewV1) -> io::Result<()> {
         if self.palw_historical_view_capture_v1()? != *view {
-            return Err(pending("historical import/pruning generation changed"));
+            return Err(pending(HistoryGenerationChanged));
         }
         Ok(())
     }
 
     pub(super) fn palw_historical_view_checked_v1(&self) -> io::Result<PalwHistoricalViewV1> {
         let view = self.palw_historical_view_capture_v1()?;
-        if !view.stable || view.active.is_some() { return Err(pending("historical import view is incomplete")); }
+        if !view.stable || view.active.is_some() { return Err(pending(HistoryGenerationChanged)); }
         Ok(view)
     }
 
     pub(super) fn check_palw_historical_view_v1(&self, view: &PalwHistoricalViewV1) -> io::Result<()> {
         if self.palw_historical_view_checked_v1()? != *view {
-            return Err(pending("historical import/pruning generation changed"));
+            return Err(pending(HistoryGenerationChanged));
         }
         Ok(())
     }
@@ -195,44 +213,36 @@ impl VirtualStateProcessor {
             .ok_or_else(|| pending("historical native store is changing"))?.clone();
         // Clone the handle only. No global read guard or producer memo is
         // held through decode/replay; each allocation keeps its native owner.
-        let start = detached.load_tip_cached(params).map_err(reader_store_io_error)?;
-        let state = match start {
-            Some((tip, state)) => {
-                if key.tip != Some((tip, state.state_root())) {
-                    return Err(pending("historical materialized tip changed while loading"));
-                }
-                if tip == key.target {
-                    state
-                } else if restore {
-                    let working = state.try_clone_v1().map_err(|error|pending(error.to_string()))?;
-                    let result = self.replay_archived_state_v1(&detached, key, tip, working);
-                    Arc::new(match result {
-                        Ok(state) => state,
-                        Err(err) if matches!(err.get_ref().and_then(|e|e.downcast_ref::<PalwStateWalkError>()),
-                            Some(PalwStateWalkError::MissingDelta(_) | PalwStateWalkError::NoAnchor)) =>
-                            self.palw_historical_from_pruning_v1(&detached, key, true)?,
-                        Err(err) => return Err(err),
-                    })
-                } else {
-                    let path = self.gc2_chain_path_checked_v1(tip, key.target, false)?;
-                    let working = state.try_clone_v1().map_err(|error| pending(error.to_string()))?;
-                    Arc::new(match walk_chain_path_retained_v1(&detached, params, working, &path.removed, &path.added) {
-                        Ok(state) => state,
-                        Err(PalwStateWalkError::MissingDelta(_)) | Err(PalwStateWalkError::NoAnchor) =>
-                            self.palw_historical_from_pruning_v1(&detached, key, restore)?,
-                        Err(error) => return Err(walk_error(error)),
-                    })
-                }
+        let state = if !restore {
+            self.palw_historical_slice_v1(&detached, key)?
+        } else if let Some((tip, state)) = detached.load_tip_cached(params).map_err(reader_store_io_error)? {
+            if key.tip != Some((tip, state.state_root())) {
+                return Err(pending("historical materialized tip changed while loading"));
             }
-            None => Arc::new(self.palw_historical_from_pruning_v1(&detached, key, restore)?),
+            if tip == key.target {
+                state
+            } else {
+                let working = state.try_clone_v1().map_err(availability::native)?;
+                Arc::new(match self.replay_archived_state_v1(&detached, key, tip, working) {
+                    Ok(state) => state,
+                    Err(err) if matches!(err.get_ref().and_then(|e| e.downcast_ref::<PalwStateWalkError>()),
+                        Some(PalwStateWalkError::MissingDelta(_) | PalwStateWalkError::NoAnchor)) =>
+                        self.replay_archive_from_pruning_v1(&detached, key)?,
+                    Err(err) => return Err(err),
+                })
+            }
+        } else {
+            Arc::new(self.replay_archive_from_pruning_v1(&detached, key)?)
         };
         if state.last_point().map(|point| point.block) != Some(key.target)
             && !(key.target == self.genesis.hash && state.last_point().is_none())
         {
             return Err(invalid("historical restored state point differs from request"));
         }
-        state.check_gc2_configured_state(&self.native_redemption_params_v33)
-            .map_err(invalid)?;
+        state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|err| match err.kind() {
+            ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::OutOfMemory => err,
+            _ => invalid(err),
+        })?;
         if restore {
             self.restore_minimal_gc2_activation_history_v1(&state)?;
         } else {
@@ -255,8 +265,8 @@ impl VirtualStateProcessor {
         Ok(PalwHistoricalStateV1 { key, state, committed_root })
     }
 
-    fn palw_historical_from_pruning_v1(
-        &self, detached: &DbPalwStateV2Store, key: HistoricalStateKeyV1, restore: bool,
+    fn replay_archive_from_pruning_v1(
+        &self, detached: &DbPalwStateV2Store, key: HistoricalStateKeyV1,
     ) -> io::Result<NativeChainStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
         let (at, state) = detached.load_pruning_snapshot_retained_v1(params).map_err(reader_store_io_error)?
@@ -265,9 +275,7 @@ impl VirtualStateProcessor {
             return Err(pending("historical pruning snapshot identity changed while loading"));
         }
         if at == key.target { return Ok(state); }
-        if restore { return self.replay_archived_state_v1(detached, key, at, state); }
-        let path = self.gc2_chain_path_checked_v1(at, key.target, false)?;
-        walk_chain_path_retained_v1(detached, params, state, &path.removed, &path.added).map_err(walk_error)
+        self.replay_archived_state_v1(detached, key, at, state)
     }
 
     /// The accepted child owns the parent's wrapped header commitment. Keeping

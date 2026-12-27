@@ -433,7 +433,7 @@ fn certified_collector_skips_an_incomplete_successor_without_rebinding() {
     worker.reserve(&pending, 5).unwrap();
     for seat in 0..4 {
         // Presence only makes the collector selectable, never fundable.
-        std::fs::write(dir.path().join(worker.peer_name(active.lease.id(), seat)), []).unwrap();
+        std::fs::write(dir.path().join(worker.peer_record(active.lease.id(), seat).name), []).unwrap();
     }
     assert!(!worker.certified_intent_ready(Request::Collect, &pending).unwrap());
     assert!(worker.certified_intent_ready(Request::Collect, &active).unwrap());
@@ -551,7 +551,7 @@ fn resumed_complete_successor_yields_exchange_to_active_without_releasing_its_in
     for seat in 0..4 {
         assert!(reopened.certified_intent_ready(poll, &pending).unwrap());
         // Availability hints only. Empty content cannot provide signatures.
-        std::fs::write(dir.path().join(reopened.peer_name(pending.lease.id(), seat)), []).unwrap();
+        std::fs::write(dir.path().join(reopened.peer_record(pending.lease.id(), seat).name), []).unwrap();
     }
     assert!(!reopened.certified_intent_ready(poll, &pending).unwrap());
     assert!(reopened.certified_intent_ready(Request::Collect, &pending).unwrap());
@@ -560,4 +560,65 @@ fn resumed_complete_successor_yields_exchange_to_active_without_releasing_its_in
     assert_eq!(reopened.reserve(&pending, 19).unwrap(), 1);
     assert!(reopened.reserve(&pending, 20).is_err());
     assert_eq!(reopened.attempts, original.attempts);
+}
+
+#[test]
+fn compact_records_keep_all_seats_and_retry_debits_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    policy.maximum_exchange_attempts_per_peer = 1;
+    let mut worker = source(dir.path(), policy.clone());
+    let lease = attempt(&policy, 5).lease.id();
+    let other = attempt(&policy, 6).lease.id();
+    for seat in 0..4 {
+        let peer = worker.peer_record(lease, seat);
+        assert!(peer.name.len() <= 255);
+        assert!(!peer.present(dir.path()).unwrap());
+        peer.retain(dir.path(), &[seat]).unwrap();
+        assert_eq!(peer.read(dir.path(), MAX_CONSENT).unwrap(), Some(vec![seat]));
+        assert!(!worker.peer_record(other, seat).present(dir.path()).unwrap());
+        assert!(peer.retain(dir.path(), &[seat + 1]).is_err());
+    }
+    assert!(worker.send_record(lease, 3, u16::MAX).name.len() <= 255);
+    assert!(worker.reserve_exchange(lease, 3, b"original").unwrap());
+    let resumed = source(dir.path(), policy);
+    assert!(!resumed.reserve_exchange(lease, 3, b"original").unwrap());
+    assert!(resumed.reserve_exchange(lease, 3, b"changed").is_err());
+    assert!(resumed.reserve_exchange(other, 3, b"other").unwrap());
+    assert!(resumed.reserve_exchange(lease, 2, b"original").unwrap());
+    worker.id = Hash64::from_u64_word(111);
+    assert!(!worker.peer_record(lease, 0).present(dir.path()).unwrap());
+}
+
+#[test]
+fn certified_idle_exchange_skips_only_its_own_history_before_drafting() {
+    use certified::Request;
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = terms();
+    policy.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+    let mut worker = source(dir.path(), policy.clone());
+    let saved = attempt(&policy, 5);
+    worker.reserve(&saved, 5).unwrap();
+    let lease = &saved.lease;
+    let target = (5, lease.source_anchor, lease.role_assignment, lease.role_epoch, 0, Some(policy.initial_authority));
+    let poll = Request::Poll { fresh: false };
+    let unavailable = || Err::<Option<(Attempt, ())>, _>(io::Error::from(io::ErrorKind::WouldBlock));
+    assert!(worker.eligible_draft(Request::Collect, target, unavailable).unwrap().is_none());
+    assert!(worker.eligible_draft(poll, target, unavailable).is_err());
+    for seat in 0..4 {
+        worker.peer_record(lease.id(), seat).retain(dir.path(), &[seat]).unwrap();
+    }
+    assert!(worker.eligible_draft(poll, target, unavailable).unwrap().is_none());
+    assert!(worker.eligible_draft(Request::Collect, target, unavailable).is_err());
+    let reply = Request::Reply { assignment: lease.role_assignment, fresh: false };
+    assert!(worker.eligible_draft(reply, target, unavailable).is_err());
+    let mut other = target;
+    other.1 = Hash64::from_u64_word(71);
+    assert!(worker.eligible_draft(poll, other, unavailable).is_err());
+    let mut changed = saved.clone();
+    changed.lease.first_sequence += 1;
+    changed.lease.seal_intents();
+    assert!(worker.eligible_draft(Request::Collect, target, || Ok(Some((changed, ())))).is_err());
+    assert_eq!(worker.attempts, [saved]);
 }

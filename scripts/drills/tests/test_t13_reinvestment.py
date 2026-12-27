@@ -6,6 +6,9 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -200,6 +203,119 @@ class FollowTests(WorkerFixture):
         self.reservation.write_bytes(bytes((16 << 10)+1))
         with self.assertRaisesRegex(audit.resident.Refusal, "exceeds its bound"):
             self.follow()
+
+    def test_multi_input_and_group_cannot_hide_a_second_reservation(self):
+        data = self.reservation.read_bytes()
+        extra = self.root / f"autonomous-reservation-{self.policy}-0"
+        other = key(10) + data[64:132] + key(300) + data[196:200] + bytes(1) + data[201:]
+        multi = other[:128] + u32(2) + other[132:200] + data[132:]
+        group = bytes(4) + b"TB1FEE01" + bytes([2]) + other + data
+        policy = bytes.fromhex(self.policy)
+        grouped = policy + digest(policy + u64(0) + group) + group
+        for body in [multi, grouped]:
+            extra.write_bytes(body)
+            with self.assertRaisesRegex(ValueError, "single-input reservation"):
+                self.follow()
+        extra.write_bytes(grouped[:-1] + b"x")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.follow()
+
+    def test_unrelated_group_and_multi_input_can_coexist(self):
+        data = self.reservation.read_bytes()
+        def ordinary(n):
+            return key(n) + data[64:132] + key(300+n) + data[196:200] + bytes(1) + data[201:]
+        for tag, count in ((b"TB1FEE01", 2), (b"TB1FEE03", 5)):
+            group = bytes(4) + tag + bytes([count]) + b"".join(ordinary(n+1) for n in range(count))
+            policy = bytes.fromhex(self.policy)
+            grouped = policy + digest(policy + u64(0) + group) + group
+            self.assertEqual(len(audit.reservation_sources(grouped, policy, 0)), count)
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                audit.reservation_sources(grouped, policy, 1)
+        other = ordinary(1)
+        multiple = other[:128] + u32(2) + other[132:200] + ordinary(2)[132:]
+        (self.root / f"autonomous-reservation-{self.policy}-0").write_bytes(multiple)
+        self.assertEqual(self.follow()["workerVerification"]["workerRecord"]["policy"], self.policy)
+
+    def test_wrong_unspent_clock(self):
+        self.prior["unspentVirtualDaa"] = 38
+        with self.assertRaisesRegex(ValueError, "unspent clock"):
+            self.follow()
+
+    def test_enrollment_hold_is_not_a_second_payment(self):
+        policy = bytes.fromhex(self.policy)
+        data = self.reservation.read_bytes()
+        join = key(1) + data[64:132] + key(301) + data[196:200] + bytes(1) + data[201:]
+        hold = key(2) + digest(b"") + data[128:132] + key(302) + data[196:200] + bytes(1) + data[201:]
+        body = bytes(4) + b"TB1FEE04" + bytes([2]) + join + hold
+        group = policy + digest(policy + u64(0) + body) + body
+        (self.root / f"autonomous-reservation-{self.policy}-0").write_bytes(group)
+        (self.root / f"autonomous-reservation-{self.policy}-1").write_bytes(key(2) + key(555) + hold[128:])
+        self.assertEqual(self.follow()["workerVerification"]["peer"], "0")
+
+    def test_enrollment_group_cannot_hide_a_mismatched_key_quote(self):
+        policy = bytes.fromhex(self.policy)
+        join = list(audit.RESERVATION.unpack(self.reservation.read_bytes()))
+        hold = join.copy()
+        hold[0], hold[1], hold[3], hold[5] = key(992), digest(b""), key(993), 0
+        def decode(first, second):
+            body = (bytes(4) + b"TB1FEE04" + bytes([2])
+                    + audit.RESERVATION.pack(*first) + audit.RESERVATION.pack(*second))
+            return audit.reservation_sources(policy + digest(policy + u64(0) + body) + body, policy, 0)
+        self.assertEqual(decode(join, hold), [(join[0], [tuple(join[3:5])], 3)])
+        for side, field, value in (("join", 1, digest(b"")), ("join", 5, 5),
+                                   ("hold", 0, join[0]), ("hold", 3, join[3]),
+                                   ("hold", 9, key(994)), ("hold", 10, join[10]+1),
+                                   ("hold", 11, join[11]+1)):
+            with self.subTest(side=side, field=field):
+                first, second = join.copy(), hold.copy()
+                (first if side == "join" else second)[field] = value
+                with self.assertRaisesRegex(ValueError, "invalid enrollment hold"):
+                    decode(first, second)
+
+
+class FollowCliTests(WorkerFixture):
+    observers = 8
+
+    def test_cli_binds_prior_digest_and_eighth_observer(self):
+        prior = self.root / "unspent.json"
+        prior.write_bytes(audit.resident.canonical(self.prior))
+        pin = hashlib.sha256(prior.read_bytes()).hexdigest()
+        output = self.root / "worker.json"
+        for peer in self.peers:
+            peer.close = lambda: None
+        first = self.peers[0]
+        original = first.call
+        def call(method, params=None):
+            if method == "getVirtualChainFromBlock":
+                return dict(removedChainBlockHashes=[], addedChainBlockHashes=[h(101)])
+            return original(method, params)
+        first.call = call
+        def run(expected):
+            argv = ["observe", str(self.root), MODEL, h(130), h(2), str(output), "--eight",
+                    "--previous", str(prior), "--previous-sha256", expected, "--offer", h(231),
+                    "--service-recipient", self.prior["serviceRecipient"], "--worker-policy", self.worker,
+                    "--service-custody", str(self.root), "--follow-worker", "0"]
+            with patch.object(sys, "argv", argv), patch.object(reuse, "local_fleet", return_value=(RUN,None,range(8))), \
+                 patch.object(reuse, "PaidPeerRpc", side_effect=lambda host,port,timeout:self.peers[port]), \
+                 redirect_stdout(StringIO()) as log:
+                reuse.main()
+            return json.loads(log.getvalue())
+        with self.assertRaisesRegex(ValueError, "digest differs"):
+            run("e"*64)
+        self.peers[-1].orphan = h(40)
+        with self.assertRaisesRegex(ValueError, "not selected"):
+            run(pin)
+        self.assertFalse(output.exists())
+        self.peers[-1].orphan = None
+        receipt = run(pin)
+        self.assertEqual(receipt["sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
+        result = json.loads(output.read_bytes())
+        self.assertEqual(result["previousSha256"], pin)
+        self.assertEqual(len(result["workerVerification"]["nodes"]), 8)
+        self.assertEqual(result["workerVerification"]["history"]["child"]["block"], h(101))
+        self.assertEqual(result["unattended"], "not_checked")
+        with self.assertRaises(FileExistsError):
+            run(pin)
 
 
 class WorkerTests(WorkerFixture):

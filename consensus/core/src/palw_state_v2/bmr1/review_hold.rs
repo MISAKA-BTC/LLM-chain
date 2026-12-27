@@ -8,7 +8,7 @@ use crate::tx::TransactionOutpoint;
 pub(in crate::palw_state_v2) const PRIVATE_UNWIND_UNITS: u32 = 512;
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("invalid BMR1 review hold ledger");
 
-fn scheduled(deadline: u64, model: Hash64) -> Vec<u8> {
+pub(super) fn scheduled(deadline: u64, model: Hash64) -> Vec<u8> {
     let mut key = vec![b'G'];
     key.extend_from_slice(&deadline.to_be_bytes());
     key.extend_from_slice(model.as_byte_slice());
@@ -21,7 +21,7 @@ fn funding_prefix(bond: PalwBondKeyV2) -> Vec<u8> {
     key
 }
 
-fn balance_key(bond: PalwBondKeyV2, r: Record) -> Vec<u8> {
+pub(super) fn balance_key(bond: PalwBondKeyV2, r: Record) -> Vec<u8> {
     let mut key = funding_prefix(bond);
     key.extend_from_slice(&r.terms.deadline.to_be_bytes());
     key.extend_from_slice(r.terms.model.as_byte_slice());

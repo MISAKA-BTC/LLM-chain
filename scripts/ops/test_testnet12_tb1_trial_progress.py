@@ -379,6 +379,47 @@ class ProgressTests(unittest.TestCase):
         with ExitStack() as stack:
             return trial.Progress(self, self.root, stack, 20).advance(target, blocks, steps)
 
+    def test_repeated_pin_requires_a_fresh_bounded_page(self):
+        self.advance()
+        _, _, profile = self.load_session(self.root)
+        peer = self.peers[0]
+        original, calls, change = peer.call, [], {}
+
+        def observe(method, params):
+            reply = original(method, params)
+            if method == 'getPalwStateCarriage':
+                calls.append(params)
+                reply.update(change)
+            return reply
+
+        with patch.object(peer, 'call', observe):
+            self.assertTrue(trial.sample(peer, profile, IDS, 0)[3])
+            bad = [dict(available=False), dict(totalBytes=True), dict(totalBytes=(512 << 20) + 1),
+                   dict(offset=False), dict(offset=1), dict(parentHeader=dict(hash=self.sink)),
+                   dict(header=dict(hash=self.parent)), dict(stateRoot='0'*128)]
+            for row in bad:
+                change.clear()
+                change.update(row)
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, 'selected parent state'):
+                    trial.sample(peer, profile, IDS, 0)
+            self.assertEqual(calls, [dict(blockHash=self.sink, offset=0, limitBytes=1024)] * (1 + len(bad)))
+
+    def test_epoch_switch_during_repeated_prefix_read_refuses_clock_step(self):
+        self.advance()
+        _, _, profile = self.load_session(self.root)
+        peer = self.peers[0]
+        original = peer.call
+        self.assertTrue(trial.sample(peer, profile, IDS, 0)[3])
+
+        def observe(method, params):
+            reply = original(method, params)
+            if method == 'getPalwStateCarriage':
+                peer.epoch += 1
+            return reply
+
+        with patch.object(peer, 'call', observe), self.assertRaisesRegex(ValueError, 'import epoch changed'):
+            trial.sample(peer, profile, IDS, 0)
+
     def test_repeated_daa_and_resume(self):
         first = self.advance()
         self.assertEqual((first['blocks'], first['selected']['daa']), (2, 1))

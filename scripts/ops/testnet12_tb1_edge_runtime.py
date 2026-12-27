@@ -68,6 +68,55 @@ def heartbeat_step(point, stamp, *, first):
     return target, virtual == daa and target < next_slot
 
 
+def _identity(path):
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return None
+    return (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+
+@contextmanager
+def _slot_report(permit, point):
+    """Optional native miner report. Never create, replace or revoke a permit."""
+    root = permit.parent
+    private_directory(root)
+    sink, daa = point['sink'], point['virtual']
+    request = root / f'heartbeat-slot-{sink}-{daa}.request'
+    reply = root / 'heartbeat-slot.json'
+    before = _identity(reply)
+    fd = os.open(request, os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        def read():
+            if os.path.lexists(request):
+                return None
+            # The native writer renames a complete reply before unlinking the
+            # request. A previous reply never counts as a new observation.
+            signature = _identity(reply)
+            if signature is None or signature == before:
+                return None
+            require(signature[2] <= 1024, 'oversize heartbeat slot report')
+            data = progress.document(reply)
+            require(_identity(reply) == signature and type(data) is dict
+                    and set(data) == {'sink','daa','opensMs'} and data['sink'] == sink
+                    and uint(data['daa']) and data['daa'] == daa and uint(data['opensMs']),
+                    'changed or unrelated heartbeat slot report')
+            return data['opensMs'], signature
+        yield read
+    finally:
+        try:
+            try:
+                current = request.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                require(os.path.samestat(os.fstat(fd), current) and current.st_size == 0
+                        and current.st_nlink == 1, 'replaced heartbeat slot request')
+                request.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
+
+
 class Controller:
     def __init__(self, root, after, origin, initial, guard):
         self.root = root
@@ -75,7 +124,9 @@ class Controller:
         self.origin = origin
         self.stamp = initial['timestampMs']
         self.setup_clock = dict(commands=0, wakeups=0, intermediate=0, advanceMs=0,
-                                barrierNs=0, ceilingWaitNs=0, submissionWaitNs=0)
+                                barrierNs=0, ceilingWaitNs=0, submissionWaitNs=0,
+                                slotRequests=0, slotReports=0, slotSteps=0)
+        self._slot = None
         self.genesis = after['genesis']
         self.guard = guard
         self.journal = self.path.with_name('heartbeat-permit.submitted-child')
@@ -107,15 +158,48 @@ class Controller:
 
     def paired_tick(self, stop, point):
         from testnet12_tb1_edge_model_gate import PREPARE
+        pending, self._slot = self._slot, None
         require(self.fleet.source_turns is True, 'wrong clock profile')
         if point['daa'] >= PREPARE or point['algo'] != 8:
             return self.tick(stop)
-        target, intermediate = heartbeat_step(point, self.stamp,
-                                             first=getattr(self, '_woken', None) != point['sink'])
+        first = getattr(self, '_woken', None) != point['sink']
+        target, intermediate = heartbeat_step(point, self.stamp, first=first)
         previous = self.stamp
-        if self._tick(stop, target, intermediate, record=True):
+        permit = self.path.with_name('heartbeat-permit.json')
+        wire = canonical(dict(revocableCoinbaseOnlySink=point['sink'], daa=point['virtual']))
+        identity = _identity(permit)
+        slot_used = False
+        # Only a revocable empty permit with a new reference can ask. Leave
+        # transaction permits and the first 1 ms wake on a held slot alone.
+        if first and point['virtual'] == point['daa'] and identity is not None and (
+                progress.read(permit, private=True) == wire):
+            self.check()
+            self.setup_clock['slotRequests'] += 1
+            with _slot_report(permit, point) as read:
+                moved = self._tick(stop, target, intermediate, record=True)
+                report = read() if moved else None
+            if report is not None:
+                self.setup_clock['slotReports'] += 1
+                opens, signature = report
+                if self.stamp < opens <= self.stamp + progress.HEARTBEAT_INTERVAL_MS:
+                    self._slot = dict(point), self.stamp, identity, opens, signature
+        elif pending and pending[:3] == (point, previous, identity):
+            opens, signature = pending[3:]
+            reply = self.path.with_name('heartbeat-slot.json')
+            def checked_stop():
+                if stop():
+                    return True
+                require(_identity(permit) == identity and progress.read(permit, private=True) == wire
+                        and _identity(reply) == signature, 'changed slot report or empty permit')
+                return False
+            target, intermediate, slot_used = opens, False, True
+            moved = self._tick(checked_stop, target, intermediate, record=True)
+        else:
+            moved = self._tick(stop, target, intermediate, record=True)
+        if moved:
             counts = self.setup_clock
             counts['commands'] += 1
+            counts['slotSteps'] += int(slot_used)
             counts['wakeups'] += int(point['virtual'] > point['daa'] and
                                      getattr(self, '_woken', None) != point['sink'])
             counts['intermediate'] += int(intermediate)
@@ -414,6 +498,18 @@ class DrivePace:
         self.emit = emit
         self.anchor = None
         self.last = None
+        self.steps_by_kind = {}
+
+    def completed_step(self, submitted, receipt, marks):
+        # Inclusive of any clock waits inside advance. Bounded to four rows,
+        # emitted via the existing pace snapshots only after both guards pass.
+        key = ('send' if submitted else 'quiet') + ('+receipt' if receipt else '')
+        phases = ('precheckNs', 'advanceNs', 'recordNs', 'receiptNs',
+                  'committeeNs', 'followNs', 'finishNs')
+        totals = self.steps_by_kind.setdefault(key, {'count': 0})
+        totals['count'] += 1
+        for name, start, end in zip(phases, marks[:-1], marks[1:], strict=True):
+            totals[name] = totals.get(name, 0) + end - start
 
     def sample(self, point, generation, step, now, *, terminal=False):
         elapsed = int((now - self.started) * 1000)
@@ -441,7 +537,7 @@ class DrivePace:
         # Initial preparation must start on the selected Joint Ready child,
         # strictly before virtual DAA 276. This is a limit, never a ready event.
         target = 275 if self.initial else PREPARE
-        extra = {}
+        extra = {'completedSteps': {k: dict(v) for k, v in self.steps_by_kind.items()}}
         if self.setup_clock is not None:
             # Only the paired pre-bind clock is measured. Keep immutable
             # snapshots even when the next sample reuses the same counters.

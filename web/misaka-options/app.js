@@ -656,14 +656,19 @@ class WRpc {
       try { ws = new WebSocket(this.url); } catch (e) { this.opening = null; setStatus({ wrpc: 'down', wrpcErr: e.message }); reject(e); return; }
       const timer = setTimeout(() => { try { ws.close(); } catch (e) { /* ignore */ } }, 8000);
       ws.onopen = () => { clearTimeout(timer); this.ws = ws; this.opening = null; this.failures = 0; this.nextTry = 0; setStatus({ wrpc: 'up', wrpcErr: '' }); resolve(); };
-      ws.onmessage = (ev) => this.onMessage(ev.data);
+      ws.onmessage = (ev) => { if (this.ws === ws) this.onMessage(ev.data); };
       ws.onerror = () => { /* the close event carries the failure */ };
       ws.onclose = () => {
         clearTimeout(timer);
+        if (this.ws && this.ws !== ws) return;
         const wasOpen = this.ws === ws;
         this.ws = null; this.opening = null;
         for (const [, p] of this.pending) p.reject(new Error('wRPC disconnected'));
         this.pending.clear();
+        if (wasOpen) {
+          for (const form of document.querySelectorAll('#positionAccount, #positionOrder, #marketCapacity, #serviceIncome'))
+            form.dispatchEvent(new Event('disconnected'));
+        }
         if (!wasOpen) { this.failures++; this.nextTry = Date.now() + Math.min(60000, 5000 * 2 ** Math.min(this.failures - 1, 4)); }
         // A socket that WORKED and then closed is not a dead endpoint: this client keeps one
         // connection and reopens it on the next read, so calling that "down" told the reader the
@@ -687,8 +692,10 @@ class WRpc {
     await this.connect();
     const id = this.nextId++;
     const done = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
-    this.ws.send(JSON.stringify({ id, method, params: params || {} }));
-    try { return await withTimeout(done, timeoutMs || 10000, method); }
+    try {
+      this.ws.send(JSON.stringify({ id, method, params: params || {} }));
+      return await withTimeout(done, timeoutMs || 10000, method);
+    }
     finally { this.pending.delete(id); }
   }
 }
@@ -3830,6 +3837,7 @@ function pagePosition() {
       <p>Read the interval since the protected block. Enter a Claim ID to include its EXEC_TX permits.</p>
       <form id="marketCapacity">
         <label>Claim ID (optional) <input name="claim" pattern="[0-9a-fA-F]{128}" spellcheck="false"></label>
+        <label>Signed round (requires Claim ID) <input name="round" inputmode="numeric" pattern="0|[1-9][0-9]{0,19}"></label>
         <button class="btn">Read capacity</button>
       </form>
       <pre id="marketCapacityResult" role="status"></pre>
@@ -3856,13 +3864,23 @@ function pagePosition() {
       <label>POSITION amount <input name="amount" type="text" inputmode="decimal" required placeholder="0.00000001"></label>
       <button>Prepare SDK action JSON</button>
     </form><pre id="actionResult" role="status"></pre></section>`;
+  // Every observation starts and ends at a synchronized sink. The close
+  // event invalidates all in-flight readers, including same-URL reconnects.
+  async function selectedRpc(method, args) {
+    if (method === 'getSink') {
+      const info = await rpc('getServerInfo', {});
+      if (info?.networkId !== CFG.NETWORK_NAME || info.isSynced !== true)
+        throw new Error('Waiting for synchronization on the configured network.');
+    }
+    return rpc(method, args);
+  }
   const orderForm = $('#positionOrder');
   const orderOutput = $('#positionOrderResult');
   const reader = window.MisakaPositionRead;
   const capacityForm = $('#marketCapacity');
   const capacityOutput = $('#marketCapacityResult');
   if (window.MisakaServiceIncome) {
-    window.MisakaServiceIncome.mount($('#serviceIncome'), $('#serviceIncomeResult'), rpc, CFG.NETWORK_NAME, reader.track, keccakF);
+    window.MisakaServiceIncome.mount($('#serviceIncome'), $('#serviceIncomeResult'), selectedRpc, CFG.NETWORK_NAME, reader.track, keccakF);
   } else {
     $('#serviceIncome button').disabled = true;
     $('#serviceIncomeResult').textContent = 'Service income unknown. The payment reader did not load.';
@@ -3873,7 +3891,7 @@ function pagePosition() {
     const current = beginCapacity();
     capacityOutput.textContent = 'Reading the selected market interval…';
     try {
-      const summary = await reader.readCapacity(rpc, capacityForm.elements.claim.value, CFG.NETWORK_NAME, current);
+      const summary = await reader.readCapacity(selectedRpc, capacityForm.elements.claim.value, CFG.NETWORK_NAME, current, capacityForm.elements.round.value);
       if (current()) capacityOutput.textContent = summary;
     } catch (err) {
       if (current()) capacityOutput.textContent = 'Capacity unavailable. ' + err.message;
@@ -3917,8 +3935,8 @@ function pagePosition() {
       && save === (remember.checked && !remember.disabled) && endpoint === wrpc.url;
     orderOutput.textContent = 'Checking selected and protected order states…';
     try {
-      const result = save ? await history.compare(rpc, id, network, endpoint, current)
-        : await reader.readOrder(rpc, id, network, previous, current);
+      const result = save ? await history.compare(selectedRpc, id, network, endpoint, current)
+        : await reader.readOrder(selectedRpc, id, network, previous, current);
       if (!result || !current()) return;
       const report = reader.describeOrder(result.doc);
       const summary = document.createElement('pre');
@@ -3966,6 +3984,7 @@ function pagePosition() {
   const accountForm = $('#positionAccount');
   const artwork = $('#positionModelNft');
   accountForm.addEventListener('input', () => artwork.replaceChildren());
+  accountForm.addEventListener('disconnected', () => artwork.replaceChildren());
   const beginRead = window.MisakaPositionRead.track(accountForm, output);
   accountForm.addEventListener('submit', async event => {
     event.preventDefault();
@@ -3974,7 +3993,7 @@ function pagePosition() {
     const params = Object.fromEntries(new FormData(event.target));
     output.textContent = 'Reading selected parent…';
     try {
-      const account = await window.MisakaPositionRead.read(rpc, params, current);
+      const account = await window.MisakaPositionRead.read(selectedRpc, params, current);
       if (!account || !current()) return;
       const { parent, view } = account;
       function quantity(value) {
@@ -3997,7 +4016,14 @@ function pagePosition() {
         'Allowance  ' + quantity(view.allowanceAtoms) + ' POSITION',
         'Next owner nonce  ' + view.nextNonce, 'Parent  ' + parent, 'State root  ' + view.root,
       ].join('\n');
-      if (current()) void window.MisakaModelNft?.show(artwork, rpc, view.model, parent, current);
+      if (current() && window.MisakaModelNft) {
+        const checkedArtwork = async (method, args) => {
+          const row = await selectedRpc(method, args);
+          if (!current() || (await selectedRpc('getSink', {})).sink !== parent) return null;
+          return row;
+        };
+        void window.MisakaModelNft.show(artwork, checkedArtwork, view.model, parent, current);
+      }
     } catch (err) {
       if (current()) output.textContent = window.MisakaPositionRead.describe(err);
     }

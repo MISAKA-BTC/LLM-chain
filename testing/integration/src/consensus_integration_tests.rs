@@ -1476,8 +1476,13 @@ async fn staging_consensus_test() {
     core.bind(consensus_manager.clone());
     let joins = core.start();
 
+    let incumbent = consensus_manager.consensus().unguarded_session();
     let staging = consensus_manager.new_staging_consensus().unwrap();
-    staging.commit();
+    let (refused, error) = staging.try_commit_if(None, |_| true).expect_err("empty staging must not replace the incumbent");
+    assert_eq!(error.unwrap().kind(), std::io::ErrorKind::InvalidData);
+    assert!(incumbent.weak_consensus_api_v1().ptr_eq(&consensus_manager.consensus().unguarded_session().weak_consensus_api_v1()));
+    refused.cancel();
+    drop(incumbent);
 
     core.shutdown();
     core.join(joins);

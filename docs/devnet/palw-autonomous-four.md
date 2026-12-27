@@ -422,6 +422,14 @@ RFC 0006 §9.5・9.6の復旧期間を持つ隔離会期で、[観測処理](../
 後続の費用委任前に `generation-N-restart.json` を保存する。8台の不一致、証跡の欠落、同じ権利の再使用で観測を中止する。
 実際のBFT全席停止、非常復旧、再編による権利復元、後続の有償JobとFinalは個別に実測する。
 
+復旧窓を使う会期では第7世代の開始を直接の子が受理すると、同じ運転中の
+[RoundCapture](../../scripts/ops/testnet12_tb1_trial_rounds.py) が `generation-7-handover-chain.json` を作る。
+第1〜6世代の認証と第2〜7世代の開始権消費・開始記録の計18件を、保存時のSHA256と照合する。
+Genesis、8台、各取込世代、直前の役務と後継、受理先、原期限、開始権の一意性を[連続して検査する](../../scripts/ops/testnet12_tb1_start_receipt.py)。
+第6世代までの記録と第7世代の最初の鍵だけでは6交代にならない。
+`recoveryGenerations` は開始の収録DAAが非常復旧期間内だった世代を表す。
+B06の全席停止・鍵と投票RPCの遮断と有償Final、A09の有償処理と次の準備は別の実測を必要とする。
+
 **役務報酬の受取先と支払い（C03・C04）**
 
 2 Jobの第7世代で、[役務支払いの観測処理](../../scripts/ops/testnet12_tb1_service_payments.py)が
@@ -467,7 +475,9 @@ RFC 0006 §9.5・9.6の復旧期間を持つ隔離会期で、[観測処理](../
 python3 -B scripts/ops/testnet12_tb1_retention.py "$SESSION/runtime/node-1.log"
 ```
 
-**準備中の時計と実時間の記録**。上記の2 Job設定でDAA 1454より前の単一親Heartbeatだけに
+### 準備中の時計と実時間の記録
+
+上記の2 Job設定でDAA 1454より前の単一親Heartbeatだけに
 [時計制御](../../scripts/ops/testnet12_tb1_edge_runtime.py)の `paired_tick` を使う。
 仮想DAAが選択DAAより1高い場合、同じ親の初回は1 msの更新要求で採掘者を起こす。
 両者が同じ場合は選択ヘッダー時刻に120,000 msを加えた時刻を目安とし、1回の更新を最大120,000 msに収める。
@@ -475,11 +485,42 @@ python3 -B scripts/ops/testnet12_tb1_retention.py "$SESSION/runtime/node-1.log"
 時刻の起点、100倍上限、更新回数の上限、各期限、実際のスロットの判定は変えない。
 通常の仕事ブロックとDAA 1454以降には既存の更新処理を使う。
 
+選択DAAと仮想DAAが同じ親の初回で、取消可能な空ブロック許可が有効なときだけ、
+[隔離採掘者の通知](../../kaspad/src/palw_heartbeat_miner/private_heartbeat.rs)を要求する。
+採掘者が当該親と仮想DAA専用の要求を取り除き、新しい `heartbeat-slot.json` を返した場合、
+その絶対時刻 `opensMs` が次の1回の上限内に収まれば、同じ親と同じ許可で1回だけ参照する。
+未応答、以前の応答、上限外の場合は元の手順を使う。応答と要求の不整合、記録の差し替えは検査で止める。
+毎回の更新前に提出済みの子、取消、到着した取引、許可と実時間の上限を再確認する。
+通知だけでのブロック生成・採掘許可・時刻変更は行わない。
+
 `pace-*.json` の `pairedClock` は当該制御区間に限った累積値。
 完了した更新回数、短い通知回数、中間更新回数、要求した時刻の増分（ms）、上限待ち・8台応答待ち・提出待ち（ns）を残す。
+`slotRequests`、`slotReports`、`slotSteps` はそれぞれ通知要求、新しい応答の確認、実際に通知時刻まで進んだ更新の件数。
+各区間で仮想時計の進み幅と経過した実時間の両方を選択DAAの増分で割り、残り時間と100倍上限を別々に評価する。
 `remainingMeanMsPerDaaExclusive` は準備時間の残り（ms）を目標までの選択DAA差で割るための分子と分母。
 この平均未満でも、配賦・署名条件の再確認、worker起動が期限内に収まることを別途確認する。
 ヘッダーの時刻差や試算を、実時間の短縮や役務の稼働実績に読み替えない。
+
+`completedSteps` は監督処理の前後の検査を通過した親ごとの累計を示す。新しい要求の有無で
+`send` と `quiet` に分け、直前の取引の受理を照合する場合は `+receipt` を付ける。
+連続する観測の差を取り、4分類の `count` の差の合計が `steps` と一致する区間だけを比較する。
+各値は単調時計のナノ秒で、前提検査、選択子までの進行、収録記録、受理照合と保存、委員会と世代の確認、
+支払・準備などの後続処理、観測保存と終了検査の順に
+`precheckNs`、`advanceNs`、`recordNs`、`receiptNs`、`committeeNs`、`followNs`、`finishNs` を読む。
+`pairedClock` の待ちを含む区間があるため加算しない。親の処理外での準備や未完了の最終処理は集計外とし、
+会期全体には元の `elapsedMs` と停止時刻を使う。旧会期の欄欠落は内訳未観測とする。
+
+各観測で8台それぞれに `getPalwStateCarriage` の先頭1,024バイトを要求し、選択親・root・取込世代を再確認する。
+ノード側の再利用を調べるときは、対象モジュールのtraceを有効にした区間で
+`[palw-carriage] block=… prefix_reused=… total_bytes=…` をノード別・ブロック別に数える。
+これは成功応答の内訳で、要求失敗・欠測を含まない。旧ログの巻き戻し件数から再利用率を推定しない。
+同じ親でもDB書込・読取元変更・取込・仮想世代変更時には再取得する。GC2を設定した構成（発効前を含む）、履歴確認が必要な契約、
+保存点からの復旧、別のページには適用しない。処理時間・機材負荷と全台の結果一致は別に測定する。
+
+受理記録の取得では、8台それぞれの同一照合中に限り、ハッシュ指定で取得したブロックの本文を再利用する。
+全取引のID、署名を含むハッシュ、本文ルートを検証してから索引にし、要求された取引ごとに全ページ・全マージ元と
+実際の選択先端を確認する。別の親、別の観測者、再読、再起動に索引を持ち越さない。
+停止・時計・権限などの文書は毎回開き直し、途中での変更、別名参照、所有者・権限の不整合で停止する。
 
 現状の第5世代の起動にはDAA 1454以降の実配賦が必要。初回用の専用枠は1件限り。
 新しい起動手順を固定する前に、連続した `pace-*.json` を `calendar_check.wall_projection` で検査する。
@@ -633,6 +674,8 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 
 #### 役務報酬を通常workerが原資に選べる年齢まで追う
 
+初代受賞と第5・第6世代の2件を対象とする有償隔離会期では、[原資予約の前](../../scripts/ops/testnet12_tb1_paired_startup.py)に4台の設定を読み、分割後と再起動後の[8台の合流](../../scripts/ops/testnet12_tb1_edge_restart.py)で再読する。各時点で同じ選択先端、仮想DAA、Genesisと設定を確認する。現行の有償隔離設定の基本期間は1 DAA、長期とアンカーなしの期間は600 DAA。これは当該会期用の期待値で、他網や他の契約には適用しない。`opening.json` と前後の `observer-report.json` に `coinbaseSpendPolicy` を記録する。初代Finalだけを観測する旧モードではこの記録を求めない。
+
 通常workerの新規予約は、選択枝上の未使用coinbaseごとに受理DAAと仮想DAAを比較する。アンカーによる短縮を仮定せず、[ノードの設定表示](../../consensus/core/src/palw_user_views_v1.rs)の `getPalwFenceSchedule` で `view=fence-schedule` と空のキーを指定する。`coinbaseSpendPolicy` のGenesis、基本期間、長期期間、両者の最大値を確認する。現行試験はこの項目のある候補を使う。旧記録に不足する値は別網の既定値から補わない。
 
 [初代Finalの観測](../../scripts/ops/testnet12_tb1_first_award.py)は8台の設定を照合し、受理時の仮想DAAに最大期間を足した下限と当期の排他的期限を `first-award-start.json` の `serviceAgeWindow` に残す。期限内に年齢条件を満たせない場合も受賞と入金の試験は続ける。これは到達不能な期間を識別する下限であり、届く見込みがあっても当選・支払い・成熟を保証しない。
@@ -642,6 +685,8 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 年齢条件だけでは支出できない。元の権利、受取人、未使用状態、予約、上限、署名、次のJobでの受理を別に追跡する。繰延契約のCourt終端と経済成熟、決済範囲、実際の再投資は個別に判定する。初代の期限を越える検証は、同じ原資と責任を引き継ぐ複数世代の会期で計画する。初代限定の権限は延長しない。
 
 #### Minimal v2の即時配分から後続Jobの支出を照合する
+
+後続Jobと再投資の[自動照合](t13-market-rewards.md#follow-income)には、同じ会期の未使用時の証跡とSHA256、対象workerのP2P IDを使う。[成熟前から監視](t13-market-rewards.md#live-reinvestment)する場合は、未使用の時点を保存してから支出を追う。`--follow-worker` で後続Offerと後続Claimの両方を省く場合は、単独の予約に対応する署名済みJobから候補を求め、選択枝の受理を照合する。後続ClaimのFinalも確認する場合は `--successor` を指定する。照合に必要な入金記録・予約・署名済みJob・再支出の観測記録は、[4台の観測器](../../scripts/drills/isolated-resident-controller/acceptance/README.ja.md)でも初回検出後に消失や置換がないか監視する。
 
 [入金観測](../../scripts/drills/t13_payment_reuse.py)で同じ会期の4台または8台（`--eight`）に対し、対象Claimと `--service-recipient` を指定する。未使用時と支出後の両方で同じ `--service-custody` と `--worker-policy` を照合する。費用の払い戻しは受取人を指定しない別の照会で確認する。同一人が両方を受けても、役務収入に計上できるのは元のBFT席に配分された分だけである。
 

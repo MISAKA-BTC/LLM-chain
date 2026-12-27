@@ -26,6 +26,10 @@ SINGLE = "resident-service-income-v1"
 SCHEMA = "t13-direct-payment-v1"
 
 
+class AwaitingIncome(ValueError):
+    """A checked native view has no live service income for this subject yet."""
+
+
 def income_age(peers, fleet, credit, *, previous=None, reservation=None):
     """Check the worker's no-anchor rule against the accepting child, not the carrier."""
     cp, nodes = fleet["checkpoint"], fleet["nodes"]
@@ -199,8 +203,11 @@ def observe(peer, node, cp, network, model, claim, successor, previous, recipien
     def view(kind, key):
         reply = peer.call("getPalwFenceSchedule", dict(view=kind, key=f"{tip}/{key}"))
         doc = resident.checked_view(reply, kind, tip, {"network": network})
-        require(doc["found"] and amount(doc["selectedBlue"]) == cp["blue"] and amount(doc["selectedDaa"]) == cp["daa"]
+        require(amount(doc["selectedBlue"]) == cp["blue"] and amount(doc["selectedDaa"]) == cp["daa"]
                 and amount(doc["importEpoch"]) == node["importEpoch"], "missing receipt or import generation changed")
+        if not doc["found"] and kind == SERVICE and previous is None:
+            raise AwaitingIncome("service income not yet observed")
+        require(doc["found"], "missing receipt")
         return doc
 
     query = f"{claim}/{recipient}" if recipient else claim
@@ -289,7 +296,7 @@ def observe(peer, node, cp, network, model, claim, successor, previous, recipien
 
 
 def collect(peers, manifest, model, claim, activation, *, successor=None, previous=None, packet=None,
-            recipient=None, income_journal=None, offer=None, custody=None, worker=None):
+            recipient=None, income_journal=None, offer=None, custody=None, worker=None, expected_nodes=None):
     require(hash64(model) != BASE, "BASE is recovery-only")
     hash64(claim)
     if recipient is not None:
@@ -311,6 +318,7 @@ def collect(peers, manifest, model, claim, activation, *, successor=None, previo
     first = pin(peers, tip, manifest)
     cp, nodes = first["checkpoint"], first["nodes"]
     ids = [{k: n[k] for k in ("peer", "importEpoch")} for n in nodes]
+    require(expected_nodes is None or ids == expected_nodes, "observation peers or import generation changed")
     network = dict(genesis=cp["genesis"], params=cp["params"], schedule=cp["schedule"], minimalActivation=hash64(activation))
     run = dict(schema=SCHEMA, manifest=manifest["manifestSha256"], network=network, nodes=ids, model=model, claim=claim,
                source="earned_service" if recipient else "expense_refund", serviceRecipient=recipient)
@@ -319,10 +327,22 @@ def collect(peers, manifest, model, claim, activation, *, successor=None, previo
                 "prior run, model, source, profile or nodes differ")
 
     def read(pair):
-        return observe(*pair, cp, network, model, claim, successor, previous, recipient, offer)
+        try:
+            return observe(*pair, cp, network, model, claim, successor, previous, recipient, offer)
+        except AwaitingIncome:
+            # Consume the rest of the fleet before treating absence as retryable.
+            # A pending first node must never hide a corrupt later reply.
+            if previous is not None or recipient is None:
+                raise
+            return None
 
     with ThreadPoolExecutor(max_workers=len(peers)) as pool:
         rows = list(pool.map(read, zip(peers, nodes, strict=True)))
+    if None in rows:
+        after = pin(peers, tip, manifest)
+        require(after["checkpoint"] == cp and after["nodes"] == nodes, "checkpoint changed during pending income read")
+        require(all(row is None for row in rows), "partial service payment at a common checkpoint")
+        raise AwaitingIncome("service payment not yet available across the fleet")
     require(len(rows) == len(peers) and all(resident.canonical(row) == resident.canonical(rows[0]) for row in rows[1:]),
             "payment or Job disagreement")
     event = rows[0]
@@ -379,7 +399,7 @@ def main():
     parser.add_argument("--service-custody", type=Path, help="verify signed payer and worker policies at both checkpoints")
     parser.add_argument("--worker-policy", help="expected fast-cycle worker policy ID")
     parser.add_argument("--follow-worker", metavar="PEER_ID",
-                        help="resolve payment journals and verify the worker observation on every peer")
+                        help="resolve payment journals and verify the worker observation on every peer, inferring the offer if omitted")
     args = parser.parse_args()
     previous, digest = None, None
     if args.previous:
@@ -393,8 +413,8 @@ def main():
         if args.follow_worker is not None:
             from t13_reinvestment import follow
             require(previous and args.service_recipient and args.service_custody and args.worker_policy
-                    and (args.offer or args.successor) and not args.packet and not args.income_journal,
-                    "automatic follow needs one signed service checkpoint and one successor without manual journals")
+                    and not args.packet and not args.income_journal,
+                    "automatic follow needs a signed service checkpoint without manual journals")
             report = follow(peers, manifest, args.model, args.claim, args.activation,
                             previous=previous, digest=digest, directory=args.service_custody, worker=args.worker_policy,
                             peer_id=args.follow_worker, recipient=args.service_recipient, offer=args.offer, successor=args.successor)

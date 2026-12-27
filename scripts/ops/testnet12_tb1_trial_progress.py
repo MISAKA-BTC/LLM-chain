@@ -208,7 +208,9 @@ def sample(peer, after, ids, i):
     if sink != after['genesis']:
         parent = v['selectedParentHash']
         page = peer.call('getPalwStateCarriage', dict(blockHash=sink, offset=0, limitBytes=1024))
-        require(digest64(parent) and page['available'] is True and page['totalBytes'] > 0 and page['offset'] == 0
+        require(digest64(parent) and page['available'] is True
+                and uint(page['totalBytes']) and 0 < page['totalBytes'] <= 512 << 20
+                and uint(page['offset']) and page['offset'] == 0
                 and page['header']['hash'] == sink and page['parentHeader']['hash'] == parent
                 and digest64(page['stateRoot']), 'selected parent state unavailable or inconsistent')
         point.update(parent=parent, parentRoot=page['stateRoot'], algo=h['powAlgoId'], parents=h['parentsByLevel'][0],

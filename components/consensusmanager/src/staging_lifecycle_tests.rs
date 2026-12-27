@@ -24,6 +24,8 @@ struct Progress {
     held: bool,
     finished: bool,
     activations: usize,
+    refuse_publication: bool,
+    indeterminate: bool,
 }
 
 #[derive(Clone, Default)]
@@ -77,6 +79,17 @@ impl ConsensusCtl for Worker {
 
     fn make_active(&self) {
         self.update(|p| p.activations += 1);
+    }
+
+    fn try_make_active(&self, _expected: Option<kaspa_consensus_core::pruning::PruningImportSessionV1>) -> Result<(), crate::ActivationError> {
+        if self.progress().indeterminate {
+            return Err(crate::ActivationError::Indeterminate(std::io::ErrorKind::StorageFull.into()));
+        }
+        if self.progress().refuse_publication {
+            return Err(crate::ActivationError::Refused(std::io::ErrorKind::StorageFull.into()));
+        }
+        self.make_active();
+        Ok(())
     }
 }
 
@@ -198,6 +211,39 @@ fn stopping_refuses_both_adoption_and_new_staging_without_a_second_stop() {
     assert!(run.manager.new_staging_consensus().is_err());
     // Shutdown preserves the uncommitted generation for startup recovery.
     run.join(0, 0);
+}
+
+#[test]
+fn indeterminate_activation_stops_both_workers_and_preserves_both_generations() {
+    let run = Running::start();
+    let staging = run.manager.new_staging_consensus().unwrap();
+    run.factory.staged.update(|p| p.indeterminate = true);
+    let (staging, cause) = staging.try_commit_if(None, |_| true).expect_err("unknown owner must halt both writers");
+    assert_eq!(cause.unwrap().kind(), std::io::ErrorKind::Interrupted);
+    staging.cancel();
+    assert!(run.manager.new_staging_consensus().is_err());
+    assert_eq!(run.factory.staged.progress().activations, 0);
+    run.join(0, 0);
+}
+
+#[test]
+fn failed_durable_activation_preserves_the_incumbent_and_staged_workers_until_retry() {
+    let run = Running::start();
+    let staging = run.manager.new_staging_consensus().unwrap();
+    run.factory.staged.update(|p| p.refuse_publication = true);
+    let (staging, cause) = staging.try_commit_if(None, |_| true).expect_err("storage refusal must precede the swap");
+    assert_eq!(cause.unwrap().kind(), std::io::ErrorKind::StorageFull);
+    run.factory.active.assert_active(&run.manager.consensus());
+    assert_eq!(run.factory.active.progress().stops, 0);
+    assert_eq!(run.factory.staged.progress().stops, 0);
+    assert_eq!(run.factory.staged.progress().activations, 0);
+    assert_eq!(run.factory.deleted_inactive.load(SeqCst), 0);
+    run.factory.staged.update(|p| p.refuse_publication = false);
+    assert!(staging.try_commit_if(None, |_| true).is_ok());
+    run.factory.staged.assert_active(&run.manager.consensus());
+    assert_eq!(run.factory.staged.progress().activations, 1);
+    run.manager.clone().stop();
+    run.join(0, 1);
 }
 
 #[test]

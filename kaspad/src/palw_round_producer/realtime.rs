@@ -2,10 +2,11 @@
 //! No remote advertisement, template or rejected submission can suppress a tx.
 use kaspa_consensus_core::{
     Hash64,
+    api::ConsensusApi,
     blockstatus::BlockStatus,
     hashing,
     palw_execution_lane_v1::PALW_EXEC_ROUND_MS,
-    palw_state_v2::moe3_order::{Order, Side, batch},
+    palw_state_v2::moe3_order::{Order, Side, batch, provisional::template_nonce_hint},
     palw_unified_carrier_and_eligibility_v1::{UAI1_CARRIER_SLOT_MS_V1, schedule::SchedulePolicy},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
@@ -155,6 +156,13 @@ pub(super) fn read_current<T>(
     Ok((view, publication))
 }
 
+// Do not keep a retired consensus or its database alive between ticks.
+type Owner = std::sync::Weak<dyn ConsensusApi>;
+
+/// The old and newly sampled generation and whether their owners differ.
+/// A hint for the local poll only. No address or database ID is exported.
+pub(super) type PublicationChange = (u64, u64, bool);
+
 #[derive(Default)]
 pub(super) struct Dispatch {
     deadline: Option<std::time::Instant>,
@@ -162,6 +170,7 @@ pub(super) struct Dispatch {
     observed: Option<(Hash64, u64)>,
     reads: u8,
     empty_at: Option<Arrivals>,
+    empty_publication: Option<(Owner, Publication)>,
     status_checks: u8,
     retried_view: bool,
     wake: &'static str,
@@ -229,9 +238,48 @@ impl Dispatch {
             None => "demand",
         };
         self.observed = Some((parent, daa));
+        self.empty_publication = None;
         self.empty_at = None;
         self.reads += 1;
         true
+    }
+
+    /// Save the permit read's actual publication, not a later clock sample.
+    /// Call only after finish. No refusal, ambiguous reservation, missing
+    /// view or signed result can arm this wake.
+    pub(super) fn remember_empty(&mut self, owner: Owner, publication: Publication) -> Option<u64> {
+        // A carrier lost during refill also produced a deferred empty
+        // template. Report its generation, but keep the higher priority
+        // candidate-lost wake instead of arming a second one.
+        if self.retry == Some("candidate-lost") {
+            return Some(publication.0);
+        }
+        self.empty_at?;
+        self.empty_publication = Some((owner, publication));
+        Some(publication.0)
+    }
+
+    /// Same sink and DAA need not imply the same transaction eligibility.
+    /// Probe only after the timer and candidate status checks. poll still
+    /// owns the attempt cap, monotonic deadline and signing high-water mark.
+    pub(super) fn refresh_empty(
+        &mut self, parent: Hash64, daa: u64, round: u64,
+        sample: impl FnOnce() -> (Owner, Option<u64>),
+    ) -> Option<PublicationChange> {
+        if self.observed != Some((parent, daa)) || self.round != round || self.retry.is_some()
+            || self.empty_at.is_none() || self.reads >= MAX_READS
+        {
+            return None;
+        }
+        let (prior, old) = self.empty_publication.as_ref()?;
+        let (owner, generation) = sample();
+        let generation = generation?;
+        let replaced = !prior.ptr_eq(&owner);
+        if !replaced && old.0 == generation {
+            return None;
+        }
+        self.retry = Some("new-publication");
+        Some((old.0, generation, replaced))
     }
 
     // A transient branch change may release a held order without another
@@ -347,17 +395,33 @@ fn limit(tx: &Transaction) -> bool {
             .is_some_and(|order| matches!(order.side, Side::Limit { .. }))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct HeldOrder {
+    signed: Hash64,
+    first_round: u64,
+}
+
+fn within_hold(round: u64, first: u64) -> bool {
+    matches!(round.checked_sub(first), Some(1..=HOLD_ROUNDS))
+}
+
 #[derive(Clone)]
 pub(super) struct Submitted {
     candidate: Hash64,
     parent: Hash64,
     round: u64,
-    orders: std::sync::Arc<BTreeMap<Hash64, Hash64>>,
+    orders: std::sync::Arc<BTreeMap<Hash64, HeldOrder>>,
 }
 
 impl Submitted {
     pub(super) fn capture(candidate: Hash64, parent: Hash64, round: u64, body: &[Transaction]) -> Self {
-        let orders = body.iter().skip(1).filter(|tx| limit(tx)).take(CACHE_LIMIT).map(|tx| (tx.id(), hashing::tx::hash(tx))).collect();
+        let orders = body
+            .iter()
+            .skip(1)
+            .filter(|tx| limit(tx))
+            .take(CACHE_LIMIT)
+            .map(|tx| (tx.id(), HeldOrder { signed: hashing::tx::hash(tx), first_round: round }))
+            .collect();
         Self { candidate, parent, round, orders: std::sync::Arc::new(orders) }
     }
 }
@@ -375,9 +439,29 @@ impl Recent {
     // Local acceptance is provisional. Recheck at most two local candidates
     // before deferring anything, including after a same-sink IBD handover.
     pub(super) fn revalidate(&mut self, mut status: impl FnMut(Hash64) -> Option<BlockStatus>) -> bool {
-        let before = self.0.len();
-        self.0.retain(|b| status(b.candidate).is_some_and(BlockStatus::is_utxo_valid_or_pending));
-        self.0.len() != before
+        let mut lost = Vec::new();
+        self.0.retain(|b| {
+            let live = status(b.candidate).is_some_and(BlockStatus::is_utxo_valid_or_pending);
+            if !live {
+                lost.push(b.orders.clone());
+            }
+            live
+        });
+        // Losing only a redundant carrier must not consume an unsigned retry.
+        lost.iter().any(|orders| orders.iter().any(|(id, held)| !self.0.iter().any(|b| b.orders.get(id) == Some(held))))
+    }
+
+    fn retain_live(&mut self, parent: Hash64, round: u64) {
+        self.0.retain_mut(|b| {
+            if b.parent != parent || !within_hold(round, b.round) {
+                return false;
+            }
+            // A repeated ancestor can expire before the rest of its block.
+            if b.orders.values().any(|held| !within_hold(round, held.first_round)) {
+                std::sync::Arc::make_mut(&mut b.orders).retain(|_, held| within_hold(round, held.first_round));
+            }
+            !b.orders.is_empty()
+        });
     }
 
     pub(super) fn submitted(&mut self, mut block: Submitted) {
@@ -386,8 +470,15 @@ impl Recent {
         if self.0.back().is_some_and(|b| b.parent == block.parent && b.round >= block.round) {
             return;
         }
-        self.0.retain(|b| b.parent == block.parent && matches!(block.round.checked_sub(b.round), Some(1..=HOLD_ROUNDS)));
-        std::sync::Arc::make_mut(&mut block.orders).retain(|id, hash| !self.0.iter().any(|b| b.orders.get(id) == Some(&*hash)));
+        self.retain_live(block.parent, block.round);
+        // A new child can require the same signed ancestor in a second block.
+        // Keep independent evidence if either block disappears, sharing only
+        // the original deadline. A different witness starts its own hold.
+        for (id, held) in std::sync::Arc::make_mut(&mut block.orders) {
+            if let Some(old) = self.0.iter().filter_map(|b| b.orders.get(id)).find(|old| old.signed == held.signed) {
+                held.first_round = old.first_round;
+            }
+        }
         if !block.orders.is_empty() {
             while self.0.len() >= HOLD_ROUNDS as usize {
                 self.0.pop_front();
@@ -403,7 +494,7 @@ impl Recent {
         parent: Hash64,
         round: u64,
     ) -> impl Fn(Hash64, &[Transaction]) -> BTreeSet<Hash64> + Send + 'static + use<> {
-        self.0.retain(|b| b.parent == parent && matches!(round.checked_sub(b.round), Some(1..=HOLD_ROUNDS)));
+        self.retain_live(parent, round);
         let snapshot = self.clone();
         move |selected: Hash64, batch: &[Transaction]| {
             if selected != parent || snapshot.0.is_empty() {
@@ -429,7 +520,7 @@ impl Recent {
                 skip.remove(&id);
             } else if limit(tx) {
                 let hash = hashing::tx::hash(tx);
-                if self.0.iter().any(|b| b.orders.get(&id) == Some(&hash)) {
+                if self.0.iter().any(|b| b.orders.get(&id).is_some_and(|held| held.signed == hash)) {
                     skip.insert(id, i);
                 }
             }
@@ -437,9 +528,18 @@ impl Recent {
         if skip.is_empty() {
             return BTreeSet::new();
         }
-        // Keep all ancestors needed by retained children, regardless of
-        // template order. Each cached parent enters the worklist at most
-        // once. Unrelated repeats and complete duplicate packages can wait.
+        // Limit the index to exact repeats in the local cache. Descending
+        // vectors let us pop earlier alternatives once, without picking an
+        // arbitrary winner when two orders compete for the same nonce.
+        let mut predecessors = BTreeMap::<_, Vec<usize>>::new();
+        for (i, tx) in body.iter().enumerate().rev() {
+            if skip.contains_key(&tx.id()) && let Some(key) = template_nonce_hint(tx) {
+                predecessors.entry(key).or_default().push(i);
+            }
+        }
+        // UTXO edges can point in either direction in the selector. Nonce
+        // edges can only pull back *earlier* limits. Restoring either kind
+        // of parent must also restore the other kind of dependency.
         let mut needed = Vec::new();
         for (i, tx) in body.iter().enumerate() {
             if skip.contains_key(&tx.id()) {
@@ -450,6 +550,17 @@ impl Recent {
                 for input in &body[child].inputs {
                     if let Some(parent) = skip.remove(&input.previous_outpoint.transaction_id) {
                         needed.push(parent);
+                    }
+                }
+                if !predecessors.is_empty()
+                    && let Some(previous) = template_nonce_hint(&body[child]).and_then(|key| key.previous())
+                    && let Some(indices) = predecessors.get_mut(&previous)
+                {
+                    while let Some(&parent) = indices.last().filter(|&&index| index < child) {
+                        indices.pop();
+                        if skip.remove(&body[parent].id()).is_some() {
+                            needed.push(parent);
+                        }
                     }
                 }
             }
@@ -469,7 +580,7 @@ impl Recent {
         body: &mut Vec<Transaction>,
         fees: &mut Vec<u64>,
     ) -> Result<usize, &'static str> {
-        self.0.retain(|b| b.parent == parent && matches!(round.checked_sub(b.round), Some(1..=HOLD_ROUNDS)));
+        self.retain_live(parent, round);
         if body.len().checked_sub(1) != Some(fees.len()) || !body[0].is_coinbase() {
             return Err("invalid EXEC template coinbase or fee count");
         }
@@ -514,6 +625,90 @@ mod tests {
         let data = Order { genesis: hash(1), model: hash(2), bond: None, deadline: 100, side };
         let input = TransactionInput::new(TransactionOutpoint::new(hash(n), 0), vec![1], 0, 1);
         Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, data.payload())
+    }
+
+    // Canonical input layout for local dependency hints only. These bytes
+    // are never submitted or used as evidence of a valid signature.
+    fn market_op(input: u8, key: u8, side: Side) -> Transaction {
+        use kaspa_consensus_core::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN};
+        let mut tx = order(input, false);
+        let mut script = Vec::new();
+        for (len, byte) in [(MLDSA87_SIGNATURE_LEN + 1, 0), (MLDSA87_PUBKEY_LEN, key)] {
+            script.extend([0x4d, len as u8, (len >> 8) as u8]);
+            script.resize(script.len() + len, byte);
+        }
+        tx.inputs[0].signature_script = script;
+        tx.payload = Order { genesis: hash(1), model: hash(2), bond: None, deadline: 100, side }.payload();
+        tx.finalize();
+        tx
+    }
+
+    fn ask(nonce: u64) -> Side {
+        Side::Limit { buy: false, period: 0, tick: 1, lots: 1, max_fee: 1, expires_ms: 10000, nonce }
+    }
+
+    #[test]
+    fn independent_inputs_retain_nonce_chain_in_refill_and_final_fee_order() {
+        let first = market_op(10, 1, ask(0));
+        let second = market_op(11, 1, ask(1));
+        let unrelated = market_op(12, 2, ask(1));
+        let mut body = vec![coinbase(), first.clone(), unrelated.clone(), second.clone()];
+        let mut recent = Recent::default();
+        recent.submitted(Submitted::capture(hash(10), hash(1), 10, &body));
+        let child = market_op(13, 1, Side::TransferFrom { owner: hash(7), recipient: hash(8), atoms: 1, nonce: 2 });
+        body.push(child.clone());
+        let refill = recent.refill(hash(1), 11);
+        assert_eq!(refill(hash(1), &body[1..]), BTreeSet::from([unrelated.id()]));
+        let mut fees = vec![4, 5, 6, 7];
+        assert_eq!(recent.filter(hash(1), 11, &mut body, &mut fees), Ok(1));
+        assert_eq!(body, [coinbase(), first, second, child]);
+        assert_eq!(fees, [4, 6, 7]);
+    }
+
+    #[test]
+    fn nonce_hints_respect_branch_market_signer_operation_order_and_continuous_cancels() {
+        let first = market_op(10, 1, ask(4));
+        let mut recent = Recent::default();
+        recent.submitted(Submitted::capture(hash(10), hash(1), 10, &[coinbase(), first.clone()]));
+        let refill = recent.refill(hash(1), 11);
+        let held = BTreeSet::from([first.id()]);
+        let child = market_op(11, 1, ask(5));
+        assert_eq!(refill(hash(1), &[child.clone(), first.clone()]), held);
+        assert!(refill(hash(2), &[first.clone(), child.clone()]).is_empty());
+        let cancel = |period| market_op(12, 1, Side::Cancel { period, target: hash(23), nonce: 5 });
+        assert!(refill(hash(1), &[first.clone(), cancel(0)]).is_empty());
+        for other in [
+            cancel(batch::venue::CONTINUOUS), market_op(13, 1, ask(0)), market_op(14, 1, ask(6)), market_op(15, 2, ask(5)),
+        ] {
+            assert_eq!(refill(hash(1), &[first.clone(), other]), held);
+        }
+        for (genesis, model) in [(hash(1), hash(8)), (hash(8), hash(2))] {
+            let mut other = child.clone();
+            other.payload = Order { genesis, model, bond: None, deadline: 100, side: ask(5) }.payload();
+            other.finalize();
+            assert_eq!(refill(hash(1), &[first.clone(), other]), held);
+        }
+        let mut malformed = child;
+        malformed.inputs[0].signature_script.push(0);
+        malformed.finalize();
+        assert_eq!(refill(hash(1), &[first, malformed]), held);
+    }
+
+    #[test]
+    fn competing_nonce_parents_and_mixed_utxo_chains_return_to_normal_selection() {
+        let ancestor = market_op(10, 3, ask(2));
+        let mut parent = market_op(11, 1, ask(4));
+        parent.inputs[0].previous_outpoint.transaction_id = ancestor.id();
+        parent.finalize();
+        let alternative = market_op(12, 1, ask(4));
+        let next = market_op(13, 1, ask(5));
+        let mut batch = vec![coinbase(), ancestor, parent, alternative, next.clone()];
+        let mut recent = Recent::default();
+        recent.submitted(Submitted::capture(hash(10), hash(1), 10, &batch));
+        let refill = recent.refill(hash(1), 11);
+        assert_eq!(refill(hash(1), &batch[1..]).len(), 4);
+        batch.push(spends(14, &next, true));
+        assert!(refill(hash(1), &batch[1..]).is_empty());
     }
 
     #[test]
@@ -761,6 +956,90 @@ mod tests {
         assert!(!matches_plan(hash(1), 8, hash(1), 7));
     }
 
+    fn owner() -> std::sync::Arc<dyn ConsensusApi> {
+        struct Local;
+        impl ConsensusApi for Local {}
+        std::sync::Arc::new(Local)
+    }
+
+    #[test]
+    fn empty_template_rechecks_new_publication_even_when_arrivals_and_parent_are_unchanged() {
+        let mut d = Dispatch::default();
+        let mut last = 3;
+        let old = owner();
+        let same = || std::sync::Arc::downgrade(&old);
+        let mut recent = Recent::default();
+        let arrivals = (4, 2, 8);
+        assert!(d.poll(hash(1), 11, 4, last, arrivals));
+        let end = d.limit_deadline(std::time::Instant::now(), 4000);
+        d.finish(&Ok(Production::EmptyUnsigned), arrivals, &mut recent, &mut last);
+        assert_eq!(d.remember_empty(same(), Publication(7)), Some(7));
+        assert_eq!(d.refresh_empty(hash(1), 11, 4, || (same(), None)), None);
+        assert_eq!(d.refresh_empty(hash(1), 11, 4, || (same(), Some(7))), None);
+        assert!(!d.poll(hash(1), 11, 4, last, arrivals));
+        assert_eq!(d.refresh_empty(hash(1), 11, 4, || (same(), Some(9))), Some((7, 9, false)));
+        assert_eq!(d.refresh_empty(hash(1), 11, 4, || panic!("hint already armed")), None);
+        assert!(d.poll(hash(1), 11, 4, last, arrivals));
+        assert_eq!(d.wake(), "new-publication");
+        assert_eq!(d.limit_deadline(end, 4200), end);
+        assert_eq!(d.refresh_empty(hash(1), 11, 4, || panic!("permit refused")), None);
+        assert!(!d.poll(hash(1), 11, 4, last, (5, 2, 8)));
+    }
+
+    #[test]
+    fn replacement_owner_can_reuse_the_number_but_not_reset_the_retry_budget() {
+        let mut d = Dispatch::default();
+        let mut last = 1;
+        let mut recent = Recent::default();
+        let arrivals = (1, 2, 3);
+        let mut active = owner();
+        for n in 1..=MAX_READS {
+            assert!(d.poll(hash(1), 9, 2, last, arrivals));
+            assert_eq!(d.reads(), n);
+            d.finish(&Ok(Production::DeferredUnsigned), arrivals, &mut recent, &mut last);
+            let previous = std::sync::Arc::downgrade(&active);
+            assert_eq!(d.remember_empty(previous.clone(), Publication(7)), Some(7));
+            active = owner();
+            assert!(previous.upgrade().is_none());
+            let hint = d.refresh_empty(hash(1), 9, 2, || (std::sync::Arc::downgrade(&active), Some(7)));
+            assert_eq!(hint, (n < MAX_READS).then_some((7, 7, true)));
+        }
+        assert!(!d.poll(hash(1), 9, 2, last, arrivals));
+        assert!(d.poll(hash(1), 9, 3, last, arrivals));
+        assert_eq!(d.wake(), "initial");
+    }
+
+    #[test]
+    fn lost_candidate_during_refill_has_evidence_and_exactly_one_wake() {
+        let old = owner();
+        let mut d = Dispatch::default();
+        let mut last = 1;
+        let arrivals = (0, 0, 1);
+        assert!(d.poll(hash(1), 9, 2, last, arrivals));
+        let outcome = d.finish(&Ok(Production::CandidateLostUnsigned), arrivals, &mut Recent::default(), &mut last);
+        assert_eq!(outcome, "deferred-unsigned");
+        assert_eq!(d.remember_empty(std::sync::Arc::downgrade(&old), Publication(9)), Some(9));
+        assert_eq!(d.refresh_empty(hash(1), 9, 2, || panic!("already armed")), None);
+        assert!(d.poll(hash(1), 9, 2, last, arrivals));
+        assert_eq!(d.wake(), "candidate-lost");
+        assert!(!d.poll(hash(1), 9, 2, last, arrivals));
+    }
+
+    #[test]
+    fn publication_change_never_reopens_a_signed_or_ambiguous_slot() {
+        let old = owner();
+        for outcome in [Ok(Production::Submitted(hash(2))), Err(String::from("ambiguous"))] {
+            let mut d = Dispatch::default();
+            let mut last = 3;
+            let arrivals = (1, 2, 3);
+            assert!(d.poll(hash(1), 9, 4, last, arrivals));
+            d.finish(&outcome, arrivals, &mut Recent::default(), &mut last);
+            assert_eq!(d.remember_empty(std::sync::Arc::downgrade(&old), Publication(4)), None);
+            assert_eq!(d.refresh_empty(hash(1), 9, 4, || panic!("sealed slot")), None);
+            assert!(!d.poll(hash(1), 9, 4, last, arrivals));
+        }
+    }
+
     #[test]
     fn same_second_retry_requires_fresh_demand_or_a_new_selected_view() {
         let mut d = Dispatch::default();
@@ -958,6 +1237,49 @@ mod tests {
         assert_eq!(cache.filter(hash(1), 13, &mut later, &mut fees), Ok(1));
         assert_eq!(later, vec![coinbase(), original[1].clone(), original[3].clone()]);
         assert_eq!(fees, vec![5, 7]);
+    }
+
+    #[test]
+    fn repeated_parent_survives_either_carrier_loss_without_renewing_or_waking() {
+        let parent = order(1, false);
+        let cancel = spends(2, &parent, true);
+        let original = vec![coinbase(), parent.clone()];
+        let package = vec![coinbase(), parent.clone(), cancel];
+        for lost in [hash(10), hash(11)] {
+            let mut cache = Recent::default();
+            cache.submitted(Submitted::capture(hash(10), hash(1), 10, &original));
+            cache.submitted(Submitted::capture(hash(11), hash(1), 11, &package));
+            assert!(!cache.revalidate(|id| (id != lost).then_some(BlockStatus::StatusUTXOValid)));
+            let refill = cache.refill(hash(1), 12);
+            assert_eq!(refill(hash(1), &original[1..]), BTreeSet::from([parent.id()]));
+            assert!(refill(hash(1), &package[1..]).is_empty());
+            assert!(refill(hash(2), &original[1..]).is_empty());
+            assert_eq!(cache.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(1));
+            let mut orphaned = cache.clone();
+            assert!(orphaned.revalidate(|_| None));
+            assert_eq!(orphaned.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(0));
+            cache.submitted(Submitted::capture(hash(12), hash(1), 12, &package));
+            assert_eq!(cache.filter(hash(1), 13, &mut original.clone(), &mut vec![7]), Ok(0));
+        }
+    }
+
+    #[test]
+    fn repeated_parent_and_new_witness_have_independent_deadlines_and_release_on_reorg() {
+        let parent = order(1, false);
+        let mut changed = parent.clone();
+        changed.inputs[0].signature_script = vec![9];
+        changed.finalize();
+        assert_eq!(parent.id(), changed.id());
+        let mut cache = Recent::default();
+        let original = vec![coinbase(), parent];
+        let alternate = vec![coinbase(), changed];
+        cache.submitted(Submitted::capture(hash(10), hash(1), 10, &original));
+        cache.submitted(Submitted::capture(hash(11), hash(1), 11, &alternate));
+        assert!(cache.revalidate(|id| (id == hash(11)).then_some(BlockStatus::StatusUTXOValid)));
+        assert_eq!(cache.filter(hash(1), 12, &mut original.clone(), &mut vec![7]), Ok(0));
+        assert_eq!(cache.filter(hash(1), 13, &mut alternate.clone(), &mut vec![8]), Ok(1));
+        assert!(cache.observe_parent(Some(hash(2))));
+        assert_eq!(cache.filter(hash(1), 13, &mut alternate.clone(), &mut vec![8]), Ok(0));
     }
 
     #[test]

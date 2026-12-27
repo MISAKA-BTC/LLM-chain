@@ -1,4 +1,6 @@
 //! Fixed query and bounded read-only reply over getPalwFenceSchedule.
+mod client;
+pub use client::{ProtectedPayment,decode_observation,protected_receipt,read_protected_payment};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     Hash64,

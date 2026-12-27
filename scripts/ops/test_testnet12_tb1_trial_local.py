@@ -63,6 +63,10 @@ class TrialLocal(TestCase):
         self.assertNotIn('MISAKA_PAID_DEVNET_CLOCK', opts['env'])
         if cmd[1] == '--version':
             return 'misaka '+self.pin
+        prefix = local.node_stack_prefix()
+        self.assertEqual(cmd[:len(prefix)], prefix)
+        cmd = cmd[len(prefix):]
+        self.assertEqual(Path(cmd[0]), self.build/'bin'/local.NODE)
         self.assertEqual(cmd[1:3], ['--print-paid-devnet-genesis', 'devnet-1'])
         if len(cmd) == 6:
             return local.canonical(self.before)
@@ -93,6 +97,18 @@ class TrialLocal(TestCase):
         binding = dict(rules=rules, inputSha256=cmd[8], id=local.isolated.isolated_id(rules), **activation)
         return local.canonical(dict(self.before, tb1Generation=binding, **extra,
                                     consensusParamsId='06'*32, consensusScheduleId='07'*32))
+
+    def test_genesis_inspection_matches_child_stack_and_keeps_profile(self):
+        import resource
+        from testnet12_role_recovery import DARWIN_NODE_STACK_PREFIX
+        self.root.mkdir()
+        profile = ['devnet-1', 'manifest', 'pin', 'economics']
+        node = self.build/'bin'/local.NODE
+        for platform, prefix in [('darwin', list(DARWIN_NODE_STACK_PREFIX)), ('linux', [])]:
+            with self.subTest(platform=platform), patch('sys.platform', platform), \
+                 patch.object(resource, 'getrlimit', return_value=(8192*1024, 65520*1024)):
+                self.assertEqual(local.inspect_genesis(self.root, node, profile), self.before)
+                self.assertEqual(self.native.call_args.args[0], prefix+[node, '--print-paid-devnet-genesis', *profile])
 
     def edge_fixture(self):
         import struct

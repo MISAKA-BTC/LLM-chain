@@ -65,10 +65,20 @@ impl Inputs {
         usage: &impl Fn([TransactionOutpoint; 4], u64) -> io::Result<OriginalUse>,
     ) -> io::Result<OriginalUse> {
         let (_, daa) = native.palw_tb1_candidate_clock(tip)?;
+        let current = || original_turn::current_view(native, tip, epoch, Some(self.generation));
+        if original_turn::source(self.funded(native, params, daa), Some(self.generation), current)?.is_none() {
+            return Ok(OriginalUse::Hold);
+        }
+        let decision = usage(self.points, daa)?;
+        current()?;
+        Ok(decision)
+    }
+
+    fn funded(&self, native: &dyn ConsensusApi, params: &Params, daa: u64) -> io::Result<Option<()>> {
         for (i, point) in self.points.iter().copied().enumerate() {
-            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(OriginalUse::Hold) };
+            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(None) };
             if native.get_checked_selected_utxo_entry_v1(point)?.as_ref() != Some(&entry) {
-                return Ok(OriginalUse::Hold);
+                return Ok(None);
             }
             if i < 2
                 && (p2pkh_mldsa87_payload(&entry.script_public_key) != Some(self.payer)
@@ -80,7 +90,7 @@ impl Inputs {
                             None,
                         ))
             {
-                return Ok(OriginalUse::Hold);
+                return Ok(None);
             }
             if match i {
                 0 => entry.amount != self.original_amount,
@@ -88,15 +98,10 @@ impl Inputs {
                 2 => entry.amount < self.reward,
                 _ => entry.amount < self.miner,
             } {
-                return Ok(OriginalUse::Hold);
+                return Ok(None);
             }
         }
-        let decision = usage(self.points, daa)?;
-        handover_votes::current(native, tip, epoch)?;
-        if native.is_consensus_in_transitional_ibd_state() || native.palw_producer_read_generation_v1() != Some(self.generation) {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(decision)
+        Ok(Some(()))
     }
 }
 
@@ -112,6 +117,7 @@ mod tests {
         coins: [UtxoEntry; 4],
         missing: Option<u32>,
         spent: Option<u32>,
+        unavailable: Option<io::ErrorKind>,
         generation: u64,
         daa: u64,
     }
@@ -136,6 +142,7 @@ mod tests {
             Ok((self.spent != Some(point.index)).then(|| self.coins[point.index as usize].clone()))
         }
         fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+            if let Some(kind) = self.unavailable { return Err(kind.into()); }
             Ok((self.missing != Some(point.index)).then(|| self.coins[point.index as usize].clone()))
         }
     }
@@ -158,6 +165,7 @@ mod tests {
             coins: [0, 1, 2, 3].map(|i| UtxoEntry::new(10, script.clone(), 50, i == 0)),
             missing: None,
             spent: None,
+            unavailable: None,
             generation: 7,
             daa: 50 + params.coinbase_spend_maturity(),
         };
@@ -180,7 +188,19 @@ mod tests {
         view.daa += 1;
         assert_eq!(check(&view).unwrap(), OriginalUse::Fresh);
         assert_eq!(inputs.check(&view, &params, view.get_sink(), epoch, &|_, _| Ok(OriginalUse::Hold)).unwrap(), OriginalUse::Hold);
+        // A local payment decision is never treated as an unavailable coin.
+        let fail = |_, _| Err(io::ErrorKind::NotFound.into());
+        assert_eq!(inputs.check(&view, &params, view.get_sink(), epoch, &fail).unwrap_err().kind(), io::ErrorKind::NotFound);
+        view.unavailable = Some(io::ErrorKind::InvalidData);
+        assert_eq!(check(&view).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        view.unavailable = Some(io::ErrorKind::WouldBlock);
+        assert_eq!(inputs.check(&view, &params, view.get_sink(), epoch, &|_, _| panic!("missing UTXO")).unwrap(), OriginalUse::Hold);
         view.generation += 1;
+        assert_eq!(check(&view).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        view.unavailable = None;
+        view.missing = Some(1);
+        assert_eq!(check(&view).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        view.missing = None;
         assert_eq!(check(&view).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 

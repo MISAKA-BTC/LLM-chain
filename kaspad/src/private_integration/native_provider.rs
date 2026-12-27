@@ -337,6 +337,7 @@ struct ServedProviderV3 {
     store: Mutex<DurableMonetaryMaterialProviderV1>,
     authorities: Mutex<AuthorityIndexV3>,
     janitor: Mutex<MonetaryMaterialGcJanitorV1>,
+    recovery_ack_held: bool,
     recovery_acks: Mutex<misaka_palw_remote::material_recovery_ack_v2::MaterialRecoveryAckOutboxV2>,
 }
 
@@ -413,7 +414,22 @@ impl LoopbackNativeProviderV3 {
             let recovery_acks = misaka_palw_remote::material_recovery_ack_v2::MaterialRecoveryAckOutboxV2::open(
                 &file.with_extension("recovery-ack-v2"),
             )?;
+            // Preserve both the signed outbox and this provider's unrelated
+            // serving duties. Invalid restored metadata cannot fund or retire
+            // an ACK, even when its untrusted stream fields match a checkpoint.
+            let mut recovery_ack_held = false;
+            for row in recovery_acks.pending() {
+                if let Err(error) = row.verify_reopened_provider_v2(transport_domain_v3(params), key.bond, key.key.public_key()) {
+                    kaspa_core::warn!(
+                        "provider {}:{} ACK retained until repair and reopen: {error}",
+                        key.bond.0.transaction_id,
+                        key.bond.0.index
+                    );
+                    recovery_ack_held = true;
+                }
+            }
             providers.push(ServedProviderV3 {
+                recovery_ack_held,
                 bond: key.bond,
                 operator,
                 key: key.key,
@@ -559,6 +575,9 @@ impl LoopbackNativeProviderV3 {
             // or a signed recovery ACK until the provider is reopened.
             if let Err(error) = store.ensure_published_state_v4() {
                 kaspa_core::warn!("RFC08 provider metadata/ACK waits for snapshot reopen: {error}");
+                continue;
+            }
+            if provider.recovery_ack_held {
                 continue;
             }
             // Receipts survive store deletion, marker replay and restart. Never
@@ -726,6 +745,9 @@ impl LoopbackNativeProviderV3 {
         let start = self.ack_cursor.fetch_add(1, Ordering::Relaxed) % self.providers.len();
         for offset in 0..self.providers.len() {
             let p = &self.providers[(start + offset) % self.providers.len()];
+            if p.recovery_ack_held {
+                continue;
+            }
             let outbox = p.recovery_acks.lock().map_err(|_| "ACK outbox poisoned")?;
             if let Some(row) = outbox.pending().next() {
                 return Ok(Some((
@@ -791,6 +813,9 @@ impl LoopbackNativeProviderV3 {
     /// including after last-ACK terminal deletion and historical body/delta pruning.
     pub fn retire_recovery_ack_checkpoint_v2(&self, provider: PalwBondKeyV2, receipt: Hash64) -> Result<bool, String> {
         let p = self.providers.iter().find(|p| p.bond == provider).ok_or("unknown ACK provider")?;
+        if p.recovery_ack_held {
+            return Err("provider ACK held until repair and reopen".into());
+        }
         let Some((_, checkpoint)) = self
             .consensus_manager
             .consensus()
@@ -808,6 +833,14 @@ impl LoopbackNativeProviderV3 {
                 && checkpoint.sequence == row.sequence
                 && checkpoint.last_receipt == row.receipt;
             if applied {
+                // The provider signature binds the terminal receipt, but the
+                // local cleanup index is separate. Never retire a different
+                // root through a misplaced consent in that index.
+                if janitor.completed_receipts().any(|completed| {
+                    row.stored_consents.binary_search(&completed.intent.stored_consent).is_ok() && completed.intent.root != row.root
+                }) {
+                    return Err("provider ACK cleanup receipt belongs to another root".into());
+                }
                 for consent in &row.stored_consents {
                     janitor.acknowledge_metadata_cleanup(*consent)?;
                 }

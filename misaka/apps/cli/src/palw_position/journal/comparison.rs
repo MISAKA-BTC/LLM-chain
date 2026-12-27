@@ -1,6 +1,21 @@
 use super::*;
 use kaspa_consensus_core::{network::EndpointKind, palw_market_observation_v1::{Anchor, OrderCheckpoint}};
 
+#[derive(Clone, Copy)]
+pub(super) enum Update {
+    Order(OrderCheckpoint),
+    Movement(Anchor),
+}
+
+impl Update {
+    pub(super) fn anchor(self) -> Anchor {
+        match self {
+            Self::Order(point) => point.anchor(),
+            Self::Movement(anchor) => anchor,
+        }
+    }
+}
+
 // A missing observation in v1/v2 is distinct from an observed absence.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -25,13 +40,16 @@ struct Record {
 impl Record {
     fn checksum(&self, scope: Hash64) -> Result<Hash64, CliError> {
         if let Some(observation) = self.observation {
-            let point = self.checkpoint.ok_or_else(|| error("missing POSITION snapshot"))?;
-            if Some(point.anchor()) != self.anchor || observation.selected.is_some_and(|a| {
+            let anchor = self.anchor.ok_or_else(|| error("missing POSITION snapshot"))?;
+            if self.checkpoint.is_some_and(|p| p.anchor() != anchor) || observation.selected.is_some_and(|a| {
                 a.source_index == 0 || a.source == Hash64::default() || a.accepting == Hash64::default()
             }) {
                 return Err(error("inconsistent POSITION acceptance record"));
             }
-            return digest(&("position-comparison-v3", scope, self.revision, point, observation));
+            return match self.checkpoint {
+                Some(point) => digest(&("position-comparison-v3", scope, self.revision, point, observation)),
+                None => digest(&("position-movement-v1", scope, self.revision, anchor, observation)),
+            };
         }
         match &self.checkpoint {
             Some(point) if Some(point.anchor()) == self.anchor => {
@@ -81,13 +99,15 @@ fn lock(path: &Path) -> Result<File, CliError> {
     Ok(guard)
 }
 
-fn publish(guard: &File, path: &Path, scope: Hash64, checkpoint: Option<OrderCheckpoint>,
+fn publish(guard: &File, path: &Path, scope: Hash64, update: Option<Update>,
     observation: Option<Observation>,
 ) -> CliResult {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| error("missing comparison parent"))?).map_err(error)?;
     let revision = digest(&file.path().as_os_str().as_encoded_bytes())?;
     let mut value = Record {
-        revision, anchor: checkpoint.map(|p| p.anchor()), checkpoint, observation, check: Hash64::default(),
+        revision, anchor: update.map(Update::anchor),
+        checkpoint: match update { Some(Update::Order(point)) => Some(point), _ => None },
+        observation, check: Hash64::default(),
     };
     value.check = value.checksum(scope)?;
     serde_json::to_writer(file.as_file_mut(), &value).map_err(error)?;
@@ -124,7 +144,7 @@ impl Comparison {
     }
 
     pub(super) fn commit(
-        self, next: Option<OrderCheckpoint>, selected: Option<Acceptance>, deliver: impl FnOnce() -> CliResult,
+        self, next: Option<Update>, selected: Option<Acceptance>, deliver: impl FnOnce() -> CliResult,
     ) -> CliResult {
         let guard = lock(&self.path)?;
         if read::<Record>(&self.path, 4096)? != self.prior {
@@ -160,6 +180,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn movement_comparison_retains_acceptance_without_an_order_snapshot() {
+        let h = Hash64::from_u64_word;
+        let dir = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("cursor.json");
+        let scope = h(1);
+        let cursor = Comparison { path: path.clone(), scope, prior: None };
+        let selected = Some(Acceptance { accepting: h(5), source: h(6), source_index: 1 });
+        cursor.commit(Some(Update::Movement((h(2), h(3)))), selected, || Ok(())).unwrap();
+        let record = read::<Record>(&path, 4096).unwrap().unwrap();
+        record.validate(scope).unwrap();
+        let saved = Comparison { path, scope, prior: Some(record) };
+        assert_eq!(saved.previous(None), Some((h(2), h(3))));
+        assert_eq!(saved.previous_acceptance(), Some(selected));
+        assert!(saved.checkpoint().is_none());
+    }
+
+    #[test]
     fn legacy_record_upgrades_without_retaining_the_amounts_and_reset_invalidates_old_reads() {
         let h = Hash64::from_u64_word;
         let dir = tempfile::tempdir().unwrap();
@@ -184,15 +223,15 @@ mod tests {
         })).unwrap();
         assert_eq!(legacy.previous_acceptance(), None);
         let accepted = Acceptance { accepting: h(9), source: h(10), source_index: 2 };
-        legacy.commit(Some(point), Some(accepted), || Ok(())).unwrap();
+        legacy.commit(Some(Update::Order(point)), Some(accepted), || Ok(())).unwrap();
         assert_eq!(read_cursor().previous_acceptance(), Some(Some(accepted)));
-        assert!(read_cursor().commit(Some(point), None, || Err(error("broken pipe"))).is_err());
+        assert!(read_cursor().commit(Some(Update::Order(point)), None, || Err(error("broken pipe"))).is_err());
         read_cursor().commit(None, None, || Ok(())).unwrap();
         assert_eq!(read_cursor().previous_acceptance(), Some(Some(accepted)));
         let mut downgraded = read_cursor().prior.unwrap();
         downgraded.observation = None;
         assert!(downgraded.validate(scope).is_err());
-        read_cursor().commit(Some(point), None, || Ok(())).unwrap();
+        read_cursor().commit(Some(Update::Order(point)), None, || Ok(())).unwrap();
         assert_eq!(read_cursor().previous_acceptance(), Some(None));
         let current = read_cursor();
         assert_eq!(current.checkpoint(), Some(point));
@@ -203,7 +242,7 @@ mod tests {
             let guard = lock(&path).unwrap();
             publish(&guard, &path, Hash64::default(), None, None).unwrap();
         }
-        assert!(current.commit(Some(point), None, || panic!("stale publication")).is_err());
+        assert!(current.commit(Some(Update::Order(point)), None, || panic!("stale publication")).is_err());
         assert_eq!(read_cursor().previous(anchor), None);
     }
 }

@@ -3,6 +3,7 @@
 //! Rebuild from the durable sources on every reopen. No persistent "done"
 //! bit, no external callback to clear a hold and no unbounded per-claim map.
 use super::{Consensus, ConsensusApi};
+use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
 use kaspa_consensus_core::BlockHash;
 use parking_lot::Mutex;
 use std::io;
@@ -89,6 +90,19 @@ impl Progress {
         }
         Ok(())
     }
+    fn suspend(&mut self, cut: Cut, after: Option<BlockHash>, wait: Wait) {
+        let why = match wait {
+            Wait::Memory => "memoryUnavailable",
+            Wait::Storage => "storageUnavailable",
+            Wait::Source => "sourceUnavailable",
+        };
+        if self.cut == Some(cut) && self.next == after {
+            self.pending = true;
+            self.reason = Some(why);
+        } else {
+            self.refuse(why);
+        }
+    }
     fn observe(
         &mut self,
         started: u64,
@@ -100,7 +114,22 @@ impl Progress {
         // Even a publication that keeps the sink hash can switch its
         // inventory mid-read. A negative observation invalidates a prior
         // success. Only a contiguous scan of the new view can clear it.
-        if !matches!(current, Ok(now) if now == cut) {
+        let now = match current {
+            Ok(now) => now,
+            Err(error) => {
+                // The page has not been accepted. Preserve the earlier
+                // verified prefix only if the exact cut is later recaptured.
+                if let Some(wait) = Wait::classify(&error)
+                    && matches!(&result, Ok((missing, _)) if missing.is_empty())
+                {
+                    self.suspend(cut, after, wait);
+                } else {
+                    self.refuse("inventoryUnavailable");
+                }
+                return Err(error);
+            }
+        };
+        if now != cut {
             if !matches!(&result, Ok((missing, _)) if missing.is_empty()) {
                 self.refuse("inventoryChanged");
             }
@@ -113,7 +142,10 @@ impl Progress {
         }
         match &result {
             Ok((missing, next)) => self.page(cut, after, missing, *next)?,
-            Err(e) => self.refuse(if e.kind() == io::ErrorKind::InvalidData { "invalidSource" } else { "inventoryUnavailable" }),
+            Err(e) => match Wait::classify(e) {
+                Some(wait) => self.suspend(cut, after, wait),
+                None => self.refuse(if e.kind() == io::ErrorKind::InvalidData { "invalidSource" } else { "inventoryUnavailable" }),
+            },
         }
         result
     }
@@ -224,11 +256,17 @@ impl Consensus {
     }
 
     fn material_cut(&self) -> io::Result<Cut> {
-        let (session, stable) = self.pruning_import_status().map_err(io::Error::other)?;
+        // Keep the typed store cause through the two-sided inventory read.
+        // PruningImportError carries a text-only diagnostic at this boundary.
+        let (session, stable) = {
+            let meta = self.pruning_meta_stores.read();
+            (meta.import_session().map_err(super::reader_store_io_error)?,
+             meta.try_pruning_utxoset_stable_flag().map_err(super::reader_store_io_error)?)
+        };
         if !stable || session.active.is_some() || session.utxos_started || session.utxos_imported {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let (version, tip, _) = self.checked_sink_generation_v1().map_err(|e| io::Error::other(e.to_string()))?;
+        let (version, tip, _) = self.checked_sink_io_v1()?;
         Ok(Cut { epoch: session.epoch, version, tip })
     }
     pub(super) fn material_resume(&self, tip: BlockHash) -> io::Result<Option<BlockHash>> {
@@ -282,6 +320,32 @@ impl Consensus {
                 _ => return,
             }
         }
+    }
+
+    // Imported native generations are already complete. Unlike a live
+    // incumbent, staging has no peer refill worker and cannot publish a gap.
+    pub(super) fn require_recovery_materials(&self, version: u64) -> io::Result<()> {
+        let cut = self.material_cut()?;
+        if cut.version != version {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if self.material_gate.progress.lock().held(cut.epoch) {
+            let mut after = self.material_gate.progress.lock().resume(cut);
+            loop {
+                if self.material_cut()? != cut || self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let (missing, next) = self.palw_qf1_missing_original_page(cut.tip, after)?;
+                if !missing.is_empty() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "completed GC2 inventory lacks required Court sources"));
+                }
+                if next.is_none() {
+                    break;
+                }
+                after = next;
+            }
+        }
+        self.require_materials(version)
     }
 
     pub(super) fn require_materials(&self, version: u64) -> io::Result<()> {
@@ -389,6 +453,28 @@ mod tests {
         assert!(p.at_detach(3).held(1));
         p.observe(p.gap_version, next, None, Ok((vec![], None)), Ok(next)).unwrap();
         assert!(!p.at_detach(3).held(1));
+    }
+
+    #[test]
+    fn temporary_material_refusal_preserves_only_the_same_selected_prefix() {
+        let cut = Cut { tip: h(9), epoch: 1, version: 1 };
+        let mut progress = Progress::default();
+        progress.page(cut, None, &[], Some(h(1))).unwrap();
+        progress.observe(0, cut, Some(h(1)), Err(Wait::Memory.error("lease")), Ok(cut)).unwrap_err();
+        assert!(progress.held(cut.epoch));
+        assert_eq!(progress.resume(cut), Some(h(1)));
+        assert_eq!(progress.resume(Cut { epoch: 2, ..cut }), None);
+        assert_eq!(progress.reason, Some("memoryUnavailable"));
+        let error = progress.observe(0, cut, Some(h(1)), Ok((vec![], None)), Err(Wait::Storage.error("metadata"))).unwrap_err();
+        assert_eq!(Wait::classify(&error), Some(Wait::Storage));
+        assert_eq!(progress.reason, Some("storageUnavailable"));
+        assert_eq!(progress.resume(cut), Some(h(1)));
+        progress.observe(0, cut, Some(h(1)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(!progress.held(cut.epoch));
+        progress.observe(0, cut, None, Err(io::ErrorKind::InvalidData.into()), Ok(cut)).unwrap_err();
+        assert!(progress.held(cut.epoch));
+        assert_eq!(progress.reason, Some("invalidSource"));
+        assert_eq!(progress.pages, 0);
     }
 
     #[test]

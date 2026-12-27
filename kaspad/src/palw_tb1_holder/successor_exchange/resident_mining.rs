@@ -62,6 +62,31 @@ fn check_record_size(size: usize) -> io::Result<()> {
 
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn digest(raw:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array())}
+type LiveOriginalPage = (Vec<(Hash64, Hash64)>, Option<Hash64>);
+
+// A saved cursor can outlive the last active Claim in its suffix. Retry
+// once from the head without wasting the entire Final turn. An empty
+// filtered page with a continuation still has unvisited rows ahead.
+fn final_page(
+    after: Option<Hash64>,
+    mut read: impl FnMut(Option<Hash64>) -> io::Result<LiveOriginalPage>,
+    current: impl Fn() -> io::Result<()>,
+) -> io::Result<LiveOriginalPage> {
+    let mut fetch = |cursor| {
+        let page = read(cursor)?;
+        if page.0.len() > 256 {
+            return Err(invalid("native Original page exceeds resident polling bound"));
+        }
+        current()?;
+        Ok(page)
+    };
+    let page = fetch(after)?;
+    if after.is_some() && page.0.is_empty() && page.1.is_none() {
+        return fetch(None);
+    }
+    Ok(page)
+}
+
 // Bound the amount of disclosure work per Final turn. Only retain one plan.
 // Cursor mutation happens after every preview has succeeded on the same view.
 fn select_final<T>(
@@ -415,24 +440,31 @@ impl Worker{
     }
     pub(super) fn preview(&self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,kind:u8,subject:Hash64)->io::Result<Option<Plan>>{
         if !self.allows(kind){return Ok(None)}
-        handover_votes::current(native,tip,epoch)?;
+        let generation = native.palw_producer_read_generation_v1();
+        let current = || original_turn::current_view(native, tip, epoch, generation);
+        current()?;
         let plan=match kind{
             0=>{
-                let mut scope=None;
-                native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
-                    let Some(cycle)=state.fast_vss_cycle(subject)? else{return Ok(())};
-                    if !cycle.plan.is_execution() || state.fast_cycle_queue(cycle.plan.lease,cycle.plan.cycle_sequence)?.is_none()||cycle.ready().is_none()||cycle.reclaimed_at.is_some()||state.fast_exec_close_for_cycle(subject)?.is_some(){return Ok(())}
-                    let lease=state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(||invalid("resident EXEC lost original lease"))?;
-                    let clock=cycle.profile.origin_ms.checked_add(state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
-                        .ok_or_else(||invalid("resident EXEC clock overflow"))?;
-                    if lease.closed()||clock>=cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?{return Ok(())}
-                    scope=Some((cycle.plan.lease,lease.lease.original_service_until_exclusive_daa));Ok(())
+                // Read the same virtual child used by native EXEC preparation
+                // outside the selected-state guard. Never price it at tip DAA.
+                let (_, close_daa) = native.palw_tb1_candidate_clock(tip)?;
+                let mut scope = None;
+                native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                    if scope.is_some() || state.last_point().is_none_or(|point| point.block != tip) {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    scope = Some(execution_turn::CloseScope::read(state, subject, params, close_daa)?);
+                    Ok(())
                 })?;
-                let Some((lease,deadline))=scope else{return Ok(None)};
+                current()?;
+                let Some(scope) = scope.ok_or(io::ErrorKind::WouldBlock)? else { return Ok(None) };
+                let (lease, deadline) = (scope.lease, scope.deadline);
                 // A rotating committee does not replace the accepted queue's
                 // lease. Check that exact authority before gathering programs.
                 if !self.permits_lease(native,tip,epoch,lease)? { return Ok(None); }
                 let Some(work)=native.palw_fast_exec_close_v2(tip,subject).map_err(final_source_error)? else{return Ok(None)};
+                current()?;
+                scope.check(tip, subject, &work.payload)?;
                 let mut payloads=vec![work.payload];payloads.extend(work.program_payloads);
                 self.plan(0,subject,lease,tip,deadline,payloads,serde_json::json!({"kind":"exec","cycle":subject}))?
             },
@@ -480,9 +512,12 @@ impl Worker{
             },
             _=>return Err(invalid("unknown resident publication purpose")),
         };
-        handover_votes::current(native,tip,epoch)?;
-        if let Some(p)=&plan && !self.permits_lease(native,tip,epoch,p.lease)?{return Ok(None);}
-        let _=params;Ok(plan)
+        let allowed = match &plan {
+            Some(p) => self.permits_lease(native, tip, epoch, p.lease)?,
+            None => false,
+        };
+        current()?;
+        Ok(if allowed { plan } else { None })
     }
     pub(super) fn saved_members(&self, plan: &Plan) -> io::Result<Option<&[Transaction]>> {
         let saved = self.groups.iter().find(|g| g.group == plan.id);
@@ -624,10 +659,12 @@ impl Worker{
         }
         if self.turn==1{
             if !self.allows(1){return Ok(None)}
+            // A same-tip publication can change between a predecessor's
+            // disclosure and a successor's preview. Keep the old cursor then.
+            let generation = native.palw_producer_read_generation_v1();
+            let current = || original_turn::current_view(native, tip, epoch, generation);
             if self.claims.is_empty(){
-                let(page,next)=native.palw_qf1_live_original_page(tip,self.claim_cursor)?;
-                if page.len()>256{return Err(invalid("native Original page exceeds resident polling bound"));}
-                handover_votes::current(native, tip, epoch)?;
+                let (page, next) = final_page(self.claim_cursor, |after| native.palw_qf1_live_original_page(tip, after), current)?;
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
             }
             // Stage only bounded Claim IDs. Keep the original queue on a
@@ -635,7 +672,7 @@ impl Worker{
             let mut queue = self.claims.clone();
             let choice = select_final(&mut queue, |claim| {
                 let Some(plan) = final_preview(self.preview(native, params, tip, epoch, 1, claim),
-                    &mut unavailable, || handover_votes::current(native,tip,epoch))? else { return Ok(None) };
+                    &mut unavailable, current)? else { return Ok(None) };
                 if self.groups.iter().any(|g| g.kind == 1 && g.subject == claim && g.group != plan.id) {
                     // A different reference/disclosure is not a retry of this Final.
                     return Ok(None);
@@ -648,7 +685,7 @@ impl Worker{
                 }
                 Ok(Some((plan.deadline, plan)))
             })?;
-            handover_votes::current(native,tip,epoch)?;
+            current()?;
             if let Some(after) = final_checkpoint(&self.claims, &queue, self.claim_cursor) {
                 Lane::Final.save(&self.root, self.id, tip, after)?;
             }
@@ -877,6 +914,54 @@ mod tests{
         assert_eq!(Lane::Job.resume(tmp.path(), scope, &Dag, h(72)).unwrap(), None);
         assert_eq!(original_poll(None, Err(io::ErrorKind::NotFound.into()), |p: &Hash64| *p, || Ok(()), save)
             .unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn final_resumes_at_live_head_after_empty_terminal_suffix_with_one_preview_budget() {
+        let h = Hash64::from_u64_word;
+        let mut reads = vec![];
+        let (page, next) = final_page(Some(h(90)), |cursor| {
+            reads.push(cursor);
+            if cursor.is_some() {
+                return Ok((vec![], None));
+            }
+            Ok(((1..=9).map(|i| (h(i), h(100))).collect(), Some(h(10))))
+        }, || Ok(())).unwrap();
+        assert_eq!(reads, [Some(h(90)), None]);
+        assert_eq!(next, Some(h(10)));
+        let mut queue: VecDeque<_> = page.into_iter().map(|(id, _)| id).collect();
+        let mut seen = vec![];
+        let plan = select_final(&mut queue, |id| {
+            seen.push(id);
+            Ok((id == h(1)).then_some((5, id)))
+        }).unwrap();
+        assert_eq!(plan, Some(h(1)));
+        assert_eq!(seen.len(), 8);
+        assert_eq!(queue, VecDeque::from([h(9)]));
+    }
+
+    #[test]
+    fn final_does_not_wrap_on_continuation_or_after_a_view_change() {
+        let h = Hash64::from_u64_word;
+        for (start, next) in [(Some(h(1)), Some(h(2))), (None, None)] {
+            let mut reads = 0;
+            let page = final_page(start, |cursor| {
+                reads += 1;
+                assert_eq!(cursor, start);
+                Ok((vec![], next))
+            }, || Ok(())).unwrap();
+            assert_eq!(reads, 1);
+            assert_eq!(page, (vec![], next));
+        }
+        let stale = final_page(Some(h(1)), |cursor| {
+            assert!(cursor.is_some());
+            Ok((vec![], None))
+        }, || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let failed = final_page(Some(h(1)), |cursor| {
+            if cursor.is_some() { Ok((vec![], None)) } else { Err(io::ErrorKind::InvalidData.into()) }
+        }, || Ok(()));
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

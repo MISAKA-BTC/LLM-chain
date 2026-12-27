@@ -2,12 +2,59 @@
 //! signatures. No current carrier, wall-clock window or stored frame confers credit.
 use super::*;
 use super::palw_historical_state_v1::PalwHistoricalViewV1;
-use crate::{consensus::reader_store_io_error,model::stores::relations::RelationsStoreReader};
+mod paid_children;
+pub(super) use paid_children::PaidSearches;
+use crate::consensus::reader_store_io_error;
 use kaspa_consensus_core::palw_gc2::{certificate::{CertificateEnvelope,VerifiedObservedEnvelope,CertificateError},
     credit::observed::ObservedCreditIndex,profile::Gc2Profile,relay::{CertificateFrameV1,CertificateInventoryV1,CertificateSubmitV1}};
 use std::io::{self,Error,ErrorKind};
+use crate::model::stores::gc2_bootstrap::recovery::availability::{self, Wait};
 fn invalid(s:impl std::fmt::Display)->Error {Error::new(ErrorKind::InvalidData,s.to_string())}
 fn pending(s:impl std::fmt::Display)->Error {Error::new(ErrorKind::WouldBlock,s.to_string())}
+// Only verified work in a bounded slice may schedule a continuation.
+// A hint may be absent, but a long accepted path must not be disguised as
+// a missing payment by trying unrelated children in the same turn.
+fn history_continues(error: &Error) -> bool {
+    error.kind() == ErrorKind::WouldBlock && error.get_ref().is_some_and(|cause| {
+        cause.is::<super::gc2_history_checked_v1::HistoricalPathTooLong>()
+            || cause.is::<super::gc2_ancestry_v1::Gc2RouteContinuationV1>()
+            || matches!(cause.downcast_ref::<kaspa_consensus_core::errors::consensus::ConsensusError>(),
+                Some(kaspa_consensus_core::errors::consensus::ConsensusError::History(
+                    kaspa_consensus_core::errors::consensus::HistoryReadV1::Continue, _)))
+    })
+}
+
+impl VirtualStateProcessor {
+    // Share the native classification without exposing local cursor types
+    // on the wire or driving a read inside the classifier.
+    pub(crate) fn palw_service_history_continues_v1(&self, error: &Error) -> bool {
+        history_continues(error)
+    }
+}
+
+fn checked_inventory(
+    mut page: CertificateInventoryV1,
+    mut verify: impl FnMut(Hash64) -> io::Result<Hash64>,
+) -> io::Result<CertificateInventoryV1> {
+    for index in 0..usize::from(page.len) {
+        let item = page.entries[index];
+        match verify(item.certificate_id) {
+            Ok(original) if original == item.original_block => (),
+            Ok(_) => return Err(invalid("GC2 inventory changes original locator")),
+            Err(error) if index != 0 && history_continues(&error) => {
+                // Send only the authenticated prefix. The existing wire cursor
+                // advances to its final ID and retries the outstanding item.
+                page.entries[index..].fill(Default::default());
+                page.len = index as u8;
+                page.complete = false;
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(page)
+}
+
 // Never yield a Rayon worker holding the archive lock to unrelated jobs.
 // A private pair is shared by all scans. A caller already inside Rayon,
 // or a host without worker capacity, uses the original serial path.
@@ -46,7 +93,7 @@ impl VirtualStateProcessor {
         self.with_carrier_history(state,|native|kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_certificate_assignment(
             &self.native_redemption_params_v33,native,state,frame,|freeze,assignment| {
                 if freeze.history().original!=original {return Err(invalid("GC2 original block locator differs from actual signed freeze"));}
-                frame.authenticate_observed(profile,assignment).map_err(|e|if e==CertificateError::Resource {pending("GC2 vote verification capacity")}else{invalid(format!("GC2 vote verification: {e:?}"))})
+                frame.authenticate_observed(profile,assignment).map_err(|e|if e==CertificateError::Resource {Wait::Memory.error("GC2 vote verification capacity")}else{invalid(format!("GC2 vote verification: {e:?}"))})
             }))
     }
     pub(crate) fn gc2_authenticate_observed_certificate_v1<'a>(&self,profile:Gc2Profile,original:Hash64,bytes:&'a[u8])->io::Result<VerifiedObservedEnvelope<'a>> {
@@ -76,6 +123,7 @@ impl VirtualStateProcessor {
                 match self.gc2_history_hint_frame_v1(profile,original,cert,at,&frame,restore){
                     Ok(Some(value))=>return Ok((value,at)),
                     Ok(None)=>(),
+                    Err(error) if history_continues(&error) || Wait::classify(&error).is_some() => return Err(error),
                     Err(error) if matches!(error.kind(),ErrorKind::NotFound|ErrorKind::WouldBlock)=>(),
                     Err(error)=>return Err(error),
                 }
@@ -94,41 +142,7 @@ impl VirtualStateProcessor {
                     }
                 }
             }
-            // Read the canonical level-zero native bucket as fixed keys. The generic
-            // children reader materializes the entire set before it can report a cap.
-            let limit=profile.manifest().history.max_parent_edges as usize;
-            let prefix=[u8::from(kaspa_database::registry::DatabaseStorePrefixes::RelationsChildren),0];
-            let bucket=kaspa_database::prelude::DbKey::new_with_bucket(&prefix,cert,[]);
-            let mut rows=self.db.raw_iterator();rows.seek(bucket.as_ref());
-            let ticket=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(
-                (limit as u64).checked_mul(64).and_then(|n|n.checked_add(256)).ok_or_else(||pending("GC2 payment search overflow"))?).map_err(pending)?;
-            let mut ids=Vec::new();ids.try_reserve_exact(limit).map_err(pending)?;
-            while rows.valid(){
-                let key=rows.key().ok_or_else(||invalid("GC2 child relation missing key"))?;
-                if !key.starts_with(bucket.as_ref()){break;}
-                if ids.len()>=limit{return Err(pending("GC2 certificate payment child search exceeds history bound"));}
-                let raw=&key[bucket.as_ref().len()..];
-                if raw.len()!=64 || rows.value()!=Some(&[][..]){return Err(invalid("GC2 child relation has noncanonical native width"));}
-                let id:BlockHash=bincode::deserialize(raw).map_err(invalid)?;
-                ids.push(id);rows.next();
-            }
-            rows.status().map_err(pending)?;drop(rows);
-            if let Some(ticket)=&ticket{ticket.materialized_v1();}
-            for child in ids {
-                let status=self.statuses_store.try_read().ok_or_else(||pending("GC2 status changing"))?.get(child).optional().map_err(reader_store_io_error)?;
-                if status!=Some(StatusUTXOValid){continue;}
-                let child_link=self.gc2_accepted_link_inner_checked_v1(child)?;
-                if child_link.parent()!=cert {continue;}
-                let owner=self.palw_certificate_state_v1(child, restore)?;
-                let source=owner.state().gc2_retained_gate_c_release(cert)?;
-                if source.is_some(){
-                    let result=self.gc2_observed_from_state_v1(owner.state(),profile,original,&frame);
-                    self.check_palw_historical_state_v1(&owner)?;
-                    return result.map(|frame|(frame,owner.block()));
-                }
-                self.check_palw_historical_state_v1(&owner)?;
-            }
-            Err(pending("GC2 paid certificate acceptance not available on retained native branches"))
+            self.gc2_paid_child_v1(profile, original, cert, &frame, restore)
         })
     }
     fn gc2_authenticate_minimal_history_v1<'a>(
@@ -178,8 +192,7 @@ impl VirtualStateProcessor {
                 }
             }
             match self.gc2_rebuild_observed_v1(profile, None, None, false) {
-                Err(e) if e.kind() == ErrorKind::WouldBlock
-                    && e.get_ref().is_some_and(|cause| cause.is::<super::gc2_history_checked_v1::HistoricalPathTooLong>()) => {
+                Err(e) if history_continues(&e) => {
                     // Use the same freshness guard and retained proof scan on
                     // both archival and pruned nodes with an adopted window.
                     // The failed scan and both reservations have been dropped.
@@ -213,7 +226,7 @@ impl VirtualStateProcessor {
         -> io::Result<ObservedCreditIndex> {
         use kaspa_consensus_core::palw_gc2::credit::observed::ObservedCreditError;
         fn observed_error(e:ObservedCreditError)->io::Error{match e{
-            ObservedCreditError::Resource(why)=>pending(why), ObservedCreditError::Limit=>pending("GC2 observed index limit"),
+            ObservedCreditError::Resource(why)=>availability::native(why), ObservedCreditError::Limit=>pending("GC2 observed index limit"),
             other=>invalid(format!("GC2 observed index safety fault: {other:?}"))
         }}
         let mut index=ObservedCreditIndex::new(profile).map_err(observed_error)?;
@@ -271,11 +284,46 @@ impl VirtualStateProcessor {
     }
     pub(crate) fn gc2_certificate_inventory_v1(&self, profile:Hash64,after:Hash64,limit:u8)->io::Result<CertificateInventoryV1>{
         let p=self.gc2_relay_profile_v1(profile)?;
-        let inventory=self.gc2_certificate_archive.lock().inventory(p,after,limit).map_err(reader_store_io_error)?;
-        for item in &inventory.entries[..usize::from(inventory.len)]{
-            let Some(frame)=self.gc2_certificate_frame_v1(profile,item.certificate_id)? else{return Err(pending("GC2 archive changed during inventory read"));};
-            if frame.original_block()!=item.original_block{return Err(invalid("GC2 inventory changes original locator"));}
+        self.gc2_checked_history_read_v1(|| {
+            let inventory = self.gc2_certificate_archive.lock().inventory(p, after, limit).map_err(reader_store_io_error)?;
+            checked_inventory(inventory, |id| {
+                self.gc2_certificate_frame_v1(profile, id)?.map(|frame| frame.original_block())
+                    .ok_or_else(|| pending("GC2 archive changed during inventory read"))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod history_paging_tests {
+    use super::*;
+    use super::super::gc2_history_checked_v1::HistoricalPathTooLong;
+
+    #[test]
+    fn certificate_inventory_resumes_after_verified_prefix_without_empty_pages() {
+        let h = Hash64::from_u64_word;
+        let mut page = CertificateInventoryV1 { len: 7, ..Default::default() };
+        for (i, row) in page.entries[..7].iter_mut().enumerate() {
+            row.certificate_id = h(i as u64 + 1);
+            row.original_block = h(100 + i as u64);
         }
-        Ok(inventory)
+        let next = || Error::new(ErrorKind::WouldBlock, HistoricalPathTooLong);
+        let checked = checked_inventory(page, |id| {
+            if id == h(6) { return Err(next()); }
+            Ok(h(id.to_le_u64()[7] + 99))
+        }).unwrap();
+        assert_eq!(checked.len, 5);
+        assert!(!checked.complete);
+        assert_eq!(checked.entries[4].certificate_id, h(5));
+        assert!(checked.entries[5..].iter().all(|row| *row == Default::default()));
+        let first = checked_inventory(page, |_| Err(next())).unwrap_err();
+        assert!(history_continues(&first));
+        for err in [pending(next().to_string()), Error::new(ErrorKind::InvalidData, HistoricalPathTooLong)] {
+            assert!(!history_continues(&err));
+        }
+        for kind in [ErrorKind::InvalidData, ErrorKind::WouldBlock] {
+            let result = checked_inventory(page, |id| if id == h(1) { Ok(h(100)) } else { Err(kind.into()) });
+            assert_eq!(result.unwrap_err().kind(), kind);
+        }
     }
 }

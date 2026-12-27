@@ -1,5 +1,6 @@
 //! Four independent local readers of one adopted P2 policy. No
 //! signing from an unsigned packet or operator-supplied settlement flag.
+mod dispatch;
 use crate::{
     CliError, CliResult, exit,
     keys::{KeySource, require_key_file_mode},
@@ -51,6 +52,9 @@ pub(crate) enum Command {
         journal: PathBuf,
         #[arg(long)]
         request: Hash64,
+        /// Save the exact protected payment row without opening signing keys.
+        #[arg(long)]
+        remember: bool,
         #[arg(long, num_args = 3)]
         observers: Vec<SocketAddr>,
     },
@@ -127,22 +131,7 @@ fn unreserved(coins: &[wallet::Funding], point: TransactionOutpoint, expected: O
 }
 
 fn decode_observation(key: &str, raw: &str) -> Result<Response, CliError> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Document {
-        kind: String,
-        key: String,
-        observation: String,
-    }
-    let doc: Document = serde_json::from_str(raw).map_err(error)?;
-    if doc.kind != VIEW || doc.key != key {
-        return Err(error("payout RPC query mismatch"));
-    }
-    let response = Response::decode(&doc.observation).map_err(error)?;
-    if response.encode().map_err(error)? != doc.observation {
-        return Err(error("noncanonical payout reply"));
-    }
-    Ok(response)
+    kaspa_rpc_core::market_payout::decode_observation(key,raw).map_err(error)
 }
 
 async fn observe(node: &wallet::NodeView, p: PayoutPolicy, q: Query, selected_daa: u64) -> Result<Response, CliError> {
@@ -163,19 +152,33 @@ async fn observe(node: &wallet::NodeView, p: PayoutPolicy, q: Query, selected_da
     decode_observation(&key, &answer.view_json)
 }
 
+fn stable_reader(
+    same_session: bool, before: Option<u64>, after: Option<u64>,
+    start: (Hash64, u64), end: (Hash64, u64),
+) -> bool {
+    same_session && before.is_some() && before == after && start == end && start.0 != Hash64::default()
+}
+
 // Each reader pins its own tip. A protected prefix can agree while EXEC
 // advances on different readers. Retry a racing tip once, not indefinitely.
 async fn read(node: &mut wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str) -> Result<(Hash64, Response), CliError> {
     for attempt in 0..2 {
+        let session = node.client.read_session();
+        let before = crate::palw_position::publication_epoch(node).await?;
+        if before.is_none() {
+            return Err(error("P2 observation requires a published import generation"));
+        }
         let dag = node.client.get_block_dag_info().await.map_err(error)?;
         node.virtual_daa = dag.virtual_daa_score;
         let tip = dag.sink;
         let answer = read_at(node, j, p, identity, tip).await;
-        if matches!(&answer, Ok(Response::SafetyStop)) {
-            return Ok((tip, Response::SafetyStop));
-        }
+        // Apply the same session, import, and selected-tip checks to faults
+        // as to successful reads. A late fault must not stop another history.
         let after = node.client.get_block_dag_info().await.map_err(error)?;
-        if after.sink == tip && after.virtual_daa_score == dag.virtual_daa_score {
+        let generation = crate::palw_position::publication_epoch(node).await?;
+        let same_peer=node.client.get_info().await.map_err(error)?.p2p_id==identity;
+        if stable_reader(same_peer && node.client.same_read_session(&session), before, generation,
+            (tip, dag.virtual_daa_score), (after.sink, after.virtual_daa_score)) {
             return answer.map(|a| (tip, a));
         }
         if attempt == 1 {
@@ -221,9 +224,8 @@ async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity
     let daa = selected_daa(node, p, tip).await?;
     let q = j.query(tip);
     let response = observe(node, p, q, daa).await?;
-    if let Some(prior) = j.settlement_check(tip)
-        && !matches!(response, Response::SafetyStop)
-    {
+    for prior in [j.settlement_check(tip), j.receipt_check(tip).map_err(error)?].into_iter().flatten() {
+        if matches!(response, Response::SafetyStop) { break; }
         let prior_response = observe(node, p, prior, daa).await?;
         if matches!(prior_response, Response::SafetyStop) {
             return Ok(Response::SafetyStop);
@@ -242,6 +244,7 @@ async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity
                 let prefix_daa = selected_daa(node, p, payment.prefix.block).await?;
                 if !payment_order(r.daa, prefix_daa, payment.daa, daa)
                     || selected_daa(node, p, payment.block).await? != payment.daa
+                    || (s.payment_protected && selected_daa(node, p, s.prefix.block).await? < payment.daa)
                     || [r.block, payment.block].contains(&payment.prefix.block)
                 {
                     return Ok(Response::SafetyStop);
@@ -307,7 +310,10 @@ async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity
         // observer's local locks before that boundary, including the escrow fee.
         if spending {
             let active = if s.row.is_none() { &points[..] } else { &points[2..] };
-            wallet::ordinary_locks::check(node, None, active.iter().copied()).await?;
+            // The shared input grants are verified by dispatch::Guard before
+            // signing. Ordinary check() would also reject this operation's own grant.
+            wallet::ordinary_locks::check_node(node, None, active.iter().copied()).await?;
+            wallet::ordinary_locks::check_local(node, active)?;
         }
     }
     Ok(response)
@@ -360,6 +366,12 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     {
         return Err(error("four distinct numeric loopback endpoints required"));
     }
+    let remember = matches!(&cmd, Command::Status { remember:true, .. });
+    let directory = match &cmd {
+        Command::Run(a) => a.journal.clone(),
+        Command::Status {journal,..} => journal.clone(),
+        Command::Initialize {..} => unreachable!(),
+    };
     let (mut journal, signing) = match cmd {
         Command::Run(args) => {
             let plan = args.plan(p)?;
@@ -383,7 +395,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     };
     let mut nodes = Vec::new();
     let mut ids = Vec::new();
-    for endpoint in endpoints {
+    for endpoint in &endpoints {
         let local = Ctx { rpc: Some(endpoint.to_string()), ..ctx.clone() };
         let node = wallet::connect(&local).await?;
         if node.params.consensus_params_id() != params.consensus_params_id()
@@ -399,8 +411,12 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         ids.push(identity);
         nodes.push(node);
     }
+    let query=journal.query(p.genesis);
+    let original=Plan {request:query.request,funding:query.funding};
+    let guard=dispatch::Guard::new(&directory,original,&endpoints,&ids)?;
     let mut last = None;
     loop {
+        let sessions: Vec<_> = nodes.iter().map(|n| n.client.read_session()).collect();
         let mut views = std::array::from_fn(|_| Response::Pending);
         let mut tips = [None; 4];
         let [a, b, c, d] = nodes.as_mut_slice() else { return Err(error("missing observer")) };
@@ -411,6 +427,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             read(d, &journal, p, &ids[3])
         );
         for (idx, answer) in [a, b, c, d].into_iter().enumerate() {
+            if !nodes[idx].client.same_read_session(&sessions[idx]) {
+                continue;
+            }
             match answer {
                 Ok((_, Response::SafetyStop)) => return journal.stop().map_err(error),
                 Ok((tip, v)) => {
@@ -427,13 +446,30 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             }
         }
         let Some((plan, owner, escrow)) = signing.as_ref() else {
-            let mut report = journal.inspection(&views).map_err(error)?;
+            let mut report = if remember {
+                journal.remember_payment(&views,millis()?).map_err(error)?
+            } else {journal.inspection(&views).map_err(error)?};
+            report["transport"] = dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
+            report["protectedPaymentCheckpoint"]=serde_json::json!(journal.payment_checkpoint(&params,&views).map_err(error)?);
             report["observerIds"] = serde_json::json!(ids);
             report["observerTips"] = serde_json::json!(tips);
             report["journal"] = journal.report().map_err(error)?;
             println!("{report}");
             return Ok(());
         };
+        let review=journal.inspection(&views).map_err(error)?;
+        let agreed=if let Response::Observed(s)=&views[0] {
+            if views.iter().all(|v|v==&views[0]) {Some(s)} else {None}
+        } else {None};
+        if let Some(s)=agreed && s.available && s.row.is_none_or(|row|s.lock_protected && row.paid.is_none()) {
+            // Do not attempt either signature if a surviving dispatch or
+            // acknowledgment contradicts the current book after restoration.
+            dispatch::report(&directory, &journal, &original, &endpoints, &ids)?;
+            guard.before(&journal,s.row.map(|row|row.intent_tx))?;
+        }
+        if nodes.iter().zip(&sessions).any(|(n, session)| !n.client.same_read_session(session)) {
+            return Err(error("observer changed before payout; retain the original request"));
+        }
         let action = journal.advance(&params, &views, [owner, escrow], millis()?).map_err(error)?;
         let mut report = journal.report().map_err(error)?;
         report["observerIds"] = serde_json::json!(ids);
@@ -444,22 +480,34 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 report["payoutAcceptingBlock"] = serde_json::json!(s.row.and_then(|r| r.paid).map(|v| v.block));
             }
         }
+        report["protectedPaymentReceipt"]=review["protectedPaymentReceipt"].clone();
+        report["protectedPaymentCheckpoint"]=if matches!(action,Action::Settled) {
+            serde_json::json!(journal.payment_checkpoint(&params,&views).map_err(error)?)
+        } else {serde_json::Value::Null};
+        report["externalProviderReceipt"]=serde_json::Value::Null;
         report["status"] = serde_json::json!(match action {
             Action::Held => "held",
             Action::Received => "recipientObserved",
             Action::Settled => "payoutProtected",
             Action::Submit(ref tx) => {
+                let cut=agreed.ok_or_else(||error("payout dispatch lacks a matching protected cut"))?;
+                let shot=guard.reserve(&journal,tx,tips.map(|tip|tip.unwrap_or_default()),cut.prefix)?;
+                if nodes.iter().zip(&sessions).any(|(n, session)| !n.client.same_read_session(session)) {
+                    return Err(error("payout observer disconnected after dispatch reservation; reconcile the same request"));
+                }
                 if tracing {
                     let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
                     trace_payout(plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
                 }
                 match nodes[0].client.submit_transaction(RpcTransaction::from(tx), false).await {
+                    _ if !nodes[0].client.same_read_session(&sessions[0]) => "submissionUnknown",
                     Ok(id) if id != tx.id() => return journal.stop().map_err(error),
-                    Ok(_) => "submitted",
+                    Ok(_) => {guard.acknowledge(shot)?; "submitted"},
                     Err(_) => "submissionUnknown",
                 }
             }
         });
+        report["transport"]=dispatch::report(&directory,&journal,&original,&endpoints,&ids)?;
         if last.as_ref() != Some(&report) {
             println!("{report}");
             last = Some(report)
@@ -474,6 +522,17 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+
+    #[test]
+    fn same_tip_payout_requires_the_original_session_and_import_generation() {
+        let tip = (super::Hash64::from_u64_word(3), 40);
+        assert!(super::stable_reader(true, Some(6), Some(6), tip, tip));
+        assert!(!super::stable_reader(false, Some(6), Some(6), tip, tip));
+        assert!(!super::stable_reader(true, Some(6), Some(7), tip, tip));
+        assert!(!super::stable_reader(true, Some(6), None, tip, tip));
+        assert!(!super::stable_reader(true, None, None, tip, tip));
+        assert!(!super::stable_reader(true, Some(6), Some(6), tip, (tip.0, 41)));
+    }
 
     #[test]
     fn payout_protection_uses_distinct_lock_and_opening_heights() {
@@ -504,6 +563,8 @@ mod tests {
         ];
         assert!(crate::Cli::try_parse_from(&args).is_err());
         args.extend(["--request", &request]);
+        assert!(crate::Cli::try_parse_from(&args).is_ok());
+        args.push("--remember");
         assert!(crate::Cli::try_parse_from(&args).is_ok());
         args.push("--yes");
         assert!(crate::Cli::try_parse_from(&args).is_err());

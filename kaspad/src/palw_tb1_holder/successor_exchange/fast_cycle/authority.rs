@@ -320,6 +320,21 @@ impl Authority {
         Ok(Action { id, binding: digest(message), signed_bytes, private_bytes: 0 })
     }
 
+    // Read the same action size as reserve(), including all three signatures.
+    pub(super) fn fresh_job_usage(
+        &self, daa: u64, template: Hash64, ordinal: u64, sequence: u64, message: &[u8],
+    ) -> io::Result<(u64, u64, u64)> {
+        self.check_time(daa, true)?;
+        if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
+            return Err(bad("job signature leaves finite resident sequence authority"));
+        }
+        let row = Self::job_action(template, ordinal, message)?;
+        if self.actions.contains_key(&row.id) {
+            return Err(bad("SigningStateUncertain: Job already has a signing reservation"));
+        }
+        Ok((self.actions.len() as u64, self.signed_bytes, row.signed_bytes))
+    }
+
     pub(super) fn has_job_action(&self, template: Hash64, ordinal: u64) -> io::Result<bool> {
         Ok(self.actions.contains_key(&Self::job_id(template, ordinal)?))
     }
@@ -442,8 +457,15 @@ mod purpose_tests{
             actions:BTreeMap::new(),signed_bytes:0,private_bytes:0};
         let template=h(40);let message=b"exact frozen source, nonce, economics and candidate snapshot";
         assert!(!a.has_job_action(template, 0).unwrap());
+        let required = message.len() as u64 + 3 * 4627;
+        assert_eq!(a.fresh_job_usage(5,template,0,1,message).unwrap(), (0,0,required));
+        assert!(a.fresh_job_usage(10,template,0,1,message).is_err());
+        assert!(a.fresh_job_usage(5,template,0,4,message).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),0);
         a.job(root.path(),5,template,0,1,message).unwrap();
         assert!(a.has_job_action(template, 0).unwrap());
+        assert!(a.fresh_job_usage(5,template,0,1,message).is_err());
+        assert_eq!(a.fresh_job_usage(5,template,1,1,message).unwrap(), (1,required,required));
         let original_id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, 0u64)).unwrap());
         assert_eq!(a.actions[&original_id].binding, digest(message));
         assert_eq!(a.signed_bytes, message.len() as u64 + 3 * 4627);

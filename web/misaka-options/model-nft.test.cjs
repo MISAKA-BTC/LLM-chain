@@ -141,6 +141,7 @@ test('native POSITION and explorer cards paint a real PNG offline', { skip: !pro
     const routeGen = 1, $ = selector => document.querySelector(selector), viewFor = () => $('#registry');
     const model = '${modelId}', parent = '${selectedTip}';
     const palwRead = async (method, params) => {
+      if (method === 'getServerInfo') return {networkId:CFG.NETWORK_NAME, isSynced:true};
       if (method === 'getSink' || method === 'getBlockDagInfo') return {sink:parent};
       if (method === 'getMoe3Position') return {model, parent, quantityProfile:'MOE3', decimals:8,
         balanceAtoms:'123', allowanceAtoms:'0', nextNonce:'2', root:'state'};
@@ -148,7 +149,7 @@ test('native POSITION and explorer cards paint a real PNG offline', { skip: !pro
         return ${JSON.stringify(answer())};
       throw Error(method);
     };
-    const rpc = palwRead;
+    const rpc = palwRead, CFG = {NETWORK_NAME:'testnet-12'};
     pagePosition();
     const account = $('#positionAccount');
     for (const key of ['model','owner','spender']) account.elements[key].value = model;

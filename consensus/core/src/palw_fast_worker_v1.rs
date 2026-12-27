@@ -6,6 +6,8 @@ pub mod lease_source;
 pub mod minimal_review;
 pub mod producer;
 mod publication;
+mod resident_read;
+use resident_read::{Read, Scope, charge};
 
 use crate::{
     Hash64,
@@ -104,6 +106,30 @@ pub fn read(
     epoch: u64,
     lease_id: Hash64,
 ) -> io::Result<Option<FastCycleSnapshotV1>> {
+    read_selected(native, params, tip, epoch, lease_id, Read::Full)
+}
+
+/// Scheduling only. Preparation packets are present during the original
+/// packet phase, while publication retains the qualified dealer ends.
+pub fn read_for_poll(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, lease_id: Hash64,
+) -> io::Result<Option<FastCycleSnapshotV1>> {
+    read_selected(native, params, tip, epoch, lease_id, Read::Poll)
+}
+
+/// Private exchange and short-vote traffic only. Both purpose slots of
+/// the original cycle retain their positions. Never use this projection
+/// to generate public preparation packets or infer their absence.
+pub fn read_for_route(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, lease_id: Hash64,
+    sequence: u64, slot: u8, round: Hash64,
+) -> io::Result<Option<FastCycleSnapshotV1>> {
+    read_selected(native, params, tip, epoch, lease_id, Read::Route { sequence, slot, round })
+}
+
+fn read_selected(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64, lease_id: Hash64, request: Read,
+) -> io::Result<Option<FastCycleSnapshotV1>> {
     current(native, tip, epoch)?;
     let mut called = false;
     let mut result = None;
@@ -119,6 +145,10 @@ pub fn read(
         let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(()) };
         let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(()) };
         if lease.closed() || lease.profile != profile {
+            return Ok(());
+        }
+        let Some(selection) = request.resolve(state, lease_id)? else { return Ok(()) };
+        if selection != Scope::Full && point.daa_score >= lease.lease.original_service_until_exclusive_daa {
             return Ok(());
         }
         let clock = inclusion_clock(params, native, state, &profile)?;
@@ -143,72 +173,50 @@ pub fn read(
         let mut cycles = Vec::new();
         let mut bytes = 0usize;
         for sequence in sequence.saturating_sub(1)..=last {
-            if !lease.lease.admits_sequence(sequence) {
+            if !selection.original(sequence) || !lease.lease.admits_sequence(sequence) {
                 continue;
             }
-            let phases_ms = lease.lease.phases.absolute(profile.cycle_start(sequence).map_err(invalid)?).map_err(invalid)?;
+            let start = profile.cycle_start(sequence).map_err(invalid)?;
+            let phases_ms = lease.lease.phases.absolute(start).map_err(invalid)?;
+            let accepted = state.fast_vss_cycle(fast_vss::cycle_id(lease_id, sequence))?;
+            let finished = accepted.as_ref().is_some_and(|row| row.reclaimed_at.is_some()
+                || (row.outcome.is_some() && row.ready().is_none()));
+            if !selection.live(clock.0, phases_ms[0], start.saturating_add(crate::palw_fast_final600::PANEL_READY_END_MS), finished) {
+                continue;
+            }
             let queue = state.fast_cycle_queue(lease_id, sequence)?;
             let offers = state.fast_cycle_collected_offers(lease_id, sequence)?;
             if offers.len() as u64 > profile.max_jobs_per_cycle {
                 return Err(invalid("worker snapshot exceeds its signed slot bound"));
             }
             for offer in &offers {
-                bytes = bytes.checked_add(borsh::to_vec(offer)?.len()).ok_or_else(|| invalid("cycle snapshot extent overflow"))?;
-                if bytes > MAX_SNAPSHOT_BYTES {
-                    return Err(invalid("cycle snapshot exceeds bounded retained bytes"));
-                }
+                charge(&mut bytes, borsh::object_length(offer)?)?;
             }
             let planned = state.fast_vss_plan(lease_id, sequence)?;
-            let accepted = state.fast_vss_cycle(fast_vss::cycle_id(lease_id, sequence))?;
-            let mut rounds = Vec::new();
-            if let Some((_, refs)) = &planned {
-                for round in refs {
-                    let public = state.fast_vss_packets(round.id(), false)?;
-                    let ready = state.fast_vss_packets(round.id(), true)?;
-                    for row in public.iter().chain(&ready) {
-                        bytes = bytes.checked_add(row.payload.len()).ok_or_else(|| invalid("cycle snapshot extent overflow"))?;
-                        if bytes > MAX_SNAPSHOT_BYTES {
-                            return Err(invalid("cycle snapshot exceeds bounded retained bytes"));
-                        }
-                    }
-                    let short_freeze = state.fast_vss_short_freeze(round.id())?;
-                    let releases = state.fast_vss_releases(round.id())?;
-                    for packet in short_freeze.iter().chain(releases.iter()) {
-                        bytes = bytes.checked_add(packet.payload.len()).ok_or_else(|| invalid("cycle publication extent overflow"))?;
-                        if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("cycle publication exceeds snapshot budget")); }
-                    }
-                    rounds.push(RoundSnapshotV1 { round: *round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
-                        freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
-                }
+            let rounds = if let Some((_, refs)) = &planned {
+                selection.rounds(state, *refs, accepted.as_ref().is_some_and(|s| s.ready().is_some()), clock.0, phases_ms, &mut bytes)?
             } else if accepted.is_some() {
                 return Err(invalid("accepted cycle lost its frozen native plan"));
-            }
+            } else {
+                Vec::new()
+            };
             cycles.push(CycleSnapshotV1 { sequence, review: None, phases_ms, plan: planned.map(|p| p.0), offers, queue, accepted, rounds });
         }
-        for accepted in state.fast_vss_active()?.into_iter().filter(|r| r.plan.version == 2 && r.plan.lease == lease_id) {
+        // Reviews can outlive the ordinary cycle lookback. Use the active
+        // native set and the original review deadline, never the new roster.
+        let active = if matches!(selection, Scope::Original(_)) { Vec::new() } else { state.fast_vss_active()? };
+        for accepted in active.into_iter().filter(|r| r.plan.version == 2 && r.plan.lease == lease_id && selection.review(r.id())) {
             let scope = state.fast_vss_review_scope(accepted.id())?.ok_or_else(|| invalid("review snapshot lost native scope"))?;
-            if clock.0 > scope.bounds().map_err(invalid)?[8] { continue }
-            let mut rounds = Vec::new();
-            for round in accepted.round_refs(state)? {
-                let public = state.fast_vss_packets(round.id(), false)?;
-                let ready = state.fast_vss_packets(round.id(), true)?;
-                let short_freeze = state.fast_vss_short_freeze(round.id())?;
-                let releases = state.fast_vss_releases(round.id())?;
-                for payload in public.iter().chain(ready.iter()).map(|r| &r.payload)
-                    .chain(short_freeze.iter().chain(releases.iter()).map(|r| &r.payload))
-                {
-                    bytes = bytes.checked_add(payload.len()).ok_or_else(|| invalid("review snapshot extent overflow"))?;
-                    if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds original resident budget")); }
-                }
-                rounds.push(RoundSnapshotV1 { round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
-                    freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
-            }
+            let bounds = scope.bounds().map_err(invalid)?;
+            let finished = point.daa_score >= scope.original_deadline_daa || clock.0 >= scope.original_deadline_ms
+                || (accepted.outcome.is_some() && accepted.ready().is_none());
+            if clock.0 > bounds[8] || !selection.live(clock.0, bounds[0], bounds[8], finished) { continue }
+            let phases_ms = accepted.phase_bounds(state)?;
+            let rounds = selection.rounds(state, accepted.round_refs(state)?, accepted.ready().is_some(), clock.0, phases_ms, &mut bytes)?;
             let offer = state.fast_cycle_offer(scope.offer)?.ok_or_else(|| invalid("review snapshot lost original offer"))?;
-            bytes = bytes.checked_add(borsh::to_vec(&offer)?.len()).ok_or_else(|| invalid("review offer extent overflow"))?;
-            if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds resident budget")); }
+            charge(&mut bytes, borsh::object_length(&offer)?)?;
             cycles.push(CycleSnapshotV1 { sequence: accepted.plan.cycle_sequence, review: Some(scope),
-                phases_ms: accepted.phase_bounds(state)?, plan: Some(accepted.plan), offers: vec![offer], queue: None,
-                accepted: Some(accepted), rounds });
+                phases_ms, plan: Some(accepted.plan), offers: vec![offer], queue: None, accepted: Some(accepted), rounds });
         }
         result = Some(FastCycleSnapshotV1 {
             tip,

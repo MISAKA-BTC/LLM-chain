@@ -171,6 +171,39 @@ impl LeaseSource {
         Ok(targets)
     }
 
+    // A completed exchange cannot advance on Poll and an incomplete
+    // collector cannot submit. Do not let unavailable history for either
+    // delay the other assignment. Never issue a draft from this hint.
+    pub(super) fn eligible_draft<T>(
+        &self, request: Request, target: Target, draft: impl FnOnce() -> io::Result<Option<(Attempt, T)>>,
+    ) -> io::Result<Option<(Attempt, T)>> {
+        let (_, anchor, assignment, generation, seat, authority) = target;
+        if self.terms.version != CycleLeaseV1::CERTIFIED_SUCCESSOR {
+            return draft();
+        }
+        if authority.is_none() {
+            return Err(bad("certified lease target lacks its selected authority"));
+        }
+        let retained = self.attempts.iter().find(|a| {
+            a.lease.role_assignment == assignment && a.lease.role_epoch == generation
+                && a.lease.source_anchor == anchor && usize::from(a.seat) == seat
+        });
+        if let Some(saved) = retained {
+            if !self.certified_intent_ready(request, saved)? {
+                return Ok(None);
+            }
+        }
+        let Some((attempt, context)) = draft()? else { return Ok(None) };
+        if let Some(saved) = retained {
+            if saved != &attempt {
+                return Err(bad("SigningStateUncertain: certified lease changed after reservation"));
+            }
+        } else if !self.certified_intent_ready(request, &attempt)? {
+            return Ok(None);
+        }
+        Ok(Some((attempt, context)))
+    }
+
     pub(super) fn certified_intent_ready(&self, request: Request, attempt: &Attempt) -> io::Result<bool> {
         let intent = self.reserved_generation(&attempt.lease).map(|i| &self.attempts[i]);
         if intent.is_some_and(|saved| saved != attempt) {
@@ -182,7 +215,7 @@ impl LeaseSource {
         if matches!(request, Request::Poll { .. }) && intent.is_some() && attempt.seat != 0 {
             // Reply requests still reopen the original grant. A completed
             // follower must not monopolize local drafting for both roles.
-            if self.root.join(self.peer_name(attempt.lease.id(), attempt.seat)).try_exists()? {
+            if self.peer_record(attempt.lease.id(), attempt.seat).present(&self.root)? {
                 return Ok(false);
             }
         }
@@ -192,7 +225,7 @@ impl LeaseSource {
             // missing record nor a completed collector can pin the other lane.
             let id = attempt.lease.id();
             for seat in 0..4 {
-                if !self.root.join(self.peer_name(id, seat)).try_exists()? {
+                if !self.peer_record(id, seat).present(&self.root)? {
                     return Ok(matches!(request, Request::Poll { .. }));
                 }
             }

@@ -17,10 +17,94 @@ struct Offset {
     receipt: Option<(Hash64, u32)>,
     discover_next: bool,
     observation: Option<Hash64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    walk: Option<Walk<Hash64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained: Option<Walk<(Hash64, u32)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend: Option<Walk<Hash64>>,
+}
+
+// Keep scheduling keys only. Never persist partial state, spending rights
+// or a reader slot. A cold reader starts again from its own root. At most
+// one continuation for every ordinary turn, even on very long replays.
+const WALK_TURNS: u8 = 64;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+struct Walk<K> {
+    epoch: u64,
+    key: K,
+    remaining: u8,
+    due: bool,
+    next: Option<K>,
+}
+
+impl<K: Copy + Ord> Walk<K> {
+    fn new(epoch: u64, key: K) -> Self {
+        Self { epoch, key, remaining: WALK_TURNS, due: false, next: None }
+    }
+
+    fn valid(&self, valid_key: impl Fn(K) -> bool) -> bool {
+        valid_key(self.key)
+            && self.remaining <= WALK_TURNS
+            && !(self.remaining == 0 && self.due)
+            && self.next.is_none_or(|id| valid_key(id) && id != self.key)
+    }
+
+    fn turn(slot: &mut Option<Self>, epoch: u64) -> Option<K> {
+        let walk = slot.as_mut()?;
+        if walk.epoch != epoch {
+            *slot = None;
+            return None;
+        }
+        if walk.remaining == 0 {
+            return None;
+        }
+        walk.due = !walk.due;
+        if walk.due {
+            return None;
+        }
+        walk.remaining -= 1;
+        Some(walk.key)
+    }
+
+    fn finish(slot: &mut Option<Self>, epoch: u64, id: K, continues: bool) {
+        match slot {
+            Some(walk) if walk.key == id => {
+                if !continues {
+                    walk.remaining = 0;
+                    walk.due = false;
+                }
+            }
+            Some(walk) if continues => {
+                // Claims and allocation blocks sort independently. Select
+                // a circular successor across pages, regardless of order.
+                let order = |candidate| (candidate <= walk.key, candidate);
+                if walk.next.is_none_or(|old| order(id) < order(old)) {
+                    walk.next = Some(id);
+                }
+            }
+            None if continues => *slot = Some(Self::new(epoch, id)),
+            _ => (),
+        }
+    }
+
+    fn wrap(slot: &mut Option<Self>) {
+        if let Some(walk) = *slot && walk.remaining == 0 {
+            *slot = walk.next.map(|id| Self::new(walk.epoch, id));
+        }
+    }
 }
 
 fn path(root: &Path, policy: Hash64) -> PathBuf {
     root.join(format!("autonomous-income-scan-{policy}.cursor"))
+}
+
+// WouldBlock on the ledger can defer a single fresh candidate. A failed
+// cursor write must instead stop the pass and preserve its underlying cause.
+fn cursor_write_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::WouldBlock { io::Error::other(error) } else { error }
 }
 
 #[derive(Default)]
@@ -30,12 +114,22 @@ pub(super) struct Scan {
     // selected tip. An active selection always reopens the source.
     idle_end: Option<Hash64>,
     saved: Option<Hash64>,
+    walk: Option<Walk<Hash64>>,
+    retained: Option<Walk<(Hash64, u32)>>,
+    spend: Option<Walk<Hash64>>,
 }
 
 impl Book {
     fn offset(&self, policy: Hash64) -> Offset {
         Offset {
-            version: 1,
+            version: match (self.scan.spend.is_some(), self.scan.walk.is_some() || self.scan.retained.is_some()) {
+                (true, _) => 3,
+                (false, true) => 2,
+                (false, false) => 1,
+            },
+            spend: self.scan.spend,
+            retained: self.scan.retained,
+            walk: self.scan.walk,
             policy,
             page_tip: self.scan.page_tip,
             after: self.cursor,
@@ -47,6 +141,10 @@ impl Book {
     }
 
     pub(super) fn save(&mut self, root: &Path, policy: Hash64) -> io::Result<()> {
+        self.persist_offset(root, policy).map_err(cursor_write_error)
+    }
+
+    fn persist_offset(&mut self, root: &Path, policy: Hash64) -> io::Result<()> {
         let bytes = serde_json::to_vec(&self.offset(policy))?;
         if bytes.len() > LIMIT || self.pending.len() > PAGE_ROWS {
             return Err(invalid("income traversal exceeds page bound"));
@@ -84,7 +182,10 @@ impl Book {
         }
         let Some(bytes) = bounded_packet(&location, LIMIT)? else { return Ok(()) };
         let Ok(offset) = serde_json::from_slice::<Offset>(&bytes) else { return Ok(()) };
-        if offset.version != 1
+        let has_walk = offset.walk.is_some() || offset.retained.is_some();
+        if !matches!((offset.version, has_walk, offset.spend.is_some()), (1, false, false) | (2, true, false) | (3, _, true))
+            || offset.walk.is_some_and(|walk| !walk.valid(|id| id != Hash64::default()) || offset.page_tip.is_none())
+            || offset.retained.is_some_and(|walk| !walk.valid(|key| self.receipts.contains_key(&key)))
             || offset.policy != policy
             || offset.remaining.len() > PAGE_ROWS
             || offset.remaining.windows(2).any(|pair| pair[0] >= pair[1])
@@ -97,6 +198,11 @@ impl Book {
         }
         self.scan.saved = Some(digest(&bytes));
         self.scan.page_tip = offset.page_tip;
+        self.scan.walk = offset.walk;
+        self.scan.retained = offset.retained;
+        // A stale spend hint cannot rewind independent discovery. Restore
+        // neither key unless both are in the reconstructed work list.
+        self.scan.spend = offset.spend.filter(|walk| !walk.due && walk.valid(|id| self.observations.contains(&id)));
         self.cursor = offset.after;
         self.pending = offset.remaining.into();
         self.receipt_cursor = offset.receipt.filter(|key| self.receipts.contains_key(key));
@@ -123,9 +229,81 @@ impl Book {
                     self.pending.clear();
                     self.scan.page_tip = None;
                     self.scan.idle_end = None;
+                    self.scan.walk = None;
                     other?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    // Called only when a new action would otherwise consume a discovery
+    // row. Preserve the regular page cursor across a continuation turn.
+    pub(super) fn walk_turn(&mut self, epoch: u64) -> Option<Hash64> {
+        Walk::turn(&mut self.scan.walk, epoch)
+    }
+
+    pub(super) fn finish_walk(&mut self, epoch: u64, id: Hash64, continues: bool) {
+        Walk::finish(&mut self.scan.walk, epoch, id, continues);
+    }
+
+    // Always rotate before the first read. Only the second slot can
+    // revisit a deep origin, without moving the regular queue's head.
+    pub(super) fn spend_turn(&mut self, epoch: u64, first: Option<Hash64>) -> Option<Hash64> {
+        if self.scan.spend.is_some_and(|walk| walk.epoch != epoch) {
+            self.scan.spend = None;
+        }
+        if let Some(first) = first
+            && let Some(walk) = &mut self.scan.spend
+            && walk.key != first && walk.remaining > 0
+        {
+            walk.remaining -= 1;
+            return Some(walk.key);
+        }
+        // With more actions than retry turns, wait for an ordinary
+        // sweep to reach the exhausted action before promoting its
+        // circular successor. Include pending peers beyond the first 64.
+        if self.scan.spend.is_some_and(|walk| Some(&walk.key) == self.observations.front()) {
+            Walk::wrap(&mut self.scan.spend);
+        }
+        self.next_observation()
+    }
+
+    pub(super) fn finish_spend(&mut self, epoch: u64, action: Hash64, read: SpendRead) -> io::Result<()> {
+        if matches!(read, SpendRead::Observed) {
+            // A continuation can complete in the middle of the queue.
+            let index = self.observations.iter().rposition(|&id| id == action)
+                .ok_or_else(|| invalid("missing completed income observation"))?;
+            self.observations.remove(index);
+        }
+        let continues = matches!(read, SpendRead::Pending { continues: true });
+        let slot = &mut self.scan.spend;
+        if !continues && let Some(walk) = slot.as_mut() && walk.next == Some(action) {
+            walk.next = None;
+        }
+        Walk::finish(slot, epoch, action, continues);
+        if !continues && slot.is_some_and(|walk| walk.key == action) {
+            Walk::wrap(slot);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retained_turn(&mut self, epoch: u64) -> Option<TransactionOutpoint> {
+        let (tx, index) = Walk::turn(&mut self.scan.retained, epoch)?;
+        Some(TransactionOutpoint::new(tx, index))
+    }
+
+    pub(super) fn finish_retained(&mut self, epoch: u64, point: TransactionOutpoint, continues: bool) {
+        Walk::finish(&mut self.scan.retained, epoch, (point.transaction_id, point.index), continues);
+    }
+
+    pub(super) fn wrap_retained(&mut self) {
+        Walk::wrap(&mut self.scan.retained);
+    }
+
+    pub(super) fn check_walk_branch(&mut self, native: &dyn ConsensusApi, tip: Hash64) -> io::Result<()> {
+        if self.scan.walk.is_some_and(|walk| walk.due) {
+            self.rebase_page(tip, |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
         }
         Ok(())
     }
@@ -151,6 +329,9 @@ impl Book {
             return Ok(());
         }
         let (allocations, next) = read(self.cursor)?;
+        if self.cursor.is_none() {
+            Walk::wrap(&mut self.scan.walk);
+        }
         self.cursor = next;
         self.pending.extend(allocations);
         self.scan.page_tip = Some(tip);
@@ -186,8 +367,187 @@ impl Policy {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cursor_write_contention_is_not_a_pending_ledger_read() {
+        let pending = cursor_write_error(io::Error::new(io::ErrorKind::WouldBlock, "cursor busy"));
+        assert_eq!(pending.kind(), io::ErrorKind::Other);
+        assert_eq!(pending.get_ref().unwrap().downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(cursor_write_error(io::ErrorKind::PermissionDenied.into()).kind(), io::ErrorKind::PermissionDenied);
+    }
+
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
+    }
+
+    #[test]
+    fn spent_walk_survives_restart_without_renewing_its_budget_or_crossing_epoch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ids: Vec<_> = (1..=u64::from(WALK_TURNS) + 8).map(h).collect();
+        ids.sort();
+        // Put the lexical successor beyond the retry budget.
+        let key = ids[0];
+        let other = ids[1];
+        ids[1..].rotate_left(1);
+        let make = || Book { observations: ids.iter().copied().collect(), ..Book::default() };
+        let mut book = make();
+        book.scan.page_tip = Some(h(100));
+        book.pending.push_back(h(101));
+        let pending = || SpendRead::Pending { continues: true };
+        assert_eq!(book.spend_turn(5, None), Some(key));
+        book.finish_spend(5, key, pending()).unwrap();
+        let second = book.spend_turn(5, Some(key)).unwrap();
+        assert_eq!(second, ids[1]);
+        book.finish_spend(5, second, pending()).unwrap();
+        for left in (0..WALK_TURNS).rev() {
+            let first = book.spend_turn(5, None).unwrap();
+            assert_ne!(first, key);
+            book.finish_spend(5, first, pending()).unwrap();
+            assert_eq!(book.spend_turn(5, Some(first)), Some(key));
+            book.finish_spend(5, key, pending()).unwrap();
+            if left <= 1 {
+                book.save(tmp.path(), h(99)).unwrap();
+                let mut restored = make();
+                restored.restore(tmp.path(), h(99)).unwrap();
+                assert_eq!(restored.observations, book.observations);
+                assert_eq!(restored.scan.spend.unwrap().remaining, left);
+                book = restored;
+            }
+        }
+        for pair in ids[usize::from(WALK_TURNS) + 2..].chunks_exact(2) {
+            assert_eq!(book.spend_turn(5, None), Some(pair[0]));
+            book.finish_spend(5, pair[0], pending()).unwrap();
+            assert_eq!(book.spend_turn(5, Some(pair[0])), Some(pair[1]));
+            book.finish_spend(5, pair[1], pending()).unwrap();
+        }
+        assert_eq!(book.spend_turn(5, None), Some(key));
+        book.finish_spend(5, key, pending()).unwrap();
+        assert_eq!(book.spend_turn(5, Some(key)), Some(other));
+        book.finish_spend(5, other, pending()).unwrap();
+        assert!(book.spend_turn(6, None).is_some());
+        assert!(book.scan.spend.is_none());
+        let mut missing = Book::default();
+        missing.restore(tmp.path(), h(99)).unwrap();
+        assert!(missing.scan.spend.is_none() && missing.observations.is_empty());
+        assert_eq!(missing.pending.front(), Some(&h(101)));
+        let mut malformed = book.offset(h(99));
+        malformed.spend = Some(Walk { remaining: WALK_TURNS + 1, ..Walk::new(6, key) });
+        malformed.version = 3;
+        fs::write(path(tmp.path(), h(99)), serde_json::to_vec(&malformed).unwrap()).unwrap();
+        let mut recovered = make();
+        recovered.restore(tmp.path(), h(99)).unwrap();
+        assert!(recovered.scan.spend.is_none());
+        assert_eq!(recovered.pending.front(), Some(&h(101)));
+    }
+
+    #[test]
+    fn typed_walk_keeps_progress_beyond_four_readers_and_does_not_stop_discovery() {
+        // Model a four-slot reader, with enough distinct origins to evict
+        // every partial walk if we only revisit each ID once per sweep.
+        let mut book = Book::default();
+        let mut active: VecDeque<(Hash64, usize)> = VecDeque::new();
+        let mut completed = std::collections::BTreeSet::new();
+        let mut fresh = Vec::new();
+        let mut continuations = 0;
+        let mut ids: Vec<_> = (1..=9).map(h).collect();
+        ids.sort();
+        for _ in 0..400 {
+            let id = if let Some(id) = book.walk_turn(5) {
+                continuations += 1;
+                assert!(continuations <= fresh.len());
+                id
+            } else {
+                book.prepare_page_with(h(99), false, |_, _| unreachable!(), |after| {
+                    assert!(after.is_none());
+                    Ok((ids.clone(), None))
+                }).unwrap();
+                let id = book.pending.pop_front().unwrap();
+                assert_eq!(id, ids[fresh.len() % ids.len()]);
+                fresh.push(id);
+                id
+            };
+            if completed.contains(&id) {
+                book.finish_walk(5, id, false);
+                continue;
+            }
+            let read = active.iter().position(|(block, _)| *block == id)
+                .and_then(|index| active.remove(index)).map_or(1, |(_, n)| n + 1);
+            if read == 6 {
+                completed.insert(id);
+            } else {
+                if active.len() == 4 { active.pop_front(); }
+                active.push_back((id, read));
+            }
+            book.finish_walk(5, id, read < 6);
+            if completed.len() == ids.len() { break; }
+        }
+        assert_eq!(completed.into_iter().collect::<Vec<_>>(), ids);
+        assert!(fresh.len() >= 9 && continuations > 0);
+        assert!(book.receipts.is_empty() && book.previews.is_empty() && book.total == 0);
+    }
+
+    #[test]
+    fn walk_yields_at_its_bound_and_rotates_by_allocation_across_pages() {
+        let mut book = Book::default();
+        let mut ids: Vec<_> = (1..=4).map(h).collect();
+        ids.sort();
+        book.scan.page_tip = Some(h(99));
+        book.finish_walk(3, ids[1], true);
+        for n in 0..WALK_TURNS {
+            assert!(book.walk_turn(3).is_none());
+            book.finish_walk(3, ids[[0, 3, 2][usize::from(n) % 3]], true);
+            assert_eq!(book.walk_turn(3), Some(ids[1]));
+            book.finish_walk(3, ids[1], true);
+        }
+        assert!(book.walk_turn(3).is_none());
+        book.cursor = Some(h(200));
+        book.prepare_page_with(h(99), false, |_, _| unreachable!(), |after| {
+            assert_eq!(after, Some(h(200)));
+            Ok((Vec::new(), None))
+        }).unwrap();
+        assert_eq!(book.walk_turn(3), None);
+        book.prepare_page_with(h(99), false, |_, _| unreachable!(), |_| Ok((ids.clone(), None))).unwrap();
+        assert_eq!(book.walk_turn(3), None);
+        assert_eq!(book.walk_turn(3), Some(ids[2]));
+        // An ordinary wait or terminal result relinquishes the turn.
+        book.finish_walk(3, ids[2], false);
+        assert!(book.walk_turn(3).is_none() && book.walk_turn(3).is_none());
+        assert_eq!(book.pending.len(), ids.len());
+    }
+
+    #[test]
+    fn restart_restores_only_scoped_walk_ids_and_never_a_spend() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut book = Book::default();
+        book.scan.page_tip = Some(h(10));
+        book.cursor = Some(h(21));
+        book.pending = (1..=PAGE_ROWS as u64).map(h).collect();
+        book.pending.make_contiguous().sort();
+        book.finish_walk(7, h(71), true);
+        assert_eq!(book.walk_turn(7), None);
+        book.finish_walk(7, h(72), true);
+        book.save(root, h(5)).unwrap();
+        let restore = || {
+            let mut restored = Book::default();
+            restored.restore(root, h(5)).unwrap();
+            restored
+        };
+        let mut live = restore();
+        assert_eq!(live.walk_turn(7), Some(h(71)));
+        assert_eq!(live.pending, book.pending);
+        assert!(live.receipts.is_empty() && live.actions.is_empty() && live.previews.is_empty());
+        assert_eq!(live.total, 0);
+        let mut imported = restore();
+        assert_eq!(imported.walk_turn(8), None);
+        assert!(imported.scan.walk.is_none());
+        let mut detached = restore();
+        detached.rebase_page(h(11), |_, _| Ok(false)).unwrap();
+        assert!(detached.scan.walk.is_none() && detached.pending.is_empty());
+        let mut offset = book.offset(h(5));
+        offset.walk.as_mut().unwrap().remaining = WALK_TURNS + 1;
+        fs::write(path(root, h(5)), serde_json::to_vec(&offset).unwrap()).unwrap();
+        let invalid = restore();
+        assert!(invalid.scan.walk.is_none() && invalid.pending.is_empty());
     }
 
     #[test]

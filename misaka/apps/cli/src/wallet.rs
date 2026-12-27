@@ -27,6 +27,8 @@ use serde_json::json;
 
 pub(crate) mod ordinary_locks;
 mod send_quote;
+#[cfg(unix)]
+pub(crate) use send_quote::journal::payment_receipt;
 pub(crate) use send_quote::signature_size_only;
 
 use crate::keys::KeySource;
@@ -574,6 +576,17 @@ fn wallet_page_next(
     Ok(Some(next.to_string()))
 }
 
+// Ordinary payments exclude client grants. A lifecycle restoration must
+// inspect the original UTXO even when it owns a grant for that input.
+async fn page_ordinary(nv: &NodeView, address: &Address) -> Result<Vec<Funding>, CliError> {
+    let mut rows = page_all(nv,address).await?;
+    #[cfg(unix)]
+    for row in &mut rows {
+        row.reserved |= crate::paid_submission::grant_inventory::held(nv.params.genesis.hash,row.outpoint)?;
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Funding>, CliError> {
     let locks = locked_bond_outpoints(nv).await?;
     let script = pay_to_address_script(address);
@@ -625,7 +638,7 @@ pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Fun
             None => break,
         }
     }
-    ordinary_locks::check_scan(nv, &locks.palw, &out).await?;
+    ordinary_locks::check_scan(nv, &locks.palw, &mut out).await?;
     Ok(out)
 }
 
@@ -681,7 +694,7 @@ fn reward_sompi_to_bili(s: u128) -> String {
 pub async fn utxo_list(ctx: &Ctx, address: Option<&str>, ks: &KeySource, recent: usize) -> CliResult {
     let nv = connect(ctx).await?;
     let addr = resolve_address(ctx, address, ks, &nv)?;
-    let utxos = page_all(&nv, &addr).await?;
+    let utxos = page_ordinary(&nv, &addr).await?;
     // ADR-0127 Decision 3: the newest outputs and their settlement depth, one read per distinct DAA
     // score — the connection's LAST reads, because a node built before getPalwSettlement closes the
     // WebSocket on it, and then the rows print without the column.
@@ -923,7 +936,7 @@ pub async fn consolidate(
 
     // `selectable`: never consolidate a validator's locked collateral into a change output (M1-3),
     // nor the panel's funding out from under it (H12).
-    let mut mature: Vec<Funding> = page_all(&nv, &addr).await?.into_iter().filter(|u| u.selectable()).collect();
+    let mut mature: Vec<Funding> = page_ordinary(&nv, &addr).await?.into_iter().filter(|u| u.selectable()).collect();
     if mature.len() < 2 {
         return Err(CliError::new(exit::GENERIC, format!("nothing to consolidate: {} mature UTXO(s) at {addr}", mature.len())));
     }
@@ -1064,14 +1077,16 @@ pub async fn send(
     if matches!(payment, SendPayment::Amount(0) | SendPayment::Outpoint { amount: Some(0), .. }) {
         return Err(CliError::new(exit::GENERIC, "--amount must be > 0 (sompi)"));
     }
-    if matches!(payment, SendPayment::Outpoint { .. }) {
-        #[cfg(unix)]
-        if let (Some(quote), Some(directory), true) = (quote, signing_journal, yes && !dry_run) {
-            return send_quote::journal::send(ctx, ks, to, payment, coinbase_only, quote, directory).await;
-        }
-        return Err(CliError::new(exit::GENERIC, "exact-input send requires --yes, --quote and --signing-journal on a supported host"));
+    if matches!(payment, SendPayment::Outpoint { .. }) && (quote.is_none() || signing_journal.is_none()) {
+        return Err(CliError::generic("exact-input send requires --yes, --quote and --signing-journal"));
     }
-    if signing_journal.is_some() { return Err(CliError::new(exit::GENERIC, "--signing-journal requires --outpoint")); }
+    #[cfg(unix)]
+    if yes && !dry_run {
+        return send_quote::journal::send(ctx, ks, to, payment, coinbase_only, quote, signing_journal).await;
+    }
+    if signing_journal.is_some() || matches!(payment, SendPayment::Outpoint { .. }) {
+        return Err(CliError::generic("a journaled send requires --yes on a supported host"));
+    }
     let nv = connect(ctx).await?;
     // A supplied unsigned quote is rechecked before opening a key, then again
     // immediately before signing. It is a spending limit, never an authorization.
@@ -1103,7 +1118,7 @@ pub async fn send(
             return Err(CliError::new(exit::GENERIC, "an exact input requires a reviewed quote"));
         };
         let (fundings, fee, sum) = send_quote::select(&nv.params, &from_addr,
-            page_all(&nv, &from_addr).await?, amount_sompi, coinbase_only)?;
+            page_ordinary(&nv, &from_addr).await?, amount_sompi, coinbase_only)?;
         let change = sum.checked_sub(amount_sompi).and_then(|n| n.checked_sub(fee))
             .ok_or_else(|| CliError::new(exit::GENERIC, "send amount and fee overflow"))?;
         (fundings, fee, change, amount_sompi)

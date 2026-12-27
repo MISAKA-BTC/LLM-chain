@@ -97,6 +97,9 @@ impl VirtualStateProcessor {
         importing_daa: u64,
         span: u64,
     ) -> Option<Page> {
+        // Include the optional parent walk in the scan revision. A slower
+        // walk must not publish over a more recent completed traversal.
+        let start = *self.gc2_annex_cursor.lock();
         let activation = profile.exec_annex_activation_daa()?;
         let contract = profile.id();
         let tips = self.body_tips_store.read().get().ok()?;
@@ -128,7 +131,7 @@ impl VirtualStateProcessor {
                 && Anchors::allows(window.as_ref(), anchor))
             .then_some((h.timestamp, id))
         });
-        Some(Page::scan(&self.gc2_annex_cursor, eligible))
+        Some(Page::for_parent(start, parent, eligible))
     }
 }
 

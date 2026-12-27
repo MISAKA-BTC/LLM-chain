@@ -13,6 +13,7 @@ use kaspa_consensus_core::palw_state_v2::fast_cycle::selected_ancestor;
 mod native;
 mod certified;
 mod exchange;
+mod records;
 pub(super) const TAG: &[u8; 4] = b"FCL2";
 pub(super) const MAX_CONSENT: usize = Terms::CONSENT_BYTES;
 
@@ -175,10 +176,9 @@ impl LeaseSource {
         context.recheck(native, tip, epoch)?;
         Ok(Some(proof))
     }
-    fn peer_name(&self,lease:Hash64,seat:u8)->String {format!("resident-cycle-lease-peer-{}-{lease}-{seat}",self.id)}
     fn retain_peer(&self,proof:&Consent,context:&native::Context)->io::Result<()> {
         native::verify_seat(proof,context)?;
-        retain_once(&self.root,&self.peer_name(proof.attempt.lease.id(),proof.attempt.seat),&borsh::to_vec(proof)?)
+        self.peer_record(proof.attempt.lease.id(), proof.attempt.seat).retain(&self.root, &borsh::to_vec(proof)?)
     }
     pub fn fundable(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64)->io::Result<Option<LeasePacket>> {
         // Only the selected generation can fund a lease. Reopen its exact
@@ -187,7 +187,7 @@ impl LeaseSource {
         let Some((attempt, context)) = self.live_collector(native, params, tip, epoch)? else { return Ok(None) };
         let mut payload=attempt.lease.message();
         for seat in 0..4u8 {
-            let Some(raw)=bounded_packet(&self.root.join(self.peer_name(attempt.lease.id(),seat)),MAX_CONSENT)? else{return Ok(None)};
+            let Some(raw)=self.peer_record(attempt.lease.id(),seat).read(&self.root,MAX_CONSENT)? else{return Ok(None)};
             let proof:Consent=borsh::from_slice(&raw)?;native::verify_seat(&proof,&context)?;
             if proof.attempt.lease!=attempt.lease||proof.attempt.seat!=seat{return Err(bad("lease peer consent changed scope"));}
             payload.extend(proof.owner_signature);payload.extend(proof.worker_signature);

@@ -441,7 +441,10 @@ struct State {
     paused_since: Option<Instant>,
 }
 
-type PauseHook = Box<dyn Fn() + Send + Sync>;
+struct PauseHook {
+    live: Box<dyn Fn() -> bool + Send + Sync>,
+    flush: Box<dyn Fn() + Send + Sync>,
+}
 
 pub struct StorageBudget {
     config: StorageBudgetConfig,
@@ -509,7 +512,27 @@ impl StorageBudget {
 
     /// Run when the node enters the low-space pause (the node's hooks fsync its DB WALs).
     pub fn add_pause_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
-        self.pause_hooks.lock().push(Box::new(hook));
+        self.pause_hooks.lock().push(PauseHook { live: Box::new(|| true), flush: Box::new(hook) });
+    }
+
+    /// A transient DB should neither stay alive because of its flush callback
+    /// nor leave a callback behind on every cancelled or completed IBD.
+    pub fn add_owned_pause_hook<T: Send + Sync + 'static>(
+        &self, owner: &Arc<T>, hook: impl Fn(&T) + Send + Sync + 'static,
+    ) {
+        let weak = Arc::downgrade(owner);
+        let live = weak.clone();
+        let mut hooks = self.pause_hooks.lock();
+        // Reap on registration too. A healthy volume may never pause.
+        hooks.retain(|entry| (entry.live)());
+        hooks.push(PauseHook {
+            live: Box::new(move || live.strong_count() != 0),
+            flush: Box::new(move || {
+                if let Some(owner) = weak.upgrade() {
+                    hook(&owner);
+                }
+            }),
+        });
     }
 
     pub fn is_paused(&self) -> bool {
@@ -775,8 +798,10 @@ impl StorageBudget {
                 self.config.safety_margin_bytes,
                 self.config.resume_margin_bytes
             );
-            for hook in self.pause_hooks.lock().iter() {
-                hook();
+            let mut hooks = self.pause_hooks.lock();
+            hooks.retain(|entry| (entry.live)());
+            for hook in hooks.iter() {
+                (hook.flush)();
             }
         }
         if left {
@@ -1783,6 +1808,30 @@ mod tests {
         b.refresh();
         let err = b.reserve_after_reclaim(StorageCategory::StagingDb, 17 * MB).unwrap_err();
         assert_eq!(err.reason, StorageRefusalReason::Cap, "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn repeated_generation_rotation_retains_only_live_flush_hooks_without_a_pause() {
+        let root = tempdir("generation-hooks");
+        let b = budget_50mb(&root, 1 << 40);
+        let permanent = Arc::new(AtomicU64::new(0));
+        let calls = permanent.clone();
+        b.add_pause_hook(move || { calls.fetch_add(1, Ordering::SeqCst); });
+        let active = Arc::new(AtomicU64::new(0));
+        let flush = |db: &AtomicU64| { db.fetch_add(1, Ordering::SeqCst); };
+        b.add_owned_pause_hook(&active, flush);
+        for _ in 0..512 {
+            let staging = Arc::new(AtomicU64::new(0));
+            b.add_owned_pause_hook(&staging, flush);
+            assert_eq!(b.pause_hooks.lock().len(), 3);
+            assert_eq!(Arc::strong_count(&staging), 1);
+        }
+        write_file(&root.join("datadir/consensus/consensus-001/a.sst"), 50 * MB);
+        assert!(b.refresh().paused);
+        assert_eq!(b.pause_hooks.lock().len(), 2);
+        assert_eq!(permanent.load(Ordering::SeqCst), 1);
+        assert_eq!(active.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -1,11 +1,54 @@
 //! RFC-0037 adapters. The serving state is a pinned, validated snapshot; the
 //! importing state uses the full import's selected-chain witness and rules.
+use super::native_checkpoint_headers_v1::{CheckpointRead, checked_header};
 use super::*;
+use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as ContextFault;
 use kaspa_consensus_core::{
     palw_native_resource_v1::{NativeCoverageV1, NativeDecodeErrorV1, NativeStateCarriageV1},
     palw_row_stream_v1::PalwRowInventoryV1,
     palw_state_v2::{PalwStateCarriageV2, PalwStateV2Error},
 };
+use std::io;
+
+// Row transport exposes two kinds of refusal. Missing local context must
+// survive the restore callback as a local hold, including a typed capacity
+// fault nested in NativeContextUnavailable. Only bad bytes and failed
+// semantic checks are rejected as a decoding failure.
+fn row_fault(error: PalwStateV2Error) -> NativeDecodeErrorV1<String> {
+    match error {
+        PalwStateV2Error::NativeResource(reason) | PalwStateV2Error::NativeContextUnavailable(ContextFault::Capacity(reason)) => {
+            NativeDecodeErrorV1::Resource(reason)
+        }
+        PalwStateV2Error::NativeContextUnavailable(why) => {
+            NativeDecodeErrorV1::Resource(NativeCoverageV1::unsupported::<PalwStateCarriageV2>(
+                "selected-chain row snapshot context",
+                &why.to_string(),
+            ))
+        }
+        other => NativeDecodeErrorV1::Decode(other.to_string()),
+    }
+}
+
+fn row_store_fault(error: kaspa_database::prelude::StoreError) -> NativeDecodeErrorV1<String> {
+    row_fault(CheckpointRead::default().failure("selected-chain witness", error))
+}
+
+fn inventory_fault(error: io::Error) -> PalwStateV2Error {
+    if error.kind() == io::ErrorKind::WouldBlock
+        && let Some(resource) = error.get_ref().and_then(|cause| cause.downcast_ref::<NativeCoverageV1>())
+    {
+        return PalwStateV2Error::NativeResource(resource.clone());
+    }
+    match error.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
+            PalwStateV2Error::CarriageInconsistent(error.to_string())
+        }
+        _ => PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwStateCarriageV2>(
+            "canonical row inventory",
+            &error.to_string(),
+        )),
+    }
+}
 
 impl VirtualStateProcessor {
     pub fn write_pruning_point_palw_row_generation_v1_impl(
@@ -25,8 +68,9 @@ impl VirtualStateProcessor {
         if self.palw_fork_choice_commitment_v1.is_some() {
             return None;
         }
-        let witness = self.pruning_point_witness_child(point)?;
-        Some(self.headers_store.get_header(witness).ok()?.palw_state_root)
+        let witness = self.pruning_point_witness_child_checked_v1(point).ok()??;
+        let header = self.headers_store.get_header(witness).and_then(|h| checked_header(witness, h)).ok()?;
+        Some(header.palw_state_root)
     }
 
     pub fn palw_validate_row_stream_snapshot_v1_impl(
@@ -45,8 +89,11 @@ impl VirtualStateProcessor {
         if self.palw_fork_choice_commitment_v1.is_some() {
             return Err(unavailable("nonflat header commitment uses carriage IBD"));
         }
-        let witness = self.pruning_point_witness_child(point).ok_or_else(|| unavailable("selected-chain witness unavailable"))?;
-        let header = self.headers_store.get_header(witness).map_err(|_| unavailable("selected-chain witness header unavailable"))?;
+        let witness = self
+            .pruning_point_witness_child_checked_v1(point)
+            .map_err(row_store_fault)?
+            .ok_or_else(|| unavailable("selected-chain witness unavailable"))?;
+        let header = self.headers_store.get_header(witness).and_then(|h| checked_header(witness, h)).map_err(row_store_fault)?;
         if inventory.state_root() != header.palw_state_root {
             return Err(unavailable("selected-chain witness changed since row authentication; retry the transfer"));
         }
@@ -64,12 +111,12 @@ impl VirtualStateProcessor {
                         params,
                         self.palw_exec_quantum_maturity_daa,
                     )?;
-                    let boundary_blue = self.headers_store.get_blue_score(point).map_err(|why| {
-                        PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwStateCarriageV2>(
-                            "row snapshot pruning boundary",
-                            &why.to_string(),
-                        ))
-                    })?;
+                    let boundary_blue = self
+                        .headers_store
+                        .get_header(point)
+                        .and_then(|h| checked_header(point, h))
+                        .map_err(|why| CheckpointRead::default().failure("row snapshot pruning boundary", why))?
+                        .blue_score;
                     self.validate_minimal_gc2_activation_restore_v1(state)?;
                     self.validate_native_checkpoint_headers_v1(state, boundary_blue)?;
                     match inventory.matches_state(state) {
@@ -77,19 +124,49 @@ impl VirtualStateProcessor {
                         Ok(false) => Err(PalwStateV2Error::CarriageInconsistent(
                             "row stream omitted or substituted a committed collection".into(),
                         )),
-                        Err(why) => Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwStateCarriageV2>(
-                            "canonical row inventory",
-                            &why.to_string(),
-                        ))),
+                        Err(why) => Err(inventory_fault(why)),
                     }
                 },
             )
             .map_err(|why| match why {
                 NativeDecodeErrorV1::Resource(why) => NativeDecodeErrorV1::Resource(why),
-                NativeDecodeErrorV1::Decode(why) => NativeDecodeErrorV1::Decode(why.to_string()),
+                NativeDecodeErrorV1::Decode(why) => row_fault(why),
             })?;
+        // An authenticated old child cannot authorize the rows of a
+        // different selected chain after a slow restore.
+        if self.pruning_point_witness_child_checked_v1(point).map_err(row_store_fault)? != Some(witness) {
+            return Err(unavailable("selected-chain witness changed during row restoration"));
+        }
         // Read-only validation only. The caller must still pass the original
         // pruning-import session to the ordinary atomic full import.
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_database::prelude::{DbKey, StoreError};
+
+    #[test]
+    fn row_snapshot_refuses_damaged_inventory_but_preserves_local_context_and_reservations() {
+        for error in [StoreError::KeyNotFound(DbKey::new(&[1], &[2u8][..])), StoreError::LocalResourceUnavailable("lease".into())] {
+            assert!(matches!(row_store_fault(error), NativeDecodeErrorV1::Resource(_)));
+        }
+        assert!(matches!(row_store_fault(StoreError::DataInconsistency("header".into())), NativeDecodeErrorV1::Decode(_)));
+        for context in [ContextFault::HistoryUnavailable, ContextFault::CapacityUnavailable, ContextFault::StoreUnreadable] {
+            assert!(matches!(row_fault(PalwStateV2Error::NativeContextUnavailable(context)), NativeDecodeErrorV1::Resource(_)));
+        }
+        let nested = ContextFault::Capacity(NativeCoverageV1::overflow::<u64>("limit"));
+        assert!(matches!(
+            row_fault(PalwStateV2Error::NativeContextUnavailable(nested)),
+            NativeDecodeErrorV1::Resource(NativeCoverageV1::Overflow { .. })
+        ));
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::UnexpectedEof] {
+            assert!(matches!(row_fault(inventory_fault(kind.into())), NativeDecodeErrorV1::Decode(_)));
+        }
+        for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::StorageFull, io::ErrorKind::WouldBlock] {
+            assert!(matches!(row_fault(inventory_fault(kind.into())), NativeDecodeErrorV1::Resource(_)));
+        }
     }
 }

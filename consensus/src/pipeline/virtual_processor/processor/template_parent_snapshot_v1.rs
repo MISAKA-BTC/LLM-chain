@@ -190,7 +190,7 @@ impl VirtualStateProcessor {
                 let state = if tip == target {
                     state
                 } else {
-                    let path = self.ledger_chain_path_v1(tip, target).map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
+                    let path = self.gc2_repair_path_v1(tip, target).map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
                     let state = state.try_clone_v1().map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
                     Arc::new(
                         crate::processes::palw_state_walk::walk_chain_path_retained_v1(

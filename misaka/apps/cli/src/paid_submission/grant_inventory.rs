@@ -48,9 +48,49 @@ pub(super) fn prepare_at(
     super::grant_book::prepare(root, owner.as_bytes(), &ids, resume).map_err(error)
 }
 
+fn held_at(root: &Path, genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
+    let key = digest(&("EXEC/input/v1", genesis, point))?;
+    super::grant_book::occupied(root, &key.as_bytes()).map_err(error)
+}
+
+pub(crate) fn held(genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
+    held_at(&root()?, genesis, point)
+}
+
+// Different purposes cannot share a slot. All purposes *do* share input keys.
+// A resumed client never takes the legacy migration path.
+pub(crate) fn client_grant(
+    genesis: Hash64, journal: &Path, purpose: &str, operation: Hash64, binding: Hash64,
+    inputs: impl IntoIterator<Item = TransactionOutpoint>, restoring: bool,
+) -> Result<(), CliError> {
+    use super::grant_book::Mode;
+    let assignment = digest(&("client-assignment-v1",purpose,operation))?;
+    let mode = if restoring { Mode::Held } else { Mode::Fresh };
+    prepare(genesis,journal,assignment,None,binding,inputs,mode)?.commit().map_err(error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_input_hold_survives_reopen_and_blocks_other_purposes() {
+        use super::super::grant_book::Mode;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let point = TransactionOutpoint::new(h(44), 2);
+        let reserve = |slot, mode| prepare_at(&root,h(1),&tmp.path().join("client"),h(slot),None,h(5),[point],mode)
+            .and_then(|p|p.commit().map_err(error));
+        assert!(!held_at(&root,h(1),point).unwrap());
+        assert!(reserve(9,Mode::Held).is_err());
+        reserve(9,Mode::Fresh).unwrap();
+        assert!(held_at(&root,h(1),point).unwrap());
+        assert!(!held_at(&root,h(2),point).unwrap());
+        assert!(reserve(10,Mode::Fresh).is_err());
+        assert!(reserve(10,Mode::Held).is_err());
+        reserve(9,Mode::Held).unwrap();
+    }
+
     #[test]
     fn independent_outboxes_share_grants_only_in_the_same_network() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1859,69 +1859,7 @@ impl IbdFlow {
                     self.ctx.consensus_manager.new_staging_consensus().map_err(ProtocolError::LocalNativeCapacityUnavailable)?;
                 match self.ibd_with_headers_proof(&staging, &negotiation_output, &relay_header).await {
                     Ok(prepared_import) => {
-                        // The commit barrier. Everything above this line is reversible by
-                        // cancelling staging; nothing below it is.
-                        // Drop the session read guard before cancellation joins
-                        // a pruning worker that can need the write side.
-                        let authorization = self.authorize_commit(&staging.session().await).await;
-                        if let Err(e) = authorization {
-                            warn!("{}", e);
-                            staging.cancel();
-                            return Err(e);
-                        }
-                        // The swap, with the adoption decision re-checked against the defender
-                        // under the same lock that performs it.
-                        //
-                        // The permit was earned from a reading of the active consensus, and the
-                        // active consensus kept taking blocks from its own peers for every step
-                        // between that reading and here — expiring stale verifications, reading
-                        // pruning points, counting unresolved candidates, returning through two
-                        // stack frames. Checking before calling `commit` leaves all of that inside
-                        // the window, and whatever happens in it, the swap goes through anyway.
-                        //
-                        // `commit_if` closes the window rather than narrowing it: the predicate runs
-                        // while the manager is held for writing, so nothing can move the defender
-                        // between the check and the replacement.
-                        let permit = self.earned_adoption_permit.lock().take();
-                        let gate = self.ctx.chain_participation();
-                        let state_now = ChainReviewState {
-                            participation: gate.state(),
-                            ever_ready: gate.ever_ready(),
-                            adoption_generation: gate.adoption_generation(),
-                            switch_count: gate.restored_switches(),
-                        };
-                        let committed = spawn_blocking(move || {
-                            staging.commit_if(|active| {
-                                // A fresh staging database cannot speak for the incumbent.
-                                // This applies even when no recovery permit was requested.
-                                let session = active.unguarded_session_blocking();
-                                if let Some(fence) = gc2
-                                    && !session.gc2_pruned_bootstrap_allowed_v1(fence.block)
-                                {
-                                    return false;
-                                }
-                                if let Some(permit) = permit {
-                                    let tip = session.get_header_download_hint();
-                                    let Ok(h) = session.get_header(tip) else { return false };
-                                    if !permit.still_applies(&state_now, &ChainTip { tip, blue_work: h.blue_work }) {
-                                        return false;
-                                    }
-                                }
-                                // Recheck after the potentially slow defender
-                                // reads, while still under the manager lock.
-                                gc2.is_none() || session.gc2_checkpoint_ready_v1().is_ok()
-                            })
-                        })
-                        .await
-                        .unwrap();
-                        if let Err(staging) = committed {
-                            staging.cancel();
-                            self.ctx.chain_participation().end_decision();
-                            self.checkpoint.ready(&self.ctx.consensus().unguarded_session())?;
-                            return Err(ProtocolError::Other(
-                                "the incumbent adoption or GC2 bootstrap check no longer permits the staging swap",
-                            ));
-                        }
+                        self.publish_staging(staging, prepared_import).await?;
                         // From here the node runs the new chain regardless of what the rest of the
                         // IBD does, so a later failure must not be reported and forgotten.
                         self.ctx.mark_active_consensus_replaced();
@@ -1938,10 +1876,10 @@ impl IbdFlow {
                             self.router
                         );
 
-                        // The committed consensus owns the same import session.
-                        // Finish it without downloading its verified sidecars again.
+                        // The manager has reset the indexes once, against the
+                        // completed imported DB. Only now notify external readers.
                         session = self.ctx.consensus().session().await;
-                        self.sync_new_utxo_set(&session, prepared_import).await?;
+                        self.ctx.on_pruning_point_utxoset_override();
                     }
                     Err(e) => {
                         warn!("IBD with headers proof from {} was unsuccessful ({})", self.router, e);
@@ -2185,8 +2123,92 @@ impl IbdFlow {
         Ok(())
     }
 
-    /// Prepares the sidecars in staging and returns the durable import session
-    /// for the pruning point established by the validated proof.
+    /// Recheck adoption against the current incumbent on every attempt.
+    /// A declined WAL write retains the completed generation and its storage
+    /// reservation. No network response is outstanding at this barrier.
+    async fn publish_staging(
+        &mut self,
+        mut staging: StagingConsensus,
+        completed: PruningImportSessionV1,
+    ) -> Result<(), ProtocolError> {
+        let gc2 = Gc2BootstrapFence::configured(&self.ctx.config.params);
+        loop {
+            // Do not keep a pruning guard across cancellation or the swap.
+            let authorization = async {
+                let staged = staging.session().await;
+                self.validate_staging_palw_order(&self.ctx.consensus().session().await, &staged).await?;
+                self.authorize_commit(&staged).await
+            }.await;
+            if let Err(error) = authorization {
+                staging.cancel();
+                return Err(error);
+            }
+            let permit = self.earned_adoption_permit.lock().take();
+            let gate = self.ctx.chain_participation().clone();
+            let committed = spawn_blocking(move || {
+                staging.try_commit_if(Some(completed), |active| {
+                    // Only the original instance can attest that no live
+                    // GC2 virtual ledger is being replaced.
+                    let session = active.unguarded_session_blocking();
+                    if let Some(fence) = gc2 && !session.gc2_pruned_bootstrap_allowed_v1(fence.block) {
+                        return false;
+                    }
+                    if let Some(permit) = permit {
+                        let tip = session.get_header_download_hint();
+                        let Ok(h) = session.get_header(tip) else { return false };
+                        let state = ChainReviewState {
+                            participation: gate.state(),
+                            ever_ready: gate.ever_ready(),
+                            adoption_generation: gate.adoption_generation(),
+                            switch_count: gate.restored_switches(),
+                        };
+                        if !permit.still_applies(&state, &ChainTip { tip, blue_work: h.blue_work }) {
+                            return false;
+                        }
+                    }
+                    gc2.is_none() || session.gc2_checkpoint_ready_v1().is_ok()
+                })
+            }).await.unwrap();
+            let Err((refused, cause)) = committed else { return Ok(()) };
+            staging = refused;
+            self.ctx.chain_participation().end_decision();
+            match cause {
+                Some(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    staging.cancel();
+                    return Err(PruningImportError::PruningValidationInterrupted.into());
+                }
+                Some(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::OutOfMemory
+                    | std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) =>
+                {
+                    self.checkpoint.ready(&self.ctx.consensus().unguarded_session())?;
+                    self.checkpoint.ready(&staging.unguarded_session())?;
+                    warn!("Keeping completed staging generation for publication retry: {error}");
+                    tokio::select! {
+                        _ = tokio::time::sleep(VALIDATED_CANDIDATE_RECHECK) => continue,
+                        response = self.incoming_route.recv() => {
+                            staging.cancel();
+                            return Err(if response.is_none() { ProtocolError::ConnectionClosed }
+                                else { ProtocolError::Other("unexpected reply during staging publication") });
+                        }
+                    }
+                }
+                Some(error) => {
+                    staging.cancel();
+                    return Err(PruningImportError::PruningPointImportGenerationMismatch(
+                        completed.point, format!("staging publication: {error}"),
+                    ).into());
+                }
+                None => {
+                    staging.cancel();
+                    self.checkpoint.ready(&self.ctx.consensus().unguarded_session())?;
+                    return Err(ProtocolError::Other("the incumbent adoption or GC2 bootstrap check no longer permits the staging swap"));
+                }
+            }
+        }
+    }
+
+    /// Finish the UTXO import, sidecars and required Court inventory in
+    /// staging. The returned token binds publication to the verified import.
     async fn ibd_with_headers_proof(
         &mut self,
         staging: &StagingConsensus,
@@ -2234,6 +2256,14 @@ impl IbdFlow {
         let import_session = self.prepare_pruning_point_sidecars(&staging_session, pruning_point).await?;
         self.checkpoint.ready(&staging_session)?;
         self.validate_staging_palw_order(&self.ctx.consensus().session().await, &staging_session).await?;
+        // A staging generation cannot speak for the incumbent, and it must
+        // not replace it until UTXO, virtual and all required sidecars agree.
+        if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
+            fence.check_incumbent(&self.ctx.consensus().session().await).await?;
+        }
+        self.finish_pruning_import(&staging_session, import_session).await?;
+        self.checkpoint.ready(&staging_session)?;
+        self.sync_qf1_original_material(&staging_session, pruning_point).await?;
         Ok(import_session)
     }
 
@@ -2946,21 +2976,31 @@ impl IbdFlow {
         import_session: PruningImportSessionV1,
     ) -> Result<(), ProtocolError> {
         if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
-            // In proof mode this is now the newly committed active instance.
             fence.check_incumbent(consensus).await?;
         }
         self.prepared_utxo_import_v1 = Some((consensus.weak_consensus_api_v1(), import_session));
+        self.finish_pruning_import(consensus, import_session).await?;
+        self.prepared_utxo_import_v1 = None;
+        // Once a new utxoset is stored, the utxoindex needs to be resynced as well. This happens through the reset handler mechanism.
+        let consensus_manager = self.ctx.consensus_manager.clone();
+        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers()).await.unwrap();
+        self.ctx.on_pruning_point_utxoset_override();
+        Ok(())
+    }
+
+    // The proof path calls this on staging before adoption. In-place
+    // catch-up separately owns its resume token and index reset.
+    async fn finish_pruning_import(
+        &mut self,
+        consensus: &ConsensusProxy,
+        import_session: PruningImportSessionV1,
+    ) -> Result<(), ProtocolError> {
         self.checkpoint.import(consensus, import_session.point, move |api| api.clear_pruning_utxo_set_for_session(import_session)).await?;
         self.sync_pruning_point_utxoset(consensus, import_session).await?;
         // Only if the function has reached here (utxoset + EVM + overlay all imported), is the utxo "final"
         // The target may have changed after virtual/head commit released its pruning
         // guard. Refuse completion unless UTXO and all sidecars share this generation.
         self.checkpoint.import(consensus, import_session.point, move |api| api.complete_pruning_point_import_for_session(import_session)).await?;
-        self.prepared_utxo_import_v1 = None;
-        // Once a new utxoset is stored, the utxoindex needs to be resynced as well. This happens through the reset handler mechanism.
-        let consensus_manager = self.ctx.consensus_manager.clone();
-        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers()).await.unwrap();
-        self.ctx.on_pruning_point_utxoset_override();
         Ok(())
     }
 

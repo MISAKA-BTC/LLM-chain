@@ -2,6 +2,7 @@
 //! There is no RPC-preview signing entry point. The native owner reconstructs
 //! freeze statements, and the native VSS reader supplies phase openings.
 use super::*;
+use crate::tb1_exposure::signed_original;
 use crate::tb1_exposure::{
     Tb1CustodyError, binding, stable_import_epoch,
     worker::ReleaseOutbox,
@@ -76,12 +77,16 @@ impl DealerCustody<'_> {
                     u32::from_be_bytes(message.get(145..149).ok_or_else(|| invalid("short GC2 public destination"))?.try_into().unwrap())
                 } else { 0 };
                 let name = format!("gc2-public-{dealer}-{}-{phase}-{destination}", self.seat);
-                retain_once(&self.directory, &format!("{name}.reserved"), message)?;
-                current(native, tip, epoch)?;
                 let expected = message.len().checked_add(4627).ok_or_else(|| invalid("GC2 phase packet length overflow"))?;
+                let prior = read_packet(&self.directory.join(format!("{name}.reserved")), message.len())?;
                 let packet = if let Some(saved) = read_packet(&self.directory.join(format!("{name}.signed")), expected)? {
+                    if prior.as_deref()!=Some(message) { return Err(invalid("GC2 public signature lacks its reservation")); }
                     saved
                 } else {
+                    signed_original::prepare(&self.directory,&name,message,prior.is_some())?;
+                    retain_once(&self.directory, &format!("{name}.reserved"), message)?;
+                    current(native, tip, epoch)?;
+                    signed_original::begin(&self.directory,&name,message)?;
                     let signature = ml_dsa_87::sign(&key.signing_key, message, VSS_PUBLIC_CONTEXT, [0; 32])
                         .map_err(|_| invalid("GC2 VSS public signing failed"))?;
                     let mut packet = Vec::with_capacity(expected);
@@ -96,6 +101,7 @@ impl DealerCustody<'_> {
                 let signature = MLDSA87Signature::new(packet[message.len()..].try_into().unwrap());
                 ml_dsa_87::portable::verify(&key.verification_key, message, VSS_PUBLIC_CONTEXT, &signature)
                     .map_err(|_| invalid("invalid retained GC2 VSS signature"))?;
+                signed_original::pin(&self.directory,&name,message,&packet)?;
                 if let Some(lease) = &lease { lease.materialized_v1(); }
                 current(native, tip, epoch)?;
                 emit(&packet)
@@ -255,10 +261,14 @@ fn retained_freeze_vote(
         .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
     let bytes = borsh::to_vec(statement)?;
     let name = freeze_name(statement);
-    retain_once(directory, &format!("{name}.reserved"), &bytes)?;
+    let prior = read_packet(&directory.join(format!("{name}.reserved")), bytes.len())?;
     let signed: [u8; 4628] = if let Some(raw) = read_packet(&directory.join(format!("{name}.signed")), 4628)? {
+        if prior.as_deref()!=Some(bytes.as_slice()) { return Err(invalid("GC2 freeze lost its original reservation")); }
         raw.try_into().map_err(|_| invalid("invalid retained GC2 freeze vote"))?
     } else {
+        signed_original::prepare(directory,&name,&bytes,prior.is_some())?;
+        retain_once(directory, &format!("{name}.reserved"), &bytes)?;
+        signed_original::begin(directory,&name,&bytes)?;
         let signature = ml_dsa_87::sign(&key.signing_key, message.as_byte_slice(), FREEZE_CONSENT_DOMAIN, [0; 32])
             .map_err(|_| invalid("GC2 freeze consent signing failed"))?;
         let mut raw = [0; 4628];
@@ -270,6 +280,7 @@ fn retained_freeze_vote(
     if let Some(lease) = &lease { lease.materialized_v1(); }
     statement.check_signature(keys, FreezeConsentVote {seat: signed[0], signature: signed[1..].try_into().unwrap()})?;
     if signed[0] as usize != seat { return Err(invalid("retained GC2 freeze signer seat changed")); }
+    signed_original::pin(directory,&name,&bytes,&signed)?;
     Ok(signed)
 }
 
@@ -306,9 +317,14 @@ mod tests {
         let keys=pairs.each_ref().map(|key|key.verification_key.as_slice().try_into().unwrap());
         let s=statement(); let name=freeze_name(&s);
         assert!(name.len()+9<255);
+        signed_original::prepare(root.path(),&name,&borsh::to_vec(&s).unwrap(),false).unwrap();
         retain_once(root.path(),&format!("{name}.reserved"),&borsh::to_vec(&s).unwrap()).unwrap();
         let resumed=retained_freeze_vote(root.path(),2,&keys,&pairs[2],&s,s.message().unwrap()).unwrap();
         assert_eq!(resumed[0],2);
+        let path=root.path().join(format!("{name}.signed"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(retained_freeze_vote(root.path(),2,&keys,&pairs[2],&s,s.message().unwrap()).is_err());
+        assert!(!path.exists());
         let mut scope=s;scope.protocol_profile=Hash64::from_u64_word(91);
         assert_ne!(freeze_name(&scope),name);
         let capacity = NativeDecodeErrorV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Gc2VssHistory>("VSS","local capacity"));

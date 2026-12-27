@@ -365,7 +365,18 @@ fn sign_reserved(
     };
     let dir = File::open(directory)?;
     crate::monetary_material::try_exclusive_lease(&dir)?;
-    let path = directory.join(format!("mad2-{}-{slot}", Hash64::from_bytes(vote_key)));
+    use super::signed_original;
+    let name = format!("mad2-{}-{slot}", Hash64::from_bytes(vote_key));
+    let path = directory.join(&name);
+    let signature_path = path.with_extension("sig");
+    // A lone historical digest and a lost signed vote are indistinguishable.
+    // Never synthesize either half of an incomplete journal.
+    if !signed_original::missing(&path.with_extension("sig.pending"))? {
+        return Err(invalid("SigningStateUncertain: incomplete MAD2 publication"));
+    }
+    if signed_original::missing(&path)? {
+        signed_original::unused(directory, &name, !signed_original::missing(&signature_path)?)?;
+    }
     let (mut record, fresh) = match super::options().create_new(true).open(&path) {
         Ok(new) => (new, true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (super::options().open(&path)?, false),
@@ -385,9 +396,7 @@ fn sign_reserved(
     }
     record.sync_all()?;
     dir.sync_all()?;
-    // Older journals contain only the immutable digest reservation. Materialize
-    // the signed vote before returning it, including for a pre-upgrade reservation.
-    let signature_path = path.with_extension("sig");
+    // Retain legacy complete pairs under the same filenames and domains.
     let sig = match super::options().open(&signature_path) {
         Ok(mut file) => {
             let mut bytes = [0; kaspa_consensus_core::palw_tb1::panel_reply_carrier::PANEL_REPLY_SIGNATURE_BYTES];
@@ -399,24 +408,75 @@ fn sign_reserved(
             MLDSA87Signature::new(bytes)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            signed_original::unused(directory, &name, !fresh)?;
+            signed_original::begin(directory, &name, &ballot)?;
             let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
                 .map_err(|_| invalid("MAD2 ballot signing failed"))?;
             ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
-            let staging = path.with_extension("sig.pending");
-            let mut output = super::options().create(true).truncate(true).open(&staging)?;
-            output.write_all(sig.as_slice())?;
-            output.sync_all()?;
-            std::fs::rename(staging, &signature_path)?;
+            super::successor_dealer::common::retain_once(directory, &format!("{name}.sig"), sig.as_slice())?;
             sig
         }
         Err(error) => return Err(error),
     };
     dir.sync_all()?;
     ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+    signed_original::pin(directory, &name, &ballot, sig.as_slice())?;
     let saved = record.metadata()?;
     let named = std::fs::symlink_metadata(path)?;
     if (saved.dev(), saved.ino()) != (named.dev(), named.ino()) {
         return Err(invalid("MAD2 vote reservation replaced"));
     }
     Ok(sig)
+}
+
+#[cfg(test)]
+mod original_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn verified_legacy_vote_replays_identical_bytes_and_never_replaces_a_lost_half() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let key = ml_dsa_87::generate_key_pair([7; 32]);
+        let lock = [3; 64];
+        let ballot = [4; 64];
+        let name = format!("mad2-{}-1", Hash64::from_bytes(lock));
+        let path = dir.join(&name);
+        let sig = path.with_extension("sig");
+        let cast = |body, n| sign_reserved(dir, lock, 1, &key, body, SIGN_DOMAIN, [n; 32]);
+        let first = cast(ballot, 5).unwrap();
+        assert_eq!(cast(ballot, 6).unwrap().as_slice(), first.as_slice());
+        assert!(cast([9; 64], 7).is_err());
+        for suffix in ["signing-v1", "issued-v1"] {
+            fs::remove_file(dir.join(format!("{name}.{suffix}"))).unwrap();
+        }
+        assert_eq!(cast(ballot, 8).unwrap().as_slice(), first.as_slice());
+        fs::remove_file(&sig).unwrap();
+        assert!(cast(ballot, 9).is_err());
+        assert!(!sig.exists());
+        fs::remove_file(&path).unwrap();
+        assert!(cast([8; 64], 10).is_err());
+        assert!(!path.exists());
+        fs::write(&sig, first.as_slice()).unwrap();
+        assert!(cast(ballot, 11).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn legacy_digest_only_or_staged_signature_stays_quarantined() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let key = ml_dsa_87::generate_key_pair([7; 32]);
+        let name = format!("mad2-{}-0", Hash64::from_bytes([3; 64]));
+        let path = dir.join(name);
+        let cast = || sign_reserved(dir, [3; 64], 0, &key, [4; 64], SIGN_DOMAIN, [9; 32]);
+        fs::write(&path, [4; 64]).unwrap();
+        assert!(cast().is_err());
+        assert!(!path.with_extension("sig").exists());
+        fs::remove_file(&path).unwrap();
+        fs::write(path.with_extension("sig.pending"), [0; 12]).unwrap();
+        assert!(cast().is_err());
+        assert!(!path.exists());
+    }
 }

@@ -1,8 +1,8 @@
-//! DB v8/v9 -> v10 compatibility through the public management and Factory APIs.
+//! DB v8/v9/v10 -> v11 compatibility through the public management and Factory APIs.
 //! The fixture layout is the immutable v8 bincode schema; no production fields
 //! are exposed for tests. These tests use real RocksDB files and cold reopen.
 use kaspa_consensus::consensus::factory::{
-    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
+    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_COMPACTION_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
 };
 use kaspa_consensus_core::{config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
@@ -36,6 +36,14 @@ fn metadata_key() -> Vec<u8> {
 
 fn read_metadata(db: &DB) -> V8Metadata {
     bincode::deserialize(&db.get(metadata_key()).unwrap().unwrap()).unwrap()
+}
+
+// Only frozen fixtures can write an arbitrary version. The production
+// management interface has no operation for relabeling a live database.
+fn set_fixture_version(db: &DB, version: u32) {
+    let mut metadata = read_metadata(db);
+    metadata.version = version;
+    db.put(metadata_key(), bincode::serialize(&metadata).unwrap()).unwrap();
 }
 
 fn seed_v8_inventory(db: &DB) -> V8Metadata {
@@ -170,15 +178,14 @@ fn utxo_state_v9_upgrade_preserves_inventory_and_legacy_generation_files() {
 
 #[test]
 fn utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version() {
-    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION] {
+    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION] {
         let temp = kaspa_database::utils::get_kaspa_tempdir();
         let path = temp.path().join("management");
         let db = ConnBuilder::default().with_files_limit(16).with_db_path(path.clone()).build().unwrap();
-        let mut store = MultiConsensusManagementStore::new(db.clone());
-        store.set_version(old_version).unwrap();
+        drop(MultiConsensusManagementStore::new(db.clone()));
+        set_fixture_version(&db, old_version);
         db.flush_wal(true).unwrap();
         let before_rows = raw_management_rows(&db);
-        drop(store);
         drop(db);
 
         let mut options = rocksdb::Options::default();
@@ -204,15 +211,14 @@ fn utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version() {
 
 #[test]
 fn utxo_state_v9_direct_factory_upgrades_before_consensus_creation() {
-    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION] {
+    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION] {
         let temp = kaspa_database::utils::get_kaspa_tempdir();
         let root = temp.path().join("generations");
         let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
         let db = open();
-        let mut store = MultiConsensusManagementStore::new(db.clone());
-        store.set_version(old_version).unwrap();
+        drop(MultiConsensusManagementStore::new(db.clone()));
+        set_fixture_version(&db, old_version);
         db.flush_wal(true).unwrap();
-        drop(store);
         let factory = factory_for_version_test(db.clone(), root.clone());
         assert_eq!(MultiConsensusManagementStore::open_existing(db.clone()).version().unwrap(), LATEST_DB_VERSION);
         assert!(!root.exists());
@@ -230,14 +236,15 @@ fn utxo_state_v9_direct_factory_rejects_incompatible_versions_before_cleanup() {
         let root = temp.path().join("generations");
         let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
         seed_v8_inventory(&db);
-        let mut store = MultiConsensusManagementStore::new(db.clone());
+        let store = MultiConsensusManagementStore::new(db.clone());
         for key in 1u8..=3 {
             let path = root.join(format!("consensus-{key:03}"));
             fs::create_dir_all(&path).unwrap();
             fs::write(path.join("utxo-state"), [key; 4096]).unwrap();
         }
-        store.set_is_archival_node(true);
-        store.set_version(version).unwrap();
+        assert!(store.is_archival_node().unwrap());
+        set_fixture_version(&db, version);
+        let mut store = MultiConsensusManagementStore::open_existing(db.clone());
         db.flush_wal(true).unwrap();
         let before_rows = raw_management_rows(&db);
         let before_files = generation_files(&root);
@@ -255,18 +262,28 @@ fn utxo_state_v9_direct_factory_rejects_incompatible_versions_before_cleanup() {
 
 #[test]
 fn gc2_header_v10_upgrade_from_v9_changes_only_metadata_and_reopens_cold() {
+    check_cold_upgrade(PRE_GC2_HEADER_DB_VERSION);
+}
+
+#[test]
+fn gc2_v11_writer_fence_precedes_packed_rows_and_keeps_the_entire_v10_inventory() {
+    assert_eq!(LATEST_DB_VERSION, 11);
+    check_cold_upgrade(PRE_GC2_COMPACTION_DB_VERSION);
+}
+
+fn check_cold_upgrade(version: u32) {
     let temp = kaspa_database::utils::get_kaspa_tempdir();
     let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
     let db = open();
     let mut before = seed_v8_inventory(&db);
-    before.version = PRE_GC2_HEADER_DB_VERSION;
+    before.version = version;
     db.put(metadata_key(), bincode::serialize(&before).unwrap()).unwrap();
     db.flush_wal(true).unwrap();
     let before_rows = raw_management_rows(&db);
     let mut store = MultiConsensusManagementStore::open_existing(db.clone());
-    assert_eq!(store.version().unwrap(), 9);
+    assert_eq!(store.version().unwrap(), version);
     assert!(store.prepare_writable_version().unwrap());
-    assert_eq!(store.version().unwrap(), 10);
+    assert_eq!(store.version().unwrap(), LATEST_DB_VERSION);
     assert_metadata_identity(&before, &read_metadata(&db));
     let after_rows = raw_management_rows(&db);
     assert_eq!(after_rows.len(), before_rows.len());
@@ -280,8 +297,120 @@ fn gc2_header_v10_upgrade_from_v9_changes_only_metadata_and_reopens_cold() {
     drop(db);
     let db = open();
     let store = MultiConsensusManagementStore::open_existing(db.clone());
-    assert_eq!(store.version().unwrap(), 10);
+    assert_eq!(store.version().unwrap(), LATEST_DB_VERSION);
     assert_eq!(store.active_consensus_dir_name().unwrap().as_deref(), Some("consensus-002"));
     assert_metadata_identity(&before, &read_metadata(&db));
     assert_eq!(raw_management_rows(&db), after_rows);
+}
+
+#[test]
+fn v11_upgrade_interruption_and_factory_retry_preserve_every_generation_and_property_byte() {
+    const FIXTURE: &str = "LLMARKET_TEST_DB11_INTERRUPTION";
+    const PHASE: &str = "LLMARKET_TEST_DB11_AFTER_SYNC";
+    if let Some(path) = std::env::var_os(FIXTURE) {
+        let path = PathBuf::from(path);
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(path.join("management"))
+            .with_create_if_missing(false).build().unwrap();
+        let mut store = MultiConsensusManagementStore::open_for_startup(db, &path.join("generations")).unwrap();
+        assert!(store.should_upgrade().unwrap());
+        if std::env::var_os(PHASE).is_some() {
+            assert!(store.prepare_writable_version().unwrap());
+        }
+        // No database drop, clean close or explicit flush outside the real gate.
+        std::process::exit(42);
+    }
+    for version in [8, 9, 10] {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+        let db = open();
+        let mut seed = seed_v8_inventory(&db);
+        seed.version = version;
+        seed.props.insert(b"open-liability".to_vec(), vec![9; 64]);
+        db.put(metadata_key(), bincode::serialize(&seed).unwrap()).unwrap();
+        db.flush_wal(true).unwrap();
+        let mut expected = raw_management_rows(&db);
+        drop(db);
+        for key in 1..=3 {
+            let dir = root.join(format!("consensus-{key:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("retained"), [key as u8; 64]).unwrap();
+        }
+        let journals = temp.path().join("independent");
+        fs::create_dir(&journals).unwrap();
+        fs::write(journals.join("signed"), [7; 64]).unwrap();
+        fs::write(journals.join("exposure"), [8; 64]).unwrap();
+        let protected = (generation_files(&root), generation_files(&journals));
+        for after in [false, true] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", std::thread::current().name().unwrap()]).env(FIXTURE, temp.path()).env_remove(PHASE);
+            if after {
+                child.env(PHASE, "1");
+                let raw = expected.get_mut(&metadata_key()).unwrap();
+                let end = raw.len();
+                raw[end - 4..].copy_from_slice(&LATEST_DB_VERSION.to_le_bytes());
+            }
+            assert_eq!(child.status().unwrap().code(), Some(42));
+            let db = open();
+            assert_eq!(raw_management_rows(&db), expected);
+            assert_eq!((generation_files(&root), generation_files(&journals)), protected);
+        }
+        let db = open();
+        let _factory = factory_for_version_test(db.clone(), root.clone());
+        assert_eq!(raw_management_rows(&db), expected);
+        assert_eq!((generation_files(&root), generation_files(&journals)), protected);
+    }
+}
+
+#[test]
+fn v11_refuses_legacy_marker_or_missing_and_malformed_metadata_before_initialization() {
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let root = temp.path().join("generations");
+    let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+    let check = || {
+        let before = raw_management_rows(&db);
+        assert!(MultiConsensusManagementStore::open_for_startup(db.clone(), &root).is_err());
+        assert_eq!(raw_management_rows(&db), before);
+    };
+    db.put(b"multi-consensus-metadata-key", b"obsolete").unwrap();
+    check();
+    db.delete(b"multi-consensus-metadata-key").unwrap();
+    fs::create_dir_all(root.join("consensus-001")).unwrap();
+    check();
+    fs::remove_dir(root.join("consensus-001")).unwrap();
+    let seed = seed_v8_inventory(&db);
+    db.delete(metadata_key()).unwrap();
+    check();
+    let mut raw = bincode::serialize(&seed).unwrap();
+    raw.push(0);
+    db.put(metadata_key(), &raw).unwrap();
+    check();
+    db.put(metadata_key(), &raw[..raw.len() - 2]).unwrap();
+    check();
+    let mut alias = seed;
+    alias.staging_consensus_key = alias.current_consensus_key;
+    db.put(metadata_key(), bincode::serialize(&alias).unwrap()).unwrap();
+    check();
+}
+
+#[test]
+fn stale_management_handle_cannot_revert_the_v11_writer_or_republish_an_old_staging_pointer() {
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
+    seed_v8_inventory(&db);
+    let mut stale = MultiConsensusManagementStore::open_existing(db.clone());
+    assert_eq!(stale.version().unwrap(), 8);
+    assert!(stale.set_is_archival_node(false).is_err());
+    assert_eq!(stale.version().unwrap(), 8);
+    let mut writer = MultiConsensusManagementStore::open_existing(db.clone());
+    assert!(writer.prepare_writable_version().unwrap());
+    writer.cancel_staging_consensus().unwrap();
+    stale.set_is_archival_node(false).unwrap();
+    let after = read_metadata(&db);
+    assert_eq!(after.version, LATEST_DB_VERSION);
+    assert_eq!(after.current_consensus_key, Some(2));
+    assert_eq!(after.staging_consensus_key, None);
+    assert!(!after.is_archival_node);
+    assert!(stale.save_new_active_consensus(ConsensusEntry::from_key(3)).is_err());
+    assert_eq!(read_metadata(&db), after);
 }

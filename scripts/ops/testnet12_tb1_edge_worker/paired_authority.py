@@ -75,6 +75,8 @@ def review_paths():
     repo = here.parents[2]
     return {repo/'AGENTS.md',repo/'docs/devnet/verification-46.md',repo/'scripts/drills/devnet_verification.py',
                 *here.glob('*.py'), *here.parent.glob('testnet12_tb1_paired_*.py'),
+                here.parent/'testnet12_tb1_trial_rounds.py',here.parent/'testnet12_tb1_start_receipt.py',
+                here.parent/'testnet12_tb1_trial_progress.py',here.parent/'testnet12_tb1_continuous_audit.py',
                 here.parent/'testnet12_tb1_edge_runtime.py',here.parent/'testnet12_tb1_trial_limits.py',
                 here.parent/'testnet12_tb1_edge_restart.py',here.parent/'testnet12_tb1_service_payments.py',
                 here.parent/'testnet12_tb1_trial_source.py',here.parent/'t13_order_watch.py'}

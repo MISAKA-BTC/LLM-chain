@@ -5,8 +5,25 @@ use crate::{tx::TransactionIndexType, utxo::utxo_inquirer::UtxoInquirerError};
 
 use super::{difficulty::DifficultyError, sync::SyncManagerError, traversal::TraversalError};
 
+/// Local history read outcome. A pending read conveys no fact about the
+/// presence, payment, expiration or canonicality of the object being read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryReadV1 {
+    Continue,
+    Memory,
+    Storage,
+    Source,
+    GenerationChanged,
+    Interrupted,
+    InvalidData,
+    Unavailable,
+}
+
 #[derive(Error, Debug, Clone)]
 pub enum ConsensusError {
+    #[error("history {0:?}: {1}")]
+    History(HistoryReadV1, String),
+
     #[error("cannot find full block {0}")]
     BlockNotFound(BlockHash),
 
@@ -51,3 +68,17 @@ pub enum ConsensusError {
 }
 
 pub type ConsensusResult<T> = std::result::Result<T, ConsensusError>;
+
+impl ConsensusError {
+    /// Retain the typed cause when crossing a local io::Result interface.
+    pub fn into_history_io_v1(self) -> std::io::Error {
+        use std::io::ErrorKind;
+        let kind = match &self {
+            Self::History(HistoryReadV1::Interrupted, _) => ErrorKind::Interrupted,
+            Self::History(HistoryReadV1::InvalidData, _) => ErrorKind::InvalidData,
+            Self::History(_, _) => ErrorKind::WouldBlock,
+            _ => ErrorKind::Other,
+        };
+        std::io::Error::new(kind, self)
+    }
+}

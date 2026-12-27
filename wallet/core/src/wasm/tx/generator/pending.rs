@@ -164,14 +164,60 @@ impl PendingTransaction {
         &self, rpc: &RpcClient, js_value: PrivateKeyArrayT, check_fully_signed: Option<bool>,
     ) -> Result<()> {
         self.check_node(rpc).await?;
-        self.sign(js_value, check_fully_signed)
+        if !check_fully_signed.unwrap_or(true) {
+            // An explicit partial signature is not a dispatchable original.
+            return self.sign(js_value, check_fully_signed);
+        }
+        if !js_value.is_array() {
+            return Err(Error::custom("Please supply an array of keys"));
+        }
+        let keys: Vec<PrivateKey> = js_value.try_into()?;
+        if keys.is_empty() {
+            return Err(Error::custom("missing payment keys"));
+        }
+        let rpc: Arc<DynRpcApi> = rpc.client().clone();
+        self.inner.sign_online(&rpc, || Ok(()), |tx| {
+            let mut bytes = keys.iter().map(|key| key.secret_bytes()).collect::<Vec<_>>();
+            let signed = kaspa_consensus_core::sign::sign_with_multiple_v2(tx, &bytes);
+            bytes.zeroize();
+            Ok(signed.fully_signed()?)
+        }).await
+    }
+
+    /// Sign every input locally with the same ML-DSA-87 key. Holds each
+    /// online payment input before signing. Use submit on the same session.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = signMlDsa87Checked)]
+    pub async fn sign_ml_dsa87_checked(
+        &self, rpc: &RpcClient, keypair: &kaspa_wallet_keys::kaspa_pq_wasm::KaspaPqKeyPair, randomness: Vec<u8>,
+    ) -> Result<()> {
+        if randomness.len() != 32 {
+            return Err(Error::custom("expected 32 bytes of payment signing randomness"));
+        }
+        let prefix = Prefix::from(self.inner.generator().network_id());
+        let address = keypair.address(&prefix.to_string()).map_err(|_| Error::custom("invalid payment network"))?;
+        let script = kaspa_txscript::pay_to_address_script_pq(&address)?;
+        let entries = self.inner.utxo_entries();
+        if entries.len() != self.inner.transaction().inputs.len()
+            || entries.values().any(|entry| entry.script_public_key() != script)
+        {
+            return Err(Error::custom("payment inputs are not owned by this ML-DSA key"));
+        }
+        let rpc: Arc<DynRpcApi> = rpc.client().clone();
+        self.inner.sign_online(&rpc, || Ok(()), |mut original| {
+            let tx = Transaction::from_cctx_transaction(&original.tx, entries);
+            let signed = crate::wasm::signer::js_sign_transaction_mldsa87(&tx, keypair, randomness)?;
+            original.tx = signed.tx_and_utxos()?.0;
+            Ok(original)
+        }).await
     }
 
     /// Submit transaction to the supplied [`RpcClient`]
     /// **IMPORTANT:** This method will remove UTXOs from the associated
     /// {@link UtxoContext} if one was used to create the transaction
-    /// and will return UTXOs back to {@link UtxoContext} in case of
-    /// a failed submission.
+    /// and reserve them while delivery is uncertain. A foreign receipt or
+    /// transport failure never authorizes repeating a PALW payment.
+    /// Use UtxoContext.paymentStatus to review the selected acceptance.
     ///
     /// # Important
     ///

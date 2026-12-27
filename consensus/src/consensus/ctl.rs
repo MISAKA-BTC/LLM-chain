@@ -1,6 +1,8 @@
 use super::{Consensus, factory::MultiConsensusManagementStore};
-use kaspa_consensusmanager::ConsensusCtl;
-use kaspa_database::prelude::DB;
+use crate::model::stores::{gc2_bootstrap::recovery::availability, pruning_meta::PruningMetaStores};
+use kaspa_consensus_core::{api::ConsensusApi, pruning::PruningImportSessionV1};
+use kaspa_consensusmanager::{ActivationError, ConsensusCtl};
+use kaspa_database::prelude::{CachePolicy, DB};
 use parking_lot::RwLock;
 use std::{
     path::PathBuf,
@@ -10,8 +12,8 @@ use std::{
 
 pub struct Ctl {
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
-    _consensus_db_ref: Weak<DB>,
-    _consensus_db_path: PathBuf,
+    consensus_db_ref: Weak<DB>,
+    consensus_db_path: PathBuf,
     consensus: Arc<Consensus>,
 }
 
@@ -21,9 +23,9 @@ impl Ctl {
         consensus_db: Arc<DB>,
         consensus: Arc<Consensus>,
     ) -> Self {
-        let _consensus_db_path = consensus_db.path().to_owned();
-        let _consensus_db_ref = Arc::downgrade(&consensus_db);
-        Self { management_store, _consensus_db_ref, _consensus_db_path, consensus }
+        let consensus_db_path = consensus_db.path().to_owned();
+        let consensus_db_ref = Arc::downgrade(&consensus_db);
+        Self { management_store, consensus_db_ref, consensus_db_path, consensus }
     }
 }
 
@@ -37,8 +39,26 @@ impl ConsensusCtl for Ctl {
     }
 
     fn make_active(&self) {
-        // TODO: pass a value to make sure the correct consensus is committed
-        self.management_store.write().commit_staging_consensus().unwrap();
+        self.try_make_active(None).expect("cannot publish an incomplete staging generation");
+    }
+
+    fn try_make_active(&self, expected: Option<PruningImportSessionV1>) -> Result<(), ActivationError> {
+        use std::io::{Error, ErrorKind};
+        let db = self.consensus_db_ref.upgrade().ok_or_else(|| Error::from(ErrorKind::WouldBlock))?;
+        let _owner = self.consensus.virtual_processor.pruning_import_session_lock.try_lock().ok_or_else(|| Error::from(ErrorKind::WouldBlock))?;
+        // Read the actual DB instead of accepting a speculative cache value.
+        // A newly created stage never inherits the legacy "absent means stable" default.
+        let meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        let completed = meta.completed_staging_import().map_err(availability::completed)?;
+        if expected.is_some_and(|session| session != completed) {
+            return Err(Error::new(ErrorKind::InvalidData, "staging import owner changed").into());
+        }
+        db.flush_wal(true).map_err(availability::database)?;
+        self.consensus.gc2_checkpoint_ready_v1()?;
+        if self.consensus.gc2_material_refill_needed_v1(completed.epoch) {
+            return Err(Error::new(ErrorKind::InvalidData, "staging Court inventory changed before publication").into());
+        }
+        self.management_store.write().commit_staging_owner(Some(&self.consensus_db_path))
     }
 }
 

@@ -4,6 +4,8 @@ Call after each synchronized selected child. Capture the volatile Ready and
 joint views before the next generation replaces them. These samples are
 inputs to the continuous audit, never evidence of a release or settlement.
 """
+from hashlib import sha256
+
 from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, retained
 from testnet12_public_fence_preflight import require
@@ -107,7 +109,11 @@ class RoundCapture:
         self.fleet.edge_current = self.fleet.edge_joint = self.fleet.edge_expected = None
         self.certified_view = None
         self.certificate_child = None
+        self.activation_limits = None
+        self.clock_edges = set()
         self.start_keys = set()
+        self.start_origin = dict(self.generation)
+        self.start_pins = {}
         self.joint_assignment = self.joint_block = None
         self.arm_role_freeze()
         if self.balances is not None:
@@ -122,8 +128,18 @@ class RoundCapture:
     def save(self, number, kind, data):
         path = self.directory / f'generation-{number}-{kind}.json'
         require(not path.exists(), 'duplicate continuous observation')
-        retained(path, canonical(dict(genesis=self.fleet.after['genesis'], peers=list(self.fleet.ids),
-                                      importEpochs=list(self.fleet.epochs), **data)))
+        raw = canonical(dict(genesis=self.fleet.after['genesis'], peers=list(self.fleet.ids),
+                             importEpochs=list(self.fleet.epochs), **data))
+        retained(path, raw)
+        if kind in ('certified', 'restart', 'start') and number <= 7:
+            self.start_pins[path.name] = sha256(raw).hexdigest()
+
+    def save_start(self, number, point, view):
+        self.save(number, 'start', dict(selected=point, committee=view, records=self.records, proposal=self.proposal))
+        if number == 7 and 'restart' in self.fleet.after.get('tb1Generation', {}).get('rules', {}):
+            summary = restart.six_starts(self.directory, self.start_pins, self.fleet,
+                                         self.start_origin, self.start_keys, point)
+            self.save(number, 'handover-chain', dict(selected=point, summary=summary))
 
     def joint(self, current, point, txid, block):
         replies = self.fleet._all(lambda p: read_view(p, 'tb1-successor-joint-ready', point['sink']))
@@ -216,7 +232,32 @@ class RoundCapture:
         self.certified = certified
         self.certified_view = committee
         self.certificate_child = point
-        self.save(certified['generation'], 'certified', dict(selected=selected, committee=committee, acceptedAt=point))
+        data = dict(selected=selected, committee=committee, acceptedAt=point)
+        rules = self.fleet.after.get('tb1Generation', {}).get('rules', {})
+        if 'restart' in rules:
+            offsets = tuple(rules['restart'][k] for k in restart.WINDOWS)
+            packet = bytes.fromhex(record['payload'])
+            self.activation_limits = restart.activation_limits(certified, offsets, packet)
+            self.clock_edges.clear()
+            data['activationLimits'] = self.activation_limits
+        self.save(certified['generation'], 'certified', data)
+
+    def observe_start_clock(self, point):
+        """Keep the first selected sample per phase and the first missed cutoff."""
+        clock = restart.activation_clock(self.activation_limits, point)
+        edges = [clock['phase']]
+        if clock['elapsed']:
+            edges.append('cutoff')
+        if clock['clocksMatch']:
+            edges.append(clock['phase']+'-match')
+        fresh = [edge for edge in edges if edge not in self.clock_edges]
+        if fresh:
+            prior = self.certified
+            self.save(prior['generation']+1, 'clock-'+fresh[0], dict(
+                selected=point, assignment=prior['successor']['assignment'], edges=fresh,
+                activationLimits=self.activation_limits, activation=clock,
+                signingAuthorized=False, qualification=False))
+            self.clock_edges.update(fresh)
 
     def observe(self, point, view, receipts):
         current = view['currentGeneration']
@@ -284,8 +325,7 @@ class RoundCapture:
                             self.fleet.role_freeze_cut = None
                         else:
                             self.arm_role_freeze()
-                        self.save(number, 'start', dict(selected=point, committee=view, records=self.records,
-                                                       proposal=self.proposal))
+                        self.save_start(number, point, view)
                         self.records, self.ready, self.predecessor = [], {}, None
             if self.balances is not None:
                 self.balances.commit(pending, point)
@@ -301,10 +341,13 @@ class RoundCapture:
                     and previous['successor']['assignment'] == current['assignment']
                     and current['startBlock'] == point['sink'], 'unexpected generation change')
             self.predecessor, self.certified = self.certified, None
+            self.activation_limits = None
             self.joint_assignment = self.joint_block = None
         else:
             require(current['assignment'] == previous['assignment'], 'assignment changed within generation')
             require(self.predecessor is None, 'missing successor start receipt')
+            if self.activation_limits is not None:
+                self.observe_start_clock(point)
             if self.fleet.edge_current:
                 self.fleet.edge_current = current
             for purpose in (() if self.fleet.edge_current else publication.PURPOSES):

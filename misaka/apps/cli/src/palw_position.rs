@@ -1,6 +1,8 @@
 //! Quote and submit a native MOE3 order against the selected model market.
 #[cfg(unix)]
 mod journal;
+#[cfg(unix)]
+pub(crate) use journal::{reserved_inputs, service_acceptance};
 mod funding;
 use crate::{CliError, CliResult, keys::KeySource, node::Ctx, wallet::NodeView};
 use kaspa_consensus_core::{
@@ -105,6 +107,14 @@ fn check_trade_fee_schedule(params: &kaspa_consensus_core::config::params::Param
     Ok(())
 }
 
+// Legacy replies without the import extension carry no generation number.
+// The network-specific verdict decides whether such a reply is usable.
+pub(crate) async fn publication_epoch(node: &NodeView) -> Result<Option<u64>, CliError> {
+    let status = node.client.get_palw_node_status().await.map_err(rpc_failure)?;
+    crate::wallet::node_import_verdict(&node.params, &status)?;
+    Ok(status.import_session_available.then_some(status.import_session_epoch))
+}
+
 async fn sink(node: &NodeView) -> Result<Hash64, CliError> {
     Ok(node.client.get_sink().await.map_err(rpc_failure)?.sink)
 }
@@ -171,6 +181,14 @@ enum SigningQuote {
 }
 
 impl SigningQuote {
+    fn root(&self) -> Option<Hash64> {
+        match self {
+            Self::Position(root) => *root,
+            Self::Direct(_, root) => Some(*root),
+            Self::Listing { selected, .. } => Some(selected.root),
+        }
+    }
+
     fn pinned_daa(&self) -> Option<u64> {
         match self {
             Self::Listing { virtual_daa, .. } => Some(*virtual_daa),
@@ -289,6 +307,8 @@ pub(crate) async fn auction_status(
         return Err(CliError::generic("use --round for multiple orders"));
     }
     let node = crate::wallet::connect(ctx).await?;
+    let session = node.client.read_session();
+    let start = publication_epoch(&node).await?;
     // Op 243 verifies the selected parent's post-state, never the post-state
     // of the committing header itself. Keep the two hashes separate.
     let pin = match commitment_block {
@@ -318,8 +338,12 @@ pub(crate) async fn auction_status(
         }
         snapshot["payouts"] = Value::Array(rows);
     }
-    if commitment_block.is_none() && sink(&node).await? != pin {
-        return Err(CliError::generic("selected tip changed during auction query"));
+    let published = publication_epoch(&node).await?;
+    if (commitment_block.is_none() && sink(&node).await? != pin)
+        || start != published
+        || !node.client.same_read_session(&session)
+    {
+        return Err(CliError::generic("selected tip, import generation or session changed during auction query"));
     }
     println!("{}", serde_json::json!({"selected":view.parent,"committedBy":pin,
         "root":view.state_root,"daa":view.parent_daa,"explicitHeader":commitment_block.is_some(),
@@ -327,28 +351,26 @@ pub(crate) async fn auction_status(
     Ok(())
 }
 
-pub(crate) async fn trade(
-    ctx: &Ctx,
-    source: &KeySource,
-    model: &str,
-    bond: Option<&str>,
-    side: Side,
-    deadline: u64,
-    yes: bool,
-) -> CliResult {
-    let model: Hash64 = model.parse().map_err(|_| CliError::generic("invalid model id"))?;
-    let bond = bond.map(crate::bond::parse_outpoint).transpose()?.map(PalwBondKeyV2);
-    let mut node = crate::wallet::connect(ctx).await?;
-    if palw_model_sell_window_v1(node.virtual_daa, deadline) != PalwModelSellWindowV1::Live {
-        return Err(CliError::generic("order deadline outside the live DAA window"));
+fn check_position_safety(account: &kaspa_rpc_core::GetMoe3PositionResponse) -> CliResult {
+    if account.settlement.as_ref().is_some_and(|p|
+        p.status == kaspa_consensus_core::market_external_v1::PositionStatus::SafetyStop
+    ) {
+        return Err(CliError::generic("POSITION settlement safety stop. Preserve existing orders and reservations."));
     }
-    let key = source.load_key()?;
+    Ok(())
+}
+
+// Shared by the original review and first dispatch after a restart.
+// A legacy claim or a pool trade must never fall through to the nonce path.
+async fn review_nonce_order(
+    node: &NodeView, payer: Hash64, order: Order,
+) -> Result<(String, Hash64, SigningQuote), CliError> {
+    let Order { model, bond, deadline, side, .. } = order;
     let profile = active_book(&node.params, node.virtual_daa)?;
     if let Side::Limit{period,nonce,..}|Side::Replace{period,nonce,..}|Side::Cancel{period,nonce,..}=side {
         use kaspa_consensus_core::palw_model_market_v1::moe3::auction::PERIOD_MS;
         let profile=profile.ok_or_else(||CliError::generic("no active batch auction"))?;
-        let payer=Hash64::from_bytes(key.reward_spk_payload());
-        let parent=sink(&node).await?;
+        let parent=sink(node).await?;
         let view=misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client,&node.params,parent)
             .await.map_err(|e|CliError::generic(e.to_string()))?;
         let state=&view.state;
@@ -358,6 +380,7 @@ pub(crate) async fn trade(
             parent: parent.to_string(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
             bond_txid: String::new(), bond_index: 0,
         }).await.map_err(rpc_failure)?;
+        check_position_safety(&live)?;
         let committed = state.moe3_position_view(model, payer, payer, None).map_err(|e| CliError::generic(e.to_string()))?;
         if live.parent != parent.to_string() || live.model != model.to_string()
             || live.next_nonce != nonce.to_string()
@@ -365,7 +388,7 @@ pub(crate) async fn trade(
                 || misaka_palw_sdk::moe3_position::market_amounts(&live).map_err(CliError::generic)? != committed.market)) {
             return Err(CliError::generic("await the header committing the updated auction balance, nonce or market"));
         }
-        node.virtual_daa = refreshed_daa(&node, parent, deadline, Some(node.virtual_daa)).await?;
+        refreshed_daa(node, parent, deadline, Some(node.virtual_daa)).await?;
         let now=state.batch_elapsed_ms().map_err(|e|CliError::generic(format!("{e:?}")))?
             .ok_or_else(||CliError::generic("missing selected batch clock"))?;
         let admissible=if profile.listing.is_some(){
@@ -375,9 +398,8 @@ pub(crate) async fn trade(
         if !admissible || nonce == u64::MAX || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
             return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
         }
-        let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
         let signing_quote = if profile.listing.is_some() {
-            let quote = selected_listing(&node, parent, model).await?;
+            let quote = selected_listing(node, parent, model).await?;
             if quote.root.to_string() != live.root || quote.daa < view.parent_daa
                 || !state.listing_clock_allows(profile, order, node.virtual_daa, &quote.market).map_err(|e| CliError::generic(format!("{e:?}")))?
             {
@@ -400,8 +422,81 @@ pub(crate) async fn trade(
             }
             _=>unreachable!(),
         };
-        return submit(ctx, &mut node, &key, order, what + &settlement_note(&live), yes, parent, signing_quote).await;
+        return Ok((what + &settlement_note(&live), parent, signing_quote));
     }
+    if matches!(side, Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. }) {
+        let (owner, spender, nonce) = match side {
+            Side::Transfer { nonce, .. } => (payer, payer, nonce),
+            Side::Approve { spender, nonce, .. } => (payer, spender, nonce),
+            Side::TransferFrom { owner, nonce, .. } => (owner, payer, nonce),
+            _ => unreachable!(),
+        };
+        let client = &node.client;
+        let ((account, signer_nonce), parent) = read_selected(sink(node).await?, |parent| async move {
+            let request = kaspa_rpc_core::GetMoe3PositionRequest {
+                parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
+                bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
+                bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
+            };
+            let account = misaka_palw_sdk::moe3_position::read_position(client, request.clone()).await.map_err(rpc_failure)?;
+            check_position_safety(&account)?;
+            let signer_nonce = if owner == payer { account.next_nonce.clone() } else {
+                let signer = misaka_palw_sdk::moe3_position::read_position(client, kaspa_rpc_core::GetMoe3PositionRequest {
+                    owner: payer.to_string(), bond_txid: String::new(), bond_index: 0, ..request
+                }).await.map_err(rpc_failure)?;
+                check_position_safety(&signer)?;
+                if account.root != signer.root || account.settlement.as_ref().map(|s| (s.profile, s.safe, s.settled))
+                    != signer.settlement.as_ref().map(|s| (s.profile, s.safe, s.settled)) { return Err(CliError::generic("POSITION owner and signer state roots differ")); }
+                signer.next_nonce
+            };
+            Ok((account, signer_nonce))
+        }, || sink(node)).await?;
+        if nonce == u64::MAX { return Err(CliError::generic("POSITION signer nonce exhausted")); }
+        if signer_nonce != nonce.to_string() { return Err(CliError::generic(format!("expected signer nonce {signer_nonce}"))); }
+        let quantity = |s: &str| misaka_palw_sdk::moe3_position::atoms(s).map_err(CliError::generic);
+        if let Side::Transfer { atoms, .. } | Side::TransferFrom { atoms, .. } = side {
+            if atoms > quantity(&account.balance_atoms)? { return Err(CliError::generic("insufficient released POSITION")); }
+            if matches!(side, Side::TransferFrom { .. }) && atoms > quantity(&account.allowance_atoms)? {
+                return Err(CliError::generic("insufficient POSITION allowance"));
+            }
+        }
+        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
+        return Ok((what, parent, SigningQuote::Position(Some(account.root.parse().map_err(|_|CliError::generic("invalid POSITION root"))?))));
+    }
+    Err(CliError::generic("this POSITION operation cannot resume by nonce"))
+}
+
+pub(crate) async fn trade(
+    ctx: &Ctx,
+    source: &KeySource,
+    model: &str,
+    bond: Option<&str>,
+    side: Side,
+    deadline: u64,
+    yes: bool,
+) -> CliResult {
+    let model: Hash64 = model.parse().map_err(|_| CliError::generic("invalid model id"))?;
+    let bond = bond.map(crate::bond::parse_outpoint).transpose()?.map(PalwBondKeyV2);
+    let mut node = crate::wallet::connect(ctx).await?;
+    if palw_model_sell_window_v1(node.virtual_daa, deadline) != PalwModelSellWindowV1::Live {
+        return Err(CliError::generic("order deadline outside the live DAA window"));
+    }
+    let key = source.load_key()?;
+    if !matches!(side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy) {
+        let session = node.client.read_session();
+        let start = publication_epoch(&node).await?;
+        let order = Order { genesis: node.params.genesis.hash, model, bond, deadline, side };
+        let payer = Hash64::from_bytes(key.reward_spk_payload());
+        let (what, parent, quote) = review_nonce_order(&node, payer, order).await?;
+        let published = publication_epoch(&node).await?;
+        if start != published
+            || !node.client.same_read_session(&session)
+        {
+            return Err(CliError::generic("POSITION session changed before funding"));
+        }
+        return submit(ctx, &mut node, &key, order, what, yes, parent, quote).await;
+    }
+    let profile = active_book(&node.params, node.virtual_daa)?;
     if profile.is_some() && matches!(side,Side::Buy{..}|Side::Sell{..}){
         return Err(CliError::generic("this market now accepts position-limit orders only"))
     }
@@ -424,44 +519,6 @@ pub(crate) async fn trade(
         let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
         return submit(ctx, &mut node, &key, order, what, yes, parent, SigningQuote::Position(None)).await;
     }
-    if matches!(side, Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. }) {
-        let payer = Hash64::from_bytes(key.reward_spk_payload());
-        let order = Order { genesis: node.params.genesis.hash, model, bond, deadline, side };
-        let (owner, spender, nonce) = match side {
-            Side::Transfer { nonce, .. } => (payer, payer, nonce),
-            Side::Approve { spender, nonce, .. } => (payer, spender, nonce),
-            Side::TransferFrom { owner, nonce, .. } => (owner, payer, nonce),
-            _ => unreachable!(),
-        };
-        let client = &node.client;
-        let ((account, signer_nonce), parent) = read_selected(sink(&node).await?, |parent| async move {
-            let request = kaspa_rpc_core::GetMoe3PositionRequest {
-                parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
-                bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
-                bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
-            };
-            let account = misaka_palw_sdk::moe3_position::read_position(client, request.clone()).await.map_err(rpc_failure)?;
-            let signer_nonce = if owner == payer { account.next_nonce.clone() } else {
-                let signer = misaka_palw_sdk::moe3_position::read_position(client, kaspa_rpc_core::GetMoe3PositionRequest {
-                    owner: payer.to_string(), bond_txid: String::new(), bond_index: 0, ..request
-                }).await.map_err(rpc_failure)?;
-                if account.root != signer.root { return Err(CliError::generic("POSITION owner and signer state roots differ")); }
-                signer.next_nonce
-            };
-            Ok((account, signer_nonce))
-        }, || sink(&node)).await?;
-        if nonce == u64::MAX { return Err(CliError::generic("POSITION signer nonce exhausted")); }
-        if signer_nonce != nonce.to_string() { return Err(CliError::generic(format!("expected signer nonce {signer_nonce}"))); }
-        let quantity = |s: &str| misaka_palw_sdk::moe3_position::atoms(s).map_err(CliError::generic);
-        if let Side::Transfer { atoms, .. } | Side::TransferFrom { atoms, .. } = side {
-            if atoms > quantity(&account.balance_atoms)? { return Err(CliError::generic("insufficient released POSITION")); }
-            if matches!(side, Side::TransferFrom { .. }) && atoms > quantity(&account.allowance_atoms)? {
-                return Err(CliError::generic("insufficient POSITION allowance"));
-            }
-        }
-        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
-        return submit(ctx, &mut node, &key, order, what, yes, parent, SigningQuote::Position(Some(account.root.parse().map_err(|_|CliError::generic("invalid POSITION root"))?))).await;
-    }
     let selected = &node;
     let (initial_parent, initial_creator, initial_market) = selected_market(selected, model).await?;
     let payer = Hash64::from_bytes(key.reward_spk_payload());
@@ -476,6 +533,7 @@ pub(crate) async fn trade(
             bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
             bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
         }).await.map_err(rpc_failure)?;
+        check_position_safety(&account)?;
         if misaka_palw_sdk::moe3_position::market_amounts(&account).map_err(CliError::generic)? != amounts {
             return Err(CliError::generic("selected market and POSITION account disagree on supply or reserve"));
         }
@@ -509,6 +567,8 @@ async fn submit(
     ctx: &Ctx, node: &mut NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool,
     parent: Hash64, quote: SigningQuote,
 ) -> CliResult {
+    let session = node.client.read_session();
+    let epoch = publication_epoch(node).await?;
     node.virtual_daa = refreshed_daa(node, parent, order.deadline, quote.pinned_daa()).await?;
     if let SigningQuote::Direct(terms, _) = &quote {
         check_trade_fee_schedule(&node.params, *terms, node.virtual_daa)?;
@@ -524,16 +584,14 @@ async fn submit(
         recheck_listing(&selected, &selected_listing(node, parent, order.model).await?)?;
     }
     refreshed_daa(node, parent, order.deadline, Some(node.virtual_daa)).await?;
+    if epoch != publication_epoch(node).await? || !node.client.same_read_session(&session) {
+        return Err(CliError::generic("POSITION session or import generation changed during funding"));
+    }
     let payer = Hash64::from_bytes(key.reward_spk_payload());
     let result = if yes {
         #[cfg(unix)]
         {
-            let root = match &quote {
-                SigningQuote::Position(root) => *root,
-                SigningQuote::Direct(_, root) => Some(*root),
-                SigningQuote::Listing { selected, .. } => Some(selected.root),
-            };
-            journal::submit(ctx, node, key, order, inputs, parent, root, &what).await
+            journal::submit(ctx, node, key, order, inputs, parent, quote.root(), &what, &session, epoch).await
         }
         #[cfg(not(unix))]
         { Err(CliError::generic("POSITION submission requires protected native signing storage")) }
@@ -848,22 +906,19 @@ pub(crate) async fn order_settlement(ctx: &Ctx, order: Hash64, previous: Option<
     }
 }
 
-pub(crate) async fn market_capacity(ctx: &Ctx, claim: Option<Hash64>) -> CliResult {
-    use kaspa_rpc_core::market_capacity::{Query, VIEW, checked_reply};
+pub(crate) async fn market_capacity_contract(ctx: &Ctx) -> CliResult {
     let node = crate::wallet::connect(ctx).await?;
-    let q = Query { tip: sink(&node).await?, claim };
-    let key = q.encode();
-    Query::decode(&key).map_err(|_| CliError::generic("invalid selected tip or Claim"))?;
-    let response = node.client.get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key })
-        .await.map_err(rpc_failure)?;
-    if !response.available || !response.found {
-        return Err(CliError::generic("market capacity observation unavailable"));
-    }
-    let doc = checked_reply(&node.params, response.now_daa, q, &response.view_json)
+    let contract = misaka_palw_sdk::market_capacity::CapacityContract::from_params(&node.params, node.virtual_daa)
+        .and_then(|c| c.encode()).map_err(|e| CliError::generic(e.to_string()))?;
+    println!("{contract}");
+    Ok(())
+}
+
+pub(crate) async fn market_capacity(ctx: &Ctx, claim: Option<Hash64>, round: Option<u64>) -> CliResult {
+    let node = crate::wallet::connect(ctx).await?;
+    let contract = misaka_palw_sdk::market_capacity::CapacityContract::from_params(&node.params, node.virtual_daa)
         .map_err(|e| CliError::generic(e.to_string()))?;
-    if sink(&node).await? != q.tip {
-        return Err(CliError::generic("selected tip changed during market capacity query"));
-    }
+    let doc = node.client.read_market_capacity(&contract, claim, round).await.map_err(rpc_failure)?;
     println!("{doc}");
     Ok(())
 }
@@ -925,5 +980,24 @@ pub(crate) async fn position_receipt(
     {
         let _ = (ctx, operation, after, remember, forget);
         Err(CliError::generic("POSITION receipt requires protected native signing storage"))
+    }
+}
+
+
+pub(crate) async fn position_resume(ctx: &Ctx, operation: Hash64, yes: bool) -> CliResult {
+    if !yes {
+        return Err(CliError::generic("explicit --yes required for the first dispatch of this exact POSITION packet"));
+    }
+    #[cfg(unix)]
+    {
+        let node = crate::wallet::connect(ctx).await?;
+        let result = journal::resume(&node, operation).await;
+        let _ = node.client.disconnect().await;
+        result
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, operation);
+        Err(CliError::generic("POSITION dispatch requires protected native signing storage"))
     }
 }

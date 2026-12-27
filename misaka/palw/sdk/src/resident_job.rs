@@ -23,6 +23,9 @@ use kaspa_wrpc_client::KaspaRpcClient;
 use serde_json::{Value, json};
 use std::io;
 
+mod duty;
+pub use duty::selected_duty;
+
 const VIEW: &str = "minimal-resident-cycle-v1";
 
 fn bad(reason: &'static str) -> io::Error {
@@ -236,6 +239,7 @@ pub async fn intake(
     {
         return Err(bad("resident Job chain, activation or selected header differs"));
     }
+    let import = v.get("importEpoch").filter(|v|!v.is_null()).map(field::<u64>).transpose()?;
     let cursor = field::<u64>(&v["rateClockElapsedMs"])?;
     let absolute = |n| profile.origin_ms.checked_add(n).ok_or_else(|| bad("resident clock overflow"));
     let previous = absolute(cursor)?;
@@ -295,16 +299,35 @@ pub async fn intake(
     {
         return Err(bad("resident Ready outside original Job window or selected parent changed"));
     }
-    Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,
+    Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,"importEpoch":import.map(|v|v.to_string()),
         "lease":lease,"leaseVersion":original.version,"roleAssignment":original.role_assignment,"roleEpoch":original.role_epoch.to_string(),
         "sequence":sequence.to_string(),"cycle":cycle_id(lease,sequence),"ready":r.id(),"rounds":r.rounds.map(|q|q.round),
         "inclusionClockMs":clock.0.to_string(),"intakeCutMs":cut.to_string(),"candidateDaa":candidate_daa.to_string()}))
+}
+
+/// A completed import can replace a local view at an identical tip.
+pub async fn checked_import(client: &KaspaRpcClient, params: &Params) -> io::Result<Option<u64>> {
+    let info = client.get_server_info().await.map_err(|e|io::Error::other(e.to_string()))?;
+    let status = client.get_palw_node_status().await.map_err(|e|io::Error::other(e.to_string()))?;
+    if !info.is_synced || info.network_id != params.net || status.genesis_hash != params.genesis.hash.to_string()
+        || status.consensus_params_id != params.consensus_params_id().to_string()
+        || status.consensus_schedule_id != params.consensus_schedule_id().to_string()
+        || (status.import_session_available && (!status.pruning_import_stable || !status.import_session_point.is_empty()
+            || !matches!(status.import_session_phase.as_str(),"idle" | "legacy-stable")))
+        || (!status.import_session_available && (params.mainnet_paid_tb1_profile().is_some() ||
+            params.palw_dns_retirement.as_ref().is_some_and(|f|f.activation != kaspa_consensus_core::config::params::ForkActivation::never())))
+    {
+        return Err(bad("waiting for the configured synchronized Job ledger"));
+    }
+    Ok(status.import_session_available.then_some(status.import_session_epoch))
 }
 
 /// Inspect the parent state committed by a selected block. A missing receipt
 /// (including a reorg) cannot authorize reassignment or a second signature.
 /// Look up the original duty by ID even after the active committee has rotated.
 pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, offer: &JobOfferV1) -> io::Result<Value> {
+    let session = client.begin_observation(&format!("job/{}",offer.id())).ok_or_else(||bad("resident read limit reached"))?;
+    let import = checked_import(client, params).await?;
     let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, block).await.map_err(io::Error::other)?;
     let state = &view.state;
     let row = state
@@ -339,6 +362,7 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
     {
         return Err(bad("accepted Job lost its original Ready"));
     }
+    let mut duty_progress = None;
     let phase = match row.phase {
         JobPhaseV1::Queued => json!({"kind":"queued"}),
         JobPhaseV1::Unexecuted { block, clock_ms } => json!({"kind":"unexecuted","block":block,"clockMs":clock_ms.to_string()}),
@@ -347,6 +371,7 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
                 if state.minimal_review_original_offer(claim)?.as_ref() != Some(&row) {
                     return Err(bad("Original differs from this exact EXEC assignment"));
                 }
+                duty_progress = selected_duty(state,claim,close,slot,reservation)?;
                 (Some(claim), state.minimal_native_final_receipt(claim)?.map(|r| r.id()))
             } else {
                 (None, None)
@@ -356,8 +381,16 @@ pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, o
     };
     // The selected tip may have advanced during the paged read. Recheck the
     // pinned child on the selected chain instead of requiring a stationary tip.
-    selected_header(client, block).await?;
-    Ok(json!({"version":1,"kind":"accepted-review-job","readOnly":true,"committingBlock":block,
+    if checked_import(client, params).await? != import || selected_header(client, block).await?.palw_state_root != view.committed_root
+        || !client.same_read_session(&session) {
+        return Err(bad("resident Job connection, import or committing header changed"));
+    }
+    Ok(json!({"version":1,"kind":"accepted-review-job","duty":duty_progress,"importEpoch":import.map(|v|v.to_string()),
+        "committedRoot":view.committed_root,"reservedRewardSompi":row.reserved_reward_sompi.to_string(),
+        "rewardReservation":row.reward_reservation,"originalFeePaid":row.original_fee_paid,
+        "originalFeeReleased":row.original_fee_released,
+        "originalDeadlineDaa":offer.review.as_ref().map(|r|r.original_deadline_daa.to_string()),
+        "originalDeadlineMs":offer.review.as_ref().map(|r|r.original_deadline_ms.to_string()),"readOnly":true,"committingBlock":block,
         "observedParent":view.parent,"observedParentDaa":view.parent_daa.to_string(),"stateRoot":view.state_root,
         "offer":row.id(),"publicMinimalContract":state.fast_job_public_contract(row.id())?,"job":offer.job.id(),"model":offer.job.accepted_model,"profile":offer.profile,
         "sourceAnchor":offer.source_anchor,"acceptedBlock":row.accepted.block,"acceptedDaa":row.accepted.daa_score.to_string(),

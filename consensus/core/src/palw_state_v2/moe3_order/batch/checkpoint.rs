@@ -1,6 +1,10 @@
 //! Reconcile the authenticated owner rows with the market supply on cold
 //! import. Never scan all accounts when processing an individual order.
 use super::*;
+mod authority;
+mod replay;
+pub(super) use replay::check as check_replay;
+pub(super) use authority::verify as verify_journal;
 use crate::palw_model_market_v1::moe3::POSITION_ATOMS_PER_WHOLE;
 use crate::palw_state_v2::moe3_migration::ACTIVE;
 
@@ -14,7 +18,15 @@ impl PalwChainStateV2 {
     pub fn check_market_checkpoint_v1(&self, expected: Option<Profile>) -> Result<(), PalwStateV2Error> {
         if let Some(route) = &self.kernel_route {
             // Rebuild reservation indexes from OPEN before counting locks.
-            check_refund_snapshot(route, Some(&self.pending_payouts)).map_err(|_| DeltaMismatch("invalid restored market journal"))?;
+            check_refund_snapshot(route, Some(&self.pending_payouts)).map_err(|e| {
+                if e.kind() == io::ErrorKind::OutOfMemory {
+                    PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Self>(
+                        "restored market journal", "allocator refused checkpoint workspace",
+                    ))
+                } else {
+                    DeltaMismatch("invalid restored market journal")
+                }
+            })?;
         }
         self.check_market_clock(expected)?;
         self.check_position_supply()?;

@@ -72,6 +72,7 @@ pub(crate) struct PalwCarrierSweepV1 {
 }
 
 mod selected_acceptance;
+mod exec_refill;
 
 pub struct MiningManager {
     // Published after releasing the pool writer and invalidating the
@@ -120,6 +121,8 @@ struct MiningSelectorFactory<'a> {
     // A bounded seat scan can miss the next valid payment, even at the
     // same parent. Never turn this page into a cached negative result.
     scanned_elected_keys: std::cell::Cell<bool>,
+    split_orders: std::cell::RefCell<exec_refill::SplitOrders>,
+    rebuild_orders: bool,
     manager: &'a MiningManager,
     exec_refill: Option<&'a ExecRefill<'a>>,
 }
@@ -134,12 +137,22 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         selected_parent: kaspa_consensus_core::BlockHash,
         batch: &[Transaction],
     ) -> std::collections::BTreeSet<TransactionId> {
+        if self.rebuild_orders {
+            return Default::default();
+        }
         self.exec_refill.map(|refill| (refill.select)(selected_parent, batch)).unwrap_or_default()
     }
 
-    fn note_exec_limit_deferred(&self) {
+    fn note_exec_held_order(&self, tx: &Transaction) {
         if let Some(refill) = self.exec_refill {
             refill.deferred.set(true);
+            self.split_orders.borrow_mut().deferred(tx);
+        }
+    }
+
+    fn note_exec_refill_kept(&self, tx: &Transaction) {
+        if self.exec_refill.is_some_and(|refill| refill.deferred.get()) {
+            self.split_orders.borrow_mut().kept_on_refill(tx);
         }
     }
 
@@ -628,7 +641,10 @@ impl MiningManager {
         }
         // Retry an incomplete receipt or missed notification before holding
         // the template cache. Reconciliation can invalidate this same cache.
-        self.poll_selected_acceptance(consensus);
+        self.poll_selected_acceptance_until(consensus, exec_refill.map(|r| r.deadline));
+        if let Some(refill) = exec_refill {
+            refill.check_time()?;
+        }
         let virtual_state_approx_id = consensus.get_virtual_state_approx_id();
         // kaspa-pq DNS-finality (DoS hotfix): when an attestation epoch is ready and the
         // local mempool holds any attestation shard, bypass the immutable template cache so
@@ -693,6 +709,7 @@ impl MiningManager {
         debug!("Building a new block template...");
         let _swo = Stopwatch::<22>::with_threshold("build_block_template full loop");
 
+        let mut recovery_attempt = None;
         let mut attempts: u64 = 0;
         loop {
             attempts += 1;
@@ -711,10 +728,16 @@ impl MiningManager {
 
             let order_admissions = self.mempool.read().order_admissions;
             if let Some(refill) = exec_refill {
+                // A pool writer may have held the admission snapshot past
+                // this slot. Do not start a late selector or extend its time.
+                refill.check_time()?;
                 // Do not attribute a failed attempt's holds to its successor.
                 refill.deferred.set(false);
             }
-            let selector_factory = MiningSelectorFactory { manager: self, exec_refill, scanned_elected_keys: Default::default() };
+            let selector_factory = MiningSelectorFactory {
+                manager: self, exec_refill, scanned_elected_keys: Default::default(), split_orders: Default::default(),
+                rebuild_orders: recovery_attempt == Some(attempts),
+            };
             let block_template_builder = BlockTemplateBuilder::new();
             let build_mode = if attempts < self.config.maximum_build_block_template_attempts {
                 TemplateBuildMode::Standard
@@ -774,6 +797,18 @@ impl MiningManager {
                     // (which would otherwise be reconciled a second time on a cache hit).
                     block_template.dropped_attestation_shards.clear();
                     block_template.stale_evm_claims.clear();
+                    if let Some(refill) = exec_refill {
+                        refill.check_time()?;
+                        if selector_factory.split_orders.borrow().retry(
+                            &block_template.block.transactions, recovery_attempt.is_some(), attempts, self.config.maximum_build_block_template_attempts,
+                        ) {
+                            // A later batch kept a child of an earlier held order.
+                            // Re-run ordinary selection within the same lane and
+                            // deadline. Never splice rows into a validated body.
+                            recovery_attempt = attempts.checked_add(1);
+                            continue;
+                        }
+                    }
                     match attempts {
                         1 => {
                             debug!(
@@ -797,6 +832,9 @@ impl MiningManager {
                                 _swo.elapsed()
                             );
                         }
+                    }
+                    if let Some(refill) = exec_refill {
+                        refill.check_time()?;
                     }
                     // Consensus-generated miner data belongs to this build.
                     // A cache hit may replace the entire coinbase extra data.
@@ -1172,10 +1210,12 @@ impl MiningManager {
                 let mut accepted_transactions = Vec::with_capacity(unorphaned_transactions.len() + 1);
                 // We include the original accepted transaction as well
                 accepted_transactions.push(accepted_transaction);
-                accepted_transactions.extend(self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions));
+                // A same-second EXEC poll may already have observed an empty
+                // template. Wake it before validating dependent transactions.
                 self.counters.increase_tx_counts(1, priority);
-
                 self.invalidate_template_on_admission(accepted_transactions.iter());
+                let (promoted, _) = self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions);
+                accepted_transactions.extend(promoted);
 
                 Ok(TransactionInsertion::new(removed, accepted_transactions))
             }
@@ -1183,11 +1223,14 @@ impl MiningManager {
         }
     }
 
+    // Each generation becomes visible separately. Report whether any
+    // generation advanced the producer revision for the selected-state caller.
     fn validate_and_insert_unorphaned_transactions(
         &self,
         consensus: &dyn ConsensusApi,
         mut incoming_transactions: Vec<MempoolTransaction>,
-    ) -> Vec<Arc<Transaction>> {
+    ) -> (Vec<Arc<Transaction>>, bool) {
+        let mut published = false;
         // The capacity used here may be exceeded (see next comment).
         let mut accepted_transactions = Vec::with_capacity(incoming_transactions.len());
         // The validation args map is immutably empty since unorphaned transactions do not require pre processing so there
@@ -1217,6 +1260,7 @@ impl MiningManager {
             assert_eq!(transactions.len(), validation_results.len(), "every transaction should have a matching validation result");
 
             // write lock on mempool
+            let start = accepted_transactions.len();
             let mut mempool = self.mempool.write();
             incoming_transactions = transactions
                 .into_iter()
@@ -1247,8 +1291,10 @@ impl MiningManager {
                 })
                 .collect::<Vec<_>>();
             drop(mempool);
+            // Do not short-circuit later generations after the first wake.
+            published |= self.invalidate_template_on_admission(accepted_transactions[start..].iter());
         }
-        accepted_transactions
+        (accepted_transactions, published)
     }
 
     /// Validates a batch of transactions, handling iteratively only the independent ones, and
@@ -1331,6 +1377,7 @@ impl MiningManager {
         // write lock on mempool
         // Here again, transactions failing post validation are logged and dropped
         for chunk in &transactions.into_iter().zip(validation_results).chunks(TRANSACTION_CHUNK_SIZE) {
+            let start = insert_results.len();
             let mut mempool = self.mempool.write();
             let txs = chunk.flat_map(|(transaction, validation_result)| {
                 let transaction_id = transaction.id();
@@ -1359,12 +1406,12 @@ impl MiningManager {
                 }
             });
             unorphaned_transactions.extend(txs);
+            drop(mempool);
+            self.invalidate_template_on_admission(insert_results[start..].iter().filter_map(|r| r.as_ref().ok()));
         }
 
-        insert_results
-            .extend(self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions).into_iter().map(Ok));
-
-        self.invalidate_template_on_admission(insert_results.iter().filter_map(|r| r.as_ref().ok()));
+        let (promoted, _) = self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions);
+        insert_results.extend(promoted.into_iter().map(Ok));
 
         insert_results
     }
@@ -1503,17 +1550,17 @@ impl MiningManager {
         };
 
         // alternate no & write lock on mempool
-        let accepted_transactions = self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions);
+        let (accepted_transactions, published) = self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions);
 
-        // no lock, then write lock on mempool
-        self.evict_palw_refused_carriers(consensus, palw_carrier_sweep);
-        let published = self.invalidate_template_on_admission(accepted_transactions.iter());
+        // A sweep after a promotion can retire a candidate that was already
+        // observed by the producer. Publish that later change separately.
+        let evicted = self.evict_palw_refused_carriers(consensus, palw_carrier_sweep);
         // Removing a selected parent promotes already admitted children
         // without incrementing either admission counter. A concurrent
         // template read may have raced ahead of the pool writer. Even an
         // empty selected receipt can change the market window or readiness.
         // A repeated poll at the same tip never applies a receipt.
-        if !published && (selected.is_some() || !transactions.is_empty()) {
+        if evicted != 0 || (!published && (selected.is_some() || !transactions.is_empty())) {
             self.publish_template_change();
         }
 

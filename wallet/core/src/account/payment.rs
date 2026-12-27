@@ -7,6 +7,7 @@ use crate::result::Result;
 pub(super) struct PaymentSession {
     context: UtxoContext,
     generation: u64,
+    check_session: Box<dyn Fn() -> Result<()> + Send + Sync>,
     pub(super) network: NetworkId,
     pub(super) rpc: Arc<DynRpcApi>,
 }
@@ -14,17 +15,20 @@ pub(super) struct PaymentSession {
 impl PaymentSession {
     pub(super) fn new(context: &UtxoContext) -> Result<Self> {
         let processor = context.processor();
+        let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
         let session = Self {
             context: context.clone(),
             generation: processor.utxo_observation_generation(),
             network: processor.network_id()?,
-            rpc: processor.try_rpc_api().ok_or(Error::NotConnected)?,
+            check_session: Box::new(crate::utxo::payments::session_guard(&rpc)),
+            rpc,
         };
         session.ensure_current()?;
         Ok(session)
     }
 
     pub(super) fn ensure_current(&self) -> Result<()> {
+        (self.check_session)()?;
         let processor = self.context.processor();
         if !self.context.network_matches_processor() || processor.network_id()? != self.network {
             return Err(Error::UtxoContextNetworkMismatch);
@@ -44,13 +48,22 @@ impl PaymentSession {
         self.ensure_current()
     }
 
-    pub(super) async fn before_sign(&self, transaction: &PendingTransaction) -> Result<()> {
+    pub(super) async fn sign(
+        &self,
+        transaction: &PendingTransaction,
+        signer: impl FnOnce(kaspa_consensus_core::tx::SignableTransaction) -> Result<kaspa_consensus_core::tx::SignableTransaction>,
+    ) -> Result<()> {
         self.ensure_current()?;
         if transaction.generator().network_id() != self.network {
             return Err(Error::UtxoContextNetworkMismatch);
         }
-        transaction.check_inputs_for_rpc(&self.rpc).await?;
-        self.ensure_current()
+        let result = transaction.sign_online(&self.rpc, || self.ensure_current(), signer).await;
+        // An explicit sweep does not carry its originating context through
+        // the generator. Invalidate this account's cached balance as well.
+        if transaction.source_utxo_context().is_none() && self.context.processor().requires_palw_locks() {
+            self.context.processor().payment_reservations_changed();
+        }
+        result
     }
 
     pub(super) async fn submit(&self, transaction: &PendingTransaction) -> Result<TransactionId> {
@@ -68,8 +81,8 @@ impl PaymentSession {
         let mut stream = generator.stream();
         let mut ids = vec![];
         while let Some(transaction) = stream.try_next().await? {
-            self.before_sign(&transaction).await?;
-            transaction.try_sign()?;
+            let signer = generator.signer().as_ref().ok_or_else(|| Error::custom("no account signer"))?;
+            self.sign(&transaction, |tx| signer.try_sign(tx, transaction.addresses())).await?;
             ids.push(self.submit(&transaction).await?);
             if let Some(notifier) = notifier.as_ref() {
                 notifier(&transaction);

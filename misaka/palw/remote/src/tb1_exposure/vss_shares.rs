@@ -114,7 +114,13 @@ impl Tb1ExposureJournal {
         match self.recover_ready_share(ready, storage_key) {
             Ok(saved) if saved == share => return clear_pending(),
             Ok(_) => return Err(invalid("conflicting stored VSS share")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => clear_pending()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let dir = self.path.parent().ok_or_else(||invalid("missing Ready storage directory"))?;
+                let name = format!("tb1-ready-{}-{}", faster_hex::hex_string(&self.id), ready.dealer_slot);
+                let signed = !super::signed_original::missing(&dir.join(format!("{name}.signature")))?;
+                super::signed_original::unused(dir,&name,signed)?;
+                clear_pending()?;
+            }
             Err(e) => return Err(e),
         }
         let mut salt = [0; SALT_BYTES];
@@ -208,6 +214,7 @@ impl Tb1ExposureJournal {
             return Err(Tb1CustodyError::DifferentBranch.into());
         }
         self.recover_ready_share(&ready, storage)?;
+        self.pin_ready(&ready)?;
         current()?;
         Ok(Some(packet))
     }
@@ -220,7 +227,7 @@ impl Tb1ExposureJournal {
         key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair, storage: &[u8; 32], max_span: u64, max_entries: usize,
         outbox: &super::worker::ReleaseOutbox,
     ) -> io::Result<Option<Vec<u8>>> {
-        use kaspa_consensus_core::palw_tb1::{ready_carrier, signatures};
+        use kaspa_consensus_core::palw_tb1::ready_carrier;
         let check = || -> io::Result<()> {
             if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
                 return Err(Tb1CustodyError::ViewChanged { tip }.into());
@@ -241,9 +248,7 @@ impl Tb1ExposureJournal {
         let Some((share, ready)) = result else { return Ok(None) };
         self.retain_ready_share(share, &ready, storage)?;
         check()?;
-        let message = signatures::ready_message(&ready, ready_carrier::READY_MESSAGE_BYTES).ok_or_else(|| invalid("invalid SCHEDULE Ready message"))?;
-        let sig = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, signatures::READY_CONTEXT, [0; 32])
-            .map_err(|_| invalid("SCHEDULE Ready signing failed"))?;
+        let sig = self.sign_ready_once(&ready, key, [0; 32])?;
         let packet = ready_carrier::encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready })
             .ok_or_else(|| invalid("invalid SCHEDULE Ready packet"))?;
         check()?;
@@ -351,6 +356,15 @@ mod tests {
         assert!(read(live()).is_err());
         open().retain_ready_share(Tb1Field::from_bytes(&[1; SHARE_BYTES]).unwrap(), &ready, &[11; 32]).unwrap();
         assert_eq!(read(live()).unwrap(), Some(packet));
+        // A complete old outbox can repopulate the local original. Losing
+        // that file alone does not grant another signing opportunity.
+        assert_eq!(open().sign_ready_once(&ready, &keys, [8; 32]).unwrap().as_slice(), sig.as_slice());
+        let file = dir.path().join(format!("tb1-ready-{}-1.signature", faster_hex::hex_string(&binding(&id, &keys.verification_key).unwrap())));
+        std::fs::remove_file(&file).unwrap();
+        assert!(open().sign_ready_once(&ready, &keys, [9; 32]).is_err());
+        assert!(!file.exists());
+        assert!(read(live()).unwrap().is_some());
+        assert_eq!(std::fs::read(file).unwrap().as_slice(), sig.as_slice());
         assert!(read(View { blue: 5, selected: false }).is_err());
         assert!(read(View { blue: 8, selected: true }).unwrap().is_none());
     }

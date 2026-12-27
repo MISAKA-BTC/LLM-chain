@@ -168,6 +168,10 @@ impl ConsensusApi for ConsensusMock {
         Ok(self.utxos.read().get(&point).cloned())
     }
 
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        self.selected_tip.map(|(generation, _)| generation)
+    }
+
     fn palw_exec_mempool_tip_v1(&self) -> std::io::Result<(u64, Hash64)> {
         self.selected_tip.ok_or_else(|| std::io::ErrorKind::Unsupported.into())
     }

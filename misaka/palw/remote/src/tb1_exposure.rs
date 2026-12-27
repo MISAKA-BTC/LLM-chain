@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
 };
 
+mod signed_original;
 pub mod common_keys;
 pub mod resident_authority;
 pub mod delivery;
@@ -631,10 +632,25 @@ impl Tb1ExposureJournal {
         }
         let epoch = stable_import_epoch(native)?;
         let message = self.reserve_at_epoch(native, freeze, qualified, row, byte_limit, epoch)?;
-        let signature = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
-            .map_err(|_| invalid("TB1 holder release signing failed"))?;
+        // Only a separately recorded pre-sign stage may precede the
+        // first signature. A legacy digest alone grants no new attempt.
+        let dir = self.path.parent().ok_or_else(|| invalid("missing holder directory"))?;
+        let name = format!("tb1-release-{}", faster_hex::hex_string(&self.id));
+        let file = format!("{name}.signature");
+        let signature = match minimal_review_vote::optional_file(&dir.join(&file), 4627)? {
+            Some(raw) => MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("invalid saved TB1 signature length"))?),
+            None => {
+                signed_original::prepare(dir, &name, &message, true)?;
+                signed_original::begin(dir, &name, &message)?;
+                let signed = ml_dsa_87::sign(&key.signing_key, &message, RELEASE_CONTEXT, randomness)
+                    .map_err(|_| invalid("TB1 holder release signing failed"))?;
+                successor_dealer::common::retain_once(dir, &file, signed.as_slice())?;
+                signed
+            }
+        };
         ml_dsa_87::verify(&self.key, &message, RELEASE_CONTEXT, &signature)
             .map_err(|_| invalid("TB1 holder release signature differs from enrollment"))?;
+        signed_original::pin(dir, &name, &message, signature.as_slice())?;
         let saved = self.read_record()?.ok_or_else(|| invalid("missing TB1 release reservation"))?;
         freeze.check_window(self.check_exposed(native, &saved, epoch)?)?;
         self.check_journal_path()?;
@@ -678,7 +694,20 @@ impl Tb1ExposureJournal {
         {
             return Err(Tb1CustodyError::ReleaseEnrollmentMismatch);
         }
+        if previous.is_none() {
+            let dir = self.path.parent().ok_or(Tb1CustodyError::Corrupt("missing holder directory"))?;
+            let name = format!("tb1-release-{}", faster_hex::hex_string(&self.id));
+            if !signed_original::missing(&dir.join(format!("{name}.signature")))? {
+                return Err(Tb1CustodyError::Corrupt("signed TB1 release lacks original exposure"));
+            }
+            signed_original::unused(dir, &name, false)?;
+        }
         self.reserve_message(native, freeze, &message, epoch, previous)?;
+        if previous.is_none() {
+            let dir = self.path.parent().ok_or(Tb1CustodyError::Corrupt("missing holder directory"))?;
+            let name = format!("tb1-release-{}", faster_hex::hex_string(&self.id));
+            signed_original::prepare(dir, &name, &message, false)?;
+        }
         Ok(message)
     }
 }

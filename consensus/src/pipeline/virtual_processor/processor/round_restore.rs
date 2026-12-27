@@ -65,8 +65,8 @@ impl History<'_> {
         }
         if header.blue_score < self.floor_blue || hash == self.floor { return Ok(None); }
         if header.blue_score == self.floor_blue { return Err(invalid("cycle receipt conflicts with pruning point")); }
-        let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(pending)?;
-        self.events.try_reserve(1).map_err(pending)?;
+        let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
+        self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
         self.events.push((header.blue_score, hash, clock, quota));
         Ok(Some(header.blue_score))
     }
@@ -205,7 +205,7 @@ impl VirtualStateProcessor {
                 for ready in [false, true] {
                     let bytes = if ready { fast_cycle_vss::MAX_READY_RECORDS * fast_cycle_vss::READY_PACKET_BYTES }
                         else { fast_cycle_vss::MAX_PUBLIC_RECORDS * fast_cycle_vss::MAX_PUBLIC_PACKET_BYTES };
-                    let _memory = reserve_native_requests_v1(2 * bytes as u64).map_err(pending)?;
+                    let _memory = reserve_native_requests_v1(2 * bytes as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
                     for packet in state.fast_vss_packets(id, ready)? {
                         history.cut(packet.accepted, None, Some(&packet.payload))?;
                     }

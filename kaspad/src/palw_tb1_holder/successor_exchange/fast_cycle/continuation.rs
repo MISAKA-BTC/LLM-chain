@@ -111,12 +111,44 @@ impl Sessions {
     }
 
     fn put(&mut self, item: Conversation) -> io::Result<()> {
+        self.park(Box::new(item))
+    }
+
+    fn park(&mut self, item: Box<Conversation>) -> io::Result<()> {
         let lane = &mut self.lanes[usize::from(item.key.route.purpose) * 4 + item.peer];
         if lane.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        *lane = Some(Box::new(item));
+        *lane = Some(item);
         Ok(())
+    }
+
+    // take() has already advanced the fairness cursor. A provisional
+    // snapshot miss must not discard the reserved transfer or rewind it.
+    // Only an existing, same-view dialogue can wait here, before doing I/O.
+    fn after_read<T>(
+        &mut self,
+        source: Source,
+        tip: Hash64,
+        epoch: u64,
+        result: io::Result<Option<T>>,
+        current: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<(Source, T)>> {
+        match result {
+            Ok(snapshot) => Ok(snapshot.map(|snapshot| (source, snapshot))),
+            Err(error) => {
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && let Source::Resume(item) = source
+                    && (item.key.tip, item.key.import) == (tip, epoch)
+                {
+                    current()?;
+                    if !item.stream.request_expired(Instant::now()) {
+                        self.park(item)?;
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(super) fn advance(
@@ -171,7 +203,9 @@ impl ActiveWorker {
         if import != epoch {
             return Ok(());
         }
-        let Some(snapshot) = view::read(native, &self.params, tip, epoch, route.lease)? else { return Ok(()) };
+        let result = view::read_for_route(native, &self.params, tip, epoch, route.lease, route.sequence, route.purpose, route.round);
+        let Some((source, snapshot)) = self.sessions.after_read(source, tip, epoch, result, || view::current(native, tip, epoch))?
+        else { return Ok(()) };
         if parent != tip {
             let resident = snapshot.lease.lease.resident();
             if !dispatch::extends_selection(native, (parent, import), (tip, epoch), resident)? {
@@ -292,4 +326,83 @@ fn private_route_keeps_the_dispatch_cut_through_the_last_body_byte() {
     let mut received = Vec::new();
     receiver.read_to_end(&mut received).unwrap();
     assert_eq!(received, frame);
+}
+
+#[cfg(test)]
+mod waits {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    fn dialogue(purpose: u8, peer: usize, cut: Instant) -> (Conversation, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let h = Hash64::from_u64_word;
+        let route = Route {
+            lease: h(1), sequence: 5, purpose, round: h(2 + u64::from(purpose)),
+            sender: 0, recipient: peer as u8, cross: 255,
+        };
+        let key = Private { tip: h(10), import: 7, route, claim: Some(h(6)), vote: None };
+        let stream = TimedStream::new(socket, Duration::from_secs(60)).unwrap().first_write_by(cut).cooperative();
+        (Conversation {
+            key, peer, address: listener.local_addr().unwrap(), outgoing: true, stream, written: 0, progress: None,
+        }, receiver)
+    }
+
+    #[test]
+    fn pending_route_snapshot_keeps_partial_frame_and_yields_to_the_other_purpose() {
+        let mut sessions = Sessions::default();
+        let cut = Instant::now() + Duration::from_secs(30);
+        let (mut item, mut receiver) = dialogue(0, 1, cut);
+        let key = item.key;
+        let body = borsh::to_vec(&key.route).unwrap();
+        let frame = [TAG.as_slice(), &body].concat();
+        item.written = TAG.len() + 5;
+        item.stream.write_all(&frame[..item.written]).unwrap();
+        sessions.put(item).unwrap();
+        let (second, _other) = dialogue(1, 1, cut);
+        sessions.put(second).unwrap();
+        let first = sessions.take(|_| true).unwrap();
+        let wait = sessions.after_read::<()>(first, key.tip, key.import, Err(io::ErrorKind::WouldBlock.into()), || Ok(()));
+        assert_eq!(wait.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        let Some(Source::Resume(other)) = sessions.take(|_| true) else { panic!() };
+        assert_eq!(other.key.route.purpose, 1);
+        let source = sessions.take(|_| true).unwrap();
+        let Some((Source::Resume(mut resumed), ())) = sessions.after_read(source, key.tip, key.import, Ok(Some(())), || panic!()).unwrap()
+        else { panic!() };
+        assert_eq!(resumed.key.claim, key.claim);
+        assert_eq!(resumed.key.route.id().unwrap(), key.route.id().unwrap());
+        assert_eq!(resumed.written, TAG.len() + 5);
+        assert!(resumed.stream.request_expired(cut));
+        assert!(send_route(&mut resumed.stream, &mut resumed.written, &body, &|| Ok(())).unwrap());
+        drop(resumed);
+        let mut bytes = Vec::new();
+        receiver.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, frame);
+        assert!(!sessions.pending());
+    }
+
+    #[test]
+    fn stale_failed_or_expired_route_is_not_parked() {
+        let now = Instant::now();
+        let live = now + Duration::from_secs(30);
+        use io::ErrorKind::{InvalidData, WouldBlock};
+        for (tip, import, cut, kind, current) in [
+            (11, 7, live, WouldBlock, true),
+            (10, 8, live, WouldBlock, true),
+            (10, 7, now, WouldBlock, true),
+            (10, 7, live, WouldBlock, false),
+            (10, 7, live, InvalidData, true),
+        ] {
+            let mut sessions = Sessions::default();
+            let (item, _receiver) = dialogue(0, 2, cut);
+            let result = sessions.after_read::<()>(
+                Source::Resume(Box::new(item)), Hash64::from_u64_word(tip), import, Err(kind.into()),
+                || if current { Ok(()) } else { Err(WouldBlock.into()) },
+            );
+            assert_eq!(result.err().unwrap().kind(), kind);
+            assert!(!sessions.pending());
+        }
+    }
 }

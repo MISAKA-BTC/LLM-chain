@@ -16,6 +16,7 @@ struct Inner {
     #[allow(dead_code)]
     pub creation_daa_score: u64,
     pub acceptance_daa_score: AtomicU64,
+    selected_block: Mutex<Option<TransactionId>>,
 }
 
 /// A wrapper around [`PendingTransaction`] that adds additional context and
@@ -36,6 +37,7 @@ impl OutgoingTransaction {
             destination_context,
             creation_daa_score: current_daa_score,
             acceptance_daa_score: AtomicU64::new(0),
+            selected_block: Mutex::new(None),
         };
 
         Self { inner: Arc::new(inner) }
@@ -86,6 +88,15 @@ impl OutgoingTransaction {
 
     pub fn pending_transaction(&self) -> &PendingTransaction {
         &self.inner.pending_transaction
+    }
+
+    pub(crate) fn selected_block(&self) -> Option<TransactionId> {
+        *self.inner.selected_block.lock().unwrap()
+    }
+
+    pub(crate) fn set_selected(&self, selected: Option<(TransactionId, u64)>) {
+        *self.inner.selected_block.lock().unwrap() = selected.map(|(block, _)| block);
+        self.tag_as_accepted_at_daa_score(selected.map_or(0, |(_, daa)| daa));
     }
 
     pub fn tag_as_accepted_at_daa_score(&self, accepted_daa_score: u64) {

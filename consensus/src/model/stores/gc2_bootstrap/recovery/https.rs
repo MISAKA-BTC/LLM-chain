@@ -1,7 +1,7 @@
 //! The adopted local manifest is the only source of page names, lengths
 //! and digests. The network can supply bytes but never another manifest,
 //! URL, credential, redirect, or decoding policy.
-use super::{invalid, unavailable};
+use super::{availability::Wait, invalid, unavailable};
 use std::io;
 
 pub(super) fn validate(roots: &[String]) -> io::Result<()> {
@@ -75,7 +75,7 @@ mod native {
         }
         let n = extent(response.content_length(), request.size, request.compressed)?;
         let mut raw = Vec::new();
-        raw.try_reserve_exact(n).map_err(unavailable)?;
+        raw.try_reserve_exact(n).map_err(|e| Wait::Memory.error(e))?;
         while let Some(chunk) = response.chunk().await.map_err(|_| fail())? {
             if chunk.len() > n - raw.len() {
                 return Err(fail());
@@ -190,17 +190,27 @@ fn receive(
     if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
         return Err(invalid("noncanonical GC2 remote page name"));
     }
+    let mut offline = false;
     for step in 0..roots.len() {
         check(true)?;
         let i = (*first + step) % roots.len();
         let result = read(format!("{}{digest}", roots[i]));
         check(false)?;
-        if let Ok(raw) = result.and_then(&verify) {
-            *first = i;
-            return Ok(raw);
+        match result.and_then(&verify) {
+            Ok(raw) => {
+                *first = i;
+                return Ok(raw);
+            }
+            Err(e) if Wait::classify(&e) == Some(Wait::Memory) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+            Err(_) => offline = true,
         }
     }
-    Err(unavailable(format!("GC2 page {digest} unavailable on configured mirrors")))
+    if offline {
+        Err(Wait::Source.error(format!("GC2 page {digest} unavailable on configured mirrors")))
+    } else {
+        Err(invalid(format!("GC2 page {digest} rejected on every HTTPS mirror")))
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -222,6 +232,22 @@ mod tests {
             assert!(validate(&[root.into()]).is_err());
         }
         assert!(validate(&[a.clone(), a]).is_err());
+    }
+    #[test]
+    fn transport_retry_is_distinct_from_complete_digest_failure() {
+        let roots = ["https://a.example/".to_string(), "https://b.example/".to_string()];
+        let digest = "ab".repeat(32);
+        let mut first = 0;
+        let verify = |_: Vec<u8>| Err(invalid("wrong digest"));
+        let mut attempt = |online: bool| receive(&roots, &mut first, &digest, &mut |_| Ok(()), |url| {
+            if online || url.starts_with(&roots[0]) { Ok(vec![7]) } else { Err(unavailable("offline")) }
+        }, verify).unwrap_err();
+        assert_eq!(Wait::classify(&attempt(false)), Some(Wait::Source));
+        for _ in 0..2 {
+            let bad = attempt(true);
+            assert_eq!(bad.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(Wait::classify(&bad), None);
+        }
     }
     #[test]
     fn damaged_mirror_fails_over_and_expiry_cancels_late_delivery() {

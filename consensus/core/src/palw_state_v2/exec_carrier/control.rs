@@ -142,7 +142,7 @@ impl ReserveOpening {
     fn available_on(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, elapsed_ms: u64) -> bool {
         let Some(control) = policy.control_slot(elapsed_ms) else { return false };
         state.exec_slot_cursor().is_some_and(|closed| control > closed)
-            && super::future_slots(self.freeze.first_slot, control, elapsed_ms / super::UAI1_CARRIER_SLOT_MS_V1, policy.publication_lead_slots)
+            && policy.reservation_lead_fits(control, elapsed_ms, self.freeze.first_slot)
             && self.reservation_unused_on(state)
     }
 
@@ -391,7 +391,7 @@ mod tests {
         let h = Hash64::from_u64_word;
         let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
         let policy = SchedulePolicy {
-            exec_slot_mask: (1 << 9) | (1 << 10) | (1 << 11) | (1 << 14),
+            exec_slot_mask: (1 << 9) | (1 << 10) | (1 << 11) | (1 << 14) | (1 << 16),
             permit_lifetime_slots: 4,
             publication_lead_slots: 2,
             allocation_policy: tx_policy_id(100, true).unwrap(),
@@ -404,7 +404,7 @@ mod tests {
             first_slot: 14, end_slot_exclusive: 24,
         };
         let permit = h(20);
-        let opening = ReserveOpening::new(freeze, BTreeMap::from([(permit, ExecPurpose::Transactions)]));
+        let mut opening = ReserveOpening::new(freeze, BTreeMap::from([(permit, ExecPurpose::Transactions)]));
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
         let put = |state: &mut PalwChainStateV2, key, value| {
@@ -412,8 +412,16 @@ mod tests {
         };
         put(&mut state, CURSOR.to_vec(), borsh::to_vec(&7u64).unwrap());
         assert_eq!(policy.control_slot(11_999), Some(8));
+        // The historical freeze check is intentionally less restrictive.
+        // Do not fund this request: the next publication clock is 14.
+        assert!(super::super::future_slots(14, 8, 11, policy.publication_lead_slots));
+        assert!(!opening.available_on(&state, &policy, 11_999));
+        opening.freeze.first_slot = 16;
         assert!(opening.available_on(&state, &policy, 11_999));
-        assert!(!opening.available_on(&state, &policy, 12_000));
+        // Freeze at 12 also permits publication at 13. Freeze at
+        // 13 instead needs control 15 and a publication clock of 16.
+        assert!(opening.available_on(&state, &policy, 12_000));
+        assert!(!opening.available_on(&state, &policy, 13_000));
         let other = state.clone();
         put(&mut state, CURSOR.to_vec(), borsh::to_vec(&8u64).unwrap());
         assert!(!opening.available_on(&state, &policy, 11_999));

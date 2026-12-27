@@ -66,8 +66,12 @@ impl Book {
             .and_then(|key| self.receipts.range((Excluded(key), Unbounded)).next())
             .or_else(|| self.receipts.first_key_value());
         let (&key, proof) = next?;
+        let point = proof.outpoint;
+        if self.receipt_cursor.is_some_and(|last| key <= last) {
+            self.wrap_retained();
+        }
         self.receipt_cursor = Some(key);
-        Some(proof.outpoint)
+        Some(point)
     }
 
     fn next_observation(&mut self) -> Option<Hash64> {
@@ -102,6 +106,33 @@ impl Book {
                 && p.proof.outpoint == point && p.proof.sompi == record.input_sompi
         }).map(|p| &p.proof).ok_or_else(|| io::ErrorKind::WouldBlock.into())
     }
+}
+
+// Only fresh quotes use this path. A reservation never substitutes a
+// different input. Preserve a permanent failure, and reject even a pending
+// result from a different publication before recording a scheduling hint.
+fn origin_result<T>(
+    result: io::Result<Option<T>>,
+    current: impl FnOnce() -> io::Result<()>,
+    resumable: impl FnOnce(&io::Error) -> bool,
+) -> io::Result<(Option<T>, bool)> {
+    match result {
+        Ok(value) => {
+            current()?;
+            Ok((value, false))
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            current()?;
+            Ok((None, resumable(&error)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+enum SpendRead {
+    Observed,
+    Unconfirmed,
+    Pending { continues: bool },
 }
 
 impl Policy {
@@ -229,6 +260,23 @@ impl Policy {
         }
     }
 
+    // A second, same-view UTXO miss must not keep winning the next
+    // quote. The discovery cursor already advanced before staging a hint.
+    // Only a retained receipt needs to yield a turn to fresh discovery.
+    pub(super) fn discard_income_preview(&mut self, root: &Path, action: Hash64, point: TransactionOutpoint) -> io::Result<()> {
+        if self.has_reservation(action) || self.reserved_sources.contains_key(&point)
+            || self.income.actions.contains_key(&(point.transaction_id, point.index))
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.income.previews.retain(|p| p.action != action || p.proof.outpoint != point);
+        if self.income.proof(point).is_some() {
+            self.income.discover_next = true;
+            self.income.save(root, self.id)?;
+        }
+        Ok(())
+    }
+
     fn select_income_once(
         &mut self,
         native: &dyn ConsensusApi,
@@ -311,29 +359,33 @@ impl Policy {
         };
         let (slots, remaining) = self.discovery_room(authority, cost.pending_sources);
         let may_discover = slots > 0 && remaining > 0;
-        for _ in 0..self.income.receipt_attempts(may_discover) {
-            let point = self.income.next_receipt().ok_or_else(|| invalid("missing income receipt"))?;
+        let attempts = self.income.receipt_attempts(may_discover);
+        // A retained coin can also outlive the native replay cache. Spend
+        // one of the existing turns on it, never the reserved discovery
+        // turn or an additional probe in the same quote.
+        let resume = if attempts > 0 { self.income.retained_turn(before.epoch) } else { None };
+        let probes = if resume.is_some() { 1 } else { attempts };
+        for _ in 0..probes {
+            let point = resume.or_else(|| self.income.next_receipt()).ok_or_else(|| invalid("missing income receipt"))?;
             if spent(point) || self.reserved_sources.contains_key(&point)
                 || cost.pending_sources.is_some_and(|used| used.contains(&point))
                 || self.income.actions.contains_key(&(point.transaction_id, point.index)) {
+                self.income.finish_retained(before.epoch, point, false);
                 continue;
             }
             // A pending UTXO lookup must also yield the next turn to discovery.
             self.income.discover_next = true;
             let proof = self.income.proof(point).ok_or_else(|| invalid("missing income receipt"))?;
             if available(proof)? {
-                // One full provenance lookup per selection, with the cursor
-                // already advanced even when the selected origin is pending.
-                let result = self.receipt_live(native, tip, proof);
-                self.income.discover_next = !matches!(result, Ok(true));
-                let live = match result {
-                    Ok(live) => live,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
-                    Err(e) => return Err(e),
-                };
-                current()?;
-                return Ok(live.then_some(point));
+                // The ordinary cursor or its dedicated retry turn has already
+                // advanced. No second provenance read for this selection.
+                let result = self.receipt_live(native, tip, proof).map(|live| live.then_some(point));
+                let (selected, continues) = origin_result(result, &current, |e| native.palw_service_history_continues_v1(e))?;
+                self.income.finish_retained(before.epoch, point, continues);
+                self.income.discover_next = selected.is_none();
+                return Ok(selected);
             }
+            self.income.finish_retained(before.epoch, point, false);
         }
         self.income.discover_next = false;
         if !may_discover {
@@ -347,20 +399,26 @@ impl Policy {
             .filter(|p| p.proof.sompi <= remaining && !spent(p.proof.outpoint)
                 && !self.reserved_sources.contains_key(&p.proof.outpoint)
                 && !cost.pending_sources.is_some_and(|used| used.contains(&p.proof.outpoint)));
-        let allocation = if let Some(prior) = retry && available(&prior.proof)? {
-            prior.proof.allocation_block
+        let (allocation, discovery) = if let Some(prior) = retry && available(&prior.proof)? {
+            (prior.proof.allocation_block, false)
         } else {
-            if let Err(error) = self.income.prepare_page(native, tip, self.terms.payer, false) {
-                if error.kind() != io::ErrorKind::WouldBlock { return Err(error); }
-                current()?;
-                return Ok(None);
-            }
-            // A pending ancestry walk for the saved scan position preserves
-            // only candidate IDs. Do not consume one after a publication
-            // change. Reopen both the signed anchor and the live origin below.
+            self.income.check_walk_branch(native, tip)?;
             current()?;
-            let Some(allocation) = self.income.pending.pop_front() else { return Ok(None) };
-            allocation
+            if let Some(id) = self.income.walk_turn(before.epoch) {
+                (id, true)
+            } else {
+                if let Err(error) = self.income.prepare_page(native, tip, self.terms.payer, false) {
+                    if error.kind() != io::ErrorKind::WouldBlock { return Err(error); }
+                    current()?;
+                    return Ok(None);
+                }
+                // A pending ancestry walk for the saved scan position preserves
+                // only candidate IDs. Do not consume one after a publication
+                // change. Reopen both the signed anchor and the live origin below.
+                current()?;
+                let Some(allocation) = self.income.pending.pop_front() else { return Ok(None) };
+                (allocation, true)
+            }
         };
         // An unavailable origin only defers this fresh candidate. A
         // publication change invalidates the entire selection instead.
@@ -369,12 +427,14 @@ impl Policy {
             current()?;
             native.palw_autonomous_service_income_v1(tip, allocation, self.terms.payer)
         });
-        let proof = match proof {
-            Ok(Some(proof)) => proof,
-            Ok(None) => { current()?; return Ok(None); }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => { current()?; return Ok(None); }
-            Err(e) => return Err(e),
-        };
+        // The discovery cursor is independent of retained receipts and
+        // action-specific previews. Recheck the publication before using
+        // either a complete origin or a typed continuation hint.
+        let (proof, continues) = origin_result(proof, &current, |e| native.palw_service_history_continues_v1(e))?;
+        if discovery {
+            self.income.finish_walk(before.epoch, allocation, continues);
+        }
+        let Some(proof) = proof else { return Ok(None) };
         if proof.allocation_block != allocation {
             return Err(invalid("income receipt belongs to another allocation"));
         }
@@ -616,8 +676,7 @@ impl Policy {
         config: &Config,
         tip: Hash64,
     ) -> io::Result<()> {
-        let count = self.income.observations.len().min(2);
-        if count == 0 {
+        if self.income.observations.is_empty() {
             return Ok(());
         }
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
@@ -631,49 +690,7 @@ impl Policy {
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        for _ in 0..count {
-            // Move before I/O so a pending, missing or unavailable origin
-            // cannot prevent later accepted spends from being observed.
-            let action = self.income.next_observation().ok_or_else(|| invalid("missing income observation"))?;
-            let record = self.reservations.get(&action).ok_or_else(|| invalid("missing income reservation"))?;
-            let point = *record.sources.first().ok_or_else(|| invalid("missing reinvestment input"))?;
-            let proof = self.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
-            let Some(raw) = bounded_packet(&root.join(format!("funded-action-{}.signed", record.action)), 16 << 20)? else {
-                if bounded_packet(&root.join(self.reinvestment_name(action)?), MAX_INCOME_BYTES)?.is_some() {
-                    return Err(invalid("missing original signed reinvestment"));
-                }
-                continue;
-            };
-            let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed reinvestment"))?;
-            if checksum != blake2b_simd::blake2b(wire).as_bytes() {
-                return Err(invalid("corrupt signed reinvestment"));
-            }
-            let tx: kaspa_consensus_core::tx::Transaction = borsh::from_slice(wire)?;
-            super::super::action_journal::require_original(root, action, record.binding, &tx)?;
-            if self.reinvestment_evidence(root, record, &tx, None)? {
-                self.income.observations.pop_back();
-                continue;
-            }
-            let change = TransactionOutpoint::new(tx.id(), 0);
-            if native.get_checked_virtual_utxo_entry_v1(point)?.is_some() || native.get_checked_selected_utxo_entry_v1(point)?.is_some() {
-                continue;
-            }
-            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(change)? else { continue };
-            if native.get_checked_selected_utxo_entry_v1(change)?.as_ref() != Some(&entry) { continue; }
-            if entry.is_coinbase || entry.amount != tx.outputs[0].value || entry.script_public_key != tx.outputs[0].script_public_key {
-                return Err(invalid("native reinvestment change differs from the signed spend"));
-            }
-            if !self.spent_income_selected(native, config, tip, proof)? {
-                continue;
-            }
-            let mut root_at_tip = None;
-            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                if root_at_tip.replace(state.state_root()).is_some() {
-                    return Err(invalid("repeated reinvestment state observation"));
-                }
-                Ok(())
-            })?;
-            let root_at_tip = root_at_tip.ok_or(io::ErrorKind::WouldBlock)?;
+        let current = || -> io::Result<()> {
             let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
             if native.get_checked_sink_v1().map_err(io::Error::other)? != tip
                 || native.palw_producer_read_generation_v1() != Some(generation)
@@ -686,8 +703,77 @@ impl Policy {
             {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            self.reinvestment_evidence(root, record, &tx, Some((tip, root_at_tip, status.epoch)))?;
-            self.income.observations.pop_back();
+            Ok(())
+        };
+        let observe = |policy: &Self, action: Hash64| -> io::Result<SpendRead> {
+            let record = policy.reservations.get(&action).ok_or_else(|| invalid("missing income reservation"))?;
+            let point = *record.sources.first().ok_or_else(|| invalid("missing reinvestment input"))?;
+            let proof = policy.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
+            let Some(raw) = bounded_packet(&root.join(format!("funded-action-{}.signed", record.action)), 16 << 20)? else {
+                if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES)?.is_some() {
+                    return Err(invalid("missing original signed reinvestment"));
+                }
+                return Ok(SpendRead::Unconfirmed);
+            };
+            let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed reinvestment"))?;
+            if checksum != blake2b_simd::blake2b(wire).as_bytes() {
+                return Err(invalid("corrupt signed reinvestment"));
+            }
+            let tx: kaspa_consensus_core::tx::Transaction = borsh::from_slice(wire)?;
+            super::super::action_journal::require_original(root, action, record.binding, &tx)?;
+            if policy.reinvestment_evidence(root, record, &tx, None)? {
+                return Ok(SpendRead::Observed);
+            }
+            let change = TransactionOutpoint::new(tx.id(), 0);
+            if native.get_checked_virtual_utxo_entry_v1(point)?.is_some() || native.get_checked_selected_utxo_entry_v1(point)?.is_some() {
+                return Ok(SpendRead::Unconfirmed);
+            }
+            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(change)? else { return Ok(SpendRead::Unconfirmed) };
+            if native.get_checked_selected_utxo_entry_v1(change)?.as_ref() != Some(&entry) { return Ok(SpendRead::Unconfirmed); }
+            if entry.is_coinbase || entry.amount != tx.outputs[0].value || entry.script_public_key != tx.outputs[0].script_public_key {
+                return Err(invalid("native reinvestment change differs from the signed spend"));
+            }
+            // Only the original income's typed history walk can ask for
+            // another slot. A journal error must never become a retry hint.
+            let origin = policy.spent_income_selected(native, config, tip, proof).map(Some);
+            match origin_result(origin, &current, |e| native.palw_service_history_continues_v1(e))? {
+                (Some(true), _) => (),
+                (Some(false), _) => return Ok(SpendRead::Unconfirmed),
+                (None, continues) => return Ok(SpendRead::Pending { continues }),
+            }
+            let mut root_at_tip = None;
+            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                if root_at_tip.replace(state.state_root()).is_some() {
+                    return Err(invalid("repeated reinvestment state observation"));
+                }
+                Ok(())
+            })?;
+            let root_at_tip = root_at_tip.ok_or(io::ErrorKind::WouldBlock)?;
+            current()?;
+            policy.reinvestment_evidence(root, record, &tx, Some((tip, root_at_tip, before.epoch)))?;
+            Ok(SpendRead::Observed)
+        };
+        self.observe_spend_pass(before.epoch, observe)
+    }
+
+    fn observe_spend_pass(&mut self, epoch: u64, mut observe: impl FnMut(&Self, Hash64) -> io::Result<SpendRead>) -> io::Result<()> {
+        let mut first = None;
+        let mut pending = false;
+        for _ in 0..self.income.observations.len().min(2) {
+            let action = self.income.spend_turn(epoch, first).ok_or_else(|| invalid("missing income observation"))?;
+            first = Some(action);
+            let read = match observe(self, action) {
+                Ok(read) => read,
+                Err(error) => {
+                    self.income.finish_spend(epoch, action, SpendRead::Unconfirmed)?;
+                    return Err(error);
+                }
+            };
+            pending |= matches!(read, SpendRead::Pending { .. });
+            self.income.finish_spend(epoch, action, read)?;
+        }
+        if pending {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
     }
@@ -796,6 +882,51 @@ mod tests {
         assert!(reserved.commit_income(root, &[other]).is_err());
         assert_eq!(reserved.income.actions.len(), 1);
         assert_eq!(reserved.income.total, 1000);
+    }
+
+    #[test]
+    fn second_probe_miss_drops_only_the_exact_unreserved_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut policy = open(root, 2, 2000).unwrap();
+        let a = stage(&mut policy, 20);
+        let b = stage(&mut policy, 30);
+        let tail = Hash64::from_u64_word(41);
+        policy.income.pending.push_back(tail);
+        policy.discard_income_preview(root, a.action, b.sources[0]).unwrap();
+        assert_eq!(policy.income.previews.len(), 2);
+        policy.discard_income_preview(root, a.action, a.sources[0]).unwrap();
+        assert_eq!(policy.income.pending.front(), Some(&tail));
+        assert_eq!(policy.check_income_group(&[a]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        policy.check_income_group(&[b]).unwrap();
+        assert_eq!(policy.income.total, 0);
+        assert!(!policy.income.discover_next);
+    }
+
+    #[test]
+    fn second_probe_miss_yields_discovery_across_restart_without_refunding_a_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut policy = open(root, 2, 2000).unwrap();
+        let row = stage(&mut policy, 20);
+        let point = row.sources[0];
+        policy.commit_income(root, std::slice::from_ref(&row)).unwrap();
+        let path = root.join(format!("autonomous-income-{}-0", policy.id));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(policy.income.next_receipt(), Some(point));
+        policy.discard_income_preview(root, row.action, point).unwrap();
+        let mut reopened = open(root, 2, 2000).unwrap();
+        assert_eq!(reopened.income.receipt_attempts(true), 0);
+        assert_eq!(reopened.income.receipt_attempts(true), 1);
+        assert_eq!(reopened.income.total, 1000);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::write(root.join(format!("autonomous-reservation-{}-0", policy.id)), borsh::to_vec(&row).unwrap()).unwrap();
+        let mut bound = open(root, 2, 2000).unwrap();
+        for action in [row.action, record(30).action] {
+            assert_eq!(bound.discard_income_preview(root, action, point).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert_eq!(bound.income.actions.get(&(point.transaction_id, point.index)), Some(&row.action));
+        assert_eq!(bound.income.total, 1000);
     }
 
     #[test]
@@ -924,6 +1055,54 @@ mod tests {
         book.discover_next = true;
         assert_eq!(book.receipt_attempts(false), 2);
         assert_eq!(book.next_receipt().unwrap(), first);
+    }
+
+    #[test]
+    fn history_hold_does_not_hide_a_view_change_or_a_permanent_failure() {
+        let wait = || Err::<Option<u64>, _>(io::Error::from(io::ErrorKind::WouldBlock));
+        let changed = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        assert_eq!(origin_result(wait(), || Ok(()), |_| true).unwrap(), (None, true));
+        assert_eq!(origin_result(wait(), || Ok(()), |_| false).unwrap(), (None, false));
+        assert_eq!(origin_result(wait(), changed, |_| panic!("mixed publication")).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(origin_result(Ok(Some(1)), changed, |_| unreachable!()).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let bad = Err::<Option<u64>, _>(io::Error::from(io::ErrorKind::InvalidData));
+        assert_eq!(origin_result(bad, changed, |_| unreachable!()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn retained_walk_survives_restart_without_consuming_discovery_or_other_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut policy = open(root, 3, 300).unwrap();
+        for n in [20, 30] {
+            let row = proof(&policy, n, 100);
+            policy.admit_income_candidate(root, row, &|_| false, |_| Ok(true)).unwrap();
+        }
+        let book = &mut policy.income;
+        let first = book.next_receipt().unwrap();
+        book.finish_retained(4, first, true);
+        assert_eq!(book.retained_turn(4), None);
+        let second = book.next_receipt().unwrap();
+        assert_ne!(first, second);
+        book.finish_retained(4, second, true);
+        book.discover_next = true;
+        book.save(root, policy.id).unwrap();
+        drop(policy);
+        let mut restored = open(root, 3, 300).unwrap();
+        let book = &mut restored.income;
+        assert_eq!(book.receipt_attempts(true), 0);
+        assert_eq!(book.receipt_attempts(true), 2);
+        let cursor = book.receipt_cursor;
+        assert_eq!(book.retained_turn(4), Some(first));
+        assert_eq!(book.receipt_cursor, cursor);
+        book.finish_retained(4, first, false);
+        assert_eq!(book.next_receipt(), Some(first));
+        assert_eq!(book.retained_turn(4), None);
+        assert_eq!(book.retained_turn(4), Some(second));
+        assert_eq!(book.retained_turn(5), None);
+        assert_eq!(book.retained_turn(5), None);
+        assert_eq!((book.receipts.len(), book.total), (2, 200));
+        assert!(book.previews.is_empty() && book.actions.is_empty());
     }
 
     #[test]
@@ -1068,6 +1247,57 @@ mod tests {
         changed.3 = h(74);
         std::fs::write(path, borsh::to_vec(&changed).unwrap()).unwrap();
         assert!(restored.reinvestment_evidence(root, &row, &tx, None).is_err());
+    }
+
+    #[test]
+    fn spent_origin_progress_preserves_two_distinct_visits_and_completes_beyond_four_slots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut policy = open(tmp.path(), 1, 1000).unwrap();
+        let ids: Vec<_> = (1..=9).map(Hash64::from_u64_word).collect();
+        policy.income.observations = ids.iter().copied().collect();
+        let mut active = VecDeque::<(Hash64, usize)>::new();
+        let mut completed = HashSet::new();
+        for _ in 0..120 {
+            let count = policy.income.observations.len().min(2);
+            let mut visits = HashSet::new();
+            let result = policy.observe_spend_pass(7, |_, action| {
+                assert!(visits.insert(action) && !completed.contains(&action));
+                let n = active.iter().position(|(id, _)| *id == action)
+                    .and_then(|i| active.remove(i)).map_or(1, |(_, n)| n + 1);
+                if n == 6 {
+                    assert!(completed.insert(action));
+                    return Ok(SpendRead::Observed);
+                }
+                if active.len() == 4 { active.pop_front(); }
+                active.push_back((action, n));
+                Ok(SpendRead::Pending { continues: true })
+            });
+            assert_eq!(visits.len(), count);
+            if let Err(error) = result { assert_eq!(error.kind(), io::ErrorKind::WouldBlock); }
+            if policy.income.observations.is_empty() { break; }
+        }
+        assert_eq!(completed.len(), ids.len());
+        assert!(policy.income.observations.is_empty() && policy.income.actions.is_empty() && policy.income.total == 0);
+    }
+
+    #[test]
+    fn pending_spend_does_not_hide_second_journal_error_or_repeat_plain_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut policy = open(tmp.path(), 1, 1000).unwrap();
+        let h = Hash64::from_u64_word;
+        policy.income.observations = (1..=5).map(h).collect();
+        let error = policy.observe_spend_pass(3, |_, action| {
+            if action == h(1) { return Ok(SpendRead::Pending { continues: false }); }
+            assert_eq!(action, h(2));
+            Err(invalid("journal conflict"))
+        }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let mut visited = Vec::new();
+        policy.observe_spend_pass(3, |_, action| {
+            visited.push(action);
+            Ok(SpendRead::Unconfirmed)
+        }).unwrap();
+        assert_eq!(visited, [h(3), h(4)]);
     }
 
     #[test]

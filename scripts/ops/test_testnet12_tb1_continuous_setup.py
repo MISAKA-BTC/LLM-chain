@@ -352,6 +352,51 @@ class ContinuousSetupTest(TestCase):
                 self.review()
 
 
+class ReadChecks(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.path = self.root/'ready.json'
+        setup.retained(self.path,b'original')
+
+    def test_aliases_and_parent_components_rejected_with_and_without_native_flag(self):
+        alias = self.root/'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        final = self.root/'linked'
+        final.symlink_to(self.path)
+        for flag in (getattr(setup.os,'O_NOFOLLOW_ANY',None),None):
+            with patch.object(setup.os,'O_NOFOLLOW_ANY',flag,create=True):
+                self.assertEqual(setup.read(self.path,private=True),b'original')
+                for name in (alias/self.path.name,final,self.root/'..'/self.root.name/self.path.name):
+                    with self.subTest(name=name,flag=flag), self.assertRaises(ValueError):
+                        setup.read(name,private=True)
+
+    def test_size_and_custody_remain_checked_per_call(self):
+        self.assertEqual(setup.read(self.path,private=True),b'original')
+        self.path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError,'custody'):
+            setup.read(self.path,private=True)
+        self.path.chmod(0o600)
+        with self.path.open('wb') as stream:
+            stream.truncate((16 << 20)+1)
+        with self.assertRaisesRegex(ValueError,'oversize'):
+            setup.read(self.path,private=True)
+        self.path.write_bytes(b'')
+        with self.assertRaisesRegex(ValueError,'empty'):
+            setup.read(self.path,private=True)
+
+    def test_replacement_even_with_identical_bytes_fails(self):
+        new = self.root/'new'
+        setup.retained(new,b'original')
+        fstat = setup.os.fstat
+        def swap(fd):
+            old = fstat(fd)
+            if new.exists():
+                new.replace(self.path)
+            return old
+        with patch.object(setup.os,'fstat',swap), self.assertRaisesRegex(ValueError,'changed'):
+            setup.read(self.path,private=True)
+
+
 class IndependentChecks(TestCase):
     def test_independent_eight_with_a_four_process_ceiling(self):
         from threading import Barrier, Lock

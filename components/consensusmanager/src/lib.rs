@@ -1,5 +1,5 @@
 use itertools::Itertools;
-use kaspa_consensus_core::api::{ConsensusApi, DynConsensus};
+use kaspa_consensus_core::{api::{ConsensusApi, DynConsensus}, pruning::PruningImportSessionV1};
 use kaspa_core::{core::Core, debug, service::Service};
 use parking_lot::{Mutex, RwLock};
 use std::{collections::VecDeque, ops::Deref, sync::Arc, thread::JoinHandle};
@@ -16,6 +16,21 @@ pub use session::{
     SessionWriteGuard, spawn_blocking,
 };
 
+/// A refused switch leaves the incumbent authoritative. If a failed
+/// synchronous write cannot be reconciled, neither generation may run or
+/// be reclaimed until the management WAL is recovered at cold open.
+#[derive(Debug)]
+pub enum ActivationError {
+    Refused(std::io::Error),
+    Indeterminate(std::io::Error),
+}
+
+impl From<std::io::Error> for ActivationError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
 /// Consensus controller trait. Includes methods required to start/stop/control consensus, but which should not
 /// be exposed to ordinary users
 pub trait ConsensusCtl: Sync + Send {
@@ -27,6 +42,13 @@ pub trait ConsensusCtl: Sync + Send {
 
     /// Set as current active consensus
     fn make_active(&self);
+
+    /// A persistent controller must bind the validated generation to its
+    /// durable pointer before any worker ownership or active visibility changes.
+    fn try_make_active(&self, _expected: Option<PruningImportSessionV1>) -> Result<(), ActivationError> {
+        self.make_active();
+        Ok(())
+    }
 }
 
 pub type DynConsensusCtl = Arc<dyn ConsensusCtl>;
@@ -367,19 +389,43 @@ impl StagingConsensus {
     /// `still_valid` runs while `inner` is held for writing, so it must not touch the manager —
     /// reading the consensus it is handed is fine, since that is a DB read and takes no manager
     /// lock.
-    pub fn commit_if(mut self, still_valid: impl FnOnce(&ConsensusInstance) -> bool) -> Result<(), Self> {
+    pub fn commit_if(self, still_valid: impl FnOnce(&ConsensusInstance) -> bool) -> Result<(), Self> {
+        self.try_commit_if(None, still_valid).map_err(|(staging, _)| staging)
+    }
+
+    /// None as the error cause denotes a declined adoption predicate or shutdown.
+    /// On I/O refusal the caller still owns the staged workers and may cancel.
+    pub fn try_commit_if(
+        mut self,
+        expected: Option<PruningImportSessionV1>,
+        still_valid: impl FnOnce(&ConsensusInstance) -> bool,
+    ) -> Result<(), (Self, Option<std::io::Error>)> {
         let mut workers = self.manager.staging.lock();
         let mut g = self.manager.inner.write();
         if g.stopping || !still_valid(&g.current.consensus) {
             drop(g);
             drop(workers);
-            return Err(self);
+            return Err((self, None));
+        }
+        if let Err(error) = self.staging.as_ref().expect("staging ownership").ctl.try_make_active(expected) {
+            let cause = match error {
+                ActivationError::Refused(cause) => cause,
+                ActivationError::Indeterminate(cause) => {
+                    kaspa_core::error!("Cannot establish the durable consensus owner. Preserving both generations: {cause}");
+                    g.stopping = true;
+                    g.current.ctl.stop();
+                    workers.retire();
+                    std::io::Error::new(std::io::ErrorKind::Interrupted, cause)
+                }
+            };
+            drop(g);
+            drop(workers);
+            return Err((self, Some(cause)));
         }
         let (_, handles) = workers.running.take().expect("staging workers owned until activation");
         let prev = std::mem::replace(&mut g.current, self.staging.take().unwrap());
         g.handles.extend(handles);
         prev.ctl.stop();
-        g.current.ctl.make_active();
         workers.resetting = true;
         drop(g);
         drop(workers);

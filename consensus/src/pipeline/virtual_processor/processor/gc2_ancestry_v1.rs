@@ -39,7 +39,7 @@ impl Cycle{
 pub(super) struct Relation{pub distance:Option<u64>,pub witness:Option<Gc2AcceptedAncestryV1>}
 #[derive(Clone,Copy)]
 struct Walk{at:BlockHash,length:u64,cycle:Cycle,proof:Gc2AcceptedWalkV1,out:Option<Relation>}
-struct Entry{walk:Walk,used:u64,_ticket:Option<NativeDemandLeaseV1>}
+struct Entry{walk:Walk,used:u64,advanced:std::time::Instant,_ticket:Option<NativeDemandLeaseV1>}
 #[derive(Clone,Copy)]
 struct Candidate{anchor:BlockHash,at:BlockHash,cycle:Cycle,score:Uint512,depth:u64,confirmed:Option<BlockHash>}
 impl Candidate {
@@ -80,7 +80,13 @@ use score_history::Score;
 pub(super) struct Gc2Walks{
     scope:Option<(Hash64,PalwHistoricalViewV1)>,ticks:u64,routes:BTreeMap<Key,Entry>,score:Option<Score>
 }
+fn reclaimable_route(complete: bool, length: u64, idle: std::time::Duration) -> bool {
+    complete || length == 0 || idle.as_secs() >= 300
+}
 impl Gc2Walks{
+    pub(super) fn expire(&mut self) {
+        self.routes.retain(|_, row| row.advanced.elapsed().as_secs() < 300);
+    }
     fn start(&mut self,profile:Gc2Profile,view:PalwHistoricalViewV1){
         if self.scope!=Some((profile.id(),view)){*self=Self{scope:Some((profile.id(),view)),..Default::default()};}
     }
@@ -246,6 +252,14 @@ impl VirtualStateProcessor {
     pub(super) fn gc2_route_captured_v1(
         &self,profile:Gc2Profile,low:BlockHash,high:BlockHash,declared:bool,view:PalwHistoricalViewV1,
     )->io::Result<Relation>{
+        let mut remaining = profile.manifest().history.max_parent_reads;
+        self.gc2_route_budget_v1(profile, low, high, declared, view, &mut remaining)
+    }
+
+    pub(super) fn gc2_route_budget_v1(
+        &self, profile: Gc2Profile, low: BlockHash, high: BlockHash, declared: bool,
+        view: PalwHistoricalViewV1, remaining: &mut u32,
+    ) -> io::Result<Relation> {
         self.check_palw_historical_capture_v1(&view)?;
         let mut guard=self.gc2_ancestry.lock();guard.start(profile,view);
         let key=(low,high,declared);
@@ -254,19 +268,25 @@ impl VirtualStateProcessor {
             let cap=u64::from(profile.manifest().certification.max_observed_certificates)
                 +u64::from(profile.manifest().history.max_parent_edges)+u64::from(profile.manifest().history.max_parent_reads)+8;
             if guard.routes.len() as u64>=cap {
-                let old=*guard.routes.iter().min_by_key(|(_,row)|row.used).ok_or_else(||unavailable("GC2 route workspace unavailable"))?.0;
+                let old=*guard.routes.iter().filter(|(_,row)|
+                    reclaimable_route(row.walk.out.is_some(), row.walk.length, row.advanced.elapsed()))
+                    .min_by_key(|(_,row)|row.used).ok_or_else(||unavailable("GC2 route workspace occupied"))?.0;
                 guard.routes.remove(&old);
             }
-            let ticket=reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Key,Entry>() as u64).map_err(unavailable)?;
+            let ticket=reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Key,Entry>() as u64)
+                .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
             let route=Walk{at:high,length:0,cycle:Cycle::new(high),proof:Gc2AcceptedWalkV1::new(profile,high),out:None};
-            guard.routes.insert(key,Entry{walk:route,used:tick,_ticket:ticket});
+            guard.routes.insert(key,Entry{walk:route,used:tick,advanced:std::time::Instant::now(),_ticket:ticket});
+            if let Some(owner) = &guard.routes[&key]._ticket { owner.materialized_v1(); }
         }
         let entry=guard.routes.get_mut(&key).expect("inserted or existing");entry.used=tick;
         let mut walk=entry.walk;
-        for _ in 0..profile.manifest().history.max_parent_reads {
-            if walk.out.is_some(){break;}
+        while walk.out.is_none() && *remaining > 0 {
+            self.check_shutdown_boundary().map_err(|_| io::Error::from(io::ErrorKind::Interrupted))?;
+            *remaining -= 1;
             if walk.at==low{
                 let header=self.headers_store.get_header(low).map_err(reader_store_io_error)?;
+                super::gc2_history_checked_v1::check_history_header_v1(&header, low)?;
                 let witness=if !declared && profile.active_at(header.daa_score){
                     let anchor=self.gc2_accepted_link_inner_checked_v1(low)?;
                     if walk.length==0{None}else{Some(walk.proof.finish(anchor).ok_or_else(||invalid("GC2 direct child proof is not contiguous"))?)}
@@ -278,10 +298,12 @@ impl VirtualStateProcessor {
                 let witness=suffix.witness.map(|w|walk.proof.join(w).ok_or_else(||invalid("GC2 joined proof changes branch"))).transpose()?;
                 walk.out=Some(Relation{distance,witness});break;
             }
-            if walk.at==self.genesis.hash || !self.reachability_service.try_is_dag_ancestor_of(low,walk.at).map_err(unavailable)?{
+            if walk.at==self.genesis.hash || !self.reachability_service.try_is_dag_ancestor_of(low,walk.at)
+                .map_err(super::gc2_history_checked_v1::reachability_error)?{
                 walk.out=Some(Relation{distance:None,witness:None});break;
             }
             let header=self.headers_store.get_header(walk.at).map_err(reader_store_io_error)?;
+            super::gc2_history_checked_v1::check_history_header_v1(&header, walk.at)?;
             let next=if declared{self.gc2_declared_parent_inner_checked_v1(walk.at)?}
                 else if profile.active_at(header.daa_score){
                     let link=self.gc2_accepted_link_inner_checked_v1(walk.at)?;
@@ -290,9 +312,29 @@ impl VirtualStateProcessor {
                 }else{self.gc2_security_parent_inner_checked_v1(walk.at)?};
             walk.cycle.advance(next)?;walk.at=next;
             walk.length=walk.length.checked_add(1).ok_or_else(||invalid("GC2 route length overflow"))?;
+            // A newer tip can reach a previously suspended accepted walk.
+            // Skip only a segment whose start, profile, endpoint and direct
+            // child are bound by the accepted chain. Never splice a declared
+            // or mixed legacy walk. This also works at the last budget unit.
+            if !declared && walk.at != high && walk.at != low
+                && let Some(tail) = guard.routes.get(&(low, walk.at, false)).map(|e| e.walk)
+                && tail.out.is_none() && tail.length > 0
+                && walk.proof.append_segment(tail.proof, tail.at)
+            {
+                walk.length = walk.length.checked_add(tail.length).ok_or_else(|| invalid("GC2 resumed distance overflow"))?;
+                walk.at = tail.at;
+                walk.cycle = tail.cycle;
+            }
+            // Preserve the last completely authenticated edge even if the next
+            // read stalls. A changed capture cannot reuse this scope.
+            let row=guard.routes.get_mut(&key).expect("route is locked");
+            row.walk=walk;
+            row.advanced=std::time::Instant::now();
         }
         self.check_palw_historical_capture_v1(&view)?;
-        guard.routes.get_mut(&key).expect("route is locked").walk=walk;
+        let row = guard.routes.get_mut(&key).expect("route is locked");
+        row.walk = walk;
+        if walk.out.is_some() { row.advanced = std::time::Instant::now(); }
         walk.out.ok_or_else(||self.gc2_route_retry_v1(walk.length, view))
     }
 
@@ -338,6 +380,15 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod credit_transition_tests {
     use super::*;
+
+    #[test]
+    fn accepted_route_pressure_preserves_progress_until_completion_or_idle_expiry() {
+        use std::time::Duration;
+        assert!(!reclaimable_route(false, 1, Duration::from_secs(299)));
+        assert!(reclaimable_route(false, 1, Duration::from_secs(300)));
+        assert!(reclaimable_route(false, 0, Duration::ZERO));
+        assert!(reclaimable_route(true, 2, Duration::ZERO));
+    }
 
     #[test]
     fn cold_certificate_route_retries_only_advancing_same_generation() {

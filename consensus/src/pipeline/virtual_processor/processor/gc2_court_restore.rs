@@ -39,7 +39,7 @@ impl LiveOwners {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let lease = reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Hash64,OwnerCount>() as u64)
-                    .map_err(|e|io::Error::new(io::ErrorKind::WouldBlock,e.to_string()))?;
+                    .map_err(|e|io::Error::new(io::ErrorKind::WouldBlock,e))?;
                 let owner = entry.insert(OwnerCount { declared,live:0,_lease:lease });
                 if let Some(lease)=&owner._lease { lease.materialized_v1(); }
                 owner
@@ -137,7 +137,7 @@ impl VirtualStateProcessor {
                 }
                 let work = HistoryWork::for_retention_audit_v1(chain.as_bytes(), state, claim, &original, &exec)
                     .map_err(|error| match error {
-                        NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why.to_string()),
+                        NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
                         NativeDecodeErrorV1::Decode(why) => invalid(why),
                     })?.ok_or_else(|| invalid("retained GC2 Original lost its authenticated numerical job"))?;
                 // Match admission's decoder-adjusted evidence stock. Do not

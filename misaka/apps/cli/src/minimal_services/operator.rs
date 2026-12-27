@@ -16,9 +16,9 @@ pub(crate) struct OperatorArgs {
     #[arg(long)] pub submit:bool,
     #[arg(long)] pub json:bool,
 }
-async fn preflight(ctx:&Ctx,tip:Hash64,bytes:&[u8],body:&MinimalOperatorRegistrationV1)
+async fn preflight(node:&NodeView,tip:Hash64,bytes:&[u8],body:&MinimalOperatorRegistrationV1)
     ->Result<(Value,[u8;2592]),CliError>{
-    let (found,d)=document(ctx,"minimal-operator-preflight-v2",
+    let (found,d)=document_on(node,"minimal-operator-preflight-v2",
         format!("{tip}/{}",faster_hex::hex_string(bytes)),tip,2).await?;
     let bond_key:[u8;2592]=hex(&d["bondKeyHex"],2592)?.try_into().map_err(|_|fail("native Bond public key extent differs"))?;
     if !found||hex(&d["canonicalBodyHex"],operator::MAX_PAYLOAD_BYTES)?!=bytes
@@ -37,7 +37,14 @@ pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     let body:MinimalOperatorRegistrationV1=decode(&bytes)?;
     body.validate().map_err(fail)?;
     if body.source_parent!=a.pinned_block{return Err(fail("enrollment source differs from pinned parent"))}
-    let (observation,bond_public)=preflight(ctx,a.pinned_block,&bytes,&body).await?;
+    let nv=crate::wallet::connect(ctx).await?;
+    let session=nv.client.read_session();
+    let (observation,bond_public)=preflight(&nv,a.pinned_block,&bytes,&body).await?;
+    #[cfg(unix)]
+    let destination = crate::paid_submission::manual_job::Destination::capture(
+        &nv,&session,"operator-enrollment-v2",body.id(),a.pinned_block,None,
+    ).await?;
+    #[cfg(not(unix))]
     let mut output=create_output(&a.out)?;
     let operator_key=key(&a.operator_key_file)?;
     let bond_key=key(&a.bond_key_file)?;
@@ -45,21 +52,49 @@ pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     if operator_key.public_key()!=body.operator_pubkey||bond_key.public_key()!=bond_public{
         return Err(fail("explicit operator or Bond key does not match native ownership"))
     }
-    let nv=crate::wallet::connect(ctx).await?;
     let (point,entry)=funding(&nv,&payer,&a.fee_input,&[body.bond.0]).await?;
     let unsigned_payload=body.encode(&[0;4627],&[0;4627]).map_err(fail)?;
     let fee=price(&nv,point,&entry,&unsigned_payload,a.max_fee)?;
-    let fresh=preflight(ctx,a.pinned_block,&bytes,&body).await?;
+    let fresh=preflight(&nv,a.pinned_block,&bytes,&body).await?;
     if fresh.0!=observation||fresh.1!=bond_public{return Err(fail("enrollment parent or ownership moved before signing"))}
     crate::wallet::ordinary_locks::lifecycle(&nv, [point]).await?;
     let message=body.message().map_err(fail)?;
-    let operator_sig=operator_key.sign_with_context(&message,operator::OPERATOR_DOMAIN);
-    let bond_sig=bond_key.sign_with_context(&message,operator::BOND_DOMAIN);
-    let tx=payer.build_minimal_operator_registration_tx(&body,&operator_sig,&bond_sig,&bond_public,point,&entry,fee).map_err(fail)?;
-    save(&mut output,&tx)?;
-    if a.submit && preflight(ctx,a.pinned_block,&bytes,&body).await?!=fresh{
+    let sign = || {
+        let operator_sig=operator_key.sign_with_context(&message,operator::OPERATOR_DOMAIN);
+        let bond_sig=bond_key.sign_with_context(&message,operator::BOND_DOMAIN);
+        payer.build_minimal_operator_registration_tx(&body,&operator_sig,&bond_sig,&bond_public,point,&entry,fee).map_err(fail)
+    };
+    #[cfg(unix)]
+    let (tx, handoff) = {
+        use crate::paid_submission::{manual_job::sign_or_restore,signing_journal::digest};
+        destination.check(&nv,&session).await?;
+        // Keep the operation stable across outboxes, funding and parent changes.
+        let operation = digest(&("minimal-operator-v2",body.operator_id,body.generation))?;
+        sign_or_restore(&a.out,nv.params.genesis.hash,operation,body.generation,true,[point],destination,
+            (body.id(),a.pinned_block,point,&entry,fee,a.max_fee,bond_public.as_slice()),sign)?
+    };
+    #[cfg(not(unix))]
+    let tx = { let tx = sign()?; save(&mut output,&tx)?; tx };
+    if tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || operator::verify(&tx.payload,&bond_public).map_err(fail)? != body
+        || tx.inputs.len() != 1 || tx.inputs[0].previous_outpoint != point || tx.outputs.len() != 1
+        || tx.outputs[0].script_public_key != entry.script_public_key || tx.outputs[0].value.checked_add(fee) != Some(entry.amount)
+    {
+        return Err(fail("retained enrollment differs from the exact registration or reviewed payment"));
+    }
+    let mut unsigned = tx.clone();
+    unsigned.inputs[0].signature_script.clear();
+    unsigned.finalize();
+    kaspa_pq_validator_core::palw_carrier::verify_retained_funded_transaction(unsigned,vec![entry.clone()],&tx).map_err(fail)?;
+    if a.submit && preflight(&nv,a.pinned_block,&bytes,&body).await?!=fresh{
         return Err(fail("enrollment parent changed; saved transaction was not submitted"))
     }
+    if a.submit && funding(&nv,&payer,&a.fee_input,&[]).await? != (point,entry.clone()) {
+        return Err(fail("service fee input changed since the original review"));
+    }
+    #[cfg(unix)]
+    if a.submit { handoff.send(&nv,&session,&a.out,&tx).await?; }
+    #[cfg(not(unix))]
     submit(&nv,&tx,a.submit).await?;
     emit(ctx,a.json,serde_json::json!({"version":2,"kind":"minimal-operator-registration",
         "selectedBlock":a.pinned_block,"registration":body.id(),"transaction":tx.id(),

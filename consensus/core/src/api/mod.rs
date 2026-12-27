@@ -1450,6 +1450,25 @@ pub trait ConsensusApi: Send + Sync {
         Ok(None)
     }
 
+    /// The immediate child on the GC2 accepted path to this exact tip.
+    /// A pending walk or a missing record must not become a negative answer.
+    fn palw_service_payment_child_v1(&self, _parent: BlockHash, _tip: BlockHash) -> std::io::Result<Option<BlockHash>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Local work offsets and their pruning scope. Never a payment receipt.
+    fn palw_service_drain_progress_v1(
+        &self,
+    ) -> std::io::Result<(&crate::palw_autonomous_income::ServiceDrainProgressV1, BlockHash)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Scheduling hint only. An unknown wait, even WouldBlock, does not
+    /// indicate a bounded native history walk that can resume next turn.
+    fn palw_service_history_continues_v1(&self, _error: &std::io::Error) -> bool {
+        false
+    }
+
     fn palw_autonomous_service_income_v1(&self, _tip: BlockHash, _allocation: BlockHash, _recipient: Hash64)
         -> std::io::Result<Option<crate::palw_autonomous_income::NativeServiceIncomeV1>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native service income reader unavailable"))
@@ -4516,6 +4535,12 @@ pub trait ConsensusApi: Send + Sync {
 
     fn get_block_parents(&self, hash: BlockHash) -> Option<Arc<Vec<BlockHash>>> {
         unimplemented!()
+    }
+
+    /// Fallible local history read. Implementations with a backing store
+    /// preserve storage failures instead of treating them as absence.
+    fn get_block_status_checked_v1(&self, hash: BlockHash) -> ConsensusResult<Option<BlockStatus>> {
+        Ok(self.get_block_status(hash))
     }
 
     fn get_block_status(&self, hash: BlockHash) -> Option<BlockStatus> {

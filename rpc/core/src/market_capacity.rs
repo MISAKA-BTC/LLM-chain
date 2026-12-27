@@ -11,6 +11,9 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind};
 
+mod client;
+pub use client::{CapacityContract, read_capacity};
+
 pub const VIEW: &str = "moe3-market-capacity-v1";
 pub const MAX_BYTES: usize = 16 * 1024;
 
@@ -72,9 +75,17 @@ pub enum Observation {
 
 pub fn document(params: &Params, daa: u64, q: Query, observation: Observation) -> io::Result<Value> {
     let profile = params.palw_tx_profile_at(daa).ok_or(ErrorKind::Unsupported)?;
-    params.palw_market_book_at(daa).and_then(|b| b.listing).ok_or(ErrorKind::Unsupported)?;
-    let mut doc = json!({"kind":VIEW,"version":1,"network":params.net.to_string(),"genesis":params.genesis.hash,
-        "consensusParamsId":params.consensus_params_id(),"consensusScheduleId":params.consensus_schedule_id(),
+    let book = params.palw_market_book_at(daa).filter(|b| b.listing.is_some()).ok_or(ErrorKind::Unsupported)?;
+    let rules = CapacityContract::local(params, profile, profile.activation_daa.max(book.activation_daa));
+    render(&rules, daa, q, &observation, |at| params.palw_tx_profile_at(at) == Some(profile))
+}
+
+fn render(
+    rules: &CapacityContract, daa: u64, q: Query, observation: &Observation, active: impl Fn(u64) -> bool,
+) -> io::Result<Value> {
+    let profile = rules.profile;
+    let mut doc = json!({"kind":VIEW,"version":1,"network":rules.network.to_string(),"genesis":rules.genesis,
+        "consensusParamsId":rules.params,"consensusScheduleId":rules.schedule,
         "profileId":profile.id(),"daa":daa.to_string(),"tip":q.tip,"claim":q.claim,
         "admissionGuaranteed":false,"externalWithdrawalAuthorized":false,"sample":null});
     let (generation, c, budget) = match observation {
@@ -116,7 +127,7 @@ pub fn document(params: &Params, daa: u64, q: Query, observation: Observation) -
                 || u32::from(b.issued) != total
                 || b.issued_daa > daa
                 || b.expiry_daa < b.issued_daa
-                || params.palw_tx_profile_at(b.issued_daa) != Some(profile)
+                || !active(b.issued_daa)
                 || (daa > b.expiry_daa && (b.reserved != 0 || b.unreserved != 0))
             {
                 return Err(bad());
@@ -165,7 +176,14 @@ pub fn checked_reply(params: &Params, daa: u64, q: Query, raw: &str) -> io::Resu
     if raw.len() > MAX_BYTES {
         return Err(bad());
     }
-    let doc: Value = serde_json::from_str(raw).map_err(|_| bad())?;
+    let crate::market_order::Unique(doc) = serde_json::from_str(raw).map_err(|_| bad())?;
+    if document(params, daa, q, observation(&doc)?)? != doc {
+        return Err(bad());
+    }
+    Ok(doc)
+}
+
+fn observation(doc: &Value) -> io::Result<Observation> {
     let obs = match doc["status"].as_str() {
         Some("pending") => Observation::Pending,
         Some("safety-stop") => Observation::SafetyStop,
@@ -233,10 +251,7 @@ pub fn checked_reply(params: &Params, daa: u64, q: Query, raw: &str) -> io::Resu
         }
         _ => return Err(bad()),
     };
-    if document(params, daa, q, obs)? != doc {
-        return Err(bad());
-    }
-    Ok(doc)
+    Ok(obs)
 }
 
 #[cfg(test)]

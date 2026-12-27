@@ -777,8 +777,9 @@ pub trait DerivationCapableAccount: Account {
 
                     let mut stream = generator.stream();
                     while let Some(transaction) = stream.try_next().await? {
-                        session.before_sign(&transaction).await?;
-                        transaction.try_sign_with_keys(keys.as_slice(), None)?;
+                        session.sign(&transaction, |tx| {
+                            Ok(kaspa_consensus_core::sign::sign_with_multiple_v2(tx, keys.as_slice()).fully_signed()?)
+                        }).await?;
                         let id = session.submit(&transaction).await?;
                         if let Some(notifier) = notifier {
                             notifier(index, aggregate_utxo_count, balance, Some(id));

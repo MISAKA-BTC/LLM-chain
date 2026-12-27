@@ -140,6 +140,7 @@ pub(super) fn check_snapshot(
     if clock.is_some_and(|(a, b, p)| b < a || !p.valid()) {
         return Err(bad());
     }
+    checkpoint::verify_journal(route, clock)?;
     mdc::restore(route, clock).map_err(|_| bad())?;
     venue::snapshot(route, clock, refunded, payouts).map_err(|e| match e {
         PalwStateV2Error::NativeResource(_) => io::Error::new(io::ErrorKind::OutOfMemory, "auction snapshot workspace"),

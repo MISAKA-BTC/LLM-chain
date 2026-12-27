@@ -30,6 +30,24 @@ impl Book {
         self.candidates.contains_key(&(point.transaction_id, point.index))
     }
 }
+fn change_slots(root: &Path, prefix: &str, limit: u32) -> io::Result<u32> {
+    let bad = || invalid("SigningStateUncertain: noncanonical or incomplete change journal");
+    let mut slots = std::collections::BTreeSet::new();
+    for file in std::fs::read_dir(root)? {
+        let name = file?.file_name();
+        let Some(raw) = name.as_encoded_bytes().strip_prefix(prefix.as_bytes()) else { continue };
+        let index = std::str::from_utf8(raw).ok().and_then(|s| s.parse::<u32>().ok()).ok_or_else(bad)?;
+        if index >= limit || index.to_string().as_bytes() != raw || !slots.insert(index) {
+            return Err(bad());
+        }
+    }
+    let count = u32::try_from(slots.len()).map_err(|_| bad())?;
+    if slots.into_iter().ne(0..count) {
+        return Err(bad());
+    }
+    Ok(count)
+}
+
 fn signed(root: &Path, action: Hash64) -> io::Result<Option<Transaction>> {
     let Some(raw) = bounded_packet(&root.join(format!("funded-action-{action}.signed")), 16 << 20)? else { return Ok(None) };
     let (checksum, body) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed change origin"))?;
@@ -116,29 +134,31 @@ impl Policy {
 
     pub(super) fn restore_changes(&mut self, root: &Path) -> io::Result<()> {
         let Some(authority) = self.terms.confirmed_change else { return Ok(()) };
-        let mut missing = false;
-        for index in 0..authority.maximum_outputs {
-            match bounded_packet(&root.join(format!("autonomous-change-{}-{index}", self.id)), MAX_CHANGE_BYTES)? {
-                Some(raw) => {
-                    if missing {
-                        return Err(invalid("SigningStateUncertain: change journal has a gap"));
-                    }
-                    self.add_change(borsh::from_slice(&raw)?)?;
-                }
-                None => missing = true,
-            }
+        // The writer lease covers enumeration and recovery. Inspect the
+        // populated prefix only, but never let a gap conceal a later receipt.
+        let prefix = format!("autonomous-change-{}-", self.id);
+        let slots = change_slots(root, &prefix, authority.maximum_outputs)?;
+        for index in 0..slots {
+            let raw = bounded_packet(&root.join(format!("{prefix}{index}")), MAX_CHANGE_BYTES)?
+                .ok_or_else(|| invalid("SigningStateUncertain: change receipt disappeared"))?;
+            self.add_change(borsh::from_slice(&raw)?)?;
         }
         Ok(())
     }
 
+    fn change_origin(&self, root: &Path, candidate: &Candidate) -> io::Result<Transaction> {
+        let tx = signed(root, candidate.parent_action)?
+            .ok_or_else(|| invalid("SigningStateUncertain: change origin bytes are missing"))?;
+        super::super::action_journal::require_original(root, candidate.parent_action, candidate.parent_binding, &tx)?;
+        if self.change_candidate(candidate.parent_action, &tx)? != *candidate {
+            return Err(invalid("SigningStateUncertain: retained change ancestry differs"));
+        }
+        Ok(tx)
+    }
+
     pub(super) fn validate_changes(&self, root: &Path) -> io::Result<()> {
         for candidate in self.change.candidates.values() {
-            let tx = signed(root, candidate.parent_action)?
-                .ok_or_else(|| invalid("SigningStateUncertain: change origin bytes are missing"))?;
-            super::super::action_journal::require_original(root, candidate.parent_action, candidate.parent_binding, &tx)?;
-            if self.change_candidate(candidate.parent_action, &tx)? != *candidate {
-                return Err(invalid("SigningStateUncertain: retained change ancestry differs"));
-            }
+            self.change_origin(root, candidate)?;
         }
         Ok(())
     }
@@ -147,11 +167,14 @@ impl Policy {
         if self.terms.confirmed_change.is_none() {
             return Ok(());
         }
-        let actions: Vec<_> = self.reservations.keys().copied().collect();
+        // Rebuild under the same writer lease. There is no second durable
+        // index to reconcile if a crash followed the original signature.
+        let recorded: HashSet<_> = self.change.candidates.values().map(|row| row.parent_action).collect();
+        if recorded.len() != self.change.candidates.len() {
+            return Err(invalid("SigningStateUncertain: duplicate change parent"));
+        }
+        let actions: Vec<_> = self.reservations.keys().copied().filter(|id| !recorded.contains(id)).collect();
         for action in actions {
-            if self.change.candidates.values().any(|candidate| candidate.parent_action == action) {
-                continue;
-            }
             if let Some(tx) = signed(root, action)? {
                 let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
                 super::super::action_journal::require_original(root, action, record.binding, &tx)?;
@@ -231,6 +254,9 @@ impl Policy {
             }
             Ok(())
         };
+        // All members of this payment must survive the same publication.
+        // Only its state root is shared, never coin checks or spending rights.
+        let mut observation_root = None;
         for (point, entry) in coins {
             if self.terms.authorized_sources.contains(point) || self.income.owns(*point, entry.amount, coins.len()) {
                 continue;
@@ -242,8 +268,25 @@ impl Policy {
                 .ok_or_else(|| invalid("unlisted source has no exact signed change ancestry"))?;
             let parent =
                 self.reservations.get(&candidate.parent_action).ok_or_else(|| invalid("missing change parent reservation"))?;
-            // The whole selected ancestry must still justify any earned root.
-            // A reorg cannot relabel a different coinbase output as service income.
+            // An immutable journal mismatch is fatal even during a reorg.
+            // A virtual-only output, however, needs no ancestor reads.
+            let tx = self.change_origin(root, candidate)?;
+            current()?;
+            if entry.is_coinbase
+                || entry.amount != candidate.amount
+                || tx.outputs[0].script_public_key != entry.script_public_key
+                || native.get_checked_virtual_utxo_entry_v1(*point)?.as_ref() != Some(entry)
+                || native.get_checked_selected_utxo_entry_v1(*point)?.as_ref() != Some(entry)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "exact payer change is not confirmed in the selected native UTXO set",
+                ));
+            }
+            // Collect at most one proof per checked action. A reorg may
+            // have restored any sibling input of a merged payment. Defer
+            // historical reads until all those inputs are known spent.
+            let mut earned_roots = Vec::new();
             let mut pending = vec![candidate.parent_action];
             let mut checked = HashSet::new();
             while let Some(action) = pending.pop() {
@@ -257,11 +300,14 @@ impl Policy {
                 if ancestor.source_class == SourceClass::EarnedServiceIncome {
                     let root_point = *ancestor.sources.first().ok_or_else(|| invalid("missing earned change root"))?;
                     let proof = self.income.proof(root_point).ok_or_else(|| invalid("missing earned change origin proof"))?;
-                    if !self.spent_income_selected(native, config, tip, proof)? {
-                        return Err(io::Error::new(io::ErrorKind::WouldBlock, "earned change origin is not selected"));
-                    }
+                    earned_roots.push(proof);
                 }
                 for point in &ancestor.sources {
+                    // Long, merged change chains can span the whole action
+                    // budget. Stop new reads on a stale virtual publication.
+                    if native.palw_producer_read_generation_v1() != generation {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
                     if native.get_checked_virtual_utxo_entry_v1(*point)?.is_some()
                         || native.get_checked_selected_utxo_entry_v1(*point)?.is_some()
                     {
@@ -272,29 +318,23 @@ impl Policy {
                     }
                 }
             }
-            let tx = signed(root, candidate.parent_action)?.ok_or_else(|| invalid("missing signed change transaction"))?;
-            super::super::action_journal::require_original(root, candidate.parent_action, parent.binding, &tx)?;
-            if self.change_candidate(candidate.parent_action, &tx)? != *candidate
-                || entry.is_coinbase
-                || entry.amount != candidate.amount
-                || tx.outputs[0].script_public_key != entry.script_public_key
-                || native.get_checked_virtual_utxo_entry_v1(*point)?.as_ref() != Some(entry)
-                || native.get_checked_selected_utxo_entry_v1(*point)?.as_ref() != Some(entry)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "exact payer change is not confirmed in the selected native UTXO set",
-                ));
-            }
-            let mut state_root = None;
-            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                if state_root.replace(state.state_root()).is_some() {
-                    return Err(invalid("repeated change state observation"));
-                }
-                Ok(())
-            })?;
-            let state_root = state_root.ok_or(io::ErrorKind::WouldBlock)?;
             current()?;
+            for proof in earned_roots {
+                if !self.spent_income_selected(native, config, tip, proof)? {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "earned change origin is not selected"));
+                }
+                current()?;
+            }
+            if observation_root.is_none() {
+                native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                    if observation_root.replace(state.state_root()).is_some() {
+                        return Err(invalid("repeated change state observation"));
+                    }
+                    Ok(())
+                })?;
+                current()?;
+            }
+            let state_root = observation_root.ok_or(io::ErrorKind::WouldBlock)?;
             if parent.source_class == SourceClass::EarnedServiceIncome {
                 // The bounded observation queue may still be processing older
                 // spends. Capture this payment before its only change is reused.
@@ -382,3 +422,7 @@ impl Policy {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "change/reorg.rs"]
+mod reorg;

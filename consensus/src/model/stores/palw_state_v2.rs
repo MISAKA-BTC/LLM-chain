@@ -133,6 +133,8 @@ fn native_inventory_integrity_v1(
 #[derive(Clone)]
 pub struct DbPalwStateV2Store {
     db: Arc<DB>,
+    // Clones of one configured reader share this identity. No DB or decoded state is retained by the token.
+    carriage_reader: Arc<()>,
     deltas: CachedDbAccess<BlockHash, Arc<PalwStateDeltaRecordV2>>,
     tip: CachedDbItem<PalwStateTipRecordV2>,
     /// The state materialised AT the pruning point, kept beside the tip because it answers a
@@ -247,6 +249,7 @@ impl DbPalwStateV2Store {
     pub fn new(db: Arc<DB>, cache_policy: CachePolicy) -> Self {
         Self {
             db: Arc::clone(&db),
+            carriage_reader: Arc::new(()),
             deltas: CachedDbAccess::new(Arc::clone(&db), cache_policy, DatabaseStorePrefixes::PalwStateV2Deltas.into()),
             tip: CachedDbItem::new(Arc::clone(&db), DatabaseStorePrefixes::PalwStateV2Tip.into()),
             pruning_snapshot: CachedDbItem::new(Arc::clone(&db), DatabaseStorePrefixes::PalwPruningPointState.into()),
@@ -279,6 +282,7 @@ impl DbPalwStateV2Store {
     /// Install ADR-0069 Decision 7's fence. Every construction path starts dormant, so a caller
     /// that forgets this gets exactly today's behaviour rather than a silently different rule.
     pub fn with_uncertified_weightless(mut self, fence: Option<ForkActivation>) -> Self {
+        self.carriage_reader = Arc::new(());
         self.uncertified_weightless = fence;
         self
     }
@@ -286,11 +290,13 @@ impl DbPalwStateV2Store {
     /// Install ADR-0145's canonical-work fence height (`Params::palw_canonical_work_daa()`). Every
     /// construction path starts dormant, for the reason the setter above gives.
     pub fn with_canonical_work_daa(mut self, from_daa: Option<u64>) -> Self {
+        self.carriage_reader = Arc::new(());
         self.canonical_work_daa = from_daa;
         self
     }
 
     pub fn with_native39_frontier_context_v1(mut self, params: &kaspa_consensus_core::config::params::Params) -> Self {
+        self.carriage_reader = Arc::new(());
         // Context changes invalidate shared decoded caches without making each
         // unauthenticated cache hit scan the state again.
         self.tip_cache = Arc::new(parking_lot::Mutex::new(None));
@@ -648,6 +654,10 @@ impl DbPalwStateV2Store {
     /// needs to know which row it is looking at must not pay a memcpy of the state to find out.
     pub(crate) fn tip_key(&self) -> StoreResult<Option<(BlockHash, Hash64)>> {
         self.native_identity_v1(false)
+    }
+
+    pub(crate) fn carriage_reader_v1(&self, db: &Arc<DB>) -> Option<Arc<()>> {
+        Arc::ptr_eq(db, &self.db).then(|| Arc::clone(&self.carriage_reader))
     }
 
     /// Same durable identity projection, before any native allocation.

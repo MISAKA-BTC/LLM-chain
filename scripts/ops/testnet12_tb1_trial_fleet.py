@@ -7,6 +7,7 @@ after any wait and retain the original even on a partial or failed carry.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
 import os
 import time
 from threading import Lock
@@ -368,7 +369,8 @@ class Fleet:
             progress.check_ready_permit(before, request, request['transactions'])
 
         def inspect(peer):
-            body = _selected_body(peer, child)
+            reads = _ReceiptReads(peer) if receipts else peer
+            body = _selected_body(reads, child)
             header, meta, txs = body['header'], body['verboseData'], body['transactions']
             progress.verify_child(before, child, transactions=len(txs))
             require(header['powAlgoId'] == 8 and header['parentsByLevel'][0] == [before['sink']]
@@ -379,17 +381,22 @@ class Fleet:
             else:
                 require(request['transactionId'] in included, 'permit transaction absent')
             for tx in txs[1:]:
-                row = reviewed(tx, self.transaction)
+                # The same pinned body will be used for the receipt. A lane
+                # callback must never modify the wire seen by that reader.
+                wire = deepcopy(tx) if receipts and self.transaction is not _transaction else tx
+                row = reviewed(wire, self.transaction)
+                require(wire == tx, 'lane modified the selected carrier')
                 require(planned.get(row['transactionId']) == row, 'unexpected or changed TB1 carrier')
             result = dict(included=included, notIncluded=sorted(planned.keys()-set(included)), includedBlock=child['sink'],
                           matchingSyncedPeers=NODES, resendAuthorized=False)
             if receipts:
-                reads = _ReceiptReads(peer)
+                verified = carrier.batch_receipts(reads, before['sink'], selected['sink'],
+                    {txid: row['signedHash'] for txid, row in planned.items() if txid in included})
                 result['transactions'] = []
                 for txid, row in planned.items():
                     receipt, state = None, 'NotIncluded'
                     if txid in included:
-                        receipt = carrier.receipt(reads, before['sink'], selected['sink'], txid, row['signedHash'])
+                        receipt = verified[txid]
                         if choice and selected['sink'] != child['sink']:
                             require(receipt is not None, 'missing selected ROLE key acceptance')
                         require(receipt is None or (receipt['parent'] == child['sink'] and receipt['sources'] == [child['sink']]),

@@ -4,6 +4,7 @@ Use authenticated RPC peers and check the same selected point and node generatio
 around this read. Recompute the body and accepted-ID roots from the RPC data.
 """
 from hashlib import blake2b
+from types import MappingProxyType
 
 import smol_admission_carriers as c
 from testnet12_public_fence_preflight import digest64, require, uint
@@ -109,23 +110,48 @@ def selected_group(peer, start, sink, txid):
     return match
 
 
-def verify_body(body, source, txid, signed_hash):
+def _verified_body(body, source):
     require(body["header"]["hash"] == source, "wrong carrier source")
-    leaves, matches = [], 0
+    leaves, signed = [], {}
     for tx in body["transactions"]:
         identity, digest = transaction_hash(tx, identifier=True), transaction_hash(tx)
         meta = tx["verboseData"]
         require((meta["transactionId"], meta["hash"], meta["blockHash"]) == (identity, digest, source),
                 "different transaction ID, signature hash or block")
         leaves.append(bytes.fromhex(digest))
-        if identity == txid:
-            require(not matches and digest == signed_hash, "ambiguous or different signed carrier")
-            matches += 1
+        # Ambiguity is a property of the requested ID, even for identical signatures.
+        signed[identity] = None if identity in signed else digest
     require(root(leaves, BODY).hex() == body["header"]["hashMerkleRoot"], "wrong carrier body root")
-    return matches == 1
+    return MappingProxyType(signed)
+
+
+def _matches(signed, txid, signed_hash):
+    if txid not in signed:
+        return False
+    require(signed[txid] is not None and signed[txid] == signed_hash, "ambiguous or different signed carrier")
+    return True
+
+
+def verify_body(body, source, txid, signed_hash):
+    return _matches(_verified_body(body, source), txid, signed_hash)
 
 
 def receipt(peer, start, sink, txid, signed_hash):
+    return _receipt(peer, start, sink, txid, signed_hash, {})
+
+
+def batch_receipts(peer, start, sink, requested):
+    """One peer, one selected read. Never share bodies across calls or cache tip checks."""
+    items = tuple(requested.items())
+    if len(items) == 1:
+        txid, digest = items[0]
+        return {txid: receipt(peer, start, sink, txid, digest)}
+    sources = {}
+    return {txid: _receipt(peer, start, sink, txid, digest, sources)
+            for txid, digest in items}
+
+
+def _receipt(peer, start, sink, txid, signed_hash, sources):
     require(digest64(signed_hash), "missing signed carrier hash")
     group = selected_group(peer, start, sink, txid)
     if group is None:
@@ -139,12 +165,16 @@ def receipt(peer, start, sink, txid, signed_hash):
     matches = []
     for source in sorted({parent, *v["mergeSetBluesHashes"], *v["mergeSetRedsHashes"]}):
         require(digest64(source), "invalid carrier source")
-        source_body = c.block(peer, source, True)
+        if source not in sources:
+            source_body = c.block(peer, source, True)
+            index = _verified_body(source_body, source)
+            sources[source] = (index, source_body["verboseData"].get("isChainBlock"),
+                               source_body["header"].get("acceptedIdMerkleRoot"))
+        index, on_chain, prior = sources[source]
         if source == parent:
-            require(source_body["verboseData"]["isChainBlock"] is True and
-                    chained(source_body["header"]["acceptedIdMerkleRoot"], ids) == head["acceptedIdMerkleRoot"],
+            require(on_chain is True and chained(prior, ids) == head["acceptedIdMerkleRoot"],
                     "wrong committed acceptance root")
-        if verify_body(source_body, source, txid, signed_hash):
+        if _matches(index, txid, signed_hash):
             matches.append(source)
     require(matches and peer.call("getBlockDagInfo")["sink"] == sink, "missing signed source or changed carrier sink")
     return dict(acceptingBlock=accepting, acceptingDaa=head["daaScore"], parent=parent, sources=matches,

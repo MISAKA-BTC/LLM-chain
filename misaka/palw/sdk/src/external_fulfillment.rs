@@ -17,7 +17,7 @@ use tempfile::NamedTempFile;
 mod isolated;
 mod native;
 pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
-pub use native::{Accepted, Delivery, GuardedLedger, Publication, Reservation, fulfill};
+pub use native::{Accepted, Delivery, GuardedLedger, Publication, Reservation, fulfill, reconcile_delivery};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Receipt {
@@ -80,6 +80,10 @@ fn save(dir: &File, path: &Path, value: &impl BorshSerialize) -> io::Result<()> 
 /// is prefix -> source reservation -> provider -> verified receipt. A crash
 /// before the last write leaves the provider lookup mandatory on restart.
 fn run_journal(dir: &Path, request: Request, relayer: &mut impl Relayer) -> io::Result<Status> {
+    run_journal_with(dir, request, relayer, false)
+}
+
+fn run_journal_with(dir: &Path, request: Request, relayer: &mut impl Relayer, lookup_only: bool) -> io::Result<Status> {
     let key = request.id()?;
     let owner = File::open(dir)?;
     // SAFETY: the descriptor is live until this function returns, including
@@ -118,7 +122,7 @@ fn run_journal(dir: &Path, request: Request, relayer: &mut impl Relayer) -> io::
         if existing.is_some() && previous.is_none() {
             return halt();
         }
-        if existing.as_ref().is_some_and(|row| row.request != request) {
+        if (lookup_only && existing.is_none()) || existing.as_ref().is_some_and(|row| row.request != request) {
             return Ok(Status::Held);
         }
         let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
@@ -131,12 +135,15 @@ fn run_journal(dir: &Path, request: Request, relayer: &mut impl Relayer) -> io::
                 return halt();
             }
         } else {
+            if lookup_only && found.is_none() {
+                return Ok(Status::AwaitingReceipt);
+            }
             if pinned.is_none() {
                 save(&owner, &namespace, &scope)?;
             }
             save(&owner, &frontier, &lock.prefix)?;
             save(&owner, &source, &row)?;
-            if found.is_none() {
+            if !lookup_only && found.is_none() {
                 relayer.deliver_once(key, &request)?;
                 found = relayer.lookup(key)?;
             }

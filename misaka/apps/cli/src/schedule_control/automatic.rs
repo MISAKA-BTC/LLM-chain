@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     palw_state_v2::{PalwChainStateV2, exec_carrier::tx_budget::{ReservablePermits, permit_budget_id}},
     palw_unified_carrier_and_eligibility_v1::{
         UAI1_CARRIER_SLOT_MS_V1,
-        schedule::{PublicationTiming, SchedulePlan, allocation::tx_policy},
+        schedule::{SchedulePlan, allocation::tx_policy},
     },
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -302,26 +302,16 @@ fn recover(
     ready
 }
 
-// This is a local expiry check, not permission to spend. Before the
-// last possible clock slot the holder may still wait for a control slot.
-// At equality only a delayed, still-open freeze can leave the full lead.
+// A draft can wait for the next control if the retained cursor already
+// closed this one. Use the earliest possible unclosed control as a lower
+// bound only. The holder needs an actually open turn before funding it.
 fn handoff_open(policy: &SchedulePolicy, clock_ms: u64, closed: Option<u64>, first: u64) -> bool {
-    let slot = clock_ms / UAI1_CARRIER_SLOT_MS_V1;
-    let Some(remaining) = first.checked_sub(slot) else { return false };
-    if remaining == 0 || remaining < policy.publication_lead_slots {
-        return false;
-    }
-    if remaining > policy.publication_lead_slots {
-        return true;
-    }
-    let Some(control) = policy.control_slot(clock_ms) else { return false };
-    closed.is_some_and(|last| last < control)
-        && control < slot
-        && PublicationTiming {
-            freeze_signed_slot: control,
-            publication_signed_slot: control + 1,
-            publication_clock_slot: slot,
-        }.admits(first, policy.publication_lead_slots)
+    let Some(last) = closed else { return false };
+    let control = policy.control_slot(clock_ms).filter(|&slot| slot > last).or_else(|| {
+        let after = last.max(clock_ms / UAI1_CARRIER_SLOT_MS_V1);
+        (1..=64).filter_map(|step| after.checked_add(step)).find(|&slot| !policy.exec_slot(slot))
+    });
+    control.is_some_and(|slot| policy.reservation_lead_fits(slot, clock_ms, first))
 }
 
 fn prepare(
@@ -618,21 +608,27 @@ mod tests {
     }
 
     #[test]
-    fn last_handoff_clock_requires_an_open_delayed_control_slot() {
+    fn handoff_waits_only_if_freeze_and_publication_can_both_fit() {
         let (mut policy, _, _) = window();
         let width = UAI1_CARRIER_SLOT_MS_V1;
         policy.publication_lead_slots = 3;
         assert_eq!(policy.control_slot(12 * width), Some(11));
-        assert!(handoff_open(&policy, 12 * width, Some(10), 15));
-        assert!(!handoff_open(&policy, 12 * width, Some(11), 15));
-        assert!(!handoff_open(&policy, 12 * width, None, 15));
-        assert!(!handoff_open(&policy, 12 * width, Some(10), 14));
-        assert!(!handoff_open(&policy, 13 * width, Some(10), 16));
-        assert!(handoff_open(&policy, 13 * width, Some(13), 17));
+        // Freeze at 11, publish at 13 on a clock of at least 14.
+        assert!(!handoff_open(&policy, 12 * width, Some(10), 15));
+        assert!(!handoff_open(&policy, 12 * width, Some(10), 16));
+        assert!(handoff_open(&policy, 12 * width, Some(10), 17));
+        // A closed 11 delays the earliest freeze to 13 and clock to 16.
+        assert!(!handoff_open(&policy, 12 * width, Some(11), 18));
+        assert!(handoff_open(&policy, 12 * width, Some(11), 19));
+        assert!(!handoff_open(&policy, 12 * width, None, 19));
+        assert!(!handoff_open(&policy, 13 * width, Some(13), 20));
+        assert!(handoff_open(&policy, 13 * width, Some(13), 21));
         policy.publication_lead_slots = 0;
-        assert!(!handoff_open(&policy, 12 * width, Some(10), 12));
+        assert!(!handoff_open(&policy, 12 * width, Some(10), 13));
+        assert!(handoff_open(&policy, 12 * width, Some(10), 14));
         policy.publication_lead_slots = u64::MAX;
         assert!(!handoff_open(&policy, 12 * width, Some(10), u64::MAX));
+        assert!(!handoff_open(&policy, 12 * width, Some(u64::MAX), u64::MAX));
     }
 
     #[test]

@@ -18,10 +18,7 @@ use kaspa_consensus_core::{
 use kaspa_consensus_notify::{root::ConsensusNotificationRoot, service::NotifyService};
 use kaspa_core::{chain_participation::ChainParticipationGate, core::Core, debug, info, warn};
 use kaspa_core::{kaspad_env::version, task::tick::TickService};
-use kaspa_database::{
-    prelude::{CachePolicy, DbWriter, DirectDbWriter, RocksDbPreset},
-    registry::DatabaseStorePrefixes,
-};
+use kaspa_database::prelude::{CachePolicy, RocksDbPreset};
 use kaspa_grpc_server::service::GrpcService;
 use kaspa_notify::{address::tracker::Tracker, subscription::context::SubscriptionContext};
 use kaspa_p2p_lib::Hub;
@@ -37,7 +34,7 @@ use kaspa_consensus::{
     consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
 };
 use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
+    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
     params::{OverrideParams, Params},
     pipeline::ProcessingCounters,
 };
@@ -263,12 +260,6 @@ fn disk_free_preflight(args: &Args, app_dir: &Path) {
     }
 }
 
-fn request_database_deletion_approval(approve: bool) -> bool {
-    let msg = "Node database is from a different Kaspad *DB* version and needs to be fully deleted, do you confirm the delete? (y/n)";
-    get_user_approval_or_exit(msg, approve);
-    info!("Deleting databases from previous Kaspad version");
-    true // if consensus not exited, always return true
-}
 fn get_user_approval_or_exit(message: &str, approve: bool) {
     if approve {
         return;
@@ -748,14 +739,17 @@ pub(crate) fn create_core_with_runtime_inner(
     });
     let app_dir = get_app_dir_from_args(args);
     let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
-    if let Err(error) = crate::gc2_bootstrap::validate_custody_paths(
-        &config.params, args, &db_dir, &app_dir.join(network.to_prefixed()),
-        tb1_standby.as_ref().map(|standby| standby.root()),
-        tb1_duty_transfer.as_ref().map(|transfer| transfer.protected_paths()),
-    ) {
-        eprintln!("GC2 storage separation check failed before opening writable databases: {error}");
-        exit(1);
-    }
+    let check_custody = || {
+        if let Err(error) = crate::gc2_bootstrap::validate_custody_paths(
+            &config.params, args, &db_dir, &app_dir.join(network.to_prefixed()),
+            tb1_standby.as_ref().map(|standby| standby.root()),
+            tb1_duty_transfer.as_ref().map(|transfer| transfer.protected_paths()),
+        ) {
+            eprintln!("Storage separation check failed before database change: {error}");
+            exit(1);
+        }
+    };
+    check_custody();
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
@@ -918,6 +912,7 @@ pub(crate) fn create_core_with_runtime_inner(
     // the operator removes it once the report says the synced chain was confirmed, or moves it back.
     let resync_report_path = app_dir.join(network.to_prefixed()).join(crate::palw_verified_resync::REPORT_FILE);
     let resync_aside: Option<Option<PathBuf>> = if args.palw_verified_resync {
+        check_custody();
         Some(
             crate::palw_verified_resync::move_datadir_aside(&db_dir, &resync_report_path)
                 .unwrap_or_else(|e| panic!("--palw-verified-resync: {e}")),
@@ -943,6 +938,7 @@ pub(crate) fn create_core_with_runtime_inner(
 do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm all interactive questions)";
         get_user_approval_or_exit(msg, args.yes);
         info!("Deleting databases");
+        check_custody();
         fs::remove_dir_all(&db_dir).unwrap();
     }
 
@@ -1021,19 +1017,23 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
 
     // Check the writer format before genesis inspection or any automatic
     // reset/deletion path. An unsupported version is never a reason to delete
-    // or relabel data: only v8 and v9 can enter the normal startup path.
+    // or relabel data: only v8 through v11 can enter the normal startup path.
     // The v8 → v9 transition only tags future accumulator rows; the v8 rows
     // remain readable and no consensus or UTXO database is rewritten here.
     {
-        let mut management = MultiConsensusManagementStore::new(meta_db.clone());
+        let mut management = MultiConsensusManagementStore::open_for_startup(meta_db.clone(), &consensus_db_dir)
+            .unwrap_or_else(|error| {
+                eprintln!("Cannot validate consensus management inventory: {error}. Existing data has been preserved.");
+                exit(1);
+            });
         let version = management.version().unwrap_or_else(|error| {
             println!("Cannot read the node database version: {error}. Database reset was not attempted.");
             exit(1);
         });
-        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION | LATEST_DB_VERSION) {
+        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION | PRE_GC2_COMPACTION_DB_VERSION | LATEST_DB_VERSION) {
             println!(
                 "Refusing to open node database version {version} with this build (version {LATEST_DB_VERSION}). \
-                 Only versions {UNTAGGED_UTXO_STATE_DB_VERSION} and {PRE_GC2_HEADER_DB_VERSION} have compatible metadata-only upgrades. \
+                 Only versions {UNTAGGED_UTXO_STATE_DB_VERSION}, {PRE_GC2_HEADER_DB_VERSION} and {PRE_GC2_COMPACTION_DB_VERSION} have compatible metadata-only upgrades. \
                  Use a compatible binary or restore a matching backup. The database will not be deleted or relabeled."
             );
             exit(1);
@@ -1055,11 +1055,16 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         // Non-mainnet can be restarted, and when it does we need to reset the DB.
         // This will check if the current Genesis can be found the active consensus
         // DB (if one exists), and if not then ask to reset the DB.
-        let active_consensus_dir_name = MultiConsensusManagementStore::new(meta_db.clone()).active_consensus_dir_name().unwrap();
+        let active_consensus_dir_name = MultiConsensusManagementStore::open_existing(meta_db.clone())
+            .active_consensus_dir_name().unwrap_or_else(|error| {
+                eprintln!("Cannot identify the active consensus directory: {error}. Database reset was not attempted.");
+                exit(1);
+            });
 
         match active_consensus_dir_name {
             Some(dir_name) => {
                 let consensus_db = kaspa_database::prelude::ConnBuilder::default()
+                    .with_create_if_missing(false)
                     .with_db_path(consensus_db_dir.clone().join(dir_name))
                     .with_files_limit(1)
                     .with_preset(rocksdb_preset)
@@ -1089,95 +1094,6 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         }
     }
 
-    // Reset Condition: Need to reset if we're upgrading from kaspad DB version
-    // TEMP: upgrade from Alpha version or any version before this one
-    'db_upgrade: while !is_db_reset_needed
-        && (meta_db.get_pinned(b"multi-consensus-metadata-key").is_ok_and(|r| r.is_some())
-            || MultiConsensusManagementStore::new(meta_db.clone()).should_upgrade().unwrap())
-    {
-        let mut mcms = MultiConsensusManagementStore::new(meta_db.clone());
-        let version = mcms.version().unwrap();
-
-        if version <= 3 {
-            is_db_reset_needed = request_database_deletion_approval(args.yes);
-            continue 'db_upgrade;
-        }
-
-        let msg = "NOTE: Node database is from an older version. Proceeding with the upgrade is instant and safe.
-However, downgrading to an older node version later will require deleting the database.
-Do you confirm? (y/n)";
-        get_user_approval_or_exit(msg, args.yes);
-        if version <= 4 {
-            mcms.set_version(5).unwrap();
-        }
-        if version <= 5 {
-            let active_consensus_dir_name = mcms.active_consensus_dir_name().unwrap();
-
-            match active_consensus_dir_name {
-                Some(current_consensus_db) => {
-                    // Apply soft upgrade logic: delete relation data from higher levels
-                    // and then update DB version to 6
-
-                    let consensus_db = kaspa_database::prelude::ConnBuilder::default()
-                        .with_db_path(consensus_db_dir.clone().join(current_consensus_db))
-                        .with_files_limit(10)
-                        .with_preset(rocksdb_preset)
-                        .with_wal_dir(wal_dir.clone())
-                        .with_cache_budget(cache_budget)
-                        .build()
-                        .unwrap();
-
-                    let start_level: u8 = 1;
-                    let start_level_bytes = start_level.to_le_bytes();
-
-                    let mut writer = DirectDbWriter::new(&consensus_db);
-
-                    let end_level: u8 = config.max_block_level + 1;
-                    let end_level_bytes = end_level.to_le_bytes();
-
-                    let start_parents_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsParents.into_iter().chain(start_level_bytes).collect();
-                    let end_parents_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsParents.into_iter().chain(end_level_bytes).collect();
-
-                    let start_children_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsChildren.into_iter().chain(start_level_bytes).collect();
-                    let end_children_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsChildren.into_iter().chain(end_level_bytes).collect();
-
-                    // Apply delete of range from level 1 to max (+1) for RelationsParents and RelationsChildren:
-                    writer.delete_range(start_parents_prefix_vec.clone(), end_parents_prefix_vec.clone()).unwrap();
-                    writer.delete_range(start_children_prefix_vec.clone(), end_children_prefix_vec.clone()).unwrap();
-
-                    //  update the version to one higher:
-                    mcms.set_version(6).unwrap();
-                    info!("Deprecated stores have been removed from database, storage will be gradually cleared in due time.");
-                    info!("Database is now in version 6");
-                }
-                None => {
-                    is_db_reset_needed = request_database_deletion_approval(args.yes);
-                    continue 'db_upgrade;
-                }
-            }
-        }
-        // If we reached here the soft-upgrade ladder has run as far as it goes. It only climbs to
-        // version 6; 7 (ADR-0020's EVM header fields) and 8 (ADR-0038's `palw_commitment`) changed
-        // the bincode layout of the on-disk `Header`, and per ADR-0001 those are NOT migrated.
-        //
-        // Ask for a clean resync rather than asserting. The `assert_eq!` that stood here turned an
-        // ordinary "your database is from a previous layout" into a panic — the exact failure mode
-        // `LATEST_DB_VERSION` exists to prevent (mainnet-readiness audit §5). An operator upgrading
-        // across a layout bump must be told to delete and resync, not shown a backtrace.
-        let version = mcms.version().unwrap();
-        if version != LATEST_DB_VERSION {
-            info!(
-                "Node database is version {version}; this build requires version {LATEST_DB_VERSION}, whose on-disk block-header layout is different and is not migrated."
-            );
-            is_db_reset_needed = request_database_deletion_approval(args.yes);
-            continue 'db_upgrade;
-        }
-    }
-
     // Will be true if any of the other condition above except args.reset_db
     // has set is_db_reset_needed to true
     if is_db_reset_needed && !args.reset_db {
@@ -1185,6 +1101,7 @@ Do you confirm? (y/n)";
         drop(meta_db);
 
         // Delete
+        check_custody();
         fs::remove_dir_all(db_dir.clone()).unwrap();
 
         // Recreate the empty folders
@@ -1207,7 +1124,7 @@ Do you confirm? (y/n)";
             .unwrap();
     }
 
-    if !args.archival && MultiConsensusManagementStore::new(meta_db.clone()).is_archival_node().unwrap() {
+    if !args.archival && MultiConsensusManagementStore::open_existing(meta_db.clone()).is_archival_node().unwrap() {
         get_user_approval_or_exit(
             "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
             args.yes,

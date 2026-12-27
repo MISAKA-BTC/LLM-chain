@@ -39,6 +39,19 @@ fn create_output(path:&Path)->Result<std::fs::File,CliError>{
 async fn document(ctx:&Ctx,view:&str,query:String,tip:Hash64,version:u64)->Result<(bool,Value),CliError>{
     if tip==Hash64::default(){return Err(fail("nonzero pinned selected parent is required"))}
     let (available,found,raw)=crate::palw_status::status_view(ctx,view,query).await?;
+    checked_document(available, found, raw, tip, version)
+}
+
+// A signing review must use the exact socket that will receive the packet.
+// The separate read-only observer remains available to offline planners.
+async fn document_on(node: &NodeView, view: &str, key: String, tip: Hash64, version: u64) -> Result<(bool,Value),CliError> {
+    if tip == Hash64::default() { return Err(fail("nonzero pinned selected parent is required")); }
+    let reply = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view:view.into(), key })
+        .await.map_err(|e| CliError::connection(e.to_string()))?;
+    checked_document(reply.available,reply.found,reply.view_json,tip,version)
+}
+
+fn checked_document(available:bool, found:bool, raw:String, tip:Hash64, version:u64)->Result<(bool,Value),CliError>{
     if !available||raw.len()>8*1024*1024{return Err(fail("bounded native service view unavailable"))}
     let doc:Value=serde_json::from_str(&raw).map_err(fail)?;
     if doc["version"].as_u64()!=Some(version)||doc["selectedBlock"]!=tip.to_string(){
@@ -50,7 +63,7 @@ async fn funding(nv:&NodeView,payer:&ValidatorKey,named:&str,excluded:&[Transact
     ->Result<(TransactionOutpoint,UtxoEntry),CliError>{
     let point=crate::bond::parse_outpoint(named)?;
     if excluded.contains(&point){return Err(fail("carrier fee input reuses a native responsibility or Job source"))}
-    let rows=crate::palw_fp::lifecycle_candidates_v1(nv,&payer.funding_address(nv.params.prefix())).await?;
+    let rows=crate::palw_fp::service_candidates(nv,&payer.funding_address(nv.params.prefix())).await?;
     rows.into_iter().find(|(p,_)|*p==point).ok_or_else(||fail("named carrier fee input is unavailable or locked"))
 }
 fn price(nv:&NodeView,point:TransactionOutpoint,entry:&UtxoEntry,payload:&[u8],cap:u64)->Result<u64,CliError>{
@@ -58,10 +71,12 @@ fn price(nv:&NodeView,point:TransactionOutpoint,entry:&UtxoEntry,payload:&[u8],c
     kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
         &Config::new(nv.params.clone()),point,entry,payload,cap,0).map(|q|q.fee_sompi).map_err(fail)
 }
+#[cfg(not(unix))]
 fn save(file:&mut std::fs::File,tx:&Transaction)->Result<(),CliError>{
     file.write_all(&borsh::to_vec(tx).map_err(fail)?).map_err(fail)?;
     file.sync_all().map_err(fail)
 }
+#[cfg(not(unix))]
 async fn submit(nv:&NodeView,tx:&Transaction,enabled:bool)->Result<(),CliError>{
     if !enabled{return Ok(())}
     crate::wallet::ordinary_locks::lifecycle_signed(nv, tx).await?;

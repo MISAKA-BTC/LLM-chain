@@ -77,28 +77,20 @@ pub fn payment_acceptance(
     if payment == tip || !native.palw_gc2_checked_ancestor_v1(payment, tip)? {
         return Ok(None);
     }
-    let path = native.get_virtual_chain_from_block(payment, Some(1)).map_err(super::history_read)?;
-    if path.removed.is_empty() && path.added.is_empty() {
-        return Err(ErrorKind::WouldBlock.into());
-    }
-    let [child] = path.added.as_slice() else { return Ok(None) };
-    let child = *child;
-    if !path.removed.is_empty()
-        || child == payment
-        || native.get_selected_parent_hash(child).map_err(super::history_read)? != payment
-        || !native.palw_gc2_checked_ancestor_v1(child, tip)?
-    {
+    // Resolve the immediate accepting child on this publication's branch.
+    // Keep unavailable history distinct from a proven lack of a child.
+    let Some(child) = native.palw_service_payment_child_v1(payment, tip)? else { return Ok(None) };
+    if child == payment || !native.palw_gc2_checked_ancestor_v1(child, tip)? {
         return Ok(None);
     }
     let header = native.get_header(child).map_err(super::history_read)?;
     if header.hash != child || hash(&header) != child {
         return Err(bad("payment accepting header differs from selected child"));
     }
-    // Resolving a GC2 security parent already checks StatusUTXOValid and
-    // the sealed link via with_accepted_link_inner_v1. Only legacy parent
-    // resolution needs a separate status lookup.
+    // The selected-child query checks the GC2 accepted link and
+    // StatusUTXOValid. Retain the separate status check for legacy headers.
     if header.version != crate::header::GC2_HEADER_VERSION
-        && native.get_block_status(child) != Some(BlockStatus::StatusUTXOValid) {
+        && native.get_block_status_checked_v1(child).map_err(super::history_read)? != Some(BlockStatus::StatusUTXOValid) {
         return Ok(None);
     }
     if !included_at(native, limits, child, coinbase, Some((payment, 0)))? {
@@ -111,7 +103,6 @@ pub fn payment_acceptance(
 mod tests {
     use super::*;
     use crate::{
-        ChainPath,
         acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
         config::genesis::GENESIS,
         errors::consensus::ConsensusResult,
@@ -125,17 +116,14 @@ mod tests {
         groups: AcceptanceData,
         selected: bool,
         valid: bool,
+        status_error: Option<crate::errors::consensus::HistoryReadV1>,
     }
 
     impl ConsensusApi for History {
-        fn get_virtual_chain_from_block(&self, low: Hash64, limit: Option<usize>) -> ConsensusResult<ChainPath> {
-            assert_eq!(limit, Some(1));
-            assert_eq!(low, self.parent);
-            Ok(ChainPath { removed: vec![], added: vec![self.child.hash] })
-        }
-        fn get_selected_parent_hash(&self, child: Hash64) -> ConsensusResult<Hash64> {
-            assert_eq!(child, self.child.hash);
-            Ok(self.parent)
+        fn palw_service_payment_child_v1(&self, parent: Hash64, tip: Hash64) -> io::Result<Option<Hash64>> {
+            assert_eq!(parent, self.parent);
+            assert!(tip == Hash64::from_u64_word(3) || tip == self.child.hash);
+            Ok(Some(self.child.hash))
         }
         fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, _: Hash64) -> io::Result<bool> {
             Ok(low == self.parent || (self.selected && low == self.child.hash))
@@ -143,6 +131,12 @@ mod tests {
         fn get_header(&self, child: Hash64) -> ConsensusResult<Arc<Header>> {
             assert_eq!(child, self.child.hash);
             Ok(Arc::new(self.child.clone()))
+        }
+        fn get_block_status_checked_v1(&self, child: Hash64) -> ConsensusResult<Option<BlockStatus>> {
+            if let Some(category) = self.status_error {
+                return Err(crate::errors::consensus::ConsensusError::History(category, "status".into()));
+            }
+            Ok(self.get_block_status(child))
         }
         fn get_block_status(&self, child: Hash64) -> Option<BlockStatus> {
             assert_eq!(child, self.child.hash);
@@ -173,6 +167,48 @@ mod tests {
     }
 
     #[test]
+    fn selected_child_lookup_keeps_absence_retry_and_corruption_distinct() {
+        struct Lookup(Result<Option<Hash64>, ErrorKind>);
+        impl ConsensusApi for Lookup {
+            fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+                assert_eq!(high, Hash64::from_u64_word(3));
+                Ok(low == Hash64::from_u64_word(1))
+            }
+            fn palw_service_payment_child_v1(&self, parent: Hash64, tip: Hash64) -> io::Result<Option<Hash64>> {
+                assert_eq!(parent, Hash64::from_u64_word(1));
+                assert_eq!(tip, Hash64::from_u64_word(3));
+                self.0.map_err(io::Error::from)
+            }
+        }
+        let h = Hash64::from_u64_word;
+        let limits = HistoryLimits { max_merge_groups: 2, max_accepted_transactions: 2, max_parent_reads: 2, max_parent_edges: 2 };
+        let read = |result| payment_acceptance(&Lookup(result), h(3), h(1), h(2), limits);
+        // No successor, self link, and a child outside the selected history
+        // must all stop before the header or acceptance table is accessed.
+        for child in [None, Some(h(1)), Some(h(4))] {
+            assert_eq!(read(Ok(child)).unwrap(), None);
+        }
+        for kind in [ErrorKind::WouldBlock, ErrorKind::InvalidData, ErrorKind::Other] {
+            assert_eq!(read(Err(kind)).unwrap_err().kind(), kind);
+        }
+        assert_eq!(payment_acceptance(&Lookup(Err(ErrorKind::InvalidData)), h(3), h(4), h(2), limits).unwrap(), None);
+    }
+
+    #[test]
+    fn payment_status_refusal_and_corruption_never_signal_absent_income() {
+        use crate::errors::consensus::HistoryReadV1;
+        let h = Hash64::from_u64_word;
+        let limits = HistoryLimits { max_merge_groups: 2, max_accepted_transactions: 2, max_parent_reads: 2, max_parent_edges: 2 };
+        for (category, kind) in [(HistoryReadV1::Storage, ErrorKind::WouldBlock),
+            (HistoryReadV1::Source, ErrorKind::WouldBlock), (HistoryReadV1::InvalidData, ErrorKind::InvalidData)] {
+            let mut api = History { parent: h(1), child: Header::from(&GENESIS), selected: true,
+                valid: false, status_error: Some(category), groups: vec![] };
+            api.child.finalize();
+            assert_eq!(payment_acceptance(&api, h(3), h(1), h(2), limits).unwrap_err().kind(), kind);
+        }
+    }
+
+    #[test]
     fn only_the_selected_child_can_supply_a_payment_height() {
         let h = Hash64::from_u64_word;
         let limits = HistoryLimits { max_merge_groups: 2, max_accepted_transactions: 2, max_parent_reads: 2, max_parent_edges: 2 };
@@ -181,6 +217,7 @@ mod tests {
             child: Header::from(&GENESIS),
             selected: true,
             valid: true,
+            status_error: None,
             groups: vec![MergesetBlockAcceptanceData {
                 block_hash: h(1),
                 accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(2), index_within_block: 0 }],
@@ -191,7 +228,9 @@ mod tests {
         for daa in [20, 36] {
             history.child.daa_score = daa;
             history.child.finalize();
-            assert_eq!(read(&history).unwrap(), Some(PaymentAcceptance { block: history.child.hash, utxo_daa: daa }));
+            let expected = Some(PaymentAcceptance { block: history.child.hash, utxo_daa: daa });
+            assert_eq!(read(&history).unwrap(), expected);
+            assert_eq!(payment_acceptance(&history, history.child.hash, h(1), h(2), limits).unwrap(), expected);
         }
         history.selected = false;
         assert_eq!(read(&history).unwrap(), None);
@@ -205,6 +244,9 @@ mod tests {
         history.groups[0].accepted_transactions[0].index_within_block = 1;
         assert!(read(&history).is_err());
         history.groups[0].accepted_transactions[0].index_within_block = 0;
+        history.groups[0].accepted_transactions[0].transaction_id = h(8);
+        assert_eq!(read(&history).unwrap_err().kind(), ErrorKind::InvalidData);
+        history.groups[0].accepted_transactions[0].transaction_id = h(2);
         history.groups.push(history.groups[0].clone());
         assert!(read(&history).is_err());
         history.groups[1] = MergesetBlockAcceptanceData {

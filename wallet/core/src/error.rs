@@ -80,6 +80,9 @@ pub enum Error {
     #[error("UTXO observation belongs to a previous wallet RPC or network connection")]
     StaleUtxoObservation,
 
+    #[error("payment history unavailable ({0}) — keep the signed original and input reservations")]
+    PaymentHistoryUnavailable(&'static str),
+
     #[error("UTXO context belongs to another wallet network; clear it explicitly or use that network's context")]
     UtxoContextNetworkMismatch,
 

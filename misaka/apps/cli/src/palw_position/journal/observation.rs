@@ -1,6 +1,8 @@
 //! Reconcile a retained packet without opening a signing or transport path.
 //! In particular neither a spent input nor an RPC error implies acceptance.
 use super::*;
+mod scan;
+mod movement;
 use kaspa_consensus_core::palw_market_observation_v1::{Anchor, OrderCheckpoint, check_order_publication};
 use kaspa_rpc_core::{
     GetPalwAcceptanceReadsRequest, GetPalwAcceptanceReadsResponse as Snapshot, GetVirtualChainFromBlockV2Response as Page,
@@ -32,9 +34,9 @@ async fn snapshot(node: &NodeView, r: &Review) -> Result<Snapshot, CliError> {
     Ok(read)
 }
 
-pub(super) async fn check_before_send(node: &NodeView, r: &Review, order: Order) -> CliResult {
+pub(super) async fn check_before_send(node: &NodeView, r: &Review, order: Order, parent: Hash64) -> CliResult {
     let read = snapshot(node, r).await?;
-    checked_daa(&read, r.parent, order.deadline, Some(r.daa))?;
+    checked_daa(&read, parent, order.deadline, Some(node.virtual_daa))?;
     let mut pending = false;
     for ((point, entry), row) in r.inputs.iter().zip(&read.outpoints) {
         if row.present {
@@ -60,9 +62,9 @@ pub(super) async fn check_before_send(node: &NodeView, r: &Review, order: Order)
         pending = true;
     }
     if pending {
-        refreshed_daa(node, r.parent, order.deadline, Some(r.daa)).await?;
+        refreshed_daa(node, parent, order.deadline, Some(node.virtual_daa)).await?;
     }
-    crate::wallet::ordinary_locks::check(node, Some((r.parent, r.daa)), r.inputs.iter().map(|(point, _)| *point)).await
+    crate::wallet::ordinary_locks::check_node(node, Some((parent, node.virtual_daa)), r.inputs.iter().map(|(point, _)| *point)).await
 }
 
 // The compact and verbose views must agree on every group, including
@@ -91,9 +93,13 @@ fn check_ids(cursor: Hash64, ids: &IdPage, page: &Page) -> CliResult {
 
 #[derive(Default, PartialEq, Debug)]
 struct History {
+    pages: usize,
     seen: std::collections::BTreeSet<Hash64>,
     source_index: Option<u32>,
     review_removed: bool,
+    first_child: Option<Hash64>,
+    acceptance_child: Option<Hash64>,
+    acceptance_ids: Option<Vec<Hash64>>,
     through: Option<Hash64>,
     accepted: Option<(Hash64, Hash64)>,
 }
@@ -114,6 +120,8 @@ impl History {
             if group.chain_block_header.hash != Some(accepting) || accepting == Hash64::default() || !self.seen.insert(accepting) {
                 return Err(error("POSITION acceptance page differs from its header"));
             }
+            self.first_child.get_or_insert(accepting);
+            if self.accepted.is_some() { self.acceptance_child.get_or_insert(accepting); }
             self.through = Some(accepting);
             for row in &group.accepted_transactions {
                 let data = row.verbose_data.as_ref().ok_or_else(|| error("missing accepted transaction details"))?;
@@ -127,46 +135,50 @@ impl History {
                 let origin =
                     data.block_hash.filter(|h| *h != Hash64::default()).ok_or_else(|| error("missing POSITION source block"))?;
                 self.accepted = Some((accepting, origin));
+                if group.accepted_transactions.len() <= movement::MAX_IDS {
+                    self.acceptance_ids = group.accepted_transactions.iter()
+                        .map(|tx| tx.verbose_data.as_ref()?.transaction_id).collect();
+                }
             }
         }
         Ok(())
     }
 }
 
-async fn history(node: &NodeView, r: &Review, stamp: &Stamp, tip: Hash64, tx: &Transaction) -> Result<History, CliError> {
-    let mut result = History::default();
-    let mut cursor = r.parent;
-    // Bound the observation effort. A partial page sequence is never proof of absence.
-    for _ in 0..16 {
-        if cursor == tip {
-            break;
-        }
-        let (ids, page) = tokio::try_join!(
-            node.client.get_virtual_chain_from_block(cursor, true, Some(0)),
-            node.client.get_virtual_chain_from_block_v2(cursor, Some(RpcDataVerbosityLevel::Low), Some(0)),
-        ).map_err(rpc_failure)?;
-        check_ids(cursor, &ids, &page)?;
-        if cursor == r.parent && ids.removed_chain_block_hashes.is_empty() {
-            result.seen.insert(cursor);
-        }
-        result.append(&page, stamp)?;
-        if page.added_chain_block_hashes.is_empty() {
-            if !page.removed_chain_block_hashes.is_empty() {
-                return Err(error("review parent no longer selected; successor history pending"));
-            }
-            break;
-        }
-        let next = result.through.ok_or_else(|| error("missing POSITION acceptance frontier"))?;
-        if next == cursor {
-            return Err(error("non-advancing POSITION acceptance page"));
-        }
-        cursor = next;
+// Recover only the first transport attempt. A former review point must
+// still be selected, and its first child must authenticate the original root.
+pub(super) async fn unsubmitted(
+    node: &NodeView, r: &Review, stamp: &Stamp, session: &kaspa_wrpc_client::client::ReadSession, import: Option<u64>,
+) -> Result<Hash64, CliError> {
+    let tip = sink(node).await?;
+    let (history, current) = scan::walk(node, r.parent, stamp, tip, session, import).await?;
+    if history.review_removed || history.accepted.is_some() || r.root.is_none() {
+        return Err(error("POSITION review removed, root unavailable or original already selected"));
     }
-    if cursor != tip {
-        return Err(error("POSITION acceptance history incomplete; preserve the original packet"));
+    if let Some(child) = history.first_child {
+        let old = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, child)
+            .await.map_err(error)?;
+        if old.parent != r.parent || Some(old.state_root) != r.root {
+            return Err(error("original POSITION parent or state root changed"));
+        }
+    } else if current != r.parent {
+        return Err(error("missing POSITION review successor"));
     }
+    Ok(current)
+}
+
+async fn verify_source(node: &NodeView, result: &mut History, stamp: &Stamp, tx: &Transaction) -> CliResult {
     if let Some((_, origin)) = result.accepted {
         let rpc = node.client.get_block(origin, true).await.map_err(rpc_failure)?;
+        if rpc.verbose_data.as_ref().is_some_and(|v| v.is_header_only) || rpc.transactions.is_empty() {
+            let mut d = kaspa_rpc_core::error::RpcDiagnostic::new(
+                DiagnosticCode::NativeUnavailable, RetryClass::AfterRecovery,
+                "Missing POSITION source body. Retry with retained or archival history without re-signing.".into(),
+            );
+            d.parent = result.through;
+            d.sources.push(origin.to_string());
+            return Err(rpc_failure(kaspa_rpc_core::RpcError::Diagnostic(Box::new(d))));
+        }
         if rpc.header.hash != origin {
             return Err(error("POSITION source RPC header identifier changed"));
         }
@@ -183,7 +195,7 @@ async fn history(node: &NodeView, r: &Review, stamp: &Stamp, tip: Hash64, tx: &T
         }
         result.source_index = Some(u32::try_from(index).map_err(error)?);
     }
-    Ok(result)
+    Ok(())
 }
 
 fn compare_acceptance(
@@ -226,6 +238,86 @@ async fn pool_status(node: &NodeView, stamp: &Stamp, tx: &Transaction) -> Result
     Ok("same-signed-packet")
 }
 
+/// Service carriers use the same bounded history, witness check and durable
+/// comparison as POSITION. No market effects are inferred for these packets.
+pub(crate) async fn service_acceptance(
+    node: &NodeView, dir: &Path, operation: Hash64, binding: Hash64, parent: Hash64, tx: &Transaction,
+    mut report: Value, remember: bool, unchanged: impl Fn() -> CliResult,
+) -> CliResult {
+    let stamp = Stamp { operation, review:binding, txid:tx.id(), signed_hash:hash(tx) };
+    let cursor = remember.then(||comparison::Comparison::open(dir,node,&stamp)).transpose()?;
+    let prior = cursor.as_ref().and_then(comparison::Comparison::previous_acceptance);
+    let session = node.client.read_session();
+    let start = sink(node).await?;
+    let epoch = misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)?;
+    let (mut history,tip) = scan::walk(node,parent,&stamp,start,&session,epoch).await?;
+    verify_source(node,&mut history,&stamp,tx).await?;
+    let selected = match (history.accepted, history.source_index) {
+        (Some((accepting,source)),Some(source_index)) => Some(Acceptance { accepting,source,source_index }),
+        (None,None) => None,
+        _ => return Err(error("incomplete service acceptance")),
+    };
+    if report.get("policyObservation").is_some() && (report["policyObservation"]["tip"] != json!(tip)
+        || report["policyObservation"]["importEpoch"] != json!(epoch.map(|v|v.to_string()))) {
+        return Err(error("account snapshot changed during receipt read"));
+    }
+    if report["kind"] == "service-packet-receipt" && let Some(found) = selected {
+        crate::paid_submission::manual_job::purpose(node,tx,parent,found.accepting,history.acceptance_child,operation,&mut report).await?;
+    }
+    let pool = pool_status(node,&stamp,tx).await?;
+    // Presence is an observation of this ledger cut. Absence alone does
+    // not identify the spender, authorize a replacement or prove acceptance.
+    let outpoints: Vec<_> = tx.inputs.iter().map(|i|format!("{}:{}",i.previous_outpoint.transaction_id,i.previous_outpoint.index)).collect();
+    let request = GetPalwAcceptanceReadsRequest { outpoints:outpoints.clone(),reserve_blocks:vec![] };
+    let inspect = |read:Snapshot| -> Result<Value,CliError> {
+        if !read.available { return Ok(Value::Null); }
+        if read.sink != tip.to_string() || read.outpoints.len()!=outpoints.len() || !read.reserve_balances.is_empty()
+            || read.outpoints.iter().zip(&outpoints).any(|(row,point)| &row.outpoint!=point) {
+            return Err(error("input observation differs from selected receipt"));
+        }
+        Ok(json!({"virtualDaa":read.virtual_daa.to_string(),"outpoints":read.outpoints.iter().map(|row|
+            json!({"point":row.outpoint,"present":row.present})).collect::<Vec<_>>()}))
+    };
+    let inputs = inspect(node.client.get_palw_acceptance_reads(request.clone()).await.map_err(rpc_failure)?)?;
+    let path = match prior.flatten() {
+        Some(old) if Some(old) != selected => scan::withdrawal(node,old.accepting,tip).await,
+        _ => None,
+    };
+    let change = compare_acceptance(prior,selected,path.as_ref(),tip)?;
+    let header = node.client.get_block(tip,false).await.map_err(rpc_failure)?.header;
+    let verified = kaspa_consensus_core::header::Header::try_from(&header).map_err(rpc_failure)?;
+    if inputs != inspect(node.client.get_palw_acceptance_reads(request).await.map_err(rpc_failure)?)?
+        || header.hash != tip || kaspa_consensus_core::hashing::header::hash(&verified) != tip
+        || misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != epoch
+        || sink(node).await? != tip || !node.client.same_read_session(&session)
+    {
+        return Err(error("service receipt publication changed; repeat the original read"));
+    }
+    report["inputObservation"] = inputs;
+    report["transaction"] = json!(stamp.txid);
+    report["signedHash"] = json!(stamp.signed_hash);
+    report["mempool"] = json!(pool);
+    report["selectedAcceptance"] = json!(selected);
+    report["acceptanceComparison"] = json!({"previous":prior.flatten(),"status":change});
+    report["observed"] = json!({"tip":tip,"headerCommitment":header.palw_state_root,
+        "importEpoch":epoch.map(|v|v.to_string()),"originalParentRemoved":history.review_removed});
+    let next = (change != "historyUnavailable" && header.palw_state_root != Hash64::default())
+        .then_some(comparison::Update::Movement((tip,header.palw_state_root)));
+    let deliver = || {
+        use std::io::Write;
+        unchanged()?;
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{report}").and_then(|_| out.flush()).map_err(error)
+    };
+    if let Some(cursor) = cursor {
+        cursor.commit(next,selected,deliver)
+    } else {
+        let guard = File::open(dir).map_err(error)?;
+        guard.try_lock().map_err(|_| error("dispatch busy during receipt publication"))?;
+        deliver()
+    }
+}
+
 pub(super) async fn observe(
     node: &NodeView,
     r: &Review,
@@ -236,7 +328,7 @@ pub(super) async fn observe(
     previous: Option<Anchor>,
     saved: Option<&OrderCheckpoint>,
     prior: Option<Option<Acceptance>>,
-) -> Result<(Value, Option<OrderCheckpoint>, Option<Acceptance>), CliError> {
+) -> Result<(Value, Option<comparison::Update>, Option<Acceptance>), CliError> {
     let (order_id, replaced_id) = match order.side {
         Side::Limit { .. } => (Some(stamp.txid), None),
         Side::Replace { target, .. } => (Some(stamp.txid), Some(target)),
@@ -246,21 +338,41 @@ pub(super) async fn observe(
     // Discard the complete pass on a moving publication. No history row,
     // previous comparison, or input sample is carried across attempts.
     for pass in 0..2 {
-        let (first, selected) = tokio::try_join!(snapshot(node, r), sink(node))?;
-        let tip = first.sink.parse::<Hash64>().map_err(error)?;
-        if tip == Hash64::default() { return Err(error("invalid POSITION receipt tip")); }
-        if selected != tip { continue; }
+        let session = node.client.read_session();
+        let (start_tip, import) = tokio::try_join!(sink(node), publication_epoch(node))?;
+        if start_tip == Hash64::default() { return Err(error("invalid POSITION receipt tip")); }
+        let scan = scan::walk(node, r.parent, stamp, start_tip, &session, import).await;
+        let (mut h, tip) = match scan {
+            Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
+                d.parent == Some(start_tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
+            Err(mut e) => {
+                e.msg.push_str(". POSITION history unverified. Retry with retained or archival history. Do not re-sign.");
+                return Err(e);
+            }
+            Ok(result) => result,
+        };
+        // Only sample mutable UTXOs, pool, and order publication after
+        // walking the historical prefix, against its actual end point.
+        verify_source(node, &mut h, stamp, tx).await?;
+        let first = snapshot(node, r).await?;
+        if first.sink.parse::<Hash64>().map_err(error)? != tip { continue; }
         let reads = tokio::try_join!(
             pool_status(node, stamp, tx),
-            history(node, r, stamp, tip, tx),
             order_result(node, tip, order_id, previous),
             order_result(node, tip, replaced_id, previous),
         );
-        let (pool, h, settlement, replaced) = match reads {
+        let (pool, settlement, replaced) = match reads {
             Err(e) if pass == 0 && e.diagnostic.as_ref().is_some_and(|d|
                 d.parent == Some(tip) && d.code == DiagnosticCode::Conflict && d.retry == RetryClass::Replan) => continue,
             other => other?,
         };
+        let mut movement = misaka_palw_sdk::moe3_position::movement::read_movement(&node.client, tip, r.payer, order)
+            .await.map_err(rpc_failure)?;
+        if let Some((_, accounts)) = &mut movement {
+            let effect = movement::effect(node, r, order, tx, &h).await?;
+            accounts["effectConfirmed"] = effect["confirmed"].clone();
+            accounts["effectObservation"] = effect;
+        }
         let acceptance = match (h.accepted, h.source_index) {
             (Some((accepting, source)), Some(source_index)) => Some(Acceptance { accepting, source, source_index }),
             (None, None) => None,
@@ -268,11 +380,15 @@ pub(super) async fn observe(
         };
         let path = match prior.flatten() {
             Some(old) if Some(old) != acceptance => {
-                node.client.get_virtual_chain_from_block(old.accepting, false, Some(0)).await.ok()
+                scan::withdrawal(node, old.accepting, tip).await
             }
             _ => None,
         };
-        if snapshot(node, r).await? != first || sink(node).await? != tip { continue; }
+        if publication_epoch(node).await? != import || snapshot(node, r).await? != first || sink(node).await? != tip
+            || !node.client.same_read_session(&session)
+        {
+            continue;
+        }
         if let (Some(current), Some(old)) = (&settlement, &replaced)
             && let Err(why) = check_order_publication(current, old)
         {
@@ -281,16 +397,28 @@ pub(super) async fn observe(
             d.parent = Some(tip);
             return Err(rpc_failure(kaspa_rpc_core::RpcError::Diagnostic(Box::new(d))));
         }
+        if stage == "signed-not-dispatched" && (acceptance.is_some() || pool == "same-signed-packet") {
+            return Err(error("POSITION grant contradicts publication of the original packet. Preserve all records."));
+        }
+        if let (Some((block, root)), Some((current, _))) = (previous, &movement)
+            && block == tip && root != *current
+        {
+            return Err(error("POSITION account root changed at the same selected block"));
+        }
         let remaining = first.outpoints.iter().filter(|row| row.present).count();
         if remaining > 0 && h.accepted.is_some() {
             return Err(error("accepted POSITION packet still has an unspent original input"));
         }
         let change = compare_acceptance(prior, acceptance, path.as_ref(), tip)?;
+        if let Some((_, accounts)) = &mut movement && matches!(change, "historyUnavailable" | "removed") {
+            accounts["effectConfirmed"] = Value::Null;
+            accounts["effectObservation"] = json!({"status":change,"confirmed":null});
+        }
         let next = match (order_id, settlement.as_ref()) {
             (Some(id), Some(doc)) => misaka_palw_sdk::moe3_settlement::next_order_checkpoint(
                 &node.params, tip, previous, saved, id, doc, replaced_id.zip(replaced.as_ref()),
-            ).map_err(error)?,
-            (None, None) => None,
+            ).map_err(error)?.map(comparison::Update::Order),
+            (None, None) => movement.as_ref().map(|(root, _)| comparison::Update::Movement((tip, *root))),
             _ => return Err(error("missing POSITION settlement result")),
         };
         let next = next.filter(|_| change != "historyUnavailable");
@@ -300,9 +428,13 @@ pub(super) async fn observe(
             "observed":{"tip":tip,"virtualDaa":first.virtual_daa,"deadline":order.deadline,
                 "withinOriginalWindow":palw_model_sell_window_v1(first.virtual_daa,order.deadline)==PalwModelSellWindowV1::Live,
                 "inputsPresent":remaining,"inputCount":r.inputs.len()},
+            "history":{"start":r.parent,"through":tip,"pages":h.pages,"complete":true},
             "selectedAcceptance":acceptance,
             "acceptanceComparison":{"previous":prior.flatten(),"status":change},
             "settlementOrder":order_id,"settlement":settlement,"readOnly":true,"resendAuthorized":false});
+        if let Some((_, accounts)) = movement {
+            result["movement"] = accounts;
+        }
         if let Some(old) = replaced {
             result["replacedOrder"] = json!(replaced_id);
             result["replacedSettlement"] = old;
@@ -318,10 +450,10 @@ mod tests {
     use kaspa_rpc_core::{
         RpcChainBlockAcceptedTransactions, RpcOptionalHeader, RpcOptionalTransaction, RpcOptionalTransactionVerboseData,
     };
-    fn h(n: u64) -> Hash64 {
+    pub(super) fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
     }
-    fn page(accepting: u64, signed: u64) -> Page {
+    pub(super) fn page(accepting: u64, signed: u64) -> Page {
         let tx = RpcOptionalTransaction {
             version: None,
             inputs: vec![],
@@ -349,9 +481,22 @@ mod tests {
             .into(),
         }
     }
-    fn stamp() -> Stamp {
+    pub(super) fn stamp() -> Stamp {
         Stamp { operation: h(1), review: h(2), txid: h(3), signed_hash: h(4) }
     }
+    #[test]
+    fn purpose_uses_first_child_after_acceptance_across_pages() {
+        let mut history = History::default();
+        history.append(&page(10,4),&stamp()).unwrap();
+        assert_eq!(history.acceptance_child,None);
+        for block in [11,12] {
+            let mut next = page(block,4);
+            std::sync::Arc::make_mut(&mut next.chain_block_accepted_transactions)[0].accepted_transactions.clear();
+            history.append(&next,&stamp()).unwrap();
+        }
+        assert_eq!(history.acceptance_child,Some(h(11)));
+    }
+
     #[test]
     fn compact_and_verbose_paths_must_match_before_a_receipt_can_advance() {
         let page = page(10, 4);

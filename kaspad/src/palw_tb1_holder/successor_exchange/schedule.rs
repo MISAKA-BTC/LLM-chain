@@ -2,6 +2,7 @@
 //! The normal custody listener also serves this purpose's encrypted dealer
 //! exchanges and already authorized public freeze votes / release rows.
 mod turns;
+mod votes;
 mod window;
 
 use crate::palw_tb1_holder::vss_exchange::Guarded;
@@ -212,32 +213,6 @@ impl Seat {
             }
         }
         Ok(())
-    }
-
-    // Pin the witnesses for a funded outpoint. Re-read and authenticate that
-    // same quorum after restart even if additional honest seats have since joined.
-    fn rows(&self, dir: &Path, token: Hash64) -> io::Result<[Option<Vec<u8>>; 4]> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join(format!("quorum-{token}")))
-        {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(self.responses.clone()),
-            Err(e) => return Err(e),
-        };
-        let cap = 4 * (self.max_row + 5);
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > cap as u64 {
-            return Err(io::Error::other("invalid retained SCHEDULE quorum length"));
-        }
-        let mut bytes = Vec::new();
-        file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > cap {
-            return Err(io::Error::other("oversized retained SCHEDULE quorum"));
-        }
-        borsh::from_slice(&bytes)
     }
 
     // Rewinding before the freeze invalidates the previous in-memory
@@ -590,7 +565,7 @@ impl Worker {
                     &keys, freeze_id, sender, packet,
                 )
             });
-            let rows = seat.rows(&dir, freeze_id)?;
+            let rows = votes::freeze_rows(&dir, freeze_id, local, &keys, &seat.responses)?;
             if let Some(payload) = release::collect_schedule_votes(
                 native,
                 tip,
@@ -683,7 +658,7 @@ impl Worker {
                     retain_once(root, &format!("schedule-conflict-{}-{sender}.packet", plan.assignment()), &evidence)?;
                 }
             }
-            let rows = seat.rows(&dir, token)?;
+            let rows = votes::quorum(&dir, token, seat.max_row)?.unwrap_or_else(|| seat.responses.clone());
             if rows.iter().flatten().count() >= 3 {
                 let payload = release::collect_schedule_releases(
                     native,

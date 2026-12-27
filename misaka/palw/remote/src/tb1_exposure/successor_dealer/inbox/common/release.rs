@@ -105,14 +105,27 @@ pub fn sign_schedule_release(
     current()?;
     short_vote::reserve(root, schedule_vote_lock(round), id.as_byte_slice())?;
     let digest = Sha3_512::digest(&packet);
-    short_vote::reserve(root, schedule_exposure_lock(round), &digest)?;
+    // The holder already persists released-{freeze}-{seat}. Recover
+    // that exact authenticated packet under the independent exposure lock.
+    let lock = schedule_exposure_lock(round);
+    let name = format!("released-{id}-{seat}");
+    let saved = crate::tb1_exposure::minimal_review_vote::optional_file(&root.join(&name), packet.len() + 4627)?;
+    let fresh = short_vote::check_reservation(root, lock, &digest, saved.is_none())?;
     current()?;
-    let signature = ml_dsa_87::sign(&key.signing_key, &packet, signatures::RELEASE_CONTEXT, [0; 32])
-        .map_err(|_| invalid("SCHEDULE release signing failed"))?;
+    let signature = match saved {
+        Some(row) => {
+            let raw = row.strip_prefix(packet.as_slice()).ok_or_else(|| invalid("different SCHEDULE release statement"))?;
+            ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("invalid SCHEDULE release extent"))?)
+        }
+        None if fresh => ml_dsa_87::sign(&key.signing_key, &packet, signatures::RELEASE_CONTEXT, [0; 32])
+            .map_err(|_| invalid("SCHEDULE release signing failed"))?,
+        None => return Err(invalid("SigningStateUncertain: missing signed SCHEDULE release")),
+    };
     ml_dsa_87::verify(&key.verification_key, &packet, signatures::RELEASE_CONTEXT, &signature)
         .map_err(|_| invalid("SCHEDULE release signature mismatch"))?;
-    current()?;
     packet.extend_from_slice(signature.as_slice());
+    retain_once(root, &name, &packet)?;
+    current()?;
     Ok(packet)
 }
 

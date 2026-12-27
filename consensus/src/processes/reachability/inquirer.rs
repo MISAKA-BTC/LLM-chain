@@ -235,34 +235,52 @@ fn binary_search_descendant(
     ordered_hashes: &[BlockHash],
     descendant: BlockHash,
 ) -> Result<SearchOutput> {
+    let target = store.get_interval(descendant)?;
+    search_intervals(ordered_hashes, target, |hash| store.get_interval(hash))
+}
+
+// A fallible lower bound keeps a failed lookup distinct from an insertion
+// point. Both the selected-child reader and the future-covering-set writer
+// use this result. Retain only the latest possible enclosing interval.
+fn search_intervals(
+    ordered_hashes: &[BlockHash],
+    target: Interval,
+    mut read: impl FnMut(BlockHash) -> std::result::Result<Interval, StoreError>,
+) -> Result<SearchOutput> {
     if cfg!(debug_assertions) {
-        // This is a linearly expensive assertion, keep it debug only
-        assert_hashes_ordered(store, ordered_hashes);
+        let mut previous = None;
+        for &hash in ordered_hashes {
+            let interval = read(hash)?;
+            if previous.is_some_and(|end| end >= interval.start) {
+                return Err(ReachabilityError::DataInconsistency);
+            }
+            previous = Some(interval.end);
+        }
     }
 
-    // `Interval::end` represents the unique number allocated to this block
-    let point = store.get_interval(descendant)?.end;
-
-    // We use an `unwrap` here since otherwise we need to implement `binary_search`
-    // ourselves, which is not worth the effort given that this would be an unrecoverable
-    // error anyhow
-    match ordered_hashes.binary_search_by_key(&point, |c| store.get_interval(*c).unwrap().start) {
-        Ok(i) => Ok(SearchOutput::Found(ordered_hashes[i], i)),
-        Err(i) => {
-            // `i` is where `point` was expected (i.e., point < ordered_hashes[i].interval.start),
-            // so we expect `ordered_hashes[i - 1].interval` to be the only candidate to contain `point`
-            if i > 0 && is_chain_ancestor_of(store, ordered_hashes[i - 1], descendant)? {
-                Ok(SearchOutput::Found(ordered_hashes[i - 1], i - 1))
-            } else {
-                Ok(SearchOutput::NotFound(i))
+    // Interval::end is the unique number assigned to the descendant.
+    let mut left = 0;
+    let mut right = ordered_hashes.len();
+    let mut candidate = None;
+    while left < right {
+        let mid = left + (right - left) / 2;
+        let hash = ordered_hashes[mid];
+        let interval = read(hash)?;
+        match interval.start.cmp(&target.end) {
+            std::cmp::Ordering::Equal => return Ok(SearchOutput::Found(hash, mid)),
+            std::cmp::Ordering::Greater => right = mid,
+            std::cmp::Ordering::Less => {
+                left = mid + 1;
+                candidate = Some((hash, mid, interval));
             }
         }
     }
-}
-
-fn assert_hashes_ordered(store: &(impl ReachabilityStoreReader + ?Sized), ordered_hashes: &[BlockHash]) {
-    let intervals: Vec<Interval> = ordered_hashes.iter().cloned().map(|c| store.get_interval(c).unwrap()).collect();
-    debug_assert!(intervals.as_slice().windows(2).all(|w| w[0].end < w[1].start))
+    if let Some((hash, index, interval)) = candidate
+        && interval.contains(target)
+    {
+        return Ok(SearchOutput::Found(hash, index));
+    }
+    Ok(SearchOutput::NotFound(left))
 }
 
 #[cfg(test)]
@@ -285,6 +303,40 @@ mod tests {
     use rand::seq::IteratorRandom;
     use rocksdb::WriteBatch;
     use std::{iter::once, ops::Deref};
+
+    #[test]
+    fn reachability_search_propagates_failed_intervals_instead_of_fabricating_an_insertion() {
+        let hashes = [BlockHash::from_u64_word(1), BlockHash::from_u64_word(2)];
+        let held = search_intervals(&hashes, Interval::new(5, 5), |hash| {
+            if hash == hashes[0] { Ok(Interval::new(1, 2)) } else { Err(StoreError::LocalResourceUnavailable("interval read".into())) }
+        });
+        assert!(matches!(held, Err(ReachabilityError::StoreError(StoreError::LocalResourceUnavailable(_)))));
+        let broken = search_intervals(&hashes, Interval::new(5, 5), |_| Err(StoreError::DataInconsistency("interval".into())));
+        assert!(matches!(broken, Err(ReachabilityError::StoreError(StoreError::DataInconsistency(_)))));
+        let mut store = MemoryReachabilityStore::new();
+        init(&mut store).unwrap();
+        assert!(matches!(
+            binary_search_descendant(&store, &hashes, ORIGIN),
+            Err(ReachabilityError::StoreError(StoreError::KeyNotFound(_)))
+        ));
+    }
+
+    #[test]
+    fn reachability_search_preserves_endpoint_gaps_and_contained_descendants() {
+        let hashes = [BlockHash::from_u64_word(1), BlockHash::from_u64_word(2), BlockHash::from_u64_word(3)];
+        let intervals = [Interval::new(2, 5), Interval::new(8, 8), Interval::new(11, 16)];
+        let search = |target| {
+            search_intervals(&hashes, target, |id| Ok(intervals[hashes.iter().position(|&hash| hash == id).unwrap()])).unwrap()
+        };
+        for (index, interval) in intervals.into_iter().enumerate() {
+            assert!(matches!(search(interval), SearchOutput::Found(hash, pos) if hash == hashes[index] && pos == index));
+        }
+        assert!(matches!(search(Interval::new(12, 13)), SearchOutput::Found(hash, 2) if hash == hashes[2]));
+        for (index, point) in [1, 6, 9, 17].into_iter().enumerate() {
+            assert!(matches!(search(Interval::new(point, point)), SearchOutput::NotFound(pos) if pos == index));
+        }
+        assert!(matches!(search_intervals(&[], Interval::new(3, 4), |_| panic!("empty range")), Ok(SearchOutput::NotFound(0))));
+    }
 
     #[test]
     fn test_add_tree_blocks() {

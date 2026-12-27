@@ -1,0 +1,260 @@
+//! RFC-0001. Read a selected account against an independently pinned owner
+//! and schedule. This observation alone never authorizes a signature.
+use super::UtxoContext;
+use crate::{error::Error, result::Result, utxo::payments::observation_guard};
+use kaspa_consensus_core::{
+    Hash, Hash64, config::params::Params, evm::EvmU256, header::Header, network::NetworkId,
+    palw_attempt_v2::palw_network_domain_v2_for,
+    pq_accounts::{FalconSchedule, internal_address, wallet::{NATIVE_VIEW, Reader, Snapshot, VIEW}},
+};
+use kaspa_rpc_core::{GetPalwFenceScheduleRequest, GetPalwFenceScheduleResponse, GetPalwNodeStatusResponse};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Contract {
+    view: String,
+    network: NetworkId,
+    genesis: Hash64,
+    consensus_params_id: Hash,
+    consensus_schedule_id: Hash,
+    owner: Hash64,
+    activation_daa: String,
+    legacy_reserved: bool,
+    falcon: Option<Boundary>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Boundary {
+    register_from: String,
+    spend_from: String,
+    generation: String,
+    suite: u32,
+}
+
+fn bad() -> Error {
+    Error::custom("invalid or unapproved PQ account read contract")
+}
+
+fn number(raw: &str) -> Result<u64> {
+    raw.parse::<u64>().ok().filter(|n| n.to_string() == raw).ok_or_else(bad)
+}
+
+impl Contract {
+    fn domain(&self) -> Hash64 {
+        palw_network_domain_v2_for(self.network.to_string().as_bytes(), Some(self.genesis))
+    }
+
+    fn check(&self, network: NetworkId, owner: Hash64) -> Result<Option<FalconSchedule>> {
+        let activation = number(&self.activation_daa)?;
+        if self.network != network || self.genesis == Hash64::default()
+            || self.consensus_params_id == Hash::default() || self.consensus_schedule_id == Hash::default()
+            || self.owner != owner || owner == Hash64::default() || activation == u64::MAX
+        {
+            return Err(bad());
+        }
+        match (Reader::from_view(&self.view), &self.falcon) {
+            (Some(Reader::Native), None) => Ok(None),
+            (Some(Reader::Falcon), Some(boundary)) => {
+                let schedule = FalconSchedule {
+                    genesis: self.genesis, suite: boundary.suite, generation: number(&boundary.generation)?,
+                    register_from: number(&boundary.register_from)?, spend_from: number(&boundary.spend_from)?,
+                };
+                if !schedule.valid(activation) {
+                    return Err(bad());
+                }
+                Ok(Some(schedule))
+            }
+            _ => Err(bad()),
+        }
+    }
+
+    fn check_status(&self, status: &GetPalwNodeStatusResponse) -> Result<()> {
+        if status.genesis_hash != self.genesis.to_string()
+            || status.consensus_params_id != self.consensus_params_id.to_string()
+            || status.consensus_schedule_id != self.consensus_schedule_id.to_string()
+            || !status.import_session_available || !status.pruning_import_stable || !status.import_session_point.is_empty()
+            || !matches!(status.import_session_phase.as_str(), "idle" | "legacy-stable")
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+
+    fn inspect(&self, tip: Hash64, daa: u64, reply: &GetPalwFenceScheduleResponse) -> Result<Value> {
+        let boundary = self.check(self.network, self.owner)?;
+        if !reply.available || !reply.found || reply.now_daa != daa || daa < number(&self.activation_daa)? {
+            return Err(Error::custom("PQ authority unavailable at selected block"));
+        }
+        // Parse directly in Rust so generations, amounts and nonces never
+        // cross a JavaScript number. Absent fields are not explicit nulls.
+        let row = Snapshot::from_rpc(&reply.view_json).map_err(Error::custom)?;
+        if (row.selected, row.daa, row.network, row.owner) != (tip, daa, self.domain(), self.owner)
+            || row.address.as_bytes() != internal_address(row.network, row.owner)
+            || (!row.evm_exists && (row.balance != EvmU256::ZERO || row.nonce != 0))
+            || row.account.is_some_and(|account| account.key_commitment == Hash64::default()
+                || account.falcon.is_some_and(|(_, key)| key == Hash64::default() || account.dual_required
+                    || boundary.is_none_or(|s| daa < s.register_from)))
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(json!({
+            "view": self.view, "network": self.network.to_string(), "genesis": self.genesis, "selected": tip,
+            "owner": row.owner, "address": row.address, "daa": daa.to_string(), "activationDaa": self.activation_daa,
+            "normalActive": row.normal_active, "registered": row.account.is_some(),
+            "generation": row.account.map(|a| a.generation.to_string()),
+            "keyCommitment": row.account.map(|a| a.key_commitment), "dualRequired": row.account.map(|a| a.dual_required),
+            "falconSchedule": self.falcon,
+            "falconRegisterBoundaryReached": boundary.map(|s| daa >= s.register_from),
+            "falconSpendBoundaryReached": boundary.map(|s| daa >= s.spend_from),
+            "falconBinding": row.account.and_then(|a| a.falcon).map(|(generation, key)| json!({
+                "generation": generation.to_string(), "keyDigest": key
+            })),
+            "evmExists": row.evm_exists, "balanceWeiHex": row.balance.to_string(), "nonce": row.nonce.to_string(),
+            "depositLocked": row.deposit_locked, "positionOrSettlement": row.position_or_settlement,
+            "legacyReservedByProfile": self.legacy_reserved, "migrationComplete": null,
+            "recoveryEligible": null, "recoveryAccepted": null, "spendingAuthorized": false,
+        }))
+    }
+}
+
+impl UtxoContext {
+    /// Export the read profile for one owner from the application's approved
+    /// configuration. Never take this JSON from the node being queried.
+    pub fn pq_account_read_contract(params: &Params, reader: Reader, owner: Hash64) -> Result<String> {
+        let launch = reader.launch(params).ok_or_else(bad)?;
+        let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let contract = Contract {
+            view: match reader { Reader::Falcon => VIEW, Reader::Native => NATIVE_VIEW }.into(),
+            network: params.net, genesis: params.genesis.hash,
+            consensus_params_id: params.consensus_params_id(), consensus_schedule_id: params.consensus_schedule_id(),
+            owner, activation_daa: launch.activation_daa.to_string(),
+            legacy_reserved: launch.legacy_reserved.binary_search(&internal_address(domain, owner)).is_ok(),
+            falcon: launch.falcon.map(|s| Boundary {
+                register_from: s.register_from.to_string(), spend_from: s.spend_from.to_string(),
+                generation: s.generation.to_string(), suite: s.suite,
+            }),
+        };
+        contract.check(params.net, owner)?;
+        serde_json::to_string(&contract).map_err(|_| bad())
+    }
+
+    /// Read-only. Re-read the whole snapshot on reconnect or branch change.
+    pub async fn observe_pq_account(&self, trusted_contract: &str, owner: &str) -> Result<String> {
+        if trusted_contract.len() > 4096 || owner.len() != 128 {
+            return Err(bad());
+        }
+        let owner = owner.parse::<Hash64>().map_err(|_| bad())?;
+        let contract: Contract = serde_json::from_str(trusted_contract).map_err(|_| bad())?;
+        let processor = self.processor();
+        let generation = processor.utxo_observation_generation();
+        let network = processor.network_id()?;
+        contract.check(network, owner)?;
+        let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
+        let current = observation_guard(&rpc, &format!("wallet/pq/{owner}"))?;
+        let ready = || {
+            current()?;
+            if !self.network_matches_processor() || !processor.is_running() || !processor.is_synced()
+                || processor.utxo_observation_generation() != generation || processor.network_id()? != network
+                || !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, &rpc))
+            {
+                return Err(Error::StaleUtxoObservation);
+            }
+            Ok(())
+        };
+        ready()?;
+        let before = rpc.get_palw_node_status().await?;
+        contract.check_status(&before)?;
+        let info = rpc.get_server_info().await?;
+        if info.network_id != network || !info.is_synced {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let tip = rpc.get_sink().await?.sink;
+        let raw = rpc.get_block(tip, false).await?.header;
+        let header = Header::try_from(&raw)?;
+        if tip == Hash64::default() || raw.hash != tip || header.hash != tip {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let request = GetPalwFenceScheduleRequest { view: contract.view.clone(), key: format!("{tip}:{owner}") };
+        if header.daa_score < number(&contract.activation_daa)? {
+            return Err(Error::custom("PQ account contract not yet active at selected block"));
+        }
+        let first = rpc.get_palw_fence_schedule(request.clone()).await?;
+        let mut result = contract.inspect(tip, header.daa_score, &first)?;
+        let second = rpc.get_palw_fence_schedule(request).await?;
+        let after = rpc.get_palw_node_status().await?;
+        contract.check_status(&after)?;
+        let server = rpc.get_server_info().await?;
+        if contract.inspect(tip, header.daa_score, &second)? != result || !server.is_synced || server.network_id != network
+            || rpc.get_sink().await?.sink != tip
+        {
+            return Err(Error::StaleUtxoObservation);
+        }
+        result["importEpoch"] = json!(after.import_session_epoch.to_string());
+        result["headerPalwStateRoot"] = json!(header.palw_state_root);
+        result["headerEvmCommitmentRoot"] = json!(header.evm_commitment_root);
+        crate::misaka_preflight::check_read_bracket_v1(&Ok(before), &Ok(after)).map_err(|_| Error::StaleUtxoObservation)?;
+        ready()?;
+        Ok(result.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{evm::EvmAddress, network::NetworkType, pq_accounts::wallet::Authority};
+
+    #[test]
+    fn authority_keeps_full_generation_freeze_and_unknown_migration_across_reorg() -> Result<()> {
+        let h = Hash64::from_u64_word;
+        let contract = Contract {
+            view: VIEW.into(), network: NetworkId::new(NetworkType::Mainnet), genesis: h(1),
+            consensus_params_id: Hash::from(2u64), consensus_schedule_id: Hash::from(3u64), owner: h(4),
+            activation_daa: "100".into(), legacy_reserved: true,
+            falcon: Some(Boundary { register_from: "101".into(), spend_from: "102".into(), generation: "1".into(), suite: 1 }),
+        };
+        let mut row = Snapshot {
+            selected: h(5), daa: 101, network: contract.domain(), owner: h(4),
+            address: EvmAddress::from_bytes(internal_address(contract.domain(), h(4))), normal_active: true,
+            account: Some(Authority {
+                generation: 9_007_199_254_740_993, key_commitment: h(6), dual_required: false, falcon: Some((2, h(7))),
+            }),
+            evm_exists: true, balance: EvmU256::from_be_bytes([0xff; 32]), nonce: u64::MAX,
+            deposit_locked: false, position_or_settlement: true,
+        };
+        let reply = |row: &Snapshot| GetPalwFenceScheduleResponse {
+            available: true, found: true, now_daa: row.daa, view_json: serde_json::to_string(row).unwrap(),
+        };
+        let active = contract.inspect(h(5), 101, &reply(&row))?;
+        assert_eq!(active["generation"], "9007199254740993");
+        assert_eq!(active["nonce"], u64::MAX.to_string());
+        assert_eq!(active["balanceWeiHex"], "ff".repeat(32));
+        assert_eq!(active["falconRegisterBoundaryReached"], true);
+        assert_eq!(active["falconSpendBoundaryReached"], false);
+        assert!(contract.check(contract.network, h(9)).is_err());
+        assert!(contract.inspect(h(5), 100, &reply(&row)).is_err());
+        row.daa = 100;
+        assert!(contract.inspect(h(5), 100, &reply(&row)).is_err());
+        row.daa = 102;
+        row.normal_active = false;
+        let frozen = contract.inspect(h(5), 102, &reply(&row))?;
+        assert_eq!(frozen["normalActive"], false);
+        assert_eq!(frozen["falconSpendBoundaryReached"], true);
+        assert_eq!(frozen["spendingAuthorized"], false);
+        assert_eq!(frozen["legacyReservedByProfile"], true);
+        assert!(frozen["migrationComplete"].is_null() && frozen["recoveryAccepted"].is_null());
+        assert!(contract.inspect(h(8), 102, &reply(&row)).is_err());
+        row.account = None;
+        row.selected = h(8);
+        assert_eq!(contract.inspect(h(8), 102, &reply(&row))?["registered"], false);
+        let mut missing = reply(&row);
+        let mut json = serde_json::to_value(&row).unwrap();
+        json.as_object_mut().unwrap().remove("account");
+        missing.view_json = json.to_string();
+        assert!(contract.inspect(h(8), 102, &missing).is_err());
+        Ok(())
+    }
+}

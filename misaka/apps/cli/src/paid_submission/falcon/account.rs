@@ -13,6 +13,7 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 use misaka_pq_auth::account::COMMAND_MAGIC;
+use kaspa_pq_validator_core::palw_carrier::{CarrierFeeQuote, PreparedFeeCarrier};
 use std::path::Path;
 
 #[derive(Debug, clap::Args)]
@@ -41,8 +42,8 @@ impl Packet {
             return Err(error("account carrier requires a matching owner and approved first-launch contract"));
         }
         let body = self.operation.payload(self.owner, &self.payload)?;
-        review.check_command(&body).await?;
-        review.fund(body, &self.funding, &self.out, self.resume, self.submit).await
+        let expected = review.check_command(&body).await?;
+        review.fund(expected, None, body, &self.funding, &self.out, self.resume, self.submit).await
     }
 }
 
@@ -83,6 +84,60 @@ impl Operation {
     }
 }
 
+#[derive(Debug, clap::Args)]
+pub struct Emergency {
+    /// Subject of the account observation. The freeze itself applies to the profile.
+    #[arg(long)]
+    pub(super) owner: Hash64,
+    /// Binary certificate for this exact authenticated parent.
+    #[arg(long, required_unless_present = "recovery", conflicts_with = "recovery")]
+    freeze: Option<PathBuf>,
+    /// Recovery hex from wallet auth assemble.
+    #[arg(long)]
+    recovery: Option<PathBuf>,
+}
+
+impl Emergency {
+    pub(super) async fn inspect(&self, review: &Review<'_>) -> CliResult {
+        if self.owner != review.owner || review.view.parent_daa < review.launch.activation_daa {
+            return Err(error("wrong emergency owner or inactive parent"));
+        }
+        let registry = review.view.state.kernel_route().ok_or_else(|| error("missing emergency registry"))?;
+        let (latest, authorization) = review.inspect().await?;
+        let candidate = match (&self.freeze, &self.recovery) {
+            (Some(path), None) => {
+                let payload = paid_hex64::read(path, 16 + 64 * (1 + 29_792)).map_err(error)?;
+                registry.pq_freeze_certificate(&review.launch, review.view.parent, review.daa, &payload).map_err(error)?;
+                let boundary = u64::from_be_bytes(payload[8..16].try_into().map_err(error)?);
+                json!({"operation":"freeze","scope":"ML-DSA-87","effectiveDaa":boundary.to_string()})
+            }
+            (None, Some(path)) => {
+                const SIZE: usize = 74 + 2 * KEY_PAIR_BYTES + 29_792 + SIGNATURE_PAIR_BYTES;
+                let source = paid_hex64::read(path, 2 * SIZE + 2).map_err(error)?;
+                let text = std::str::from_utf8(&source).map_err(error)?;
+                let body = decode(text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text))?;
+                if body.len() != SIZE || !body.starts_with(COMMAND_MAGIC) || body[8] != 2
+                    || &body[9..73] != self.owner.as_byte_slice() || latest.normal_active
+                    || latest.account != Authority::read_for(registry, self.owner, review.launch.falcon).map_err(error)?
+                {
+                    return Err(error("recovery requires matching frozen authority and detached recovery payload"));
+                }
+                registry.pq_account_command(review.daa, &body, |_| Ok(false)).map_err(error)?;
+                let old = latest.account.ok_or_else(|| error("missing pre-enrolled recovery policy"))?;
+                json!({"operation":"recover","priorGeneration":old.generation.to_string(),"preservesDualPolicy":true})
+            }
+            _ => return Err(error("supply exactly one freeze certificate or recovery payload")),
+        };
+        review.stable().await?;
+        println!("{}", json!({
+            "candidate":candidate,"owner":self.owner,"selected":review.pinned,"authenticatedParent":review.view.parent,
+            "stateRoot":review.view.state_root,"authorization":authorization,"detachedPacketVerified":true,
+            "submitted":false,"recoveryActivation":null,"transportAuthorized":false
+        }));
+        Ok(())
+    }
+}
+
 pub(super) async fn selected(
     node: &wallet::NodeView,
     pinned: Hash64,
@@ -105,7 +160,33 @@ pub(super) async fn selected(
     Ok(snapshot)
 }
 
+pub(super) struct Window {
+    pub(super) session: kaspa_wrpc_client::client::ReadSession,
+    pub(super) epoch: Option<u64>,
+}
+
+impl Window {
+    pub(super) async fn start(node: &wallet::NodeView) -> Result<Self, CliError> {
+        let session = node.client.read_session();
+        let epoch = crate::palw_position::publication_epoch(node).await?;
+        Ok(Self { session, epoch })
+    }
+
+    pub(super) async fn check(&self, node: &wallet::NodeView, pinned: Hash64) -> CliResult {
+        let server = node.client.get_server_info().await.map_err(error)?;
+        if !server.is_synced || server.network_id != node.params.net
+            || self.epoch != crate::palw_position::publication_epoch(node).await?
+            || node.client.get_sink().await.map_err(error)?.sink != pinned
+            || !node.client.same_read_session(&self.session)
+        {
+            return Err(error("account observer, selected header or import changed; reconcile the original packet"));
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Review<'a> {
+    pub window: &'a Window,
     pub node: &'a wallet::NodeView,
     pub view: &'a PalwStateCarriageVerifiedV1,
     pub pinned: Hash64,
@@ -135,7 +216,7 @@ impl Review<'_> {
         Ok(snap)
     }
 
-    pub async fn check_command(&self, payload: &[u8]) -> CliResult {
+    async fn check_command(&self, payload: &[u8]) -> Result<Authority, CliError> {
         let snap = self.current(self.owner).await?;
         let registry = self.view.state.kernel_route().ok_or_else(|| error("missing account registry"))?;
         registry
@@ -145,36 +226,119 @@ impl Review<'_> {
                     && !self.view.state.pq_position_or_settlement(snap.address))
             })
             .map_err(error)?;
-        Ok(())
+        let prior = snap.account.map(|p| misaka_pq_auth::account::AccountPolicy {
+            owner:self.owner, generation:p.generation, key_commitment:p.key_commitment, require_both_for_spend:p.dual_required,
+        });
+        let offset = 74 + if prior.is_some() { KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES } else { 0 };
+        let keys = payload.get(offset..offset + KEY_PAIR_BYTES).ok_or_else(|| error("missing successor keys"))?;
+        let (next, _) = misaka_pq_auth::account::AccountPolicy::prepare(
+            snap.network, self.owner, prior.as_ref(), keys, payload[73] == 1,
+        ).ok_or_else(|| error("invalid successor policy"))?;
+        Ok(Authority { generation:next.generation, key_commitment:next.key_commitment,
+            dual_required:next.require_both_for_spend, falcon:None })
     }
 
-    async fn stable(&self) -> CliResult {
-        if self.node.client.get_sink().await.map_err(error)?.sink != self.pinned {
-            return Err(error("stale selected block; reconcile any saved packet"));
-        }
-        Ok(())
+    pub(super) async fn stable(&self) -> CliResult {
+        self.window.check(self.node, self.pinned).await
     }
 
-    pub async fn fund(&self, payload: Vec<u8>, funding: &Path, out: &Path, resume: bool, submit: bool) -> CliResult {
-        if out.try_exists().map_err(error)? != resume {
-            return Err(error("packet already exists or missing explicit resume file"));
+    pub(super) async fn unchanged(&self, expected: &Snapshot) -> CliResult {
+        if &self.current(expected.owner).await? != expected {
+            return Err(error("selected account changed during review"));
         }
+        self.stable().await
+    }
+
+    // Recovery authority and the migration inventory are distinct from
+    // the selected ordinary account. Do not turn a missing row into a
+    // successful recovery or an asset with zero value.
+    pub(super) async fn inspect(&self) -> Result<(Snapshot, serde_json::Value), CliError> {
+        let registry = self.view.state.kernel_route().ok_or_else(|| error("missing account registry"))?;
+        let network = Hash64::from_bytes(registry.header.policy.network_domain);
+        let latest = selected(self.node, self.pinned, self.daa, network, self.owner, &self.launch).await?;
+        let address = latest.address.as_bytes();
+        let prior = Authority::read_for(registry, self.owner, self.launch.falcon).map_err(error)?;
+        let parent_active = self.view.parent_daa >= self.launch.activation_daa;
+        let normal = registry.pq_normal_active(self.daa).map_err(error)?;
+        let vacant = latest.enrollment_vacant(&self.launch) && !self.view.state.pq_position_or_settlement(latest.address);
+        let eligible = parent_active && normal && latest.normal_active && latest.account == prior;
+        let status = json!({
+            "daa":self.daa.to_string(), "activationDaa":self.launch.activation_daa.to_string(),
+            "committedAuthority":prior, "authorityUnchanged":latest.account == prior,
+            "normalActive":latest.normal_active, "normalFrozen":!latest.normal_active, "committedRulesNormalAtHead":normal,
+            "ordinaryReviewReady":eligible, "registrationVacant":vacant,
+            "legacyAddressReserved":self.launch.legacy_reserved.binary_search(&address).is_ok(),
+            "legacyMigrationReceipt":null, "recoveryReceipt":null,
+            "legacyAmounts":{"usable":null,"requiresMigration":null,"nonMigratable":null},
+            "recoveryWindow":null,"independentRecoveryFee":null,
+            "recoveryRosterGeneration":self.launch.recovery_generation.to_string(),
+            "recoverySeats":self.launch.recovery_roster.len(),
+            "falcon":self.launch.falcon.map(|schedule| json!({
+                "registrationWindowOpen":self.daa >= schedule.register_from,
+                "spendingWindowOpen":self.daa >= schedule.spend_from,
+                "bindingObserved":latest.account.is_some_and(|a|a.falcon.is_some()),
+                "eligibleForCallReview":eligible && self.daa >= schedule.spend_from
+                    && latest.account.is_some_and(|a|!a.dual_required && a.falcon.is_some()),
+            })),
+            "spendAuthorized":false
+        });
+        if selected(self.node, self.pinned, self.daa, network, self.owner, &self.launch).await? != latest {
+            return Err(error("selected account changed during status read"));
+        }
+        self.stable().await?;
+        Ok((latest, status))
+    }
+
+    async fn priced_fee(
+        &self, funding: &Path, payload: Vec<u8>,
+    ) -> Result<(paid_hex64::Funding, Hash64, PreparedFeeCarrier, CarrierFeeQuote, Hash64), CliError> {
         let input = spendable_fee_input(self.node, funding).await?;
         paid_hex64::check_fee_inputs(&self.view.state, std::slice::from_ref(&input)).map_err(error)?;
         let payer = p2pkh_mldsa87_payload(&input.output.script_public_key).ok_or_else(|| error("expected ML-DSA-87 fee input"))?;
-        if self.current(payer).await?.account.is_some() {
+        if self.first_launch() && self.current(payer).await?.account.is_some() {
             return Err(error(
                 "registered fee payer requires a policy witness; choose a separately authorized unregistered fee output",
             ));
         }
         let config = Config::new(self.node.params.clone());
-        let (prepared, quote) = input.prepare_holder_payment_with_quote(&config, payload.clone()).map_err(error)?;
+        let (prepared, quote) = input.prepare_holder_payment_with_quote(&config, payload).map_err(error)?;
         let masses = [quote.compute_mass, quote.transient_mass, quote.storage_mass];
         if masses.into_iter().any(|v| v > PALW_MIRRORED_STANDARD_TX_MASS || v > self.node.params.max_block_mass) {
             return Err(error("account command exceeds native relay or block mass"));
         }
+        let binding = crate::paid_submission::signing_journal::digest(&(
+            input.point, &input.output, input.accepting_daa, input.approved_fee_cap(), quote.fee_sompi,
+        ))?;
+        Ok((input, payer, prepared, quote, binding))
+    }
+
+    /// Check authority and price the fixed-width payload before the Falcon
+    /// possession stage. Only the real verified registration may be funded.
+    pub(super) async fn registration_fee(&self, funding: &Path, resume: bool) -> Result<Hash64, CliError> {
+        let len = BIND.len() + 64 + 8 + std::mem::size_of::<Public>() + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES
+            + std::mem::size_of::<Signature>();
+        let mut sizing = vec![0; len];
+        sizing[..BIND.len()].copy_from_slice(BIND);
+        let (input, _, _, _, binding) = self.priced_fee(funding, sizing).await?;
+        if !resume {
+            wallet::ordinary_locks::check(self.node, None, [input.point]).await?;
+        }
+        Ok(binding)
+    }
+
+    pub async fn fund(&self, expected: Authority, prior_fee: Option<Hash64>, payload: Vec<u8>, funding: &Path, out: &Path, resume: bool, submit: bool) -> CliResult {
+        let exported = out.try_exists().map_err(error)?;
+        if exported && !resume {
+            return Err(error("packet already exists; review the original with --resume"));
+        }
+        let (input, payer, prepared, quote, fee) = self.priced_fee(funding, payload.clone()).await?;
+        if prior_fee.is_some_and(|original| original != fee) {
+            return Err(error("registration fee differs from the reviewed possession stage"));
+        }
+        let config = Config::new(self.node.params.clone());
+        let authority = self.current(self.owner).await?;
         self.stable().await?;
-        let tx = if resume {
+        let saved = if exported {
             let stage: SignedStage = serde_json::from_slice(&paid_hex64::read(out, 2 << 20).map_err(error)?).map_err(error)?;
             if stage.genesis != self.node.params.genesis.hash
                 || (self.launch.falcon.is_none() && (stage.pinned_block != self.pinned || stage.source_parent != self.view.parent))
@@ -188,34 +352,96 @@ impl Review<'_> {
             {
                 return Err(error("not a saved account carrier for this chain"));
             }
-            stage.transactions.into_iter().next().ok_or_else(|| error("missing saved transaction"))?
+            let (original, _) = selected_carriage(self.node, stage.pinned_block).await?;
+            if original.parent != stage.source_parent {
+                return Err(error("saved account packet refers to a different parent"));
+            }
+            let tx = stage.transactions.into_iter().next().ok_or_else(|| error("missing saved transaction"))?;
+            let native = Transaction::try_from(tx).map_err(error)?;
+            prepared.verify_signed(&native).map_err(error)?;
+            // Legacy packets have no one-time grant. Read them without creating
+            // a new journal or inventing an unsent state.
+            if !submit {
+                self.unchanged(&authority).await?;
+                println!("{}", json!({
+                    "selected":self.pinned, "owner":self.owner, "packet":out, "resumed":true,
+                    "submitted":false, "transactionId":native.id(), "feeSompi":quote.fee_sompi,
+                    "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass,
+                    "originalSelected":stage.pinned_block,"originalParent":stage.source_parent,"submission":null
+                }));
+                return Ok(());
+            }
+            Some(((stage.pinned_block, stage.source_parent), borsh::to_vec(&native).map_err(error)?))
         } else {
-            paid_hex64::fund(&config, input, payload).map_err(error)?
+            None
         };
-        let native = Transaction::try_from(tx.clone()).map_err(error)?;
-        prepared.verify_signed(&native).map_err(error)?;
-        let id = native.id();
+        let point = input.point;
+        let reviewed_cap = input.approved_fee_cap();
+        let reviewed_daa = input.accepting_daa;
         if !resume {
-            save(out, self.pinned, &self.node.params, &json!({"point":self.view.parent,"transactions":[tx]}))?;
+            wallet::ordinary_locks::check(self.node, None, [point]).await?;
+        }
+        let generation = authority.account.map(|a| a.generation);
+        let sequence = if payload.starts_with(BIND) {
+            ("falcon-registration", generation, authority.account.and_then(|a| a.falcon.map(|b| b.0)))
+        } else {
+            ("account", generation, None)
+        };
+        let terms = (authority.account, faster_hex::hex_string(&payload), payer, point, &input.output,
+            input.accepting_daa, input.approved_fee_cap(), quote.fee_sompi);
+        let ledger = outbox::Outbox::open(self, outbox::Kind::Carrier(expected), sequence, terms, None, resume).await?;
+        eprintln!("account operation {}", ledger.slot());
+        ledger.reserve_input(point, resume)?;
+        ledger.check_input(self, point).await?;
+        self.unchanged(&authority).await?;
+        let raw = ledger.retain(|| {
+            let tx = paid_hex64::fund(&config, input, payload).map_err(error)?;
+            let native = Transaction::try_from(tx).map_err(error)?;
+            prepared.verify_signed(&native).map_err(error)?;
+            borsh::to_vec(&native).map_err(error)
+        })?;
+        let native: Transaction = borsh::from_slice(&raw).map_err(error)?;
+        prepared.verify_signed(&native).map_err(error)?;
+        if borsh::to_vec(&native).map_err(error)? != raw || !native.id_is_current()
+            || saved.is_some_and(|(pin, bytes)| pin != ledger.original() || bytes != raw)
+        {
+            return Err(error("saved packet differs from original account signature"));
+        }
+        let id = native.id();
+        let tx = kaspa_rpc_core::RpcTransaction::from(&native);
+        let binding = ledger.grant(&raw)?;
+        let (pin, parent) = ledger.original();
+        if !exported {
+            save(out, pin, &self.node.params, &json!({"point":parent,"transactions":[tx]}))?;
         }
         if submit {
-            self.stable().await?;
-            let actual = self
-                .node
-                .client
-                .submit_transaction(tx, false)
-                .await
-                .map_err(|e| error(format!("account carrier {id}: {e}, reconcile saved packet before any retry")))?;
-            if actual != id {
-                return Err(error("response differs from saved account transaction"));
+            let refreshed = spendable_fee_input(self.node, funding).await?;
+            if refreshed.point != point || refreshed.approved_fee_cap() != reviewed_cap
+                || refreshed.accepting_daa != reviewed_daa
+                || (self.first_launch() && self.current(payer).await?.account.is_some())
+            {
+                return Err(error("funding input changed before account dispatch"));
             }
+            refreshed.prepare_holder_payment(&config, native.payload.clone()).map_err(error)?
+                .verify_signed(&native).map_err(error)?;
+            ledger.check_input(self, point).await?;
+            self.unchanged(&authority).await?;
+            ledger.dispatch(binding, self)?;
+            let actual = self.node.client.submit_transaction(tx, false).await
+                .map_err(|_| error(format!("delivery of account carrier {id} unknown; reconcile operation {}", ledger.slot())))?;
+            if actual != id {
+                return Err(error("response differs from saved account transaction; delivery unknown"));
+            }
+            ledger.acknowledge(binding)?;
+        } else {
+            self.unchanged(&authority).await?;
         }
-        println!(
-            "{}",
-            json!({"selected":self.pinned,"parent":self.view.parent,"owner":self.owner,
+        println!("{}", json!({
+            "selected":self.pinned,"parent":self.view.parent,"owner":self.owner,"originalSelected":pin,"originalParent":parent,
             "packet":out,"submitted":submit,"resumed":resume,"transactionId":id,"feeSompi":quote.fee_sompi,
-            "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass})
-        );
+            "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass,
+            "operation":ledger.slot(),"submission":ledger.delivery(binding)?
+        }));
         Ok(())
     }
 }

@@ -5,16 +5,18 @@ use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};
 use kaspa_consensus_core::{config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
-use kaspa_consensusmanager::{ConsensusCreationResult, ConsensusFactory, ConsensusInstance, DynConsensusCtl, SessionLock};
+use kaspa_consensusmanager::{ActivationError, ConsensusCreationResult, ConsensusFactory, ConsensusInstance, DynConsensusCtl, SessionLock};
 use kaspa_core::{debug, time::unix_now, warn};
 use kaspa_database::{
     prelude::{
-        BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DEFAULT_PRESET_CONSENSUS_BLOCK_CACHE_BYTES, DirectDbWriter,
-        RocksDbPreset, StoreError, StoreResult, StoreResultExt,
+        BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DEFAULT_PRESET_CONSENSUS_BLOCK_CACHE_BYTES,
+        RocksDbPreset, StoreError, StoreResult,
     },
     registry::DatabaseStorePrefixes,
 };
 
+#[cfg(test)]
+use kaspa_database::prelude::DirectDbWriter;
 use kaspa_consensus_core::api::ConsensusApi;
 use kaspa_txscript::caches::TxScriptCacheCounters;
 use kaspa_utils::mem_size::MemSizeEstimator;
@@ -47,7 +49,7 @@ pub enum ConsensusEntryType {
     New(ConsensusEntry),
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct MultiConsensusMetadata {
     current_consensus_key: Option<u64>,
     staging_consensus_key: Option<u64>,
@@ -84,7 +86,12 @@ pub struct MultiConsensusMetadata {
 // This is a storage gate, not authorization to activate a consensus profile.
 pub const UNTAGGED_UTXO_STATE_DB_VERSION: u32 = 8;
 pub const PRE_GC2_HEADER_DB_VERSION: u32 = 9;
-pub const LATEST_DB_VERSION: u32 = 10;
+// Writer v11 may store packed block bodies, short accepted links and
+// bounded accumulator deltas. Every reader still accepts the preceding
+// full rows. Fence v10 binaries before opening ANY writable generation,
+// including a future active profile and an interrupted staging import.
+pub const PRE_GC2_COMPACTION_DB_VERSION: u32 = 10;
+pub const LATEST_DB_VERSION: u32 = 11;
 impl Default for MultiConsensusMetadata {
     fn default() -> Self {
         Self {
@@ -107,52 +114,142 @@ pub struct MultiConsensusManagementStore {
 
 impl MultiConsensusManagementStore {
     pub fn new(db: Arc<DB>) -> Self {
-        let mut store = Self::open_existing(db);
-        store.init();
-        store
+        Self::initialize(db, None).expect("cannot initialize consensus management metadata")
+    }
+
+    /// The daemon and direct factory both check the generation root before
+    /// interpreting an absent management record as a first start.
+    pub fn open_for_startup(db: Arc<DB>, root: &std::path::Path) -> StoreResult<Self> {
+        Self::initialize(db, Some(root))
+    }
+
+    fn initialize(db: Arc<DB>, root: Option<&std::path::Path>) -> StoreResult<Self> {
+        let store = Self::open_existing(db);
+        if store.disk_metadata()?.is_none() {
+            if store.entries.iterator().next().is_some() {
+                return Err(StoreError::DataInconsistency("missing metadata for registered generations".into()));
+            }
+            if let Some(root) = root {
+                let unavailable = |error: std::io::Error| StoreError::LocalResourceUnavailable(error.to_string());
+                match fs::read_dir(root) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            if entry.map_err(unavailable)?.file_name().to_string_lossy().starts_with("consensus-") {
+                                return Err(StoreError::DataInconsistency("missing metadata for existing consensus directory".into()));
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(unavailable(error)),
+                }
+            }
+            store.persist_metadata(&MultiConsensusMetadata::default())?;
+        }
+        Ok(store)
     }
 
     /// Read an existing management database without initializing missing metadata.
     pub fn open_existing(db: Arc<DB>) -> Self {
         Self {
             db: db.clone(),
-            entries: CachedDbAccess::new(db.clone(), CachePolicy::Count(16), DatabaseStorePrefixes::ConsensusEntries.into()),
+            entries: CachedDbAccess::new(db.clone(), CachePolicy::Empty, DatabaseStorePrefixes::ConsensusEntries.into()),
             metadata: CachedDbItem::new(db, DatabaseStorePrefixes::MultiConsensusMetadata.into()),
         }
     }
 
-    fn init(&mut self) {
-        if self.metadata.read().optional().unwrap().is_none() {
-            let mut batch = WriteBatch::default();
-            let metadata = MultiConsensusMetadata::default();
-            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata).unwrap();
-            self.db.write(batch).unwrap();
+    // Bincode's convenience decoder accepts trailing bytes. Check the exact
+    // frozen layout before changing the final u32, including duplicate map keys.
+    fn disk_metadata(&self) -> StoreResult<Option<(MultiConsensusMetadata, Vec<u8>)>> {
+        use bincode::Options;
+        if self.db.get_pinned(b"multi-consensus-metadata-key")?.is_some() {
+            return Err(StoreError::DataInconsistency("obsolete management key requires a matching backup reader".into()));
         }
+        let key: Vec<u8> = DatabaseStorePrefixes::MultiConsensusMetadata.into();
+        let Some(raw) = self.db.get(key)? else { return Ok(None) };
+        let meta: MultiConsensusMetadata = bincode::DefaultOptions::new().with_fixint_encoding()
+            .with_limit(raw.len() as u64).reject_trailing_bytes().deserialize(&raw)?;
+        if bincode::serialized_size(&meta)? != raw.len() as u64
+            || [meta.current_consensus_key, meta.staging_consensus_key].into_iter().flatten()
+                .any(|key| key == 0 || key > meta.max_key_used)
+            || (meta.current_consensus_key.is_some() && meta.current_consensus_key == meta.staging_consensus_key)
+        {
+            return Err(StoreError::DataInconsistency("inconsistent consensus management record".into()));
+        }
+        Ok(Some((meta, raw)))
+    }
+
+    fn writer_metadata(&self) -> StoreResult<MultiConsensusMetadata> {
+        // Independently opened stores need not share the metadata cache.
+        self.metadata.invalidate_cache();
+        let (meta, _) = self.disk_metadata()?.ok_or_else(|| StoreError::DataInconsistency("missing management record".into()))?;
+        if meta.version != LATEST_DB_VERSION {
+            return Err(StoreError::DataInconsistency("consensus writer version has not been prepared".into()));
+        }
+        self.sync_metadata()?;
+        Ok(meta)
+    }
+
+    fn persist_metadata(&self, metadata: &MultiConsensusMetadata) -> StoreResult<()> {
+        let mut batch = WriteBatch::default();
+        self.metadata.stage_write(BatchDbWriter::new(&mut batch), metadata)?;
+        self.write_generation_batch(batch)
+    }
+
+    fn checked_entry(&self, key: u64) -> StoreResult<ConsensusEntry> {
+        let entry = self.entries.read(key.into())?;
+        if entry.key != key || entry.directory_name != format!("consensus-{key:03}") {
+            return Err(StoreError::DataInconsistency("consensus directory differs from its management key".into()));
+        }
+        Ok(entry)
     }
 
     /// The directory name of the active consensus, if one exists. None otherwise
     pub fn active_consensus_dir_name(&self) -> StoreResult<Option<String>> {
         let metadata = self.metadata.read()?;
         match metadata.current_consensus_key {
-            Some(key) => Ok(Some(self.entries.read(key.into())?.directory_name)),
+            Some(key) => Ok(Some(self.checked_entry(key)?.directory_name)),
             None => Ok(None),
         }
     }
 
+    // Validate the directory before reserving its number. Otherwise a failed
+    // attempt could turn an unrelated directory into a reclaimable orphan.
+    fn check_unallocated(root: Option<&std::path::Path>, new_entry: &ConsensusEntry) -> StoreResult<()> {
+        if let Some(root) = root {
+            let path = root.join(&new_entry.directory_name);
+            match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(StoreError::LocalResourceUnavailable(e.to_string())),
+                Ok(_) => {
+                    return Err(StoreError::DataInconsistency(format!("unregistered generation already exists at {}", path.display())));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The entry type signifies whether the returned entry is an existing/new consensus
     pub fn active_consensus_entry(&mut self) -> StoreResult<ConsensusEntryType> {
-        let owner = self.metadata.read()?;
-        if owner.props.contains_key(gc2_recovery::PENDING) || owner.props.contains_key(gc2_recovery::CHECKING) {
+        self.select_active_entry(None)
+    }
+
+    fn select_active_entry(&mut self, root: Option<&std::path::Path>) -> StoreResult<ConsensusEntryType> {
+        let mut metadata = self.writer_metadata()?;
+        if metadata.props.contains_key(gc2_recovery::PENDING) || metadata.props.contains_key(gc2_recovery::CHECKING) {
             return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns the pending generation".into()));
         }
-        let mut metadata = self.metadata.read()?;
         match metadata.current_consensus_key {
-            Some(key) => Ok(ConsensusEntryType::Existing(self.entries.read(key.into())?)),
+            Some(key) => Ok(ConsensusEntryType::Existing(self.checked_entry(key)?)),
             None => {
-                metadata.max_key_used += 1; // Capture the slot
-                let key = metadata.max_key_used;
-                self.metadata.write(DirectDbWriter::new(&self.db), &metadata)?;
-                Ok(ConsensusEntryType::New(ConsensusEntry::from_key(key)))
+                if metadata.staging_consensus_key.is_some() || self.entries.iterator().next().is_some() {
+                    return Err(StoreError::DataInconsistency("consensus inventory has no active generation".into()));
+                }
+                metadata.max_key_used = metadata.max_key_used.checked_add(1)
+                    .ok_or_else(|| StoreError::DataInconsistency("consensus generation keys exhausted".into()))?;
+                let entry = ConsensusEntry::from_key(metadata.max_key_used);
+                Self::check_unallocated(root, &entry)?;
+                self.persist_metadata(&metadata)?;
+                Ok(ConsensusEntryType::New(entry))
             }
         }
     }
@@ -167,24 +264,26 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn save_new_active_consensus(&mut self, entry: ConsensusEntry) -> StoreResult<()> {
-        let current = self.metadata.read()?;
+        let mut current = self.writer_metadata()?;
         if current.props.contains_key(gc2_recovery::PENDING) || current.props.contains_key(gc2_recovery::VERIFIED)
             || current.props.contains_key(gc2_recovery::CHECKING)
         {
             return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns generation publication".into()));
         }
         let key = entry.key;
+        if current.current_consensus_key.is_some() || current.staging_consensus_key.is_some()
+            || key != current.max_key_used || key == 0 || entry.directory_name != format!("consensus-{key:03}")
+        {
+            return Err(StoreError::DataInconsistency("initial consensus allocation changed".into()));
+        }
         if self.entries.has(key.into())? {
             return Err(StoreError::KeyAlreadyExists(format!("{key}")));
         }
         let mut batch = WriteBatch::default();
-        self.entries.write(BatchDbWriter::new(&mut batch), key.into(), entry)?;
-        self.metadata.update(BatchDbWriter::new(&mut batch), |mut data| {
-            data.current_consensus_key = Some(key);
-            data
-        })?;
-        self.db.write(batch)?;
-        self.sync_metadata()
+        self.entries.write_many_without_cache(BatchDbWriter::new(&mut batch), &mut std::iter::once((key.into(), entry)))?;
+        current.current_consensus_key = Some(key);
+        self.metadata.stage_write(BatchDbWriter::new(&mut batch), &current)?;
+        self.write_generation_batch(batch)
     }
 
     pub fn new_staging_consensus_entry(&mut self) -> StoreResult<ConsensusEntry> {
@@ -192,7 +291,7 @@ impl MultiConsensusManagementStore {
     }
 
     fn allocate_staging_entry(&mut self, root: Option<&std::path::Path>) -> StoreResult<ConsensusEntry> {
-        let mut metadata = self.metadata.read()?;
+        let mut metadata = self.writer_metadata()?;
         if metadata.props.contains_key(gc2_recovery::VERIFIED) || metadata.props.contains_key(gc2_recovery::PENDING)
             || metadata.props.contains_key(gc2_recovery::CHECKING)
         {
@@ -206,43 +305,60 @@ impl MultiConsensusManagementStore {
             .checked_add(1)
             .ok_or_else(|| StoreError::DataInconsistency("consensus generation keys exhausted".into()))?;
         let new_entry = ConsensusEntry::from_key(new_key);
-        if let Some(root) = root {
-            let path = root.join(&new_entry.directory_name);
-            match fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(StoreError::LocalResourceUnavailable(e.to_string())),
-                Ok(_) => {
-                    return Err(StoreError::DataInconsistency(format!("unregistered generation already exists at {}", path.display())));
-                }
-            }
-        }
+        Self::check_unallocated(root, &new_entry)?;
         metadata.max_key_used = new_key;
         metadata.staging_consensus_key = Some(new_key);
         let mut batch = WriteBatch::default();
         self.entries
             .write_many_without_cache(BatchDbWriter::new(&mut batch), &mut std::iter::once((new_key.into(), new_entry.clone())))?;
-        self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
+        self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
         self.write_generation_batch(batch)?;
         Ok(new_entry)
     }
 
-    pub fn commit_staging_consensus(&mut self) -> StoreResult<()> {
-        let current = self.metadata.read()?;
-        if current.props.contains_key(gc2_recovery::PENDING) || current.props.contains_key(gc2_recovery::VERIFIED)
-            || current.props.contains_key(gc2_recovery::CHECKING)
+    #[cfg(test)]
+    fn commit_staging_consensus(&mut self) -> Result<(), ActivationError> {
+        self.commit_staging_owner(None)
+    }
+
+    pub(super) fn commit_staging_owner(&mut self, directory: Option<&std::path::Path>) -> Result<(), ActivationError> {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
+        let before = self.writer_metadata().map_err(completed)?;
+        if [gc2_recovery::PENDING, gc2_recovery::VERIFIED, gc2_recovery::CHECKING, gc2_recovery::RETIRING, gc2_recovery::DISCARD]
+            .iter().any(|name| before.props.contains_key(*name))
         {
-            return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns generation publication".into()));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "GC2 recovery owns generation publication").into());
         }
-        self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
-            assert!(data.staging_consensus_key.is_some());
-            data.current_consensus_key = data.staging_consensus_key.take();
-            data
-        })?;
-        // **The switch is durable before the old consensus directory is deleted** (G14 storage, IBD lane). RocksDB's
-        // default write is not synced: it survives a process kill but not an OS crash or power loss. The caller deletes
-        // the previous consensus directory right after this returns, so without the fsync an OS crash could leave the
-        // metadata naming the deleted directory as current — an empty "existing" consensus with no genesis.
-        self.sync_metadata()
+        let key = before.staging_consensus_key.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing staging owner"))?;
+        let entry = self.checked_entry(key).map_err(completed)?;
+        if key != before.max_key_used || directory.is_some_and(|path| !path.ends_with(&entry.directory_name)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "staging consensus owner changed").into());
+        }
+        let mut after = before.clone();
+        after.current_consensus_key = after.staging_consensus_key.take();
+        if let Err(error) = self.persist_metadata(&after) {
+            // A failed acknowledgment is not evidence of rollback. Re-read
+            // without the cache and synchronize the WAL under the same lock.
+            self.resolve_switch(&before, &after, error)?;
+        }
+        Ok(())
+    }
+
+    fn resolve_switch(
+        &self,
+        before: &MultiConsensusMetadata,
+        after: &MultiConsensusMetadata,
+        error: StoreError,
+    ) -> Result<(), ActivationError> {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::completed;
+        match self.writer_metadata() {
+            Ok(actual) if &actual == after => Ok(()),
+            Ok(actual) if &actual == before => Err(ActivationError::Refused(completed(error))),
+            Ok(_) => Err(ActivationError::Indeterminate(std::io::Error::new(
+                std::io::ErrorKind::InvalidData, "management state differs from both sides of the staging switch",
+            ))),
+            Err(failure) => Err(ActivationError::Indeterminate(completed(failure))),
+        }
     }
 
     /// fsync the management DB's WAL, making every metadata write before it durable across an OS crash.
@@ -252,15 +368,12 @@ impl MultiConsensusManagementStore {
     }
 
     pub fn cancel_staging_consensus(&mut self) -> StoreResult<()> {
-        let owner = self.metadata.read()?;
+        let mut owner = self.writer_metadata()?;
         if owner.props.contains_key(gc2_recovery::PENDING) || owner.props.contains_key(gc2_recovery::CHECKING) {
             return Err(StoreError::LocalResourceUnavailable("GC2 recovery owns the pending generation".into()));
         }
-        self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
-            data.staging_consensus_key = None;
-            data
-        })?;
-        Ok(())
+        owner.staging_consensus_key = None;
+        self.persist_metadata(&owner)
     }
 
     fn finish_generation_removal(&mut self, key: u64, mut metadata: MultiConsensusMetadata) -> StoreResult<()> {
@@ -272,10 +385,10 @@ impl MultiConsensusManagementStore {
         self.entries.delete(BatchDbWriter::new(&mut batch), key.into())?;
         if retirement.is_some() {
             metadata.props.remove(gc2_recovery::RETIRING);
-            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
+            self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
         } else if metadata.staging_consensus_key == Some(key) {
             metadata.staging_consensus_key = None;
-            self.metadata.write(BatchDbWriter::new(&mut batch), &metadata)?;
+            self.metadata.stage_write(BatchDbWriter::new(&mut batch), &metadata)?;
         }
         self.write_generation_batch(batch)
     }
@@ -302,13 +415,13 @@ impl MultiConsensusManagementStore {
         }
     }
 
-    pub fn set_is_archival_node(&mut self, is_archival_node: bool) {
-        let mut metadata = self.metadata.read().unwrap();
+    pub fn set_is_archival_node(&mut self, is_archival_node: bool) -> StoreResult<()> {
+        let mut metadata = self.writer_metadata()?;
         if metadata.is_archival_node != is_archival_node {
             metadata.is_archival_node = is_archival_node;
-            self.metadata.write(DirectDbWriter::new(&self.db), &metadata).unwrap();
-            self.sync_metadata().expect("persist the archival mode before consensus generation cleanup");
+            self.persist_metadata(&metadata)?;
         }
+        Ok(())
     }
 
     /// Returns the current version of this database
@@ -320,13 +433,14 @@ impl MultiConsensusManagementStore {
     }
 
     /// Establish the durable writer format before opening a consensus instance.
-    /// Returns true only for a supported metadata-only v8/v9 -> v10 upgrade.
+    /// Returns true only for a supported metadata-only v8/v9/v10 -> v11 upgrade.
     /// No consensus generation, UTXO state, entry or property is rewritten.
     pub fn prepare_writable_version(&mut self) -> StoreResult<bool> {
         // A previous failed synchronous write must not leave a speculative
         // cached version that allows a retry to start tagged-state writes.
         self.metadata.invalidate_cache();
-        let mut metadata = self.metadata.read()?;
+        let (metadata, mut raw) = self.disk_metadata()?
+            .ok_or_else(|| StoreError::DataInconsistency("missing management record".into()))?;
         match metadata.version {
             LATEST_DB_VERSION => {
                 // This also persists newly initialized metadata and covers a
@@ -334,31 +448,25 @@ impl MultiConsensusManagementStore {
                 self.sync_metadata()?;
                 Ok(false)
             }
-            UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION => {
-                metadata.version = LATEST_DB_VERSION;
+            UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION | PRE_GC2_COMPACTION_DB_VERSION => {
+                // Preserve even the byte order of opaque property pairs. The
+                // historical version is the final fixed-width field in v8..v10.
+                let offset = raw.len() - std::mem::size_of::<u32>();
+                raw[offset..].copy_from_slice(&LATEST_DB_VERSION.to_le_bytes());
                 let mut batch = WriteBatch::default();
                 let key: Vec<u8> = DatabaseStorePrefixes::MultiConsensusMetadata.into();
                 // Do not publish the newer cache entry until the synchronous WAL
                 // write has completed. The batch contains only this one key.
-                batch.put(key, bincode::serialize(&metadata)?);
+                batch.put(key, raw);
                 self.write_generation_batch(batch)?;
                 Ok(true)
             }
             version => Err(StoreError::DataInconsistency(format!(
                 "database version {version} cannot be opened by this build (version {LATEST_DB_VERSION}); \
-                 only versions {UNTAGGED_UTXO_STATE_DB_VERSION} and {PRE_GC2_HEADER_DB_VERSION} have compatible metadata-only upgrades; \
+                 only versions {UNTAGGED_UTXO_STATE_DB_VERSION}, {PRE_GC2_HEADER_DB_VERSION} and {PRE_GC2_COMPACTION_DB_VERSION} have compatible metadata-only upgrades; \
                  the database has not been reset or relabeled"
             ))),
         }
-    }
-
-    /// Set the database version to a different one
-    pub fn set_version(&mut self, version: u32) -> StoreResult<()> {
-        self.metadata.update(DirectDbWriter::new(&self.db), |mut data| {
-            data.version = version;
-            data
-        })?;
-        Ok(())
     }
 
     pub fn should_upgrade(&self) -> StoreResult<bool> {
@@ -374,25 +482,33 @@ impl MultiConsensusManagementStore {
     }
 }
 
+// Retain at most one small batch of paths/keys even for a legacy archive
+// with many generations. A later pass starts with the remaining inventory.
+const MAX_GENERATION_REMOVALS: usize = 16;
+
 /// Select obsolete generations only after reading the entire management inventory.
 fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagementStore) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let metadata = store.metadata.read()?;
-    if metadata.props.contains_key(gc2_recovery::PENDING) || metadata.props.contains_key(gc2_recovery::VERIFIED)
-        || metadata.props.contains_key(gc2_recovery::RETIRING)
+    let metadata = store.writer_metadata()?;
+    if [gc2_recovery::PENDING, gc2_recovery::VERIFIED, gc2_recovery::CHECKING, gc2_recovery::DISCARD, gc2_recovery::RETIRING]
+        .iter().any(|name| metadata.props.contains_key(*name))
     {
         return Ok(vec![]);
     }
     let Some(active) = metadata.current_consensus_key else { return Ok(vec![]) };
-    let mut known = HashMap::new();
     for row in store.entries.iterator() {
         let (key, entry) = row?;
-        if key.as_ref() != entry.key.to_le_bytes() {
-            return Err("consensus entry differs from its management key".into());
+        if entry.key == 0 || entry.key > metadata.max_key_used || key.as_ref() != entry.key.to_le_bytes()
+            || entry.directory_name != format!("consensus-{:03}", entry.key)
+        {
+            return Err("consensus entry differs from its management key or canonical directory".into());
         }
-        known.insert(entry.key, entry.directory_name);
     }
-    if !known.contains_key(&active) || metadata.staging_consensus_key.is_some_and(|key| !known.contains_key(&key)) {
-        return Err("managed consensus generation lacks its directory entry".into());
+    store.checked_entry(active)?;
+    if let Some(key) = metadata.staging_consensus_key {
+        store.checked_entry(key)?;
+    }
+    if !fs::symlink_metadata(root.join(format!("consensus-{active:03}")))?.is_dir() {
+        return Err("active consensus directory unavailable".into());
     }
     let mut orphans = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -402,11 +518,13 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
         let Some(key) = name.strip_prefix("consensus-").and_then(|n| n.parse::<u64>().ok()) else { continue };
         if key < active
             && name == format!("consensus-{key:03}")
-            && !known.contains_key(&key)
-            && !known.values().any(|directory| directory == name)
+            && !store.entries.has(key.into())?
             && entry.file_type()?.is_dir()
         {
             orphans.push(entry.path());
+            if orphans.len() == MAX_GENERATION_REMOVALS {
+                break;
+            }
         }
     }
     Ok(orphans)
@@ -493,13 +611,13 @@ impl Factory {
     ) -> Self {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         config.process_genesis = false;
-        let mut management_store = MultiConsensusManagementStore::new(management_db);
+        let mut management_store = MultiConsensusManagementStore::open_for_startup(management_db, &db_root_dir)
+            .expect("cannot validate consensus management inventory");
         // The daemon is not the only caller. Guard direct Factory users before
         // archival metadata, generation cleanup or any consensus writer starts.
         management_store.prepare_writable_version().expect("cannot prepare consensus database writer version");
         let management_store = Arc::new(RwLock::new(management_store));
-        management_store.write().set_is_archival_node(config.is_archival);
-        let factory = Self {
+        Self {
             management_store,
             config,
             db_root_dir,
@@ -516,17 +634,9 @@ impl Factory {
             open_generations: Default::default(),
             #[cfg(test)]
             retained_fixture_clock_v1: None,
-        };
-        // Recovery owns its pending slot and only reclaims the previous
-        // generation after a complete cold open and durable publication.
-        let ordinary = factory.management_store.read().metadata.read().is_ok_and(|meta|
-            !meta.props.contains_key(gc2_recovery::VERIFIED) && !meta.props.contains_key(gc2_recovery::PENDING)
-            && !meta.props.contains_key(gc2_recovery::CHECKING) && !meta.props.contains_key(gc2_recovery::DISCARD)
-            && !meta.props.contains_key(gc2_recovery::RETIRING));
-        if ordinary && !crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&factory.config.params) {
-            factory.delete_inactive_consensus_entries();
         }
-        factory
+        // The active open owns mode publication and inactive cleanup. A
+        // completed version write alone does not validate the active DB.
     }
 
     fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>) -> ConsensusCreationResult<()> {
@@ -556,11 +666,8 @@ impl Factory {
     /// Under a storage budget, a DB's WAL is fsynced when the node enters the low-space pause.
     fn register_low_space_flush(db: &Arc<DB>) {
         if let Some(budget) = kaspa_utils::storage_budget::global() {
-            let weak = Arc::downgrade(db);
-            budget.add_pause_hook(move || {
-                if let Some(db) = weak.upgrade()
-                    && let Err(e) = db.flush_wal(true)
-                {
+            budget.add_owned_pause_hook(db, |db| {
+                if let Err(e) = db.flush_wal(true) {
                     warn!("low-space pause: consensus WAL fsync failed: {e}");
                 }
             });
@@ -609,7 +716,7 @@ impl Factory {
     /// retains its row (and staging reservation) so the same cleanup can be retried.
     fn remove_unused_generations(&self, include_inactive: bool) -> Result<(), Box<dyn Error>> {
         let mut store = self.management_store.write();
-        let metadata = store.metadata.read()?;
+        let metadata = store.writer_metadata()?;
         if metadata.props.contains_key(gc2_recovery::PENDING) || metadata.props.contains_key(gc2_recovery::CHECKING)
             || metadata.props.contains_key(gc2_recovery::DISCARD) || metadata.props.contains_key(gc2_recovery::VERIFIED)
             || metadata.props.contains_key(gc2_recovery::RETIRING)
@@ -618,23 +725,41 @@ impl Factory {
             return Ok(());
         }
         let mut keys = Vec::new();
+        let mut remaining = false;
+        let mut active_seen = false;
+        let mut staging_seen = false;
         for row in store.entries.iterator() {
             let (key, entry) = row?;
-            if entry.key > metadata.max_key_used
+            if entry.key == 0 || entry.key > metadata.max_key_used
                 || key.as_ref() != entry.key.to_le_bytes()
                 || entry.directory_name != format!("consensus-{:03}", entry.key)
             {
                 return Err("unverified consensus generation directory".into());
             }
-            keys.push(entry.key);
+            if metadata.current_consensus_key == Some(entry.key) {
+                active_seen = true;
+                continue;
+            }
+            let staging = metadata.staging_consensus_key == Some(entry.key);
+            staging_seen |= staging;
+            if metadata.current_consensus_key.is_none() {
+                return Err("missing active consensus generation".into());
+            }
+            if staging || include_inactive {
+                if keys.len() == MAX_GENERATION_REMOVALS {
+                    remaining = true;
+                } else {
+                    keys.push(entry.key);
+                }
+            }
         }
         let Some(active) = metadata.current_consensus_key else {
-            if keys.is_empty() && metadata.staging_consensus_key.is_none() {
+            if metadata.staging_consensus_key.is_none() {
                 return Ok(());
             }
             return Err("missing active consensus generation".into());
         };
-        if !keys.contains(&active) || metadata.staging_consensus_key == Some(active) {
+        if !active_seen || metadata.staging_consensus_key == Some(active) {
             return Err("inconsistent active consensus generation".into());
         }
         let active_dir = self.db_root_dir.join(format!("consensus-{active:03}"));
@@ -642,7 +767,7 @@ impl Factory {
             return Err("active consensus directory unavailable".into());
         }
         if let Some(staging) = metadata.staging_consensus_key {
-            if !keys.contains(&staging) {
+            if !staging_seen {
                 // Older versions could persist the row deletion before clearing its pointer.
                 // Recover only when the named directory has already disappeared.
                 let path = self.db_root_dir.join(format!("consensus-{staging:03}"));
@@ -654,9 +779,6 @@ impl Factory {
             }
         }
         for key in keys {
-            if key == active || !(include_inactive || metadata.staging_consensus_key == Some(key)) {
-                continue;
-            }
             // An owned session or a running DB destructor can outlive the
             // consensus controller and even the last processing worker.
             if self.open_generations.lock().get(&key).is_some_and(|lifetime| lifetime.strong_count() != 0) {
@@ -670,6 +792,11 @@ impl Factory {
             }
             let current = store.metadata.read()?;
             store.finish_generation_removal(key, current)?;
+        }
+        if remaining {
+            // Never allocate another staging generation while this finite
+            // cleanup pass still has managed predecessors to retire.
+            return Err("more inactive generations remain for the next cleanup pass".into());
         }
         self.release_staging_reservation();
         Ok(())
@@ -703,10 +830,15 @@ impl ConsensusFactory for Factory {
 
         let mut config = self.config.clone();
         let mut is_new_consensus = false;
-        let recovery = self.recovery_import()?;
+        use crate::model::stores::gc2_bootstrap::recovery::progress::{Recorder, Stage};
+        let mut progress = Recorder::start(&self.db_root_dir, &self.config.params);
+        let recovery = self.recovery_import(&mut progress)?;
+        let failure = |e: StoreError| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+            "active generation metadata", &e.to_string());
+        progress.stage(Stage::Opening);
         let selected = match &recovery {
             Some(import) => ConsensusEntryType::Existing(import.entry.clone()),
-            None => self.management_store.write().active_consensus_entry().unwrap(),
+            None => self.management_store.write().select_active_entry(Some(&self.db_root_dir)).map_err(failure)?,
         };
         let entry = match selected {
             ConsensusEntryType::Existing(entry) => {
@@ -722,7 +854,9 @@ impl ConsensusFactory for Factory {
         };
 
         let dir = self.db_root_dir.join(entry.directory_name.clone());
-        let open = || kaspa_database::prelude::ConnBuilder::default()
+        let open = |create, progress: &mut Recorder<'_>| {
+            let build = || kaspa_database::prelude::ConnBuilder::default()
+            .with_create_if_missing(create)
             .with_db_path(dir.clone())
             .with_parallelism(self.db_parallelism)
             .with_files_limit(self.fd_budget / 2)
@@ -730,25 +864,35 @@ impl ConsensusFactory for Factory {
             .with_wal_dir(self.wal_dir.clone())
             .with_cache_budget(self.consensus_cache_budget())
             .with_storage_bounds(self.consensus_storage_bounds())
-            .try_build()
-            .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
-                "active generation open", &e.to_string()));
-        let mut db = open()?;
+            .try_build();
+            let result = if crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&self.config.params) {
+                progress.retry(|_| build())
+            } else {
+                build()
+            };
+            result.map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "active generation open", &e.to_string()))
+        };
+        let mut db = open(is_new_consensus || recovery.as_ref().is_some_and(|r| r.allow_create), &mut progress)?;
         if let Some(import) = &recovery {
-            import.read(self, &db)?;
+            import.read(self, &db, &mut progress)?;
+            progress.stage(Stage::Reopening);
             // Republish only a generation reopened from disk. No staged
             // cache, cursor, or volatile row should stand in for a WAL read.
             drop(db);
-            db = open()?;
-            import.reopened(self, &db)?;
+            db = open(false, &mut progress)?;
+            progress.stage(Stage::CheckingRoots);
+            import.reopened(self, &db, &mut progress)?;
         } else if crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&self.config.params) {
-            self.recheck_verified_owner(entry.key, &db)?;
+            progress.stage(Stage::CheckingRoots);
+            self.recheck_verified_owner(entry.key, &db, &mut progress)?;
         }
+        progress.stage(Stage::CheckingExecution);
         self.track_generation(entry.key, &db);
         Self::register_low_space_flush(&db);
 
         let session_lock = SessionLock::new();
-        let consensus = Arc::new(Consensus::new(
+        let consensus = Arc::new(Consensus::new_with_recovery(
             db.clone(),
             Arc::new(config),
             session_lock.clone(),
@@ -757,17 +901,18 @@ impl ConsensusFactory for Factory {
             self.tx_script_cache_counters.clone(),
             entry.creation_timestamp,
             self.mining_rules.clone(),
+            Some(&mut progress),
         )?);
 
         self.attach_exec_carrier_reader(&consensus)?;
         if let Some(import) = &recovery {
-            import.commit(self, &db, &consensus)?;
+            import.commit(self, &db, &consensus, &mut progress)?;
         } else if let Some(profile) = self.config.params.isolated_gc2_profile()
             && let Some(generation) = crate::model::stores::gc2_bootstrap::recovery::configured(profile) {
-            gc2_execution::check(&consensus)
+            progress.retry(|_| gc2_execution::check(&consensus))
                 .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                     "verified GC2 executable state", &e.to_string()))?;
-            consensus.virtual_processor.verify_recovery_v1(profile, generation.block(), None, Some(&consensus.pruning_processor))
+            progress.retry(|_| consensus.virtual_processor.verify_recovery_v1(profile, generation.block(), None, Some(&consensus.pruning_processor)))
                 .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                     "verified GC2 cold reopen", &e.to_string()))?;
         }
@@ -777,11 +922,16 @@ impl ConsensusFactory for Factory {
         if is_new_consensus {
             // kaspa-pq: import the genesis premine UTXO(s) into the new consensus.
             set_initial_utxo_set(&self.config, consensus.clone(), self.config.params.genesis.hash);
-            self.management_store.write().save_new_active_consensus(entry).unwrap();
+            self.management_store.write().save_new_active_consensus(entry).map_err(failure)?;
         }
 
         #[cfg(test)]
         self.register_retained_fixture_instance_v1(&consensus, false);
+        self.management_store.write().set_is_archival_node(self.config.is_archival).map_err(failure)?;
+        if recovery.is_none() && !crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&self.config.params) {
+            self.delete_inactive_consensus_entries();
+        }
+        progress.stage(Stage::AwaitingRpc);
         Ok((
             ConsensusInstance::new_initializing(session_lock, consensus.clone()),
             Arc::new(Ctl::new(self.management_store.clone(), db, consensus)),
@@ -871,6 +1021,10 @@ impl ConsensusFactory for Factory {
             self.mining_rules.clone(),
         ).and_then(|consensus| {
             let consensus = Arc::new(consensus);
+            // Staging owns no verified UTXO set until its import closes.
+            consensus.set_pruning_utxoset_stable_flag(false).map_err(|error|
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Consensus>(
+                    "staging import marker", &error.to_string()))?;
             self.attach_exec_carrier_reader(&consensus)?;
             Ok(consensus)
         }) {
@@ -884,10 +1038,6 @@ impl ConsensusFactory for Factory {
                 return Err(unavailable);
             }
         };
-
-        // The default for the body_missing_anticone_set is an empty vector, which corresponds precisely to the state before a consensus commit
-        // But The default value for the pruning_utxoset_stable_flag is true, but a staging consensus does not have a utxo and hence the flag is dropped explicitly
-        consensus.set_pruning_utxoset_stable_flag(false).unwrap();
 
         #[cfg(test)]
         self.register_retained_fixture_instance_v1(&consensus, true);
@@ -934,6 +1084,46 @@ mod g14_orphan_dir_tests {
     }
 
     #[test]
+    fn initial_allocation_never_adopts_or_reclaims_an_unregistered_generation() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
+        let mut store = MultiConsensusManagementStore::open_for_startup(db, temp.path()).unwrap();
+        let path = temp.path().join("consensus-001");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("claim"), b"unregistered").unwrap();
+        for _ in 0..2 {
+            assert!(store.select_active_entry(Some(temp.path())).is_err());
+            assert_eq!(store.writer_metadata().unwrap().max_key_used, 0);
+        }
+        assert_eq!(fs::read(path.join("claim")).unwrap(), b"unregistered");
+    }
+
+    #[test]
+    fn interrupted_staging_publication_reconciles_only_exact_synced_owners() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
+        let mut store = MultiConsensusManagementStore::new(db);
+        let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!("expected empty store") };
+        store.save_new_active_consensus(active.clone()).unwrap();
+        let stage = store.new_staging_consensus_entry().unwrap();
+        let before = store.writer_metadata().unwrap();
+        let mut after = before.clone();
+        after.current_consensus_key = after.staging_consensus_key.take();
+        let failure = || StoreError::LocalResourceUnavailable("ambiguous write".into());
+        assert!(matches!(store.resolve_switch(&before, &after, failure()), Err(ActivationError::Refused(_))));
+        assert!(store.commit_staging_owner(Some(std::path::Path::new(&active.directory_name))).is_err());
+        assert_eq!(store.active_consensus_dir_name().unwrap(), Some(active.directory_name));
+        store.commit_staging_owner(Some(std::path::Path::new(&stage.directory_name))).unwrap();
+        store.resolve_switch(&before, &after, failure()).unwrap();
+        assert!(store.commit_staging_owner(Some(std::path::Path::new(&stage.directory_name))).is_err());
+        store.new_staging_consensus_entry().unwrap();
+        assert!(matches!(store.resolve_switch(&before, &after, failure()), Err(ActivationError::Indeterminate(_))));
+        assert_eq!(store.active_consensus_dir_name().unwrap(), Some(stage.directory_name));
+    }
+
+    #[test]
     fn archival_mode_survives_cold_reopen_without_another_metadata_write() {
         use kaspa_database::prelude::ConnBuilder;
         let temp = kaspa_database::utils::get_kaspa_tempdir();
@@ -944,7 +1134,7 @@ mod g14_orphan_dir_tests {
         let mut store = open();
         assert!(!store.is_archival_node().unwrap());
         for archival in [true, false, true] {
-            store.set_is_archival_node(archival);
+            store.set_is_archival_node(archival).unwrap();
             drop(store);
             store = open();
             assert_eq!(store.is_archival_node().unwrap(), archival);
@@ -1072,6 +1262,32 @@ mod g14_orphan_dir_tests {
         factory.delete_staging_entry();
         assert!(factory.management_store.write().staging_consensus_entry().is_none());
         assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
+    }
+
+    #[test]
+    fn orphan_collection_respects_the_batch_limit_and_rechecks_registered_owners() {
+        use kaspa_database::prelude::ConnBuilder;
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().join("generations");
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("meta")).build().unwrap();
+        let mut store = MultiConsensusManagementStore::new(db);
+        for _ in 0..MAX_GENERATION_REMOVALS + 5 {
+            let ConsensusEntryType::New(entry) = store.active_consensus_entry().unwrap() else { panic!() };
+            fs::create_dir_all(root.join(&entry.directory_name)).unwrap();
+        }
+        let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!() };
+        let active_dir = root.join(&active.directory_name);
+        fs::create_dir_all(&active_dir).unwrap();
+        store.save_new_active_consensus(active).unwrap();
+        let first = orphan_consensus_dirs(&root, &store).unwrap();
+        assert_eq!(first.len(), MAX_GENERATION_REMOVALS);
+        for dir in first {
+            assert_ne!(dir, active_dir);
+            fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(orphan_consensus_dirs(&root, &store).unwrap().len(), 5);
+        fs::remove_dir(active_dir).unwrap();
+        assert!(orphan_consensus_dirs(&root, &store).is_err());
     }
 
     #[test]

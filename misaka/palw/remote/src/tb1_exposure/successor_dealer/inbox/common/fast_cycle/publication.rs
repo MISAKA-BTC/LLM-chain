@@ -1,5 +1,6 @@
 //! Actual repeated-cycle VSS publications from the exact encrypted custody.
 use super::*;
+use crate::tb1_exposure::signed_original;
 use kaspa_consensus_core::{
     api::ConsensusApi,
     palw_state_v2::fast_vss::{publication_window, PublicationWindowV1},
@@ -54,17 +55,21 @@ impl DealerCustody<'_> {
             let sig = MLDSA87Signature::new(packet[message.len()..].try_into().map_err(|_| invalid("bad cycle signature extent"))?);
             ml_dsa_87::portable::verify(&key.verification_key, message, domain, &sig)
                 .map_err(|_| invalid("stored cycle signature is invalid"))?;
+            signed_original::pin(&self.directory,name,message,&packet)?;
+            view::current(native, snapshot.tip, snapshot.import_epoch)?;
             return Ok(packet);
         }
-        // The exact durable intent is immutable. A crash before publishing its
-        // signature may resume that same deterministic ML-DSA-87 statement.
-        // A changed native statement was rejected above and cannot reuse it.
+        signed_original::prepare(&self.directory,name,message,prior.is_some())?;
         retain_once(&self.directory, &format!("{name}.intent"), message)?;
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
+        signed_original::begin(&self.directory,name,message)?;
         let sig =
             ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("cycle ML-DSA-87 signing failed"))?;
         let packet = [message, sig.as_slice()].concat();
+        ml_dsa_87::portable::verify(&key.verification_key, message, domain, &sig)
+            .map_err(|_|invalid("invalid newly signed cycle packet"))?;
         retain_once(&self.directory, &format!("{name}.signed"), &packet)?;
+        signed_original::pin(&self.directory,name,message,&packet)?;
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
         Ok(packet)
     }
@@ -204,7 +209,7 @@ impl DealerCustody<'_> {
 
     /// The caller exchanges this one original vote with its consented peers.
     /// A fixed name and Original-scoped custody slot forbid a second freeze
-    /// after a branch change. Missing signed bytes resume only the same intent.
+    /// after a branch change. Only pre-sign preparation may resume without signed bytes.
     pub fn short_vote(
         &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,

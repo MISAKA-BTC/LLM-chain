@@ -1,5 +1,17 @@
 # 実装計画と進捗
 
+## 2026-12-27　T13 最小GC2・Pruned復元追補47
+
+基点56909e71efと作業差分。[20組の復元照合・実装入口・API利用記録](docs/maintenance/t13-gc2-recovery-47.md)と[回帰索引](docs/maintenance/t13-gc2-regressions.md)。Devnet、Testnet、Mainnetは各採択profileで通常のFactory、IBD、Consensusを使用。公開未発効。
+
+| 入口・担当 | 保存と再開 | 外部観測と次工程 |
+|---|---|---|
+| VirtualStateProcessor、日程、役務支払 | 受理親とrootを拘束し分割。再編、並行照会、原資の再確認で未確定結果を保留 | historyReadersと同一支払UTXO。N123–129、N134–144、N170–178 |
+| Factory、管理DB、IBD | v11同期後に書込み。採択済み取込は検証済みページから再開。旧世代保持中に完了epoch・認証・会計と署名原本を照合 | gc2-syncの起動記録、公開状態、両ノード同一枝。N130–131、N145–165、N168–169、R79–81 |
+| pruning worker、同期CLI | 周期ごとの圧縮、最終参照と原期限、世代交代と資源待ちを管理 | N66、N132–133、N166–167。各周回の実ディスク、RAM、I/O、一時量を別計測 |
+
+実施はソース・機能条件固定後に検証担当が一括。型検査、ビルド、試験、長期実測は未実施。[停止位置と比較手順](docs/maintenance/t13-gc2-pruned-recovery.md#recovery47)に従い新会期の[46項目](docs/devnet/verification-46.md)を全件記録。公開判断と独立監査は保留。
+
 <a id="t13-isolated"></a>
 ## T13隔離Devnet（2026-12-26）
 
@@ -8562,3 +8574,151 @@ Rust 9ファイルとPython 2ファイルの構文・差分を確認。回帰ソ
 ### 2026-12-27　C05　後続Jobの照合を無人化する（follow41）
 
 基点56909e71efc5052f6462d2f4ecb2be73b00ad9a4 と作業差分。RFC・ADR 0015・0016・0019。未使用時の収入記録、承認済みworkerと支払元、後続のOfferまたはClaimを起点に、該当する入金、予約とJobの原本、観測点の選択子を特定する。通常RPCと保存原本を照合し、欠落・混在・曖昧な対応や再編を拒否する。無人照合だけで通常workerの自動発注・署名・送信を認定しない。../evidence/follow41 に回帰を記録する。
+
+### 2026-12-27　T13　EXEC予約から正規取込みまで（rounds32）
+
+基点56909e71efと未コミット差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds32)と[追加手順](docs/devnet/t13-market-rewards.md#exec-reservation-lead)に対象と制限を記録。Rust 9ファイルに回帰13件追加、予約の既存2件を更新。型検査、ビルド、試験、署名、公開変更は実施していない。
+GPT APIレビュー4件完答。入力718、出力11,622（うち推論3,252）、計12,340トークン、推定0.470624米ドル。作業ツリー外 ../evidence/rounds32/ に担当別の使用記録を保管。クライアント統合の保存点7713ee7759には今回の全変更は含まれない。
+
+### 2026-12-27　C03・C05　成熟、再投資と無人後続Jobの照合結果（age38〜follow41）
+
+基点56909e71efと作業差分。[実測再開条件と回帰結果](../evidence/follow41/結果.md)を記録。支払受理子と実際のvirtual DAA、4台開始・8台合流と復元、追加専用記録の消失、入金と後続Jobの照合を修正。関連41ファイルのハッシュ一致、Python重複除外1,885件成功。API4工程は既存分込み入力591・出力9,487（推論2,780を含む）、推定0.384208米ドル。実機の新しい合格はない。全RFC実装を先行し、候補固定後の新規会期で46行を再検証する。
+
+### 2026-12-27　C05　後継KEYの見積もりと実支出の区別（hold42）
+
+基点56909e71efと作業差分。通常workerのcheck_hold、check_enrollment_pairと同じく参加登録と後継KEY見積もりの入力、識別子、選択先、取込世代、予約時刻を照合する。異なる見積もりを除外して通常支出を認定しない。follow41のレビューで確認した候補の重複と混在の追加回帰を ../evidence/hold42 に残す。
+
+#### T13 保存・復元30件　追補41
+[項目表](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)と[起動中の確認手順](docs/maintenance/t13-gc2-pruned-recovery.md)を更新。56909e71と共有作業差分を基に、採択済み目録の初期転送をノードの通常起動からローカルCLIまで接続した。RPC稼働前の観測は過去のサンプルとして扱う。DB切替、資料、認証状態の確認は既存の通常経路を維持。担当はソースと回帰、実測・ビルドは別担当。
+
+hold42 結果　見積もりの取り違え7通りを再現、修正後104件成功。関連41ファイルのSHA256一致、Python結合回帰は重複を除き1,886件成功、終了0。旧2会期のノードの埋め込みcommitとSHA256を再照合。現行の成熟条件表示を持つ固定候補での実測が残る。[会期別の全46項目と再試験条件](../evidence/hold42/全46項目.md)と[結果](../evidence/hold42/結果.md)を参照。
+
+### 2026-12-27　T13　無人採掘での個別待機（rounds33）
+
+基点56909e71efと作業差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds33)と[追加手順](docs/devnet/t13-market-rewards.md#resident-scan-isolation)に反映。Rust 7ファイル、回帰10件追加。型検査・ビルド・試験実行・公開変更は未実施。別担当向け[クライアント統合Goal](docs/maintenance/t13-client-integration-goal.md)に対象版、担当境界と完了条件を追記した。
+GPT APIレビュー4件完答、入力686、出力3,028（推論449を含む）、計3,714トークン、推定0.126608米ドル。作業ツリー外 ../evidence/rounds33/ の担当別記録を参照。
+
+### 2026-12-27　C05　通常workerの入金前から実支出まで自動追跡（watch43）
+
+基点56909e71efと差分。RFC・ADR 0015・0016・0019、Minimal v2の役務収入。受理子のDAAと通常の成熟要件を維持し、支出予約の前から同一会期の4台または8台を読み取る。未使用時の署名範囲、選択先端と収入の証跡を排他保存し、原本と予約に結び付いた署名済みJobからOffer候補を特定して通常RPCで再照合する。期限・同一性・未成熟・異なる履歴・観測漏れ・重複を検査。手動介入、支出許可、無人継続、次Claim Finalは別判定。実装、回帰、担当APIは ../evidence/watch43。
+
+#### T13 保存・復元30件　追補42
+[受理履歴の可逆圧縮と混在回帰](docs/maintenance/t13-gc2-pruned-recovery.md)を通常の保存、読込、Pruned定期処理、世代の書出しと再openに接続。設計上の論理差は326〜676 B/行、物理削減は未測定。受理本文を保持する再生下限と未決責任を維持。N82–83、N66を次回固定版で照合する。
+
+### 2026-12-27　T13　役務収入と後続Jobの原資（rounds34）
+
+基点56909e71efおよび作業差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds34)と[追加手順](docs/devnet/t13-market-rewards.md#income-second-read)を参照。Rust 9ファイル、回帰6件追加。構文・差分確認のみ。型検査、ビルド、試験実行、公開変更は未実施。共有の親ブロック取得で一時的な読取エラーの種別が失われる点は復元担当との調整が残る。[クライアント統合Goal](docs/maintenance/t13-client-integration-goal.md)に両保存点の変更40ファイル中、手元で差分がある18ファイルの範囲と初手を追記した。
+
+GPT APIレビュー4件完答、入力648、出力3,058（推論450を含む）、計3,706トークン、推定0.127504米ドル。作業ツリー外 ../evidence/rounds34/ の担当別記録と api/ の比較表を参照。
+
+### 2026-12-27　B05　同時未決着のJobと先行Finalを待たない進行（parallel44）
+
+基点56909e71efと差分。標準G14のG5とG6では運転窓が重ならない。現行RFC・ADR 0004・0008・0011・0015・0019と、通常のMinimal v2で2件のOriginalが同じ選択時点で未決着の状態を照合する。両件のJob、報酬予約、実際の手数料入力、受理子、EXECとOriginalを追跡し、次の共通時点で先行が未決着のまま後発がFinalまで進むことを4台または8台で確認する。障害注入・全責任原資の独立性・無人判定は別証跡。APIと回帰を ../evidence/parallel44 に残す。
+
+#### T13 保存・復元30件　追補43
+
+GC2の公開点と再編前の選択枝で認証履歴への包含を検査。MOE3の起動・IBD・再編監査、供給者切替とACK・共有保管の再開を[30件の管理表](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)へ反映。N84–100、R77–78の静的照合。実行は別担当。履歴の物理量、署名原本、Slashと担保の照合を継続する。
+
+### 2026-12-27　T13　市場注文と毎秒EXEC候補（rounds35）
+
+基点56909e71efと作業差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds35)と[手順](docs/devnet/t13-market-rewards.md#exec-quote-and-rotation)に反映。Rust 5ファイル、回帰純増7件。隔離向け提案の候補検査順を現行の巡回処理に合わせた。構文・差分確認のみ。ビルド、試験実行、公開変更は未実施。[復元担当への追加指示](docs/maintenance/t13-gc2-handoff-rounds35.md)を作成。
+
+GPT APIレビュー4件完答、入力718、出力3,676（推論847を含む）、計4,394トークン、推定0.152784米ドル。記録は作業ツリー外 ../evidence/rounds35/ に保存。
+
+parallel44 追補　Minimalの失敗記録は通常のFinal・Court終端と別に保存されるため、通常RPCのminimal-resident-claim-v1に同じ選択状態の失敗記録と作業量の裁定記録のIDを追加する。RPCの読取と試験だけを変更し、本体の受付条件と支出条件を維持する。旧版の項目欠落はB05未確認とする。全RFCの実装後の一括検査に組み入れる。
+
+#### T13 保存・復元30件　追補44
+
+通常のGC2実行batch、cold readと再open後の全量照合に有界なUTXO集計差分を接続。担保と予約、Slashと受取進捗を[項目表](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)に反映。N101–109は実行前。署名保全、本文の保存下限と容量上限の検査を継続。既存DBの集計値を一括変換しない。
+
+### 2026-12-27　T13　役務報酬の支払待ちと再開（rounds36）
+
+基点56909e71efと共有差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds36)と[追加手順](docs/devnet/t13-market-rewards.md#service-payment-path)に反映。Rust 9ファイル、回帰純増10件。通常の支払履歴と受理子の取得に既存のGC2経路を接続。過去状態を再生する際の単一読取上限を[復元担当の残件](docs/maintenance/t13-gc2-handoff-rounds35.md)に明記。構文・差分確認のみ、型検査、ビルド、試験実行、公開変更は未実施。
+
+GPT APIレビュー4件完答、入力684、出力5,667（推論652を含む）、計6,351トークン、推定0.232152米ドル。作業ツリー外 ../evidence/rounds36/ に記録。
+
+#### T13 保存・復元30件　追補45
+
+GC2 Prunedの本文圧縮と通常読込、全世代の署名・曝露・受領原本保全、旧受賞者の移行回帰を反映。[30件の実装管理表](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)は今回の接続25件、既存照合5件。N01–120、R01–78は[実行前の一覧](docs/maintenance/t13-gc2-regressions.md)。[引継ぎ](docs/maintenance/t13-gc2-pruned-recovery.md)には旧版読込、容量停止と複数GC、IBDと再編、保管先全体の巻戻しを含む。容量実測・型検査・全46項目・独立監査は未実施。公開移行・信頼起点・発効条件を変更しない。
+
+### 2026-12-27　T13　委任交換と復元担当の差分確認（rounds37）
+
+基点56909e71efと共有差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds37)・[手順](docs/devnet/t13-market-rewards.md#lease-peer-records)・[復元担当の追加指示](docs/maintenance/t13-gc2-handoff-rounds35.md#review45)。Rust 7ファイル、観測用Python 2ファイル、回帰コードはRust 5件・Python 1件追加。構文・差分確認のみ。型検査、ビルド、試験実行、実DB変更、公開操作は未実施。
+
+GPT APIレビュー4件完答、入力674、出力2,956（推論575を含む）、計3,630トークン、推定0.123632米ドル。記録は作業ツリー外 ../evidence/rounds37/ に保存。
+
+### 2026-12-27　全46項目　C05再投資・B05並列Job・A09準備時間の検査
+
+T13基点56909e71efc5052f6462d2f4ecb2be73b00ad9a4と差分。既存のaward46c・award46dはそれぞれ開始前と終了の台帳検査0、全件合格検査1。会期は合算しない。今回の回帰と旧記録の分析では実機合格を追加していない。
+
+- [C05監視](../evidence/watch43/結果.md)は成熟前から未使用の入金を保存し、通常workerの単独予約と支払取引から後続Jobを追う。4台または8台の観測を使う。入金の見逃し、同じClaimの実支出、低活動時の再開、無人運転を個別に判定する。
+- [B05並列観測](../evidence/parallel44/結果.md)は有償2件の同時未決着と後発Final、手数料原資、失敗記録を検査する。G5・G6の既存日程では重ならない。Minimal v2の診断を標準G14の証明にしない。新RPCの型検査と追加Rust試験、障害分離の実機試験は未実施。初回の並行変更2件の差分を残した。再実行時の関連60ファイルのSHA256台帳はae8dcb76b28aca776e685af158e7337a8395188bce3a62dfc2a67441a499815d。終了時一致、Python重複除外1,940件成功。GPT APIは主担当review 2件完答、入力276、出力7,107（推論515を含む）、推定0.286488米ドル。[工程別記録](../evidence/parallel44/comparison.json)に集約。
+- [A09計測](../evidence/parent45/結果.md)は旧pair46cの648親と75ブロックの取引、8標本を再照合。最初の標本以降に必要な速度に対し平均所要時間は3.83倍。時計関連の待機を引いても2.40倍。DrivePaceで完了した親の処理を4分類、7工程に分けて累積し、次回は連続する標本の差分を確認する。既存の準備上限3,000秒、運転上限7,155秒、全体7,200秒を維持する。
+
+全RFCの実装後、型検査・対象Rust回帰・固定候補確認をまとめ、[46項目](docs/devnet/verification-46.md)を新規会期の台帳・契約・観測手順に対応付ける。標準G14の初回Final、自然受賞、決済、再投資、無人後続、全体、公開再現はそれぞれ独立判定。
+
+#### T13 保存・復元30件　追補46
+
+[DB版の変更](docs/maintenance/t13-rfc-implementation.md#t13-recovery-cases)と旧版の再開条件を更新。管理版はv11、v8〜v10は管理情報のみの更新。v10停止世代からの復元と旧形式の読込を保全し、直接のダウングレードを拒否。N121–122を追加。書込み版変更を含む実証は未実施。次の実証は[手順](docs/maintenance/t13-gc2-pruned-recovery.md)に従い、更新前保全、固定候補と全46項目を同じ会期で確認する。
+
+追加後の[最終回帰](../evidence/parent45/summary.json)はops 1,299、drills 575、controller 74、重複名4件を除き1,944件成功、終了0。別担当の予約名対応を含む。関連64ファイルの[開始時台帳](../evidence/parent45/start.sha256)は975098bf6f71a0e6fb1e991900bb4163bbc03c9f840c8ef5bae83eff039cfa05、終了時一致。旧会期の[実測再集計](../evidence/parent45/timing.json)と[時間見積もり](../evidence/parent45/projection.json)は別に保存した。
+
+#### T13 保存・復元　静的照合の引継ぎ
+
+基点56909e71efc5052f6462d2f4ecb2be73b00ad9a4と未コミットの並行開発差分。復元追補46までの担当差分145ファイルで構文読取りと空白検査を実施。30件と回帰200件のID、package、定義元、属性を照合し、取得中断と履歴再開の参照を追記した。別担当の変更は維持。型検査・ビルド・実証は実行担当へ引き継ぐ。管理DBの更新前保全、最新の署名・曝露原本、採択済み目録と[同一会期の確認手順](docs/maintenance/t13-gc2-pruned-recovery.md)を使う。
+
+### 2026-12-27　T13 クライアント clients43
+
+[通常操作、契約版、復元後の観測点、担当別回帰と残件](docs/maintenance/t13-client-operations.md) を参照。LLMarket 56909e71ef、Studio a79f6e5e6c の作業中差分。注文と役務、入力指定送金、認可、署名原本の照合を統合。未追跡分を含め採用版の固定が必要。ビルド・実行・隔離会期・公開操作なし。検証時に同一候補と全46行を使用する。
+
+### 2026-12-27　T13　受理済みJobの継続と復元担当のGoal改訂（rounds38）
+
+基点56909e71efと未コミット差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds38)、[手順](docs/devnet/t13-market-rewards.md#resident-original-continuation)、[復元担当のGoal](docs/maintenance/t13-gc2-integration-goal.md)。Rust 9ファイル、回帰コード10件追加。構文・差分確認のみ。型検査、ビルド、実行試験、実DB変更、公開操作は未実施。GPT APIレビュー4件完答、入力726、出力4,768（推論596を含む）、計5,494トークン、推定0.196528米ドル。記録は作業ツリー外 ../evidence/rounds38/ に保存。
+
+### 2026-12-27　A09　受理照合と空ブロックの進行、監督用文書の読取
+
+T13基点56909e71efc5052f6462d2f4ecb2be73b00ad9a4と差分。[実測と再開条件](../evidence/check48/結果.md)、[手順](docs/devnet/palw-autonomous-four.md#準備中の時計と実時間の記録)。旧pair46cでは実行時間と100倍上限に対する時計指示幅の双方に課題。選択DAAと仮想DAAの一致323区間のうち322区間で120秒、240秒の両時刻への指示を確認。旧会期のA09は失敗のまま。
+
+- [receipt46](../evidence/receipt46/結果.md)は8台の各同一照合中に限り本文を再利用。先端の再照会と全マージ元・全ページを維持。初回の単独役務の異常系3件を修正後、103件成功。旧会期の受理116件に合成ページを用いて結果一致、取引ハッシュ計算1,136回から382回。
+- [slot47](../evidence/slot47/結果.md)は取消可能な空ブロック許可・同一親・仮想DAAを照合し、通常の隔離採掘者の通知を次の1回に使用。上限と全台の応答、検査と再確認を維持。対象拡張後115件成功。実台帳での適用率と速度は未測定。
+- 監督用文書の読取122件成功、4ファイル×500回を各10標本、中央値70.447→40.871 ms。最終回帰は終了0、重複名を除いて1,975件。開始終了で関連78ファイルが一致。台帳SHA256 bf0db5ee5da369e75ae1c1b5ba409871d134d7f9d8a0113b1faa98d987abcb92。
+- GPT APIは主担当review合成2件完答、入力302、出力3,816（推論639を含む）、推定0.155056米ドル。[工程別記録](../evidence/check48/api.json)。子担当は非公開資料を読取調査、重複送信なし。
+
+8台のログで1件巻戻しの再構築102,791行。呼出元と時間を区別し、同じ親での反復費用を確認する。新規会期・ビルド・公開操作なし。全RFC実装後の固定版で全46項目を検証する。
+
+### 2026-12-27　A09・B14　選択親の繰り返し観測（page49）
+
+T13基点56909e71efと作業差分。8台の通常観測が使う getPalwStateCarriage（op 243）の offset 0、limit 1024 だけを対象とする。通常の親状態復元、発効・履歴照合、ルート照合、正規符号化を通った先頭ページをプロセス内に最大1件保持。要求先が実際の先端であり通常の1件巻戻しが成功した場合に限定。DB更新・読取元交換・取込とPruning・仮想世代・両rootが不変であることを読取前後で確認する。外部履歴が必要な契約、再編、異常、別ページや復元時の保存点経由には通常読取を使う。キャッシュは合意・テンプレート・署名や受賞の判断に使用しない。実装・境界試験は主担当、資源寿命と既存fixtureは子担当が調査。関連証跡を ../evidence/page49 に保存する。
+
+### 2026-12-27　T13　EXEC生成期限と注文の復帰（rounds39）
+
+基点56909e71efと共有差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds39)、[引継ぎ手順](docs/devnet/t13-market-rewards.md#exec-publication-retry)。Rust 8ファイルとPython 2ファイル、回帰コードはそれぞれ11件と2件追加。[復元担当のGoal](docs/maintenance/t13-gc2-integration-goal.md)は追補46後の分割再開・資源待ちの実装を反映し、通常APIのエラー分類を優先。型検査、ビルド、実行試験、公開変更は未実施。合成例のGPT APIレビュー5件完答、入力861、出力6,271（推論931を含む）、計7,132トークン、推定0.257728米ドル。記録は作業ツリー外 ../evidence/rounds39/ に保存。
+
+### 2026-12-27　A09・B14の実装と過去42台帳の再照合（page49）
+
+[変更点・回帰・再開条件](../evidence/page49/結果.md)、[会期別の全46項目](../evidence/page49/会期別照合.md)。基点56909e71efと作業差分。42台帳は各46行と延べ1,224参照を照合。単一会期で最大5行合格、全件で完了条件未達。既存の各判定は不変。RPC先頭1 KiBの再利用と監視側の上限を実装。Python回帰は同名を除く1,979件、単独Rust合成試験は4件成功。GPT API review合成1件完答、入力185・出力2,123（推論304内数）、推定0.086400米ドル。全RFC実装後に固定候補で型検査、実ストア回帰3件、[8台実測](docs/devnet/palw-autonomous-four.md#準備中の時計と実時間の記録)を行う。全6交代とG7準備、BFT全席停止の非常復旧、自然受賞、報酬決済と無人後続を個別に判定する。公開操作なし。
+
+### 2026-12-27　T13　独立回・原資競合と役務入金の再開（rounds40）
+
+基点56909e71efと共有作業差分。[実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds40)、[追加手順](docs/devnet/t13-market-rewards.md#income-walk-turns)。Rust 11ファイル、回帰コード13件追加。継続判定と原資探索、支払待ち履歴の保持、独立回の選別、搬送費の再確認を修正。対象の構文と差分のみ確認。型検査、ビルド、実行試験、実DB変更、公開操作は未実施。合成例のGPT APIレビュー5件完答、入力944、出力5,620（うち推論932）、計6,564トークン、推定0.232352米ドル。採否と記録は作業ツリー外 ../evidence/rounds40/ に保存。
+
+### 2026-12-27　A09・B06　6交代の観測を1会期の記録で照合（chain50）
+
+RFC-0006 §9、全46行の正本と照合。G1〜G6の6世代とG7の最初の鍵だけで6交代を判定しない。RoundCapture が同一8台で直接受理を確認したG2〜G7の各認証・開始権消費・実開始の保存記録を再照合する。通常開始と非常復旧、BFT実停止、実際の有償処理と次の準備は別に判定する。署名・権限・期限を変更しない。対象版は56909e71efと作業差分、記録は ../evidence/chain50。
+
+### 2026-12-27　T13　復元担当のGoal更新・新規Jobの予算と再投資後の観測（rounds41）
+
+基点56909e71efと共有差分。[2つ目のCodexのGoal](docs/maintenance/t13-gc2-integration-goal.md)はHistoryReadV1導入済みの実装に合わせ、呼出元への伝達とRPCの確認中の枝変更を明示。[本体の実装管理表](docs/maintenance/t13-rfc-implementation.md#rounds41)、[追加手順](docs/devnet/t13-market-rewards.md#resident-job-budget)。Rust 9ファイル、回帰コード11件追加と既存1件拡張。統合時は未追跡の fast_cycle/jobs/budget.rs、funding/change/reorg.rs、funding/income_scan.rs、resident_mining/supply.rs も含める。構文・差分・文書参照を静的確認。型検査、ビルド、試験実行、実DB変更、公開操作なし。合成例のGPT APIレビュー4件完答、入力701、出力3,761（推論511内数）、計4,462トークン、推定0.156048米ドル。採否と対象一覧は ../evidence/rounds41/ に保存。
+
+### 2026-12-27　6交代の照合と回帰結果（chain50）
+
+[実装・再開条件](../evidence/chain50/結果.md)、[全42台帳の索引](../evidence/page49/会期別照合.md)、[元表との照合](../evidence/chain50/catalog.json)。基点56909e71efと作業差分。復旧窓のある隔離会期で、G7開始の受理時に同一会期・8台の18原本を照合し、連続する6件の開始記録を保存する。非常期間をBFT実停止の合格に使わない。旧pair46cの記録でG1→G2の整合と次の認証欠落を確認。合成の窓128通り、期間外30件、差し替え18件。起動試験のMac用引数確認を修正し、失敗13件も含めPython回帰は同名を除き2,001件成功。GPT API review合成1件、入力169、出力3,704（推論590内数）、推定0.149512米ドル。[page49との集計](../evidence/chain50/usage-total.json)。実測判定は不変。全RFC実装を先行し、候補固定後にRust本体の検査と8台全46行の検証を行う。
+
+### 2026-12-27　T13 クライアントの支払・移転・復旧（clients50）
+
+LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と46項目への対応](docs/maintenance/t13-client-operations.md)、[C06・D02–03・D07・D10–11 の再読込、回帰、残件と担当別利用記録](docs/maintenance/t13-client-receipts.md)。4読取先による P2 の原本と保護済み支払、外部業者の受領照会、Wallet の別保管原本、POSITION 単独移転、Studio の権限・送金照会を接続。実サービス、旧予約の移行、複数操作の個別帰属等は保留。静的照合のみ。ビルド・試験・署名・資金操作・公開発効・配備なし。
+
+### 2026-12-27 全46項目 B06・B01の開始可能時刻の照合（restart51）
+
+- T13 56909e71efc5052f6462d2f4ecb2be73b00ad9a4 作業差分。RFC-0006 §9.6、common_role/handover.rs の旧役務終了・サービス・最初のVSSと解放、restart/ledger.rs の二窓を TB1HCR01 受理後の RoundCapture、TB1CHO01 の8台の保存証明、6交代の再読で照合する。選択された包含ブロックの時計を用いる。子の承認時刻・virtual・未来の推定では代用しない。
+- 非常窓に間に合わない場合も世代別に根拠を保存する。pair46c は開始権消費済みの枝の診断のみ。通常窓を逃した実走、BFT全席と投票経路の遮断、資金・署名・再試行上限、既認可モデルのFinalと会計は別途必要。全RFCの実装・候補固定が先。証跡は ../evidence/restart51/。

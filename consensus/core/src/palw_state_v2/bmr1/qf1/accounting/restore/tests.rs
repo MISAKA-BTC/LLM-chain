@@ -1,0 +1,326 @@
+use super::*;
+use crate::palw_bond_budget_v1::{
+    PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetClaimRowV1, PalwBudgetVectorV1, PalwReporterIncomeBindingV1,
+};
+use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+
+fn id(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn bond(n: u64) -> PalwBondKeyV2 {
+    PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(n), 1))
+}
+
+fn initial() -> PalwChainStateV2 {
+    let mut state = PalwChainStateV2::genesis();
+    state.bonds.insert(
+        bond(1),
+        PalwBondStateV2 {
+            pubkey: vec![],
+            operator_id: id(2),
+            collateral: 100,
+            slashed: 0,
+            status: PalwBondStatusV2::Active,
+            registered_daa: 0,
+            payout_payload: id(2),
+            capable_classes: Default::default(),
+        },
+    );
+    state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default()));
+    state
+}
+
+#[test]
+fn physical_reservations_follow_journal_and_refuse_missing_or_mispriced_lots() {
+    let initial = initial();
+    let key = bond(1);
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
+    let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+    duty_exposure(&mut b, Duty::PanelSeat, id(10), id(8), key, 30, true).unwrap();
+    formula::claim_change(&mut b, key, id(11), id(8), None, Some(20)).unwrap();
+    common_tb1::reserve_service_seat(&mut b, id(12), key, 15).unwrap();
+    b.state.check_bmr1_recoveries_v1().unwrap();
+    let both = b.state.clone();
+    for k in [
+        source_key(key),
+        lot_key(key, 1),
+        lot_key(key, 2),
+        formula::owner(key, 2),
+        Duty::PanelSeat.key(id(10), key),
+        holder_lease_balance_key(key),
+    ] {
+        let mut broken = both.clone();
+        assert!(broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k)).is_some());
+        assert!(broken.check_bmr1_recoveries_v1().is_err());
+    }
+    let mut damaged = both.clone();
+    let src = both.bmr1_source(key).unwrap();
+    let rows = &mut damaged.kernel_route.as_mut().unwrap().aux;
+    rows.insert((TABLE, source_key(key)), borsh::to_vec(&Source { reserved: 64, ..src }).unwrap());
+    assert!(damaged.check_bmr1_recoveries_v1().is_err());
+    let mut reduced = both.clone();
+    let backing = reduced.bonds.get_mut(&key).unwrap();
+    backing.collateral = 5;
+    backing.slashed = 95;
+    reduced.check_bmr1_recoveries_v1().unwrap();
+
+    for entry in b.entries.iter().rev() {
+        apply_delta_entry(&mut b.state, entry, true).unwrap();
+    }
+    b.state.check_bmr1_recoveries_v1().unwrap();
+    assert_eq!(b.state.state_root(), initial.state_root());
+    for entry in &b.entries {
+        apply_delta_entry(&mut b.state, entry, false).unwrap();
+    }
+    b.state.check_bmr1_recoveries_v1().unwrap();
+    assert_eq!(b.state.state_root(), both.state_root());
+
+    // Released lots stay readable after the bond has left the selected set.
+    common_tb1::release_service_seat(&mut b, id(12), id(2), key, 15).unwrap();
+    duty_exposure(&mut b, Duty::PanelSeat, id(10), id(8), key, 30, false).unwrap();
+    formula::claim_change(&mut b, key, id(11), id(8), Some(20), None).unwrap();
+    b.state.bonds.remove(&key);
+    b.state.check_bmr1_recoveries_v1().unwrap();
+    assert_eq!(b.state.bmr1_source(key).unwrap().reserved, 0);
+}
+
+#[test]
+fn restore_refuses_dangling_reverse_reservations_and_review_rows() {
+    for (key, raw) in [
+        (balance_key(bond(1)), borsh::to_vec(&1u64).unwrap()),
+        (holder_lease_balance_key(bond(1)), borsh::to_vec(&1u64).unwrap()),
+        (panel_v2::balance_key(bond(1)), borsh::to_vec(&1u64).unwrap()),
+        (review_hold::scheduled(20, id(8)), borsh::to_vec(&1u32).unwrap()),
+        (vec![b'H'; 141], borsh::to_vec(&(1u64, 0u64)).unwrap()),
+    ] {
+        let mut state = initial();
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), raw);
+        assert!(state.check_bmr1_recoveries_v1().is_err());
+    }
+}
+
+fn conviction() -> PalwChainStateV2 {
+    let mut state = initial();
+    state.consumed_offences.insert(
+        id(8),
+        PalwConsumedOffenceV1 {
+            kind: PalwOffenceKindV1::CourtConviction,
+            accused: bond(1).0,
+            amount: 200,
+            collected: 100,
+            accepted_daa: 10,
+            execution_root: Hash64::default(),
+            claim_id: id(9),
+        },
+    );
+    state.last_point = Some(PalwBlockContextV2 { block: id(10), daa_score: 20, blue_score: 10, subsidy: 0 });
+    state
+}
+
+#[test]
+fn restore_preserves_legacy_multi_bond_verdict_and_exact_reveal_deadline() {
+    let mut state = conviction();
+    let offence = id(8);
+    let payload = id(17);
+    let winner = PalwRewardWinnerV1 { committed_daa: 0, commitment: Hash64::default(), reporter: bond(2), payload };
+    state
+        .reward_pending
+        .insert(offence, PalwPendingRewardV1 { amount: 49, reveal_until: 20, evidence_id: Hash64::default(), best: Some(winner) });
+    state.check_bmr1_recoveries_v1().unwrap();
+    let prior = state.clone();
+    state.last_point.as_mut().unwrap().daa_score = 21;
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+    state.reward_pending.remove(&offence);
+    state.reporter_counters.awarded_sompi = 49;
+    let cash = PalwPayoutV2 { payload, amount: 49 };
+    state.reporter_rewards.insert(offence, cash);
+    state.check_bmr1_recoveries_v1().unwrap();
+    state.pending_payouts.insert(palw_reporter_payout_key_v1(&offence), cash);
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+    state.reporter_rewards.remove(&offence);
+    state.check_bmr1_recoveries_v1().unwrap();
+    state.consumed_offences.get_mut(&offence).unwrap().collected = 48;
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+    prior.check_bmr1_recoveries_v1().unwrap();
+}
+
+fn deferred_award() -> PalwChainStateV2 {
+    let mut state = conviction();
+    let offence = id(8);
+    state.reporter_counters.awarded_sompi = 40;
+    let award = native_reporter_binding_id_v1(offence);
+    let mut journal = vec![];
+    let mut book = PalwBondBudgetStateV1::new(10, &PalwBondBudgetPolicyV1::unapproved_probe_v1());
+    book.activate_reporter_income_v2(&mut journal);
+    book.bind_reporter_income_v1(
+        award,
+        PalwReporterIncomeBindingV1 {
+            recipient: Some(bond(2)),
+            payload: id(21),
+            maximum: 40,
+            accepted_daa: 10,
+            awarded_daa: Some(18),
+            queue: None,
+            paid_daa: None,
+            historical_boundary: None,
+        },
+        &mut journal,
+    )
+    .unwrap();
+    book.stage_reporter_income_v1(award, bond(2), 18, 40, &mut journal).unwrap();
+    state.bond_budget = Some(book);
+    state
+}
+
+#[test]
+fn restored_deferred_award_uses_frozen_payee_and_original_full_amount() {
+    let mut state = deferred_award();
+    let offence = id(8);
+    let award = native_reporter_binding_id_v1(offence);
+    state.bond_budget.as_mut().unwrap().claims.get_mut(&award).unwrap().consumed.reward_sompi = 15;
+    state.check_bmr1_recoveries_v1().unwrap();
+    state.reporter_rewards.insert(offence, PalwPayoutV2 { payload: id(21), amount: 40 });
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+    state.reporter_rewards.remove(&offence);
+    state.bond_budget.as_mut().unwrap().claims.get_mut(&award).unwrap().bond = bond(3);
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+    state.bond_budget.as_mut().unwrap().reporter_income.remove(&award);
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+}
+
+#[test]
+fn restored_open_reservations_cannot_wrap_liability_or_final_weight() {
+    let mut book = PalwBondBudgetStateV1::new(10, &PalwBondBudgetPolicyV1::unapproved_probe_v1());
+    let row = PalwBudgetClaimRowV1 {
+        bond: bond(1),
+        model: None,
+        accepted_daa: 10,
+        reuse_not_before: 11,
+        reserved: PalwBudgetVectorV1::ZERO,
+        consumed: PalwBudgetVectorV1::ZERO,
+        open: true,
+        in_window: false,
+        live: true,
+        origin: PalwBudgetOriginV1::Attempt,
+        liability_sompi: u128::MAX,
+    };
+    book.claims.insert(id(1), row);
+    book.claims.insert(id(2), row);
+    assert_eq!(book.check_consistency(), Err("open liability overflow"));
+    for entry in book.claims.values_mut() {
+        entry.liability_sompi = 0;
+        entry.reserved.final_weight = u128::MAX;
+    }
+    assert_eq!(book.check_consistency(), Err("open Final weight overflow"));
+}
+
+#[test]
+fn restored_tranches_must_cover_only_post_fence_progress_and_exact_queue() {
+    use crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1;
+    use crate::palw_settlement_once_v1::*;
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
+    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 10, policy: policy.clone(), allocation: None }))
+        .with_reporter_income_from(Some(10))
+        .with_settlement_once_from(Some(18));
+    let mut state = deferred_award();
+    let award = native_reporter_binding_id_v1(id(8));
+    let put = |state: &mut PalwChainStateV2, obligation: PalwSettlementObligationV1, consumer, amount, settled_daa| {
+        let marker = PalwSettlementOnceRowV1 {
+            version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+            obligation,
+            consumer,
+            amount,
+            settled_daa,
+            debit: PalwSettlementDebitV1::Held { amount },
+        };
+        state
+            .kernel_route
+            .as_mut()
+            .unwrap()
+            .aux
+            .insert((PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec()), borsh::to_vec(&marker).unwrap());
+    };
+    assert!(state.check_restored_reporter_payments_v1(&params).is_err());
+    put(
+        &mut state,
+        PalwSettlementObligationV1::of(PalwSettlementLegV1::ReporterAward, id(8).as_bytes()),
+        PalwSettlementConsumerV1::ReporterReveal,
+        40,
+        18,
+    );
+    let mut journal = vec![];
+    for (start, amount, daa) in [(0, 15, 19), (15, 25, 20)] {
+        let queue = reporter_tranche_queue_v1(award, start);
+        let receipt = native_queued_income_id_v1(queue, &bond(2));
+        let paid = state
+            .bond_budget
+            .as_mut()
+            .unwrap()
+            .redeem_reporter_income_v1(&policy, 100, &award, daa, receipt, amount, &mut journal)
+            .unwrap();
+        assert_eq!(paid, amount);
+        state.pending_payouts.insert(queue, PalwPayoutV2 { payload: id(21), amount });
+        assert!(state.check_restored_reporter_payments_v1(&params).is_err());
+        put(
+            &mut state,
+            PalwSettlementObligationV1::with_party(PalwSettlementLegV1::ReporterAwardTranche, award.as_bytes(), [0; 64], start),
+            PalwSettlementConsumerV1::BondBudgetTick,
+            amount,
+            daa,
+        );
+        state.check_restored_reporter_payments_v1(&params).unwrap();
+    }
+    state.check_bmr1_recoveries_v1().unwrap();
+    let queue = reporter_tranche_queue_v1(award, 0);
+    let receipt = native_queued_income_id_v1(queue, &bond(2));
+    let before = state.clone();
+    state.pending_payouts.remove(&queue);
+    assert!(state.check_restored_reporter_payments_v1(&params).is_err());
+    state.bond_budget.as_mut().unwrap().confirm_native_income_payment_v1(&policy, &receipt, 20, &mut journal).unwrap();
+    state.check_restored_reporter_payments_v1(&params).unwrap();
+    state.bond_budget.as_mut().unwrap().claims.remove(&receipt);
+    assert!(state.check_restored_reporter_payments_v1(&params).is_err());
+    before.check_restored_reporter_payments_v1(&params).unwrap();
+    let mut old = before;
+    old.kernel_route.as_mut().unwrap().aux.retain(|(table, _), raw| {
+        *table != PALW_SETTLEMENT_ONCE_TABLE_V1 || borsh::from_slice::<PalwSettlementOnceRowV1>(raw).unwrap().settled_daa >= 20
+    });
+    old.check_restored_reporter_payments_v1(&params.with_settlement_once_from(Some(20))).unwrap();
+}
+
+#[test]
+fn migration_keeps_only_the_winner_of_a_real_pending_reward() {
+    let mut state = conviction();
+    let id_offence = id(8);
+    let winner = PalwRewardWinnerV1 { reporter: bond(2), payload: id(21), committed_daa: 0, commitment: Hash64::default() };
+    let mut book = PalwBondBudgetStateV1::new(20, &PalwBondBudgetPolicyV1::unapproved_probe_v1());
+    let mut journal = vec![];
+    book.activate_reporter_income_v2(&mut journal);
+    book.bind_reporter_income_v1(
+        native_reporter_binding_id_v1(id_offence),
+        PalwReporterIncomeBindingV1 {
+            recipient: Some(winner.reporter),
+            payload: winner.payload,
+            maximum: 49,
+            accepted_daa: 10,
+            awarded_daa: None,
+            queue: None,
+            paid_daa: None,
+            historical_boundary: None,
+        },
+        &mut journal,
+    )
+    .unwrap();
+    state.bond_budget = Some(book);
+    state
+        .reward_pending
+        .insert(id_offence, PalwPendingRewardV1 { amount: 49, reveal_until: 20, evidence_id: Hash64::default(), best: Some(winner) });
+    state.check_bmr1_recoveries_v1().unwrap();
+    state.reward_pending.remove(&id_offence);
+    state.consumed_offences.remove(&id_offence);
+    assert!(state.check_bmr1_recoveries_v1().is_err());
+}

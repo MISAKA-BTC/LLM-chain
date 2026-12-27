@@ -40,11 +40,16 @@
 2. 親または候補DAAが変われば同じ上限内で新しいviewを取得する。割当の読取前後から、原資照会、テンプレート作成・変換、公開順待ち、永続予約直前の割当再照合まで、親・候補DAA・公開世代を照合する。書込み開始前に変化を検出した場合は、それぞれ `changed-parent`、`changed-daa`、`changed-generation` と記録する。次の照会の親・候補DAAが元と同じなら中断直後に限り `retry-changed` で再読する。異なる場合は `new-view` とする。view自体が取得できない場合は1回だけ同じviewの読取をやり直す。割当不在、使用済み、他のBond、予定不一致は取引の到着だけでは再照会しない。
 3. 明示した未署名の再照会条件以外のエラー、または提出成功でそのプロセスの同じroundを閉じる。最初の永続書込みの成否が不明なら再試行しない。永続slot予約と署名前のround記録を維持する。プロセス再開後も既存の永続記録を参照する。過去の枠を遡って作らない。
 
+未署名の空または重複保留後の空について、同一round・親・候補DAAのままでも、割当読取時から合意の公開世代が変化した場合、または合意インスタンスが交代した場合は次の起床で再照会できる。候補消失による再照会があればそちらを優先する。世代の変化は割当の根拠にせず、通常の再確認、元の期限、200 ms間隔と最大5回を維持する。
+
+生成担当は受理履歴の読取・注文の再投入・外部POSITIONのロックと支払候補の選別でも元の単調時計の期限を確認する。受理記録1件の反映または巻戻し、再投入と待ち行列の更新は途中で分断しない。単一のI/Oや更新の完了時刻は保証しない。期限超過は合意上の無効理由にしない。
+
 隔離担当で `MISAKA_TX09_GENERATED=1` を設定し、再起動ごとに分けた単一担当のログを `python3 scripts/ops/t13_exec_dispatch.py producer.log` で検査する。各 `TX09_EXEC_POLL` は照会後の観測。署名時の判断を復元するものではない。
 
 - `outcome` は実際の処理結果。旧ログの `empty-unsigned` には重複除外後の空も含む。`submitted` はローカル提出の成功まで。生成と全台での受信・選択・約定は別途照合する。
 - `clock` は `genesisMs + 1000 × round` から `originMs` を引いて得たslotと、選択親の `rateClockMs` を使う。原点外、保護枠、時計不明、時計より先、期限超過、制御枠なし、時計の範囲内を区別する。範囲内でも割当・容量は保証されない。観測の前後で合意インスタンス・同期状態・選択親・候補DAAの不一致を検出した場合は `stable=false` とし、経過値を破棄する。
 - 検査は読取順・回数、同一viewの再照会条件、終了後の再試行、時計の計算を照合する。新しいログでは各照会の `wake` と `arrivals`（高優先受付数、低優先受付数、候補更新番号）を照合する。更新番号のみの変化は集計で `template-only` とする。候補消失による保留解除は `candidate-lost`、重複保留だけで空になった場合は `deferred-unsigned`、他用途の割当は `slice-slot` と区別する。旧版のログは理由を未観測として扱い、新旧を混在させない。`lastOutcomeByRound` と `lastClockByRound` は各roundの最後の照会を一度だけ数える。未観測roundにはpeer不足・同期中・ログ欠落などがあり得る。停止原因や生成率を補間しない。
+- 公開世代を記録する版では、未署名の空に `emptyGeneration`、その後の `new-publication` に `publicationChange`（直前の空の世代、再照会前の観測世代、インスタンス交代の有無）を記す。該当しない値はnull。世代が同じ場合は交代が必要。再照会前の観測値と実際の割当読取値は区別する。同一roundのview変更として数え、同一viewでの再試行には含めない。
 
 ## 4. 取込み能力
 
@@ -84,7 +89,7 @@ raw順序の後に検証済みの対象をround・permit index・hash順で再�
 
 ### 実PALWによる取込み候補の選択
 
-[隔離annexの取込み側](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex.rs)では、取込みを示す宣言がDAGの親辺を増やさない。既に取り込んだEXECも先端集合に残り得る。このため現在の選択親の台帳で取込み済みのものを先に除き、発効点、契約、単一親の必要条件を確認する。先端が32件を超える場合は[親の探索](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex/frontier.rs)で、1件取込み時の残余予算で到達できない親を除く。探索で読んだ親のDAAには取込み側の幅で現行・前回の2区間を適用する。最後の未読点は残す。探索は最大64辺。履歴不足、循環、上限超過では探索結果を捨てる。残りが32件を超えるときは最新16件を残し、[残り16件の選択](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex/rotation.rs)は前回検査した順位の続きから巡回する。初回と32件以下のときは従来の順を維持する。選んだ候補をヘッダー時刻・hashの降順で最大32件まで検査する。先端集合の列挙自体は必要だが、[順位付け](../../../consensus/src/pipeline/virtual_processor/processor/exec_tip_selection.rs)で同時保持する候補は最大32件。選択枝変更後は新しい親の台帳から再判定する。旧版の推移的な閉包と健全性照会には取込み済み除外を適用しない。
+[隔離annexの取込み側](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex.rs)では、取込みを示す宣言がDAGの親辺を増やさない。既に取り込んだEXECも先端集合に残り得る。このため現在の選択親の台帳で取込み済みのものを先に除き、発効点、契約、単一親の必要条件を確認する。先端が32件を超える場合は[親の探索](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex/frontier.rs)で、1件取込み時の残余予算で到達できない親を除く。探索で読んだ親のDAAには取込み側の幅で現行・前回の2区間を適用する。最後の未読点は残す。探索は最大64辺。履歴不足、循環、上限超過では探索結果を捨てる。残りが32件を超えるときは最新16件を残し、[残り16件の選択](../../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex/rotation.rs)は前回検査した順位の続きから巡回する。初回と32件以下のときは従来の順を維持する。ヘッダー時刻・hashの降順を基準に最大32件まで検査する。混雑時の巡回16件は前回の境界より古い順位を先に検査し、末尾に達したら新しい側へ戻る。折返し後の順位を再び先頭に並べて未検査分を飛ばさない。先端集合の列挙自体は必要だが、[順位付け](../../../consensus/src/pipeline/virtual_processor/processor/exec_tip_selection.rs)で同時保持する候補は最大32件。選択枝変更後は新しい親の台帳から再判定する。旧版の推移的な閉包と健全性照会には取込み済み除外を適用しない。
 
 - 同じanchorの下で、coinbase以外がすべてMOE3指値である候補を比較する。通常検査を通った単一の先行候補が、後続の全指値を同じ順序で含む場合だけ後回しにする。各指値のTxIDと署名・mass込みの取引hashを照合する。複数producerからのEXECにも適用する。複数の先行候補を結合して判定しない。新規指値、取消、置換、別署名を含む候補は元の順で検査する。
 - 余った枠では保留分を同じ検査に通す。各候補の追加試行は一度のみ。署名済みブロックから取引を削らない。選択後は従来どおりround・permit index・hash順に検証し、取込み上限8件、より小さい既存上限、期限、各種Mass、手数料、署名、受理と会計を維持する。取込み候補の検査合格は、個々の取引の正規受理を保証しない。
@@ -135,3 +140,12 @@ EXEC_TXでは最終的なEVM payloadが空になる。リアルタイムの候�
 [通常の採掘者](../../../kaspad/src/palw_producer.rs)は、報酬原資指定とriderを除く抽選前の専用コピーだけで、[公開用の64バイト](../../../consensus/src/pipeline/virtual_processor/processor/template/schedule_publication.rs)を空き欄に挿入できる。coinbase以外は空payloadの通常送金に限る。既存の役務、支払指定、EXECの署名、元の受取先と補助金を保護する。EXECのアンカーを維持して取引IDとMerkle rootを更新する。候補探索の検査結果を同じ親とBlueの候補にだけ使い、実際の受理では原資料を再検査する。公開枠・生成権の追加、報酬条件の変更はない。通常PALWの当選や公開可能な空き欄がなければ、Heartbeat前に公開できるとは限らない。
 
 [選択受理の巻戻し](../../../mining/src/manager/selected_acceptance.rs)では、別枝でも同じIDが受理される場合を識別し、消えた親の出力を使う注文や取消を候補から外す。元の署名・優先度を保てるものは通常の受付で再検査する。再検査だけで再配信しない。未取得の入力を待つ取引からも旧枝の出力を外す。保持量と保存期間には上限がある。
+
+<a id="exec-reservation-lead"></a>
+### 8.3 予約の支払前に公開可能時刻を照合する
+
+[公開順の決定](../../../consensus/core/src/palw_unified_carrier_and_eligibility_v1/schedule/publication_order.rs)、[自動引渡し](../../../misaka/apps/cli/src/schedule_control/automatic.rs)、[手数料支払前の照合](../../../consensus/core/src/palw_state_v2/exec_carrier/control.rs)で同じ最早公開時刻を使う。凍結の次に来る制御枠とその後の最初のEXEC枠を開く最小ヘッダー時刻を求め、認証時計に反映して公開時の制御枠を再計算する。例えば奇数が制御枠なら、時計12・凍結11に対して公開は最早で制御枠13、時計14。先行3枠なら区間の開始は17以降となる。実際の公開はBlue、DAA、役務・資料の準備、取込みに依存する。過去の受理判定は変更しない。
+
+永続予約の直前に割当の読取だけが欠けた場合、同じ親、候補DAA、公開世代で未署名の間に限り既存の再照会枠を使う。最初の照会と合わせて再試行は1回。明示的な不許可と書込み後の障害には使わない。正規取込みの候補走査では直前の親の位置も保持する。親ごとに適格性を再検査し、古い走査の完了で新しい位置を上書きしない。
+
+[市場容量RPC](../../../rpc/service/src/resident_observation/capacity.rs)の getPalwFenceSchedule で view に moe3-market-capacity-v1、key に TIP/CLAIM/round/ROUND を指定すると、そのClaimの予約状況、署名roundの生成候補、市場容量の不足項目を返す。ROUND はgenesisから数えた十進の署名round。選択親や公開世代、候補DAAが変われば結果を保留する。未観測と割当なしを区別する。標準の TIP と TIP/CLAIM の応答は維持する。追加照会だけでは署名・受理・決済を認めない。

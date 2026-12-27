@@ -456,6 +456,47 @@ impl KaspaRpcClient {
         self.inner.read_clock.begin(key)
     }
 
+    /// Discard observations superseded by a newer round lookup for the same
+    /// Claim or by a new socket, even when the endpoint URL did not change.
+    pub async fn read_market_capacity(
+        &self,
+        contract: &kaspa_rpc_core::market_capacity::CapacityContract,
+        claim: Option<kaspa_consensus_core::Hash64>,
+        round: Option<u64>,
+    ) -> RpcResult<serde_json::Value> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let key = claim.map_or_else(|| "capacity".to_string(), |id| format!("capacity/{id}"));
+        let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "capacity observation limit reached".into(),
+        ))))?;
+        let doc = kaspa_rpc_core::market_capacity::read_capacity(self, contract, claim, round).await?;
+        if !self.same_read_session(&session) {
+            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "market capacity read superseded".into(),
+            ))));
+        }
+        Ok(doc)
+    }
+
+    /// A new observation for this request supersedes an older one, including
+    /// after reconnecting to the same URL. The pin never comes from the peer.
+    pub async fn read_market_payout(
+        &self, pin: &kaspa_rpc_core::market_payout::ProtectedPayment,
+    ) -> RpcResult<serde_json::Value> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let key = format!("payout/{}", pin.request_id());
+        let session = self.begin_observation(&key).ok_or_else(|| RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::RouteIsFull, RetryClass::AfterRecovery, "payout observation limit reached".into(),
+        ))))?;
+        let doc = kaspa_rpc_core::market_payout::read_protected_payment(self, pin).await?;
+        if !self.same_read_session(&session) {
+            return Err(RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "payment receipt superseded".into(),
+            ))));
+        }
+        Ok(doc)
+    }
+
     pub fn same_read_session(&self, session: &ReadSession) -> bool {
         self.is_connected() && self.inner.read_clock.current(session)
     }

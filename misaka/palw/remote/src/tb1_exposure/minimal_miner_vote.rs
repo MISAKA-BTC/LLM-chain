@@ -89,7 +89,8 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
     authorize(&authority)?;
     if let Some(permission)=&successor_permission{permission.pin(directory)?;}
     let recheck=||->io::Result<()>{
-        if selected(native,tip,epoch,claim)?.as_ref()!=Some(&scope){return Err(io::ErrorKind::WouldBlock.into())}
+        if optional_file(&root.join("minimal-miner-worker.json"),8192)?.as_deref()!=Some(raw.as_slice())
+            || selected(native,tip,epoch,claim)?.as_ref()!=Some(&scope){return Err(io::ErrorKind::WouldBlock.into())}
         if let Some(permission)=&successor_permission{
             if !permission.permits(native,tip,epoch,&scope)?{return Err(io::ErrorKind::WouldBlock.into())}
         }Ok(())
@@ -101,20 +102,26 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
             ||optional_file(&directory.join(format!("{name}.intent")),review::MAX_APPROVAL_BYTES)?.as_deref()!=Some(miner::miner_work_message(&expected).as_slice()){
             return Err(invalid("SigningStateUncertain: saved owner accounting differs from exact native job"));
         }
+        super::signed_original::pin(directory,&name,&miner::miner_work_message(&expected),&payload)?;
         recheck()?;return Ok(Some(SignedMinerAdmissionV1{claim,offer:scope.offer,payload}));
     }
+    super::signed_original::unused(directory,&name,!super::signed_original::missing(&directory.join(format!("{name}.intent")))?)?;
     let Some(facts)=replay(native,tip,&scope,root.join(&cfg.model),&authority)? else{return Ok(None)};
     recheck()?;
     let row=statement(native,tip,epoch,&scope,&facts)?;let message=miner::miner_work_message(&row);
-    retain_once(directory,&format!("{name}.intent"),&message)?;
     let key=ml_dsa_87::generate_key_pair(read_operator_seed(&seed_path)?);
     if key.verification_key.as_slice()!=scope.owner{return Err(invalid("owner signer differs from original registered job key"));}
     recheck()?;authorize(&authority)?;
+    retain_once(directory,&format!("{name}.intent"),&message)?;
+    super::signed_original::begin(directory,&name,&message)?;
+    recheck()?;
     let signature=ml_dsa_87::sign(&key.signing_key,&message,miner::MINER_WORK_DOMAIN,[0;32]).map_err(|_|invalid("owner accounting signing failed"))?;
     let signed_statement=[message.as_slice(),signature.as_slice()].concat();
     if miner::verify_miner_work(&signed_statement,&scope.owner)?!=row{return Err(invalid("owner signature changed accounting statement"));}
     let payload=MinimalMinerAdmissionV1{facts,signed_statement}.encode()?;
     if payload.len()>maximum{return Err(invalid("owner facts payload exceeds original finite bound"));}
-    retain_once(directory,&format!("{name}.admission"),&payload)?;recheck()?;
+    retain_once(directory,&format!("{name}.admission"),&payload)?;
+    super::signed_original::pin(directory,&name,&message,&payload)?;
+    recheck()?;
     Ok(Some(SignedMinerAdmissionV1{claim,offer:scope.offer,payload}))
 }

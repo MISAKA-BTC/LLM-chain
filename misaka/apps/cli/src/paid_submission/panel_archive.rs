@@ -25,6 +25,7 @@ use misaka_cli::paid_hex64::{MinerAuthorization, randomness, seed};
 use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::{
     ProviderArchiveV1,
     exchange::{self, SelectedArchive},
+    transport::{ArchiveSession, SignedArchiveMessage},
 };
 use std::{
     fs::File,
@@ -110,13 +111,40 @@ async fn selection(
     })
 }
 
+/// Exact signed response to the first completed transfer. This is historical
+/// evidence only. A fresh selected view governs every subsequent delivery.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct DeliveryProof {
+    archive: Hash64,
+    chain: Hash64,
+    nonce: [u8; 32],
+    frame: Vec<u8>,
+}
+
+impl DeliveryProof {
+    fn check(&self, chain: Hash64, manifest: &ProviderArchiveV1, provider: &[u8]) -> io::Result<()> {
+        if self.chain != chain || self.archive != manifest.commitment() || self.frame.len() > 8192 {
+            return Err(io_error("different PANEL archive delivery authority"));
+        }
+        let mut bytes = self.frame.as_slice();
+        let session = ArchiveSession::new(chain, manifest, self.nonce)?;
+        let message = SignedArchiveMessage::read_frame(&mut bytes)?;
+        if !bytes.is_empty() || !message.verify_receipt(&session, manifest, provider)?.complete {
+            return Err(io_error("missing complete PANEL archive receipt"));
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn upload(
     ctx: &Ctx,
     address: SocketAddr,
     mine_request: &Path,
     output: &Path,
     checkpoint: Option<PaidCheckpointPin>,
-) -> CliResult {
+    prior: Option<&DeliveryProof>,
+) -> Result<DeliveryProof, CliError> {
     let stage: SignedStage = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
     let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
@@ -170,6 +198,11 @@ pub(super) async fn upload(
     let manifest = tokio::task::spawn_blocking(move || ProviderArchiveV1::from_local(
         &local, stage.genesis, job.close, job.slot, job.claim, &chosen.work,
     )).await.map_err(error)?.map_err(error)?;
+    // A reorg may bind the same signed Original to a different source
+    // block. Never reuse evidence across archive commitments.
+    if let Some(saved) = prior.filter(|p| p.archive == manifest.commitment() && p.chain == chain) {
+        saved.check(chain, &manifest, &provider_key).map_err(error)?;
+    }
     let signer = Arc::new(signer);
     loop {
         let local = directory.clone();
@@ -182,19 +215,31 @@ pub(super) async fn upload(
                     .map(|sig| sig.as_slice().to_vec())
                     .map_err(|_| io_error("owner archive signature failed"))
             };
-            tcp_meter::observe("miner-provider-upload", archive.genesis, archive.claim, address, configure_stream, |stream, initial| {
-                exchange::send_with_initial_receipt(stream, &local, &archive, chain, &provider, &sign, |receipt| {
-                    *initial = Some(serde_json::json!({
-                        "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
-                    }));
-                })
-            })
-        }).await.map_err(error)?;
-        match transfer {
-            Err(why) if retryable_transport(&why) => (),
-            result => return result.map_err(error),
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+            tcp_meter::observe(
+                "miner-provider-upload",
+                archive.genesis,
+                archive.claim,
+                address,
+                configure_stream,
+                |stream, initial| {
+                    exchange::send_with_proof(stream, &local, &archive, chain, &provider, &sign, |receipt| {
+                        *initial = Some(serde_json::json!({
+                            "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
+                        }));
+                    })
+                },
+            )
+        })
+        .await
+        .map_err(error)?;
+        let completed = match transfer {
+            Err(why) if retryable_transport(&why) => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                None
+            }
+            Err(why) => return Err(error(why)),
+            Ok(proof) => Some(proof),
+        };
         let tip = match worker_sink(&node).await {
             Ok(tip) => tip,
             Err(why) if why.code == crate::exit::CONNECTION => {
@@ -207,7 +252,12 @@ pub(super) async fn upload(
         let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
                                 manifest.claim, manifest.original_block).await?;
         if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key {
-            return Err(error("archive retry differs from original selected authority"));
+            return Err(error("archive delivery differs from original selected authority"));
+        }
+        if let Some((nonce, frame)) = completed {
+            let proof = DeliveryProof { archive: manifest.commitment(), chain, nonce, frame };
+            proof.check(chain, &manifest, &current.provider_key).map_err(error)?;
+            return Ok(proof);
         }
     }
 }
@@ -295,7 +345,31 @@ pub(crate) async fn serve(
                         .map_err(|why| io_error(why.msg))
                 };
                 let authority = choose()?;
-                let still_selected = || choose().map(|_| ());
+                let initial = (
+                    authority.chain,
+                    authority.owner_key.clone(),
+                    authority.provider_key.clone(),
+                    authority.work.original_block,
+                    authority.work.job,
+                    authority.work.roots,
+                    authority.work.counts,
+                );
+                let still_selected = || {
+                    let next = choose()?;
+                    let current = (
+                        next.chain,
+                        next.owner_key,
+                        next.provider_key,
+                        next.work.original_block,
+                        next.work.job,
+                        next.work.roots,
+                        next.work.counts,
+                    );
+                    if current != initial {
+                        return Err(io_error("selected PANEL archive authority changed during transfer"));
+                    }
+                    Ok(())
+                };
                 let sign = |data: &[u8], domain: &[u8]| {
                     ml_dsa_87::sign(&signer.signing_key, data, domain, randomness()?)
                         .map(|sig| sig.as_slice().to_vec())
@@ -373,6 +447,48 @@ mod tests {
         future::{Future, pending, poll_fn, ready},
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn archived_ack_must_be_complete_and_bound_to_the_original_and_provider() {
+        use super::{ArchiveSession, DeliveryProof, Hash64, ProviderArchiveV1, SignedArchiveMessage, io_error, ml_dsa_87};
+        use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::{
+            ArchiveFile, transport::ArchiveReceipt,
+        };
+        let h = Hash64::from_u64_word;
+        let mut manifest = ProviderArchiveV1 {
+            genesis: h(1),
+            close: h(2),
+            slot: 3,
+            claim: h(4),
+            original_block: h(5),
+            journal: ArchiveFile { bytes: 8, digest: h(6) },
+            tiles: None,
+        };
+        let chain = h(7);
+        let session = ArchiveSession::new(chain, &manifest, [8; 32]).unwrap();
+        let provider = ml_dsa_87::generate_key_pair([1; 32]);
+        let key = provider.verification_key.as_slice();
+        let sign = |bytes: &[u8], domain: &[u8]| {
+            ml_dsa_87::sign(&provider.signing_key, bytes, domain, [2; 32])
+                .map(|sig| sig.as_slice().to_vec())
+                .map_err(|_| io_error("test signing"))
+        };
+        for complete in [false, true] {
+            let receipt = ArchiveReceipt { session: session.clone(), journal_offset: 8, tiles_offset: 0, complete };
+            let mut frame = Vec::new();
+            SignedArchiveMessage::receipt(&receipt, &sign).unwrap().write_frame(&mut frame).unwrap();
+            let proof = DeliveryProof { archive: manifest.commitment(), chain, nonce: session.nonce, frame };
+            let raw = serde_json::to_vec(&proof).unwrap();
+            assert!(raw.len() <= 48 << 10);
+            let restored: DeliveryProof = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(restored.check(chain, &manifest, key).is_ok(), complete);
+            assert!(restored.check(chain, &manifest, ml_dsa_87::generate_key_pair([3; 32]).verification_key.as_slice()).is_err());
+            let old = manifest.original_block;
+            manifest.original_block = h(9);
+            assert!(restored.check(chain, &manifest, key).is_err());
+            manifest.original_block = old;
+        }
+    }
 
     #[tokio::test]
     async fn archive_bodies_overlap_and_keep_serial_result_order() {

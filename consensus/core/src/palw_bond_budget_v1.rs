@@ -3631,9 +3631,9 @@ impl PalwBondBudgetStateV1 {
                 row.latest_release_daa = row.latest_release_daa.max(claim.reuse_not_before);
             }
             if claim.open {
-                row.open_claims += 1;
-                row.open_liability_sompi += claim.liability_sompi;
-                row.open_final_weight += claim.reserved.final_weight;
+                row.open_claims = row.open_claims.checked_add(1).ok_or("open claim count overflow")?;
+                row.open_liability_sompi = row.open_liability_sompi.checked_add(claim.liability_sompi).ok_or("open liability overflow")?;
+                row.open_final_weight = row.open_final_weight.checked_add(claim.reserved.final_weight).ok_or("open Final weight overflow")?;
             }
         }
         if deferred != self.deferred_by_bond || awards != self.deferred_awards {

@@ -378,9 +378,10 @@ CLIは承認済みアンカーの全計画と保持履歴を同時に照合す�
 | `handoffWaiting` | `waiting` は全待機件数、`awaitingSchedule` は日程待ちの件数。`recheckingRounds`（既存ファイルの再確認）、`awaitingSlots`（枠）、`awaitingPermits`（生成権）、`awaitingReservation`（予約条件）はそれぞれ [世代, 回] の配列。 |
 | `handoffComplete` / `handoffPartial` / `handoffExpired` | 全件引渡し又は凍結済み、一部期限切れ、全件期限切れを区別する。`staged` は最終巡回の新規引渡し、`recovered` は同巡回の再確認済み、`frozen` は選択台帳で凍結済み。`handedOffOrFrozen` はその合計。 |
 
-残り枠と公開先行期間が等しい場合、現在の時計より前の未使用の制御枠で凍結でき、
-最早公開時点から先行期間を確保できるときだけ候補に残す。Holderは署名前に実際の候補の
-Blue・DAAと元の日程を再照合する。実際の署名・費用はHolderのjournalで確認する。凍結後の公開、割当の使用、EXECの配信と市場の正規取込みは別に追跡する。
+未凍結の回は、凍結する制御枠に続く別の制御枠と、その後の最初のEXEC枠を開く最小時刻から、
+公開の制御枠と認証時計の下限を求める。公開の制御枠が対象区間より前で、公開時計から元の先行期間を確保できる回だけを候補に残す。
+CLIは使用済みの制御枠を飛ばして次の候補を調べる。Holderの支払前照合には実際に開いている未使用枠が必要で、
+署名前に実際の候補のBlue・DAAと元の日程を再照合する。実際の署名・費用はHolderのjournalで確認する。凍結後の公開、割当の使用、EXECの配信と市場の正規取込みは別に追跡する。
 
 ### SCHEDULE割当を使うPXE2 producer
 

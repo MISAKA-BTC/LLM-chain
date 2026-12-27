@@ -124,13 +124,13 @@ impl LeaseSource {
             self.turns.order(request, &mut selected);
         }
         certified::first_eligible(selected, |target| {
-            let Some((attempt, context)) = self.draft_target(native, params, tip, import, clock, target)? else {
+            let Some((attempt, context)) = self.eligible_draft(request, target, || {
+                self.draft_target(native, params, tip, import, clock, target)
+            })? else {
                 return Ok(None);
             };
             if attempt.lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
-                if !self.certified_intent_ready(request, &attempt)?
-                    || self.exchange_blocked(native, params, tip, import, &attempt.lease)?
-                {
+                if self.exchange_blocked(native, params, tip, import, &attempt.lease)? {
                     return Ok(None);
                 }
                 context.recheck(native, tip, import)?;

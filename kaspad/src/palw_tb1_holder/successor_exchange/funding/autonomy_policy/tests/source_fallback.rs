@@ -55,6 +55,13 @@ impl ConsensusApi for Coins {
     }
 
     fn get_checked_virtual_utxo_entry_v1(&self, input: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+        if input == point(5108) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if input == point(5109) {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            return Ok(None);
+        }
         if input == point(5104) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -130,13 +137,36 @@ fn second_income_read_yields_only_with_an_unbound_stable_view() {
     let coins = Coins::new(Hash64::from_u64_word(5110));
     let fresh = source_view::SourceView::open(&coins, coins.get_sink(), 0, true, true).unwrap();
     let retry = source_view::SourceView::open(&coins, coins.get_sink(), 0, false, true).unwrap();
+    let mut yielded = Vec::new();
+    let never = || -> io::Result<()> { panic!("live, bound, stale and corrupt sources must keep their exact records") };
     for unavailable in [point(5104), point(5105)] {
-        assert!(fresh.income_entry(unavailable).unwrap().is_none());
-        assert_eq!(retry.income_entry(unavailable).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(fresh.income_entry(unavailable, || {
+            yielded.push(unavailable);
+            Ok(())
+        }).unwrap().is_none());
+        assert_eq!(retry.income_entry(unavailable, never).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
-    coins.generation.fetch_add(1, Ordering::SeqCst);
-    assert_eq!(fresh.income_entry(point(FIRST)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-    assert_eq!(fresh.income_entry(point(5104)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(yielded, [point(5104), point(5105)]);
+    assert_eq!(fresh.income_entry(point(FIRST), never).unwrap(), Some(coins.coin.clone()));
+    assert_eq!(fresh.income_entry(point(5108), never).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fresh.income_entry(point(5109), never).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fresh.income_entry(point(FIRST), never).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fresh.income_entry(point(5104), never).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn saving_an_income_miss_cannot_hide_errors_or_mix_funding_views() {
+    let coins = Coins::new(Hash64::from_u64_word(5112));
+    let view = source_view::SourceView::open(&coins, coins.get_sink(), 0, true, true).unwrap();
+    for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
+        let result = view.income_entry(point(5105), || Err(kind.into()));
+        assert_eq!(result.unwrap_err().kind(), kind);
+    }
+    let changed = view.income_entry(point(5104), || {
+        coins.generation.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(changed.unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }
 
 #[test]

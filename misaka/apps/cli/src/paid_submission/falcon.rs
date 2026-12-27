@@ -1,6 +1,7 @@
 //! Selected-parent Falcon management and calls. Key generation is offline.
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
 mod account;
+mod outbox;
 #[cfg(feature = "paid-devnet")]
 pub(crate) mod native;
 use super::{error, save, selected_carriage, spendable_fee_input};
@@ -38,6 +39,10 @@ pub enum Command {
         #[arg(long)]
         owner: Option<Hash64>,
     },
+    /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
+    ReviewEmergency(account::Emergency),
+    /// Inspect the original invocation without a signing key or submission authority.
+    Receipt(outbox::Receipt),
     /// Fund a dual-authorized wallet auth assemble packet before Falcon enrollment.
     Account(account::Packet),
     /// Produce the digest for the existing two management signers.
@@ -53,8 +58,11 @@ pub enum Command {
     Register {
         #[arg(long)]
         owner: Hash64,
+        #[arg(long, required_unless_present = "resume", conflicts_with = "resume")]
+        secret: Option<PathBuf>,
+        /// Reopen the saved registration and fee packet without new signatures.
         #[arg(long)]
-        secret: PathBuf,
+        resume: bool,
         #[arg(long)]
         expires: u64,
         #[arg(long)]
@@ -73,8 +81,11 @@ pub enum Command {
     Call {
         #[arg(long)]
         owner: Hash64,
-        #[arg(long, required_unless_present = "quote_only", conflicts_with = "quote_only")]
+        #[arg(long, required_unless_present_any = ["quote_only", "resume"], conflicts_with_all = ["quote_only", "resume"])]
         secret: Option<PathBuf>,
+        /// Reopen the same signed call. Submission still requires an unused grant.
+        #[arg(long, conflicts_with = "quote_only")]
+        resume: bool,
         /// Check the selected account and report maximum debit in wei without loading a key.
         #[arg(long, conflicts_with = "submit")]
         quote_only: bool,
@@ -125,6 +136,24 @@ fn open(path: &std::path::Path) -> Result<WalletKey, CliError> {
     WalletKey::open(buf).ok_or_else(|| error("invalid Falcon secret"))
 }
 
+fn quantity(value: &serde_json::Value) -> Result<u64, CliError> {
+    let number = value.as_str().and_then(|s| s.strip_prefix("0x"))
+        .filter(|digits| !digits.is_empty() && (digits.len() == 1 || !digits.starts_with('0'))
+            && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| error("missing or invalid EVM quantity"))?;
+    u64::from_str_radix(number, 16).map_err(error)
+}
+
+// Eth RPC exposes a 32-byte prefix. This correspondence can veto a
+// transfer, but cannot replace the native header and authority checks.
+fn same_evm_parent(parent: Hash64, row: &serde_json::Value) -> Result<u64, CliError> {
+    let id = format!("0x{}", faster_hex::hex_string(&parent.as_bytes()[..32]));
+    if !row["hash"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(&id)) {
+        return Err(error("EVM destination differs from the reviewed native parent"));
+    }
+    quantity(&row["number"])
+}
+
 impl Command {
     pub async fn run(self, ctx: &Ctx) -> CliResult {
         let requested = match &self {
@@ -136,12 +165,15 @@ impl Command {
                 return Ok(());
             }
             Self::Status { owner } => *owner,
+            Self::Receipt(receipt) => Some(receipt.owner),
+            Self::ReviewEmergency(packet) => Some(packet.owner),
             Self::Account(account::Packet { owner, .. })
             | Self::Prepare { owner, .. }
             | Self::Register { owner, .. }
             | Self::Call { owner, .. } => Some(*owner),
         };
         let node = wallet::connect(ctx).await?;
+        let window = account::Window::start(&node).await?;
         let launch = reader_launch(&node.params).ok_or_else(|| error("missing approved Falcon wallet profile"))?;
         let schedule = launch.falcon.ok_or_else(|| error("no Falcon profile installed"))?;
         let info = node.client.get_palw_node_status().await.map_err(error)?;
@@ -180,7 +212,7 @@ impl Command {
                 "generation":schedule.generation, "suite":schedule.suite, "phase":phase,
                 "recoveryGeneration":launch.recovery_generation, "recoverySeats":launch.recovery_roster.len(),
                 "slhVerifyGas":launch.slh_verify_gas.get(),
-                "registryAvailable":registry.is_some(), "owner":requested,
+                "registryAvailable":registry.is_some(), "owner":requested,"selectedPostState":null,"authorization":null,
             });
             if let Some(registry) = registry {
                 let network = Hash64::from_bytes(registry.header.policy.network_domain);
@@ -189,8 +221,10 @@ impl Command {
                 if let Some(owner) = requested {
                     let address = internal_address(network, owner);
                     if head.daa_score >= launch.activation_daa {
-                        let latest = account::selected(&node, pinned, head.daa_score, network, owner, &launch).await?;
+                        let review = account::Review { window:&window, node:&node, view:&view, pinned, daa:head.daa_score, launch, owner };
+                        let (latest, authorization) = review.inspect().await?;
                         result["selectedPostState"] = json!(latest);
+                        result["authorization"] = authorization;
                     }
                     let account = registry.evm_binding(owner, address, Some(schedule)).map_err(error)?;
                     result["address"] = json!(faster_hex::hex_string(&address));
@@ -200,9 +234,7 @@ impl Command {
                     })));
                 }
             }
-            if node.client.get_sink().await.map_err(error)?.sink != pinned {
-                return Err(error("selected header changed during Falcon status read"));
-            }
+            window.check(&node, pinned).await?;
             println!("{result}");
             return Ok(());
         }
@@ -214,7 +246,13 @@ impl Command {
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let address = internal_address(network, owner);
         let daa = head.daa_score;
-        let review = account::Review { node:&node, view:&view, pinned, daa, launch, owner };
+        let review = account::Review { window:&window, node:&node, view:&view, pinned, daa, launch, owner };
+        if let Self::ReviewEmergency(packet) = &self {
+            return packet.inspect(&review).await;
+        }
+        if let Self::Receipt(receipt) = &self {
+            return receipt.observe(&review, ctx).await;
+        }
         if let Self::Account(packet) = &self {
             return packet.execute(&review).await;
         }
@@ -238,14 +276,9 @@ impl Command {
             prior,
             expires,
         };
-        let check = || async {
-            if node.client.get_sink().await.map_err(error)?.sink != pinned {
-                return Err(error("stale selected parent"));
-            }
-            Ok(())
-        };
+        let check = || review.unchanged(&selected);
         match self {
-            Self::Generate { .. } | Self::Status { .. } | Self::Account(_) => unreachable!(),
+            Self::Generate { .. } | Self::Status { .. } | Self::Account(_) | Self::Receipt(_) | Self::ReviewEmergency(_) => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {
@@ -267,6 +300,7 @@ impl Command {
             }
             Self::Register {
                 secret,
+                resume,
                 keys,
                 approval,
                 funding,
@@ -277,48 +311,36 @@ impl Command {
             } => {
                 let keys = paid_hex64::read(&keys, KEY_PAIR_BYTES).map_err(error)?;
                 let approval = paid_hex64::read(&approval, SIGNATURE_PAIR_BYTES).map_err(error)?;
-                if expires < daa || out.try_exists().map_err(error)? {
+                if expires < daa || (!resume && out.try_exists().map_err(error)?) {
                     return Err(error("expired registration or existing packet"));
                 }
-                check().await?;
                 let reg = registration(expires);
-                let payload = reg
-                    .command(&open(&secret)?, &keys, &approval)
-                    .ok_or_else(|| error("management approval or possession failed"))?;
-                reg.verify(&payload, daa)
-                    .ok_or_else(|| error("invalid registration"))?;
-                check().await?;
-                if review.first_launch() {
-                    return review.fund(payload,&funding,&out,false,submit).await;
-                }
-                let input = spendable_fee_input(&node, &funding).await?;
-                paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
-                check().await?;
-                let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload)
-                    .map_err(error)?;
-                save(
-                    &out,
-                    pinned,
-                    &node.params,
-                    &json!({"point":view.parent,"transactions":[tx]}),
-                )?;
-                let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone()).map_err(error)?;
-                let id = native.id();
-                if submit {
-                    check().await?;
-                    let actual = node.client.submit_transaction(tx, false).await
-                        .map_err(|e|error(format!("registration {id}: {e}, reconcile saved packet before any retry")))?;
-                    if actual != id {
-                        return Err(error("registration response differs from the saved transaction"));
+                let key = secret.as_deref().map(open).transpose()?;
+                if let Some(key) = &key {
+                    let message = reg.management_digest(key.public()).ok_or_else(|| error("invalid Falcon successor"))?;
+                    if !account.matches_keys(&keys) || !misaka_pq_auth::verify(
+                        misaka_pq_auth::SignaturePolicy::Both, &keys, &approval, message.as_byte_slice(), MANAGE,
+                    ) {
+                        return Err(error("invalid management approval"));
                     }
                 }
-                println!(
-                    "{}",
-                    json!({"selected":pinned,"packet":out,"submitted":submit,"transactionId":id})
-                );
+                let fee = review.registration_fee(&funding, resume).await?;
+                check().await?;
+                let sequence = ("falcon-possession", account.generation, prior.map(|b| b.generation));
+                let ledger = outbox::Outbox::open(&review, outbox::Kind::Possession, sequence, (&keys, &approval, expires, selected.account, fee), None, resume).await?;
+                let payload = ledger.retain(|| {
+                    reg.command(key.as_ref().ok_or_else(|| error("missing Falcon key"))?, &keys, &approval)
+                        .ok_or_else(|| error("management approval or possession failed"))
+                })?;
+                let binding = reg.verify(&payload, daa).ok_or_else(|| error("invalid registration"))?;
+                let mut expected = selected.account.ok_or_else(|| error("missing binding owner"))?;
+                expected.falcon = Some((binding.generation, binding.key_digest));
+                check().await?;
+                return review.fund(expected, Some(fee), payload, &funding, &out, resume, submit).await;
             }
             Self::Call {
                 secret,
+                resume,
                 quote_only,
                 manifest,
                 submit,
@@ -373,37 +395,72 @@ impl Command {
                     println!("{}", summary());
                     return Ok(());
                 }
-                let secret = secret.ok_or_else(|| error("missing Falcon key path"))?;
-                if submit {
-                    use crate::eth::{parse_hex_u128, rpc_call};
+                let key = secret.as_deref().map(open).transpose()?;
+                if key.as_ref().is_some_and(|k| prior.is_none_or(|b| b.key_digest != key_digest(k.public()))) {
+                    return Err(error("Falcon key differs from selected authority"));
+                }
+                let check_remote = || -> CliResult {
+                    if !submit { return Ok(()); }
+                    use crate::eth::rpc_call;
                     if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")
                         .is_some_and(|s| crate::node::paid_devnet_rpc_is_loopback(s.strip_suffix('/').unwrap_or(s))) {
                         return Err(error("isolated Falcon submission requires a numeric loopback EVM RPC"));
                     }
                     let sender = format!("0x{}", faster_hex::hex_string(&address));
-                    if parse_hex_u128(&rpc_call(ctx, "eth_chainId", json!([]))?)?
-                        != u128::from(EVM_CHAIN_ID)
-                        || parse_hex_u128(&rpc_call(
+                    let anchor = format!("0x{}", faster_hex::hex_string(&view.parent.as_bytes()[..32]));
+                    let row = rpc_call(ctx, "eth_getBlockByHash", json!([anchor, false]))?;
+                    let height = same_evm_parent(view.parent, &row)?;
+                    let current = rpc_call(ctx, "eth_getBlockByNumber", json!([format!("0x{height:x}"), false]))?;
+                    if same_evm_parent(view.parent, &current)? != height
+                        || quantity(&rpc_call(ctx, "eth_chainId", json!([]))?)? != EVM_CHAIN_ID
+                        || quantity(&rpc_call(
                             ctx,
                             "eth_getTransactionCount",
                             json!([sender, "pending"]),
-                        )?)? != u128::from(m.nonce)
+                        )?)? != m.nonce
                     {
                         return Err(error("wrong chain or stale nonce"));
                     }
-                }
+                    Ok(())
+                };
+                check_remote()?;
                 check().await?;
-                let raw = open(&secret)?
-                    .sign_call(&auth, &request, m.expires, call_limit())
-                    .ok_or_else(|| error("invalid Falcon key or call"))?;
+                let terms = (selected.account, m.nonce, m.expires, request.destination, request.value, m.gas_limit,
+                    m.max_fee.to_string(), m.priority_fee.to_string(), faster_hex::hex_string(&data), submit);
+                let ledger = outbox::Outbox::open(
+                    &review, outbox::Kind::Call, ("evm-call", m.nonce), terms, submit.then_some(ctx.evm_rpc.as_str()), resume,
+                ).await?;
+                eprintln!("account operation {}", ledger.slot());
+                let raw = ledger.retain(|| {
+                    key.as_ref().ok_or_else(|| error("missing Falcon key path"))?
+                        .sign_call(&auth, &request, m.expires, call_limit())
+                        .ok_or_else(|| error("invalid Falcon key or call"))
+                })?;
+                let restored = misaka_pq_auth::evm::authorize(&raw, &auth, call_limit())
+                    .ok_or_else(|| error("saved Falcon call does not match the selected authority"))?;
+                if restored.nonce != request.nonce || restored.destination != request.destination || restored.value != request.value
+                    || restored.data != request.data || restored.gas_limit != request.gas_limit
+                    || restored.max_fee != request.max_fee || restored.priority_fee != request.priority_fee
+                {
+                    return Err(error("saved Falcon call differs from the reviewed manifest"));
+                }
                 let wire = format!("0x{}", faster_hex::hex_string(&raw));
                 if submit {
+                    let binding = ledger.grant(&raw)?;
+                    check_remote()?;
                     check().await?;
-                    let id = crate::eth::rpc_call(ctx, "eth_sendRawTransaction", json!([wire]))?;
+                    ledger.dispatch(binding, &review)?;
+                    let id = crate::eth::rpc_call(ctx, "eth_sendRawTransaction", json!([wire]))
+                        .map_err(|_| error(format!("delivery of {} unknown; inspect operation {}", outbox::evm_id(&raw), ledger.slot())))?;
+                    outbox::verify_reply(&raw, &id)?;
+                    ledger.acknowledge(binding)?;
                     let mut result = summary();
                     result["transactionId"] = id;
+                    result["operation"] = json!(ledger.slot());
+                    result["submission"] = json!("rpc-acknowledged");
                     println!("{result}");
                 } else {
+                    check().await?;
                     println!("{wire}")
                 }
             }
@@ -424,6 +481,34 @@ mod tests {
     }
 
     #[test]
+    fn evm_destination_must_include_the_reviewed_parent_and_exact_height() {
+        let parent = super::Hash64::from_bytes([1; 64]);
+        let mut row = serde_json::json!({"hash":format!("0x{}", "01".repeat(32)), "number":"0x20000000000001"});
+        assert_eq!(super::same_evm_parent(parent, &row).unwrap(), 9_007_199_254_740_993);
+        assert!(super::same_evm_parent(super::Hash64::from_bytes([2; 64]), &row).is_err());
+        for malformed in ["0x", "", "0x00", "0x10000000000000000"] {
+            row["number"] = serde_json::json!(malformed);
+            assert!(super::same_evm_parent(parent, &row).is_err());
+        }
+    }
+
+    #[test]
+    fn receipt_and_emergency_inputs_cannot_authorize_dispatch() {
+        let owner = "01".repeat(64);
+        let parse = |cmd: &str, args: &[&str]| {
+            let base = ["falcon", cmd, "--owner", owner.as_str()];
+            Wallet::try_parse_from(base.into_iter().chain(args.iter().copied()))
+        };
+        assert!(parse("receipt", &["--operation", &owner, "--remember"]).is_ok());
+        assert!(parse("receipt", &["--operation", &owner, "--submit"]).is_err());
+        assert!(parse("review-emergency", &[]).is_err());
+        assert!(parse("review-emergency", &["--freeze", "a", "--recovery", "b"]).is_err());
+        assert!(parse("review-emergency", &["--freeze", "a"]).is_ok());
+        assert!(parse("review-emergency", &["--recovery", "b"]).is_ok());
+        assert!(parse("review-emergency", &["--recovery", "b", "--submit"]).is_err());
+    }
+
+    #[test]
     fn falcon_quote_never_takes_a_secret_or_submits() {
         let owner = "01".repeat(64);
         let parse = |args: &[&str]| {
@@ -435,6 +520,10 @@ mod tests {
         assert!(parse(&[]).is_err());
         assert!(parse(&["--quote-only", "--secret", "test.key"]).is_err());
         assert!(parse(&["--quote-only", "--submit"]).is_err());
+        assert!(parse(&["--resume"]).is_ok());
+        assert!(parse(&["--resume", "--submit"]).is_ok());
+        assert!(parse(&["--resume", "--secret", "test.key"]).is_err());
+        assert!(parse(&["--resume", "--quote-only"]).is_err());
         assert!(parse(&["--secret", "test.key"]).is_ok());
         assert!(parse(&["--secret", "test.key", "--submit"]).is_ok());
     }

@@ -116,6 +116,28 @@ impl DbPruningStore {
         Self::new(Arc::clone(&self.db))
     }
 
+    /// Sole point writer. The supplied batch already holds append-only
+    /// samples staged through a separate cache. Invalidate both singleton
+    /// caches on an uncertain result so the next turn reads one disk image.
+    pub(crate) fn commit_move(
+        &mut self, batch: &mut WriteBatch, point: BlockHash, index: u64, retention: Option<BlockHash>,
+        commit: impl FnOnce(WriteBatch) -> StoreResult<()>,
+    ) -> StoreResult<()> {
+        let row = PruningPointInfo::new(point, index);
+        self.access.stage_write(BatchDbWriter::new(batch), &row)?;
+        if let Some(root) = retention {
+            self.retention_period_root_access.stage_write(BatchDbWriter::new(batch), &root)?;
+        }
+        if let Err(error) = commit(std::mem::take(batch)) {
+            self.access.invalidate_cache();
+            self.retention_period_root_access.invalidate_cache();
+            return Err(error);
+        }
+        self.access.cache_committed(row);
+        if let Some(root) = retention { self.retention_period_root_access.cache_committed(root); }
+        Ok(())
+    }
+
     pub fn set_batch(&mut self, batch: &mut WriteBatch, pruning_point: BlockHash, index: u64) -> StoreResult<()> {
         self.access.write(BatchDbWriter::new(batch), &PruningPointInfo::new(pruning_point, index))
     }
@@ -170,5 +192,30 @@ impl PruningStoreReader for DbPruningStore {
 impl PruningStore for DbPruningStore {
     fn set(&mut self, pruning_point: BlockHash, index: u64) -> StoreResult<()> {
         self.access.write(DirectDbWriter::new(&self.db), &PruningPointInfo::new(pruning_point, index))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pruning_move_never_exposes_uncommitted_roots_and_recovers_lost_acknowledgement() {
+    use kaspa_database::{create_temp_db, prelude::{ConnBuilder, StoreError}};
+    let h = BlockHash::from_u64_word;
+    for landed in [false, true] {
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut writer = DbPruningStore::new(db.clone());
+        writer.commit_move(&mut WriteBatch::default(), h(3), 2, Some(h(1)), |batch| Ok(db.write(batch)?)).unwrap();
+        let reader = writer.clone();
+        let failed = writer.commit_move(&mut WriteBatch::default(), h(5), 3, Some(h(2)), |batch| {
+            if landed { db.write(batch)?; }
+            assert_eq!(reader.pruning_point_and_index()?, (h(3), 2));
+            assert_eq!(reader.retention_period_root()?, h(1));
+            Err(StoreError::LocalResourceUnavailable("lost write acknowledgement".into()))
+        });
+        assert!(failed.is_err());
+        let expected = if landed { (h(5), 3, h(2)) } else { (h(3), 2, h(1)) };
+        for state in [reader, writer.clone_with_new_cache()] {
+            assert_eq!(state.pruning_point_and_index().unwrap(), (expected.0, expected.1));
+            assert_eq!(state.retention_period_root().unwrap(), expected.2);
+        }
     }
 }

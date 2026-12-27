@@ -101,6 +101,20 @@ impl VirtualStateProcessor {
         self.gc2_chain_path_inner_v1(from, to, false)
     }
 
+    /// Tip repair, templates and snapshot fallback must not evict the
+    /// canonical transition's journal (or each other's suspended walk).
+    pub(super) fn gc2_repair_path_v1(&self, from: BlockHash, to: BlockHash) -> Result<LedgerChainPathV1, NativeCoverageV1> {
+        if self.native_redemption_params_v33.isolated_gc2_profile().is_none() {
+            return self.ledger_chain_path_v1(from, to);
+        }
+        self.gc2_reader_delta_v1(None, from, to, None).map_err(|e| {
+            if e.get_ref().is_some_and(|x| x.is::<super::gc2_history_checked_v1::HistoricalPathTooLong>()) {
+                self.request_gc2_resolution();
+            }
+            pending(e.to_string())
+        })
+    }
+
     /// A candidate declaration only plans forward validation. It does not
     /// create an accepted link, state or credit. Every right-hand block must
     /// pass the actual ordinary UTXO/PALW fold before publication.
@@ -119,33 +133,45 @@ impl VirtualStateProcessor {
     /// Storage-only resolution avoids recursively entering the PALW reader.
     /// The full template entry below also authenticates the same native state.
     pub(super) fn gc2_virtual_ledger_tip_v1(&self, state: &VirtualState) -> Result<BlockHash, NativeCoverageV1> {
+        self.gc2_virtual_ledger_tip_store_v1(state).map_err(|e| pending(e.to_string()))
+    }
+
+    pub(super) fn gc2_virtual_ledger_tip_store_v1(
+        &self, state: &VirtualState,
+    ) -> kaspa_database::prelude::StoreResult<BlockHash> {
+        let invalid = |why: &str| kaspa_database::prelude::StoreError::DataInconsistency(why.into());
         let store = DbGc2LedgerStore::new(self.db.clone());
-        let row = store.virtual_record().map_err(|e| pending(e.to_string()))?;
+        let row = store.virtual_record()?;
         let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(state.daa_score) else {
             if row.is_some() {
-                return Err(pending("GC2 sidecar exists without an active local profile"));
+                return Err(invalid("GC2 sidecar exists without an active local profile"));
             }
             return Ok(state.ghostdag_data.selected_parent);
         };
-        let row = row.ok_or_else(|| pending("active GC2 virtual has no execution sidecar"))?;
-        row.check_view(profile, state).map_err(|e| pending(e.to_string()))?;
-        let actual = self.utxo_multisets_store.get(row.ledger_tip).map_err(|e| pending(e.to_string()))?.finalize();
+        let row = row.ok_or_else(|| invalid("active GC2 virtual has no execution sidecar"))?;
+        row.check_view(profile, state)?;
+        let actual = self.utxo_multisets_store.get(row.ledger_tip)?.finalize();
         if actual != row.parent_utxo_commitment {
-            return Err(pending("GC2 virtual parent UTXO commitment mismatch"));
+            return Err(invalid("GC2 virtual parent UTXO commitment mismatch"));
         }
-        let parent_header = self.headers_store.get_header(row.ledger_tip).map_err(|e| pending(e.to_string()))?;
+        let parent_header = self.headers_store.get_header(row.ledger_tip)?;
+        super::gc2_history_checked_v1::check_history_header_v1(&parent_header, row.ledger_tip)
+            .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
+        if parent_header.utxo_commitment != actual {
+            return Err(invalid("GC2 virtual parent multiset differs from the selected header"));
+        }
         let evm = if row.ledger_tip != self.genesis.hash && parent_header.daa_score >= self.evm_activation_daa_score {
-            let execution = self.evm_header_store.get(row.ledger_tip).map_err(|e| pending(e.to_string()))?;
+            let execution = self.evm_header_store.get(row.ledger_tip)?;
             let root = execution.commitment_root();
             if root != parent_header.evm_commitment_root {
-                return Err(pending("GC2 parent EVM header differs from executed result"));
+                return Err(invalid("GC2 parent EVM header differs from executed result"));
             }
             root
         } else {
             Hash64::default()
         };
         if evm != row.parent_evm_commitment {
-            return Err(pending("GC2 virtual parent EVM commitment mismatch"));
+            return Err(invalid("GC2 virtual parent EVM commitment mismatch"));
         }
         Ok(row.ledger_tip)
     }

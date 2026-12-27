@@ -136,3 +136,86 @@ fn missing_or_pruned_income_history_stays_unavailable() {
     assert_eq!(history_read(ConsensusError::HeaderNotFound(h(3))).kind(), io::ErrorKind::WouldBlock);
     assert_ne!(history_read(ConsensusError::InvalidBlock(h(4))).kind(), io::ErrorKind::WouldBlock);
 }
+
+#[test]
+fn page_and_payment_errors_require_the_same_selected_publication() {
+    use crate::{
+        config::params::MAINNET_PARAMS, errors::pruning::PruningImportResult,
+        palw_state_v2::{PalwBlockContextV2, PalwChainStateV2}, pruning::PruningImportSessionStateV1,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Change { None, Tip, Epoch, Generation }
+
+    struct Reader {
+        change: Change,
+        sampled: AtomicBool,
+        fail: bool,
+    }
+    impl Reader {
+        fn changed(&self, field: Change) -> bool {
+            self.change == field && self.sampled.load(Ordering::SeqCst)
+        }
+
+        fn sample(&self) -> io::Result<()> {
+            assert!(!self.sampled.swap(true, Ordering::SeqCst));
+            if self.fail { return Err(bad("selected income row mismatch")); }
+            Ok(())
+        }
+    }
+    impl ConsensusApi for Reader {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(if self.changed(Change::Generation) { 12 } else { 10 })
+        }
+        fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+            let epoch = if self.changed(Change::Epoch) { 2 } else { 1 };
+            Ok((PruningImportSessionStateV1 { epoch, ..Default::default() }, true))
+        }
+        fn get_sink(&self) -> Hash64 {
+            if self.changed(Change::Tip) { h(2) } else { h(1) }
+        }
+        fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+            false
+        }
+        fn palw_tb1_read_schedule_state(
+            &self, tip: Hash64, _: Hash64, visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+        ) -> io::Result<()> {
+            self.sample()?;
+            let mut state = PalwChainStateV2::genesis();
+            state.set_last_point_for_tests(Some(PalwBlockContextV2 { block: tip, daa_score: 1, blue_score: 1, subsidy: 0 }));
+            visit(&state)
+        }
+        fn palw_gc2_checked_ancestor_v1(&self, _: Hash64, _: Hash64) -> io::Result<bool> {
+            self.sample()?;
+            Ok(false)
+        }
+    }
+
+    for change in [Change::None, Change::Tip, Change::Epoch, Change::Generation] {
+        let reader = |fail| Reader { change, sampled: AtomicBool::new(false), fail };
+        let expected = if change == Change::None { io::ErrorKind::InvalidData } else { io::ErrorKind::WouldBlock };
+        assert_eq!(allocation_page(&reader(true), h(1), h(7), Some(h(9))).unwrap_err().kind(), expected);
+        let proof = bundle();
+        assert_eq!(read(&reader(true), &MAINNET_PARAMS, h(1), h(6), h(7)).unwrap_err().kind(), expected);
+        assert_eq!(recheck_spent_origin(&reader(true), &MAINNET_PARAMS, h(1), &proof).unwrap_err().kind(), expected);
+        let absent = read(&reader(false), &MAINNET_PARAMS, h(1), h(6), h(7));
+        let page = allocation_page(&reader(false), h(1), h(7), None);
+        // The ordinary virtual-chain reader can surface a general history
+        // error during a generation change. Never match on its message.
+        let chain = reader(false);
+        let failure = in_publication(&chain, h(1), |_| -> io::Result<()> {
+            chain.sample()?;
+            Err(history_read(crate::errors::consensus::ConsensusError::General("history read failed")))
+        });
+        if change == Change::None {
+            assert!(absent.unwrap().is_none());
+            assert_eq!(page.unwrap(), (Vec::new(), None));
+            assert_eq!(failure.unwrap_err().kind(), io::ErrorKind::Other);
+        } else {
+            assert_eq!(absent.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(page.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(failure.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+}

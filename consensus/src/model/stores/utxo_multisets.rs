@@ -9,6 +9,9 @@ use kaspa_muhash::MuHash;
 use rocksdb::WriteBatch;
 use std::sync::Arc;
 
+mod delta;
+pub(crate) use delta::{verify_recovery_row, REPLAY_READ_LIMIT};
+
 // kaspa-pq: upstream Kaspa stored a `Uint3072` as the on-disk representation
 // of the multiplicative-MuHash field and reconstructed `MuHash` from it on
 // read. LtHash32_1024 has no compressed-field representation, so we just
@@ -60,7 +63,7 @@ impl DbUtxoMultisetsStore {
 
 impl UtxoMultisetsStoreReader for DbUtxoMultisetsStore {
     fn get(&self, hash: BlockHash) -> Result<MuHash, StoreError> {
-        self.access.read(hash)
+        self.access.read_with_decoder(hash, |raw| delta::expand(&self.db, hash, raw))
     }
 }
 

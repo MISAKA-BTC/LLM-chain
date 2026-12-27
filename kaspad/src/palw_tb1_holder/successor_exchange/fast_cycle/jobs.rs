@@ -7,6 +7,7 @@ mod template;
 mod dispatch;
 mod progress;
 mod ancestry;
+mod budget;
 use dispatch::{pending_pass, rotate};
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     authority_id, JobTemplateV1 as Template, SignedJobTemplateV1 as SignedTemplate, ResidentJobTrialV1 as Trial,
@@ -46,6 +47,7 @@ pub(super) struct JobSource {
     trials: BTreeMap<u64, Trial>,
     pending: BTreeSet<u64>,
     progress: progress::Progress,
+    reporter: budget::Reporter,
     reserved_reward: u64,
     reserved_original_fees: u64,
     reserved_review_fees: u64,
@@ -233,6 +235,17 @@ fn intake_target(
         .transpose()
 }
 
+// Native project_offer binds the opening interval to the accepted Ready,
+// not the candidate DAA. An out-of-range Ready cannot be repaired by
+// probing another fee slot or refreshing an existing trial's economics.
+fn prepared_open(
+    independent: bool,
+    interval: std::ops::RangeInclusive<u64>,
+    ready_daa: impl FnOnce() -> io::Result<Option<u64>>,
+) -> io::Result<bool> {
+    Ok(!independent || ready_daa()?.is_some_and(|daa| interval.contains(&daa)))
+}
+
 // Independent intake has one global registration, even when the general
 // profile capacity is larger. The native admission still rechecks both.
 fn room_for_offer(independent: bool, occupied: usize, limit: usize) -> bool {
@@ -311,7 +324,7 @@ impl JobSource {
             return Err(bad("job template runtime signer differs from its original owner"));
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
-        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), progress: progress::Progress::default(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0 };
+        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), progress: progress::Progress::default(), reporter: budget::Reporter::default(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0 };
         out.reconcile_preparing(root, authority, true)?;
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
@@ -485,6 +498,10 @@ impl JobSource {
                     || lease.profile != profile || !lease.lease.admits_sequence(sequence)
                     || !state.fast_job_window(&lease,sequence,clock,blue,daa)?
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
+                let job = &self.terms.job;
+                if !prepared_open(lease.lease.independent(), job.earliest_open_daa..=job.latest_open_daa, || {
+                    Ok(state.fast_vss_ready(lease.id(), sequence)?.map(|ready| ready.accepted.daa_score))
+                })? { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
                 if (lease.lease.independent() && !collected.is_empty()) || collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
                 // The native bound spans all leases of this profile.
@@ -502,14 +519,17 @@ impl JobSource {
                         self.terms.jobs_per_cycle, sequence, slot)?;
                     if skip == Some(ordinal) || self.trials.contains_key(&ordinal) { continue; }
                     let review = self.minimal.as_ref().map(|m| (m.review_fee_inputs[ordinal as usize], m.review.fee_maximum_sompi));
+                    // A virtual-only pair cannot pass the payer's selected-input
+                    // check. Skip it before spending either expensive price probe.
+                    let fresh_resident = funding.is_some() && admission.candidate_daa().is_some();
                     let fees = job_fees_ready(
                         native, params, daa, &self.terms.original_fee.payer_key,
                         (self.terms.original_fee_inputs[ordinal as usize], self.terms.original_fee.maximum_fee),
-                        review, |p| locked.contains(&p),
+                        review, if fresh_resident { FeeView::Both } else { FeeView::Virtual }, |p| locked.contains(&p),
                     );
                     // Only unreserved slots reach this point. The outer view
                     // guard pins tip and import epoch across the entire pass.
-                    if !draft_fees_ready(fees, funding.is_some() && admission.candidate_daa().is_some(),
+                    if !draft_fees_ready(fees, fresh_resident,
                         || admission.recheck(native, Some(daa)))? { continue; }
                     let Some(owner) = state.bond(&self.terms.job.quote.funding_bond) else {
                         // The immutable template shares this Bond across its
@@ -535,9 +555,9 @@ impl JobSource {
     }
 
     fn price_draft(
-        &self, params: &Params, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self, root: &Path, authority: &authority::Authority, params: &Params, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
         admission: IntakeClock, trial: &mut Trial,
-    ) -> io::Result<Option<u64>> {
+    ) -> io::Result<Option<(u64, Vec<u8>)>> {
         // Use the same real candidate clock and native preflight as the ordinary
         // CLI. Header DAA or elapsed milliseconds are never invented candidate clocks.
         let (daa, economics) = native.palw_natural_job_economics_v1(tip, &trial.offer.job, self.terms.w_job_max)?;
@@ -556,6 +576,15 @@ impl JobSource {
         trial.offer.validate(&params.palw_fast_final600.ok_or_else(|| bad("Job profile disappeared"))?)?;
         view::current(native, tip, epoch)?;
         if let Some(old) = self.trials.get(&trial.ordinal) { check_frozen_trial(old, trial)?; return Ok(None); }
+        self.reconcile_preparing(root, authority, false)?;
+        if trial_records(root, self.id, trial.ordinal)?.is_some() {
+            return Err(bad("SigningStateUncertain: job trial already has an un-restored signing record"));
+        }
+        let message = trial.offer.message()?;
+        admission.recheck(native, Some(daa))?;
+        // Only the unsigned candidate may wait. Retained intents and packets
+        // must still pass the original action binding and strict ledger checks.
+        if !self.budget_available(trial, authority, daa, &message)? { return Ok(None); }
         self.check_trial(trial)?;
         // A v2 candidate must fit real selected Court, escrow and review
         // capacity before consuming its finite signing action.
@@ -563,7 +592,7 @@ impl JobSource {
             || native.palw_fast_job_preflight_v1(tip, &trial.offer))? { return Ok(None); }
         view::current(native, tip, epoch)?;
         admission.recheck(native, Some(daa))?;
-        Ok(Some(daa))
+        Ok(Some((daa, message)))
     }
 
     pub fn supply(
@@ -592,14 +621,9 @@ impl JobSource {
         let (trial, daa, budget, review_budget, message) = loop {
             let Some(mut candidate) = self.next_draft(params, native, tip, epoch, &mut admission, funding.as_deref(), skipped)?
                 else { return Ok(None) };
-            if let Some(daa) = self.price_draft(params, native, tip, epoch, admission, &mut candidate)? {
+            if let Some((daa, message)) = self.price_draft(root, authority, params, native, tip, epoch, admission, &mut candidate)? {
                 let budget = self.projected_budget(&candidate)?;
                 let review_budget = self.review_budget(&candidate)?;
-                let message = candidate.offer.message()?;
-                self.reconcile_preparing(root, authority, false)?;
-                if authority.has_job_action(self.id, candidate.ordinal)? || trial_records(root, self.id, candidate.ordinal)?.is_some() {
-                    return Err(bad("SigningStateUncertain: job trial already has an un-restored signing record"));
-                }
                 let quoted = match funding.as_deref_mut() {
                     Some(payer) => payer.quote(root, native, tip, epoch, admission.candidate_daa(),
                         authority.id(), trial_action(self.id, candidate.ordinal)?, true, &candidate.offer,
@@ -896,20 +920,35 @@ fn draft_fees_ready(
     }
 }
 
+// Both is only a filter on fresh unsigned drafts. Retained offers
+// keep their strict four-input read and original error handling.
+#[derive(Clone, Copy)]
+enum FeeView {
+    Virtual,
+    Both,
+}
+
 fn job_fees_ready(
     native: &dyn ConsensusApi, params: &Params, daa: u64, payer_key: &[u8; 2592],
     original: (TransactionOutpoint, u64), review: Option<(TransactionOutpoint, u64)>,
-    locked: impl Fn(TransactionOutpoint) -> bool,
+    view: FeeView, locked: impl Fn(TransactionOutpoint) -> bool,
 ) -> io::Result<bool> {
     let payer = kaspa_hashes::blake2b_512_address_payload(payer_key);
     distinct_fee_sources(original, review, |point, minimum| {
-        Ok(!locked(point) && native.get_checked_virtual_utxo_entry_v1(point)?.is_some_and(|coin| {
-            coin.amount >= minimum
-                && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&coin.script_public_key) == Some(payer)
-                && (!coin.is_coinbase || kaspa_consensus_core::dns_finality::coinbase_spend_settled(
-                    coin.block_daa_score, daa, params.coinbase_spend_maturity(), None,
-                ))
-        }))
+        if locked(point) { return Ok(false); }
+        let Some(coin) = native.get_checked_virtual_utxo_entry_v1(point)? else { return Ok(false) };
+        if coin.amount < minimum
+            || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&coin.script_public_key) != Some(payer)
+            || (coin.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                coin.block_daa_score, daa, params.coinbase_spend_maturity(), None,
+            ))
+        {
+            return Ok(false);
+        }
+        Ok(match view {
+            FeeView::Virtual => true,
+            FeeView::Both => native.get_checked_selected_utxo_entry_v1(point)? == Some(coin),
+        })
     })
 }
 
@@ -928,6 +967,19 @@ fn pending_authorized(
     selected: impl FnOnce() -> io::Result<Option<Hash64>>,
 ) -> io::Result<bool> {
     Ok(window.contains(&daa) && owner == signer && selected()? == Some(lease))
+}
+
+// V3 leases can remain live for publication after a handover. A signature
+// on an unaccepted offer does not give the previous committee new intake.
+// V4 has its own certificate and handover checks in fast_job_window and
+// native preflight. Neither path here is used to resume accepted duties.
+fn signed_intake_current(
+    version: u16,
+    original: (Hash64, u64, [Hash64; 4]),
+    selected: impl FnOnce() -> io::Result<Option<(Hash64, u64, [Hash64; 4])>>,
+) -> io::Result<bool> {
+    use kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1;
+    Ok(version != CycleLeaseV1::RESIDENT || selected()? == Some(original))
 }
 
 // Fresh and recovered signed packets always enter through ready(). The
@@ -966,6 +1018,24 @@ fn selected_offer_ready(
         {
             return Ok(());
         }
+        let grant = &lease.lease;
+        if !prepared_open(grant.independent(), body.job.earliest_open_daa..=body.job.latest_open_daa, || {
+            Ok(state.fast_vss_ready(body.lease, body.cycle_sequence)?.map(|ready| ready.accepted.daa_score))
+        })? { return Ok(()); }
+        if matches!(proof, OfferProof::Signed(_)) && !signed_intake_current(
+            grant.version, (grant.role_assignment, grant.role_epoch, grant.operational_keys), || {
+                use kaspa_consensus_core::{
+                    palw_fast_final600::permit::owner_key_commitment,
+                    palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+                };
+                let Some(active) = CommonVssEpoch::from_state(state)? else { return Ok(None) };
+                if active.authority_id.is_none() || active.authority_id != state.tb1_cohort_authority(active.assignment)? {
+                    return Ok(None);
+                }
+                let keys = std::array::from_fn(|seat| owner_key_commitment(&active.keys[seat]));
+                Ok(Some((active.assignment, active.epoch_number, keys)))
+            },
+        )? { return Ok(()); }
         // Both retained lanes use the original lease version. A local
         // history gap cannot free its slot or rewrite the signed source.
         if !ancestry::selected(native, lease.lease.version, body.source_anchor, tip)? {
@@ -1021,7 +1091,7 @@ fn selected_offer_ready(
         if !job_fees_ready(
             native, params, daa, &body.original_fee.payer_key,
             (body.original_fee.input, body.original_fee.maximum_fee),
-            body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)), |p| locked.contains(&p),
+            body.review.map(|r| (r.fee_input, r.fee_maximum_sompi)), FeeView::Virtual, |p| locked.contains(&p),
         )? { return Ok(()); }
         result = true;
         Ok(())
@@ -1116,15 +1186,61 @@ mod tests {
         let [a, b] = [0, 1].map(|index| TransactionOutpoint::new(Hash64::from_u64_word(1), index));
         for reward in [0, 1] {
             let coins = Coins([0, 1].map(|i| UtxoEntry::new(11, script.clone(), 50, i == reward)));
-            let ready = |daa| job_fees_ready(&coins, &params, daa, &key, (a, 10), Some((b, 10)), |_| false).unwrap();
+            let ready = |daa| job_fees_ready(&coins, &params, daa, &key, (a, 10), Some((b, 10)), FeeView::Virtual, |_| false).unwrap();
             assert!(ready(at));
             assert!(!ready(at - 1));
             assert!(ready(at));
-            assert!(!job_fees_ready(&coins, &params, at, &key, (a, 10), Some((b, 10)), |p| p == b).unwrap());
+            assert!(!job_fees_ready(&coins, &params, at, &key, (a, 10), Some((b, 10)), FeeView::Virtual, |p| p == b).unwrap());
             let stale = TransactionOutpoint::new(a.transaction_id, 2);
-            assert_eq!(job_fees_ready(&coins, &params, at, &key, (a, 10), Some((stale, 10)), |_| false)
+            assert_eq!(job_fees_ready(&coins, &params, at, &key, (a, 10), Some((stale, 10)), FeeView::Virtual, |_| false)
                 .unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn virtual_only_fee_pairs_do_not_consume_the_unsigned_price_probes() {
+        use kaspa_consensus_core::{network::{NetworkId, NetworkType}, tx::UtxoEntry};
+        struct Coins(UtxoEntry);
+        impl ConsensusApi for Coins {
+            fn get_checked_virtual_utxo_entry_v1(&self, _: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                Ok(Some(self.0.clone()))
+            }
+            fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                match point.index {
+                    0 => Ok(None),
+                    3 => {
+                        let mut different = self.0.clone();
+                        different.amount += 1;
+                        Ok(Some(different))
+                    }
+                    4 => Err(io::ErrorKind::WouldBlock.into()),
+                    8 => Err(io::ErrorKind::InvalidData.into()),
+                    _ => Ok(Some(self.0.clone())),
+                }
+            }
+        }
+        let key = [9; 2592];
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &kaspa_hashes::blake2b_512_address_payload(&key).as_bytes(),
+        );
+        let coins = Coins(UtxoEntry::new(11, script, 50, false));
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let pair = |slot: u64, view| {
+            let point = |offset| TransactionOutpoint::new(Hash64::from_u64_word(1), (slot * 2) as u32 + offset);
+            job_fees_ready(&coins, &params, 60, &key, (point(0), 10), Some((point(1), 10)), view, |_| false)
+        };
+        let mut priced = Vec::new();
+        for slot in source_slots(0, 4) {
+            if draft_fees_ready(pair(slot, FeeView::Both), true, || Ok(())).unwrap() {
+                priced.push(slot);
+            }
+        }
+        assert_eq!(priced, [3]);
+        assert!(pair(0, FeeView::Virtual).unwrap());
+        assert!(pair(1, FeeView::Virtual).unwrap());
+        let changed = || Err(io::ErrorKind::WouldBlock.into());
+        assert_eq!(draft_fees_ready(pair(2, FeeView::Both), true, changed).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(draft_fees_ready(pair(4, FeeView::Both), true, || panic!()).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -1190,6 +1306,39 @@ mod tests {
         assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::WouldBlock, hold.to_string()))).is_err());
         assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::InvalidData, hold))).is_err());
         assert!(review_preflight(2, true, || Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn independent_open_uses_the_original_ready_inclusive_bounds() {
+        for (daa, eligible) in [(None, false), (Some(99), false), (Some(100), true), (Some(120), true), (Some(121), false)] {
+            assert_eq!(prepared_open(true, 100..=120, || Ok(daa)).unwrap(), eligible);
+        }
+        assert!(prepared_open(true, 115..=115, || Ok(Some(115))).unwrap());
+        assert!(prepared_open(false, 100..=120, || panic!("legacy Job needs no Ready")).unwrap());
+        assert_eq!(prepared_open(true, 100..=120, || Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn signed_unaccepted_resident_trial_waits_through_handover_and_reopens_only_on_exact_rollback() {
+        use kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1;
+        let h = Hash64::from_u64_word;
+        let keys = [h(1), h(2), h(3), h(4)];
+        let trial = (h(10), 7, keys);
+        let current = |selected| signed_intake_current(CycleLeaseV1::RESIDENT, trial, || Ok(selected)).unwrap();
+        assert!(current(Some(trial)));
+        assert!(!current(None));
+        assert!(!current(Some((h(11), 7, keys))));
+        assert!(!current(Some((h(10), 8, keys))));
+        let mut replacement = keys;
+        replacement.swap(0, 1);
+        assert!(!current(Some((h(10), 7, replacement))));
+        assert!(current(Some(trial)));
+        assert_eq!(signed_intake_current(CycleLeaseV1::RESIDENT, trial, || Err(io::ErrorKind::InvalidData.into()))
+            .unwrap_err().kind(), io::ErrorKind::InvalidData);
+        for version in [1, CycleLeaseV1::INDEPENDENT, CycleLeaseV1::CERTIFIED_SUCCESSOR] {
+            assert!(signed_intake_current(version, trial, || panic!("other versions keep their native checks")).unwrap());
+        }
     }
 
     #[test]

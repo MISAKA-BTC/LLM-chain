@@ -313,7 +313,7 @@ impl ActiveWorker {
         let mut last = self.last_lease;
         let mut reads = turns::LeaseReads::default();
         let result = turns::visit(&selected, &mut last, |lease| {
-            let snapshot = view::read(native, &self.params, tip, epoch, lease);
+            let snapshot = view::read_for_poll(native, &self.params, tip, epoch, lease);
             reads.probe(snapshot, || view::current(native, tip, epoch), |snapshot| {
                 self.poll_lease(native, settings, lease, snapshot.as_ref())
             })
@@ -470,8 +470,10 @@ impl ActiveWorker {
             // its own first custody preparation before yielding this slot.
             Ok(!reserved)
         } else if cycle.accepted.as_ref().is_some_and(|r| r.ready().is_some()) {
-            self.poll_publication(native, snapshot, cycle, round, purpose, seat, peers, &custody)?;
-            Ok(true)
+            // A retained, idle publication may yield the existing second
+            // probe. poll_lease still pins the view and excludes legacy work.
+            let work = self.poll_publication(native, snapshot, cycle, round, purpose, seat, peers, &custody)?;
+            Ok(work.consumed_turn(reserved))
         } else {
             let packets = custody.packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
                 self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
@@ -513,7 +515,7 @@ impl ActiveWorker {
         } else {
             None
         };
-        let snapshot = view::read(native, &self.params, tip, epoch, route.lease)?
+        let snapshot = view::read_for_route(native, &self.params, tip, epoch, route.lease, route.sequence, route.purpose, route.round)?
             .ok_or_else(|| bad("private request has no accepted native lease"))?;
         let seat = self.seat(&snapshot).ok_or_else(|| bad("private request has no original local operational key"))?;
         let peers = self.peers(settings, &snapshot, seat)?;

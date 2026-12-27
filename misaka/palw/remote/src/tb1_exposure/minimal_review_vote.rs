@@ -319,10 +319,12 @@ pub fn poll_local_review(
         let facts=optional_file(&directory.join(format!("{name}.facts")),max_facts)?
             .ok_or_else(||invalid("minimal approval lost locally replayed facts"))?;
         check_accounting(native,tip,epoch,&scope,&borsh::from_slice(&facts)?)?;
+        super::signed_original::pin(directory,&name,&message,&payload)?;
         if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
         authorize(&policy)?;
         return Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}));
     }
+    super::signed_original::unused(directory,&name,intent.is_some())?;
     let diagnostic = format!("{name}.mismatch-v1");
     let record = MismatchRecord {
         version: 1,
@@ -363,13 +365,16 @@ pub fn poll_local_review(
     let signer=ml_dsa_87::generate_key_pair(read_operator_seed(&seed_path)?);
     if signer.verification_key.as_slice()!=scope.candidate.signing_key{return Err(invalid("minimal seed differs from assigned operator"));}
     retain_once(directory,&format!("{name}.facts"),&borsh::to_vec(&facts)?)?;
+    if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
     retain_once(directory,&format!("{name}.intent"),&message)?;
+    super::signed_original::begin(directory,&name,&message)?;
     if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
     let sig=ml_dsa_87::sign(&signer.signing_key,&message,role.domain(),[0;32])
         .map_err(|_|invalid("minimal replay signing failed"))?;
     let payload=[message.as_slice(),sig.as_slice()].concat();
     if review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{return Err(invalid("minimal signature changed statement"));}
     retain_once(directory,&format!("{name}.approval"),&payload)?;
+    super::signed_original::pin(directory,&name,&message,&payload)?;
     if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
     Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}))
 }

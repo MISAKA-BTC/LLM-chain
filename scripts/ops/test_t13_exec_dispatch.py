@@ -97,6 +97,34 @@ class DispatchLog(unittest.TestCase):
             with self.subTest(lines=lines), self.assertRaises(ValueError):
                 audit(lines)
 
+    def test_empty_wake_binds_publication_and_allows_replacement_at_equal_generation(self):
+        for outcome in ('empty-unsigned', 'deferred-unsigned'):
+            first = line(wake='initial', arrivals=[1, 2, 3], outcome=outcome,
+                         emptyGeneration=7, publicationChange=None)
+            for change in ([7, 8, False], [7, 7, True]):
+                second = line(read=2, wake='new-publication', arrivals=[1, 2, 3],
+                              outcome='submitted', emptyGeneration=None, publicationChange=change)
+                report = audit([first, second])
+                self.assertEqual(report['viewChangesWithinRound'], 1)
+                self.assertEqual(report['sameViewRetriesAfterEmpty'], 0)
+                self.assertEqual(report['wakeReasons']['new-publication'], 1)
+
+    def test_publication_hint_requires_the_previous_unsigned_sample(self):
+        first = line(wake='initial', arrivals=[1, 2, 3], emptyGeneration=7, publicationChange=None)
+        def probe(change, **kw):
+            return line(read=2, wake='new-publication', arrivals=[1, 2, 3],
+                        emptyGeneration=None, publicationChange=change, outcome='submitted', **kw)
+        for bad in (None, [6, 7, True], [7, 7, False], [7, 8, 1], [7, True, True], [7, 8]):
+            with self.assertRaises(ValueError):
+                audit([first, probe(bad)])
+        for bad in (probe([7, 8, False], daa=91), line(read=2, wake='new-publication', arrivals=[1, 2, 3])):
+            with self.assertRaises(ValueError):
+                audit([first, bad])
+        for outcome in ('no-tx-permit', 'already-used', 'production-error', 'submitted', 'view-unavailable'):
+            with self.assertRaises(ValueError):
+                audit([line(wake='initial', arrivals=[1, 2, 3], emptyGeneration=None,
+                            publicationChange=None, outcome=outcome), probe([7, 8, True])])
+
     def test_template_revision_reopens_empty_once_without_new_admissions(self):
         rows = [line(wake='initial', arrivals=[9, 4, 21]),
                 line(read=2, wake='template-only', arrivals=[9, 4, 22])]

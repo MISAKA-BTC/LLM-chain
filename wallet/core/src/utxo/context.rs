@@ -4,6 +4,9 @@
 //! generation of address-related events and balance tracking.
 //!
 
+mod authority;
+mod market;
+mod model_display;
 mod service_income;
 
 use crate::encryption::sha256_hash;

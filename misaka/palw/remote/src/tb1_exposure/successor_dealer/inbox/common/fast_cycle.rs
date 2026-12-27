@@ -233,7 +233,7 @@ impl<'a> DealerCustody<'a> {
         let mut holder = VssHolder::new(roster, self.round.as_bytes(), dealer as u32, self.seat as u32, &row, &column)?;
         let mut complete = true;
         for peer in (0..4).filter(|&peer| peer != self.seat) {
-            match entry(&self.directory, self.round, b"cross", dealer, self.seat, peer).read::<2>(storage) {
+            match receipt::read::<2>(&entry(&self.directory, self.round, b"cross", dealer, self.seat, peer), storage) {
                 Ok([row, column]) => holder.receive_cross_check(peer as u32, (row, column))?,
                 Err(why) if why.kind() == io::ErrorKind::NotFound => complete = false,
                 Err(why) => return Err(why),
@@ -361,7 +361,7 @@ fn pair(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 
             Tb1BootstrapPlan::coordinates()[holder],
         ))
     } else {
-        let [a, b, c, d] = entry(dir, round, b"row", dealer, holder, dealer).read(storage)?;
+        let [a, b, c, d] = receipt::read(&entry(dir, round, b"row", dealer, holder, dealer), storage)?;
         Ok(([a, b], [c, d]))
     }
 }
@@ -416,11 +416,7 @@ fn transfer_bound_in_scope(
         Ok(body)
     }, |body| {
         let out = entry(dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
-        if cross {
-            save(&out, storage, body, decode_fields::<2>(body)?)
-        } else {
-            save(&out, storage, body, decode_fields::<4>(body)?)
-        }
+        receipt::retain_inbound(&out, storage, body, cross)
     })
 }
 

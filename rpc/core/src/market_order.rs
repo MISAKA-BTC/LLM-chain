@@ -6,6 +6,42 @@ use kaspa_consensus_core::{
 };
 use serde_json::Value;
 
+/// Network and local import generation must not change across a market
+/// read, including a read spanning both sides of a replacement. Legacy
+/// peers without import counters cannot attest an epoch.
+#[derive(PartialEq,Eq)]
+pub(super) struct Publication {
+    pub(super) network: kaspa_consensus_core::network::NetworkId,
+    pub(super) genesis: String,
+    pub(super) params: String,
+    pub(super) schedule: String,
+    pub(super) epoch: Option<u64>,
+    salt: String,
+}
+
+impl Publication {
+    pub(super) async fn read(client:&(impl crate::api::rpc::RpcApi + ?Sized),tip:Hash64) -> crate::RpcResult<Self> {
+        use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let info=client.get_server_info().await?;
+        let status=client.get_palw_node_status().await?;
+        if !info.is_synced || (status.import_session_available && (!status.pruning_import_stable
+            || !status.import_session_point.is_empty() || !matches!(status.import_session_phase.as_str(),"idle"|"legacy-stable"))) {
+            let mut d=RpcDiagnostic::new(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange,
+                "waiting for a stable synchronized market publication".into());
+            d.parent=Some(tip);
+            return Err(RpcError::Diagnostic(Box::new(d)));
+        }
+        Ok(Self {network:info.network_id,genesis:status.genesis_hash,params:status.consensus_params_id,
+            schedule:status.consensus_schedule_id,epoch:status.import_session_available.then_some(status.import_session_epoch),
+            salt:status.drill_salt_id})
+    }
+
+    fn matches(&self,doc:&Value) -> bool {
+        doc["network"]==self.network.to_string() && doc["genesis"]==self.genesis
+            && doc["consensusParamsId"]==self.params && doc["consensusScheduleId"]==self.schedule
+    }
+}
+
 /// Pin the caller's selected tip. A changed publication requires a fresh
 /// observation, never a mix of rows from two tips.
 pub async fn read_order_settlement(
@@ -54,6 +90,7 @@ async fn read(
         None => format!("{tip}/{order}"),
     };
     let request = GetPalwFenceScheduleRequest { view: SETTLEMENT_VIEW.into(), key };
+    let publication = Publication::read(client,tip).await?;
     let reply = client.get_palw_fence_schedule(request.clone()).await?;
     if !reply.available || !reply.found {
         return Err(error(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange, "order observation unavailable"));
@@ -70,7 +107,7 @@ async fn read(
             return Err(error(DiagnosticCode::Conflict, RetryClass::Replan, "market publication changed during order read"));
         }
     }
-    if client.get_sink().await?.sink != tip {
+    if !publication.matches(&doc) || Publication::read(client,tip).await? != publication || client.get_sink().await?.sink != tip {
         return Err(error(DiagnosticCode::Conflict, RetryClass::Replan, "selected tip changed during market read"));
     }
     Ok(doc)
@@ -94,7 +131,7 @@ fn decode(reply: &crate::GetPalwFenceScheduleResponse) -> Result<Value, &'static
 // Value's default deserializer silently overwrites duplicate fields, even
 // inside the previous anchor or a fill. The only JSON numbers on this wire
 // are unsigned indices and the version. Economic amounts are decimal text.
-struct Unique(Value);
+pub(crate) struct Unique(pub(crate) Value);
 
 impl<'de> serde::Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -234,9 +271,10 @@ impl OrderUpdate {
         &self, client: &(impl crate::api::rpc::RpcApi + ?Sized), tip: Hash64,
     ) -> Result<(Option<Value>, Option<Value>), crate::error::RpcError> {
         use crate::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError};
+        let before = if self.replaced.is_some() { Some(Publication::read(client,tip).await?) } else { None };
         let primary = self.read(client, tip, false).await?;
         let old = self.read(client, tip, true).await?;
-        if old.is_some() && primary != self.read(client, tip, false).await? {
+        if old.is_some() && (primary != self.read(client, tip, false).await? || Some(Publication::read(client,tip).await?) != before) {
             let mut d = RpcDiagnostic::new(DiagnosticCode::Conflict, RetryClass::Replan,
                 "replacement changed while reading its original order".into());
             d.parent = Some(tip);

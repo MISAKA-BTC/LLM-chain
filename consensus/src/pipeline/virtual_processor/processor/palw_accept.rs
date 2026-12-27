@@ -4207,24 +4207,28 @@ impl VirtualStateProcessor {
         point: BlockHash,
         state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<(), PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
-        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("retained T12 PQ state", why);
-        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+        self.check_retained_pq_io_v1(point, state).map_err(|e| {
+            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                "retained T12 PQ state", &e.to_string()).into()
+        })
+    }
+
+    fn check_retained_pq_io_v1(
+        &self, point: BlockHash, state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| Error::new(ErrorKind::InvalidInput, why.to_string()))? else {
             return Ok(());
         };
-        let header = self.headers_store.get_header(point).map_err(|_| unavailable("missing retained point header"))?;
-        if header.hash != point {
-            return Err(unavailable("retained point header has the wrong identity").into());
-        }
-        let state = state.ok_or_else(|| unavailable("missing retained PALW state"))?;
-        if point == self.genesis.hash
-            && state.last_point().is_none()
-            && header.daa_score == self.genesis.daa_score
-            && !fence.requires_adoption(header.daa_score)
+        let header = self.headers_store.get_header(point).map_err(crate::consensus::reader_store_io_error)?;
+        super::gc2_history_checked_v1::check_history_header_v1(&header, point)?;
+        let state = state.ok_or_else(|| Error::new(ErrorKind::WouldBlock, "missing retained PALW state"))?;
+        if point == self.genesis.hash && state.last_point().is_none()
+            && header.daa_score == self.genesis.daa_score && !fence.requires_adoption(header.daa_score)
         {
             return Ok(());
         }
-        fence.check_retained_state(&header, state).map_err(|why| unavailable(why).into())
+        fence.check_retained_state(&header, state).map_err(|why| Error::new(ErrorKind::InvalidData, why))
     }
 
     /// Only cold start and the authenticated import path can afford the
@@ -4233,23 +4237,23 @@ impl VirtualStateProcessor {
         &self,
         point: BlockHash,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    ) -> Result<(), PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
-        self.check_t12_pq_retained_state(point, Some(state))?;
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        self.check_retained_pq_io_v1(point, Some(state))?;
         if point == self.genesis.hash && state.last_point().is_none() {
             return Ok(());
         }
         kaspa_consensus_core::config::params::pq_fence::mainnet::check_restored_state(
             &self.native_redemption_params_v33, point, state,
-        ).map_err(|why| NativeCoverageV1::unsupported::<Self>("restored Mainnet Falcon registry", why))?;
+        ).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         #[cfg(feature = "private-integration-config")]
         if self.native_redemption_params_v33.is_paid_devnet() {
             self.native_redemption_params_v33.check_paid_falcon_restore(state)
-                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored paid Falcon registry", why))?;
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         }
         if let Ok(Some(fence)) = &self.t12_pq_fence {
             fence.check_restored_registry(state)
-                .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored T12 PQ registry", why))?;
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         }
         Ok(())
     }
@@ -5996,8 +6000,7 @@ impl VirtualStateProcessor {
     /// unless it reconstructs to the header's committed root, refused while a pruning import is incomplete or changes generation
     /// under the read. Read-only. A page is never authority: the client assembles every page, decodes, restores through
     /// `into_state_v3` and compares the restored state's committed root with the pinned header's
-    /// (`palw_state_carriage_rpc_v1::PalwStateCarriageAssemblerV1`). Each page re-encodes the carriage (no cache: the lag bound
-    /// and the 512 MiB cap bound the work).
+    /// (`palw_state_carriage_rpc_v1::PalwStateCarriageAssemblerV1`). Only the minimum first page of an unchanged tip can be reused.
     pub(crate) fn palw_state_carriage_page_v1_impl(
         &self,
         block: BlockHash,
@@ -6023,24 +6026,54 @@ impl VirtualStateProcessor {
         }
         let parent = self.ghostdag_store.get_selected_parent(block).map_err(|e| e.to_string())?;
         let parent_header = self.headers_store.get_header(parent).map_err(|e| e.to_string())?;
-        let (_at, state) = self.palw_v2_state_at(parent).ok_or_else(|| format!("carriage parent state {parent} is unavailable"))?;
-        if self.palw_committed_root_v1(&state) != header.palw_state_root {
-            return Err("carriage reconstructed state disagrees with pinned header".into());
-        }
-        let state_root = state.state_root();
-        let fork_choice = if state_root != header.palw_state_root { PalwForkChoiceOpeningV1::of(&state) } else { None };
-        let carriage = palw_state_carriage_bytes_v1(&state)?;
-        let bytes = palw_state_carriage_window_v1(&carriage, offset, limit)?;
+        let prefix = offset == 0 && limit == PALW_CARRIAGE_RPC_MIN_PAGE_BYTES_V1;
+        // gc2_repair_path_v1 uses the dedicated history reader whenever a
+        // profile is configured, even for a pin before the activation boundary.
+        let key = if prefix && self.native_redemption_params_v33.isolated_gc2_profile().is_none() {
+            self.carriage_prefix_key_v1(block, parent, header.palw_state_root)
+        } else {
+            None
+        };
+        let cached = key.as_ref().and_then(|k| self.read_carriage_prefix_v1(k));
+        let reused = cached.is_some();
+        let (window, publish) = if let Some(window) = cached {
+            (window, None)
+        } else {
+            let (_, state, undo) = self.palw_v2_state_at_with_undo_v1(parent)
+                .ok_or_else(|| format!("carriage parent state {parent} is unavailable"))?;
+            if self.palw_committed_root_v1(&state) != header.palw_state_root {
+                return Err("carriage reconstructed state disagrees with pinned header".into());
+            }
+            let state_root = state.state_root();
+            let fork_choice = if state_root != header.palw_state_root { PalwForkChoiceOpeningV1::of(&state) } else { None };
+            let carriage = palw_state_carriage_bytes_v1(&state)?;
+            let bytes = palw_state_carriage_window_v1(&carriage, offset, limit)?;
+            // Keep contracts requiring external history on their full validation path.
+            let publish = key.filter(|_| {
+                undo == Some(block)
+                    && state.last_point().is_some_and(|p| p.block == parent)
+                    && matches!(state.gc2_minimal_contract(), Ok(None))
+                    && matches!(state.gc2_public_court(), Ok(None))
+            });
+            (carriage_prefix_v1::CarriageWindowV1 { state_root, fork_choice, total_bytes: carriage.len() as u64, bytes }, publish)
+        };
         let (import_after, stable_after) = self.pruning_import_status().map_err(|e| e.to_string())?;
         if !stable_after || import_after.active.is_some() || import_before.epoch != import_after.epoch {
             return Err("carriage changed import generation".into());
+        }
+        if let Some(key) = publish {
+            self.remember_carriage_prefix_v1(key, &window);
+        }
+        let carriage_prefix_v1::CarriageWindowV1 { fork_choice, state_root, total_bytes, bytes } = window;
+        if prefix {
+            trace!("[palw-carriage] block={block} prefix_reused={reused} total_bytes={total_bytes}");
         }
         Ok(PalwStateCarriagePageV1 {
             header: (*header).clone(),
             parent_header: (*parent_header).clone(),
             fork_choice,
             state_root,
-            total_bytes: carriage.len() as u64,
+            total_bytes,
             offset,
             bytes,
         })

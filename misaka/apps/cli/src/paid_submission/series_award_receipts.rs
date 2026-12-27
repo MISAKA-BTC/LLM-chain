@@ -343,6 +343,8 @@ pub(super) async fn inspect(
         check_authority(saved, series.genesis, manifest, series.assignments.len())?;
     }
     let node = wallet::connect(ctx).await?;
+    let session = node.client.begin_observation(&format!("series/{manifest}")).ok_or_else(||error("reward observation limit reached"))?;
+    let import = misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)?;
     check_paid_profile(&node).await?;
     check_reward_peer(&node, expected_peer).await?;
     if node.params.genesis.hash != series.genesis {
@@ -537,6 +539,9 @@ pub(super) async fn inspect(
             // New contracts use their native two-seat approval and Final.
             // Never accept an older G14 marker as a substitute for either.
             let minimal = if terms.version == kaspa_consensus_core::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+                observation["reviewDuty"] = json!(misaka_palw_sdk::resident_job::selected_duty(
+                    &view.state,job.claim,job.close,job.slot,job.reservation,
+                ).map_err(error)?);
                 let checked = view.state.verified_minimal_approval(job.claim).map_err(error)?;
                 let approval = checked.as_ref().map(|a| a.receipt());
                 let native = view.state.minimal_native_final_receipt(job.claim).map_err(error)?;
@@ -658,6 +663,12 @@ pub(super) async fn inspect(
         report["serviceIncome"] = service;
     }
     super::super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    if misaka_palw_sdk::resident_job::checked_import(&node.client,&node.params).await.map_err(error)? != import
+        || !node.client.same_read_session(&session)
+    {
+        return Err(error("reward series connection or import changed; repeat the selected review"));
+    }
+    report["importEpoch"] = json!(import.map(|n|n.to_string()));
     println!("{report}");
     Ok(())
 }

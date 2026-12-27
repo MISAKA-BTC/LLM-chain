@@ -323,6 +323,26 @@ async function checkGeneration(api, ctx, input, age, previousGenerator) {
 async function checkSameTipReservation(api, rpc, ctx, input) {
     const params = payment(api, ctx, input);
     const pending = await new api.Generator(params).next();
+    assert(Array.isArray(await ctx.pendingPaymentIds()));
+    // Invalid owner/profile inputs fail locally. No signing or dispatch.
+    assert.equal(typeof pending.signMlDsa87Checked, 'function');
+    const id = '1'.repeat(128);
+    await refused(() => ctx.observeMoe3Position(id, id, id, undefined, id + ':00'), 'invalid market subject or pinned contract');
+    await refused(() => ctx.observeMarketPayoutReceipt(id, '{}'), 'invalid market subject or pinned contract');
+    await refused(() => ctx.observeMoe3MarketCapacity('{}', id, '18446744073709551615'), 'invalid market subject or pinned contract');
+    assert.equal(typeof ctx.observeMoe3OrderUpdate, 'function');
+    await refused(() => ctx.observeModelDisplay('1'.repeat(128), 'A'.repeat(128)), 'invalid display identifier');
+    await refused(() => ctx.observePqAccount('{}', '2'.repeat(128)), 'invalid or unapproved PQ account read contract');
+    await refused(() => ctx.observePqAccount('{}', '2'.repeat(64)), 'invalid or unapproved PQ account read contract');
+    const beforeRecovery = factsReads;
+    const backup = pending.serializeToSafeJSON();
+    await refused(() => ctx.recoverSignedPayment(pending.id, backup, '0'.repeat(64)), 'invalid local signed payment backup');
+    const digest = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(backup))))
+        .map(b => b.toString(16).padStart(2, '0')).join('');
+    await refused(() => ctx.recoverSignedPayment(pending.id, backup, digest), 'missing payment signing intent');
+    assert.equal(factsReads, beforeRecovery);
+    await refused(() => ctx.resumeSignedPayment(pending.id, 'bad', 1n), 'invalid signed payment review');
+    await refused(() => ctx.resumeSignedPayment(pending.id, '0'.repeat(64), -1n), 'invalid maximum payment fee');
     const view = sink();
     const reads = factsReads;
     const expected = 'transaction input (' + input.outpoint.transactionId + ', ' + input.outpoint.index

@@ -42,6 +42,8 @@ before/after metadata は既存 public 設定・journal の bytes/hash を保持
 
 resident-duty-key-policy-v1.json は公開 configPins 集合に追加しました。実在する場合は必ず hash を記入します。resident-duty-key-authority-v1 と resident-duty-key-<policy-id>-<index>.intent/.packet は immutable public journal として追跡します。秘密 seed は対象に含めません。
 
+役務報酬から後続Jobに支払う会期では、`autonomous-policy`、`autonomous-income`、`autonomous-reservation`、`autonomous-commit-v1`、`autonomous-reinvested` と `funded-action` の意図・署名済み原本のメタデータも追跡します。最初に観測した後の消失、同じ内容でも別のファイルへの置換、再起動の前後どちらかの保持記録の欠落を拒否します。記録の追加は許容します。可変カーソル、ロック、一時ファイルは対象外です。保存名から入金や支出の成立を推定せず、[役務収入の自動照合](../../../../docs/devnet/t13-market-rewards.md#follow-income)で同じ出力と受理したJobを確認します。
+
 ## 必須 native RPC schema
 
 getPalwFenceSchedule の次の view を使用します。既存 version=1、最終 source/binary pins、要求 field によって schema を固定します。新たな合意 authority や CLI decoder は追加しません。

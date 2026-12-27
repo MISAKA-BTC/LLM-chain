@@ -1,5 +1,6 @@
 //! Same-point custody checks during cold start and pruning import.
 use super::*;
+#[cfg(test)]
 use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
 
 #[path = "bmr1_restore.rs"]
@@ -13,6 +14,13 @@ mod external_restore;
 #[path = "round_restore.rs"]
 mod round_restore;
 
+fn import_fault(point: BlockHash, error: std::io::Error) -> PruningImportError {
+    match error.kind() {
+        std::io::ErrorKind::InvalidData => PruningImportError::PruningPointImportGenerationMismatch(point, error.to_string()),
+        _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+    }
+}
+
 impl VirtualStateProcessor {
     fn restored_body_v1(&self, hash: BlockHash) -> std::io::Result<kaspa_consensus_core::block::Block> {
         use crate::{consensus::reader_store_io_error, model::stores::block_transactions::BlockTransactionsStoreReader};
@@ -23,7 +31,7 @@ impl VirtualStateProcessor {
         let block = Block::from_arcs(header, body);
         kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
             NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "restored block body differs from its header"),
-            NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why.to_string()),
+            NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why),
         })?;
         Ok(block)
     }
@@ -32,40 +40,39 @@ impl VirtualStateProcessor {
     /// acceptance DAA. Genesis installs native objects without running a book.
     fn check_restored_market_v1(
         &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    ) -> Result<(), kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-        use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
-        let tip = state.last_point().ok_or(PalwStateV2Error::DeltaMismatch("market checkpoint lacks selected point"))?;
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let tip = state.last_point().ok_or_else(|| Error::new(ErrorKind::InvalidData, "market checkpoint lacks selected point"))?;
         let expected = if tip.block == self.genesis.hash {
             None
         } else {
-            let daa = self.headers_store.get_daa_score(tip.block).map_err(|error| {
-                PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<Self>("market checkpoint header", &error.to_string()))
-            })?;
-            if daa != tip.daa_score {
-                return Err(PalwStateV2Error::DeltaMismatch("market checkpoint differs from selected header DAA"));
+            let header = self.headers_store.get_header(tip.block).map_err(crate::consensus::reader_store_io_error)?;
+            super::gc2_history_checked_v1::check_history_header_v1(&header, tip.block)?;
+            if header.daa_score != tip.daa_score || header.blue_score != tip.blue_score {
+                return Err(Error::new(ErrorKind::InvalidData, "market checkpoint differs from selected header clock"));
             }
-            self.native_redemption_params_v33.palw_market_book_at(daa)
+            self.native_redemption_params_v33.palw_market_book_at(header.daa_score)
         };
-        state.check_market_checkpoint_v1(expected)
+        state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error)
     }
 
     /// The point served to other nodes can lag far behind
     /// virtual. Its settlement and collateral must open against the served
     /// UTXOs, even when all corresponding tip obligations have since closed.
     pub(crate) fn validate_recovery_pruning_v1(&self, expected: BlockHash) -> std::io::Result<()> {
-        use crate::{consensus::reader_store_io_error, model::stores::pruning::PruningStoreReader};
+        use crate::{model::stores::gc2_bootstrap::recovery::availability::completed, model::stores::pruning::PruningStoreReader};
         use std::io::{Error, ErrorKind};
         let pending = |why: String| Error::new(ErrorKind::WouldBlock, why);
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("missing native recovery policy".into()))?;
-        let point = self.pruning_point_store.read().pruning_point().map_err(reader_store_io_error)?;
+        let point = self.pruning_point_store.read().pruning_point().map_err(completed)?;
         if point != expected { return Err(pending("served point moved during validation".into())); }
         let store = self.palw_state_v2_store.read().clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
-        let captured = store.load_pruning_snapshot_retained_v1(params).map_err(reader_store_io_error)?;
+        let captured = store.load_pruning_snapshot_retained_v1(params).map_err(completed)?;
         let Some((at, state)) = captured else {
             if point == self.genesis.hash { return Ok(()) }
-            return Err(pending("missing served native state".into()));
+            return Err(Error::new(ErrorKind::InvalidData, "missing served native state"));
         };
-        let header = self.headers_store.get_header(point).map_err(reader_store_io_error)?;
+        let header = self.headers_store.get_header(point).map_err(completed)?;
         if at != point || state.last_point().map(|p| (p.block, p.daa_score, p.blue_score))
             != Some((point, header.daa_score, header.blue_score)) {
             return Err(Error::new(ErrorKind::InvalidData, "served native state differs from pruning header"));
@@ -74,18 +81,17 @@ impl VirtualStateProcessor {
             || self.gc2_palw_inner_root_checked_v1(point)? != state.state_root() {
             return Err(Error::new(ErrorKind::InvalidData, "served snapshot differs from retained history"));
         }
-        self.check_pq_restored_state(point, &state)
-            .map_err(|e| pending(e.into_rule_error_v1().to_string()))?;
-        self.validate_first_exec_checkpoint_v4(&state).map_err(|e| pending(e.to_string()))?;
+        self.check_pq_restored_state(point, &state)?;
+        self.validate_first_exec_checkpoint_v4(&state).map_err(bmr1_restore::state_error)?;
         state.check_gc2_configured_state(&self.native_redemption_params_v33)?;
-        self.check_restored_market_v1(&state).map_err(|e| pending(e.to_string()))?;
+        self.check_restored_market_v1(&state)?;
         self.restore_minimal_gc2_activation_history_v1(&state)?;
         self.check_selected_rounds_v1(&state)?;
         self.check_retained_gc2_court_v1(&state)?;
-        self.check_maturity_checkpoint_profile_v1(&state).map_err(|e| pending(e.to_string()))?;
+        self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         let table = {
             let meta = self.pruning_meta_stores.read();
-            if meta.utxoset_position().map_err(reader_store_io_error)? != point {
+            if meta.utxoset_position().map_err(completed)? != point {
                 return Err(pending("served UTXOs changed during recovery".into()));
             }
             meta.utxo_set.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty)
@@ -99,35 +105,69 @@ impl VirtualStateProcessor {
     /// acceptance diff; reverse that diff to obtain the committed sink view.
     /// A pending IBD generation is checked against its staged table at import,
     /// before the existing incomplete-import flag can become stable.
-    pub(crate) fn validate_maturity_cold_start_v1(&self) -> Result<(), NativeCoverageV1> {
+    pub(crate) fn validate_maturity_cold_start_v1(&self) -> std::io::Result<()> {
+        use crate::model::stores::{gc2_bootstrap::recovery::availability::completed, gc2_ledger::DbGc2LedgerStore};
+        use std::io::{Error, ErrorKind};
         let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(()) };
-        let bad = |why: &str| NativeCoverageV1::unsupported::<Self>("maturity cold restore", why);
-        let meta = self.pruning_meta_stores.read();
-        if !meta.try_pruning_utxoset_stable_flag().map_err(|e| bad(&e.to_string()))? {
+        let bad = |why: &'static str| Error::new(ErrorKind::InvalidData, why);
+        if !self.pruning_meta_stores.read().try_pruning_utxoset_stable_flag().map_err(completed)? {
             return Ok(());
         }
         let virtual_read = self.virtual_stores.read();
-        let virtual_state = virtual_read.state.get().map_err(|e| bad(&e.to_string()))?;
-        let sink = self.gc2_virtual_ledger_tip_v1(&virtual_state)?;
-        let (point, state) = self.palw_v2_cold_reader_state_v1(params)
-            .map_err(|e| bad(&e.to_string()))?
-            .ok_or_else(|| bad("committed sink has no native state"))?;
+        let virtual_state = virtual_read.state.get().map_err(completed)?;
+        let sink = self.gc2_virtual_ledger_tip_store_v1(&virtual_state).map_err(completed)?;
+        let (point, state) = if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some() {
+            // A crash may leave the physical native tip ahead of the last
+            // published sink. No worker can yet consume a queued continuation.
+            // Validate the physical anchor, then replay the immutable suffix
+            // in bounded slices under this same import and pruning capture.
+            use crate::model::stores::pruning::PruningStoreReader;
+            let view = self.palw_historical_view_checked_v1()?;
+            let pruning = self.pruning_point_store.read().pruning_point().map_err(completed)?;
+            let blue = self.headers_store.get_blue_score(pruning).map_err(completed)?;
+            let store = self.palw_state_v2_store.read().clone();
+            let (tip, anchor) = store.load_tip_cached(params).map_err(completed)?
+                .ok_or_else(|| bad("GC2 published sink has no retained native anchor"))?;
+            self.restore_minimal_gc2_activation_history_v1(&anchor)?;
+            self.validate_reader_native_checkpoint_v1(&anchor, params, blue).map_err(completed)?;
+            let selected = if tip == sink {
+                anchor
+            } else {
+                drop(anchor);
+                let owner = self.palw_certificate_state_v1(sink, Some(view))?;
+                self.validate_reader_native_checkpoint_v1(owner.state(), params, blue).map_err(completed)?;
+                self.check_palw_historical_state_v1(&owner)?;
+                owner.state_owner()
+            };
+            self.check_palw_historical_view_v1(&view)?;
+            (sink, selected)
+        } else {
+            self.palw_v2_cold_reader_state_v1(params).map_err(completed)?
+                .ok_or_else(|| bad("committed sink has no native state"))?
+        };
         if point != sink || state.last_point().map(|p| p.block) != Some(sink) {
             return Err(bad("native state and virtual sink differ"));
         }
-        self.check_pq_restored_state(sink, &state)
-            .map_err(|fault| bad(&fault.into_rule_error_v1().to_string()))?;
-        self.validate_first_exec_checkpoint_v4(&state).map_err(|e| bad(&e.to_string()))?;
-        state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| bad(&e.to_string()))?;
-        self.check_restored_market_v1(&state).map_err(|e| bad(&e.to_string()))?;
-        self.restore_minimal_gc2_activation_history_v1(&state).map_err(|e| bad(&e.to_string()))?;
-        if self.gc2_template_security_parent(&virtual_state)? != sink { return Err(bad("GC2 cold restore execution base changed")); }
-        self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(|e| bad(&e.to_string()))?;
-        self.check_maturity_checkpoint_profile_v1(&state).map_err(|e| bad(&e.to_string()))?;
-        self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)
-            .map_err(|e| bad(&e.to_string()))?;
+        self.check_pq_restored_state(sink, &state)?;
+        self.validate_first_exec_checkpoint_v4(&state).map_err(bmr1_restore::state_error)?;
+        state.check_gc2_configured_state(&self.native_redemption_params_v33)?;
+        self.check_restored_market_v1(&state)?;
+        self.restore_minimal_gc2_activation_history_v1(&state)?;
+        // Use the already checked cold owner. The template wrapper erases
+        // store causes and may initiate another independent history slice.
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score) {
+            let row = DbGc2LedgerStore::new(self.db.clone()).virtual_record().map_err(completed)?
+                .ok_or_else(|| bad("GC2 cold restore lost its ledger sidecar"))?;
+            row.check_view(profile, &virtual_state).map_err(completed)?;
+            if row.ledger_tip != sink || row.parent_palw_commitment != self.palw_committed_root_v1(&state) {
+                return Err(bad("GC2 cold restore execution base or native commitment changed"));
+            }
+        }
+        self.check_selected_rounds_v1(&state)?;
+        self.check_retained_gc2_court_v1(&state)?;
+        self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
+        self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)?;
         self.check_restored_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))
-            .map_err(|e| bad(&e.to_string()))
     }
 
     /// The caller owns the staged UTXO table and has verified its whole MuHash
@@ -138,6 +178,9 @@ impl VirtualStateProcessor {
     ) -> PruningImportResult<()> {
         let point = header.hash;
         let unavailable = |why: String| PruningImportError::PruningPointImportContextUnavailable(point, why);
+        let from_io = |error| import_fault(point, error);
+        let from_store = |error| from_io(crate::consensus::reader_store_io_error(error));
+        let from_state = |error| from_io(bmr1_restore::state_error(error));
         let adopted = self.native_redemption_params_v33.isolated_gc2_profile()
             .filter(|profile| profile.manifest().bootstrap.block == point);
         let Some(params) = self.palw_state_params_v2.as_ref() else {
@@ -146,7 +189,7 @@ impl VirtualStateProcessor {
         };
         let store = self.palw_state_v2_store.try_read()
             .ok_or_else(|| unavailable("maturity sidecar is changing; retry import".into()))?;
-        let (at, state) = store.load_tip_cached(params).map_err(|e| unavailable(e.to_string()))?
+        let (at, state) = store.load_tip_cached(params).map_err(from_store)?
             .ok_or_else(|| unavailable("maturity import has no authenticated native sidecar".into()))?;
         if at != point || state.last_point().map(|p| p.block) != Some(point) {
             return Err(PruningImportError::PruningPointImportGenerationMismatch(
@@ -154,67 +197,72 @@ impl VirtualStateProcessor {
             ));
         }
         if let Some(profile) = adopted {
-            let local = self.gc2_verified_bootstrap_v1(profile).map_err(|e| unavailable(e.to_string()))?;
+            let local = self.gc2_verified_bootstrap_v1(profile).map_err(from_io)?;
             // An imported point has no ordinary per-block delta. Both durable
             // identities were written atomically with this same state.
             let inner = local.inner_root_v1();
             let expected = Some((point, inner));
-            if store.tip_key().map_err(|e| unavailable(e.to_string()))? != expected
-                || store.pruning_snapshot_key().map_err(|e| unavailable(e.to_string()))? != expected
+            if store.tip_key().map_err(from_store)? != expected
+                || store.pruning_snapshot_key().map_err(from_store)? != expected
             {
                 return Err(PruningImportError::PruningPointImportGenerationMismatch(
                     point, "GC2 audited bootstrap and staged native identities differ".into(),
                 ));
             }
-            let evm = self.gc2_executed_evm_root_v1(point).map_err(|e| unavailable(e.to_string()))?;
+            super::gc2_history_checked_v1::check_history_header_v1(header, point).map_err(from_io)?;
+            let evm = if point == self.genesis.hash || header.daa_score < self.evm_activation_daa_score {
+                None
+            } else {
+                let executed = self.evm_header_store.get(point).map_err(from_store)?.commitment_root();
+                if executed != header.evm_commitment_root {
+                    return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 EVM execution root differs".into()));
+                }
+                Some(executed)
+            };
             local.check_staged_predecessor_v1(
                 &self.db, &self.native_redemption_params_v33, header, &state, inner, view, staged_multiset, evm,
-            ).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::InvalidData {
-                    PruningImportError::PruningPointImportGenerationMismatch(point, e.to_string())
-                } else {
-                    unavailable(e.to_string())
-                }
-            })?;
+            ).map_err(from_io)?;
         }
         drop(store);
-        self.validate_first_exec_checkpoint_v4(&state).map_err(|e| unavailable(e.to_string()))?;
-        state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| unavailable(e.to_string()))?;
-        self.check_restored_market_v1(&state).map_err(|e| {
-            use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
-            match &e {
-                PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_) => unavailable(e.to_string()),
-                _ => PruningImportError::PruningPointImportGenerationMismatch(point, e.to_string()),
-            }
-        })?;
-        self.restore_minimal_gc2_activation_history_v1(&state).map_err(|e| unavailable(e.to_string()))?;
+        self.validate_first_exec_checkpoint_v4(&state).map_err(from_state)?;
+        state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(from_io)?;
+        self.check_restored_market_v1(&state).map_err(from_io)?;
+        self.restore_minimal_gc2_activation_history_v1(&state).map_err(from_io)?;
         if let Some(profile) = state.last_point().and_then(|p| self.native_redemption_params_v33.isolated_gc2_profile_at(p.daa_score)) {
-            let sidecar = self.gc2_virtual_sidecar_v1().map_err(|e| unavailable(e.to_string()))?
+            let sidecar = crate::model::stores::gc2_ledger::DbGc2LedgerStore::new(self.db.clone()).virtual_record().map_err(from_store)?
                 .ok_or_else(|| unavailable("GC2 import is missing its authenticated ledger sidecar".into()))?;
-            sidecar.check_profile(profile).map_err(|e| unavailable(e.to_string()))?;
+            sidecar.check_profile(profile).map_err(from_store)?;
             if sidecar.ledger_tip != point || self.palw_committed_root_v1(&state) != sidecar.parent_palw_commitment {
-                return Err(unavailable("GC2 import sidecar and staged native point differ".into()));
+                return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 import sidecar and staged native point differ".into()));
             }
-            let link = self.gc2_accepted_link_at_v1(point).map_err(|e| unavailable(e.to_string()))?;
+            let link = self.gc2_accepted_link_inner_checked_v1(point).map_err(from_io)?;
             if link.record().utxo_commitment != sidecar.parent_utxo_commitment {
-                return Err(unavailable("GC2 import sidecar lacks the same actual accepted UTXO fold".into()));
+                return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 import sidecar lacks the same actual accepted UTXO fold".into()));
             }
         }
-        self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::InvalidData {
-                PruningImportError::PruningPointImportGenerationMismatch(point, e.to_string())
-            } else {
-                unavailable(e.to_string())
-            }
-        })?;
-        self.check_maturity_checkpoint_profile_v1(&state).map_err(|e| unavailable(e.to_string()))?;
+        self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(from_io)?;
+        self.check_maturity_checkpoint_profile_v1(&state).map_err(from_state)?;
         self.check_external_settlement_v1(&state, view, None)
-            .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::InvalidData {
-                PruningImportError::PruningPointImportGenerationMismatch(point, e.to_string())
-            } else {
-                unavailable(e.to_string())
-            }
-        })
+            .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(from_io)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn maturity_recovery_separates_capacity_context_and_permanent_mismatch() {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+    use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
+    use std::io::ErrorKind;
+    let at = BlockHash::from_u64_word(4);
+    let lease = bmr1_restore::state_error(PalwStateV2Error::NativeResource(
+        NativeCoverageV1::unsupported::<u64>("snapshot", "busy")));
+    assert_eq!(Wait::classify(&lease), Some(Wait::Memory));
+    assert!(matches!(import_fault(at, lease), PruningImportError::PruningPointImportContextUnavailable(id, _) if id == at));
+    let context = bmr1_restore::state_error(PalwStateV2Error::NativeContextUnavailable(
+        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable));
+    assert_eq!(context.kind(), ErrorKind::WouldBlock);
+    assert_eq!(Wait::classify(&context), None);
+    let invalid = bmr1_restore::state_error(PalwStateV2Error::DeltaMismatch("changed restored custody"));
+    assert_eq!(Wait::classify(&invalid), None);
+    assert!(matches!(import_fault(at, invalid), PruningImportError::PruningPointImportGenerationMismatch(id, _) if id == at));
 }

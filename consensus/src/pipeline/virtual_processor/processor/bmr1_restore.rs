@@ -22,12 +22,12 @@ fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
-fn state_error(error: PalwStateV2Error) -> io::Error {
-    let kind = match &error {
-        PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_) => io::ErrorKind::WouldBlock,
-        _ => io::ErrorKind::InvalidData,
-    };
-    io::Error::new(kind, error.to_string())
+pub(super) fn state_error(error: PalwStateV2Error) -> io::Error {
+    match error {
+        PalwStateV2Error::NativeResource(reason) => io::Error::new(io::ErrorKind::WouldBlock, reason),
+        PalwStateV2Error::NativeContextUnavailable(_) => io::Error::new(io::ErrorKind::WouldBlock, error),
+        _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
 }
 
 pub(super) fn selected_entry(
@@ -88,6 +88,9 @@ impl VirtualStateProcessor {
         // The selected state can be several replayed deltas past the audited
         // snapshot. Reconcile the original split, pending rows and burn here.
         state.check_bmr1_recoveries_v1().map_err(state_error)?;
+        if let Some(params) = self.palw_state_params_v2.as_ref() {
+            state.check_restored_reporter_payments_v1(params).map_err(state_error)?;
+        }
         let tip = state.last_point().ok_or_else(|| invalid("restored custody lacks its native point"))?;
         let selected = |point: &TransactionOutpoint| {
             selected_entry(point, virtual_state.map(|v| &v.utxo_diff), |key| {
@@ -101,7 +104,8 @@ impl VirtualStateProcessor {
                 if self.is_consensus_exiting.load(Ordering::Acquire) {
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "BMR1 restore interrupted"));
                 }
-                if state.bmr1_source_checked_v1(*key).map_err(state_error)?.is_none() { continue; }
+                // A bond can secure pre-BMR1 duties or a first admission before
+                // any purpose lot exists. The native lock still needs its UTXO.
                 let genesis = self.palw_genesis_objects_v2.iter().any(|object| {
                     matches!(object, PalwConsensusObjectV2::BondRegistered { bond: registered, .. } if registered == key)
                 });

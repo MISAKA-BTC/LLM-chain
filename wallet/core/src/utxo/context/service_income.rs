@@ -35,7 +35,8 @@ impl UtxoContext {
         let contract = IncomeContract::from_trusted_json(contract, network)?;
         let daa = processor.current_daa_score().ok_or(Error::NotConnected)?;
         let rpc = processor.try_rpc_api().ok_or(Error::NotConnected)?;
-        let session = crate::utxo::payments::session_guard(&rpc);
+        let subject = format!("wallet/income/{claim}/{recipient}").to_ascii_lowercase();
+        let session = crate::utxo::payments::observation_guard(&rpc, &subject)?;
         let tip = rpc.get_sink().await?.sink;
         let key = match successor {
             Some(offer) => format!("{tip}/{claim}/{recipient}/job/{offer}"),
@@ -77,6 +78,9 @@ impl UtxoContext {
             return Err(Error::StaleUtxoObservation);
         }
         let locks = PalwLocks::from_checked(view, []);
+        if crate::utxo::payments::held(network).await? != held {
+            return Err(Error::StaleUtxoObservation);
+        }
         session()?;
 
         // Connection replacement and local reservations are serialized by

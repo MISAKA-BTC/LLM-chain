@@ -256,13 +256,7 @@ fn advance_checked(
         if let Some(current) = common_view {
             return receipt::accept(&out, storage, body, cross, current);
         }
-        // Separate schedule and GC2 custody retain their existing
-        // lifecycles and single-file storage format.
-        if cross {
-            save(&out, storage, body, decode_fields::<2>(body)?)
-        } else {
-            save(&out, storage, body, decode_fields::<4>(body)?)
-        }
+        receipt::retain_inbound(&out, storage, body, cross)
     })
 }
 

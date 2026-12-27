@@ -273,8 +273,24 @@ impl VirtualStateProcessor {
         prior: &[AcceptedPayout],
         batch: &[AcceptedPayout],
     ) -> std::io::Result<Option<AcceptedPayout>> {
+        self.open_market_payout_checked_v2(p, tx, latest, confirmed, prior, batch, || Ok(()))
+    }
+
+    // Only real-time template selection supplies a local stop. Normal
+    // validation remains independent of the producer's wall clock.
+    pub(crate) fn open_market_payout_checked_v2(
+        &self,
+        p: PayoutPolicy,
+        tx: &impl VerifiableTransaction,
+        latest: &PalwChainStateV2,
+        confirmed: BlockHash,
+        prior: &[AcceptedPayout],
+        batch: &[AcceptedPayout],
+        check: impl Fn() -> std::io::Result<()>,
+    ) -> std::io::Result<Option<AcceptedPayout>> {
         use crate::consensus::reader_store_io_error;
         use std::io::ErrorKind::InvalidData;
+        check()?;
         let raw = tx.tx();
         if raw.inputs.len() != 2 {
             return Ok(None);
@@ -295,9 +311,11 @@ impl VirtualStateProcessor {
                 return Err(InvalidData.into());
             }
         }
+        check()?;
         let target = if raw.payload.starts_with(market_external_v2::PAY_TAG) {
             let Ok(pay) = Payout::parse(&raw.payload) else { return Ok(None) };
             let Some(row) = latest.external_payout_lock(pay.request)? else { return Ok(None) };
+            check()?;
             if p.inspect_payout(tx, &row).is_err() {
                 return Ok(None);
             }
@@ -308,6 +326,7 @@ impl VirtualStateProcessor {
             }
             confirmed
         };
+        check()?;
         self.gc2_checked_history_read_v1(|| {
             let points = [raw.inputs[0].previous_outpoint, raw.inputs[1].previous_outpoint];
             let mut at = point.block;
@@ -316,12 +335,14 @@ impl VirtualStateProcessor {
             let mut io = limits.max_io_bytes;
             let limit = limits.max_blocks.min(u64::from(profile.manifest().history.max_parent_reads)).min(limits.max_replay_ops);
             for _ in 0..limit {
+                check()?;
                 protected |= at == confirmed;
                 if at == target {
                     if !protected {
                         return Ok(None);
                     }
                     self.check_market_commitments_v2(target)?;
+                    check()?;
                     let historical = self.palw_historical_state_checked_v1(target)?;
                     let state = historical.state();
                     let opening = state.last_point().ok_or(InvalidData)?;
@@ -339,8 +360,11 @@ impl VirtualStateProcessor {
                             return Err(InvalidData.into());
                         }
                     }
+                    check()?;
                     let Some(event) = admission(AcceptedPayout::open(p, tx, latest, state))? else { return Ok(None) };
+                    check()?;
                     self.check_palw_historical_state_v1(&historical)?;
+                    check()?;
                     return Ok(event.admits(latest, prior, batch)?.then_some(event));
                 }
                 if at == profile.manifest().bootstrap.block {
@@ -354,6 +378,7 @@ impl VirtualStateProcessor {
                     return Ok(None);
                 }
                 io = io.checked_sub(bytes).ok_or(InvalidData)?;
+                check()?;
                 at = self.gc2_security_parent_checked_v1(at)?;
             }
             Ok(None)

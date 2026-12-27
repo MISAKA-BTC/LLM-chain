@@ -191,6 +191,73 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
+    /// Exact decimal strings. A missing settlement is unknown. Bond is TXID:INDEX.
+    #[wasm_bindgen(js_name = observeMoe3Position)]
+    pub async fn observe_moe3_position(&self,genesis:String,model:String,owner:String,spender:Option<String>,bond:Option<String>) -> Result<String> {
+        self.inner().observe_moe3_position(&genesis,&model,&owner,spender.as_deref(),bond.as_deref()).await
+    }
+
+    /// Save nextCheckpoint only after accepting both results. Preserve it on null.
+    #[wasm_bindgen(js_name = observeMoe3OrderUpdate)]
+    pub async fn observe_moe3_order_update(&self,contract:String,order:String,replaced:Option<String>,checkpoint:Option<String>) -> Result<String> {
+        self.inner().observe_moe3_order_update(&contract,&order,replaced.as_deref(),checkpoint.as_deref()).await
+    }
+
+    /// Re-read a protected P2 payment with the original local CLI checkpoint.
+    #[wasm_bindgen(js_name = observeMarketPayoutReceipt)]
+    pub async fn observe_market_payout_receipt(&self,request:String,checkpoint:String) -> Result<String> {
+        self.inner().observe_market_payout_receipt(&request,&checkpoint).await
+    }
+
+    /// Pin market-capacity-contract locally. Round is a decimal u64 string.
+    #[wasm_bindgen(js_name = observeMoe3MarketCapacity)]
+    pub async fn observe_moe3_market_capacity(&self,contract:String,claim:Option<String>,round:Option<String>) -> Result<String> {
+        self.inner().observe_moe3_market_capacity(&contract,claim.as_deref(),round.as_deref()).await
+    }
+
+    /// Optional node-approved display only. Clear previous metadata on
+    /// refresh, disconnect, error, or a null display.
+    #[wasm_bindgen(js_name = observeModelDisplay)]
+    pub async fn observe_model_display(&self, genesis: String, model: String) -> Result<String> {
+        self.inner().observe_model_display(&genesis, &model).await
+    }
+
+    /// Observe one owner using trusted profile JSON exported by the native
+    /// wallet. A response is never spend authority or a recovery instruction.
+    #[wasm_bindgen(js_name = observePqAccount)]
+    pub async fn observe_pq_account(&self, trusted_contract: String, owner: String) -> Result<String> {
+        self.inner().observe_pq_account(&trusted_contract, &owner).await
+    }
+
+    /// Find journal IDs whose inputs are still present after this account's rescan.
+    #[wasm_bindgen(js_name = pendingPaymentIds)]
+    pub async fn pending_payment_ids(&self) -> Result<Vec<String>> {
+        self.inner().pending_payment_ids().await
+    }
+
+    /// Recover a signed local SafeJSON backup with its independently saved
+    /// SHA-256 (lowercase hex). Does not send. Reconcile via paymentStatus.
+    #[wasm_bindgen(js_name = recoverSignedPayment)]
+    pub async fn recover_signed_payment(&self, transaction_id: String, json: String, backup_sha256: String) -> Result<String> {
+        if transaction_id.len() != 128 {
+            return Err(Error::custom("invalid payment transaction ID"));
+        }
+        let id = transaction_id.parse().map_err(|_| Error::custom("invalid payment transaction ID"))?;
+        self.inner().recover_signed_payment(id, &json, &backup_sha256).await
+    }
+
+    /// Explicit first submission of a reviewed, never-dispatched native payment.
+    /// The digest is signedBorshSha256 from paymentStatus. No signing or fee bump.
+    #[wasm_bindgen(js_name = resumeSignedPayment)]
+    pub async fn resume_signed_payment(&self, transaction_id: String, digest: String, max_fee_sompi: BigInt) -> Result<String> {
+        if transaction_id.len() != 128 || digest.len() != 64 {
+            return Err(Error::custom("invalid signed payment review"));
+        }
+        let id = transaction_id.parse().map_err(|_| Error::custom("invalid payment transaction ID"))?;
+        let limit = u64::try_from(max_fee_sompi).map_err(|_| Error::custom("invalid maximum payment fee"))?;
+        Ok(self.inner().resume_signed_payment(id, &digest, limit).await?.to_string())
+    }
+
     /// JSON recovery observation for one exact locally submitted transaction.
     /// The response excludes signed bytes and never authorizes another spend.
     #[wasm_bindgen(js_name = paymentStatus)]

@@ -100,6 +100,28 @@ pub struct MaterialRecoveryAckSummaryV2 {
     pub receipt: Hash64,
 }
 impl MaterialRecoveryAckRowV2 {
+    /// A disk row is never provider authority. Rebuild the exact V2 ACK
+    /// message and check the configured network, bond and public key before
+    /// making a restored row available to funding or checkpoint retirement.
+    pub fn verify_reopened_provider_v2(&self, network: Hash64, provider: PalwBondKeyV2, key: &[u8]) -> Result<(), String> {
+        use kaspa_consensus_core::{
+            palw_attempt_material_v3::verify_ready_signature_v3,
+            palw_provider_court_v1::{PALW_PROVIDER_COURT_MLDSA87_CONTEXT_V1, palw_provider_court_message_v1},
+        };
+        if self.provider != provider || self.sequence == 0 {
+            return Err("reopened ACK provider or stream sequence differs".into());
+        }
+        let _construction = reserve_native_requests_v1((std::mem::size_of::<PalwMaterialRecoveryActionV2>() + 4096) as u64)
+            .map_err(|e| e.to_string())?;
+        let action = crate_action(self.root, self.receipt, self.stream, self.previous, self.sequence);
+        let bytes = borsh::to_vec(&action).map_err(|e| e.to_string())?;
+        let message = palw_provider_court_message_v1(network, 242, &provider, &bytes);
+        if !verify_ready_signature_v3(key, message.as_byte_slice(), &self.signature, PALW_PROVIDER_COURT_MLDSA87_CONTEXT_V1) {
+            return Err("reopened ACK signature differs from its provider and network".into());
+        }
+        Ok(())
+    }
+
     /// Pre-admit the exact signature copy and two boxed enum owners before
     /// constructing/encoding, then decode into a separately retained typed owner.
     pub fn object_owned_v2(
@@ -277,10 +299,8 @@ impl MaterialRecoveryAckOutboxV2 {
         sign: impl FnMut(&PalwBondKeyV2, &[u8], &[u8]) -> Option<Vec<u8>>,
     ) -> Result<Hash64, String> {
         let id = receipt.id();
-        if self.rows.contains_key(&id) {
-            return Ok(id);
-        }
-        if self.rows.len() >= MAX_ROWS
+        let pending = self.rows.get(&id);
+        if (pending.is_none() && self.rows.len() >= MAX_ROWS)
             || !receipt.contract.generations.iter().any(|g| g.providers.contains(&provider))
             || receipt.acknowledged.contains(&provider)
         {
@@ -332,6 +352,18 @@ impl MaterialRecoveryAckOutboxV2 {
         let stream = checkpoint.stream;
         let previous = checkpoint.last_receipt;
         let sequence = checkpoint.sequence.checked_add(1).ok_or("provider ACK sequence exhausted; explicit retirement required")?;
+        if let Some(row) = pending {
+            if row.provider != provider
+                || row.root != root
+                || row.stream != stream
+                || row.previous != previous
+                || row.sequence != sequence
+                || !row.stored_consents.iter().eq(consents.iter())
+            {
+                return Err("reopened ACK differs from the finalized stream or provider generations".into());
+            }
+            return Ok(id);
+        }
         let object = material_recovery_object_v2(
             network,
             PalwMaterialRecoveryActionV2::Acknowledge { root, receipt: id, stream, previous, sequence },
@@ -555,8 +587,12 @@ mod tests {
         }];
         let mut outbox = MaterialRecoveryAckOutboxV2::open(&file).unwrap();
         assert!(outbox.enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &[], &[], |_, _, _| Some(vec![1])).is_err());
-        let id =
-            outbox.enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &completed, &[], |_, _, _| Some(vec![1])).unwrap();
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([4; 32]);
+        let id = outbox
+            .enqueue_after_durable_gc(h(10), &receipt, provider, &checkpoint, &completed, &[], |_, message, context| {
+                libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, message, context, [5; 32]).ok().map(|sig| sig.as_slice().to_vec())
+            })
+            .unwrap();
         let mut other = receipt.clone();
         other.contract.terms.nonce = h(11);
         assert!(
@@ -598,6 +634,25 @@ mod tests {
         drop(outbox);
         let mut outbox = MaterialRecoveryAckOutboxV2::open(&file).unwrap();
         assert_eq!(outbox.pending().count(), 1);
+        let row = outbox.pending().next().unwrap();
+        let public = key.verification_key.as_slice();
+        row.verify_reopened_provider_v2(h(10), provider, public).unwrap();
+        assert!(row.verify_reopened_provider_v2(h(11), provider, public).is_err());
+        assert!(row.verify_reopened_provider_v2(h(10), bond(3), public).is_err());
+        let mut damaged = row.clone();
+        damaged.sequence += 1;
+        assert!(damaged.verify_reopened_provider_v2(h(10), provider, public).is_err());
+        let mut changed = checkpoint.clone();
+        changed.stream = h(19);
+        for (cp, held, expected) in
+            [(&changed, vec![], false), (&checkpoint, vec![(consent, root)], false), (&checkpoint, vec![], true)]
+        {
+            let result = outbox.enqueue_after_durable_gc(h(10), &receipt, provider, cp, &completed, &held, |_, _, _| {
+                panic!("never re-sign a saved ACK")
+            });
+            assert_eq!(result.is_ok(), expected);
+            assert_eq!(fs::read(&file).unwrap(), submitted);
+        }
         assert!(outbox.record_submitted(id, &other_spend).is_err(), "cold reopen cannot authorize new funding");
         outbox.record_submitted(id, &tx).unwrap();
         assert_eq!(outbox.pending().next().unwrap().submission.as_ref().unwrap().transaction, borsh::to_vec(&tx).unwrap());

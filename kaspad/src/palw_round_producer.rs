@@ -237,11 +237,15 @@ impl PalwRoundProducerService {
                 let stats = self.mining_manager.snapshot();
                 (stats.high_priority_tx_counts, stats.low_priority_tx_counts, self.mining_manager.template_revision())
             } else { (0, 0, 0) };
+            let mut publication_change = None;
             let rounds = if let Some(candidate_daa) = active_daa {
                 // Both anchor policies use the same bounded poll. Only a
                 // selected, unused permit can reach template production.
                 session.with_consensus_api_v1(|api| {
                     dispatch.revalidate_empty(now_round, &mut recent, |id| api.get_block_status(id));
+                });
+                publication_change = dispatch.refresh_empty(tip, candidate_daa, now_round, || {
+                    (session.weak_consensus_api_v1(), session.with_consensus_api_v1(|api| api.palw_producer_read_generation_v1()))
                 });
                 if !dispatch.poll(tip, candidate_daa, now_round, last_round, arrivals) { continue; }
                 vec![now_round]
@@ -264,9 +268,9 @@ impl PalwRoundProducerService {
             for round in rounds {
                 let reads = dispatch.reads();
                 let wake = dispatch.wake();
-                let probe = |outcome: &'static str| {
+                let probe = |outcome: &'static str, empty_generation: Option<u64>| {
                     if let Some(daa) = active_daa {
-                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome);
+                        self.record_poll(&session, tip, daa, round, reads, wake, arrivals, outcome, publication_change, empty_generation);
                     }
                 };
                 // Start the monotonic budget on the first read, even if the
@@ -290,7 +294,7 @@ impl PalwRoundProducerService {
                     match lookup {
                         Ok((view, publication)) => (view, Some((daa, end, publication))),
                         Err(reason) => {
-                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round));
+                            probe(dispatch.interrupted(reason, &mut recent, &mut last_round), None);
                             continue;
                         }
                     }
@@ -304,7 +308,7 @@ impl PalwRoundProducerService {
                 let Some(view) = view else {
                     if realtime {
                         dispatch.unavailable();
-                        probe("view-unavailable");
+                        probe("view-unavailable", None);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected permit view unavailable");
                     }
                     continue;
@@ -322,14 +326,14 @@ impl PalwRoundProducerService {
                             "already-used"
                         } else {
                             "other-bond"
-                        });
+                        }, None);
                         trace!("[{PALW_ROUND_PRODUCER}] round {round}: no unused permit for this bond");
                     }
                     continue;
                 };
                 if realtime && !view.scheduled.as_ref().is_some_and(|plan|
                     realtime::matches_plan(tip, round, plan.selected_parent, plan.signed_round)) {
-                    probe("plan-mismatch");
+                    probe("plan-mismatch", None);
                     trace!("[{PALW_ROUND_PRODUCER}] round {round}: selected plan mismatch");
                     continue;
                 }
@@ -337,7 +341,11 @@ impl PalwRoundProducerService {
                 let result = self.produce(&session, key, bond, network_domain, round, permit, view.scheduled.as_ref(),
                     unsigned.map(|(daa, end, publication)| (daa, end, publication, &mut recent))).await;
                 if realtime {
-                    probe(dispatch.finish(&result, arrivals, &mut recent, &mut last_round));
+                    let outcome = dispatch.finish(&result, arrivals, &mut recent, &mut last_round);
+                    let empty_generation = unsigned.and_then(|(_, _, publication)| {
+                        dispatch.remember_empty(session.weak_consensus_api_v1(), publication)
+                    });
+                    probe(outcome, empty_generation);
                 }
                 match result {
                     Ok(Production::EmptyUnsigned | Production::DeferredUnsigned | Production::CandidateLostUnsigned
@@ -364,6 +372,7 @@ impl PalwRoundProducerService {
     fn record_poll(
         &self, session: &kaspa_consensusmanager::ConsensusProxy, tip: kaspa_consensus_core::BlockHash,
         daa: u64, round: u64, reads: u8, wake: &str, arrivals: realtime::Arrivals, outcome: &'static str,
+        publication_change: Option<realtime::PublicationChange>, empty_generation: Option<u64>,
     ) {
         let Some(policy) = self.flow_context.config.params.palw_exec_schedule else { return };
         crate::palw_producer::generation::exec_poll(|| {
@@ -380,6 +389,7 @@ impl PalwRoundProducerService {
             serde_json::json!({
                 "parent": tip.to_string(), "daa": daa, "round": round, "read": reads, "slot": slot,
                 "wake": wake, "arrivals": arrivals,
+                "publicationChange": publication_change, "emptyGeneration": empty_generation,
                 "genesisMs": self.config.genesis_timestamp_ms, "originMs": policy.rate_clock.origin_ms(),
                 "execMask": format!("{:016x}", policy.exec_slot_mask), "lifetime": policy.permit_lifetime_slots,
                 "stable": stable, "rateClockMs": elapsed, "clock": clock, "outcome": outcome
@@ -559,9 +569,9 @@ impl PalwRoundProducerService {
         })
         .await
         .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
-        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
-            return Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired during nonce search"));
-        }
+        // Never wait behind another publisher with a stale unsigned
+        // template. The gate and the reservation still recheck independently.
+        if let Some(reason) = interrupted() { return Ok(Production::InterruptedUnsigned(reason)); }
         let nonce = nonce.ok_or_else(|| format!("no nonce in {NONCES_PER_ROUND_BLOCK} tries"))?;
         // ADR-0125 §7.3: the round is recorded BEFORE it is signed. A crash between the two costs this
         // round's permit; the other order could sign one permit twice across a restart.
@@ -643,15 +653,14 @@ impl PalwRoundProducerService {
         } else {
             record_signed_round(journal, round)?;
         }
-        if current_schedule() != ScheduleCheck::Allowed {
-            return Err("SCHEDULE changed while reserving the transaction slot".into());
-        }
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
         let anchor = adapted.selected_parent_hash;
         let header = &mut adapted.block.header;
         header.nonce = nonce;
         let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
-        if let Some(end) = deadline { self.check_current_round(round, end)?; }
+        // A stable new schedule with the same parent, DAA and permit
+        // cannot authorize an older transaction view after journal I/O.
+        current_schedule().after_write(interrupted())?;
         header.palw_commitment = signed_round_commitment(
             key,
             network_domain,
@@ -848,6 +857,17 @@ impl ScheduleCheck {
         }
     }
 
+    // Both counters have already advanced. No outcome here can re-enter
+    // the unsigned retry path, even if the original view becomes available.
+    fn after_write(self, interrupted: Option<Interrupted>) -> Result<(), String> {
+        match interrupted {
+            Some(Interrupted::Expired) => Err(format!("{ROUND_PAST_THE_CLOCK_FLOOR}: expired after slot reservation")),
+            Some(reason) => Err(format!("EXEC view changed after slot reservation: {reason:?}")),
+            None if self == Self::Allowed => Ok(()),
+            None => Err("SCHEDULE changed while reserving the transaction slot".into()),
+        }
+    }
+
     fn before_write(self, realtime: bool, interrupted: Option<Interrupted>) -> Result<(), ReservationError> {
         // Expiry and changes detected across this read take precedence.
         if let Some(reason) = interrupted { return Err(ReservationError::BeforeWrite(reason)); }
@@ -1034,6 +1054,33 @@ mod tests {
         assert_eq!(last_global_slot(&path).unwrap(), Some(19));
         reserve_scheduled_round(&path, 10, 20, || Ok(())).unwrap();
         assert!(matches!(reserve_scheduled_round(&path, 10, 20, changed), Err(ReservationError::Closed(_))));
+    }
+
+    #[test]
+    fn unchanged_permit_does_not_reauthorize_an_older_template_after_both_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("palw-round-last-signed");
+        let (_, original) = realtime::read_current(|| true, || Ok(8), || ()).unwrap();
+        let allowed = ScheduleCheck::classify(Some(true), true);
+        reserve_scheduled_round(&path, 10, 20, || allowed.before_write(true, None)).unwrap();
+        let stale = original.recheck(|| true, || Ok(10)).err();
+        assert_eq!(stale, Some(Interrupted::Publication));
+        assert!(allowed.after_write(stale).is_err());
+        assert_eq!(last_signed_round(&path).unwrap(), 10);
+        assert_eq!(last_global_slot(&path).unwrap(), Some(20));
+        assert!(matches!(reserve_scheduled_round(&path, 10, 20, || Ok(())), Err(ReservationError::Closed(_))));
+    }
+
+    #[test]
+    fn final_signature_needs_both_a_current_quote_and_a_live_grant() {
+        for check in [ScheduleCheck::Allowed, ScheduleCheck::Denied, ScheduleCheck::MissingView] {
+            assert_eq!(check.after_write(None).is_ok(), check == ScheduleCheck::Allowed);
+            for reason in [Interrupted::Daa, Interrupted::Parent, Interrupted::Publication, Interrupted::Unavailable,
+                Interrupted::MissingPermitView, Interrupted::Expired] {
+                let err = check.after_write(Some(reason)).unwrap_err();
+                assert_eq!(err.starts_with(ROUND_PAST_THE_CLOCK_FLOOR), reason == Interrupted::Expired);
+            }
+        }
     }
 
     #[test]

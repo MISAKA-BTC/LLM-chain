@@ -21,12 +21,11 @@ fn read_frame(stream:&mut impl Read)->io::Result<Consent> {
     let mut raw=vec![0u8;n];stream.read_exact(&mut raw)?;borsh::from_slice(&raw)
 }
 impl LeaseSource {
-    fn reserve_exchange(&self,lease:Hash64,seat:usize,raw:&[u8])->io::Result<bool> {
+    pub(super) fn reserve_exchange(&self,lease:Hash64,seat:usize,raw:&[u8])->io::Result<bool> {
         let binding=digest(raw);let now=kaspa_core::time::unix_now();
         let mut used=0u16;let mut previous=None;let mut gap=false;
         for i in 0..self.terms.maximum_exchange_attempts_per_peer {
-            let name=format!("resident-cycle-lease-send-{}-{lease}-{seat}-{i}",self.id);
-            if let Some(old)=bounded_packet(&self.root.join(&name),72)? {
+            if let Some(old) = self.send_record(lease, seat, i).read(&self.root, 72)? {
                 let(saved,at):(Hash64,u64)=borsh::from_slice(&old)?;
                 if gap||saved!=binding||previous.is_some_and(|p|at<p){return Err(bad("lease exchange journal changed or has a gap"));}
                 previous=Some(at);used+=1;
@@ -35,8 +34,8 @@ impl LeaseSource {
         if used==self.terms.maximum_exchange_attempts_per_peer{return Ok(false);}
         let backoff=1000u64.checked_shl(u32::from(used.saturating_sub(1))).unwrap_or(u64::MAX).min(30000);
         if previous.is_some_and(|at|now.checked_sub(at).is_none_or(|elapsed|elapsed<backoff)){return Ok(false);}
-        let name=format!("resident-cycle-lease-send-{}-{lease}-{seat}-{used}",self.id);
-        retain_once(&self.root,&name,&borsh::to_vec(&(binding,now))?)?;Ok(true)
+        self.send_record(lease, seat, used).retain(&self.root, &borsh::to_vec(&(binding, now))?)?;
+        Ok(true)
     }
     pub fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,
         settings:&Settings,key:&MLDSA87KeyPair,new_payload_allowed:bool, wake: &super::super::super::dial::Wake)->io::Result<()> {
@@ -108,8 +107,7 @@ impl LeaseSource {
                 seat
             };
             if self.replies.busy(seat) || self.dials.busy(seat) { continue; }
-            let name=self.peer_name(attempt.lease.id(),seat as u8);
-            if let Some(raw)=bounded_packet(&self.root.join(name),MAX_CONSENT)? {
+            if let Some(raw) = self.peer_record(lease, seat as u8).read(&self.root, MAX_CONSENT)? {
                 let saved:Consent=borsh::from_slice(&raw)?;native::verify_seat(&saved,&context)?;
                 if saved.attempt.lease!=attempt.lease||usize::from(saved.attempt.seat)!=seat{return Err(bad("retained peer consent changes lease or seat"));}
                 continue;

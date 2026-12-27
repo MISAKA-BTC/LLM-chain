@@ -36,6 +36,7 @@ pub(crate) enum Query {
     Income(service_income::Query),
     Payout(kaspa_rpc_core::market_payout::Query),
     Capacity(kaspa_rpc_core::market_capacity::Query),
+    RoundSupply(kaspa_rpc_core::market_capacity::Query, u64),
     Listing { tip: Hash64, model: Hash64 },
     Settlement { tip: Hash64, order: Hash64, previous: Option<(Hash64, Hash64)> },
     Order { tip: Hash64, order: Hash64 },
@@ -54,7 +55,7 @@ impl Query {
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
             Self::Settlement { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
-            Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::State { .. }
+            Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
     }
@@ -62,7 +63,7 @@ impl Query {
     pub(crate) fn tip(self) -> Hash64 {
         match self {
             Self::Income(q) => q.tip,
-            Self::Capacity(q) => q.tip,
+            Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Payout(q) => q.tip,
             Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
@@ -71,7 +72,7 @@ impl Query {
     fn kind(self) -> &'static str {
         match self {
             Self::Income(_) => service_income::VIEW,
-            Self::Capacity(_) => kaspa_rpc_core::market_capacity::VIEW,
+            Self::Capacity(_) | Self::RoundSupply(..) => kaspa_rpc_core::market_capacity::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
             Self::Settlement { .. } => SETTLEMENT_VIEW,
@@ -100,7 +101,18 @@ fn id(text: &str) -> io::Result<Hash64> {
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
     if view == service_income::VIEW { return service_income::Query::decode(key).map(Query::Income); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
-    if view == kaspa_rpc_core::market_capacity::VIEW { return kaspa_rpc_core::market_capacity::Query::decode(key).map(Query::Capacity); }
+    if view == kaspa_rpc_core::market_capacity::VIEW {
+        // The original TIP and TIP/CLAIM replies are canonical. Only this
+        // explicit suffix requests the separate producer-round envelope.
+        if key.len() > 257 + 7 + 20 { return Err(input()); }
+        if let Some((market, suffix)) = key.split_once("/round/") {
+            let market = kaspa_rpc_core::market_capacity::Query::decode(market)?;
+            let round = suffix.parse::<u64>().ok().filter(|n| n.to_string() == suffix).ok_or_else(input)?;
+            if market.claim.is_none() { return Err(input()); }
+            return Ok(Query::RoundSupply(market, round));
+        }
+        return kaspa_rpc_core::market_capacity::Query::decode(key).map(Query::Capacity);
+    }
     if view == SETTLEMENT_VIEW {
         if key.len() > 4 * 128 + 3 { return Err(input()); }
         let mut parts = key.split('/');
@@ -382,6 +394,22 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
     Ok(Some(view))
 }
 
+// Failure can retire an Original without a public window or a native Final.
+// Surface the retained receipt even when work-facts admission never happened.
+fn failure_view(
+    row: &kaspa_consensus_core::palw_state_v2::minimal_review::FailedMinimalReviewV1,
+) -> Value {
+    use kaspa_consensus_core::palw_state_v2::minimal_review::MinimalFailureKindV1;
+    let reason = match row.kind {
+        MinimalFailureKindV1::UnapprovedDeadline => "unapproved-deadline",
+        MinimalFailureKindV1::ObjectiveFalseCcu => "objective-false-ccu",
+        MinimalFailureKindV1::SupplyNotEstablished => "supply-not-established",
+    };
+    json!({"id":row.id(),"claim":row.claim,"originalBlock":row.original_block,"offer":row.offer,
+        "lease":row.lease,"closed":point(&row.closed),"closedMs":row.closed_ms.to_string(),
+        "reason":reason,"evidence":row.evidence})
+}
+
 fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     let Some(offer) = state.minimal_review_original_offer(claim)? else { return Ok(None); };
     if offer.offer.version != 2 || offer.offer.review.is_none() { return Ok(None); }
@@ -394,16 +422,24 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
             if *close == original.execution_anchor() && *slot == original.exec_slot() && *reservation == original.reservation() => *reservation,
         _ => return Err(bad("minimal Original differs from its exact accepted EXEC slot reservation")),
     };
+    let failure = state.minimal_failed_review(claim)?;
+    if failure.as_ref().is_some_and(|f| f.claim != claim || f.lease != lease.id()
+        || f.offer != offer.id() || f.original_block != original.original_block()) {
+        return Err(bad("failed review differs from the retained Original"));
+    }
+    let work_fault = state.minimal_work_fault(claim)?.map(|fault| fault.id());
     let Some(set) = state.minimal_review_candidate_set(claim)? else {
-        // A natural Original precedes the owner's actual work-facts admission.
-        // Absence at this stage is waiting, not a fabricated or corrupt approval.
+        // Keep the V1 flag for absent admission data. A retained failure
+        // separately distinguishes a closed Job from one still waiting.
         return Ok(Some(json!({"claim":claim,"offer":accepted_offer_view(state, &lease, &offer)?,"lease":lease_view(&lease),
             "original":{"block":original.original_block(),"work":original.work_key(),
                 "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),
                 "reservation":reservation_id,"openDaa":original.open_daa().to_string()},
+            "failedReview":failure.as_ref().map(failure_view),"workFaultId":work_fault,
             "ownerWorkAdmissionPending":true,"candidateSet":null,"reviews":[],"dualApproval":null,
             "publicWindow":null,"nativeFinal":null,"actualIssuance":null,"retainedSourceConfirmation":null,
-            "expiredUnissuedRight":null,"reason":"native Original accepted; awaiting actual owner work-facts admission"})));
+            "expiredUnissuedRight":null,"reason":if failure.is_some() { "native review failed before work-facts admission" }
+                else { "native Original accepted; awaiting actual owner work-facts admission" }})));
     };
     set.validate()?;
     if set.source.claim != claim || set.source.original_block != original.original_block() || set.source.work_key != original.work_key()
@@ -458,7 +494,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     }
     let source = &set.source;
     Ok(Some(json!({"claim":claim,"offer":accepted_offer_view(state, &lease, &offer)?,"lease":lease_view(&lease),
-        "ownerWorkAdmissionPending":false,
+        "ownerWorkAdmissionPending":false,"failedReview":failure.as_ref().map(failure_view),"workFaultId":work_fault,
         "original":{"block":source.original_block,"accepted":point(&source.accepted),"admission":source.original_admission,
             "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),"reservation":reservation_id,
             "work":source.work_key,"model":source.model,"registration":source.registration_id,"minerOperator":source.miner_operator,
@@ -537,11 +573,15 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
     if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
-    if let Query::Capacity(q) = query {
+    if let Query::Capacity(q) | Query::RoundSupply(q, _) = query {
         if params.palw_market_book_at(header.daa_score).and_then(|p|p.listing).is_none() {
             return Err(pending("market not active at the selected point"));
         }
-        let doc = capacity::observe(native, params, header.daa_score, q)?;
+        let doc = if let Query::RoundSupply(_, round) = query {
+            capacity::round_supply(native, params, header.daa_score, q, round)?
+        } else {
+            capacity::observe(native, params, header.daa_score, q)?
+        };
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
         if serde_json::to_vec(&doc)?.len() > kaspa_rpc_core::market_capacity::MAX_BYTES {
             return Err(bad("oversized market capacity observation"));
@@ -621,7 +661,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Capacity(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::Capacity(_) | Query::RoundSupply(..) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
@@ -799,6 +839,24 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
 mod tests {
     use super::*;
     #[test]
+    fn retained_failure_keeps_its_claim_cause_and_closing_point() {
+        use kaspa_consensus_core::palw_state_v2::minimal_review::{FailedMinimalReviewV1, MinimalFailureKindV1 as Cause};
+        for (kind, reason, evidence) in [
+            (Cause::UnapprovedDeadline, "unapproved-deadline", None),
+            (Cause::ObjectiveFalseCcu, "objective-false-ccu", Some(h(8))),
+            (Cause::SupplyNotEstablished, "supply-not-established", None),
+        ] {
+            let row = FailedMinimalReviewV1 {
+                version: 2, lease: h(1), claim: h(2), original_block: h(3), offer: h(4), snapshot: h(5),
+                original_admission: None, closed: PalwBlockContextV2 { block:h(6), daa_score:70, blue_score:80, subsidy:0 },
+                closed_ms: 90, kind, evidence, pins: Default::default(),
+            };
+            assert_eq!(failure_view(&row), json!({"id":row.id(),"claim":h(2),"originalBlock":h(3),
+                "offer":h(4),"lease":h(1),"closed":{"block":h(6),"daa":"70","blue":"80"},
+                "closedMs":"90","reason":reason,"evidence":evidence}));
+        }
+    }
+    #[test]
     fn historical_intake_uses_the_accepted_lease_and_reports_recheck_failure_separately() {
         let mut lease: CycleLeaseV1 = borsh::from_slice(&vec![0u8; CycleLeaseV1::WIRE_BYTES]).unwrap();
         lease.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
@@ -815,6 +873,19 @@ mod tests {
         let missing = intake_receipt(&lease, Err(pending("history unavailable")));
         assert!(missing["windowConfirmed"].is_null());
         assert_eq!(missing["reason"], "original-window-recheck-failed");
+    }
+
+    #[test]
+    fn round_supply_requires_one_canonical_claim_and_round_without_changing_v1_keys() {
+        use kaspa_rpc_core::market_capacity::{Query as Market, VIEW};
+        let market = Market { tip: h(1), claim: Some(h(2)) };
+        let key = market.encode();
+        assert_eq!(parse(VIEW, &key).unwrap(), Query::Capacity(market));
+        assert_eq!(parse(VIEW, &format!("{key}/round/42")).unwrap(), Query::RoundSupply(market, 42));
+        assert!(parse(VIEW, &format!("{}/round/42", h(1))).is_err());
+        for invalid in ["", "01", "+1", "-1", "3/4", "18446744073709551616"] {
+            assert!(parse(VIEW, &format!("{key}/round/{invalid}")).is_err());
+        }
     }
 
     #[test]

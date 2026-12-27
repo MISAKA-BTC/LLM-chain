@@ -25,6 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod envelope;
+mod receipt;
 use envelope::Envelope;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -105,6 +106,14 @@ pub struct Journal {
     // Only the invocation that durably created the row can emit the initial
     // monotonic request event. This is deliberately absent from Book.
     created_here: bool,
+}
+
+/// Local journal evidence. A durable handoff can precede the actual RPC.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Stage {
+    Absent,
+    Intent,
+    Signed { id: Hash64, hash: Hash64, handed_off: bool },
 }
 
 pub enum Action {
@@ -243,6 +252,23 @@ impl Journal {
         };
         Ok(Self { dir: dir.into(), guard, book, index, created_here: index == previous_len })
     }
+    /// The lock authority and the payout authority share a private book.
+    /// Expose only verified identities, never a second copy of dispatchable bytes.
+    pub fn stages(&self) -> io::Result<[Stage; 2]> {
+        let record=self.row();
+        let stage=|attempt:&Option<Attempt>, pay:bool| -> io::Result<Stage> {
+            let Some(attempt)=attempt else {return Ok(Stage::Absent)};
+            if attempt.signed.is_none() {
+                return if attempt.sent_ms.is_none() {Ok(Stage::Intent)} else {Err(InvalidData.into())};
+            }
+            let lock=if pay {Some(record.protected.ok_or(InvalidData)?.1)} else {None};
+            let tx=attempt.checked_transaction(&self.book.policy,lock)?;
+            Ok(Stage::Signed{id:tx.id(),hash:kaspa_consensus_core::hashing::tx::hash(&tx),
+                handed_off:attempt.dispatch_may_have_started()})
+        };
+        Ok([stage(&record.lock,false)?,stage(&record.pay,true)?])
+    }
+
     pub fn created_here(&self) -> bool {
         self.created_here
     }
@@ -304,6 +330,7 @@ impl Journal {
             "recipientAllMs":r.received.map(|v|v.0),"elapsedMs":elapsed,"payoutProtectedAllMs":r.settled.map(|v|v.0),
             "recipientBlock":r.received.map(|v|v.1.paid.map(|p|p.block)),
             "settlementBlock":r.settled.map(|v|v.1.block),"settlementRoot":r.settled.map(|v|v.1.root),
+            "rememberedPaymentReceipt":self.prior_receipt()?,
             "externalUseAuthorized":false}))
     }
     /// Reconcile four independently pinned publications without dispatching,
@@ -323,6 +350,7 @@ impl Journal {
             "policy":plan.request.policy,"sourceId":plan.request.source,"asset":plan.request.asset,"owner":plan.request.owner,
             "escrow":self.book.policy.escrow,"destination":plan.request.destination,"amountSompi":plan.request.amount.to_string(),
             "nonce":plan.request.nonce.to_string(),"source":pins[0],"lockFeeInput":pins[1],"payoutFeeInput":pins[2],
+            "protectedPaymentReceipt":null,"externalProviderReceipt":null,
             "externalUseAuthorized":false,"fourReaderAgreement":false,"status":"pending"});
         let Some(s) = self.agreement(readings)? else { return Ok(doc) };
         doc["fourReaderAgreement"] = json!(true);
@@ -342,6 +370,9 @@ impl Journal {
                 doc["payment"] = json!({"transactionId":paid.tx,"index":0,"feeSompi":paid.fee.to_string(),
                     "acceptingBlock":paid.block,"acceptingDaa":paid.daa.to_string(),"protected":s.payment_protected,
                     "signedPrefix":{"block":paid.prefix.block,"root":paid.prefix.root},"recipientLive":s.recipient.is_some()});
+                if s.payment_protected {
+                    doc["protectedPaymentReceipt"] = self.receipt_view(row, s.prefix)?;
+                }
                 doc["status"] = json!(if s.payment_protected {
                     "payoutProtected"
                 } else if s.recipient.is_some() {
@@ -452,7 +483,11 @@ impl Journal {
         if s.row != Some(row) || !s.lock_protected || self.verify_payment(row).is_err() {
             return self.stop();
         }
+        if s.payment_protected {
+            self.retain_payment(s,row)?;
+        }
         if r.settled.is_some() {
+            if !s.payment_protected { return self.stop(); }
             return Ok(Action::Settled);
         }
         if r.received.is_some() && !s.payment_protected {
@@ -539,6 +574,7 @@ impl Journal {
         Ok(readings[1..].iter().all(|v| v == &readings[0]).then_some(s))
     }
     fn reconcile(&self, s: &Snapshot) -> io::Result<()> {
+        self.check_receipt(s)?;
         let r = self.row();
         if s.prefix.block == Hash64::default()
             || s.prefix.root == Hash64::default()

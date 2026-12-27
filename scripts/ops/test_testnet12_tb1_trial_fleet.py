@@ -193,6 +193,49 @@ class TrialFleet(TestCase):
         with self.assertRaisesRegex(ValueError, 'commitment'):
             self.fleet.receipts(self.before, child, request, accepted)
 
+    def test_batch_shares_one_body_per_peer_but_rereads_live_tip_and_next_round(self):
+        request = self.fleet.pending(self.before)
+        child = self.child([transaction(3), transaction(4)])
+        accepted = self.child([])
+        calls = [self.enterContext(patch.object(p, 'call', wraps=p.call)) for p in self.nodes]
+        for n in (1, 2):
+            result = self.fleet.receipts(self.before, child, request, accepted)
+            self.assertEqual([r['state'] for r in result['transactions']], ['Accepted']*2)
+            for call in calls:
+                rows = [c.args for c in call.call_args_list]
+                self.assertEqual(rows.count(('getBlock', dict(hash=child['sink'], includeTransactions=True))), n)
+                # Each of two sample() brackets pins the DAG twice. Two
+                # further fresh sink checks come from the distinct receipts.
+                self.assertEqual(sum(r[0]=='getBlockDagInfo' for r in rows), 6*n)
+
+    def test_corrupt_last_peer_body_cannot_use_another_peers_index(self):
+        request = self.fleet.pending(self.before)
+        child = self.child([transaction(3), transaction(4)])
+        accepted = self.child([])
+        peer = self.nodes[-1]
+        call = peer.call
+        def changed(method, params=None):
+            result = call(method, params)
+            if method == 'getBlock' and params == dict(hash=child['sink'], includeTransactions=True):
+                result = deepcopy(result)
+                result['block']['transactions'][-1]['mass'] += 1
+            return result
+        with patch.object(peer, 'call', changed), self.assertRaisesRegex(ValueError,'signature hash'):
+            self.fleet.receipts(self.before, child, request, accepted)
+
+    def test_lane_cannot_change_the_cached_wire(self):
+        request = self.fleet.pending(self.before)
+        child = self.child([transaction(3), transaction(4)])
+        accepted = self.child([])
+        original = deepcopy(self.blocks)
+        def mutate(tx):
+            row = batch._transaction(tx)
+            tx['verboseData']['blockHash'] = 'd'*128
+            return row
+        with patch.object(self.fleet, 'transaction', mutate), self.assertRaisesRegex(ValueError, 'lane modified'):
+            self.fleet.receipts(self.before, child, request, accepted)
+        self.assertEqual(original,self.blocks)
+
     def test_partial_batch_does_not_authorize_resend(self):
         tx = transaction(4)
         request = self.fleet.pending(self.before, anchor=tx['verboseData']['transactionId'])

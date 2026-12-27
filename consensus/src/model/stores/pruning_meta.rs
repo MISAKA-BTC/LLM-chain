@@ -4,7 +4,7 @@ use kaspa_consensus_core::BlockHash;
 use kaspa_consensus_core::pruning::PruningImportSessionStateV1;
 use kaspa_database::prelude::CachePolicy;
 use kaspa_database::prelude::DB;
-use kaspa_database::prelude::StoreResult;
+use kaspa_database::prelude::{StoreError, StoreResult};
 use kaspa_database::prelude::StoreResultExt;
 use kaspa_database::prelude::{BatchDbWriter, CachedDbItem};
 use kaspa_database::registry::DatabaseStorePrefixes;
@@ -18,6 +18,9 @@ pub struct PruningMetaStores {
     utxoset_position_access: CachedDbItem<BlockHash>,
     utxoset_stable_flag_access: CachedDbItem<bool>,
     import_session_access: CachedDbItem<PruningImportSessionStateV1>,
+    // Local fence, distinct from the last value read from RocksDB. An
+    // unacknowledged write may already be visible to a subsequent read.
+    import_sync_unconfirmed: bool,
     body_missing_anticone_blocks: CachedDbItem<Vec<BlockHash>>,
 }
 
@@ -30,6 +33,7 @@ impl PruningMetaStores {
             // The existing sync flag is a singleton at [60]. Its session sibling
             // uses [60, 1], preserving old DBs and scarce top-level prefixes.
             import_session_access: CachedDbItem::new(db.clone(), vec![DatabaseStorePrefixes::PruningUtxosetSyncFlag as u8, 1]),
+            import_sync_unconfirmed: false,
             body_missing_anticone_blocks: CachedDbItem::new(db.clone(), DatabaseStorePrefixes::BodyMissingAnticone.into()),
         }
     }
@@ -74,14 +78,114 @@ impl PruningMetaStores {
         self.import_session_access.write(BatchDbWriter::new(batch), state)
     }
 
-    /// Read the flag; default to true if missing - this is important because a node upgrading should have this value true
-    /// as all non staging consensuses had a stable utxoset previously
+    /// Commit only the supplied markers, under the pruning metadata writer.
+    /// A failed write acknowledgement cannot tell us whether the DB advanced.
+    pub(crate) fn persist_import_markers(
+        &mut self,
+        db: &DB,
+        session: Option<&PruningImportSessionStateV1>,
+        stable: Option<bool>,
+        position: Option<BlockHash>,
+    ) -> StoreResult<()> {
+        self.persist_import_markers_with(session, stable, position, |batch| {
+            let mut options = rocksdb::WriteOptions::default();
+            options.set_sync(true);
+            db.write_opt(batch, &options)?;
+            Ok(())
+        })
+    }
+
+    fn persist_import_markers_with(
+        &mut self,
+        session: Option<&PruningImportSessionStateV1>,
+        stable: Option<bool>,
+        position: Option<BlockHash>,
+        commit: impl FnOnce(WriteBatch) -> StoreResult<()>,
+    ) -> StoreResult<()> {
+        let result = (|| {
+            let mut batch = WriteBatch::default();
+            if let Some(state) = session {
+                self.import_session_access.stage_write(BatchDbWriter::new(&mut batch), state)?;
+            }
+            if let Some(point) = position {
+                self.utxoset_position_access.stage_write(BatchDbWriter::new(&mut batch), &point)?;
+            }
+            if let Some(flag) = stable {
+                self.utxoset_stable_flag_access.stage_write(BatchDbWriter::new(&mut batch), &flag)?;
+            }
+            commit(batch)
+        })();
+        if let Err(error) = result {
+            // Resolve the next epoch and position from the actual DB on
+            // demand. Keep serving disabled until an explicit synchronized
+            // flag write, even if a lost acknowledgement left true on disk.
+            self.import_sync_unconfirmed = true;
+            self.import_session_access.invalidate_cache();
+            self.utxoset_position_access.invalidate_cache();
+            self.utxoset_stable_flag_access.invalidate_cache();
+            return Err(error);
+        }
+        if let Some(state) = session {
+            self.import_session_access.cache_committed(state.clone());
+        }
+        if let Some(point) = position {
+            self.utxoset_position_access.cache_committed(point);
+        }
+        if let Some(flag) = stable {
+            self.utxoset_stable_flag_access.cache_committed(flag);
+            self.import_sync_unconfirmed = false;
+        }
+        Ok(())
+    }
+
+    fn stored_stability_or_legacy(&self) -> StoreResult<Option<bool>> {
+        let flag = self.utxoset_stable_flag_access.read().optional()?;
+        if flag.is_none() {
+            let state = self.import_session()?;
+            if state.epoch != 0 || state.active.is_some() || state.utxos_started || state.utxos_imported {
+                return Err(StoreError::DataInconsistency("missing stability marker for a pruning import".into()));
+            }
+        }
+        Ok(flag)
+    }
+
+    /// Called on a cold startup reader. Do not overwrite interrupted imports
+    /// or publish staged defaults in the live caches before the batch commits.
+    pub(crate) fn stage_legacy_defaults(&self, batch: &mut WriteBatch) -> StoreResult<()> {
+        let flag = self.stored_stability_or_legacy()?;
+        let anticone = self.body_missing_anticone_blocks.read_with(|_| ()).optional()?;
+        if flag.is_none() {
+            self.utxoset_stable_flag_access.stage_write(BatchDbWriter::new(batch), &true)?;
+        }
+        if anticone.is_none() {
+            self.body_missing_anticone_blocks.stage_write(BatchDbWriter::new(batch), &Vec::new())?;
+        }
+        Ok(())
+    }
+
     pub fn pruning_utxoset_stable_flag(&self) -> bool {
-        self.try_pruning_utxoset_stable_flag().unwrap()
+        self.try_pruning_utxoset_stable_flag().unwrap_or(false)
     }
 
     pub fn try_pruning_utxoset_stable_flag(&self) -> StoreResult<bool> {
-        Ok(self.utxoset_stable_flag_access.read().optional()?.unwrap_or(true))
+        if self.import_sync_unconfirmed {
+            return Ok(false);
+        }
+        Ok(self.stored_stability_or_legacy()?.unwrap_or(true))
+    }
+
+    /// Only historical active databases may infer stability from absence.
+    /// Every new staging import writes an explicit stable flag and closes
+    /// the same session in its final synchronous batch.
+    pub(crate) fn completed_staging_import(&self) -> StoreResult<kaspa_consensus_core::pruning::PruningImportSessionV1> {
+        let state = self.import_session()?;
+        if self.import_sync_unconfirmed || state.epoch == 0 || state.active.is_some() || state.utxos_started || state.utxos_imported
+            || self.utxoset_stable_flag_access.read().optional()? != Some(true)
+            || !self.try_is_anticone_fully_synced()?
+        {
+            return Err(kaspa_database::prelude::StoreError::DataInconsistency("staging import has not completed".into()));
+        }
+        Ok(kaspa_consensus_core::pruning::PruningImportSessionV1 { point: self.utxoset_position()?, epoch: state.epoch })
     }
 
     /// Represents blocks in the anticone of the current pruning point which may lack a block body
@@ -105,7 +209,7 @@ impl PruningMetaStores {
 
     // check if there are any body missing blocks remaining in the anticone of the current pruning point
     pub fn is_anticone_fully_synced(&self) -> bool {
-        self.get_body_missing_anticone().is_empty()
+        self.try_is_anticone_fully_synced().unwrap_or(false)
     }
 
     pub fn is_in_transitional_ibd_state(&self) -> bool {
@@ -136,6 +240,169 @@ mod tests {
         db.put(key, [0xff]).unwrap();
         let reopened = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
         assert!(reopened.try_is_anticone_fully_synced().is_err());
+        assert!(!reopened.is_anticone_fully_synced());
+        let mut batch = WriteBatch::default();
+        assert!(reopened.stage_legacy_defaults(&mut batch).is_err());
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn staging_publication_requires_explicit_durable_completion_of_the_same_import() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let cold = || PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        let mut meta = cold();
+        let session = PruningImportSessionV1 { point: BlockHash::from_u64_word(27), epoch: 4 };
+        let mut state = PruningImportSessionStateV1 { epoch: session.epoch, ..Default::default() };
+        let mut batch = WriteBatch::default();
+        meta.set_utxoset_position(&mut batch, session.point).unwrap();
+        meta.set_import_session(&mut batch, &state).unwrap();
+        db.write(batch).unwrap();
+        assert!(cold().try_pruning_utxoset_stable_flag().is_err());
+        assert!(cold().completed_staging_import().is_err());
+        let mut batch = WriteBatch::default();
+        meta.set_pruning_utxoset_stable_flag(&mut batch, true).unwrap();
+        assert!(cold().completed_staging_import().is_err());
+        db.write(batch).unwrap();
+        assert_eq!(cold().completed_staging_import().unwrap(), session);
+        let mut batch = WriteBatch::default();
+        state.epoch += 1;
+        state.active = Some(PruningImportSessionV1 { epoch: state.epoch, ..session });
+        meta.set_import_session(&mut batch, &state).unwrap();
+        db.write(batch).unwrap();
+        assert!(cold().completed_staging_import().is_err());
+        let mut batch = WriteBatch::default();
+        state.active = None;
+        meta.set_import_session(&mut batch, &state).unwrap();
+        meta.set_body_missing_anticone(&mut batch, vec![session.point]).unwrap();
+        db.write(batch).unwrap();
+        assert!(cold().completed_staging_import().is_err());
+        let mut batch = WriteBatch::default();
+        meta.set_body_missing_anticone(&mut batch, vec![]).unwrap();
+        db.write(batch).unwrap();
+        assert_ne!(cold().completed_staging_import().unwrap(), session);
+    }
+
+    #[test]
+    fn import_marker_sync_failure_reads_actual_epoch_and_position_but_fences_stability() {
+        for landed in [false, true] {
+            let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let cold = || PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+            let mut meta = cold();
+            let old = BlockHash::from_u64_word(27);
+            let point = BlockHash::from_u64_word(28);
+            let owner = PruningImportSessionV1 { point, epoch: 5 };
+            let open = PruningImportSessionStateV1 {
+                epoch: owner.epoch, active: Some(owner), utxos_started: true, utxos_imported: true,
+            };
+            let closed = PruningImportSessionStateV1 { epoch: owner.epoch, ..Default::default() };
+            meta.persist_import_markers(&db, Some(&open), Some(false), Some(old)).unwrap();
+            let flag = meta.utxoset_stable_flag_access.clone();
+            let position = meta.utxoset_position_access.clone();
+            let session = meta.import_session_access.clone();
+            let error = meta.persist_import_markers_with(Some(&closed), Some(true), Some(point), |batch| {
+                if landed {
+                    let mut options = rocksdb::WriteOptions::default();
+                    options.set_sync(true);
+                    db.write_opt(batch, &options)?;
+                }
+                // Even successful DB visibility is not an acknowledgement.
+                assert!(!flag.read()?);
+                assert_eq!(position.read()?, old);
+                assert_eq!(session.read()?.active, Some(owner));
+                Err(StoreError::LocalResourceUnavailable("lost sync acknowledgement".into()))
+            }).unwrap_err();
+            assert!(matches!(error, StoreError::LocalResourceUnavailable(_)));
+            assert!(!meta.try_pruning_utxoset_stable_flag().unwrap());
+            assert!(meta.completed_staging_import().is_err());
+            assert_eq!(cold().completed_staging_import().is_ok(), landed);
+            assert_eq!(meta.utxoset_position().unwrap(), if landed { point } else { old });
+            let observed = meta.import_session().unwrap();
+            assert_eq!(observed.active, if landed { None } else { Some(owner) });
+            meta.persist_import_markers(&db, Some(&observed), None, None).unwrap();
+            assert!(!meta.pruning_utxoset_stable_flag());
+            let next = PruningImportSessionV1 { point, epoch: observed.epoch + 1 };
+            let next_open = PruningImportSessionStateV1 { epoch: next.epoch, active: Some(next), ..Default::default() };
+            meta.persist_import_markers(&db, Some(&next_open), Some(false), Some(point)).unwrap();
+            assert_eq!(cold().import_session().unwrap().active, Some(next));
+            assert!(!cold().pruning_utxoset_stable_flag());
+            let next_closed = PruningImportSessionStateV1 { epoch: next.epoch, ..Default::default() };
+            meta.persist_import_markers(&db, Some(&next_closed), Some(true), None).unwrap();
+            assert_eq!(meta.completed_staging_import().unwrap(), next);
+            assert_eq!(cold().completed_staging_import().unwrap(), next);
+        }
+    }
+
+    #[test]
+    fn unacknowledged_import_start_does_not_reuse_a_persisted_epoch() {
+        for landed in [false, true] {
+            let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let mut meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+            let point = BlockHash::from_u64_word(28);
+            let owner = PruningImportSessionV1 { point, epoch: 1 };
+            let open = PruningImportSessionStateV1 { epoch: 1, active: Some(owner), ..Default::default() };
+            meta.persist_import_markers(&db, None, Some(true), Some(point)).unwrap();
+            assert_eq!(meta.import_session().unwrap().epoch, 0);
+            assert!(meta.persist_import_markers_with(Some(&open), Some(false), None, |batch| {
+                if landed {
+                    db.write(batch)?;
+                }
+                Err(StoreError::LocalResourceUnavailable("uncertain start".into()))
+            }).is_err());
+            assert!(!meta.pruning_utxoset_stable_flag());
+            let epoch = meta.import_session().unwrap().epoch + 1;
+            assert_eq!(epoch, if landed { 2 } else { 1 });
+            let next = PruningImportSessionV1 { point, epoch };
+            let retry = PruningImportSessionStateV1 { epoch, active: Some(next), ..Default::default() };
+            meta.persist_import_markers(&db, Some(&retry), Some(false), None).unwrap();
+            assert_eq!(PruningMetaStores::new(db.clone(), CachePolicy::Empty).import_session().unwrap().active, Some(next));
+        }
+    }
+
+    #[test]
+    fn legacy_defaults_only_fill_absent_markers_before_import_without_overwriting_existing_rows() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let cold = || PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        let mut batch = WriteBatch::default();
+        let meta = cold();
+        meta.stage_legacy_defaults(&mut batch).unwrap();
+        assert!(meta.utxoset_stable_flag_access.read().optional().unwrap().is_none());
+        assert!(meta.body_missing_anticone_blocks.read().optional().unwrap().is_none());
+        db.write(batch).unwrap();
+        assert!(cold().utxoset_stable_flag_access.read().unwrap());
+        assert!(cold().body_missing_anticone_blocks.read().unwrap().is_empty());
+        let point = BlockHash::from_u64_word(44);
+        let mut batch = WriteBatch::default();
+        cold().set_body_missing_anticone(&mut batch, vec![point]).unwrap();
+        db.write(batch).unwrap();
+        let active = PruningImportSessionV1 { point, epoch: 2 };
+        let state = PruningImportSessionStateV1 { epoch: 2, active: Some(active), ..Default::default() };
+        cold().persist_import_markers(&db, Some(&state), Some(false), Some(point)).unwrap();
+        let mut batch = WriteBatch::default();
+        cold().stage_legacy_defaults(&mut batch).unwrap();
+        assert!(batch.is_empty());
+        assert!(!cold().pruning_utxoset_stable_flag());
+        assert_eq!(cold().get_body_missing_anticone(), vec![point]);
+        assert_eq!(cold().import_session().unwrap().active, Some(active));
+    }
+
+    #[test]
+    fn missing_stability_after_import_cannot_be_upgraded_to_true() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let cold = || PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        let owner = PruningImportSessionV1 { point: BlockHash::from_u64_word(17), epoch: 1 };
+        for state in [
+            PruningImportSessionStateV1 { epoch: 1, ..Default::default() },
+            PruningImportSessionStateV1 { active: Some(owner), ..Default::default() },
+            PruningImportSessionStateV1 { utxos_started: true, ..Default::default() },
+            PruningImportSessionStateV1 { utxos_imported: true, ..Default::default() },
+        ] {
+            cold().persist_import_markers(&db, Some(&state), None, None).unwrap();
+            let mut batch = WriteBatch::default();
+            assert!(matches!(cold().stage_legacy_defaults(&mut batch), Err(StoreError::DataInconsistency(_))));
+            assert!(batch.is_empty());
+            assert!(cold().try_pruning_utxoset_stable_flag().is_err());
+            assert!(!cold().pruning_utxoset_stable_flag());
+        }
     }
 
     #[test]

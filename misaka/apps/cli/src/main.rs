@@ -1208,6 +1208,9 @@ enum MiningCmd {
     MinePaidSeries {
         #[arg(long)]
         manifest: std::path::PathBuf,
+        /// Match the exact reviewed manifest before interpreting any paths or authorizations.
+        #[arg(long, value_name="SHA256")]
+        manifest_sha256: Option<String>,
         /// Existing local directory for signed packets and restart journals.
         #[arg(long)]
         outbox: std::path::PathBuf,
@@ -2063,6 +2066,19 @@ enum WalletCmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// Inspect a retained ordinary payment without opening a key or submitting it.
+    #[cfg(unix)]
+    PaymentReceipt {
+        /// Private journal of the original send.
+        #[arg(long, required_unless_present = "operation_id", conflicts_with = "operation_id")]
+        signing_journal: Option<std::path::PathBuf>,
+        /// Operation ID for the default per-user journal.
+        #[arg(long)]
+        operation_id: Option<Hash64>,
+        /// Persist the selected observation for a later withdrawal comparison.
+        #[arg(long)]
+        remember: bool,
+    },
     /// Send BILI to a recipient (dry-run unless --yes).
     Send {
         /// Recipient address (must match --network).
@@ -2077,8 +2093,10 @@ enum WalletCmd {
         /// Actually broadcast (otherwise a dry-run preview).
         #[arg(long)]
         yes: bool,
-        /// Private durable directory for this exact-input send, including its signed bytes.
-        #[arg(long, requires_all = ["outpoint", "yes"])]
+        /// Private directory per payment. Required for --outpoint. On Unix an unquoted send without
+        /// a directory reuses the same payment for matching payer, recipient, amount and coinbase mode.
+        /// Use a new directory or fresh quote only for a distinct intentional payment.
+        #[arg(long, requires = "yes")]
         signing_journal: Option<std::path::PathBuf>,
         /// Bind the send to a fresh unsigned quote, including exact inputs and fee limit.
         #[arg(long)]
@@ -2416,6 +2434,15 @@ enum PalwCmd {
     ResidentAuthority(minimal_services::AuthorityArgs),
     /// Sign the prepared v2 Job with owner, native reward owner and payer consents; save its ordinary carrier.
     SignReviewJob(minimal_services::JobArgs),
+    /// Reconcile a saved v2 Job or operator packet without opening a key.
+    #[cfg(unix)]
+    ServiceReceipt {
+        #[arg(long)]
+        packet: std::path::PathBuf,
+        /// Store only the checked acceptance cursor for the next comparison.
+        #[arg(long)]
+        remember: bool,
+    },
     /// Inspect one earned fixed service-payment instruction at a pinned parent. Read-only.
     ReviewFee(minimal_services::QuoteArgs),
     /// Page native successful allocations whose fixed service fee has not been paid. Read-only.
@@ -2439,6 +2466,12 @@ enum PalwCmd {
     },
     /// Show GC2 checkpoint, pruning progress and recovery conditions (read-only).
     Gc2Sync {
+        /// Last local startup sample before RPC, from the node's data/consensus directory.
+        #[arg(long, value_name = "DIR", requires = "manifest_sha256", conflicts_with = "compare_archival")]
+        startup_dir: Option<std::path::PathBuf>,
+        /// Digest from the operator's independent adoption record.
+        #[arg(long, requires = "startup_dir")]
+        manifest_sha256: Option<String>,
         /// Compare this pruned node with an archival gc2-sync --json observation.
         #[arg(long, value_name = "FILE")]
         compare_archival: Option<std::path::PathBuf>,
@@ -3330,6 +3363,18 @@ enum PalwCmd {
     MarketCapacity {
         #[arg(long)]
         claim: Option<kaspa_consensus_core::Hash64>,
+        /// Genesis-relative producer round. Requires the exact Claim.
+        #[arg(long, requires = "claim")]
+        round: Option<u64>,
+    },
+    /// Export trusted local read rules for market capacity and producer rounds.
+    MarketCapacityContract,
+    /// Resume a verified unsent POSITION packet without signing again.
+    PositionResume {
+        #[arg(long)]
+        operation: kaspa_consensus_core::Hash64,
+        #[arg(long, required = true)]
+        yes: bool,
     },
     /// Export locally configured, read-only market rules for a wallet or browser.
     OrderReadContract,
@@ -4507,16 +4552,18 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Bond(BondCmd::CapitalPreflight { .. } | BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
                     | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
-                | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
+                | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. } | WalletCmd::PaymentReceipt { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. }
-                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
+                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
+                    | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
+                    | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -4914,8 +4961,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, expected_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), service_recipient, &service_successor, quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, outbox, inspect_authority, inspect_rewards, expected_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), service_recipient, &service_successor, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {
@@ -5463,8 +5510,14 @@ async fn run_cli() -> std::process::ExitCode {
         }
         Command::Palw(PalwCmd::Gc2Materials { cursor,json }) =>
             Box::pin(async move { palw_status::gc2_materials(ctx, cursor.unwrap_or_default(), json).await }),
-        Command::Palw(PalwCmd::Gc2Sync { compare_archival, json }) =>
-            Box::pin(async move { palw_status::gc2_sync(ctx, compare_archival.as_deref(), json).await }),
+        Command::Palw(PalwCmd::Gc2Sync { compare_archival, startup_dir, manifest_sha256, json }) =>
+            Box::pin(async move {
+                match (startup_dir, manifest_sha256, compare_archival) {
+                    (Some(root), Some(pin), None) => palw_status::gc2_startup(ctx, &root, &pin, json),
+                    (None, None, reference) => palw_status::gc2_sync(ctx, reference.as_deref(), json).await,
+                    _ => Err(CliError::generic("expected a pinned startup sample or live GC2 sync")),
+                }
+            }),
         Command::Palw(PalwCmd::Arming { json }) => Box::pin(async move { palw_status::arming(ctx, json).await }),
         Command::Palw(PalwCmd::NaturalTarget { pinned_block, snapshot, json }) =>
             Box::pin(async move { natural_target::status(ctx, pinned_block, snapshot, json).await }),
@@ -5476,6 +5529,9 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { minimal_review_job::status(ctx, pinned_block, &offer, json).await }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::ServiceReceipt { packet, remember }) =>
+            Box::pin(async move { paid_submission::manual_job::receipt(ctx, &packet, remember).await }),
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
         Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
         Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),
@@ -5789,7 +5845,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),
-        Command::Palw(PalwCmd::MarketCapacity { claim }) => Box::pin(palw_position::market_capacity(ctx, claim)),
+        Command::Palw(PalwCmd::MarketCapacity { claim, round }) => Box::pin(palw_position::market_capacity(ctx, claim, round)),
+        Command::Palw(PalwCmd::MarketCapacityContract) => Box::pin(palw_position::market_capacity_contract(ctx)),
+        Command::Palw(PalwCmd::PositionResume { operation, yes }) => Box::pin(palw_position::position_resume(ctx, operation, yes)),
         Command::Palw(PalwCmd::PositionReceipt { operation, after, remember_settlement, forget_settlement }) =>
             Box::pin(palw_position::position_receipt(ctx, operation, after, remember_settlement, forget_settlement)),
         Command::Palw(PalwCmd::OrderReadContract) => Box::pin(palw_position::order_read_contract(ctx)),
@@ -5919,6 +5977,10 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Wallet(WalletCmd::QuoteSend { from, to, amount, outpoint, maximum_fee_sompi, coinbase_only, out }) => Box::pin(async move {
             let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
             wallet::quote_send(ctx, &from, &to, payment, maximum_fee_sompi, coinbase_only, &out).await
+        }),
+        #[cfg(unix)]
+        Command::Wallet(WalletCmd::PaymentReceipt { signing_journal, operation_id, remember }) => Box::pin(async move {
+            wallet::payment_receipt(ctx, signing_journal.as_deref(), operation_id, remember).await
         }),
         Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, signing_journal, key }) => Box::pin(async move {
             let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;

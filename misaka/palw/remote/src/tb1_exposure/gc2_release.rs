@@ -37,7 +37,7 @@ impl Tb1ExposureJournal {
         key: &MLDSA87KeyPair, storage: &[u8; 32], outbox: &super::worker::ReleaseOutbox,
     ) -> io::Result<Option<Vec<u8>>> {
         use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-        use kaspa_consensus_core::palw_tb1::{qualification::Tb1Ready, ready_carrier, signatures};
+        use kaspa_consensus_core::palw_tb1::{qualification::Tb1Ready, ready_carrier};
         let current = || -> io::Result<()> {
             if native.get_sink() != tip || super::stable_import_epoch(native)? != epoch {
                 return Err(Tb1CustodyError::ViewChanged { tip }.into());
@@ -67,6 +67,7 @@ impl Tb1ExposureJournal {
                     if original.end != row.end || self.recover_ready_share(&original, storage)? != share {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "GC2 Ready differs from original retained share"));
                     }
+                    self.pin_ready(&original)?;
                     Ok(Some(packet))
                 }
                 Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -76,10 +77,7 @@ impl Tb1ExposureJournal {
         if let Some(packet) = read_original()? { current()?; return Ok(Some(packet)); }
         self.retain_ready_share(share, &row, storage)?;
         current()?;
-        let message = signatures::ready_message(&row, ready_carrier::READY_MESSAGE_BYTES)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid GC2 Ready message"))?;
-        let signature = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, signatures::READY_CONTEXT, [0; 32])
-            .map_err(|_| io::Error::other("GC2 Ready signing failed"))?;
+        let signature = self.sign_ready_once(&row, key, [0; 32])?;
         let packet = ready_carrier::encode_ready(&Tb1Ready {signature: signature.as_slice(), ..row})
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid GC2 Ready packet"))?;
         outbox.publish_ready(&round, self.slot, dealer, &self.key, &packet)?;

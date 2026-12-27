@@ -14,6 +14,7 @@ use kaspa_consensus_core::{
 use kaspa_rpc_core::api::rpc::RpcApi;
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_cli::paid_hex64::{randomness, seed};
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::payload_retirement;
 use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::{
     ProviderArchiveV1, exchange,
     transport::{ArchiveSession, SignedArchiveMessage, Signer},
@@ -53,8 +54,9 @@ enum Action {
     },
     /// Download and verify the entire journal and tiles against the four selected roots.
     Fetch {
-        #[arg(long)]
-        provider: SocketAddr,
+        /// Repeat for alternate endpoints of the same selected provider.
+        #[arg(long, required = true)]
+        provider: Vec<SocketAddr>,
         #[arg(long)]
         cache_root: PathBuf,
         #[arg(long)]
@@ -62,8 +64,9 @@ enum Action {
     },
     /// Re-fetch every byte, then recheck both agreed branches before retiring the node's duplicate.
     Collect {
-        #[arg(long)]
-        provider: SocketAddr,
+        /// Repeat for alternate endpoints of the same selected provider.
+        #[arg(long, required = true)]
+        provider: Vec<SocketAddr>,
         #[arg(long)]
         cache_root: PathBuf,
         #[arg(long)]
@@ -108,6 +111,21 @@ async fn selected(node: &NodeView, genesis: Hash64, claim: Hash64) -> Result<Sel
 }
 
 impl Selected {
+    fn recheck(&self, current: &Self, manifest: &ProviderArchiveV1) -> io::Result<()> {
+        current.check_manifest(manifest)?;
+        if current.chain != self.chain
+            || current.provider_key != self.provider_key
+            || current.work.job != self.work.job
+            || current.work.counts != self.work.counts
+            || current.work.roots != self.work.roots
+            || current.work.descriptor != self.work.descriptor
+            || current.work.local_cache_until != self.work.local_cache_until
+        {
+            return Err(invalid("selected TRACE contract changed"));
+        }
+        Ok(())
+    }
+
     fn check_manifest(&self, manifest: &ProviderArchiveV1) -> io::Result<()> {
         if (manifest.genesis, manifest.close, manifest.slot, manifest.claim, manifest.original_block)
             != (self.genesis, self.close, self.slot, self.claim, self.work.original_block)
@@ -145,7 +163,14 @@ fn configure(stream: &TcpStream) -> io::Result<()> {
 }
 const REQUEST: &[u8; 8] = b"T12TRCE1";
 
-fn serve_one(mut stream: TcpStream, scope: &Selected, dir: &Path, manifest: &ProviderArchiveV1, sign: Signer<'_>) -> io::Result<()> {
+fn serve_one(
+    mut stream: TcpStream,
+    scope: &Selected,
+    dir: &Path,
+    manifest: &ProviderArchiveV1,
+    sign: Signer<'_>,
+    recheck: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     configure(&stream)?;
     let mut id = [0; 8];
     stream.read_exact(&mut id)?;
@@ -162,6 +187,10 @@ fn serve_one(mut stream: TcpStream, scope: &Selected, dir: &Path, manifest: &Pro
     let mut nonce = [0; 32];
     stream.read_exact(&mut nonce)?;
     let session = ArchiveSession::new(scope.chain, manifest, nonce)?;
+    // Coordinate with the exclusive upload and GC leases. An old process
+    // must not serve from a withdrawn scope after a restart or a detach.
+    let _guard = serving_lease(dir, manifest)?;
+    recheck()?;
     let proof = SignedArchiveMessage::read_proof(&session, sign)?;
     let json = serde_json::to_vec(manifest)?;
     if json.len() > 4096 {
@@ -179,13 +208,59 @@ fn serve_one(mut stream: TcpStream, scope: &Selected, dir: &Path, manifest: &Pro
     Ok(())
 }
 
-fn fetch(address: SocketAddr, scope: &Selected, dir: &Path, budget: u64) -> io::Result<ProviderArchiveV1> {
+fn serving_lease(dir: &Path, manifest: &ProviderArchiveV1) -> io::Result<File> {
+    let guard = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+    // SAFETY: the live file owns the descriptor for the entire read.
+    if unsafe { libc::flock(guard.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    payload_retirement::require_available(dir, manifest.claim)?;
+    if local_manifest(dir)? != *manifest {
+        return Err(invalid("TRACE provider manifest changed"));
+    }
+    for (name, size) in names(manifest)? {
+        if regular(&dir.join(name))?.metadata()?.len() != size {
+            return Err(invalid("TRACE provider extent changed"));
+        }
+    }
+    Ok(guard)
+}
+
+fn check_sources(providers: &[SocketAddr], isolated: bool) -> io::Result<()> {
+    if !(1..=8).contains(&providers.len())
+        || providers
+            .iter()
+            .enumerate()
+            .any(|(i, p)| p.port() == 0 || (isolated && !p.ip().is_loopback()) || providers[..i].contains(p))
+    {
+        return Err(invalid("expected one to eight distinct TRACE endpoints, loopback only for paid Devnet"));
+    }
+    Ok(())
+}
+
+// The byte allowance covers all provider attempts, including a truncated or
+// conflicting stream. Each candidate must supply a complete authenticated
+// copy. Never combine bytes signed for different manifests.
+fn copy_extent(reader: &mut impl Read, writer: &mut impl Write, size: u64, budget: &mut u64) -> io::Result<()> {
+    if size > *budget {
+        return Err(invalid("TRACE payload budget exhausted"));
+    }
+    let mut source = reader.take(size);
+    let copied = io::copy(&mut source, writer);
+    *budget -= size - source.limit();
+    if copied? != size {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "provider returned incomplete TRACE bytes"));
+    }
+    Ok(())
+}
+
+fn fetch(address: SocketAddr, scope: &Selected, dir: &Path, budget: &mut u64) -> io::Result<ProviderArchiveV1> {
     super::panel_archive::tcp_meter::observe("trace-full-download", scope.genesis, scope.claim, address, configure, |stream, _| {
         fetch_into(stream, scope, dir, budget)
     })
 }
 
-fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path, budget: u64) -> io::Result<ProviderArchiveV1> {
+fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path, budget: &mut u64) -> io::Result<ProviderArchiveV1> {
     let nonce = randomness()?;
     stream.write_all(REQUEST)?;
     for id in [scope.genesis, scope.claim, scope.work.original_block] {
@@ -196,16 +271,14 @@ fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path
     scope.check_manifest(&manifest)?;
     let files = names(&manifest)?;
     let total = files[0].1.checked_add(files[1].1).ok_or_else(|| invalid("TRACE cache extent overflow"))?;
-    if total > budget || kaspa_utils::storage_budget::volume_free_bytes(dir).is_none_or(|free| free < total) {
+    if total > *budget || kaspa_utils::storage_budget::volume_free_bytes(dir).is_none_or(|free| free < total) {
         return Err(invalid("TRACE exceeds the explicit download budget or available space"));
     }
     let session = ArchiveSession::new(scope.chain, &manifest, nonce)?;
     SignedArchiveMessage::read_frame(&mut stream)?.verify_read_proof(&session, &scope.provider_key)?;
     for (name, n) in files {
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join(name))?;
-        if io::copy(&mut (&mut stream).take(n), &mut f)? != n {
-            return Err(invalid("provider returned incomplete TRACE bytes"));
-        }
+        copy_extent(&mut stream, &mut f, n, budget)?;
         f.sync_all()?;
     }
     manifest.validate(dir, scope.chain, &scope.work)?;
@@ -214,6 +287,13 @@ fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path
     pin.sync_all()?;
     File::open(dir)?.sync_all()?;
     Ok(manifest)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CacheStatus {
+    Absent,
+    Verified,
+    Incomplete,
 }
 
 struct Cache {
@@ -272,17 +352,53 @@ impl Cache {
         }
         Ok(result)
     }
-    fn check_active(&self, scope: &Selected, manifest: &ProviderArchiveV1) -> io::Result<bool> {
+    fn check_active(&self, scope: &Selected, manifest: &ProviderArchiveV1) -> io::Result<CacheStatus> {
         if !Self::exists(&self.active)? {
-            return Ok(false);
+            return Ok(CacheStatus::Absent);
         }
         let prior = local_manifest(&self.active)?;
         if prior != *manifest {
             return Err(invalid("cached and remote archives differ"));
         }
-        Self::managed_files(&self.active, manifest.claim)?;
+        let files = Self::managed_files(&self.active, manifest.claim)?;
+        if files.len() != 3 {
+            self.missing_files(manifest)?;
+            return Ok(CacheStatus::Incomplete);
+        }
         prior.validate(&self.active, scope.chain, &scope.work)?;
-        Ok(true)
+        Ok(CacheStatus::Verified)
+    }
+
+    // The stage was authenticated under the selected commitments before
+    // publication. A hard link publishes each missing file atomically and
+    // cannot replace an existing sibling. Download::clean removes the
+    // staging names after a crash without touching the restored names.
+    fn restore_missing(&self, stage: &Path, manifest: &ProviderArchiveV1) -> io::Result<()> {
+        if !Self::exists(&self.active)? || local_manifest(&self.active)? != *manifest || local_manifest(stage)? != *manifest {
+            return Err(invalid("TRACE restore generation differs"));
+        }
+        Self::managed_files(&self.active, manifest.claim)?;
+        for name in self.missing_files(manifest)? {
+            fs::hard_link(stage.join(&name), self.active.join(name))?;
+        }
+        File::open(&self.active)?.sync_all()
+    }
+
+    fn missing_files(&self, manifest: &ProviderArchiveV1) -> io::Result<Vec<String>> {
+        let mut missing = Vec::new();
+        for ((name, bytes), expected) in names(manifest)?
+            .into_iter()
+            .zip([&manifest.journal, manifest.tiles.as_ref().ok_or_else(|| invalid("missing TRACE tiles"))?])
+        {
+            let path = self.active.join(&name);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && exchange::local_file(&self.active, name.clone(), bytes)? == *expected => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(name),
+                Err(e) => return Err(e),
+                _ => return Err(invalid("cached TRACE sibling differs from verified archive")),
+            }
+        }
+        Ok(missing)
     }
     fn finish_retirement(&self, manifest: &ProviderArchiveV1) -> io::Result<()> {
         if !Self::exists(&self.retired)? {
@@ -300,7 +416,9 @@ impl Cache {
                 fs::rename(stage, &self.active)?;
                 self._lease.sync_all()?;
             }
-            return self.finish_retirement(manifest);
+            // Fetch has no collection authority. A prior interrupted
+            // retirement is retried only by a freshly authorized Collect.
+            return Ok(());
         }
         self.finish_retirement(manifest)?;
         if present {
@@ -389,6 +507,7 @@ async fn release(node: &NodeView, scope: &Selected) -> Result<serde_json::Value,
 
 pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let node = wallet::connect(ctx).await?;
+    super::check_paid_profile(&node).await?;
     let scope = selected(&node, args.genesis, args.claim).await?;
     let collect = matches!(&args.action, Action::Collect { .. });
     match args.action {
@@ -402,6 +521,9 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 .join(scope.claim.to_string())
                 .join(scope.work.original_block.to_string());
             let secret = seed(&provider_seed).map_err(error)?;
+            let runtime = tokio::runtime::Handle::current();
+            let receiver_ctx = ctx.clone();
+            let mut node = node;
             tokio::task::spawn_blocking(move || -> io::Result<()> {
                 let manifest = local_manifest(&dir)?;
                 scope.check_manifest(&manifest)?;
@@ -418,7 +540,26 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 let listener = TcpListener::bind(listen)?;
                 for stream in listener.incoming() {
                     let stream = stream?;
-                    if let Err(e) = serve_one(stream, &scope, &dir, &manifest, &sign) {
+                    let current = || {
+                        let latest = match runtime.block_on(selected(&node, scope.genesis, scope.claim)) {
+                            Err(why) if why.code == crate::exit::CONNECTION => {
+                                let replacement = runtime.block_on(wallet::connect(&receiver_ctx)).map_err(|e| invalid(e.msg))?;
+                                if replacement.params.genesis.hash != node.params.genesis.hash
+                                    || replacement.params.consensus_params_id() != node.params.consensus_params_id()
+                                    || replacement.params.consensus_schedule_id() != node.params.consensus_schedule_id()
+                                {
+                                    return Err(invalid("reconnected TRACE provider profile changed"));
+                                }
+                                runtime.block_on(super::check_paid_profile(&replacement)).map_err(|e| invalid(e.msg))?;
+                                node = replacement;
+                                runtime.block_on(selected(&node, scope.genesis, scope.claim))
+                            }
+                            result => result,
+                        }
+                        .map_err(|e| invalid(e.msg))?;
+                        scope.recheck(&latest, &manifest)
+                    };
+                    if let Err(e) = serve_one(stream, &scope, &dir, &manifest, &sign, current) {
                         eprintln!("TRACE read interrupted: {e}");
                     }
                 }
@@ -429,25 +570,39 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             .map_err(error)
         }
         Action::Fetch { provider, cache_root, max_bytes } | Action::Collect { provider, cache_root, max_bytes } => {
+            check_sources(&provider, ctx.paid_devnet.is_some()).map_err(error)?;
             if max_bytes == 0 {
                 return Err(error("a positive TRACE download budget is required"));
             }
             let initial = if collect { Some(release(&node, &scope).await?) } else { None };
             let cache = Cache::open(&cache_root, &scope).map_err(error)?;
-            let stage = Download::new(&cache, &scope).map_err(error)?;
-            let (cache, scope, stage, manifest, present) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-                let m = fetch(provider, &scope, stage.path(), max_bytes)?;
-                let present = cache.check_active(&scope, &m)?;
-                Ok((cache, scope, stage, m, present))
-            })
-            .await
-            .map_err(error)?
-            .map_err(error)?;
+            let (cache, scope, stage, manifest, status, provider, transferred) =
+                tokio::task::spawn_blocking(move || -> io::Result<_> {
+                    let mut budget = max_bytes;
+                    let mut last = None;
+                    for address in provider {
+                        let stage = Download::new(&cache, &scope)?;
+                        match fetch(address, &scope, stage.path(), &mut budget) {
+                            Ok(m) => {
+                                let present = cache.check_active(&scope, &m)?;
+                                return Ok((cache, scope, stage, m, present, address, max_bytes - budget));
+                            }
+                            Err(e) => {
+                                last = Some(e);
+                                if budget == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(last.unwrap_or_else(|| invalid("no usable TRACE endpoint")))
+                })
+                .await
+                .map_err(error)?
+                .map_err(error)?;
+            super::check_paid_profile(&node).await?;
             let current = selected(&node, args.genesis, args.claim).await?;
-            current.check_manifest(&manifest).map_err(error)?;
-            if current.chain != scope.chain || current.provider_key != scope.provider_key {
-                return Err(error("selected TRACE provider changed"));
-            }
+            scope.recheck(&current, &manifest).map_err(error)?;
             if let Some(first) = initial {
                 if release(&node, &current).await? != first {
                     return Err(error("certification changed during provider fetch"));
@@ -455,14 +610,22 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             }
             let origin = scope.work.original_block;
             let path = cache.active.clone();
-            tokio::task::spawn_blocking(move || cache.apply(stage.path(), &manifest, present, collect))
-                .await
-                .map_err(error)?
-                .map_err(error)?;
+            tokio::task::spawn_blocking(move || {
+                if status == CacheStatus::Incomplete && !collect {
+                    cache.restore_missing(stage.path(), &manifest)?;
+                    manifest.validate(&cache.active, scope.chain, &scope.work)?;
+                }
+                cache.apply(stage.path(), &manifest, status != CacheStatus::Absent, collect)
+            })
+            .await
+            .map_err(error)?
+            .map_err(error)?;
             println!(
                 "{}",
                 serde_json::json!({"genesis":args.genesis,"claim":args.claim,"originalBlock":origin,
-                "ordinaryCachePresent":!collect,"verifiedCacheAlreadyPresent":present,"path":path,"provider":provider})
+                "ordinaryCachePresent":!collect,"verifiedCacheAlreadyPresent":status == CacheStatus::Verified,
+                "restoredMissingExtents":status == CacheStatus::Incomplete && !collect,"path":path,"provider":provider,
+                "receivedPayloadBytes":transferred.to_string()})
             );
             Ok(())
         }
@@ -473,6 +636,89 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
 mod tests {
     use super::*;
     use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ArchiveFile;
+
+    #[test]
+    fn trace_failover_carries_the_remaining_budget_and_rejects_invalid_endpoints() {
+        let mut left = 8;
+        assert_eq!(copy_extent(&mut &b"abc"[..], &mut io::sink(), 5, &mut left).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(left, 5);
+        assert!(copy_extent(&mut &b"abcdef"[..], &mut io::sink(), 6, &mut left).is_err());
+        copy_extent(&mut &b"abcde"[..], &mut io::sink(), 5, &mut left).unwrap();
+        assert_eq!(left, 0);
+        let first = "127.0.0.1:8080".parse().unwrap();
+        let second = "[::1]:8081".parse().unwrap();
+        let external = "192.0.2.1:9000".parse().unwrap();
+        assert!(check_sources(&[first, second], true).is_ok());
+        assert!(check_sources(&[first, external], true).is_err());
+        assert!(check_sources(&[first, first], false).is_err());
+        assert!(check_sources(&[], false).is_err());
+    }
+
+    #[test]
+    fn missing_trace_extent_restores_without_overwriting_an_existing_sibling() {
+        let base = tempfile::tempdir().unwrap();
+        let parent = base.path();
+        let cache = Cache {
+            parent: parent.into(),
+            active: parent.join("active"),
+            retired: parent.join("retired"),
+            _lease: File::open(parent).unwrap(),
+        };
+        fs::create_dir(&cache.active).unwrap();
+        let stage = parent.join("verified");
+        fs::create_dir(&stage).unwrap();
+        let key = Hash64::from_u64_word;
+        let claim = key(4);
+        let journal = format!("original-{claim}.jsonl");
+        let tiles = format!("original-{claim}.tiles");
+        fs::write(stage.join(&journal), b"abc").unwrap();
+        fs::write(stage.join(&tiles), b"xyz").unwrap();
+        let manifest = ProviderArchiveV1 {
+            genesis: key(1),
+            close: key(2),
+            slot: 3,
+            claim,
+            original_block: key(5),
+            journal: exchange::local_file(&stage, journal.clone(), 3).unwrap(),
+            tiles: Some(exchange::local_file(&stage, tiles.clone(), 3).unwrap()),
+        };
+        for dir in [&cache.active, &stage] {
+            fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        }
+        fs::write(cache.active.join(&journal), b"bad").unwrap();
+        assert!(cache.restore_missing(&stage, &manifest).is_err());
+        assert!(!cache.active.join(&tiles).exists());
+        fs::write(cache.active.join(&journal), b"abc").unwrap();
+        cache.restore_missing(&stage, &manifest).unwrap();
+        fs::remove_file(stage.join(&tiles)).unwrap();
+        assert_eq!(fs::read(cache.active.join(&tiles)).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn trace_reader_cannot_overlap_retirement_or_reuse_withdrawn_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Hash64::from_u64_word;
+        let file = ArchiveFile { bytes: 3, digest: key(7) };
+        let manifest = ProviderArchiveV1 {
+            genesis: key(1),
+            close: key(2),
+            slot: 3,
+            claim: key(4),
+            original_block: key(5),
+            journal: file.clone(),
+            tiles: Some(file),
+        };
+        fs::write(dir.path().join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        for (name, _) in names(&manifest).unwrap() {
+            fs::write(dir.path().join(name), b"abc").unwrap();
+        }
+        let held = serving_lease(dir.path(), &manifest).unwrap();
+        let other = File::open(dir.path()).unwrap();
+        assert_ne!(unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        drop(held);
+        fs::write(dir.path().join(payload_retirement::filename(manifest.claim)), b"interrupted").unwrap();
+        assert!(serving_lease(dir.path(), &manifest).is_err());
+    }
 
     #[test]
     fn interrupted_retirement_only_reaps_exact_ordinary_claim_files() {

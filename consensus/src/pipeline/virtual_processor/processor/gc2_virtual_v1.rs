@@ -71,6 +71,7 @@ impl VirtualStateProcessor {
                 || self.gc2_route_v1(profile,selected,tip,false)?.distance.is_none(){
                 return Err(invalid("GC2 published head differs from complete authenticated credit history"));
             }
+            parent.state().check_selected_gc2_credit_coverage_v1(profile, &observed)?;
             let expected=if self.gc2_executed_evm_root_v1(tip).map_err(|e|pending(e.to_string()))?.is_some(){
                 let safe=self.gc2_executed_evm_root_v1(confirmed).map_err(|e|pending(e.to_string()))?.map(|_|confirmed).unwrap_or_default();
                 Some(kaspa_consensus_core::evm::CanonicalEvmHeads{latest:tip,safe,finalized:Hash64::default()})
@@ -203,6 +204,7 @@ impl VirtualStateProcessor {
         }
         let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
         let tip=sidecar.base.ledger_tip;
+        native.state().check_selected_gc2_credit_coverage_v1(profile, &observed).map_err(local)?;
         let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), previous.daa_score, confirmed, native.state())
             .map_err(local)?;
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;

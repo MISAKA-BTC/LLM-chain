@@ -111,9 +111,8 @@ pub(super) fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Ac
 }
 
 impl NativeRelayer<'_> {
-    fn check(&mut self, previous: Option<Prefix>, request: &Request) -> io::Result<Observation> {
+    fn check(&mut self, previous: Option<Prefix>, request: &Request, p: Publication) -> io::Result<Observation> {
         self.observed = None;
-        let p = self.ledger.publication()?;
         let chain = self.ledger.chain();
         if (p.network, p.genesis, p.policy) != (request.network, request.genesis, request.policy) {
             return Ok(Observation::Pending);
@@ -183,7 +182,23 @@ impl NativeRelayer<'_> {
 
 impl Relayer for NativeRelayer<'_> {
     fn observe(&mut self, previous: Option<Prefix>, request: &Request) -> io::Result<Observation> {
-        match self.check(previous, request) {
+        // A publication can change while looking up a historical block. A
+        // contradiction from that abandoned view cannot latch a safety stop.
+        let unavailable = |e: &io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound | ErrorKind::Unsupported);
+        let initial = match self.ledger.publication() {
+            Err(e) if unavailable(&e) => return Ok(Observation::Pending),
+            other => other?,
+        };
+        let result = self.check(previous, request, initial);
+        let current = match self.ledger.publication() {
+            Err(e) if unavailable(&e) => None,
+            other => Some(other?),
+        };
+        if current != Some(initial) || self.ledger.chain().get_sink() != initial.latest.block {
+            self.observed = None;
+            return Ok(Observation::Pending);
+        }
+        match result {
             Err(e) if e.kind() == ErrorKind::InvalidData => Ok(Observation::Fault),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound | ErrorKind::Unsupported) => {
                 Ok(Observation::Pending)
@@ -193,9 +208,10 @@ impl Relayer for NativeRelayer<'_> {
     }
     fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
         self.recheck(key)?;
-        let found = self.delivery.lookup(key)?;
+        let found = self.delivery.lookup(key);
+        // An error from an obsolete view cannot stop the current publication.
         self.recheck(key)?;
-        Ok(found)
+        found
     }
     fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()> {
         self.recheck(key)?;
@@ -222,6 +238,13 @@ impl Relayer for NativeRelayer<'_> {
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
     super::run_journal(dir, request, &mut NativeRelayer { ledger, delivery, observed: None })
+}
+
+/// Reconcile an existing reservation after a crash or ambiguous response.
+/// This may record an authenticated receipt or a safety stop. It never creates
+/// a reservation or calls the provider's delivery method.
+pub fn reconcile_delivery(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {
+    super::run_journal_with(dir, request, &mut NativeRelayer { ledger, delivery, observed: None }, true)
 }
 
 #[cfg(test)]

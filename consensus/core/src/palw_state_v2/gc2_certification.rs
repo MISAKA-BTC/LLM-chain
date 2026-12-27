@@ -316,6 +316,39 @@ impl PalwChainStateV2 {
         Ok(Some(weights))
     }
 
+    /// Only compare two immutable views. The archived index may additionally
+    /// contain authenticated observations from displaced branches or gossip.
+    pub fn check_selected_gc2_credit_coverage_v1(
+        &self,
+        profile: crate::palw_gc2::profile::Gc2Profile,
+        observed: &crate::palw_gc2::credit::observed::ObservedCreditIndex,
+    ) -> io::Result<()> {
+        self.check_gc2_protocol_profile(Some(profile))?;
+        if profile.id() != observed.profile() { return Err(invalid()); }
+        let index = observed.checked_index().map_err(|_| invalid())?;
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        let mut selected = 0usize;
+        for ((_, row), _) in route.aux.range((TABLE, WORK.to_vec())..)
+            .take_while(|((table, row), _)| *table == TABLE && row.starts_with(WORK))
+        {
+            let work = Hash64::from_bytes(row[WORK.len()..].try_into().map_err(|_| invalid())?);
+            let receipt = checked_work(route, work)?.ok_or_else(invalid)?;
+            if selected >= observed.len() || !index.covers_selected(work, &receipt) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                    "GC2 authenticated history does not cover selected credit"));
+            }
+            selected += 1;
+        }
+        // All codecs above require an exact decoded attempt -> work row.
+        // Distinct Work keys therefore consumed distinct reverse keys. Reject
+        // even a single orphan without allocating a second index.
+        let attempts = route.aux.range((TABLE, ATTEMPT.to_vec())..)
+            .take_while(|((table, row), _)| *table == TABLE && row.starts_with(ATTEMPT))
+            .take(selected.saturating_add(1)).count();
+        if attempts != selected { return Err(invalid()); }
+        Ok(())
+    }
+
     pub fn gc2_selected_certification_receipt(&self, work: Hash64) -> io::Result<Option<SelectedCertificationReceipt>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         checked_work(route, work)
@@ -475,6 +508,10 @@ mod tests {
             assert_eq!(apply_delta_v2(booked,delta,&bundle.state).unwrap().state_root(),child.state_root());
             let work=source.subject.work_key;
             let receipt=child.gc2_selected_certification_receipt(work).unwrap().unwrap();
+            child.check_selected_gc2_credit_coverage_v1(p, &observed).unwrap();
+            let empty = ObservedCreditIndex::new(p).unwrap();
+            assert_eq!(child.check_selected_gc2_credit_coverage_v1(p, &empty).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            drop(empty);
             if dated {
                 let waiting = booked.gc2_trace_retention(claim, 109).unwrap().unwrap();
                 assert!(waiting.clock_holds && waiting.certified_block.is_none());
@@ -517,6 +554,7 @@ mod tests {
                 |id|read(id).map(|l|l.map(|l|l.parent()))).unwrap(),bootstrap);
             let detached=revert_delta_v2(child,delta,&bundle.state).unwrap();
             assert!(detached.gc2_selected_certification_receipt(work).unwrap().is_none());
+            detached.check_selected_gc2_credit_coverage_v1(p, &observed).unwrap();
             if dated {
                 assert_eq!(detached.gc2_trace_retention(claim, 110).unwrap().unwrap().certified_daa, None);
                 let restored = apply_delta_v2(&detached, delta, &bundle.state).unwrap();
@@ -531,6 +569,14 @@ mod tests {
                 restored.observe(&wire.authenticate_observed(p,assignment).unwrap()).unwrap();
             }
             assert_eq!(restored.len(),1);
+            let mut reattached = apply_delta_v2(&detached,delta,&bundle.state).unwrap();
+            reattached.check_selected_gc2_credit_coverage_v1(p, &restored).unwrap();
+            reattached.kernel_route.as_mut().unwrap().aux.insert(
+                (TABLE, key(ATTEMPT, h(995))), borsh::to_vec(&work).unwrap());
+            assert!(reattached.check_selected_gc2_credit_coverage_v1(p, &restored).is_err());
+            // Same count, but the actual reverse key disappeared.
+            reattached.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(ATTEMPT, receipt.attempt)));
+            assert!(reattached.check_selected_gc2_credit_coverage_v1(p, &restored).is_err());
             assert_eq!(restored.checked_index().unwrap().root().unwrap(),index.root().unwrap());
             assert_eq!(select_certified_head(p,restored.checked_index().unwrap(),read).unwrap(),head);
         });

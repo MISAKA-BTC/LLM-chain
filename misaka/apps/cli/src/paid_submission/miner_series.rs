@@ -268,18 +268,28 @@ impl ArchiveDelivery {
         }
         let binding = serde_json::to_value(&self.binding).map_err(error)?;
         let receipt_path = self.directory.join("archive-delivery.json");
-        if let Some(saved) = archive_outcome(&receipt_path, &binding)? {
-            println!("{}", saved);
-            return Ok(());
-        }
+        // A previous selected receipt is history, not today's delivery. Keep
+        // the original immutable outcome and one bounded signed proof. A
+        // restored live window still needs a fresh provider confirmation.
+        let saved = archive_outcome(&receipt_path, &binding)?;
+        let proof_path = self.directory.join("archive-first-ack-v1.json");
+        let prior = signing_journal::read(&proof_path, 48 << 10)?;
         let original = self.directory.join("original.json");
-        let outcome = match super::panel_archive::upload(ctx, self.binding.provider, &self.miner, &original, checkpoint).await {
-            Ok(()) => "archive_delivered",
-            Err(why) if why.code == crate::exit::PAID_WINDOW_EXPIRED => "archive_window_expired",
-            Err(why) => return Err(why),
-        };
+        let outcome =
+            match super::panel_archive::upload(ctx, self.binding.provider, &self.miner, &original, checkpoint, prior.as_ref()).await {
+                Ok(proof) => {
+                    if prior.is_none() {
+                        signing_journal::retain(&proof_path, &proof, 48 << 10)?;
+                    }
+                    "archive_delivered"
+                }
+                Err(why) if why.code == crate::exit::PAID_WINDOW_EXPIRED => "archive_window_expired",
+                Err(why) => return Err(why),
+            };
         let receipt = serde_json::json!({"binding":binding, "outcome":outcome});
-        signing_journal::retain(&receipt_path, &receipt, 4096)?;
+        if saved.is_none() {
+            signing_journal::retain(&receipt_path, &receipt, 4096)?;
+        }
         println!("{}", receipt);
         Ok(())
     }
@@ -513,12 +523,20 @@ fn prepare_job_directory(path: &Path) -> CliResult {
     Ok(())
 }
 
+fn require_manifest_pin(bytes: &[u8], pin: Option<&str>) -> CliResult {
+    if pin.is_some_and(|expected| !expected.eq_ignore_ascii_case(&follow_on::sha(bytes))) {
+        return Err(error("paid manifest differs from the reviewed SHA-256"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn run(
-    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
+    ctx: &Ctx, manifest: &Path, manifest_sha256: Option<&str>, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
     service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)?;
+    require_manifest_pin(&bytes, manifest_sha256)?;
     let series: Series = serde_json::from_slice(&bytes).map_err(error)?;
     series.validate(ctx.paid_devnet.is_some())?;
     if quote_only && (inspect_authority || inspect_rewards) {return Err(error("unsigned quote is separate from key-authority and reward inspection"));}
@@ -632,7 +650,9 @@ pub(crate) async fn run(
     }
     if quote_only {
         let node=crate::wallet::connect(ctx).await?;
+        let session = node.client.read_session();
         super::check_paid_profile(&node).await?;
+        let import = misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)?;
         if node.params.genesis.hash!=series.genesis {return Err(error("series quote genesis differs"));}
         let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
         let tip=super::worker_sink(&node).await?;
@@ -682,7 +702,13 @@ pub(crate) async fn run(
                 return Err(error("public fee authorization changed during finite-series quote"));
             }
         }
-        if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
+        if misaka_palw_sdk::resident_job::checked_import(&node.client, &node.params).await.map_err(error)? != import
+            || super::worker_sink(&node).await? != tip
+            || misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)? != bytes
+            || !node.client.same_read_session(&session)
+        {
+            return Err(error("selected tip, publication, connection or authorization changed during finite-series quote"));
+        }
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
             "target":target,"inputsOutsideTargetCustodyAndBonds":independent_inputs,
@@ -902,6 +928,15 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_pin_checks_the_consumed_bytes_and_preserves_unpinned_cli() {
+        let pin = follow_on::sha(b"reviewed");
+        require_manifest_pin(b"reviewed", Some(&pin.to_uppercase())).unwrap();
+        assert!(require_manifest_pin(b"changed", Some(&pin)).is_err());
+        assert!(require_manifest_pin(b"reviewed", Some("")).is_err());
+        require_manifest_pin(b"original", None).unwrap();
+    }
 
     #[test]
     fn paused_job_can_yield_only_in_an_explicit_independent_pipeline() {

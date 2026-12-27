@@ -67,7 +67,8 @@ fn check_maturity(state: &PalwChainStateV2, genesis: Hash64, staged: &DbUtxoSetS
     });
     if let Some(fault) = fault { return Err(fault); }
     result.map_err(|error| match &error {
-        PalwStateV2Error::NativeResource(_) | PalwStateV2Error::NativeContextUnavailable(_) => unavailable(error),
+        PalwStateV2Error::NativeResource(why) => super::recovery::availability::native(why.clone()),
+        PalwStateV2Error::NativeContextUnavailable(_) => unavailable(error),
         _ => invalid(error),
     })
 }
@@ -99,7 +100,7 @@ fn retained_obligations(db: &Arc<DB>, state: &PalwChainStateV2, legacy: &Params,
             }
             HistoryWork::for_retention_audit_v1(chain.as_bytes(), state, claim, &original, &exec)
                 .map_err(|e| match e {
-                    NativeDecodeErrorV1::Resource(why) => unavailable(why),
+                    NativeDecodeErrorV1::Resource(why) => super::recovery::availability::native(why),
                     NativeDecodeErrorV1::Decode(why) => invalid(why),
                 })?.ok_or_else(|| unavailable("staged predecessor material opening unavailable"))?;
         }

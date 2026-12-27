@@ -24,7 +24,7 @@ pub(super) fn decode(bytes: &[u8], network: NetworkId) -> Result<State> {
         return Err(bad());
     }
     let state: State = borsh::from_slice(data)?;
-    if state.network != network.to_string() || state.version != 1 || state.revision == 0 {
+    if state.network != network.to_string() || !matches!(state.version, 1 | 2) || state.revision == 0 {
         return Err(bad());
     }
     state.validate()?;
@@ -72,6 +72,7 @@ pub(super) async fn save(network: NetworkId, state: &mut State) -> Result<()> {
     }
     if rev > 2 {
         disk::remove(&dir.join(format!("{}.payment", rev - 2)));
+        disk::remove(&dir.join(format!("{}.seal", rev - 2)));
     }
     Ok(())
 }
@@ -83,11 +84,13 @@ fn directory(network: NetworkId) -> Result<std::path::PathBuf> {
 }
 
 fn number(name: &str) -> Result<u64> {
-    if !name.ends_with(".payment") {
+    // The second hard link preserves the high-water mark even if a
+    // primary file is lost. Never fall back to a previous Signed revision.
+    let Some(number) = name.strip_suffix(".payment").or_else(|| name.strip_suffix(".seal")) else {
         return Ok(0);
-    }
-    let rev = name.trim_end_matches(".payment").parse::<u64>().map_err(|_| Error::StaleUtxoObservation)?;
-    if rev == 0 || name != format!("{rev}.payment") {
+    };
+    let rev = number.parse::<u64>().map_err(|_| Error::StaleUtxoObservation)?;
+    if rev == 0 || number != rev.to_string() {
         return Err(Error::StaleUtxoObservation);
     }
     Ok(rev)
@@ -134,6 +137,7 @@ mod disk {
         out.write_all(bytes)?;
         out.sync_all()?;
         fs::hard_link(tmp, file)?;
+        fs::hard_link(tmp, file.with_extension("seal"))?;
         #[cfg(unix)]
         {
             fs::File::open(dir)?.sync_all()?;
@@ -218,6 +222,7 @@ mod disk {
         };
         sync(path(tmp)?)?;
         module.link(path(tmp)?, path(file)?).map_err(failure)?;
+        module.link(path(tmp)?, path(&file.with_extension("seal"))?).map_err(failure)?;
         sync(path(dir)?)?;
         if let Some(root) = dir.parent() {
             sync(path(root)?)?;
@@ -271,4 +276,31 @@ async fn browser(network: NetworkId, write: Option<(u64, Vec<u8>)>) -> Result<St
         db.close();
         Ok(current)
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_revision_one_writer_and_missing_primary_never_rewinds() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("wallet-payment-cas-{}", rand::random::<u128>()));
+        std::fs::create_dir(&dir)?;
+        let first = dir.join("1.payment");
+        let next = dir.join("2.payment");
+        let a = dir.join("a.tmp");
+        let b = dir.join("b.tmp");
+        let c = dir.join("c.tmp");
+        disk::publish(&dir, &a, &first, b"signed")?;
+        disk::publish(&dir, &b, &next, b"uncertain")?;
+        assert!(disk::publish(&dir, &c, &next, b"competing").is_err());
+        assert_eq!(disk::read(&next)?, b"uncertain");
+        std::fs::remove_file(&next)?;
+        assert_eq!(disk::revision(&dir)?, 2);
+        assert!(disk::read(&next).is_err());
+        for file in [first, a, b, c, dir.join("1.seal"), dir.join("2.seal")] {
+            std::fs::remove_file(file)?;
+        }
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
 }

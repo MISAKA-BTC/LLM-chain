@@ -194,6 +194,135 @@ class PairedClockTests(unittest.TestCase):
         c.paired_tick(lambda:False,self.pt)
         self.assertEqual(calls[-1],1244003)
 
+    def slot_paths(self):
+        root = self.root/'run'
+        return (root/'heartbeat-permit.json', root/f"heartbeat-slot-{self.pt['sink']}-153.request",
+                root/'heartbeat-slot.json')
+
+    def receive_slot(self, **updates):
+        permit, request, reply = self.slot_paths()
+        retained(permit,canonical(dict(revocableCoinbaseOnlySink=self.pt['sink'],daa=153)))
+        record = dict(sink=self.pt['sink'],daa=153,opensMs=1144003)
+        record.update(updates)
+        def respond(target):
+            self.assertEqual(target,1120000)
+            self.assertEqual(request.read_bytes(),b'')
+            with rt.progress.staged(reply,canonical(record)) as tmp:
+                os.replace(tmp,reply)
+            request.unlink()
+        self.c.fleet.barrier.side_effect=respond
+        self.c.paired_tick(lambda:False,self.pt)
+        self.c.fleet.barrier.side_effect=None
+        return permit,reply
+
+    def test_native_slot_once_and_only_on_same_permit(self):
+        self.receive_slot()
+        self.c.paired_tick(lambda:False,self.pt)
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual([c.args[0] for c in self.c.fleet.barrier.call_args_list],[1120000,1144003,1264003])
+        self.assertEqual([self.c.setup_clock[k] for k in ('slotRequests','slotReports','slotSteps')],[1,1,1])
+
+    def test_reissued_empty_permit_cannot_reuse_slot(self):
+        permit,_ = self.receive_slot()
+        with rt.progress.staged(permit,permit.read_bytes()) as tmp:
+            os.replace(tmp,permit)
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.stamp,1124003)
+        self.assertEqual(self.c.setup_clock['slotSteps'],0)
+
+    def test_cancellation_before_slot_write_discards_hint(self):
+        self.receive_slot()
+        self.c.paired_tick(Mock(side_effect=[False,True]),self.pt)
+        self.assertEqual(self.c.stamp,1120000)
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.stamp,1124003)
+
+    def test_report_replaced_during_final_stop(self):
+        _,reply = self.receive_slot()
+        def replace():
+            with rt.progress.staged(reply,reply.read_bytes()) as tmp:
+                os.replace(tmp,reply)
+            return False
+        with self.assertRaisesRegex(ValueError,'changed slot'):
+            self.c.paired_tick(replace,self.pt)
+        self.assertEqual(self.c.stamp,1120000)
+
+    def test_unconsumed_request_and_old_reply_do_not_grant_slot(self):
+        permit,request,reply = self.slot_paths()
+        retained(permit,canonical(dict(revocableCoinbaseOnlySink=self.pt['sink'],daa=153)))
+        retained(reply,canonical(dict(sink=self.pt['sink'],daa=153,opensMs=1144003)))
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertFalse(request.exists())
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.stamp,1124003)
+        self.assertEqual(self.c.setup_clock['slotReports'],0)
+
+    def test_prior_request_is_never_replaced(self):
+        permit,request,_ = self.slot_paths()
+        retained(permit,canonical(dict(revocableCoinbaseOnlySink=self.pt['sink'],daa=153)))
+        request.write_bytes(b'prior')
+        with self.assertRaises(FileExistsError):
+            self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(request.read_bytes(),b'prior')
+        self.assertEqual(self.c.stamp,1000000)
+
+    def test_unrelated_slot_report_is_rejected(self):
+        with self.assertRaisesRegex(ValueError,'unrelated'):
+            self.receive_slot(daa=154)
+        self.assertIsNone(self.c._slot)
+
+    def test_native_slot_must_fit_in_next_interval(self):
+        self.receive_slot(opensMs=1240001)
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.stamp,1124003)
+        self.assertEqual(self.c.setup_clock['slotSteps'],0)
+
+    def test_transaction_permit_does_not_request_a_slot(self):
+        permit,request,_ = self.slot_paths()
+        retained(permit,canonical(dict(sink=self.pt['sink'],daa=153,transactionId='c'*128)))
+        self.c.fleet.barrier.side_effect=lambda target:self.assertFalse(request.exists())
+        self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.setup_clock['slotRequests'],0)
+
+    def test_native_slot_with_revocable_pass_and_eight_clock_logs(self):
+        from contextlib import ExitStack
+        from testnet12_tb1_trial_empty import EmptyPass
+        from testnet12_tb1_trial_fleet import Fleet
+        permit,request,reply = self.slot_paths()
+        files = [self.root/f'clock-{i}.log' for i in range(8)]
+        for file in files:
+            file.write_text('[test-clock] isolated simulated wall clock starts at 1000000; monotonic timers remain real\n')
+        with ExitStack() as stack:
+            empty = EmptyPass(permit,self.pt)
+            stack.enter_context(empty.active())
+            logs = [rt.progress.ClockLog(stack,p) for p in files]
+            fleet = self.c.fleet
+            fleet.logs, fleet.check, fleet.origin = logs, self.c.check, self.c.stamp
+            def ack(target):
+                self.assertEqual(permit.read_bytes(),empty.wire)
+                if request.exists():
+                    retained(reply,canonical(dict(sink=self.pt['sink'],daa=153,opensMs=1144003)))
+                    request.unlink()
+                for i,file in enumerate(files):
+                    with file.open('a') as stream:
+                        print(f'[private-historical-clock] requested_ms={target} observed_ms={target+i}',file=stream)
+                Fleet.barrier(fleet,target)
+            fleet.barrier.side_effect = ack
+            self.c.paired_tick(lambda:False,self.pt)
+            self.c.paired_tick(lambda:False,self.pt)
+            self.assertEqual([log.current for log in logs],[1144003]*8)
+            self.assertEqual(self.c.setup_clock['slotSteps'],1)
+            self.assertTrue(empty.cancel())
+        empty.check_cancelled()
+
+    def test_slot_cannot_override_regressed_wall_ceiling(self):
+        self.receive_slot()
+        self.c.limit = Mock(side_effect=[1300000,1300000,1300000,1145003])
+        with self.assertRaisesRegex(ValueError,'ceiling regressed'):
+            self.c.paired_tick(lambda:False,self.pt)
+        self.assertEqual(self.c.stamp,1120000)
+        self.assertEqual(self.c.setup_clock['slotSteps'],0)
+
     def test_one_wake_per_held_slot_then_fallback(self):
         self.pt.update(virtual=154)
         for expected in (1000001,1120001):

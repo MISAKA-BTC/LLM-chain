@@ -10,21 +10,30 @@ use kaspa_consensus_core::{
 };
 use std::{io::Write, path::Path};
 
+mod dispatch;
+pub(crate) use dispatch::{Destination, Handoff, purpose, receipt};
+
 const MAX_BYTES: usize = 128 << 10;
 const STEP: &str = "job-offer-v2";
 
-pub(crate) fn sign_or_restore(
+pub(crate) fn sign_or_restore<const N: usize>(
     output: &Path,
     genesis: Hash64,
     job: Hash64,
     sequence: u64,
     resident: bool,
-    inputs: [TransactionOutpoint; 3],
+    inputs: [TransactionOutpoint; N],
+    destination: Destination,
     terms: impl serde::Serialize,
     sign: impl FnOnce() -> Result<Transaction, CliError>,
-) -> Result<Transaction, CliError> {
-    let binding = digest(&(STEP, genesis, job, sequence, inputs, terms))?;
-    let bytes = retain(&grant_inventory::root()?, output, genesis, job, assignment_slot(resident, sequence), inputs, binding, || {
+) -> Result<(Transaction, Handoff), CliError> {
+    if N == 0 { return Err(error("service carrier requires a reserved fee input")); }
+    if !crate::palw_position::reserved_inputs(genesis,inputs)?.is_empty() {
+        return Err(error("a service or carrier input belongs to an outstanding POSITION order"));
+    }
+    let binding = digest(&(STEP, genesis, job, sequence, inputs.as_slice(), terms))?;
+    let bytes = retain_packet(&grant_inventory::root()?, output, genesis, job, assignment_slot(resident, sequence),
+        inputs, binding, Some(&destination), || {
         borsh::to_vec(&sign()?).map_err(error)
     })?;
     let tx: Transaction = borsh::from_slice(&bytes).map_err(error)?;
@@ -35,7 +44,7 @@ pub(crate) fn sign_or_restore(
     {
         return Err(error("retained Job carrier differs from its original payment"));
     }
-    Ok(tx)
+    Ok((tx, Handoff::new(output, destination, binding, &bytes)?))
 }
 
 // A resident assignment is unique by StaticJobV1::id, including across
@@ -45,6 +54,7 @@ fn assignment_slot(resident: bool, sequence: u64) -> Option<u64> {
     (!resident).then_some(sequence)
 }
 
+#[cfg(test)]
 fn retain(
     root: &Path,
     output: &Path,
@@ -55,9 +65,16 @@ fn retain(
     binding: Hash64,
     sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
 ) -> Result<Vec<u8>, CliError> {
-    let mut name = output.as_os_str().to_owned();
-    name.push(".job-signatures");
-    let journal = Journal::open(Path::new(&name), binding)?;
+    retain_packet(root, output, genesis, job, slot, inputs, binding, None, sign)
+}
+
+fn retain_packet<const N: usize>(
+    root: &Path, output: &Path, genesis: Hash64, job: Hash64, slot: Option<u64>,
+    inputs: [TransactionOutpoint; N], binding: Hash64, destination: Option<&Destination>,
+    sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
+) -> Result<Vec<u8>, CliError> {
+    let name = dispatch::directory(output);
+    let journal = Journal::open(&name, binding)?;
     let saved = journal.inspect::<Vec<u8>>(STEP, &binding, MAX_BYTES * 5)?;
     let exists = match output.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => true,
@@ -68,7 +85,10 @@ fn retain(
     if exists && saved.is_none() {
         return Err(error("existing Job output has no matching original journal"));
     }
-    let prepared = grant_inventory::prepare_at(root, genesis, output, job, slot, binding, inputs, saved.is_some())?;
+    // Every journal produced by retain_packet reserves before signing. Lost
+    // grants must not be repopulated by the legacy EXEC migration path.
+    let mode = if saved.is_some() { super::grant_book::Mode::Held } else { super::grant_book::Mode::Fresh };
+    let prepared = grant_inventory::prepare_at(root, genesis, output, job, slot, binding, inputs, mode)?;
     let bytes = match saved {
         Some(bytes) => {
             prepared.commit().map_err(error)?;
@@ -78,12 +98,18 @@ fn retain(
             let Step::Fresh(pending) = journal.begin::<Vec<u8>>(STEP, &binding, MAX_BYTES * 5)? else {
                 return Err(error("Job journal changed while reserving inputs"));
             };
+            if let Some(target) = destination {
+                super::write_new_json(&name.join("destination.json"), target)?;
+            }
             prepared.commit().map_err(error)?;
             let bytes = sign()?;
             if bytes.len() > MAX_BYTES {
                 return Err(error("signed Job carrier exceeds journal bound"));
             }
             pending.complete(&bytes)?;
+            if let Some(target) = destination {
+                Handoff::new(output, target.clone(), binding, &bytes)?.ready()?;
+            }
             bytes
         }
     };

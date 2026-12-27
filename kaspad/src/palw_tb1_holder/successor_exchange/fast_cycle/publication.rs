@@ -51,6 +51,22 @@ pub(super) fn retain_checked_vote(
     }
     retain_once(root, &name, packet)
 }
+// A successful read may find no publication yet, for example when our
+// release is already accepted but a third holder is still outstanding.
+// Even a replayed vote or an attempted journal debit consumes the turn.
+#[derive(Default)]
+pub(super) struct PublicationWork {
+    journal: bool,
+    vote: bool,
+    packet: bool,
+}
+
+impl PublicationWork {
+    pub(super) fn consumed_turn(self, reserved: bool) -> bool {
+        !reserved || self.journal || self.vote || self.packet
+    }
+}
+
 impl ActiveWorker {
     pub(super) fn finish_short(
         &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1, seat: usize,
@@ -89,11 +105,14 @@ impl ActiveWorker {
         &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
         cycle: &CycleSnapshotV1, round: &RoundSnapshotV1, purpose: usize, seat: usize,
         peers: &[SocketAddr; 4], custody: &DealerCustody<'_>,
-    ) -> io::Result<()> {
+    ) -> io::Result<PublicationWork> {
+        let mut work = PublicationWork::default();
         let vote = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            work.journal = true;
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
         })?;
         if let Some(vote) = vote {
+            work.vote = true;
             retain_vote(&self.root, snapshot, round, seat, &vote)?;
             // Recover an already complete quorum before attempting another
             // connection. The missing fourth peer may have exhausted its
@@ -167,12 +186,15 @@ impl ActiveWorker {
                 self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
             }
         }
-        for (name, packet) in custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+        let packets = custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            work.journal = true;
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
-        })? {
+        })?;
+        work.packet = !packets.is_empty();
+        for (name, packet) in packets {
             self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), name, packet)?;
         }
-        Ok(())
+        Ok(work)
     }
     fn queue_publication(&mut self, lease: Hash64, sequence: u64, round: Hash64, name: String, payload: Vec<u8>) -> io::Result<()> {
         let action = digest(&borsh::to_vec(&(lease, sequence, round, &name))?);
@@ -190,5 +212,47 @@ impl ActiveWorker {
         retain_vote(&self.root, snapshot, round, seat, &own)?;
         self.short_replies.dispatch(native, stream, [&own], None, check_publication(snapshot))?;
         view::current(native, snapshot.tip, snapshot.import_epoch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_retained_publication_yields_to_an_independent_round_in_the_same_lease() {
+        let h = Hash64::from_u64_word;
+        let lease = h(1);
+        let rounds = [(h(2), true), (h(3), false)];
+        let mut turns = turns::Turns::default();
+        let (index, first, _) = turns.select(lease, rounds.into_iter()).unwrap();
+        assert_eq!(first, h(2));
+        turns.advance(lease, first, 7);
+        let waiting = PublicationWork::default();
+        assert!(!waiting.consumed_turn(true));
+        let other = turns.select_available(lease, rounds.into_iter(), |i| i != index).unwrap();
+        assert_eq!(other, (1, h(3), 0));
+        // The skipped obligation remains eligible with its own peer offset.
+        assert_eq!(turns.select(lease, rounds.into_iter()), Some((0, h(2), 7)));
+    }
+
+    #[test]
+    fn idle_publication_can_yield_once_but_reservation_vote_or_packet_ends_the_turn() {
+        let leases = [1, 2, 3].map(Hash64::from_u64_word).into_iter().collect();
+        for (reserved, work, expected) in [
+            (true, PublicationWork::default(), 2),
+            (false, PublicationWork::default(), 1),
+            (true, PublicationWork { journal: true, ..Default::default() }, 1),
+            (true, PublicationWork { vote: true, ..Default::default() }, 1),
+            (true, PublicationWork { packet: true, ..Default::default() }, 1),
+        ] {
+            let mut first = Some(work);
+            let mut count = 0;
+            turns::visit(&leases, &mut None, |_| {
+                count += 1;
+                Ok(first.take().unwrap_or_default().consumed_turn(reserved))
+            }).unwrap();
+            assert_eq!(count, expected);
+        }
     }
 }

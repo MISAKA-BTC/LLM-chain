@@ -47,7 +47,7 @@ IMMUTABLE_JOURNAL = re.compile(r"(?:fast-cycle-authority|resident-job-template-a
     r"fast-cycle-(?:round|action)-"+H+r"-[0-9]+|fast-review-round-v2-"+H+r"-[0-9]+|"
     r"fast-review-randomness-authority-v2-"+H+r"|resident-cycle-lease-"+H+r"-[0-9]+\.(?:intent|consent)|"
     r"resident-duty-key-authority-v1|resident-duty-key-"+H+r"-[0-9]+\.(?:intent|packet)|"
-    r"resident-cycle-lease-peer-"+H+r"-"+H+r"-[0-3]|resident-job-"+H+r"-[0-9]+\.(?:intent|signed)|"
+    r"resident-cycle-lease-peer-(?:v2|"+H+r")-"+H+r"-[0-3]|resident-job-"+H+r"-[0-9]+\.(?:intent|signed)|"
     r"minimal-production-"+H+r"-duty-[0-9]+|minimal-owner-"+H+r"\.(?:intent|admission)|"
     r"minimal-replay-"+H+r"\.(?:intent|approval))\Z")
 
@@ -959,6 +959,8 @@ def lease_identity(lease):
 
 def checked_claim(body, expected, absolute_clock):
     require(isinstance(body, dict) and body.get("claim") == expected, "Claim view owner differs")
+    require(body.get("failedReview") is None and body.get("workFaultId") is None,
+            "failed review or work fault cannot establish a successful Claim")
     need(body.get("ownerWorkAdmissionPending") is False, "owner Work facts have not been admitted")
     offer, lease, original = body["offer"], body["lease"], body["original"]
     lease_identity(lease)

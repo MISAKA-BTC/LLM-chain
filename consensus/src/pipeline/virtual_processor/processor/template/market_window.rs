@@ -35,7 +35,8 @@ struct Observation {
     latest_root: Option<Hash64>,
 }
 
-struct Replay {
+struct Replay<'a> {
+    current: &'a dyn Fn() -> bool,
     start: Instant,
     exec_deadline: Option<Instant>,
     millis: u64,
@@ -44,12 +45,13 @@ struct Replay {
     ram: u64,
 }
 
-impl Replay {
+impl Replay<'_> {
     // A real-time selector has an absolute local cutoff. Starting replay
     // later must never buy a fresh round, even for an empty suffix.
     fn check_at(&self, now: Instant) -> Option<()> {
         (self.exec_deadline.is_none_or(|end| now < end)
-            && now.checked_duration_since(self.start)?.as_millis() < u128::from(self.millis))
+            && now.checked_duration_since(self.start)?.as_millis() < u128::from(self.millis)
+            && (self.current)())
             .then_some(())
     }
 
@@ -69,12 +71,80 @@ impl Replay {
     }
 }
 
+// One absolute cutoff for input capture and both external checks. A
+// declined request is local to its row. Expiry invalidates the whole
+// provisional batch, even if the last operation completed successfully.
+#[derive(Clone, Copy)]
+struct ExternalCut(Option<Instant>);
+
+impl ExternalCut {
+    fn live(self) -> bool {
+        self.0.is_none_or(|end| Instant::now() < end)
+    }
+
+    fn check(self) -> std::io::Result<()> {
+        if self.live() { Ok(()) } else { Err(std::io::ErrorKind::TimedOut.into()) }
+    }
+
+    fn check_publication(self, expected: u64, generation: impl FnOnce() -> u64) -> std::io::Result<()> {
+        self.check()?;
+        if generation() != expected {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
+fn capture_external<'a>(
+    txs: &'a [Transaction],
+    view: &impl UtxoView,
+    relevant: impl Fn(&Transaction) -> bool,
+    live: impl Fn() -> bool,
+) -> Option<Vec<MutableTransaction<&'a Transaction>>> {
+    let mut inputs = Vec::new();
+    for tx in txs {
+        live().then_some(())?;
+        if !relevant(tx) {
+            continue;
+        }
+        let mut row = MutableTransaction::new(tx);
+        for (entry, input) in row.entries.iter_mut().zip(&tx.inputs) {
+            live().then_some(())?;
+            *entry = view.get(&input.previous_outpoint);
+        }
+        inputs.push(row);
+    }
+    live().then_some(inputs)
+}
+
+// Never walk the archive for a row the selected state already excludes.
+// A payout consumes its reserved source and does not need a free lock slot.
+// Passing these negative checks still requires the complete original opening.
+fn with_payout_history<T>(
+    tx: &Transaction,
+    reserved: impl Fn(&kaspa_consensus_core::tx::TransactionOutpoint) -> std::io::Result<bool>,
+    lock_available: impl FnOnce() -> std::io::Result<bool>,
+    open: impl FnOnce() -> std::io::Result<Option<T>>,
+) -> std::io::Result<Option<T>> {
+    use kaspa_consensus_core::market_external_v2::{LOCK_TAG, PAY_TAG};
+    let [source, fee] = tx.inputs.as_slice() else { return Ok(None) };
+    if reserved(&fee.previous_outpoint)? {
+        return Ok(None);
+    }
+    if !tx.payload.starts_with(PAY_TAG)
+        && (!tx.payload.starts_with(LOCK_TAG) || reserved(&source.previous_outpoint)? || !lock_available()?)
+    {
+        return Ok(None);
+    }
+    open()
+}
+
 impl VirtualStateProcessor {
     /// A relay never treats a local receipt as spend authority. Read the
     /// checked publication once per batch and release all guards before
     /// doing the two ALL checks. Consensus reopens the actual parent later.
     fn admit_external_locks_v1<T: AsRef<Transaction>>(
-        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>],
+        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>], cut: ExternalCut,
     ) {
         use kaspa_consensus_core::{market_external_v1::LOCK_TAG, palw_state_v2::external_lock::AcceptedLock};
         let Some(policy) = self.native_redemption_params_v33.market_lock_policy_at(state.daa_score) else { return };
@@ -84,15 +154,18 @@ impl VirtualStateProcessor {
                 || tx.tx.as_ref().outputs.iter().any(|output| output.script_public_key == escrow)
                 || tx.entries.iter().flatten().any(|e| e.block_daa_score >= policy.activation_daa && e.script_public_key == escrow)
         };
-        if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
+        if !txs.iter().zip(results.iter()).take_while(|_| cut.live()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
             return;
         }
         let publication = (|| {
-            let heads @ (_, tip, prefix) = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
-            if self.gc2_template_security_parent(state).ok()? != tip {
+            cut.check().ok()?;
+            let heads @ (_, tip, prefix) = self.checked_lock_publication_v1(None, &mut || cut.check()).ok()?;
+            if !cut.live() || self.gc2_template_security_parent(state).ok()? != tip {
                 return None;
             }
+            cut.check().ok()?;
             let bound = self.headers_store.get_daa_score(prefix).ok()?;
+            cut.check().ok()?;
             let selected = self.palw_historical_state_checked_v1(tip).ok()?;
             Some((heads, bound, selected))
         })();
@@ -106,14 +179,18 @@ impl VirtualStateProcessor {
         };
         let mut batch = Vec::new();
         for (tx, result) in txs.iter().zip(results.iter_mut()) {
+            if !cut.live() { return; }
             if result.is_err() || !relevant(tx) {
                 continue;
             }
-            let accepted = publication.as_ref().and_then(|(_, bound, selected)| {
+            let accepted = publication.as_ref().and_then(|(heads, bound, selected)| {
                 if !tx.is_verifiable() || tx.entries.iter().flatten().any(|e| e.block_daa_score >= *bound) {
                     return None;
                 }
+                let current = || cut.check_publication(heads.0, || self.lkg_virtual_state.load_versioned().0);
+                current().ok()?;
                 let lock = AcceptedLock::open(policy, &tx.as_verifiable()).ok()?;
+                current().ok()?;
                 lock.admits(selected.state(), &[], &batch).ok()?.then_some(lock)
             });
             if let Some(lock) = accepted {
@@ -123,12 +200,14 @@ impl VirtualStateProcessor {
             }
         }
         let unchanged = publication.is_some_and(|(heads, _, selected)| {
-            self.check_palw_historical_state_v1(&selected).is_ok()
-                && self.checked_lock_publication_v1(Some(heads), &mut || Ok(())).is_ok()
-                && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
+            cut.check_publication(heads.0, || self.lkg_virtual_state.load_versioned().0).is_ok()
+                && cut.live() && self.check_palw_historical_state_v1(&selected).is_ok()
+                && cut.live() && self.checked_lock_publication_v1(Some(heads), &mut || cut.check()).is_ok()
+                && cut.live() && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
         });
         if !unchanged {
             for (tx, result) in txs.iter().zip(results) {
+                if !cut.live() { return; }
                 if result.is_ok() && relevant(tx) {
                     *result = Err(refusal());
                 }
@@ -137,24 +216,26 @@ impl VirtualStateProcessor {
     }
 
     fn admit_external_payouts_v2<T: AsRef<Transaction>>(
-        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>],
+        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>], cut: ExternalCut,
     ) {
         // Keep the reserved script closed between EXEC_TX and the Minimal
         // boundary. A missing active payout policy cannot bypass the check.
         let params = &self.native_redemption_params_v33;
         let Some(policy) = params.palw_tx_profile_at(state.daa_score).and_then(|tx| tx.external_payout) else { return };
         let relevant = |tx: &MutableTransaction<T>| Self::market_payout_candidate_v2(tx, policy);
-        if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
+        if !txs.iter().zip(results.iter()).take_while(|_| cut.live()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
             return;
         }
         let publication = (|| {
+            cut.check().ok()?;
             if params.market_external_payout_policy(state.daa_score) != Some(policy) {
                 return None;
             }
-            let heads = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
-            if self.gc2_template_security_parent(state).ok()? != heads.1 {
+            let heads = self.checked_lock_publication_v1(None, &mut || cut.check()).ok()?;
+            if !cut.live() || self.gc2_template_security_parent(state).ok()? != heads.1 {
                 return None;
             }
+            cut.check().ok()?;
             Some((heads, self.palw_historical_state_checked_v1(heads.1).ok()?))
         })();
         let refusal = || {
@@ -167,6 +248,7 @@ impl VirtualStateProcessor {
         };
         let mut batch = Vec::new();
         for (tx, result) in txs.iter().zip(results.iter_mut()) {
+            if !cut.live() { return; }
             if result.is_err() || !relevant(tx) {
                 continue;
             }
@@ -174,7 +256,16 @@ impl VirtualStateProcessor {
                 if !tx.is_verifiable() {
                     return None;
                 }
-                self.open_market_payout_v2(policy, &tx.as_verifiable(), selected.state(), heads.2, &[], &batch).ok()?
+                let current = || cut.check_publication(heads.0, || self.lkg_virtual_state.load_versioned().0);
+                current().ok()?;
+                let latest = selected.state();
+                let verified_inputs = tx.as_verifiable();
+                with_payout_history(
+                    tx.tx.as_ref(),
+                    |point| latest.external_payout_reserved(point),
+                    || latest.external_payout_available(&policy, &policy.inspect(&verified_inputs)?),
+                    || self.open_market_payout_checked_v2(policy, &verified_inputs, latest, heads.2, &[], &batch, current),
+                ).ok()?
             });
             if let Some(event) = event {
                 batch.push(event);
@@ -183,11 +274,13 @@ impl VirtualStateProcessor {
             }
         }
         if !publication.is_some_and(|(heads, selected)| {
-            self.check_palw_historical_state_v1(&selected).is_ok()
-                && self.checked_lock_publication_v1(Some(heads), &mut || Ok(())).is_ok()
-                && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
+            cut.check_publication(heads.0, || self.lkg_virtual_state.load_versioned().0).is_ok()
+                && cut.live() && self.check_palw_historical_state_v1(&selected).is_ok()
+                && cut.live() && self.checked_lock_publication_v1(Some(heads), &mut || cut.check()).is_ok()
+                && cut.live() && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
         }) {
             for (tx, result) in txs.iter().zip(results) {
+                if !cut.live() { return; }
                 if result.is_ok() && relevant(tx) {
                     *result = Err(refusal());
                 }
@@ -202,42 +295,42 @@ impl VirtualStateProcessor {
         state: &VirtualState,
         txs: &'a [Transaction],
         view: &impl UtxoView,
-    ) -> Vec<MutableTransaction<&'a Transaction>> {
+        exec_deadline: Option<Instant>,
+    ) -> Option<Vec<MutableTransaction<&'a Transaction>>> {
         use kaspa_consensus_core::{market_external_v1, market_external_v2};
-        let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score) else { return Vec::new() };
+        let cut = ExternalCut(exec_deadline);
+        cut.live().then_some(())?;
+        let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score) else { return Some(Vec::new()) };
         if policy.external_lock.is_none() && policy.external_payout.is_none() {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let lock = policy.external_lock.map(|p| p.escrow_script());
-        txs.iter()
-            .filter(|tx| {
-                tx.payload.starts_with(market_external_v1::LOCK_TAG)
-                    || lock.as_ref().is_some_and(|script| tx.outputs.iter().any(|out| &out.script_public_key == script))
-                    || policy.external_payout.is_some() && (tx.payload.starts_with(market_external_v2::LOCK_TAG)
-                        || tx.payload.starts_with(market_external_v2::PAY_TAG))
-            })
-            .map(|tx| {
-                let mut row = MutableTransaction::new(tx);
-                for (entry, input) in row.entries.iter_mut().zip(&tx.inputs) {
-                    *entry = view.get(&input.previous_outpoint);
-                }
-                row
-            })
-            .collect()
+        capture_external(txs, view, |tx| {
+            tx.payload.starts_with(market_external_v1::LOCK_TAG)
+                || lock.as_ref().is_some_and(|script| tx.outputs.iter().any(|out| &out.script_public_key == script))
+                || policy.external_payout.is_some() && (tx.payload.starts_with(market_external_v2::LOCK_TAG)
+                    || tx.payload.starts_with(market_external_v2::PAY_TAG))
+        }, || cut.live())
     }
 
-    /// Recheck batched conflicts, escrow authority, protected ancestry and the
-    /// publication stop after dropping virtual_read. Deferral is local only.
+    /// Only expiry returns None. Invalid or waiting requests remain in
+    /// the per-row deferral set, without invalidating independent orders.
     pub(super) fn deferred_external_requests(
         &self,
         state: &Arc<VirtualState>,
         txs: &[MutableTransaction<&Transaction>],
-    ) -> std::collections::HashSet<Hash64> {
-        if txs.is_empty() { return Default::default(); }
+        exec_deadline: Option<Instant>,
+    ) -> Option<std::collections::HashSet<Hash64>> {
+        let cut = ExternalCut(exec_deadline);
+        cut.live().then_some(())?;
+        if txs.is_empty() { return Some(Default::default()); }
         let mut results: Vec<_> = txs.iter().map(|_| Ok(())).collect();
-        self.admit_external_locks_v1(state, txs, &mut results);
-        self.admit_external_payouts_v2(state, txs, &mut results);
-        txs.iter().zip(results).filter_map(|(tx, result)| result.is_err().then(|| tx.id())).collect()
+        self.admit_external_locks_v1(state, txs, &mut results, cut);
+        cut.live().then_some(())?;
+        self.admit_external_payouts_v2(state, txs, &mut results, cut);
+        cut.live().then_some(())?;
+        let deferred = txs.iter().zip(results).filter_map(|(tx, result)| result.is_err().then(|| tx.id())).collect();
+        cut.live().then_some(deferred)
     }
 
     /// Run once per authenticated batch, outside the virtual UTXO lock.
@@ -248,8 +341,8 @@ impl VirtualStateProcessor {
         txs: &[MutableTransaction],
         results: &mut [TxResult<()>],
     ) {
-        self.admit_external_locks_v1(state, txs, results);
-        self.admit_external_payouts_v2(state, txs, results);
+        self.admit_external_locks_v1(state, txs, results, ExternalCut(None));
+        self.admit_external_payouts_v2(state, txs, results, ExternalCut(None));
         if self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score).is_none()
             || !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx))
         {
@@ -319,7 +412,12 @@ impl VirtualStateProcessor {
         if !limits.valid() {
             return None;
         }
+        // Even a return to the same selected parent is a new publication.
+        // Check before the first view read and throughout archives and deltas.
+        let generation = self.lkg_virtual_state.load_versioned().0;
+        let current = || self.lkg_virtual_state.load_versioned().0 == generation;
         let mut replay = Replay {
+            current: &current,
             start: Instant::now(),
             exec_deadline,
             millis: limits.max_replay_millis,
@@ -329,7 +427,6 @@ impl VirtualStateProcessor {
         };
         let gc2 = self.native_redemption_params_v33.isolated_gc2_profile_at(state.daa_score)?;
         let view = replay.read(|| self.palw_historical_view_checked_v1().ok())?;
-        let generation = self.lkg_virtual_state.load_versioned().0;
         let (mut cursor, prefix, heads) = replay.read(|| self.gc2_checked_market_publication_v1(gc2).ok())?;
         if observation.as_ref().is_some_and(|s| s.publication != (generation, cursor, prefix))
             || cursor != replay.read(|| self.gc2_template_security_parent(state).ok())? {
@@ -467,9 +564,6 @@ impl VirtualStateProcessor {
             cursor = parent;
         }
         replay.read(|| self.check_palw_historical_view_v1(&view).ok())?;
-        if self.lkg_virtual_state.load_versioned().0 != generation {
-            return None;
-        }
         replay.check_at(Instant::now())?;
         Some(window)
     }
@@ -480,8 +574,23 @@ mod tests {
     use super::Replay;
     use std::time::{Duration, Instant};
 
-    fn replay(start: Instant, exec_deadline: Option<Instant>) -> Replay {
-        Replay { start, exec_deadline, millis: 100, io: 32, ops: 2, ram: 64 }
+    fn replay(start: Instant, exec_deadline: Option<Instant>) -> Replay<'static> {
+        Replay { current: &|| true, start, exec_deadline, millis: 100, io: 32, ops: 2, ram: 64 }
+    }
+
+    #[test]
+    fn publication_switch_during_a_suffix_read_discards_it_and_stops_the_next_archive() {
+        let generation = std::cell::Cell::new(3);
+        let current = || generation.get() == 3;
+        let mut budget = Replay { current: &current, millis: u64::MAX, ..replay(Instant::now(), None) };
+        assert_eq!(budget.read(|| Some(1)), Some(1));
+        assert_eq!(budget.read(|| {
+            generation.set(5); // re-published the same parent
+            Some(2)
+        }), None);
+        assert_eq!(budget.read::<()>(|| panic!("stale archive read")), None);
+        assert_eq!(budget.consume(3, 1), None);
+        assert_eq!((budget.io, budget.ops), (32, 2));
     }
 
     #[test]
@@ -526,5 +635,100 @@ mod tests {
         assert_eq!(budget.read::<()>(|| panic!("archive accessed after cutoff")), None);
         assert_eq!(budget.consume(32, 1), None);
         assert_eq!((budget.io, budget.ops), (32, 2));
+    }
+}
+
+#[cfg(test)]
+mod external_deadline_tests {
+    use super::{ExternalCut, Hash64, Transaction, UtxoEntry, UtxoView, capture_external, with_payout_history};
+    use kaspa_consensus_core::{
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{TransactionInput, TransactionOutpoint},
+    };
+    use std::{cell::Cell, time::Instant};
+
+    #[derive(Default)]
+    struct View(Cell<usize>);
+
+    impl UtxoView for View {
+        fn get(&self, _: &TransactionOutpoint) -> Option<UtxoEntry> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    fn tx(n: u8) -> Transaction {
+        let inputs = (0..2)
+            .map(|index| TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(n.into()), index), vec![], 0, 1))
+            .collect();
+        Transaction::new(0, inputs, vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![n])
+    }
+
+    #[test]
+    fn full_lock_queue_does_not_spend_history_turns_or_block_existing_payouts() {
+        use kaspa_consensus_core::market_external_v2::{LOCK_TAG, PAY_TAG};
+        let mut row = tx(1);
+        row.payload = LOCK_TAG.to_vec();
+        let scans = Cell::new(0);
+        let open = || {
+            scans.set(scans.get() + 1);
+            Ok(Some(7))
+        };
+        assert_eq!(with_payout_history(&row, |_| Ok(false), || Ok(false), open).unwrap(), None);
+        assert_eq!(with_payout_history(&row, |p| Ok(p.index == 0), || panic!("reserved source"), open).unwrap(), None);
+        assert_eq!(scans.get(), 0);
+        row.payload = PAY_TAG.to_vec();
+        assert_eq!(with_payout_history(&row, |p| Ok(p.index == 0), || panic!("not a new lock"), open).unwrap(), Some(7));
+        assert_eq!(scans.get(), 1);
+    }
+
+    #[test]
+    fn reserved_fee_blocks_both_operations_and_early_screen_cannot_authorize_either() {
+        use kaspa_consensus_core::market_external_v2::{LOCK_TAG, PAY_TAG};
+        for tag in [LOCK_TAG, PAY_TAG] {
+            let mut row = tx(1);
+            row.payload = tag.to_vec();
+            let blocked = with_payout_history::<()>(&row, |p| Ok(p.index == 1), || panic!("reserved fee"), || panic!("archive"));
+            assert_eq!(blocked.unwrap(), None);
+            let checked = with_payout_history::<()>(&row, |_| Ok(false), || Ok(true), || Err(std::io::ErrorKind::WouldBlock.into()));
+            assert_eq!(checked.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(with_payout_history::<()>(&row, |_| Ok(false), || Ok(true), || Ok(None)).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn external_recheck_distinguishes_expiry_and_republished_view() {
+        let expired = ExternalCut(Some(Instant::now()));
+        let result = expired.check_publication(8, || panic!("read after expiry"));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let ordinary = ExternalCut(None);
+        ordinary.check_publication(8, || 8).unwrap();
+        assert_eq!(ordinary.check_publication(8, || 10).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn expired_capture_stops_before_next_input_and_drops_even_a_late_final_read() {
+        let txs = [tx(1), tx(2)];
+        for limit in 0..=4 {
+            let view = View::default();
+            assert!(capture_external(&txs, &view, |_| true, || view.0.get() < limit).is_none());
+            assert_eq!(view.0.get(), limit);
+        }
+        let cut = ExternalCut(Some(Instant::now()));
+        assert_eq!(cut.check().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(capture_external(&txs, &View::default(), |_| panic!("expired request examined"), || cut.live()).is_none());
+    }
+
+    #[test]
+    fn ordinary_capture_preserves_order_and_missing_inputs_without_scanning_unrelated_rows() {
+        let txs = [tx(1), tx(2), tx(3)];
+        let view = View::default();
+        let cut = ExternalCut(None);
+        let rows = capture_external(&txs, &view, |tx| tx.payload != [2], || cut.live()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(std::ptr::eq(rows[0].tx, &txs[0]));
+        assert!(std::ptr::eq(rows[1].tx, &txs[2]));
+        assert_eq!(view.0.get(), 4);
+        assert!(rows.iter().all(|row| row.entries.iter().all(Option::is_none)));
     }
 }

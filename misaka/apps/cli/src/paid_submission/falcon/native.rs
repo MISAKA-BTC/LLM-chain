@@ -1,5 +1,5 @@
 //! Isolated native management shares the dual-signed packet and funding path.
-//! Only status and account operations are exposed by this command.
+//! Native account operations and read-only observations only.
 use super::{CliResult, Ctx, Hash64, RpcApi, account, error, selected_carriage, wallet};
 use crate::paid_submission::check_paid_profile;
 use kaspa_consensus_core::pq_accounts::wallet::Reader;
@@ -12,6 +12,10 @@ pub enum Command {
         #[arg(long)]
         owner: Hash64,
     },
+    /// Verify a detached freeze or recovery packet on the authenticated parent. Never sends.
+    ReviewEmergency(account::Emergency),
+    /// Inspect the original invocation without a signing key or submission authority.
+    Receipt(super::outbox::Receipt),
     /// Fund an already dual-signed native account registration or rotation.
     Account(account::Packet),
 }
@@ -28,22 +32,33 @@ impl Command {
         if Reader::Native.launch(&node.params) != Some(launch) {
             return Err(error("native account profile changed during connection"));
         }
+        let window = account::Window::start(&node).await?;
         check_paid_profile(&node).await?;
         let pinned = node.client.get_sink().await.map_err(error)?.sink;
         let (view, head) = selected_carriage(&node, pinned).await?;
         let owner = match &self {
             Self::Status { owner } => *owner,
             Self::Account(packet) => packet.owner,
+            Self::Receipt(receipt) => receipt.owner,
+            Self::ReviewEmergency(packet) => packet.owner,
         };
-        let review = account::Review { node: &node, view: &view, pinned, daa: head.daa_score, launch, owner };
+        let review = account::Review { window: &window, node: &node, view: &view, pinned, daa: head.daa_score, launch, owner };
+        if let Self::ReviewEmergency(packet) = &self {
+            return packet.inspect(&review).await;
+        }
+        if let Self::Receipt(receipt) = &self {
+            return receipt.observe(&review, ctx).await;
+        }
         if let Self::Account(packet) = self {
             return packet.execute(&review).await;
         }
-        let snapshot = review.current(owner).await?;
-        if node.client.get_sink().await.map_err(error)?.sink != pinned {
-            return Err(error("selected header changed during native account read"));
-        }
-        let vacant = snapshot.enrollment_vacant(&launch) && !view.state.pq_position_or_settlement(snapshot.address);
+        let (snapshot, authorization) = if head.daa_score < launch.activation_daa {
+            review.stable().await?;
+            (None, json!(null))
+        } else {
+            let (snapshot, authorization) = review.inspect().await?;
+            (Some(snapshot), authorization)
+        };
         println!(
             "{}",
             json!({
@@ -51,7 +66,7 @@ impl Command {
                 "scheduleId": node.params.consensus_schedule_id(), "activationDaa": launch.activation_daa,
                 "committedBy": pinned, "selectedParent": view.parent, "parentDaa": view.parent_daa,
                 "root": view.state_root, "committedRoot": view.committed_root, "selectedPostState": snapshot,
-                "enrollmentVacant": vacant, "evmPq": false,
+                "enrollmentVacant": authorization["registrationVacant"], "authorization":authorization, "evmPq": false,
             })
         );
         Ok(())

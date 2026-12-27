@@ -174,7 +174,7 @@ impl<'a> DealerCustody<'a> {
         let roster = Tb1Roster { coordinates: &coordinates, holder_keys: self.roster_keys, f: 1 };
         let mut holder = VssHolder::new(roster, self.round.as_bytes(), dealer as u32, self.seat as u32, &row, &column)?;
         for peer in (0..4).filter(|&peer| peer != self.seat) {
-            match entry(&self.directory, self.round, b"cross", dealer, self.seat, peer).read::<2>(storage) {
+            match receipt::read::<2>(&entry(&self.directory, self.round, b"cross", dealer, self.seat, peer), storage) {
                 Ok([row, column]) => holder.receive_cross_check(peer as u32, (row, column))?,
                 Err(why) if why.kind() == io::ErrorKind::NotFound => (),
                 Err(why) => return Err(why),

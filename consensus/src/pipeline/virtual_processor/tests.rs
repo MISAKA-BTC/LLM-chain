@@ -21,6 +21,7 @@ use std::{collections::VecDeque, thread::JoinHandle};
 
 mod palw_mergeset_view;
 mod round_observer_snapshot_v1;
+mod carriage_prefix_v1;
 mod template_parent_snapshot_v1;
 mod tb1_default_proposal_origin;
 mod tir_original_quote_parent_v1;

@@ -49,6 +49,28 @@ class DriveTest(unittest.TestCase):
         self.assertIsNone(d.pending)
         self.assertEqual(drive.progress.document(d.path/'receipts-12.json'),{'transactions':[]})
 
+    def test_only_completed_step_includes_receipt_and_both_guards(self):
+        from testnet12_tb1_edge_runtime import DrivePace
+        d = self.drive
+        d.pace_report = DrivePace(0, 7165, None)
+        with patch.object(drive, 'time') as clock:
+            clock.monotonic_ns.side_effect = [1, 2, 4, 7, 11, 16, 22, 29]
+            d.step(None)
+        self.assertEqual(d.guard.call_count, 2)
+        self.assertEqual(d.pace_report.steps_by_kind, {
+            'quiet+receipt': dict(count=1, precheckNs=1, advanceNs=2, recordNs=3,
+                                  receiptNs=4, committeeNs=5, followNs=6, finishNs=7)})
+
+    def test_late_stop_excludes_unfinished_step(self):
+        d = self.drive
+        d.pace_report = Mock()
+        d.guard.side_effect = [None, ValueError('closed')]
+        with self.assertRaisesRegex(ValueError, 'closed'):
+            d.step(None)
+        self.assertTrue(d.failed)
+        self.assertEqual(d.steps, 0)
+        d.pace_report.completed_step.assert_not_called()
+
     def test_rejected_receipt_seals_pass(self):
         d = self.drive
         d.rounds.observe.side_effect = ValueError('receipt')

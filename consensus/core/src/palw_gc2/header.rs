@@ -228,6 +228,19 @@ impl Gc2AcceptedWalkV1{
         if link.profile()!=self.profile||link.block()!=self.cursor||link.parent()==self.cursor{return false}
         self.cursor=link.parent();self.last=Some(link);true
     }
+    /// Append a nonempty, contiguous accepted segment after independently
+    /// walking from a newer tip to its exact start. No endpoint verdict yet.
+    pub fn append_segment(&mut self, segment: Self, endpoint: Hash64) -> bool {
+        if self.profile != segment.profile || self.cursor != segment.tip
+            || segment.cursor != endpoint || segment.last.is_none()
+            || segment.cursor == self.tip || segment.cursor == segment.tip {
+            return false;
+        }
+        self.cursor = segment.cursor;
+        self.last = segment.last;
+        true
+    }
+
     pub fn finish(&self,anchor:Gc2AcceptedLink)->Option<Gc2AcceptedAncestryV1>{
         let child=self.last?;
         (anchor.profile()==self.profile && anchor.block()==self.cursor && child.parent()==anchor.block())
@@ -294,6 +307,12 @@ mod tests {
         assert!(prefix.push(link(5,4)));
         assert!(prefix.join(verified).is_none());
         assert!(prefix.push(link(4,3)));
+        let mut resumed = prefix;
+        assert!(!resumed.append_segment(tail, h(99)));
+        assert!(resumed.append_segment(tail, h(2)));
+        assert!(!resumed.append_segment(tail, h(2)));
+        let continued = resumed.finish(link(2,1)).unwrap();
+        assert_eq!((continued.tip(),continued.child().block()),(h(5),h(3)));
         let joined=prefix.join(verified).unwrap();
         assert_eq!((joined.tip(),joined.child(),joined.anchor()),(h(5),link(3,2),link(2,1)));
         assert!(prefix.finish(link(2,1)).is_none());

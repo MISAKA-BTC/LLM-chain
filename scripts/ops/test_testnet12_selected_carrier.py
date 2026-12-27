@@ -63,6 +63,33 @@ class Selected(TestCase):
         self.assertEqual(result["acceptedCount"], 3)
         self.assertIsNone(sc.receipt(self.peer,h(1),h(4),h(100),h(101)))
 
+    def test_verified_index_rejects_duplicate_identity_and_wrong_pair(self):
+        block = self.blocks[h(5)]
+        tx = deepcopy(block['transactions'][0])
+        tx['mass'] += 1
+        digest = sc.transaction_hash(tx)
+        tx['verboseData']['hash'] = digest
+        block['transactions'].append(tx)
+        block['header']['hashMerkleRoot'] = sc.root([bytes.fromhex(s) for s in (self.digest,digest)],sc.BODY).hex()
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            sc.batch_receipts(self.peer,h(1),h(4),{self.id:self.digest})
+        block['transactions'] = [tx]
+        block['header']['hashMerkleRoot'] = digest
+        with self.assertRaisesRegex(ValueError,'different signed'):
+            sc.batch_receipts(self.peer,h(1),h(4),{self.id:self.digest})
+
+    def test_batch_keeps_later_merge_validation_and_live_sink_for_absence(self):
+        self.blocks[h(3)]['verboseData']['mergeSetBluesHashes'] = [h(6)]
+        later = self.blocks[h(6)] = deepcopy(self.blocks[h(5)])
+        later['header']['hash'] = h(6)
+        with self.assertRaisesRegex(ValueError,'signature hash or block'):
+            sc.batch_receipts(self.peer,h(1),h(4),{self.id:self.digest})
+        self.blocks[h(3)]['verboseData']['mergeSetBluesHashes'] = []
+        tips = iter([h(4), h(10)])
+        self.peer.call.side_effect = lambda m,p=None: dict(sink=next(tips)) if m=='getBlockDagInfo' else self.rpc(m,p)
+        with self.assertRaisesRegex(ValueError,'changed carrier sink'):
+            sc.batch_receipts(self.peer,h(1),h(4),{self.id:self.digest,h(100):h(101)})
+
     def test_id_does_not_cover_signatures_or_mass(self):
         for key in ("mass","signatureScript","sigOpCount"):
             altered = deepcopy(self.tx)

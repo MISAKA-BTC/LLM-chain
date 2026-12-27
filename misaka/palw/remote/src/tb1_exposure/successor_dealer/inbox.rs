@@ -57,6 +57,7 @@ fn save<const N: usize>(record: &Delivery, storage: &[u8; 32], body: &[u8], expe
 enum SaveMode<'a> {
     Other,
     CommonReady,
+    IndependentInbound,
     CommonInbound(&'a dyn Fn() -> io::Result<()>),
 }
 
@@ -81,10 +82,15 @@ fn save_inner<const N: usize>(
         SaveMode::CommonInbound(current) => Some(current),
         _ => None,
     };
-    let inbound = inbound_view.is_some();
+    let inbound = inbound_view.is_some() || matches!(mode, SaveMode::IndependentInbound);
     let commit = || {
         if inbound {
             receipt::link(record)?;
+            // A restored backup can materialize the two names separately.
+            // No ACK until both refer to the authenticated original.
+            if receipt::read::<N>(record, storage)? != expected {
+                return Err(invalid("retained inbound receipt changed during commit"));
+            }
         }
         directory.sync_all()
     };

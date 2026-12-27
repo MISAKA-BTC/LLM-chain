@@ -804,6 +804,13 @@ async fn candidates_v1(
     candidate_read(nv, addr, admit_reserved, confirmed_only, confirmed_only).await
 }
 
+pub(crate) async fn service_candidates(
+    nv: &crate::wallet::NodeView,
+    addr: &kaspa_addresses::Address,
+) -> Result<Vec<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)>, CliError> {
+    candidate_read(nv, addr, true, false, true).await
+}
+
 /// Orders may spend unconfirmed change, but cannot choose funding while
 /// the mempool's competing spends are unknown.
 pub(crate) async fn position_candidates(

@@ -317,6 +317,7 @@ mod tests {
             vec!["misaka", "palw", "model-tier", "--class", id.as_str()],
             vec!["misaka", "palw", "arming"],
             vec!["misaka", "palw", "gc2-sync", "--json"],
+            vec!["misaka", "palw", "gc2-sync", "--startup-dir", "consensus", "--manifest-sha256", &id[..64]],
             vec!["misaka", "palw", "gc2-sync", "--compare-archival", "archive.json"],
             vec!["misaka", "palw", "gc2-materials", "--json"],
             vec!["misaka", "palw", "budget", "--bond", bond.as_str()],
@@ -330,6 +331,15 @@ mod tests {
         }
         assert!(crate::Cli::try_parse_from(["misaka", "palw", "budget", "--bond", &bond, "--claim", &id]).is_err());
         assert!(crate::Cli::try_parse_from(["misaka", "palw", "budget"]).is_err());
+    }
+
+    #[test]
+    fn gc2_startup_requires_a_local_pin_and_never_compares_with_live_history() {
+        let base = ["misaka", "palw", "gc2-sync"];
+        for args in [vec!["--startup-dir","db"], vec!["--manifest-sha256","a"],
+            vec!["--manifest-sha256","a","--startup-dir","db","--compare-archival","r"]] {
+            assert!(crate::Cli::try_parse_from(base.into_iter().chain(args)).is_err());
+        }
     }
 
     #[test]
@@ -369,6 +379,22 @@ mod tests {
 
 mod gc2_compare;
 
+pub(crate) fn gc2_startup(ctx:&Ctx, root:&std::path::Path, pin:&str, json:bool)->CliResult {
+    let network=ctx.network.parse().map_err(|_|CliError::generic("invalid network"))?;
+    let (params,_) = crate::wallet::chain_params(ctx,network)?;
+    let doc=kaspa_consensus::model::stores::gc2_bootstrap::recovery::progress::read_startup(root,&params,pin)
+        .map_err(|e|CliError::generic(format!("GC2 local startup sample unavailable: {e}")))?;
+    emit(ctx,json,doc,|v|{
+        let s=&v["sample"];
+        format!("Last local startup sample (not live, synchronization unconfirmed)  {} ms  attempt {} #{}\nCheckpoint {}  stage {}  hold {}  next {}\nPages checked {}/{}  resumed {}  local {}  HTTPS {}  attempts {}  new bytes {}\n",
+            text(&s["sampledAtMs"]),text(&s["attempt"]),text(&s["sequence"]),text(&s["block"]),
+            text(&s["stage"]),text(&s["hold"]),text(&v["resume"]),text(&v["checkedPages"]),text(&s["inventoryPages"]),
+            text(&s["resumedPages"]),text(&s["localPages"]),text(&s["httpsPages"]),text(&s["attemptedReads"]),text(&s["stagedBytes"]))
+    });
+    Ok(())
+}
+
+
 pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Path>, json: bool) -> CliResult {
     let reference = compare_archival.map(gc2_compare::read).transpose()?;
     let (available, found, doc) = status_view(ctx, "gc2-sync-v1", String::new()).await?;
@@ -389,8 +415,31 @@ pub(crate) async fn gc2_sync(ctx: &Ctx, compare_archival: Option<&std::path::Pat
             text(&v["checkpoint"]["mode"]),text(&v["checkpoint"]["inventoryPages"]),
             text(&v["checkpoint"]["adoptedRoots"]["requiredSourcePairs"]),text(&v["pruningPoint"]),text(&v["publication"]["tip"]),
             text(&v["holdReason"]),text(&v["resume"]));
+        if let Some(retries) = v["checkpoint"].get("startupRetriesThisProcess").filter(|r| r.is_object()) {
+            status.push_str(&format!("Startup retries this process   memory {}   storage {}   source {}\n",
+                text(&retries["memory"]), text(&retries["storage"]), text(&retries["source"])));
+        }
         let retention=&v["retention"];
         if retention.is_object() {
+            if let Some(storage) = retention.get("retainedBodyStorage").filter(|s| s.is_object()) {
+                status.push_str(&format!("GC2 body scan complete {}   passes {}   converted this instance {}   logical bytes saved {}\n",
+                    text(&storage["scanComplete"]),text(&storage["completedPassesThisInstance"]),
+                    text(&storage["convertedThisInstance"]),text(&storage["logicalBytesSavedThisInstance"])));
+            }
+            if let Some(readers) = retention.get("historyReaders").filter(|v| v.is_object()) {
+                status.push_str(&format!("GC2 pending paths {} / {}   vector reservation {} B   epoch {}   point {}\n",
+                    text(&readers["active"]),text(&readers["slots"]),text(&readers["vectorReservationBytes"]),
+                    text(&readers["importEpoch"]),text(&readers["pruningPoint"])));
+                if let Some(r) = readers.get("detached").filter(|v| v.is_object()) {
+                    status.push_str(&format!("GC2 historical replay in progress {}   at target {}   waiting for row {}   stalled {}   snapshot sources {}   slots {}   idle expiry {} s\n",
+                        text(&r["inProgress"]), text(&r["atTarget"]), text(&r["waitingForRow"]), text(&r["stalled"]),
+                        text(&r["snapshotSources"]), text(&r["slots"]), text(&r["idleExpirySeconds"])));
+                }
+            }
+            if let Some(storage) = retention.get("acceptedLinkStorage").filter(|s| s.is_object()) {
+                status.push_str(&format!("GC2 link scan complete {}   converted this instance {}   logical bytes saved {}\n",
+                    text(&storage["scanComplete"]),text(&storage["convertedThisInstance"]),text(&storage["logicalBytesSavedThisInstance"])));
+            }
             if retention.get("servingPending").is_some() {
                 status.push_str(&format!("Serving UTXO at {}   snapshot missing {}   pending {}\n",
                     text(&retention["servingUtxoAt"]),text(&retention["servingSnapshotMissing"]),text(&retention["servingPending"])));
@@ -456,6 +505,35 @@ fn valid_gc2_sync(doc: &Value) -> bool {
         return false;
     }
     if let Some(retention)=doc.get("retention") {
+        if let Some(readers) = retention.get("historyReaders").filter(|r| !r.is_null()) {
+            let Some(slots) = readers["slots"].as_u64().filter(|&n| n > 0) else {return false};
+            let Some(count) = readers["active"].as_u64().filter(|&n| n <= slots) else {return false};
+            if let Some(r) = readers.get("detached").filter(|r| !r.is_null()) {
+                let Some(n) = r["slots"].as_u64().filter(|&n| n > 0) else {return false};
+                let Some(used) = r["inProgress"].as_u64().and_then(|v| v.checked_add(r["atTarget"].as_u64()?))
+                    .filter(|&total| total <= n) else {return false};
+                if !r["idleExpirySeconds"].as_u64().is_some_and(|s| s > 0)
+                    || !r["waitingForRow"].as_u64().is_some_and(|v| v <= used)
+                    || r.get("stalled").is_some_and(|n| !n.as_u64().is_some_and(|v| v <= used))
+                    || !r["snapshotSources"].as_u64().is_some_and(|v| v <= used) {return false;}
+            }
+            if !readers["vectorReservationBytes"].is_u64()
+                || !(readers["importEpoch"].is_u64() && readers["pruningPoint"].is_string()
+                    || count == 0 && readers["importEpoch"].is_null() && readers["pruningPoint"].is_null())
+            {return false;}
+        }
+        if let Some(storage) = retention.get("retainedBodyStorage").filter(|s| !s.is_null()) {
+            if storage.get("completedPassesThisInstance").is_some_and(|n|
+                !n.is_u64() || (storage["scanComplete"] == true && n.as_u64() == Some(0))) {return false;}
+            let Some(n)=storage["convertedThisInstance"].as_u64() else {return false};
+            let Some(saved)=storage["logicalBytesSavedThisInstance"].as_u64() else {return false};
+            if !storage["scanComplete"].is_boolean() || saved<n.saturating_mul(128) || saved>n.saturating_mul((256<<10)-77) {return false;}
+        }
+        if let Some(storage) = retention.get("acceptedLinkStorage").filter(|s| !s.is_null()) {
+            let Some(n)=storage["convertedThisInstance"].as_u64() else {return false};
+            let Some(saved)=storage["logicalBytesSavedThisInstance"].as_u64() else {return false};
+            if !storage["scanComplete"].is_boolean() || saved<n.saturating_mul(326) || saved>n.saturating_mul(676) {return false;}
+        }
         if ["servingUtxoAt","servingSnapshotMissing","servingPending"].iter().any(|k|retention.get(*k).is_some()) {
             let Some(position)=retention.get("servingUtxoAt") else {return false};
             let Some(missing)=retention["servingSnapshotMissing"].as_bool() else {return false};
@@ -471,6 +549,11 @@ fn valid_gc2_sync(doc: &Value) -> bool {
         {return false;}
     }
     let checkpoint = &doc["checkpoint"];
+    if let Some(retries) = checkpoint.get("startupRetriesThisProcess").filter(|r| !r.is_null())
+        && (!retries.is_object() || ["memory", "storage", "source"].iter().any(|k| !retries[*k].is_u64()))
+    {
+        return false;
+    }
     let transfer = &checkpoint["transferThisProcess"];
     if !transfer.is_null() {
         let valid = (|| -> Option<bool> {
@@ -500,10 +583,33 @@ fn valid_gc2_sync(doc: &Value) -> bool {
                 && doc["stable"] == true && doc["anticoneSynced"] == true
                 && doc["target"].is_null() && doc["utxosStarted"] == false
                 && doc["utxosImported"] == false && doc["holdReason"].is_null(),
+            Some("memoryHold") => doc["resume"] == "restoreMemoryHeadroom" && doc["holdReason"].is_string(),
+            Some("invalidDataHold") => doc["resume"] == "inspectRejectedSelectedHistory" && doc["holdReason"].is_string(),
             Some("historyHold" | "checkpointHold" | "storageHold") => doc["holdReason"].is_string(),
             Some("beforePublication" | "importing") => true,
             _ => false,
         }
+}
+
+#[cfg(test)]
+#[test]
+fn gc2_startup_retry_counters_are_diagnostic_and_must_be_unsigned() {
+    let mut doc = serde_json::json!({
+        "version":1, "phase":"historyHold", "resume":"restoreAuthenticatedSelectedHistory",
+        "holdReason":"waiting", "virtualDaa":8, "importEpoch":9,
+        "checkpoint":{"block":"a","startupRetriesThisProcess":{"memory":1,"storage":0,"source":8}}
+    });
+    assert!(valid_gc2_sync(&doc));
+    for (phase, resume) in [("memoryHold", "restoreMemoryHeadroom"), ("invalidDataHold", "inspectRejectedSelectedHistory")] {
+        doc["phase"] = Value::from(phase);
+        assert!(!valid_gc2_sync(&doc));
+        doc["resume"] = Value::from(resume);
+        assert!(valid_gc2_sync(&doc));
+    }
+    doc["checkpoint"]["startupRetriesThisProcess"]["memory"] = Value::from(-1);
+    assert!(!valid_gc2_sync(&doc));
+    doc["checkpoint"]["startupRetriesThisProcess"] = Value::Null;
+    assert!(valid_gc2_sync(&doc));
 }
 
 #[cfg(test)]
@@ -521,6 +627,28 @@ fn gc2_sync_hold_never_renders_as_published() {
         "collectionPending":false,"behindPruningPoint":false});
     assert!(!valid_gc2_sync(&doc));
     doc["retention"]["behindPruningPoint"]=Value::from(true);
+    assert!(valid_gc2_sync(&doc));
+    doc["retention"]["retainedBodyStorage"]=serde_json::json!({"scanComplete":true,
+        "convertedThisInstance":2,"logicalBytesSavedThisInstance":255});
+    assert!(!valid_gc2_sync(&doc));
+    doc["retention"]["retainedBodyStorage"]["logicalBytesSavedThisInstance"]=Value::from(256);
+    assert!(valid_gc2_sync(&doc));
+    doc["retention"]["retainedBodyStorage"]["completedPassesThisInstance"]=Value::from(0);
+    assert!(!valid_gc2_sync(&doc));
+    doc["retention"]["retainedBodyStorage"]["completedPassesThisInstance"]=Value::from(2);
+    doc["retention"]["historyReaders"]=serde_json::json!({"active":9,"slots":8,
+        "vectorReservationBytes":100,"importEpoch":9,"pruningPoint":"new"});
+    assert!(!valid_gc2_sync(&doc));
+    doc["retention"]["historyReaders"]["active"]=Value::from(1);
+    doc["retention"]["historyReaders"]["detached"]=serde_json::json!({"slots":4,"inProgress":4,
+        "atTarget":1,"waitingForRow":1,"snapshotSources":0,"idleExpirySeconds":300});
+    assert!(!valid_gc2_sync(&doc));
+    doc["retention"]["historyReaders"]["detached"]["inProgress"]=Value::from(3);
+    assert!(valid_gc2_sync(&doc));
+    doc["retention"]["acceptedLinkStorage"]=serde_json::json!({"scanComplete":false,
+        "convertedThisInstance":1,"logicalBytesSavedThisInstance":677});
+    assert!(!valid_gc2_sync(&doc));
+    doc["retention"]["acceptedLinkStorage"]["logicalBytesSavedThisInstance"]=Value::from(676);
     assert!(valid_gc2_sync(&doc));
     doc["retention"]["servingUtxoAt"]=Value::from("old");
     doc["retention"]["servingSnapshotMissing"]=Value::from(false);

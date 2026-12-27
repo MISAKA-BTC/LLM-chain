@@ -552,6 +552,13 @@ async fn palw_explicit_inputs_recheck_node_reservations_without_a_new_tip() -> R
     assert!(pending.check_inputs_for_rpc(&rpc).await.is_err());
     publish(network, false, 200);
     pending.check_inputs_for_rpc(&rpc).await?;
+    // The legacy response has no durable import generation. A fresh
+    // empty lock list alone must never reach the signer or claim an input.
+    assert!(matches!(
+        pending.sign_online(&rpc, || Ok(()), |_| panic!("signer must not run without a publication")).await,
+        Err(Error::PaymentHistoryUnavailable("paymentPublicationUnavailable"))
+    ));
+    assert!(pending.transaction().inputs.iter().all(|input| input.signature_script.is_empty()));
     // A detached address sweep also belongs to a wallet connection. Even
     // a successful RPC read cannot commit a transaction after a rebind.
     assert!(matches!(

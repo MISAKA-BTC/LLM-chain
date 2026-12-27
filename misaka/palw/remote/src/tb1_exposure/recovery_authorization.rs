@@ -53,13 +53,30 @@ async fn sign_common_recovery_for(
         &payout_script, approval.valid_from_daa).await?;
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
-    if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
-        retain_once(root, &format!("mainnet-{}-rebootstrap-generation-1", params.genesis.hash), body)?;
+    use super::{signed_original, minimal_review_vote::optional_file};
+    let name = if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
+        format!("mainnet-{}-rebootstrap-generation-1", params.genesis.hash)
     } else {
-        retain_once(root, ORIGINAL_AUTHORITY_JOURNAL, body)?;
-    }
-    let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
+        ORIGINAL_AUTHORITY_JOURNAL.to_owned()
+    };
+    let slot_name = format!("{name}.signed");
+    let prior = optional_file(&root.join(&name), body.len())?;
+    let sig = match optional_file(&root.join(&slot_name), 4627)? {
+        Some(bytes) => {
+            if prior.as_deref() != Some(body) { return Err("common recovery reservation differs or is missing".into()); }
+            ml_dsa_87::MLDSA87Signature::new(bytes.try_into().map_err(|_|"invalid common recovery signature extent")?)
+        }
+        None => {
+            signed_original::prepare(root, &name, body, prior.is_some())?;
+            retain_once(root, &name, body)?;
+            signed_original::begin(root, &name, body)?;
+            let sig = ml_dsa_87::sign(&key.signing_key, body, domain, [0; 32]).map_err(|_| "common recovery signing failed")?;
+            retain_once(root, &slot_name, sig.as_slice())?;
+            sig
+        }
+    };
     ml_dsa_87::verify(&key.verification_key, body, domain, &sig).map_err(|_| "common recovery verification failed")?;
+    signed_original::pin(root, &name, body, sig.as_slice())?;
     Ok(sig.as_slice().to_vec())
 }
 

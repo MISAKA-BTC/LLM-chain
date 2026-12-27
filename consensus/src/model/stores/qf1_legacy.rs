@@ -3,7 +3,7 @@
 //! derived permission, or a mutable copy of the contract's deadline.
 //! Pre-native clocked fallback bodies use the same immutable physical keys.
 //! They cannot replace an extent required by native consensus state.
-use super::DB;
+use super::{DB, gc2_bootstrap::recovery::availability};
 use kaspa_consensus_core::{
     BlockHash, BlockHashSet,
     block::{Block, BlockTransactionsV3},
@@ -43,12 +43,12 @@ fn verify(block: &Block, expected: BlockHash) -> io::Result<()> {
     }
     verify_accepted_body(block, expected).map_err(|e| match e {
         NativeDecodeErrorV1::Decode(()) => bad("legacy Court source commitment mismatch"),
-        NativeDecodeErrorV1::Resource(why) => hold(why),
+        NativeDecodeErrorV1::Resource(why) => availability::native(why),
     })
 }
 
 pub(crate) fn read(db: &DB, expected: BlockHash) -> io::Result<Option<Block>> {
-    let Some(bytes) = db.get_pinned(key(expected)).map_err(io::Error::other)? else { return Ok(None) };
+    let Some(bytes) = db.get_pinned(key(expected)).map_err(availability::database)? else { return Ok(None) };
     if bytes.is_empty() || bytes.len() > MAX_ROW {
         return Err(bad("invalid legacy Court source length"));
     }
@@ -79,7 +79,7 @@ fn scan(db: &DB, mut visit: impl FnMut(BlockHash, &[u8], &[u8]) -> io::Result<()
         visit(hash, k, v)?;
         iter.next();
     }
-    iter.status().map_err(io::Error::other)?;
+    iter.status().map_err(availability::database)?;
     Ok(used)
 }
 pub(crate) fn audit(db: &DB) -> io::Result<()> {
@@ -117,7 +117,7 @@ impl Inventory {
             None => scan(db, |_, _, _| Ok(()))?,
         };
         let k = key(hash);
-        let existing = db.get_pinned(k).map_err(io::Error::other)?;
+        let existing = db.get_pinned(k).map_err(availability::database)?;
         let next = if existing.is_some() { used } else { charge(used, len)? };
         let logical = if existing.is_some() {
             self.1
@@ -136,9 +136,9 @@ impl Inventory {
         if len > MAX_ROW {
             return Err(hold("oversize legacy Court body"));
         }
-        let lease = reserve_native_pending_requests_v1(2 * len as u64 + 4096).map_err(hold)?;
+        let lease = reserve_native_pending_requests_v1(2 * len as u64 + 4096).map_err(availability::native)?;
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(hold)?;
+        bytes.try_reserve_exact(len).map_err(|e| availability::Wait::Memory.error(e))?;
         borsh::to_writer(&mut bytes, &data).map_err(bad)?;
         if bytes.len() != len {
             return Err(bad("legacy Court body length changed"));
@@ -157,7 +157,7 @@ impl Inventory {
         options.set_sync(true);
         self.0 = None;
         self.1 = None;
-        db.write_opt(batch, &options).map_err(io::Error::other)?;
+        db.write_opt(batch, &options).map_err(availability::database)?;
         self.0 = Some(next);
         self.1 = logical;
         Ok(())
@@ -180,7 +180,7 @@ impl Inventory {
         self.0 = None;
         if !batch.is_empty() {
             self.1 = None;
-            db.write(batch).map_err(io::Error::other)?;
+            db.write(batch).map_err(availability::database)?;
         }
         self.0 = Some(retained);
         Ok(())

@@ -76,6 +76,29 @@ def check_wake(row, prev):
     """Accept legacy streams, but do not infer demand from a missing snapshot."""
     if ('wake' in row) != ('arrivals' in row) or prev and ('wake' in row) != ('wake' in prev):
         raise ValueError('mixed or partial wake evidence')
+    versioned = 'emptyGeneration' in row
+    if (versioned != ('publicationChange' in row)
+            or prev and versioned != ('emptyGeneration' in prev)):
+        raise ValueError('mixed or partial publication evidence')
+    if versioned:
+        if 'wake' not in row:
+            raise ValueError('publication sample without wake reason')
+        generation = row['emptyGeneration']
+        if row['outcome'] in UNSIGNED:
+            if not uint(generation):
+                raise ValueError('missing empty template generation')
+        elif generation is not None:
+            raise ValueError('unexpected empty template generation')
+        change = row['publicationChange']
+        if row['wake'] == 'new-publication':
+            if (prev is None or prev['outcome'] not in UNSIGNED
+                    or type(change) is not list or len(change) != 3
+                    or not all(map(uint, change[:2])) or type(change[2]) is not bool
+                    or change[0] != prev['emptyGeneration']
+                    or (change[0] == change[1] and not change[2])):
+                raise ValueError('missing or unchanged publication')
+        elif change is not None:
+            raise ValueError('unexpected publication change')
     if 'wake' not in row:
         return 'unobserved'
     counters = row['arrivals']
@@ -91,6 +114,8 @@ def check_wake(row, prev):
         allowed = ('retry-view',)
     elif prev['outcome'] in UNSIGNED:
         allowed = ('candidate-lost',)
+        if versioned:
+            allowed += ('new-publication',)
         if counters != prev['arrivals']:
             allowed += ('demand',)
     else:
@@ -138,7 +163,7 @@ def audit(lines):
             else:
                 if row['read'] != prev['read'] + 1 or prev['outcome'] in TERMINAL:
                     raise ValueError('missing, repeated or sealed attempt')
-                if any(row[k] != prev[k] for k in ('parent', 'daa')):
+                if row.get('wake') == 'new-publication' or any(row[k] != prev[k] for k in ('parent', 'daa')):
                     fresh_view += 1
                 elif prev['outcome'] in UNSIGNED:
                     after_empty += 1

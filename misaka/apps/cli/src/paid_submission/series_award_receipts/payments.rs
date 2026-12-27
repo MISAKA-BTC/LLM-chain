@@ -228,9 +228,12 @@ impl Review {
                 "sourceLive":verified.map(|v|v.live),"requestedSuccessor":self.successors.get(&claim),
                 "verifiedSuccessor":verified.and_then(|v|v.verified_successor)}));
         }
+        let publication = incomes.first().map(|i| i.document()).unwrap_or(&Value::Null);
         let outputs = incomes.iter().map(payment).collect::<Vec<_>>();
         let fees = carrier_fees(incomes.iter().filter_map(|income| income.change().map(|c| (income.source().amount, c.amount))))?;
         Ok(Publication::Observed(json!({"recipient":self.recipient,"status":"observed","selectedBlock":tip,"claims":claims,
+            "importEpoch":publication["importEpoch"], "virtualGeneration":publication["virtualGeneration"],
+            "nativePostStateRoot":publication["nativePostStateRoot"],"selectedDaa":publication["selectedDaa"],
             "verifiedPayments":outputs,"verifiedCarrierFeesSompi":fees,
             "unverifiedSuccessors":self.unresolved(&covered),"readOnly":true,"spendingAuthorized":false,
             "verifiedLivePaymentIds":incomes.iter().filter(|i|live.contains(&i.source().point))

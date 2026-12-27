@@ -293,8 +293,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         return Err(error("market-lock requires the pinned isolated paid Devnet profile"));
     }
     let node = wallet::connect(ctx).await?;
+    let session = node.client.read_session();
     paid_submission::check_paid_profile(&node).await?;
-    wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
+    let start = crate::palw_position::publication_epoch(&node).await?;
     let tip = node.client.get_sink().await.map_err(error)?.sink;
     let (view, _) = paid_submission::selected_carriage(&node, tip).await?;
     let point = view.state.last_point().ok_or_else(|| error("missing selected PALW point"))?;
@@ -311,9 +312,12 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         Command::Prepare { terms, .. } | Command::Inspect { terms, .. } => prepare(&node, tip, &view.state, policy, terms).await?,
         Command::Status { request, source } => status(&view.state, policy, *request, source.as_deref())?,
     };
-    wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
+    let published = crate::palw_position::publication_epoch(&node).await?;
     let end = node.client.get_server_info().await.map_err(error)?;
-    if !end.is_synced || end.virtual_daa_score != node.virtual_daa || node.client.get_sink().await.map_err(error)?.sink != tip {
+    if !end.is_synced || end.virtual_daa_score != node.virtual_daa || node.client.get_sink().await.map_err(error)?.sink != tip
+        || start != published
+        || !node.client.same_read_session(&session)
+    {
         return Err(error("selected wallet view changed during external lock inspection"));
     }
     let _ = node.client.disconnect().await;

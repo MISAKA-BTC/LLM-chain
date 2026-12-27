@@ -27,17 +27,52 @@ pub(super) struct QuotedSource {
 }
 
 impl QuotedSource {
-    fn check_live(&self, native: &dyn ConsensusApi, unavailable: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
-        check_role_source(native, self.point, &self.entry, unavailable)?;
+    fn check_publication(&self, native: &dyn ConsensusApi) -> io::Result<()> {
         let (tip, epoch, generation) = self.view;
         super::super::handover_votes::current(native, tip, epoch)?;
-        if native.get_checked_selected_utxo_entry_v1(self.point)?.as_ref() != Some(&self.entry)
+        if native.is_consensus_in_transitional_ibd_state()
             || native.get_checked_sink_v1().map_err(io::Error::other)? != tip
             || native.palw_producer_read_generation_v1() != Some(generation)
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
+    }
+
+    fn check_coin(&self, native: &dyn ConsensusApi, unavailable: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
+        check_role_source(native, self.point, &self.entry, unavailable)?;
+        if native.get_checked_selected_utxo_entry_v1(self.point)?.as_ref() != Some(&self.entry) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    fn check_live(&self, native: &dyn ConsensusApi, unavailable: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
+        self.check_publication(native)?;
+        self.check_coin(native, unavailable)?;
+        self.check_publication(native)
+    }
+
+    // Only an unreserved draft may yield the remaining pricing turn to a
+    // different Job. A transient failure of the publication itself, discovery
+    // or the journal must never look like a local coin conflict.
+    fn ready_for_trial(
+        &self,
+        native: &dyn ConsensusApi,
+        unavailable: &impl Fn(TransactionOutpoint) -> bool,
+        fresh_trial: bool,
+    ) -> io::Result<bool> {
+        if !fresh_trial {
+            return self.check_live(native, unavailable).map(|()| true);
+        }
+        self.check_publication(native)?;
+        let ready = match self.check_coin(native, unavailable) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+            Err(error) => return Err(error),
+        };
+        self.check_publication(native)?;
+        Ok(ready)
     }
 
     pub(super) fn checked(
@@ -150,11 +185,17 @@ impl JobFunding<'_> {
         // Same wire layout as JobOfferV1::payload. Only the length affects
         // carrier pricing. Never persist or sign this temporary buffer.
         let payload = offer.payload([&[0; MLDSA87_SIGNATURE_LEN]; 3])?;
-        self.selected =
-            policy.quote_job_carrier(root, native, self.config, tip, epoch, action, payload, &fees.payer, fees.cap, &|point| {
-                points.contains(&point) || (self.spent)(point) || protected(point)
-            })?;
-        Ok(self.selected.is_some())
+        let unavailable = |point| points.contains(&point) || (self.spent)(point) || protected(point);
+        let Some(quote) =
+            policy.quote_job_carrier(root, native, self.config, tip, epoch, action, payload, &fees.payer, fees.cap, &unavailable)?
+        else {
+            return Ok(false);
+        };
+        if !quote.ready_for_trial(native, &unavailable, fresh_trial)? {
+            return Ok(false);
+        }
+        self.selected = Some(quote);
+        Ok(true)
     }
 
     pub(in crate::palw_tb1_holder::successor_exchange) fn recheck(
@@ -220,9 +261,9 @@ impl Policy {
         }
         self.check_unsigned_cost(&cost)?;
         let view = (tip, epoch, generation.ok_or(io::ErrorKind::WouldBlock)?);
-        let quote = QuotedSource { action, point, entry, class, view };
-        quote.check_live(native, unavailable)?;
-        Ok(Some(quote))
+        // The caller checks the priced source before retaining it. Only that
+        // caller knows whether the original Job intent is already frozen.
+        Ok(Some(QuotedSource { action, point, entry, class, view }))
     }
 }
 
@@ -315,5 +356,109 @@ mod tests {
             inputs.moved = None;
             assert!(selected_inputs(&inputs, points).unwrap());
         }
+    }
+
+    struct CarrierView {
+        coin: UtxoEntry,
+        error: io::ErrorKind,
+        generation: std::sync::atomic::AtomicU64,
+        ibd: bool,
+    }
+
+    impl ConsensusApi for CarrierView {
+        fn get_sink(&self) -> Hash64 {
+            Hash64::from_u64_word(77)
+        }
+
+        fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+            self.ibd
+        }
+
+        fn pruning_import_status(
+            &self,
+        ) -> Result<
+            (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+            kaspa_consensus_core::errors::pruning::PruningImportError,
+        > {
+            Ok((Default::default(), true))
+        }
+
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(self.generation.load(std::sync::atomic::Ordering::SeqCst))
+        }
+
+        fn palw_locked_bond_outpoints_checked_v3(
+            &self,
+        ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+            Ok(Vec::new())
+        }
+
+        fn get_checked_virtual_utxo_entry_v1(&self, _: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+            Ok(Some(self.coin.clone()))
+        }
+
+        fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+            if point.index == 1 {
+                return Err(self.error.into());
+            }
+            Ok(Some(self.coin.clone()))
+        }
+    }
+
+    fn carrier() -> (CarrierView, QuotedSource) {
+        let h = Hash64::from_u64_word;
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&h(1).as_bytes());
+        let view = CarrierView {
+            coin: UtxoEntry::new(12345, script, 19, false),
+            error: io::ErrorKind::WouldBlock,
+            generation: std::sync::atomic::AtomicU64::new(10),
+            ibd: false,
+        };
+        let quote = QuotedSource {
+            action: h(4),
+            point: TransactionOutpoint::new(h(8), 1),
+            entry: view.coin.clone(),
+            class: SourceClass::SpendableNative,
+            view: (view.get_sink(), 0, 10),
+        };
+        (view, quote)
+    }
+
+    #[test]
+    fn only_fresh_carrier_conflicts_yield_to_an_independent_draft() {
+        let (mut view, first) = carrier();
+        let (_, mut second) = carrier();
+        second.action = Hash64::from_u64_word(5);
+        second.point.index = 2;
+        let free = |_| false;
+        assert!(!first.ready_for_trial(&view, &free, true).unwrap());
+        assert!(!second.ready_for_trial(&view, &|point| point == second.point, true).unwrap());
+        assert!(second.ready_for_trial(&view, &free, true).unwrap());
+        assert_eq!(first.ready_for_trial(&view, &free, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(first.checked(&view, first.action, &free).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        view.error = io::ErrorKind::InvalidData;
+        assert_eq!(first.ready_for_trial(&view, &free, true).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_busy_carrier_never_masks_a_changed_publication_or_import() {
+        let (mut view, mut quote) = carrier();
+        let original = quote.view;
+        for stale in [(Hash64::default(), 0, 10), (original.0, 1, 10), (original.0, 0, 9)] {
+            quote.view = stale;
+            assert_eq!(
+                quote.ready_for_trial(&view, &|_| panic!("stale quote probed"), true).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        quote.view = original;
+        view.ibd = true;
+        assert_eq!(quote.ready_for_trial(&view, &|_| true, true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        view.ibd = false;
+        let raced = |_| {
+            view.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        };
+        assert_eq!(quote.ready_for_trial(&view, &raced, true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 }

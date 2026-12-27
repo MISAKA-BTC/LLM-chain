@@ -354,8 +354,11 @@ impl Holder {
         }
         let key = holder_key::load(root, &plan.holder_keys)?;
         let storage = read_key(&root.join("storage.key"))?;
-        let duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
+        let mut duties = BootstrapReleaseDuty::resume(params, &plan, &root.join("custody"), &key)?;
         let outbox = ReleaseOutbox::open(&root.join("outbox"))?;
+        for duty in &mut duties {
+            duty.recover_originals(&outbox, &storage, params.max_block_mass as usize)?;
+        }
         let exchange = VssExchange::open(root, params, &plan, &key)?;
         if let Some(panel) = fees.as_ref().and_then(|f| f.panel_close.as_ref())
             && holder_panel_policy_at(params, plan.rounds[0][1]) != Some(panel.policy.id())

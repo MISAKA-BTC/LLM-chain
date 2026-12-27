@@ -328,3 +328,102 @@ class Observations(TestCase):
                         rounds, 'accepted_records', return_value=[('TB1CHO01', start)]):
                     capture.observe(child, view(child, sample.generation), {})
                 self.assertEqual(rounds.document(directory/'generation-2-start.json')['proposal'], sample.proposal())
+
+
+class SixStarts(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.fleet = SimpleNamespace(ids=list(map(str, range(8))), epochs=list(range(8)),
+            after=dict(genesis=self.key(1), network='devnet-1', build=dict(privateIntegrationClock=True),
+                       tb1Generation=dict(id=self.key(2), rules=dict(restart=dict(
+                           normal_until_offset=3, from_offset=5, until_offset=9)))))
+        self.capture = rounds.RoundCapture(self.fleet, self.path, b'',
+            dict(rounds=dict(ROLE=dict(vssAndFreezeBlue=list(range(6)), releaseFromDaa=10))),
+            dict(sink=self.key(10)), dict(selectedTip=self.key(10), currentGeneration=self.duty(1)))
+        for n in range(2, 8):
+            base = 100*n
+            prior, incoming = self.duty(n-1), self.duty(n)
+            start = incoming['startBlock']
+            cert, accepted, child = (self.key(base+i) for i in (11, 12, 13))
+            at = base + (5 if n == 5 else 0)
+            prior['successor'] = dict(assignment=incoming['assignment'], authority=incoming['authority'],
+                certificateBlock=cert, serviceFromDaa=base, commitment=self.key(2), keysRegistered=4)
+            self.capture.save(n-1, 'certified', dict(committee=dict(currentGeneration=prior),
+                acceptedAt=dict(sink=accepted, parent=cert, blue=base-2, daa=base-3)))
+            self.point = dict(sink=child, parent=start, blue=base+11, daa=base+10)
+            receipt = dict(boundaries=[dict(block=b, parentStateRoot=self.key(3)) for b in (cert, accepted, start, child)],
+                generation=n, window='recovery' if n == 5 else 'normal', matchingPeers=8,
+                authority=incoming['authority'], assignment=incoming['assignment'], consumptionKey=self.key(base+20),
+                serviceFromDaa=base, normalUntilExclusive=base+3, recoveryFromDaa=base+5,
+                recoveryUntilExclusive=base+9, certifiedAt=base-4, consumedAt=at, consumedBlock=start,
+                signingAuthorized=False)
+            self.capture.save(n, 'restart', dict(selected=self.point, receipt=receipt))
+            self.capture.start_keys.add(receipt['consumptionKey'])
+            records = [dict() for _ in range(4)] + [dict(selectedBlock=cert, blue=base-4, daa=base-4),
+                                                    dict(selectedBlock=start, blue=base+6, daa=at)]
+            self.capture.records = records
+            self.capture.save_start(n, self.point, dict(selectedTip=child, currentGeneration=incoming))
+
+    @staticmethod
+    def key(i):
+        return f'{i:0128x}'
+
+    def duty(self, n):
+        return dict(generation=n, assignment=self.key(n*100+1), authority=self.key(n*100+2),
+                    roleRound=self.key(n*100+3), startBlock=self.key(n*100+4), keysRegistered=4,
+                    signingAuthorized=False)
+
+    def check(self):
+        c = self.capture
+        return rounds.restart.six_starts(self.path, c.start_pins, self.fleet, c.start_origin, c.start_keys, self.point)
+
+    def test_six_distinct_transitions_at_inclusion_not_acceptance_daa(self):
+        result = self.check()
+        stored = rounds.document(self.path/'generation-7-handover-chain.json')
+        self.assertEqual(stored['summary'], result)
+        self.assertEqual(stored['selected'], self.point)
+        self.assertEqual(len(list(self.path.glob('*-handover-chain.json'))), 1)
+        self.assertEqual([r['generation'] for r in result['acceptedTransitions']], list(range(2, 8)))
+        self.assertEqual(len(result['files']), 18)
+        self.assertEqual(result['recoveryGenerations'], [5])
+        for key in ('bftOutageVerified', 'paidWorkVerified', 'qualification', 'signingAuthorized'):
+            self.assertIs(result[key], False)
+
+    def test_five_transitions_or_replaced_original_cannot_qualify(self):
+        path = self.path/'generation-7-start.json'
+        path.write_bytes(path.read_bytes()+b' ')
+        with self.assertRaisesRegex(ValueError, 'changed start evidence'):
+            self.check()
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.check()
+
+    def test_internally_pinned_but_inconsistent_transitions(self):
+        cases = [
+            ('3-certified', ('committee', 'currentGeneration', 'authority'), self.key(70)),
+            ('2-start', ('importEpochs', 1), True),
+            ('2-restart', ('peers', 0), 'new'),
+            ('6-certified', ('genesis',), self.key(70)),
+            ('6-restart', ('receipt', 'consumptionKey'), self.key(520)),
+            ('7-restart', ('receipt', 'generation'), 6),
+            ('5-restart', ('receipt', 'window'), 'normal'),
+            ('5-restart', ('receipt', 'recoveryUntilExclusive'), 510),
+            ('5-restart', ('receipt', 'boundaries', 2, 'block'), self.key(70)),
+            ('7-start', ('committee', 'currentGeneration', 'keysRegistered'), 3),
+            ('6-start', ('records', 4, 'blue'), 500),
+            ('7-start', ('selected', 'parent'), self.key(70)),
+        ]
+        for stem, fields, value in cases:
+            path = self.path/f'generation-{stem}.json'
+            raw = path.read_bytes()
+            doc = current = rounds.document(path)
+            for field in fields[:-1]:
+                current = current[field]
+            current[fields[-1]] = value
+            new = rounds.canonical(doc)
+            path.write_bytes(new)
+            with self.subTest(stem=stem, fields=fields), patch.dict(self.capture.start_pins,
+                    {path.name:rounds.sha256(new).hexdigest()}), self.assertRaises(ValueError):
+                self.check()
+            path.write_bytes(raw)
+        self.check()

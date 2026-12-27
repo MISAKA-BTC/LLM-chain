@@ -114,3 +114,61 @@ fn offline_discovery_survives_a_crash_before_any_packet_or_printout() {
     assert_eq!(last, expected[64..]);
     assert!(next.is_none());
 }
+
+#[test]
+fn long_receipt_read_rechecks_dispatch_after_reopening_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let stamp = Stamp { operation: h(1), review: h(2), txid: h(3), signed_hash: h(4) };
+    let pending = submission_stage(dir.path(), &stamp).unwrap();
+    assert_eq!(pending, "signed-no-dispatch-evidence");
+    write_new_json(&dir.path().join("dispatch.json"), &stamp).unwrap();
+    let unknown = submission_stage(dir.path(), &stamp).unwrap();
+    assert_ne!(unknown, pending);
+    assert_eq!(unknown, "dispatch-outcome-unknown");
+    write_new_json(&dir.path().join("ack.json"), &stamp).unwrap();
+    assert_eq!(submission_stage(dir.path(), &stamp).unwrap(), "rpc-acknowledged");
+    let changed = Stamp { signed_hash: h(5), ..stamp };
+    assert!(submission_stage(dir.path(), &changed).is_err());
+}
+
+#[test]
+fn original_endpoint_is_bound_before_signing_and_legacy_digests_do_not_change() {
+    let (params, _, order, mut review) = fixture();
+    let id = operation(review.payer, order).unwrap();
+    let old = serde_json::to_vec(&review).unwrap();
+    assert!(!serde_json::to_value(&review).unwrap().as_object().unwrap().contains_key("endpoint"));
+    let restored: Review = serde_json::from_slice(&old).unwrap();
+    assert_eq!(digest(&review).unwrap(), digest(&restored).unwrap());
+    review.version = 2;
+    assert!(review.restore(&params, id).is_err());
+    review.endpoint = Some(h(1));
+    review.restore(&params, id).unwrap();
+    let first = digest(&review).unwrap();
+    review.endpoint = Some(h(2));
+    assert_ne!(digest(&review).unwrap(), first);
+    review.version = 1;
+    assert!(review.restore(&params, id).is_err());
+}
+
+#[test]
+fn resume_command_requires_an_operation_and_never_takes_a_signing_key() {
+    use clap::Parser;
+    let id = h(9).to_string();
+    let mut args = vec!["misaka", "palw", "position-resume", "--operation", id.as_str()];
+    assert!(crate::Cli::try_parse_from(&args).is_err());
+    args.push("--yes");
+    assert!(crate::Cli::try_parse_from(&args).is_ok());
+    args.push("--key-stdin");
+    assert!(crate::Cli::try_parse_from(&args).is_err());
+}
+
+#[test]
+fn ordinary_inputs_exclude_even_a_torn_position_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = TransactionOutpoint::new(h(1), 0);
+    let b = TransactionOutpoint::new(h(1), 1);
+    std::fs::write(reservation(dir.path(), b), b"{").unwrap();
+    let held = local_reservations(dir.path(), [a, b]).unwrap();
+    assert!(!held.contains(&a));
+    assert!(held.contains(&b));
+}

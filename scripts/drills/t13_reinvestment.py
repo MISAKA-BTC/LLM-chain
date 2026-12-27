@@ -23,6 +23,25 @@ OBSERVATION = struct.Struct("<H64s64s64s64sI64sQ64sIQ64s64sQ")
 EARNED_SERVICE_INCOME = 3
 
 
+class AwaitingWorker(ValueError):
+    """No matching publication yet. A malformed or ambiguous publication is terminal."""
+
+
+def packet_offer(path, expected):
+    """Derive only a lookup key. Native acceptance and the full signed bytes must still match."""
+    info, wire = resident.read_file(path.absolute(), 12 + 16384 + 3 * 4627, expected["sha256"], True)
+    require(info == expected, "Job packet changed")
+    return offer_from_wire(wire)
+
+
+def offer_from_wire(wire):
+    """Use precisely JobOfferV1::message's V2 body in JobOfferV1::id's domain."""
+    require(wire[:8] == b"FFJOB002" and wire[12:14] == b"\x02\x00", "non-Minimal Job packet")
+    size = int.from_bytes(wire[8:12], "little")
+    require(2 <= size <= 16384 and len(wire) == 12 + size + 3 * 4627, "wrong Minimal Job packet length")
+    return hashlib.sha3_512(b"MISAKA/PALW/MinimalGC2/job-offer/id/v2" + wire[12:12+size]).hexdigest()
+
+
 def raw(value):
     return bytes.fromhex(hash64(value))
 
@@ -42,6 +61,48 @@ def identifiers(genesis, worker, template, ordinal, policy):
     return action, observation
 
 
+def reservation_sources(data, policy, slot):
+    """Identify competing inputs, including the worker's variable and grouped records."""
+    require(132 <= len(data) <= 16 << 10, "invalid reservation size")
+    count = int.from_bytes(data[128:132], "little")
+    if count:
+        point = struct.Struct("<64sI")
+        require(count <= 64 and len(data) == RESERVATION.size + (count - 1) * point.size,
+                "bad reservation input count")
+        end = 132 + count * point.size
+        require(data[end] <= 5, "unknown reservation source")
+        return [(data[:64], list(point.iter_unpack(data[132:end])), data[end])]
+    # Native funding/autonomy_policy/group.rs reserves several slots in one file.
+    require(len(data) >= 141 and data[:64] == policy and data[140] >= 2
+            and len(data) == 141 + data[140] * RESERVATION.size
+            and data[64:128] == hashlib.blake2b(policy + struct.pack("<Q", slot) + data[128:]).digest(),
+            "wrong reservation group, slot or checksum")
+    members = list(RESERVATION.iter_unpack(data[141:]))
+    require(all(row[2] == 1 and row[5] <= 5 for row in members), "invalid grouped source")
+    kinds = [row[5] for row in members]
+    tag = data[132:140]
+    if tag == b"TB1FEE04":
+        require(len(members) == 2 and kinds[0] in (0, EARNED_SERVICE_INCOME) and kinds[1] == 0,
+                "invalid enrollment hold")
+        join, quote = members
+        empty = hashlib.blake2b(b"").digest()
+        # check_hold and check_enrollment_pair require disjoint actions and
+        # inputs at the same selected tip, import epoch and admission DAA.
+        require(join[0] != quote[0] and join[1] != empty and quote[1] == empty
+                and join[3:5] != quote[3:5] and join[9:] == quote[9:],
+                "invalid enrollment hold")
+        # The second row is a contingent KEY quote. Its later payment can
+        # legitimately have the same action. The quote is not a payment.
+        members.pop()
+    elif kinds[0] == 0 and all(k == 5 for k in kinds[1:]):
+        require(tag == b"TB1FEE02" and len(members) <= 32, "invalid booking group")
+    elif len(members) > 4:
+        require(tag == b"TB1FEE03" and set(kinds) <= {0, EARNED_SERVICE_INCOME}, "invalid ordinary group")
+    else:
+        require(tag == b"TB1FEE01", "invalid reservation group")
+    return [(row[0], [row[3:5]], row[5]) for row in members]
+
+
 def locate(directory, previous, worker):
     """Find one historical single-input Job. Names only nominate records for verify()."""
     row = previous["observation"]["receipt"]
@@ -55,6 +116,7 @@ def locate(directory, previous, worker):
     policy = scope["payerPolicy"]
     source = raw(row["transactionId"]), row["index"]
     receipts, reservations, packets = [], [], []
+    actions = set()
     income_prefix = f"autonomous-income-{policy}-"
     reservation_prefix = f"autonomous-reservation-{policy}-"
     remaining = 512 << 20
@@ -79,34 +141,40 @@ def locate(directory, previous, worker):
         require(re.fullmatch(r"0|[1-9][0-9]{0,5}", suffix) and int(suffix) < authority.LIMIT,
                 "noncanonical payment journal index")
         if name.startswith(income_prefix):
-            if read(path, 64 << 10)[0]["sha256"] == row["incomeJournalSha256"]:
-                receipts.append(path)
+            info, _ = read(path, 64 << 10)
+            if info["sha256"] == row["incomeJournalSha256"]:
+                receipts.append((path, info))
             continue
         info, data = read(path, 16 << 10)
-        if len(data) != RESERVATION.size:
-            # A grouped reservation has a 141-byte header and one source per
-            # member. Never select a group or ignore a competing group member.
-            require(len(data) >= 141 and data[:64] == raw(policy) and data[128:132] == bytes(4)
-                    and data[132:140] in (b"TB1FEE01", b"TB1FEE02", b"TB1FEE03", b"TB1FEE04")
-                    and 2 <= data[140] and len(data) == 141 + data[140] * RESERVATION.size
-                    and data[64:128] == hashlib.blake2b(raw(policy) + struct.pack("<Q", int(suffix)) + data[128:]).digest(),
-                    "unknown reservation shape during payment discovery")
-            for member in RESERVATION.iter_unpack(data[141:]):
-                require(member[2] == 1 and member[3:5] != source, "group uses the service payment")
-            continue
-        action, _, count, tx, index, kind, *_ = RESERVATION.unpack(data)
-        if (tx, index) == source:
-            require(count == 1 and kind == EARNED_SERVICE_INCOME, "wrong service reservation class")
-            reservations.append((action, int(suffix), info))
-    require(len(receipts) == len(reservations) == 1, "missing or ambiguous service receipt or reservation")
+        for action, sources, kind in reservation_sources(data, raw(policy), int(suffix)):
+            if source in sources:
+                require(len(data) == RESERVATION.size and kind == EARNED_SERVICE_INCOME,
+                        "service payment needs one single-input reservation")
+                reservations.append((action, int(suffix), info))
+            require(action not in actions and len(actions) < authority.LIMIT, "ambiguous or excess reserved actions")
+            actions.add(action)
+    require(len(receipts) <= 1 and len(reservations) <= 1, "ambiguous service receipt or reservation")
+    if not reservations:
+        raise AwaitingWorker("no reservation for the pinned service output yet")
+    require(receipts, "missing receipt for an existing reservation")
     action, slot, reservation = reservations[0]
     matches = [(obs, path) for candidate, obs, path in packets if candidate == action]
-    require(len(matches) == 1, "no unique resident Job packet for income reservation")
+    if not matches:
+        raise AwaitingWorker("no unique resident Job packet for income reservation yet")
+    require(len(matches) == 1, "ambiguous resident Job packet for income reservation")
     obs, packet = matches[0]
-    info, data = read(directory / f"autonomous-reinvested-{obs.hex()}", OBSERVATION.size)
+    packet_pin, _ = read(packet, 1 << 20)
+    marker = directory / f"autonomous-reinvested-{obs.hex()}"
+    try:
+        info, data = read(marker, OBSERVATION.size)
+    except FileNotFoundError as exc:
+        if marker.is_symlink():
+            raise
+        raise AwaitingWorker("waiting for worker spend observation") from exc
     require(len(data) == OBSERVATION.size, "incomplete worker observation")
     observed = hash64(OBSERVATION.unpack(data)[-3].hex())
-    return dict(packet=packet, income=receipts[0], slot=slot, observed=observed, reservation=reservation, observation=info)
+    return dict(packet=packet, packetPin=packet_pin, income=receipts[0][0], incomePin=receipts[0][1],
+                slot=slot, observed=observed, reservation=reservation, observation=info)
 
 
 def follow(peers, manifest, model, claim, activation, *, previous, digest, directory, worker, peer_id,
@@ -117,6 +185,8 @@ def follow(peers, manifest, model, claim, activation, *, previous, digest, direc
             and previous["serviceRecipient"] == recipient and previous["model"] == model
             and any(node["peer"] == peer_id for node in previous["nodes"]), "wrong prior worker or payment")
     found = locate(directory, previous, worker)
+    if offer is None and successor is None:
+        offer = packet_offer(found["packet"], found["packetPin"])
     spent = reuse.collect(peers, manifest, model, claim, activation, previous=previous, offer=offer,
                           successor=successor, custody=directory, worker=worker, recipient=recipient,
                           packet=found["packet"], income_journal=found["income"])
@@ -124,8 +194,10 @@ def follow(peers, manifest, model, claim, activation, *, previous, digest, direc
     page = peers[0].call("getVirtualChainFromBlock", dict(startHash=found["observed"],
                          includeAcceptedTransactionIds=False, minConfirmationCount=None))
     added = page["addedChainBlockHashes"]
-    require(page["removedChainBlockHashes"] == [] and isinstance(added, list) and added,
+    require(page["removedChainBlockHashes"] == [] and isinstance(added, list),
             "missing selected child of worker observation")
+    if not added:
+        raise AwaitingWorker("missing selected child of worker observation")
     result = verify(peers, manifest, spent, directory, worker, peer_id, found["slot"], hash64(added[0]))
     require(result["workerRecord"]["observedAt"] == found["observed"]
             and locate(directory, previous, worker) == found, "payment journals changed during discovery")

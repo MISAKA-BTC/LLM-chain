@@ -1,6 +1,7 @@
 //! Checkpoint-only reconciliation. Walk each trade twice, once in each
 //! party's order index. Do not retain an unbounded trade history in RAM.
 mod auction;
+mod lineage;
 use super::*;
 use kaspa_muhash::{MuHash, MuHashScheme};
 
@@ -74,6 +75,7 @@ pub(super) fn history_terms(r: &Route, p: Profile, order: Hash64, history: Histo
 }
 
 pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
+    lineage::priorities(r)?;
     let mut visited = 0usize;
     // snapshot() enters here only for the two-stage venue. Keep older
     // fee contracts and profiles without rolling MDC on their original path.
@@ -148,6 +150,9 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
             checked_gross = checked_gross.checked_add(if buy { f.paid } else { fees.fees(f.paid).net }).ok_or_else(bad)?;
             net = net.checked_add(f.proceeds).ok_or_else(bad)?;
             visited = visited.checked_add(1).ok_or_else(bad)?;
+        }
+        if !buy && checked_lots != 0 {
+            lineage::seller(r, &prefix, fees)?;
         }
         incoming.sort_unstable_by_key(|v| v.0);
         for (i, &(ordinal, price, maker_rank, block, _)) in incoming.iter().enumerate() {

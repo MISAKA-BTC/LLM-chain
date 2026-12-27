@@ -38,6 +38,21 @@ fn name(id: &[u8; 64]) -> String {
     })
 }
 
+// A short, torn or pending link is also unavailable to ordinary payments.
+pub(super) fn occupied(root: &Path, key: &[u8; 64]) -> io::Result<bool> {
+    match root.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => (),
+        Ok(_) => return Err(invalid()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    match root.join(name(key)).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn record(path: &Path) -> io::Result<Option<(File, [u8; 64])>> {
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),

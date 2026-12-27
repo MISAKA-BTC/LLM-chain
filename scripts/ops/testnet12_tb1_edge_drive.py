@@ -271,6 +271,7 @@ class EdgeDrive:
         """Advance one parent. A failed pass cannot issue another permit."""
         require(not self.failed and not self.finished,'closed drive')
         self.failed = True
+        started_ns = time.monotonic_ns()
         self.guard()
         previous = self.pending
         old = self.rounds.point
@@ -278,13 +279,16 @@ class EdgeDrive:
         require((previous is not None)==(old['transactions']>1)
                 and (previous is None or previous[1]==old), 'pending carrier mismatch')
         args = dict(proposal=self.proposal,tick=tick,guard=self.guard)
+        advance_ns = time.monotonic_ns()
         if self.cuts is None:
             child,request = advance_pass(self.fleet,self.path,self.permit,old,**args)
         else:
             child,request = self.cuts.advance(self.path,self.permit,old,rounds=self.rounds,**args)
+        record_ns = time.monotonic_ns()
         require(child['parent']==old['sink'] and (child['transactions']>1)==bool(request),
                 'untracked carrier')
         following = self.record(old,child,request) if request else None
+        receipt_ns = time.monotonic_ns()
         receipt = None
         if previous:
             receipt = self.fleet.receipts(*previous[:3],child)
@@ -292,11 +296,13 @@ class EdgeDrive:
                 body = progress.document(self.path/f"body-{old['blue']}.json")
                 self.ready_evidence.accept(body['block'],receipt)
             retained(self.path/f"receipts-{old['blue']}.json",canonical(receipt))
+        committee_ns = time.monotonic_ns()
         view = self.committee(child)
         number = self.rounds.generation['generation']
         self.rounds.observe(child,view,receipt)
         current = view['currentGeneration']['generation']
         require(current in (number,number+1) and current<=7,'unexpected successor')
+        follow_ns = time.monotonic_ns()
         self.pending = following
         if self.cuts is not None:
             if previous:
@@ -341,9 +347,15 @@ class EdgeDrive:
         waiting = self.cuts is not None and current == self.cuts.first and self.cuts.pair is None
         award_path = (isinstance(self.cuts,SingleJobSession) and getattr(self.fleet,'source_turns',False)
                       and getattr(self.cuts,'award_start',None) is not None)
+        finish_ns = time.monotonic_ns()
         if waiting or previous or following or number!=current or self.steps%20==0 or award_path:
             retained(self.path/f"view-{child['blue']}.json",canonical(dict(row=child,view=view)))
         self.guard()
+        report = getattr(self, 'pace_report', None)
+        if report is not None:
+            report.completed_step(bool(request), bool(previous), (
+                started_ns, advance_ns, record_ns, receipt_ns, committee_ns,
+                follow_ns, finish_ns, time.monotonic_ns()))
         self.steps += 1
         self.failed = False
 

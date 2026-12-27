@@ -203,6 +203,13 @@ pub trait TemplateTransactionSelectorFactory {
     /// local hint. Invalid or otherwise ineligible rows do not count.
     fn note_exec_limit_deferred(&self) {}
 
+    /// Observe actual holds and kept refill rows within this build only.
+    /// Existing factories may ignore dependency tracking.
+    fn note_exec_held_order(&self, _tx: &Transaction) {
+        self.note_exec_limit_deferred();
+    }
+    fn note_exec_refill_kept(&self, _tx: &Transaction) {}
+
     fn build_selector(&self, latest_ready_epoch: Option<u64>) -> Box<dyn TemplateTransactionSelector>;
 
     /// Native carriers use the very same selected-parent snapshot as this

@@ -236,3 +236,30 @@ fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
     assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
     assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn tx07_receipt_reconciliation_never_delivers_or_rebinds_a_lost_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let reconcile = |service: &mut LocalService<'_>| reconcile_delivery(dir.path(), request, &ledger, service);
+    let mut original = LocalService { lose_response: true, ..Default::default() };
+    assert_eq!(reconcile(&mut original).unwrap(), Status::Held);
+    assert_eq!(original.lookups, 0);
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut original).unwrap_err().kind(), ErrorKind::TimedOut);
+    let mut absent = LocalService::default();
+    assert_eq!(reconcile(&mut absent).unwrap(), Status::AwaitingReceipt);
+    assert_eq!(absent.sent, 0);
+    original.unknown = true;
+    original.change_after_lookup = Some(&ledger.generation);
+    assert_eq!(reconcile(&mut original).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(reconcile(&mut original).unwrap_err().kind(), ErrorKind::TimedOut);
+    original.unknown = false;
+    let receipt = original.paid.unwrap();
+    assert_eq!(reconcile(&mut original).unwrap(), Status::Fulfilled(receipt));
+    original.paid = Some(Receipt { external_reference: id(112), ..receipt });
+    assert_eq!(reconcile(&mut original).unwrap(), Status::SafetyStop);
+    original.paid = Some(receipt);
+    assert_eq!(reconcile(&mut original).unwrap(), Status::SafetyStop);
+    assert_eq!(original.sent, 1);
+}

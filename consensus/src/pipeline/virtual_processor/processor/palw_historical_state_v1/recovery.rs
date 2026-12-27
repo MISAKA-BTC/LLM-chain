@@ -15,7 +15,7 @@ fn move_up(mut at: BlockHash, n: u64, parent: &mut impl FnMut(BlockHash) -> io::
 }
 
 // The right branch must be replayed oldest first. Split its length in
-// half at each level. At most 65 call frames and one native state, even
+// half at each level. At most 65 call frames and one retained cursor, even
 // when the retained sibling is far older than a single parent-read slice.
 fn attach(
     low: BlockHash,
@@ -78,12 +78,11 @@ impl VirtualStateProcessor {
         from: BlockHash,
         initial: NativeChainStateV1,
     ) -> io::Result<NativeChainStateV1> {
-        let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("missing native state params"))?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile().ok_or_else(|| pending("missing GC2 profile"))?;
         let adopted = profile.manifest().bootstrap.block;
         let anchor = if from != adopted
             && key.pruning_snapshot.is_some_and(|(at, _)| at == from)
-            && self.gc2_is_chain_ancestor_checked_v1(from, adopted)?
+            && self.gc2_certificate_ancestor_v1(Some(key.view), from, adopted)?
         {
             // A served snapshot can predate the GC2 audit. Confirm that
             // both the original audit and this older table lie on the route.
@@ -94,7 +93,10 @@ impl VirtualStateProcessor {
         };
         let guard = || self.gc2_recovery_guard_v1(key.view);
         let depth = |block| self.gc2_recovery_distance_v1(profile, key.view, anchor, block);
-        let mut state = Some(initial);
+        let mut state = initial;
+        // A fold always consumes the immediately preceding accepted edge.
+        // Do not spend another parent read or lose its wrapped commitment.
+        let last_edge = std::cell::Cell::new(None);
         let mut remaining = 0;
         replay(
             (from, depth(from)?),
@@ -109,30 +111,19 @@ impl VirtualStateProcessor {
                     std::thread::yield_now();
                 }
                 remaining -= 1;
-                self.gc2_security_parent_inner_checked_v1(block)
+                let edge = self.historical_edge_v1(block)?;
+                last_edge.set(Some((block, edge)));
+                Ok(edge.parent)
             },
             |child, parent, undo| {
-                let (before, after) = if undo { (child, parent) } else { (parent, child) };
-                let input = state.take().ok_or_else(|| invalid("missing GC2 detached state"))?;
-                if input.last_point().map(|p| p.block) != Some(before) {
-                    return Err(invalid("GC2 historical delta starts on another branch"));
-                }
-                let step = std::slice::from_ref(&child);
-                let next = if undo {
-                    walk_chain_path_retained_v1(store, params, input, step, &[])
-                } else {
-                    walk_chain_path_retained_v1(store, params, input, &[], step)
-                }
-                .map_err(walk_error)?;
-                if next.last_point().map(|p| p.block) != Some(after) {
-                    return Err(invalid("GC2 historical delta ends on another branch"));
-                }
-                state = Some(next);
+                let (_, edge) = last_edge.take().filter(|(block, edge)| *block == child && edge.parent == parent)
+                    .ok_or_else(|| invalid("GC2 historical fold lost its accepted edge"))?;
+                state = self.historical_fold_v1(store, &state, child, edge, undo)?;
                 Ok(())
             },
         )?;
         guard()?;
-        state.ok_or_else(|| invalid("missing restored GC2 history"))
+        Ok(state)
     }
 }
 

@@ -168,6 +168,12 @@ class Permissions(AuthorityFixture):
         with self.assertRaises(ValueError):
             self.start()
 
+    def test_start_receipt_review_required_before_launch(self):
+        path = Path(auth.__file__).resolve().parent.parent/'testnet12_tb1_start_receipt.py'
+        self.review['files'].pop(str(path))
+        with self.assertRaisesRegex(ValueError, 'incomplete paired review'):
+            self.start()
+
     def test_origin_not_renewable(self):
         self.start().close()
         with self.assertRaises(FileExistsError):

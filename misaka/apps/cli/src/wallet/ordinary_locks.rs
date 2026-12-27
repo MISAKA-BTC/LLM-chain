@@ -70,15 +70,45 @@ pub(crate) async fn read(nv: &NodeView, pin: Option<View>) -> Result<Locks, CliE
     Locks(locks).at(Some(view(nv).await?))
 }
 
-pub(super) async fn check_scan(nv: &NodeView, before: &Locks, rows: &[super::Funding]) -> CliResult {
+pub(super) async fn check_scan(nv: &NodeView, before: &Locks, rows: &mut [super::Funding]) -> CliResult {
     let after = read(nv, Some(before.view())).await?;
     if rows.iter().any(|row| !before.unchanged(&after, row.outpoint)) {
         return Err(CliError::generic("payment reservations changed during wallet pagination; repeat selection"));
     }
+    #[cfg(unix)]
+    {
+        let held = crate::palw_position::reserved_inputs(nv.params.genesis.hash, rows.iter().map(|r| r.outpoint))?;
+        for row in rows {
+            row.reserved |= held.contains(&row.outpoint);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_local(nv: &NodeView, points: &[Point]) -> CliResult {
+    #[cfg(unix)]
+    if !crate::palw_position::reserved_inputs(nv.params.genesis.hash, points.iter().copied())?.is_empty() {
+        return Err(CliError::generic("payment input reserved by a local POSITION operation; inspect its receipt"));
+    }
+    #[cfg(not(unix))]
+    let _ = (nv, points);
     Ok(())
 }
 
 pub(crate) async fn check(nv: &NodeView, pin: Option<View>, inputs: impl IntoIterator<Item = Point>) -> CliResult {
+    let points = inputs.into_iter().collect::<Vec<_>>();
+    check_node(nv, pin, points.iter().copied()).await?;
+    #[cfg(unix)]
+    for point in &points {
+        if crate::paid_submission::grant_inventory::held(nv.params.genesis.hash,*point)? {
+            return Err(CliError::generic("payment input reserved by another signed operation"));
+        }
+    }
+    check_local(nv, &points)
+}
+
+// The POSITION dispatcher checks its own durable owner bindings separately.
+pub(crate) async fn check_node(nv: &NodeView, pin: Option<View>, inputs: impl IntoIterator<Item = Point>) -> CliResult {
     let locks = read_payment_locks(&nv.client).await.map_err(|e| CliError::connection(format!("cannot check payment inputs: {e}")))?;
     if locks.network_id != nv.params.net {
         return Err(CliError::generic("payment network changed"));
@@ -109,11 +139,11 @@ pub(crate) async fn lifecycle(nv: &NodeView, inputs: impl IntoIterator<Item = Po
         // The registry calls are asynchronous. Include previously free inputs,
         // which could have been reserved while classifying a different one.
         let after = read(nv, Some(locks.view())).await?;
-        if points.into_iter().any(|point| !locks.unchanged(&after, point)) {
+        if points.iter().copied().any(|point| !locks.unchanged(&after, point)) {
             return Err(CliError::generic("fee reservation changed during panel classification"));
         }
     }
-    Ok(())
+    check_local(nv, &points)
 }
 
 pub(crate) async fn lifecycle_signed(nv: &NodeView, tx: &Transaction) -> CliResult {

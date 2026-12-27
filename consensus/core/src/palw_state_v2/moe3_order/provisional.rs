@@ -84,21 +84,63 @@ struct Charge {
     cash: bool,
 }
 
+fn order_input(tx: &Transaction, genesis: Option<Hash64>) -> Option<(Order, &[u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN])> {
+    use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
+    let (tag, payload) = tx.payload.split_at_checked(TAG.len())?;
+    let order: Order = borsh::from_slice(payload).ok()?;
+    if tag != order.tag() || genesis.is_some_and(|expected| order.genesis != expected) {
+        return None;
+    }
+    let (_, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.inputs.first()?.signature_script)?;
+    let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
+    if !tail.is_empty() {
+        return None;
+    }
+    Some((order, key))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TemplateNonce {
+    genesis: Hash64,
+    model: Hash64,
+    payer: Hash64,
+    nonce: u64,
+}
+
+impl TemplateNonce {
+    pub fn previous(self) -> Option<Self> {
+        Some(Self { nonce: self.nonce.checked_sub(1)?, ..self })
+    }
+}
+
+/// Local dependency hint only. Both rows must name the same genesis, market
+/// and first payer. This shape check neither authenticates the payer nor
+/// reserves a nonce. Admission still uses the configured genesis and state.
+pub fn template_nonce_hint(tx: &Transaction) -> Option<TemplateNonce> {
+    if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || !(tx.payload.starts_with(super::batch::TAG) || tx.payload.starts_with(POSITION_TAG))
+    {
+        return None;
+    }
+    let (order, key) = order_input(tx, None)?;
+    let nonce = match order.side {
+        // Continuous cancels execute before all new limits. No candidate
+        // limit can satisfy their nonce, even if it precedes them on wire.
+        Side::Cancel { period: super::batch::venue::CONTINUOUS, .. } => return None,
+        Side::Limit { nonce, .. } | Side::Replace { nonce, .. } | Side::Cancel { nonce, .. }
+        | Side::Transfer { nonce, .. } | Side::Approve { nonce, .. } | Side::TransferFrom { nonce, .. } => nonce,
+        _ => return None,
+    };
+    (nonce != u64::MAX).then(|| TemplateNonce {
+        genesis: order.genesis, model: order.model, payer: kaspa_hashes::blake2b_512_address_payload(key), nonce,
+    })
+}
+
 impl Charge {
     // This only meters traffic. The ordinary accepted_at + fold still check
     // signatures, inputs, deposits, original price limits and allowance.
     fn parse(tx: &Transaction, genesis: Hash64) -> Option<(Self, Order)> {
-        use crate::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN, push_data2};
-        let (tag, payload) = tx.payload.split_at_checked(TAG.len())?;
-        let order: Order = borsh::from_slice(payload).ok()?;
-        if tag != order.tag() || order.genesis != genesis {
-            return None;
-        }
-        let (_, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.inputs.first()?.signature_script)?;
-        let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
-        if !tail.is_empty() {
-            return None;
-        }
+        let (order, key) = order_input(tx, Some(genesis))?;
         let signer = kaspa_hashes::blake2b_512_address_payload(key);
         let (other, third) = match order.side {
             Side::TransferFrom { owner, recipient, .. } => (Some(owner), Some(recipient)),

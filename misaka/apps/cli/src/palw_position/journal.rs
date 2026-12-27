@@ -15,7 +15,10 @@ use std::{
 };
 
 mod observation;
+pub(crate) use observation::service_acceptance;
 mod comparison;
+mod dispatch;
+pub(super) use dispatch::resume;
 pub(super) use comparison::forget;
 #[cfg(test)]
 mod tests;
@@ -48,6 +51,10 @@ fn operation(payer: Hash64, order: Order) -> Result<Hash64, CliError> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Review {
     version: u8,
+    // Omit the extension on old reviews so their immutable journal digests
+    // are preserved. Absence never authorizes a first dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<Hash64>,
     network: String,
     genesis: Hash64,
     rules: String,
@@ -65,6 +72,7 @@ impl Review {
     fn new(params: &Params, payer: Hash64, order: Order, plan: &Plan, parent: Hash64, root: Option<Hash64>, daa: u64) -> Self {
         Self {
             version: 1,
+            endpoint: None,
             network: params.net.to_string(),
             genesis: params.genesis.hash,
             rules: params.consensus_params_id().to_string(),
@@ -82,7 +90,8 @@ impl Review {
     fn restore(&self, params: &Params, id: Hash64) -> Result<(Order, Plan), CliError> {
         let bytes = decode(&self.order_hex, 2048)?;
         let order: Order = borsh::from_slice(bytes.get(8..).ok_or_else(|| error("truncated POSITION order"))?).map_err(error)?;
-        if self.version != 1
+        if !matches!((self.version, self.endpoint), (1, None) | (2, Some(_)))
+            || self.endpoint == Some(Hash64::default())
             || self.network != params.net.to_string()
             || self.genesis != params.genesis.hash
             || self.rules != params.consensus_params_id().to_string()
@@ -168,12 +177,53 @@ fn base(genesis: Hash64, create: bool) -> Result<PathBuf, CliError> {
 fn reservation(base: &Path, point: TransactionOutpoint) -> PathBuf {
     base.join(format!("input-{}-{}.json", point.transaction_id, point.index))
 }
+fn local_reservations(base: &Path, points: impl IntoIterator<Item = TransactionOutpoint>) -> Result<std::collections::HashSet<TransactionOutpoint>, CliError> {
+    let mut held = std::collections::HashSet::new();
+    for point in points {
+        match reservation(base, point).symlink_metadata() {
+            Ok(_) => { held.insert(point); }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(error(e)),
+        }
+    }
+    Ok(held)
+}
+
+/// Local reservations are never classified as reusable Panel float.
+/// A malformed marker is still a hold, including after restart or reorg.
+pub(crate) fn reserved_inputs(
+    genesis: Hash64, points: impl IntoIterator<Item = TransactionOutpoint>,
+) -> Result<std::collections::HashSet<TransactionOutpoint>, CliError> {
+    let root = dirs::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| error("missing POSITION journal home"))?
+        .join(".misaka-position-v1");
+    for path in [root.clone(), root.join(genesis.to_string())] {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(error("invalid POSITION journal directory")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(error(e)),
+        }
+    }
+    local_reservations(&base(genesis, false)?, points)
+}
+
 pub(super) fn preview_inputs(genesis: Hash64, inputs: Vec<Input>) -> Result<Vec<Input>, CliError> {
+    let inputs = unheld(genesis,inputs)?;
     let root = dirs::home_dir().ok_or_else(|| error("missing POSITION journal home"))?.join(".misaka-position-v1");
     if !root.try_exists().map_err(error)? || !root.join(genesis.to_string()).try_exists().map_err(error)? {
         return Ok(inputs);
     }
     available(&base(genesis, false)?, inputs)
+}
+
+fn unheld(genesis: Hash64, inputs: Vec<Input>) -> Result<Vec<Input>, CliError> {
+    let mut available = Vec::new();
+    for input in inputs {
+        if !crate::paid_submission::grant_inventory::held(genesis,input.0)? {
+            available.push(input);
+        }
+    }
+    Ok(available)
 }
 
 fn available(base: &Path, inputs: Vec<Input>) -> Result<Vec<Input>, CliError> {
@@ -237,6 +287,10 @@ fn retain(base: &Path, id: Hash64, review: &Review, params: &Params, key: &Valid
     let Step::Fresh(pending) = journal.begin::<Packet>(STAGE, review, LIMIT)? else {
         return Err(error("POSITION operation already signed"));
     };
+    if review.version == 2 {
+        crate::paid_submission::grant_inventory::client_grant(review.genesis, &directory, STAGE, id, binding,
+            review.inputs.iter().map(|i|i.0), false)?;
+    }
     let tx = plan.sign(params, key, order)?;
     pending.complete(&Packet::new(&tx)?)?;
     let stored = journal.inspect::<Packet>(STAGE, review, LIMIT)?.ok_or_else(|| error("signed POSITION packet missing"))?;
@@ -257,6 +311,8 @@ pub(super) async fn submit(
     parent: Hash64,
     root: Option<Hash64>,
     what: &str,
+    session: &kaspa_wrpc_client::client::ReadSession,
+    epoch: Option<u64>,
 ) -> CliResult {
     let payer = Hash64::from_bytes(key.reward_spk_payload());
     let id = operation(payer, order)?;
@@ -265,23 +321,25 @@ pub(super) async fn submit(
     let outcome = async {
         // Serialize reservations locally, and rely on durable no-clobber writes
         // for ownership after a crash. Never hold a directory lock over RPC.
-        let plan = funding::plan(&node.params, payer, order, available(&base, inputs)?)?;
-        let review = Review::new(&node.params, payer, order, &plan, parent, root, node.virtual_daa);
-        observation::check_before_send(node, &review, order).await?;
+        let plan = funding::plan(&node.params, payer, order, available(&base, unheld(order.genesis, inputs)?)?)?;
+        let mut review = Review::new(&node.params, payer, order, &plan, parent, root, node.virtual_daa);
+        review.version = 2;
+        review.endpoint = Some(dispatch::endpoint(node)?);
+        observation::check_before_send(node, &review, order, parent).await?;
+        dispatch::verify_session(node, &review, session, epoch).await?;
         let tx = {
             let guard = File::open(&base).map_err(error)?;
             guard.try_lock().map_err(|_| error("POSITION journal is busy"))?;
             if directory.symlink_metadata().is_ok() {
                 return Err(error("POSITION reservation exists; do not re-sign"));
             }
-            retain(&base, id, &review, &node.params, key)?
+            let tx = retain(&base, id, &review, &node.params, key)?;
+            let stamp = Stamp::new(id, &review, &tx)?;
+            write_new_json(&directory.join("ready.json"), &stamp)?;
+            tx
         };
         let stamp = Stamp::new(id, &review, &tx)?;
-        observation::check_before_send(node, &review, order).await?;
-        check_inputs(&base, &review)?;
-        write_new_json(&directory.join("dispatch.json"), &stamp)?;
-        crate::palw_model::send_move(node, &tx).await?;
-        write_new_json(&directory.join("ack.json"), &stamp)?;
+        dispatch::first(node, &review, order, &stamp, &tx, session, epoch, parent, root).await?;
         match ctx.output {
             crate::OutputFormat::Json => println!(
                 "{}",
@@ -345,44 +403,101 @@ pub(super) fn list(ctx: &Ctx, after: Option<Hash64>) -> CliResult {
 }
 
 pub(super) async fn receipt(ctx: &Ctx, id: Hash64, remember: bool) -> CliResult {
-    let node = crate::wallet::connect(ctx).await?;
-    let base = base(node.params.genesis.hash, false)?;
-    let directory = base.join(id.to_string());
+    for attempt in 0..2 {
+        let node = crate::wallet::connect(ctx).await?;
+        let session = node.client.read_session();
+        let result = read_receipt(&node, id, remember).await;
+        let current = node.client.same_read_session(&session);
+        let _ = node.client.disconnect().await;
+        if !current {
+            // Re-open the configured endpoint (including genesis and import
+            // checks) and the retained journal before re-reading any page.
+            if attempt == 0 { continue; }
+            return Err(error("POSITION receipt disconnected. Reconnect and repeat the review without re-signing."));
+        }
+        let (cursor, result, next, selected) = result?;
+        return deliver_receipt(cursor, result, next, selected);
+    }
+    unreachable!()
+}
+
+type Receipt = (Option<comparison::Comparison>, Value,
+    Option<comparison::Update>, Option<Acceptance>);
+
+fn submission_stage(directory: &Path, stamp: &Stamp) -> Result<&'static str, CliError> {
+    let dispatch = read::<Stamp>(&directory.join("dispatch.json"), 4096)?;
+    let ack = read::<Stamp>(&directory.join("ack.json"), 4096)?;
+    let ready = read::<Stamp>(&directory.join("ready.json"), 4096)?;
+    if ready.as_ref().is_some_and(|s| s != stamp) {
+        return Err(error("inconsistent POSITION first dispatch record"));
+    }
+    match (dispatch.as_ref(), ack.as_ref()) {
+        (Some(d), Some(a)) if d == stamp && a == stamp => Ok("rpc-acknowledged"),
+        (Some(d), None) if d == stamp => Ok("dispatch-outcome-unknown"),
+        (None, None) if ready.is_some() => Ok("signed-not-dispatched"),
+        (None, None) => Ok("signed-no-dispatch-evidence"),
+        _ => Err(error("inconsistent POSITION submission evidence")),
+    }
+}
+
+fn load(base: &Path, directory: &Path, params: &Params, id: Hash64) -> Result<(Review, Order, Transaction, Stamp), CliError> {
     if !directory.symlink_metadata().map_err(error)?.is_dir() {
         return Err(error("invalid POSITION receipt directory"));
     }
     let review: Review = read(&directory.join("review.json"), MAX_REQUEST)?.ok_or_else(|| error("missing POSITION review"))?;
-    let (order, plan) = review.restore(&node.params, id)?;
-    let journal = Journal::resume(&directory, digest(&review)?)?;
-    check_inputs(&base, &review)?;
+    let (order, plan) = review.restore(params, id)?;
+    let journal = Journal::resume(directory, digest(&review)?)?;
+    check_inputs(base, &review)?;
     let packet: Packet =
         journal.inspect(STAGE, &review, LIMIT)?.ok_or_else(|| error("POSITION packet unavailable; preserve the reservation"))?;
     let tx = packet.transaction(&plan)?;
     let stamp = Stamp::new(id, &review, &tx)?;
-    let dispatch = read::<Stamp>(&directory.join("dispatch.json"), 4096)?;
-    let ack = read::<Stamp>(&directory.join("ack.json"), 4096)?;
-    let stage = match (dispatch, ack) {
-        (Some(d), Some(a)) if d == stamp && a == stamp => "rpc-acknowledged",
-        (Some(d), None) if d == stamp => "dispatch-outcome-unknown",
-        (None, None) => "signed-no-dispatch-evidence",
-        _ => return Err(error("inconsistent POSITION submission evidence")),
-    };
-    if remember && !matches!(order.side, Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }) {
-        return Err(error("settlement comparisons require a limit, cancellation or replacement operation"));
+    Ok((review, order, tx, stamp))
+}
+
+async fn read_receipt(node: &NodeView, id: Hash64, remember: bool) -> Result<Receipt, CliError> {
+    let base = base(node.params.genesis.hash, false)?;
+    let directory = base.join(id.to_string());
+    let (review, order, tx, stamp) = load(&base, &directory, &node.params, id)?;
+    let stage = submission_stage(&directory, &stamp)?;
+    let attempt = dispatch::attempt(&directory, &review, &stamp)?;
+    if (stage == "signed-not-dispatched" && review.version != 2)
+        || (attempt.is_some() && !matches!(stage, "dispatch-outcome-unknown" | "rpc-acknowledged"))
+        || (review.version == 2 && stage == "rpc-acknowledged" && attempt.is_none())
+    {
+        return Err(error("POSITION packet lost its dispatch evidence. Preserve the packet and reservations."));
     }
-    let cursor = remember.then(|| comparison::Comparison::open(&directory, &node, &stamp)).transpose()?;
+    if remember && matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::ClaimLegacy) {
+        return Err(error("settlement comparisons require a nonce-bearing POSITION action"));
+    }
+    let cursor = remember.then(|| comparison::Comparison::open(&directory, node, &stamp)).transpose()?;
     let original = review.root.map(|root| (review.parent, root));
     let previous = cursor.as_ref().map_or(original, |record| record.previous(original));
     let saved = cursor.as_ref().and_then(comparison::Comparison::checkpoint);
     let prior = cursor.as_ref().and_then(comparison::Comparison::previous_acceptance);
-    let result = observation::observe(&node, &review, order, &stamp, stage, &tx, previous, saved.as_ref(), prior).await;
-    let _ = node.client.disconnect().await;
-    let (mut result, next, selected) = result?;
-    if let Some(cursor) = cursor {
+    let (mut result, next, selected) = observation::observe(node, &review, order, &stamp, stage, &tx, previous, saved.as_ref(), prior).await?;
+    // A long history walk can span the original submitter's dispatch or
+    // acknowledgement. Never pair newer ledger data with a stale stage.
+    check_inputs(&base, &review)?;
+    if submission_stage(&directory, &stamp)? != stage || dispatch::attempt(&directory, &review, &stamp)? != attempt {
+        return Err(error("POSITION submission changed during review. Repeat the read without sending."));
+    }
+    result["transportAttempt"] = json!(attempt);
+    result["originalEndpointMatches"] = json!(review.endpoint.map(|e| dispatch::endpoint(node).map(|now| e == now)).transpose()?);
+    if cursor.is_some() {
         result["comparisonCheckpoint"] = json!({
             "previous":previous, "next":next.map(|p| p.anchor()), "retainedPrevious":next.is_none(),
             "previousSnapshotSaved":saved.is_some(), "previousSnapshotMatched":saved.is_some() && next.is_some(),
         });
+    }
+    Ok((cursor, result, next, selected))
+}
+
+fn deliver_receipt(
+    cursor: Option<comparison::Comparison>, result: Value,
+    next: Option<comparison::Update>, selected: Option<Acceptance>,
+) -> CliResult {
+    if let Some(cursor) = cursor {
         // Do not advance past a removed fill if the consumer never receives
         // its comparison. A failed publication can be read again.
         use std::io::Write;

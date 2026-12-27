@@ -318,9 +318,23 @@ fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &
     {
         return Err(invalid("managed GC plan no longer matches its sealed authority"));
     }
+    // A crash may leave only one plan. Never bless that plan as the
+    // second copy unless it still covers both volumes and the sealed data.
+    let mut devices = std::collections::BTreeSet::new();
+    for volume in &p.volumes {
+        if !devices.insert(volume.device) || fs::metadata(location(a, volume.location))?.dev() != volume.device {
+            return Err(invalid("managed GC volume changed since marking"));
+        }
+    }
+    for dir in [&a.dir, &a.cold] {
+        if !devices.contains(&fs::metadata(dir)?.dev()) {
+            return Err(invalid("managed GC plan omitted a volume"));
+        }
+    }
     let mut names = std::collections::BTreeSet::new();
     for copy in &p.copies {
-        if !names.insert((matches!(copy.location, Location::Hot), copy.entry.name.clone()))
+        if fs::metadata(location(a, copy.location))?.dev() != copy.device
+            || !names.insert((matches!(copy.location, Location::Hot), copy.entry.name.clone()))
             || !inv.entries.iter().any(|e| {
                 e == &copy.entry
                     || (copy.location == Location::Hot
@@ -331,6 +345,26 @@ fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &
             })
         {
             return Err(invalid("GC plan contains an unpinned filename"));
+        }
+    }
+    for e in &inv.entries {
+        if !names.contains(&(false, e.name.clone())) {
+            return Err(invalid("managed GC plan omitted a sealed cold copy"));
+        }
+    }
+    // Reject even a previously absent role that appeared after sealing.
+    // Such an owner needs reconciliation, never an old release permit.
+    let roles = super::names(a.claim);
+    for (hot, dir) in [(true, &a.dir), (false, &a.cold)] {
+        let aliases = inv.entries.iter().filter_map(|e| e.duty_journal.as_ref()).filter(|_| hot);
+        for name in roles.iter().chain(aliases) {
+            if !names.contains(&(hot, name.clone())) {
+                match fs::symlink_metadata(dir.join(name)) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+                    Err(err) => return Err(err),
+                    Ok(_) => return Err(invalid("unmarked archive copy requires reconciliation")),
+                }
+            }
         }
     }
     Ok(())
@@ -377,8 +411,23 @@ pub(super) fn run_checked(
     for dir in [&a.dir, &a.cold] {
         persist(dir, &payload_retirement::filename(a.claim), &retirement)?;
     }
-    if let Some(done) = read_json::<GcReceipt>(&a.dir.join(done_marker(a)))? {
-        if done.claim != a.claim
+    let mut unique = BTreeMap::new();
+    for c in &plan.copies {
+        if unique.insert((c.device, c.inode), c.allocated_bytes).is_some_and(|old| old != c.allocated_bytes) {
+            return Err(invalid("inconsistent allocation of a shared GC copy"));
+        }
+    }
+    let allocated_bytes_before =
+        unique.values().try_fold(0u64, |n, b| n.checked_add(*b)).ok_or_else(|| invalid("GC byte count overflow"))?;
+    // Either copy may have reached disk before power loss. A pending copy
+    // is superseded only by a matching, independently consistent receipt.
+    let hot_done = read_json::<GcReceipt>(&a.dir.join(done_marker(a)))?;
+    let cold_done = read_json::<GcReceipt>(&a.cold.join(done_marker(a)))?;
+    for done in hot_done.iter().chain(cold_done.iter()) {
+        if done.version != 1
+            || done.removed_paths != plan.copies.len()
+            || done.allocated_bytes_before != allocated_bytes_before
+            || done.claim != a.claim
             || done.genesis != a.genesis
             || done.release_id != plan.release_id
             || done.rollback_floor != plan.rollback_floor
@@ -386,21 +435,42 @@ pub(super) fn run_checked(
         {
             return Err(invalid("conflicting completed GC receipt"));
         }
-        if done.physical_gc_done {
-            for c in &plan.copies {
-                match regular(&location(a, c.location).join(&c.entry.name)) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    _ => return Err(invalid("retired payload reappeared after completed GC")),
-                }
-            }
-            recheck()?;
-            save_observation(&a.cold, &done_marker(a), &done)?;
-            return Ok(done);
+        if done.physical_gc_done
+            && (done.volumes.len() != plan.volumes.len()
+                || done.volumes.iter().zip(&plan.volumes).any(|(v, expected)| {
+                    let payload = unique.iter().filter(|((dev, _), _)| *dev == expected.device).map(|(_, b)| *b).sum::<u64>();
+                    v.payload_allocated_bytes != payload
+                        || v.observed_free_bytes_increase != v.available_after.saturating_sub(v.available_before)
+                        || v.device != expected.device
+                        || v.available_before != expected.available_before
+                        || !v.physical_gc_done
+                        || !capacity_observed(
+                            v.payload_allocated_bytes,
+                            v.retained_gc_journal_bytes,
+                            v.available_before,
+                            v.available_after,
+                        )
+                }))
+        {
+            return Err(invalid("inconsistent completed GC capacity observation"));
         }
     }
-    let mut unique = BTreeMap::new();
-    for c in &plan.copies {
-        unique.insert((c.device, c.inode), c.allocated_bytes);
+    if let Some(done) = hot_done.iter().chain(cold_done.iter()).find(|r| r.physical_gc_done) {
+        for c in &plan.copies {
+            match regular(&location(a, c.location).join(&c.entry.name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                _ => return Err(invalid("retired payload reappeared after completed GC")),
+            }
+        }
+        recheck()?;
+        validate_plan(a, &plan, &proof, &raw, &inv)?;
+        if !hot_done.as_ref().is_some_and(|r| r.physical_gc_done) {
+            save_observation(&a.dir, &done_marker(a), done)?;
+        }
+        if !cold_done.as_ref().is_some_and(|r| r.physical_gc_done) {
+            save_observation(&a.cold, &done_marker(a), done)?;
+        }
+        return Ok((*done).clone());
     }
     let mut remaining = BTreeMap::<(u64, u64), u64>::new();
     for c in &plan.copies {
@@ -436,6 +506,7 @@ pub(super) fn run_checked(
                 }
                 check(&path, &c.entry)?;
                 recheck()?;
+                validate_plan(a, &plan, &proof, &raw, &inv)?;
                 let links = remaining.get_mut(&(c.device, c.inode)).ok_or_else(|| invalid("unmarked managed GC copy"))?;
                 let current = regular(&path)?.metadata()?;
                 if (current.dev(), current.ino()) != (c.device, c.inode)
@@ -462,8 +533,7 @@ pub(super) fn run_checked(
         return Err(invalid("managed GC copy disappeared during deletion"));
     }
     let proof = recheck()?;
-    let allocated_bytes_before =
-        unique.values().try_fold(0u64, |n, b| n.checked_add(*b)).ok_or_else(|| invalid("GC byte count overflow"))?;
+    validate_plan(a, &plan, &proof, &raw, &inv)?;
     let completed_wall_ms =
         u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_millis())
             .map_err(|_| invalid("wall clock overflow"))?;
@@ -475,7 +545,7 @@ pub(super) fn run_checked(
         rollback_floor: plan.rollback_floor,
         selected_state_root: proof.selected_state_root,
         finalized_state_root: proof.finalized_state_root,
-        inventory_digest: plan.inventory_digest,
+        inventory_digest: plan.inventory_digest.clone(),
         removed_paths: plan.copies.len(),
         allocated_bytes_before,
         observed_free_bytes_increase: 0,
@@ -513,6 +583,7 @@ pub(super) fn run_checked(
         });
     }
     recheck()?;
+    validate_plan(a, &plan, &proof, &raw, &inv)?;
     receipt.physical_gc_done = receipt.volumes.iter().all(|v| v.physical_gc_done);
     save_observation(&a.dir, &done_marker(a), &receipt)?;
     save_observation(&a.cold, &done_marker(a), &receipt)?;
@@ -694,12 +765,45 @@ mod tests {
         assert!(a.restore(None).is_err(), "a prepared GC already fences restore");
         let done = run(&a, proof.clone()).unwrap();
         fs::remove_file(a.cold.join(done_marker(&a))).unwrap();
-        assert_eq!(run(&a, proof).unwrap().release_id, done.release_id);
+        assert_eq!(run(&a, proof.clone()).unwrap().release_id, done.release_id);
         assert!(a.cold.join(done_marker(&a)).exists());
+        fs::remove_file(a.dir.join(done_marker(&a))).unwrap();
+        assert_eq!(run(&a, proof).unwrap().release_id, done.release_id);
+        assert!(a.dir.join(done_marker(&a)).exists());
         for copy in &plan.copies {
             assert!(!location(&a, copy.location).join(&copy.entry.name).exists());
         }
     }
+    #[test]
+    fn partial_plan_cannot_drop_a_cold_copy_on_restart() {
+        let (_dirs, a, proof) = fixture();
+        let raw = inventory_bytes(&a.inventory_at(&a.dir).unwrap()).unwrap();
+        let inv = a.decode(&raw).unwrap();
+        let mut plan = prepare(&a, &proof, &raw, &inv).unwrap();
+        plan.copies.retain(|c| c.location == Location::Hot);
+        persist(&a.dir, &marker(&a), &plan).unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(!a.cold.join(marker(&a)).exists());
+        for name in names(a.claim) {
+            assert!(a.dir.join(&name).exists() && a.cold.join(name).exists());
+        }
+    }
+
+    #[test]
+    fn recreated_unmarked_hot_extent_prevents_cold_collection() {
+        let (_dirs, a, proof) = fixture();
+        let raw = inventory_bytes(&a.inventory_at(&a.dir).unwrap()).unwrap();
+        let inv = a.decode(&raw).unwrap();
+        let original = &names(a.claim)[1];
+        fs::remove_file(a.dir.join(original)).unwrap();
+        let plan = prepare(&a, &proof, &raw, &inv).unwrap();
+        persist(&a.dir, &marker(&a), &plan).unwrap();
+        fs::copy(a.cold.join(original), a.dir.join(original)).unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(a.cold.join(original).exists());
+        assert!(a.dir.join(original).exists());
+    }
+
     #[test]
     fn shared_owner_created_after_marking_is_detected_on_restart() {
         let (_dirs, a, proof) = fixture();

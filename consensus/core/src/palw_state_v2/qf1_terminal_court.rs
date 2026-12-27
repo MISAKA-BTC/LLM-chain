@@ -2609,9 +2609,9 @@ impl PalwChainStateV2 {
         let Some((len, _)) = self.source_body_metadata(hash)? else { return Ok(None) };
         let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
         let ticket = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(len)
-            .map_err(|why| std::io::Error::new(std::io::ErrorKind::WouldBlock,why.to_string()))?;
+            .map_err(|why| std::io::Error::new(std::io::ErrorKind::WouldBlock,why))?;
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(usize::try_from(len).map_err(|_| invalid())?).map_err(std::io::Error::other)?;
+        bytes.try_reserve_exact(usize::try_from(len).map_err(|_| invalid())?).map_err(|e| std::io::Error::new(std::io::ErrorKind::OutOfMemory, e))?;
         let mut remaining = len;
         for i in 0..len.div_ceil(SOURCE_PART_BYTES as u64) {
             let part = route.aux.get(&(TABLE, source_part_key(hash, i))).ok_or_else(invalid)?;

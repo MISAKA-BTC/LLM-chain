@@ -21,11 +21,19 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
     let payments = index(review["verifiedPayments"].as_array().map(Vec::as_slice).unwrap_or_default(), "incomeId")?;
 
     for job in jobs {
+        if !job.is_object() { return Err(error("invalid series Job observation")); }
         job["milestones"] = Value::Null;
         let Some(claim) = job["claim"].as_str() else { continue };
         let reward = rewards.remove(claim).ok_or_else(|| error("series Claim has no reward observation"))?;
         if job["status"] != reward["status"] {
             return Err(error("series Job and reward status disagree"));
+        }
+        let duty = &job["reviewDuty"];
+        if !duty.is_null() && (duty["claim"] != claim || duty["originalBlock"].is_null()
+            || duty["originalBlock"] != job["originalBlock"] || duty["work"] != reward["gc2Execution"]["workKey"]
+            || duty["finalBlock"] != reward["gc2Execution"]["minimalApproval"]["finalBlock"])
+        {
+            return Err(error("duty differs from the selected Original, work or Final"));
         }
         let economics = &reward["selectedEconomics"];
         let custody = &economics["deferredCustody"];
@@ -59,13 +67,14 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
         // Keep the award cut and the descendant service cut separate. Use
         // receipt identifiers instead of duplicating amounts across shares.
         let milestones = json!({
-            "finalMarker":job["finalMarker"], "finalDaa":job["finalDaa"], "awardBlock":reward["awardBlock"],
+            "duty":duty,"finalMarker":job["finalMarker"], "finalDaa":job["finalDaa"], "awardBlock":reward["awardBlock"],
             "custodyPhase":custody["phase"], "rewardStatus":reward["gc2Reward"]["status"],
             "maturityBlock":maturity["maturityBlock"], "maturityDaa":maturity["maturityDaa"],
             "quoteDeadlineDaa":economics["quoteDeadlineDaa"], "liabilityUntilDaa":economics["liabilityUntilDaa"],
             "resumeCondition":reward["resumeCondition"],
             "service":{
-                "selectedBlock":review["selectedBlock"], "recipient":review["recipient"], "status":share["status"],
+                "importEpoch":review["importEpoch"],"virtualGeneration":review["virtualGeneration"],
+                "nativePostStateRoot":review["nativePostStateRoot"],"selectedBlock":review["selectedBlock"], "recipient":review["recipient"], "status":share["status"],
                 "incomeId":share["incomeId"], "paymentAcceptingBlock":payment["paymentAcceptingBlock"],
                 "sourceLive":payment["sourceLive"], "reinvestmentTxid":spend["transactionId"],
                 "successorOffer":spend["offer"], "successorJob":spend["job"],
@@ -73,6 +82,7 @@ pub(super) fn attach(jobs: &mut [Value], rewards: &[Value], service: Option<&Val
                 "resumeCondition":service.map(|s| &s["resumeCondition"])
             }
         });
+        job.as_object_mut().ok_or_else(|| error("invalid series Job row"))?.remove("reviewDuty");
         job["milestones"] = milestones;
     }
     if !rewards.is_empty() || !shares.is_empty() {
@@ -137,4 +147,21 @@ mod tests {
         assert!(jobs[0]["milestones"]["maturityDaa"].is_null());
         assert!(attach(&mut jobs, &[row.clone(), row], None).is_err());
     }
+    #[test]
+    fn duties_bind_one_original_and_do_not_survive_a_missing_publication() {
+        let duty = json!({"claim":"a","work":"work","originalBlock":"source","finalBlock":null,
+            "originalDeadlineDaa":"18446744073709551615","waitReason":"review-approval"});
+        let mut job = json!({"claim":"a","originalBlock":"source","status":"awaitingAward","reviewDuty":duty});
+        let reward = json!({"claim":"a","status":"awaitingAward","gc2Execution":{"workKey":"work"}});
+        for key in ["claim","work","originalBlock","finalBlock"] {
+            let mut mixed = job.clone();
+            mixed["reviewDuty"][key] = json!("other");
+            assert!(attach(std::slice::from_mut(&mut mixed),std::slice::from_ref(&reward),None).is_err());
+        }
+        attach(std::slice::from_mut(&mut job),std::slice::from_ref(&reward),None).unwrap();
+        assert_eq!(job["milestones"]["duty"],duty);
+        attach(std::slice::from_mut(&mut job),&[reward],None).unwrap();
+        assert!(job["milestones"]["duty"].is_null());
+    }
+
 }

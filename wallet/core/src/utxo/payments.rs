@@ -1,6 +1,11 @@
 //! Wallet payment recovery (RFC-0019). A successful RPC reply is not
 //! acceptance. Neither a vanished input nor a returned input proves the
 //! identity of its spender. Never resubmit an ambiguous payment here.
+mod acceptance;
+mod recovery;
+mod resume;
+mod signing;
+pub(crate) use signing::SigningIntent;
 mod store;
 
 use crate::{error::Error, result::Result, rpc::DynRpcApi, utxo::UtxoProcessor};
@@ -16,6 +21,51 @@ use std::{collections::HashSet, sync::Arc};
 const MAX_ROWS: usize = 2048;
 const MAX_PAGES: usize = 32;
 
+/// Same URL and tip do not identify a durable publication. Keep this small
+/// enough to retain on an in-memory pending transaction after signing.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Publication {
+    pub(super) genesis: TransactionId,
+    pub(super) params: kaspa_consensus_core::Hash,
+    pub(super) schedule: kaspa_consensus_core::Hash,
+    epoch: u64,
+    salt: String,
+}
+
+impl Publication {
+    fn checked(status: kaspa_rpc_core::GetPalwNodeStatusResponse) -> Result<Self> {
+        let error = || Error::PaymentHistoryUnavailable("paymentPublicationUnavailable");
+        if !status.import_session_available || !status.pruning_import_stable || !status.import_session_point.is_empty()
+            || !matches!(status.import_session_phase.as_str(), "idle" | "legacy-stable")
+        {
+            return Err(error());
+        }
+        let view = Self {
+            genesis: status.genesis_hash.parse().map_err(|_| error())?,
+            params: status.consensus_params_id.parse().map_err(|_| error())?,
+            schedule: status.consensus_schedule_id.parse().map_err(|_| error())?,
+            epoch: status.import_session_epoch,
+            salt: status.drill_salt_id,
+        };
+        if view.genesis == TransactionId::default() || view.params == kaspa_consensus_core::Hash::default()
+            || view.schedule == kaspa_consensus_core::Hash::default() {
+            return Err(error());
+        }
+        Ok(view)
+    }
+
+    pub(crate) async fn read(rpc: &DynRpcApi) -> Result<Self> {
+        Self::checked(rpc.get_palw_node_status().await.map_err(|_| Error::PaymentHistoryUnavailable("paymentPublicationUnavailable"))?)
+    }
+
+    pub(crate) async fn recheck(&self, rpc: &DynRpcApi) -> Result<()> {
+        if *self != Self::read(rpc).await? {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn session_guard(rpc: &Arc<DynRpcApi>) -> impl Fn() -> Result<()> + use<> {
     let client = rpc.clone().downcast_arc::<KaspaRpcClient>().ok();
     let session = client.map(|client| {
@@ -30,11 +80,78 @@ pub(crate) fn session_guard(rpc: &Arc<DynRpcApi>) -> impl Fn() -> Result<()> + u
     }
 }
 
+/// Wallet display reads share the wRPC client's latest-request clock. A
+/// cancelled newer request never revives an older observation of that key.
+pub(super) fn observation_guard(rpc: &Arc<DynRpcApi>, key: &str) -> Result<impl Fn() -> Result<()> + use<>> {
+    let session = match rpc.clone().downcast_arc::<KaspaRpcClient>() {
+        Ok(client) => {
+            let clock = client.begin_observation(key).ok_or_else(|| Error::custom("wallet observation limit reached"))?;
+            Some((client, clock))
+        }
+        Err(_) => None,
+    };
+    Ok(move || {
+        if session.as_ref().is_some_and(|(client, clock)| !client.same_read_session(clock)) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        Ok(())
+    })
+}
+
 #[derive(BorshSerialize, BorshDeserialize, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Signed,
     DispatchUnknown,
     RpcReceived,
+    // Append-only Borsh tags. Legacy readers must fail closed on this phase.
+    Signing { fee: u64 },
+    SigningBound { fee: u64, genesis: TransactionId, sources: [u8; 32] },
+    // Never eligible for unsent(), finish(), claim() or first dispatch.
+    Recovered { fee: u64, genesis: Option<TransactionId>, sources: [u8; 32], backup: [u8; 32] },
+    // Keep the original genesis through sealing, dispatch and RPC acknowledgment.
+    // Older signed records have no such pin and retain their historical tags.
+    SignedBound(TransactionId),
+    DispatchBound(TransactionId),
+    RpcReceivedBound(TransactionId),
+}
+
+impl Phase {
+    fn is_signed(self) -> bool {
+        matches!(self, Self::Signed | Self::SignedBound(_))
+    }
+
+    fn claim_dispatch(self) -> Result<Self> {
+        match self {
+            Self::Signed => Ok(Self::DispatchUnknown),
+            Self::SignedBound(genesis) => Ok(Self::DispatchBound(genesis)),
+            _ => Err(Error::StaleUtxoObservation),
+        }
+    }
+
+    // A recovered original must never acquire either of these transitions.
+    fn after_dispatch(self, acknowledged: bool) -> Result<Self> {
+        match self {
+            Self::DispatchUnknown => Ok(if acknowledged { Self::RpcReceived } else { Self::Signed }),
+            Self::DispatchBound(genesis) => Ok(if acknowledged { Self::RpcReceivedBound(genesis) } else { Self::SignedBound(genesis) }),
+            _ => Err(Error::StaleUtxoObservation),
+        }
+    }
+
+    fn signing_fee(self) -> Option<u64> {
+        match self {
+            Self::Signing { fee } | Self::SigningBound { fee, .. } => Some(fee),
+            _ => None,
+        }
+    }
+
+    fn genesis(self) -> Option<TransactionId> {
+        match self {
+            Self::SigningBound { genesis, .. } | Self::SignedBound(genesis)
+            | Self::DispatchBound(genesis) | Self::RpcReceivedBound(genesis) => Some(genesis),
+            Self::Recovered { genesis, .. } => genesis,
+            _ => None,
+        }
+    }
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -57,7 +174,14 @@ pub(super) struct State {
 
 impl State {
     fn empty(network: NetworkId) -> Self {
-        Self { version: 1, network: network.to_string(), revision: 0, cursor: None, rows: Vec::new() }
+        Self { version: 2, network: network.to_string(), revision: 0, cursor: None, rows: Vec::new() }
+    }
+
+    fn check_genesis(&self, genesis: TransactionId) -> Result<()> {
+        if self.rows.iter().any(|row| row.phase.genesis().is_some_and(|expected| expected != genesis)) {
+            return Err(Error::PaymentHistoryUnavailable("paymentGenesisMismatch"));
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<()> {
@@ -72,6 +196,11 @@ impl State {
             if row.anchor == TransactionId::default()
                 || tx.inputs.is_empty()
                 || !tx.id_is_current()
+                || row.phase.genesis() == Some(TransactionId::default())
+                || (row.phase.signing_fee().is_some() && (row.selected.is_some() || row.revoked.is_some()
+                    || tx.inputs.iter().any(|i| !i.signature_script.is_empty())))
+                || (matches!(row.phase, Phase::Recovered { .. } | Phase::SignedBound(_) | Phase::DispatchBound(_) | Phase::RpcReceivedBound(_))
+                    && tx.inputs.iter().any(|i| i.signature_script.is_empty()))
                 || !ids.insert(tx.id())
                 || tx.inputs.iter().any(|input| !points.insert(input.previous_outpoint))
             {
@@ -85,14 +214,21 @@ impl State {
         self.rows.iter().flat_map(|row| row.original.inputs.iter().map(|input| input.previous_outpoint))
     }
 
-    pub(super) fn acceptance(&self, id: TransactionId) -> Option<Option<u64>> {
-        self.rows.iter().find(|row| row.original.id() == id).map(|row| row.selected.map(|(_, daa)| daa))
+    pub(super) fn acceptance(&self, id: TransactionId) -> Option<Option<(TransactionId, u64)>> {
+        self.rows.iter().find(|row| row.original.id() == id).map(|row| row.selected)
     }
 
     fn add(&mut self, tx: Transaction, anchor: TransactionId) -> Result<()> {
         self.cursor.get_or_insert(anchor);
         self.rows.push(Payment { original: tx, anchor, phase: Phase::Signed, selected: None, revoked: None });
-        self.validate()
+        if let Err(error) = self.validate() {
+            self.rows.pop();
+            if self.rows.is_empty() {
+                self.cursor = None;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn apply(
@@ -154,16 +290,37 @@ pub(crate) async fn held(network: NetworkId) -> Result<HashSet<TransactionOutpoi
 
 /// Reserve all inputs atomically across contexts, explicit sweeps and
 /// concurrent clients. Before network I/O commit the ambiguous state too.
-pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRpcApi>) -> Result<()> {
+pub(crate) async fn prepare(network: NetworkId, tx: Transaction, rpc: &Arc<DynRpcApi>) -> Result<Publication> {
+    if tx.inputs.iter().any(|input| input.signature_script.is_empty()) {
+        return Err(Error::custom("missing payment signature"));
+    }
+    let publication = Publication::read(rpc.as_ref()).await?;
     let locks = read_payment_locks(rpc.as_ref()).await?;
+    publication.recheck(rpc.as_ref()).await?;
     if locks.network_id != network {
         return Err(Error::StaleUtxoObservation);
     }
     locks.check(tx.inputs.iter().map(|input| input.previous_outpoint))?;
     let mut state = store::load(network).await?;
+    state.check_genesis(publication.genesis)?;
     state.add(tx, locks.sink)?;
+    state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::SignedBound(publication.genesis);
     store::save(network, &mut state).await?;
-    state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?.phase = Phase::DispatchUnknown;
+    let row = state.rows.last_mut().ok_or(Error::StaleUtxoObservation)?;
+    row.phase = row.phase.claim_dispatch()?;
+    store::save(network, &mut state).await?;
+    Ok(publication)
+}
+
+/// Only reachable before the submit RPC has ever been invoked. A conflict
+/// with another writer leaves DispatchUnknown intact until reconciliation.
+pub(crate) async fn unsent(network: NetworkId, id: TransactionId) -> Result<()> {
+    let mut state = store::load(network).await?;
+    let row = state.rows.iter_mut().find(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
+    if row.selected.is_some() || row.revoked.is_some() {
+        return Err(Error::StaleUtxoObservation);
+    }
+    row.phase = row.phase.after_dispatch(false)?;
     store::save(network, &mut state).await
 }
 
@@ -171,9 +328,7 @@ pub(crate) async fn finish(network: NetworkId, id: TransactionId, release: bool)
     let mut state = store::load(network).await?;
     let pos = state.rows.iter().position(|row| row.original.id() == id).ok_or(Error::StaleUtxoObservation)?;
     let row = &mut state.rows[pos];
-    if row.phase != Phase::DispatchUnknown {
-        return Err(Error::StaleUtxoObservation);
-    }
+    let received = row.phase.after_dispatch(true)?;
     if release {
         if row.selected.is_some() || row.revoked.is_some() {
             return Err(Error::StaleUtxoObservation);
@@ -183,7 +338,7 @@ pub(crate) async fn finish(network: NetworkId, id: TransactionId, release: bool)
             state.cursor = None;
         }
     } else {
-        row.phase = Phase::RpcReceived;
+        row.phase = received;
     }
     store::save(network, &mut state).await
 }
@@ -197,6 +352,8 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     let Some(cursor) = state.cursor else {
         return Ok(state);
     };
+    let publication = Publication::read(rpc.as_ref()).await?;
+    state.check_genesis(publication.genesis)?;
     let info = rpc.get_server_info().await?;
     let tip = rpc.get_sink().await?.sink;
     let daa = info.virtual_daa_score;
@@ -221,13 +378,20 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
         if from == tip {
             break;
         }
-        let page = rpc.get_virtual_chain_from_block(from, true, None).await?;
-        state.apply(page, daa, tip, &mut seen)?;
+        let page = rpc
+            .get_virtual_chain_from_block(from, true, Some(0))
+            .await
+            .map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMissing"))?;
+        state.verify_page(rpc.as_ref(), from, tip, &page).await?;
+        current()?;
+        state.apply(page, daa, tip, &mut seen).map_err(|_| Error::PaymentHistoryUnavailable("selectedPageMismatch"))?;
     }
-    if state.cursor != Some(tip) {
-        return Err(Error::custom("payment recovery needs more selected history"));
+    let complete = state.cursor == Some(tip);
+    let upgrade = complete && state.version == 1;
+    if upgrade {
+        state.upgrade_selected(rpc.as_ref()).await?;
     }
-    if cursor != tip && state.rows.iter().any(|row| row.selected.is_some()) {
+    if complete && cursor != tip && state.rows.iter().any(|row| row.selected.is_some()) {
         // A local maturity timeout is not a finality boundary. Compact only
         // after the selected pruning point has passed the *observation* DAA.
         if let Ok(dag) = rpc.get_block_dag_info().await
@@ -237,6 +401,8 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
             && dag.pruning_point_hash != TransactionId::default()
             && let Ok(point) = rpc.get_block(dag.pruning_point_hash, false).await
             && point.header.hash == dag.pruning_point_hash
+            && kaspa_consensus_core::header::Header::try_from(&point.header).is_ok_and(|h| h.hash == dag.pruning_point_hash)
+            && point.verbose_data.as_ref().is_some_and(|v| v.is_chain_block && v.hash == dag.pruning_point_hash)
             && point.header.daa_score <= daa
         {
             state.rows.retain(|row| !row.selected.is_some_and(|(_, observed)| observed < point.header.daa_score));
@@ -249,11 +415,19 @@ pub(super) async fn reconcile(processor: &UtxoProcessor) -> Result<State> {
     if after.network_id != network || !after.is_synced || after.virtual_daa_score != daa || rpc.get_sink().await?.sink != tip {
         return Err(Error::StaleUtxoObservation);
     }
+    publication.recheck(rpc.as_ref()).await?;
     current()?;
-    if cursor != tip {
+    if cursor != tip || upgrade {
         store::save(network, &mut state).await?;
+    } else if store::load(network).await?.revision != state.revision {
+        return Err(Error::StaleUtxoObservation);
     }
     current()?;
+    if !complete {
+        // Store progress across bounded scans without publishing partial
+        // acceptance results or releasing a single reservation.
+        return Err(Error::PaymentHistoryUnavailable("selectedScanIncomplete"));
+    }
     Ok(state)
 }
 
@@ -261,24 +435,31 @@ impl UtxoProcessor {
     /// Read a local payment only by its exact ID. Never expose the signed
     /// payload in status output or infer settlement from selected acceptance.
     pub async fn payment_status(&self, id: TransactionId) -> Result<String> {
-        let state = reconcile(self).await?;
-        let row = state
-            .rows
-            .iter()
-            .find(|row| row.original.id() == id)
-            .ok_or_else(|| Error::custom("payment not tracked or beyond pruning point"))?;
-        let phase = match row.phase {
-            Phase::Signed => "signed",
-            Phase::DispatchUnknown => "dispatchUnknown",
-            Phase::RpcReceived => "rpcReceived",
+        let generation = self.utxo_observation_generation();
+        let network = self.network_id()?;
+        let rpc = self.try_rpc_api().ok_or(Error::NotConnected)?;
+        let session = observation_guard(&rpc, &format!("wallet/payment/{id}"))?;
+        let (state, reason) = match reconcile(self).await {
+            Ok(state) => (state, None),
+            Err(Error::PaymentHistoryUnavailable(reason)) => (store::load(network).await?, Some(reason)),
+            Err(error) => return Err(error),
         };
-        Ok(serde_json::json!({
-            "network":state.network,"transactionId":id,"originalSink":row.anchor,"observedSink":state.cursor,
-            "dispatch":phase,"selectedBlock":row.selected.map(|(block,_)|block),
-            "observedDaa":row.selected.map(|(_,daa)|daa.to_string()),"revokedBlock":row.revoked,
-            "inputsHeld":true,"settled":null,"automaticRetry":false
+        // Same sink, different sender or durable journal revision.
+        if store::load(network).await?.revision != state.revision {
+            return Err(Error::StaleUtxoObservation);
+        }
+        session()?;
+        self.with_utxo_observation_generation(generation, || {
+            if self.network_id()? != network || !self.try_rpc_api().is_some_and(|api| Arc::ptr_eq(&api, &rpc)) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            let row = state
+                .rows
+                .iter()
+                .find(|row| row.original.id() == id)
+                .ok_or_else(|| Error::custom("payment not tracked or beyond pruning point"))?;
+            row.status(&state, reason)
         })
-        .to_string())
     }
 }
 
@@ -290,6 +471,23 @@ mod tests {
 
     fn hash(n: u8) -> TransactionId {
         TransactionId::from_bytes([n; 64])
+    }
+
+    #[test]
+    fn same_sink_different_import_epoch_invalidates_payment_review() -> Result<()> {
+        let mut status = kaspa_rpc_core::GetPalwNodeStatusResponse {
+            genesis_hash: hash(1).to_string(), consensus_params_id: kaspa_consensus_core::Hash::from(2u64).to_string(),
+            consensus_schedule_id: kaspa_consensus_core::Hash::from(3u64).to_string(),
+            import_session_available: true, pruning_import_stable: true, import_session_phase: "idle".into(),
+            ..Default::default()
+        };
+        let original = Publication::checked(status.clone())?;
+        status.import_session_epoch = 1;
+        assert!(original != Publication::checked(status.clone())?);
+        status.import_session_phase = "importing".into();
+        assert!(Publication::checked(status).is_err());
+        assert!(Publication::checked(Default::default()).is_err());
+        Ok(())
     }
 
     fn pending() -> State {
@@ -308,6 +506,22 @@ mod tests {
             vec![block],
             vec![RpcAcceptedTransactionIds { accepting_block_hash: block, accepted_transaction_ids: ids }],
         )
+    }
+
+    #[test]
+    fn previous_store_version_preserves_dispatch_tags_until_checked_migration() -> Result<()> {
+        let mut state = pending();
+        state.version = 1;
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 13);
+        for (tag, phase) in [Phase::Signed, Phase::DispatchUnknown, Phase::RpcReceived].into_iter().enumerate() {
+            state.rows[0].phase = phase;
+            assert_eq!(borsh::to_vec(&phase)?, [tag as u8]);
+            let loaded = store::decode(&store::encode(&state)?, network)?;
+            assert!(loaded.version == 1 && loaded.rows[0].phase == phase);
+        }
+        state.version = 3;
+        assert!(store::decode(&store::encode(&state)?, network).is_err());
+        Ok(())
     }
 
     #[test]
@@ -331,7 +545,7 @@ mod tests {
         state.apply(page(hash(2), vec![hash(8)]), 11, hash(2), &mut HashSet::new()).unwrap();
         assert_eq!(state.acceptance(id), Some(None));
         state.apply(page(hash(3), vec![id]), 12, hash(3), &mut HashSet::new()).unwrap();
-        assert_eq!(state.acceptance(id), Some(Some(12)));
+        assert_eq!(state.acceptance(id), Some(Some((hash(3), 12))));
         let mut replacement = page(hash(4), vec![]);
         replacement.removed_chain_block_hashes.push(hash(3));
         state.apply(replacement, 12, hash(4), &mut HashSet::new()).unwrap();
@@ -343,5 +557,49 @@ mod tests {
         let mut invalid = page(hash(6), vec![id]);
         invalid.accepted_transaction_ids[0].accepting_block_hash = hash(7);
         assert!(state.apply(invalid, 13, hash(6), &mut HashSet::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn same_score_reacceptance_notifies_revocation_then_maturity_once() -> Result<()> {
+        use crate::{
+            events::Events,
+            tx::{
+                Fees, PaymentOutputs,
+                generator::test::{change_address, make_generator, output_address},
+            },
+            utxo::{UtxoContext, UtxoContextBinding},
+        };
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let destination = PaymentOutputs::from((output_address(NetworkType::Testnet), 2_000_000_000u64));
+        let pending = make_generator(network, &[50.0], &[], None, Fees::SenderPays(100_000_000), change_address, destination.into())?
+            .generate_transaction()?
+            .unwrap();
+        let processor = UtxoProcessor::new(None, Some(network), None, None);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        context.register_addresses(&[change_address(NetworkType::Testnet)]).await?;
+        processor.mock_set_connected(true);
+        processor.handle_daa_score_change(1_600).await?;
+        processor.mock_set_palw_locks(vec![]);
+        let generation = processor.utxo_observation_generation();
+        let id = pending.id();
+        pending.inner.is_submitted.store(true, std::sync::atomic::Ordering::SeqCst);
+        let registered = context.register_outgoing_transaction(&pending, generation)?;
+        context.finish_outgoing_transaction(registered, Ok(id)).await?;
+        let mut state = State::empty(network);
+        state.add(pending.transaction(), hash(1))?;
+        state.apply(page(hash(2), vec![id]), 1_600, hash(2), &mut HashSet::new())?;
+        processor.apply_selected_payments(&state, generation)?;
+        let events = processor.multiplexer().channel();
+        let mut moved = page(hash(3), vec![id]);
+        moved.removed_chain_block_hashes.push(hash(2));
+        state.apply(moved, 1_600, hash(3), &mut HashSet::new())?;
+        processor.apply_selected_payments(&state, generation)?;
+        processor.apply_selected_payments(&state, generation)?;
+        assert!(matches!(&*events.receiver.try_recv().unwrap(), Events::Reorg{ record } if record.id == id));
+        assert!(matches!(&*events.receiver.try_recv().unwrap(), Events::Maturity{ record } if record.id == id));
+        assert!(events.receiver.try_recv().is_err());
+        processor.mock_set_connected(false);
+        context.clear().await?;
+        Ok(())
     }
 }

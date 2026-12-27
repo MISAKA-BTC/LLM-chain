@@ -1,4 +1,6 @@
 //! Original contract markers and cross-table checks on authenticated state import.
+mod restore;
+
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_requests_v1};
@@ -37,6 +39,9 @@ pub(super) fn records(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl I
 impl PalwChainStateV2 {
     /// Full selected-branch audit for startup and imports, outside the per-block path.
     pub fn check_bmr1_recoveries_v1(&self) -> Result<(), PalwStateV2Error> {
+        // On a replayed suffix the earlier carriage checks describe its
+        // base, so check the selected reservation indexes again.
+        restore::replayed_reservations(self)?;
         validate_recoveries(self)
     }
 }
@@ -44,7 +49,8 @@ impl PalwChainStateV2 {
 pub(in crate::palw_state_v2) fn validate_recoveries(state: &PalwChainStateV2) -> Checked<()> {
     let public = state.gc2_public_activation().map_err(|_| INVALID)?;
     let stage = state.gc2_public_court().map_err(|_| INVALID)?;
-    audit(state, finder40_fence(stage.as_ref(), public.as_ref())?)
+    audit(state, finder40_fence(stage.as_ref(), public.as_ref())?)?;
+    restore::check(state)
 }
 
 // Reveals use the submitter's own slot. The commitment sweep protects

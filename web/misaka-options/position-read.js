@@ -16,6 +16,12 @@
           throw new Error('POSITION response differs from the requested parent, model or quantity profile');
         }
         checkBalance(view);
+        if (!current()) return null;
+        const again = await rpc('getMoe3Position', { ...params, parent, bondTxid: '', bondIndex: 0 });
+        if (!current()) return null;
+        if (JSON.stringify(view) !== JSON.stringify(again) || await tip() !== parent)
+          throw new Error('POSITION publication changed. Read the balance again.');
+        if (!current()) return null;
         return { parent, view };
       } catch (error) {
         const d = error.diagnostic;
@@ -43,6 +49,10 @@
 
   function track(form, output) {
     let generation = 0;
+    form.addEventListener('disconnected', () => {
+      generation++;
+      if (output.textContent) output.textContent = 'Disconnected. Read again after synchronization.';
+    });
     form.addEventListener('input', () => {
       generation++;
       output.textContent = '';
@@ -595,15 +605,78 @@
     return lines.join('\n');
   }
 
-  async function readCapacity(rpc, id, network, current) {
+  function describeRound(reply, tip, claim, network, round) {
+    capacityCheck(reply?.available === true && reply.found === true && typeof reply.viewJson === 'string'
+      && reply.viewJson.length <= 16384);
+    const doc = JSON.parse(reply.viewJson), s = doc?.sample;
+    capacityCheck(doc?.kind === 'moe3-market-round-supply-v1' && doc.version === 1 && doc.tip === tip
+      && doc.claim === claim && doc.signedRound === round && doc.readOnly === true
+      && doc.admissionGuaranteed === false && doc.signingAuthorized === false && doc.externalWithdrawalAuthorized === false);
+    if (doc.status === 'pending' || doc.status === 'safety-stop') {
+      capacityCheck(s === null);
+      return 'Round ' + round + ' · ' + doc.status + '. Permit unknown.';
+    }
+    capacityCheck(doc.status === 'observed' && s?.market?.status === 'observed');
+    const base = describeCapacity({...reply,viewJson:JSON.stringify(s.market)},tip,claim,network);
+    const m = s.market.sample, b = m.claimBudget, lane = s.producer;
+    const candidate = count(s.candidateDaa);
+    capacityCheck(candidate >= count(s.market.daa));
+    const status = !b ? 'no-budget' : b.consumed === b.issued ? 'consumed'
+      : b.invalidated !== '0' && b.reserved === '0' && b.unreserved === '0' ? 'invalidated'
+      : candidate > count(b.expiryDaa) ? 'expired' : b.reserved !== '0' ? 'reserved'
+      : b.unreserved !== '0' ? 'awaiting-reservation' : 'exhausted';
+    capacityCheck(s.reservationStatus === status);
+    const bytes = count(m.reserveBytesPerOrder), keys = count(m.reserveKeysPerOrder);
+    capacityCheck(bytes > 0n && keys > 0n);
+    const dimensions = [['suffixBlocks',1n],['orders',1n],['deltaBytes',bytes],['diskBytes',bytes],['changedKeys',keys]];
+    const short = dimensions.filter(([k,n]) => count(m[k].remaining) < n).map(([k]) => k);
+    const ceiling = m.suffixBlocks.remaining === '0' ? 0n : dimensions.slice(1)
+      .map(([k,n]) => count(m[k].remaining)/n).reduce((a,b) => a < b ? a : b);
+    capacityCheck(s.globalOrderCapacityExhausted === (short.length > 0)
+      && JSON.stringify(s.globalOrderShortfalls) === JSON.stringify(short)
+      && count(m.nextTemplateGlobalOrderCeiling) === ceiling);
+    const index = n => Number.isInteger(n) && n >= 0 && n <= 65535;
+    let permit;
+    if (lane?.status === 'lane-unobserved') {
+      capacityCheck(lane.claimPermit === null);
+      permit = 'Unknown';
+    } else if (lane?.status === 'candidate-permit') {
+      capacityCheck(status === 'reserved' && lane.claimPermit === true && index(lane.childIndex)
+        && index(lane.permitIndex) && BigInt(lane.childIndex) < count(b.issued)
+        && b.budget.endsWith('ffff') && lane.permitId === b.budget.slice(0,-4) + lane.childIndex.toString(16).padStart(4,'0')
+        && isHash(lane.scheduleId) && isHash(lane.templateAnchor) && isHash(lane.reservation));
+      for (const k of ['clockSlot','scheduleGeneration','scheduleRound']) count(lane[k]);
+      permit = 'Candidate only · ' + lane.permitId;
+    } else {
+      capacityCheck(lane?.claimPermit === false && ['no-scheduled-permit','other-purpose',
+        b ? 'different-budget' : 'no-claim-budget'].includes(lane.status));
+      permit = 'No matching permit · ' + lane.status;
+    }
+    return ['Signed round  ' + round + ' · Candidate DAA  ' + candidate, 'Reservation  ' + status,
+      'Claim permit  ' + permit, 'Global order ceiling  ' + ceiling + (short.length ? ' · Limited by ' + short.join(', ') : ''),
+      '', base].join('\n');
+  }
+
+  async function readCapacity(rpc, id, network, current, signedRound = '') {
     const claim = id.trim().toLowerCase() || null;
     if (claim && !isHash(claim)) throw new Error('Enter a nonzero 128-character Claim ID or leave it blank.');
+    const round = signedRound.trim();
+    if (round && !claim) throw new Error('A signed round needs a Claim ID.');
+    if (round) count(round);
     const tip = (await rpc('getSink', {})).sink;
     if (!current()) return null;
     capacityCheck(isHash(tip));
-    const reply = await rpc('getPalwFenceSchedule', {view:capacityView, key:claim ? tip + '/' + claim : tip});
+    const key = tip + (claim ? '/' + claim : '') + (round ? '/round/' + round : '');
+    const request = () => rpc('getPalwFenceSchedule', {view:capacityView, key});
+    const reply = await request();
     if (!current()) return null;
-    const summary = describeCapacity(reply, tip, claim, network);
+    const summary = round ? describeRound(reply, tip, claim, network, round) : describeCapacity(reply, tip, claim, network);
+    if (JSON.parse(reply.viewJson).status === 'observed') {
+      const again = await request();
+      if (!current()) return null;
+      if (!again?.available || !again.found || again.viewJson !== reply.viewJson || again.nowDaa !== reply.nowDaa)
+        throw new Error('Market publication changed. Read capacity again.');
+    }
     if ((await rpc('getSink', {})).sink !== tip) throw new Error('Selected tip changed. Read capacity again.');
     return current() ? summary : null;
   }

@@ -381,6 +381,13 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaises(m.Unobserved):
             m.checked_claim(body,self.args[4],30000000)
 
+    def test_failed_before_admission_or_work_fault_cannot_be_pending_or_final(self):
+        for field in ("failedReview", "workFaultId"):
+            for body in (dict(claim=self.args[4],ownerWorkAdmissionPending=True), claim(2)):
+                body[field] = h(931)
+                with self.assertRaisesRegex(m.Refusal, "failed review"):
+                    m.checked_claim(body,self.args[4],30000000)
+
     def test_every_actual_acceptance_event_is_in_complete_witness_set(self):
         views=self.args[2]
         events=m.witness_blocks(self.args[0],self.args[1],views[1]["state"],views[2]["state"],views[3]["state"])
@@ -787,6 +794,15 @@ class CurrentJournalTests(unittest.TestCase):
                      f"funded-action-{h(2)}.seed", f"funded-action-{h(2)}.signed.tmp",
                      ".autonomous-reservations.lock","autonomous-operation-policy-v1.json"):
             self.assertIsNone(m.IMMUTABLE_JOURNAL.fullmatch(name))
+
+    def test_peer_consent_journal_covers_both_names_and_only_four_seats(self):
+        prefix = "resident-cycle-lease-peer-"
+        for scope in (h(1), "v2"):
+            for seat in range(4):
+                self.assertIsNotNone(m.IMMUTABLE_JOURNAL.fullmatch(f"{prefix}{scope}-{h(2)}-{seat}"))
+        for suffix in (f"v2-{h(2)}-4", f"v2-{h(2)}-0.tmp", f"v2-{h(2)}-1.seed",
+                       f"v2-{h(2)[:-1]}-1", f"v2-{h(1)}-{h(2)}-0", f"v3-{h(2)}-2"):
+            self.assertIsNone(m.IMMUTABLE_JOURNAL.fullmatch(prefix + suffix))
 
     def test_actual_current_inode_and_digest_are_retained(self):
         with tempfile.TemporaryDirectory() as directory:

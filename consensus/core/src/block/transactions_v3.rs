@@ -64,7 +64,7 @@ impl BlockTransactionsV3 {
         use crate::palw_native_resource_v1::{NativeDecodeErrorV1, preflight_native_value_v1, reserve_native_pending_requests_v1};
         use std::io::{Error, ErrorKind};
         type Source = (crate::header::Header, Vec<Transaction>);
-        let pending = |why: NativeCoverageV1| Error::new(ErrorKind::WouldBlock, why.to_string());
+        let pending = |why: NativeCoverageV1| Error::new(ErrorKind::WouldBlock, why);
         let shape = preflight_native_value_v1::<Source>(bytes, bytes.len() as u64)?;
         let request = shape.logical_requests_v1().checked_mul(2).and_then(|n| n.checked_add(4096))
             .ok_or(ErrorKind::InvalidData)?;

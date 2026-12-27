@@ -16,16 +16,17 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use std::io;
 
+// A reimbursement and its later Job are both observed at the caller's
+// pinned tip. A virtual-chain query could instead follow a newer branch.
 fn next_selected(api: &dyn ConsensusApi, parent: Hash64, tip: Hash64) -> io::Result<Hash64> {
-    if !api.palw_gc2_checked_ancestor_v1(parent, tip)? {
-        return Err(pending("payment checkpoint left selected history"));
+    if parent == tip || !api.palw_gc2_checked_ancestor_v1(parent, tip)? {
+        return Err(pending("payment checkpoint has no selected child"));
     }
-    let path = api.get_virtual_chain_from_block(parent, Some(1)).map_err(other)?;
-    let child = *path.added.first().ok_or_else(|| pending("next selected block not available"))?;
-    if !path.removed.is_empty()
-        || api.get_selected_parent_hash(child).map_err(other)? != parent
-        || !api.palw_gc2_checked_ancestor_v1(child, tip)?
-    {
+    let child = api.palw_service_payment_child_v1(parent, tip)?.ok_or_else(|| pending("next selected block not available"))?;
+    if child == parent || child == Hash64::default() {
+        return Err(bad("invalid accepted payment child"));
+    }
+    if !api.palw_gc2_checked_ancestor_v1(child, tip)? {
         return Err(pending("payment selected path changed"));
     }
     Ok(child)
@@ -194,6 +195,12 @@ pub(super) fn observe(
     bundle: bool,
 ) -> io::Result<(Hash64, Option<Value>)> {
     let (root, next, origin) = read(api, tip, tip, |s| {
+        // Both paid-Devnet refunds and service income require a native,
+        // active Minimal contract before any payment ancestry lookup.
+        s.check_gc2_protocol_profile(params.isolated_gc2_profile())?;
+        if s.gc2_minimal_contract()?.is_none() {
+            return Err(pending("payment owner or active profile changed"));
+        }
         // A new Job may be queued well before its Original or Final. Preserve
         // the actual accepted message and do not depend on a later Claim.
         let next = successor
@@ -357,6 +364,55 @@ pub(super) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Deliberately no generic virtual-chain or selected-parent reader.
+    struct Selected {
+        child: Result<Option<Hash64>, io::ErrorKind>,
+    }
+
+    impl ConsensusApi for Selected {
+        fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+            let h = Hash64::from_u64_word;
+            assert_eq!(high, h(9));
+            Ok([h(1), h(2), h(9)].contains(&low))
+        }
+
+        fn palw_service_payment_child_v1(&self, parent: Hash64, tip: Hash64) -> io::Result<Option<Hash64>> {
+            let h = Hash64::from_u64_word;
+            assert_eq!((parent, tip), (h(1), h(9)));
+            self.child.map_err(io::Error::from)
+        }
+    }
+
+    #[test]
+    fn payment_child_is_pinned_to_the_observed_branch() {
+        let h = Hash64::from_u64_word;
+        let selected = Selected { child: Ok(Some(h(2))) };
+        assert_eq!(next_selected(&selected, h(1), h(9)).unwrap(), h(2));
+        let immediate_tip = Selected { child: Ok(Some(h(9))) };
+        assert_eq!(next_selected(&immediate_tip, h(1), h(9)).unwrap(), h(9));
+        for parent in [h(9), h(8)] {
+            assert_eq!(next_selected(&selected, parent, h(9)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        for child in [None, Some(h(8))] {
+            let fork = Selected { child: Ok(child) };
+            assert_eq!(next_selected(&fork, h(1), h(9)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn payment_child_never_falls_back_on_missing_or_contradictory_history() {
+        let h = Hash64::from_u64_word;
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData, io::ErrorKind::Unsupported] {
+            let selected = Selected { child: Err(kind) };
+            assert_eq!(next_selected(&selected, h(1), h(9)).unwrap_err().kind(), kind);
+        }
+        for invalid in [h(1), Hash64::default()] {
+            let selected = Selected { child: Ok(Some(invalid)) };
+            assert_eq!(next_selected(&selected, h(1), h(9)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
     #[test]
     fn service_payment_uses_the_verified_drain_and_rejects_changed_or_pooled_credit() {
         let h = Hash64::from_u64_word;

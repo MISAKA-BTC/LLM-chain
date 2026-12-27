@@ -419,6 +419,58 @@ impl RpcClient {
         update.finish(tip, primary, old).map_err(failure)
     }
 
+    /// Pin the exact local 'palw market-capacity-contract' text. Optional
+    /// signedRound is decimal text (u64). A null claimPermit is unobserved.
+    #[wasm_bindgen(js_name = getMoe3MarketCapacity)]
+    pub async fn get_moe3_market_capacity(
+        &self,
+        contract: String,
+        claim: Option<String>,
+        signed_round: Option<String>,
+    ) -> std::result::Result<String, JsValue> {
+        use kaspa_consensus_core::Hash64;
+        use kaspa_rpc_core::{
+            error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError}, market_capacity::CapacityContract,
+        };
+        let invalid = || JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::InvalidRequest, RetryClass::Never, "invalid capacity contract, network, Claim or round".into(),
+        ))).wrpc_message());
+        let network = self.network_id().ok_or_else(invalid)?;
+        let rules = CapacityContract::from_trusted_json(&contract, network).map_err(|_| invalid())?;
+        let claim = claim.map(|id| id.parse::<Hash64>().ok().filter(|v| *v != Hash64::default() && v.to_string() == id)
+            .ok_or_else(invalid)).transpose()?;
+        let round = signed_round.map(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s).ok_or_else(invalid)).transpose()?;
+        let doc = self.client().read_market_capacity(&rules, claim, round).await.map_err(|e| JsValue::from_str(&e.wrpc_message()))?;
+        if self.network_id() != Some(network) {
+            return Err(JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "capacity network changed".into(),
+            ))).wrpc_message()));
+        }
+        Ok(doc.to_string())
+    }
+
+    /// Check a protected native payment against its original request and a
+    /// local CLI protectedPaymentCheckpoint. Never accept a pin from this RPC.
+    #[wasm_bindgen(js_name = getMarketPayoutReceipt)]
+    pub async fn get_market_payout_receipt(&self, request:String, checkpoint:String) -> std::result::Result<String,JsValue> {
+        use kaspa_consensus_core::Hash64;
+        use kaspa_rpc_core::{market_payout::ProtectedPayment,
+            error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError}};
+        let invalid = || JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+            DiagnosticCode::InvalidRequest, RetryClass::Never, "invalid payout request or local checkpoint".into(),
+        ))).wrpc_message());
+        let network=self.network_id().ok_or_else(invalid)?;
+        let id=request.parse::<Hash64>().ok().filter(|id| id.to_string()==request).ok_or_else(invalid)?;
+        let pin=ProtectedPayment::parse(&checkpoint,network,id).map_err(|_|invalid())?;
+        let doc=self.client().read_market_payout(&pin).await.map_err(|e|JsValue::from_str(&e.wrpc_message()))?;
+        if self.network_id()!=Some(network) {
+            return Err(JsValue::from_str(&RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                DiagnosticCode::Conflict, RetryClass::Replan, "payout network changed".into(),
+            ))).wrpc_message()));
+        }
+        Ok(doc.to_string())
+    }
+
     /// Read a selected service payment and, optionally, its direct spend on
     /// the specified successor Job offer. Pin the JSON contract exported by
     /// the trusted local `misaka palw service-income-contract` command. Do not

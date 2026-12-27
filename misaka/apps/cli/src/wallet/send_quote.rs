@@ -13,7 +13,7 @@ use kaspa_txscript::{MLDSA87_PK_LEN, MLDSA87_SIG_LEN, script_builder::ScriptBuil
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
-pub(super) mod journal;
+pub(crate) mod journal;
 
 const QUOTE_BYTES: u64 = 256 << 10;
 
@@ -183,6 +183,8 @@ pub(super) async fn prepare(
     if maximum_fee == 0 { return Err(error("an explicit positive maximum fee is required")); }
     let from = address(from, &nv.params)?;
     let to = address(to, &nv.params)?;
+    let session = nv.client.read_session();
+    let publication = misaka_palw_sdk::resident_job::checked_import(&nv.client, &nv.params).await.map_err(error)?;
     let before = nv.client.get_block_dag_info().await.map_err(error)?.sink;
     let status = nv.client.get_palw_node_status().await.map_err(error)?;
     node_import_verdict(&nv.params, &status)?;
@@ -195,7 +197,7 @@ pub(super) async fn prepare(
     if !server.is_synced || server.virtual_daa_score != nv.virtual_daa {
         return Err(error("node is not synced or its wallet view changed; request a fresh quote"));
     }
-    let available = page_all(nv, &from).await?;
+    let available = page_ordinary(nv, &from).await?;
     let pending = nv.client.get_mempool_entries_by_addresses(vec![from.clone()], true, false).await.map_err(error)?;
     let spent: HashSet<TransactionOutpoint> = pending.iter()
         .flat_map(|group| group.sending.iter().chain(&group.receiving))
@@ -235,6 +237,10 @@ pub(super) async fn prepare(
         return Err(error("selected wallet view changed during quotation; request a fresh quote"));
     }
     ordinary_locks::check(nv, Some((before, nv.virtual_daa)), funding.iter().map(|(point, _)| *point)).await?;
+    if misaka_palw_sdk::resident_job::checked_import(&nv.client, &nv.params).await.map_err(error)? != publication
+        || !nv.client.same_read_session(&session) {
+        return Err(error("wallet connection or publication changed during quotation"));
+    }
     let quote = Quote {
         version: 1, purpose: "ordinary-wallet-unsigned-send".into(),
         genesis: nv.params.genesis.hash,

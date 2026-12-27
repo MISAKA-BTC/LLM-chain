@@ -50,6 +50,8 @@ fn status_reopens_the_original_receipt_without_creating_or_rebinding_any_plan() 
     let pending = std::array::from_fn(|_| Response::Pending);
     let status = journal.inspection(&pending).unwrap();
     assert_eq!(status["fourReaderAgreement"], false);
+    assert!(status["protectedPaymentReceipt"].is_null() && status["externalProviderReceipt"].is_null());
+    assert_eq!(journal.stages().unwrap(),[Stage::Absent;2]);
     assert_eq!(status["externalUseAuthorized"], false);
     assert_eq!(status["destination"], serde_json::json!(policy.destination));
     assert_eq!(status["source"]["index"], plan.funding[0].point.index);
@@ -409,6 +411,9 @@ fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() 
     let views = std::array::from_fn(|_| Response::Observed(snapshot.clone()));
     let review = j.inspection(&views).unwrap();
     assert_eq!(review["status"], "awaitingPayoutProtection");
+    assert!(review["protectedPaymentReceipt"].is_null());
+    assert!(j.remember_payment(&views,140).unwrap()["protectedPaymentReceipt"].is_null());
+    assert!(!j.receipt_path().unwrap().exists());
     assert_eq!(review["payment"]["recipientLive"], false);
     assert_eq!(review["payment"]["signedPrefix"]["block"], serde_json::json!(protection.block));
     let observed = j.agreement(&views).unwrap().unwrap();
@@ -423,14 +428,29 @@ fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() 
     let observed = j.agreement(&views).unwrap().unwrap();
     let status = j.inspection(&views).unwrap();
     assert_eq!(status["status"], "payoutProtected");
+    let receipt=&status["protectedPaymentReceipt"];
+    assert_eq!(receipt["version"],1);
+    assert_eq!(receipt["requestId"],serde_json::json!(plan.request.id().unwrap()));
+    assert_eq!(receipt["acceptingBlock"],serde_json::json!(original.block));
+    assert_eq!(receipt["amountSompi"],plan.request.amount.to_string());
+    assert_eq!(receipt["payoutTx"],serde_json::json!(tx.id()));
+    assert!(status["externalProviderReceipt"].is_null());
     assert_eq!(status["payment"]["recipientLive"], false);
     assert_eq!(std::fs::read(dir.join("records")).unwrap(), before);
-    assert!(matches!(j.record_payment(observed, paid, 150).unwrap(), Action::Settled));
+    // A crash after flushing the protected row cannot weaken the next
+    // query's ancestry check even if the book still points to the lock.
+    j.retain_payment(observed,paid).unwrap();
+    assert_eq!(j.receipt_check(h(46)).unwrap().unwrap().previous,Some(snapshot.prefix));
+    assert_eq!(j.remember_payment(&views,150).unwrap()["protectedPaymentReceipt"],*receipt);
     drop(j);
 
     let mut j = Journal::open(&dir, p, plan, 160).unwrap();
     let report = j.report().unwrap();
     assert_eq!(report["payoutProtectedAllMs"], 150);
+    assert_eq!(report["rememberedPaymentReceipt"],*receipt);
+    assert!(j.receipt_check(h(46)).unwrap().is_none());
+    assert!(matches!(j.stages().unwrap(),[Stage::Signed{handed_off:true,..},Stage::Signed{handed_off:true,..}]));
+    assert!(j.inspection(&std::array::from_fn(|_|Response::Pending)).unwrap()["protectedPaymentReceipt"].is_null());
     assert_eq!(report["protectedWithoutLiveRecipientObservation"], true);
     assert_eq!(report["payoutDispatchUnconfirmed"], false);
     assert_eq!(report["externalUseAuthorized"], false);
@@ -453,6 +473,12 @@ fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() 
     drop(j);
 
     let mut j = Journal::open(&dir, p, plan, 180).unwrap();
+    // The same payment ID at another accepting position after protection
+    // contradicts the remembered row, even with no live recipient.
+    let mut changed=snapshot.clone();
+    changed.row=Some(LockRow{paid:Some(Payment{block:h(99),..original}),..paid});
+    assert!(j.inspection(&std::array::from_fn(|_|Response::Observed(changed.clone()))).is_err());
+    assert!(dir.join("safety-stop").exists());
     j.book.records[0].pay.as_mut().unwrap().signed.as_mut().unwrap().1.pop();
     assert!(j.record_payment(observed, paid, 181).is_err());
     drop(j);
