@@ -201,6 +201,7 @@ pub(super) struct Exchange {
     release_exchange: release_packets::Exchange,
     original_release: std::collections::BTreeMap<Hash64, release_packets::Exchange>,
     network: Hash64,
+    enrollment: Option<std::sync::Arc<kaspa_consensus_core::palw_state_v2::t12_expired::EnrollmentFence>>,
     capacity_policy: Option<Hash64>,
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
@@ -348,6 +349,7 @@ impl Exchange {
             release_exchange: Default::default(),
             original_release: Default::default(),
             network: params.genesis.hash,
+            enrollment: params.palw_t12_enrollment.clone(),
             authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
             capacity_policy: params.palw_tb1_stage_capacity_policy().map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
@@ -1238,8 +1240,7 @@ impl Exchange {
     fn common_channel(&self, native: &dyn ConsensusApi,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: RecoveryPurpose, seat: usize) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
-        use kaspa_consensus_core::{palw_tb1::common_keys::{CommonDutyKeyBinding, channel_commitment},
-            subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        use kaspa_consensus_core::{palw_tb1::common_keys::channel_commitment, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let commitment = epoch.channels[seat][purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
         let read = |name: &str| -> io::Result<Option<[u8; 2592]>> {
@@ -1266,7 +1267,7 @@ impl Exchange {
             return Err(io::Error::other("missing selected TB1 key block"));
         }
         let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-            .find_map(|tx| CommonDutyKeyBinding::open_selected_channel(&tx.payload, epoch.assignment, seat as u8, purpose, commitment))
+            .find_map(|tx| epoch.open_selected_channel(self.enrollment.as_deref(), block.hash(), &tx.payload, seat, purpose))
             .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
         retain_once(&self.root, &cache, &key)?;
         Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))

@@ -16,6 +16,7 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 use std::io;
+mod channel;
 
 pub(super) fn stored(state: &PalwChainStateV2, id: Hash64) -> io::Result<(PalwBlockContextV2, Opening)> {
     let bytes = state.kernel_route.as_ref().ok_or_else(invalid)?.aux.get(&(TABLE, key(START, id))).ok_or_else(invalid)?;
@@ -454,6 +455,7 @@ pub(super) fn exercise(
     assert_eq!(RoleSource::for_schedule(&restored, id).unwrap().unwrap().round(), role.round());
     assert_eq!(selected_paid_ready(&restored, start).unwrap(), Some(false));
     let enabled = super::EnrollmentFence::candidate(params, parent, draft.fence, id, &borsh::to_vec(draft).unwrap()).unwrap();
+    channel::exercise(enabled.palw_t12_enrollment.as_deref().unwrap(), &current, packets);
     let blue = t.plan.rounds[0].vss_and_freeze_blue[4].max(t.plan.rounds[1].vss_and_freeze_blue[4]) + 1;
     assert!(check_joint_window(&enabled, &restored, id, blue, start).is_err());
     let mut child = restored.clone();
