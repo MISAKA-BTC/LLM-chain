@@ -229,7 +229,7 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
         restored.insert(i, packet).unwrap();
     }
     assert_eq!(restored.reference().unwrap(), canonical);
-    transport_checks(&p, &restored, canonical);
+    transport_checks(&p, &mut restored, canonical);
     let mut other = draft.clone();
     other.rules = h(100);
     let mut next = Parts::new(&incident, &other, other.id().unwrap(), owners).unwrap();
@@ -277,7 +277,7 @@ fn new_duty_never_borrows_an_existing_hold_and_reverts_all_four_lots() {
     assert!(back.tb1_common_service_duty(h(77)).unwrap().is_none());
 }
 
-fn transport_checks(params: &Params, parts: &Parts<'_>, reference: [Hash64; 5]) {
+fn transport_checks(params: &Params, parts: &mut Parts<'_>, reference: [Hash64; 5]) {
     use crate::{
         mldsa87_primitives::p2pkh_mldsa87_spk,
         tx::{TransactionOutpoint, UtxoEntry},
@@ -294,7 +294,11 @@ fn transport_checks(params: &Params, parts: &Parts<'_>, reference: [Hash64; 5]) 
     // Existing holder relay quote. Compare against the accepted KEY02
     // payment on T12, not a new fee schedule.
     let quote = |compute: u64| Some((10 * compute + 10 * compute / 4).max(250000));
-    let preview = |inputs, cap| parts.preview_transport(params, inputs, cap, lookup, quote);
+    let parent = point(40000);
+    let pin = || Some(parent);
+    assert!(parts.preview_transport(params, pin, funding, u64::MAX, lookup, quote).is_err());
+    parts.parent = Some(parent);
+    let preview = |inputs, cap| parts.preview_transport(params, pin, inputs, cap, lookup, quote);
     let receipt = preview(funding, u64::MAX).unwrap();
     assert_eq!(receipt.reference, reference);
     for c in receipt.costs[..4].iter() {
@@ -315,12 +319,15 @@ fn transport_checks(params: &Params, parts: &Parts<'_>, reference: [Hash64; 5]) 
         bad = funding;
         bad[i] = bad[(i + 1) % 5];
         assert!(preview(bad, u64::MAX).is_err());
-        assert!(parts.preview_transport(params, funding, u64::MAX, |p| lookup(p).filter(|_| *p != funding[i].point), quote).is_err());
+        assert!(
+            parts.preview_transport(params, pin, funding, u64::MAX, |p| lookup(p).filter(|_| *p != funding[i].point), quote).is_err()
+        );
     }
     assert!(
         parts
             .preview_transport(
                 params,
+                pin,
                 funding,
                 u64::MAX,
                 |p| {
@@ -332,5 +339,33 @@ fn transport_checks(params: &Params, parts: &Parts<'_>, reference: [Hash64; 5]) 
             )
             .is_err()
     );
-    assert!(parts.preview_transport(params, funding, u64::MAX, lookup, |_| Some(0)).is_err());
+    assert!(parts.preview_transport(params, pin, funding, u64::MAX, lookup, |_| Some(0)).is_err());
+
+    let minted = |daa| {
+        parts.preview_transport(
+            params,
+            pin,
+            funding,
+            u64::MAX,
+            |pt| {
+                let mut e = lookup(pt)?;
+                e.is_coinbase = true;
+                e.block_daa_score = daa;
+                Some(e)
+            },
+            quote,
+        )
+    };
+    let cut = parent.daa_score - params.coinbase_spend_maturity();
+    assert_eq!(minted(cut).unwrap(), receipt);
+    assert!(minted(cut + 1).is_err());
+    assert!(minted(parent.daa_score + 1).is_err());
+    for daa in [21213, 21238, 21220, 21185, 21192] {
+        assert_eq!(minted(daa).unwrap(), receipt);
+    }
+    let mut stale = [parent, PalwBlockContextV2 { block: h(47), ..parent }].into_iter();
+    assert_eq!(
+        parts.preview_transport(params, || stale.next(), funding, u64::MAX, lookup, quote).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

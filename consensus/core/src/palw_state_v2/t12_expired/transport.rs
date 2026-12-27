@@ -7,6 +7,7 @@ use crate::{
     constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION},
     mldsa87_primitives::p2pkh_mldsa87_spk,
     palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22},
+    palw_state_v2::PalwBlockContextV2,
     palw_tb1::{common_rebootstrap::BODY_LEN, winner_capacity::funded_control_envelope},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
@@ -35,6 +36,7 @@ pub struct Cost {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Transport {
+    pub parent: PalwBlockContextV2,
     pub reference: [Hash64; 5],
     pub costs: [Cost; 5],
     pub total_fee: u64,
@@ -68,12 +70,14 @@ impl Parts<'_> {
     pub fn preview_transport(
         &self,
         params: &Params,
+        mut current: impl FnMut() -> Option<PalwBlockContextV2>,
         funding: [FeeInput; 5],
         total_cap: u64,
         mut available: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
         mut quote: impl FnMut(u64) -> Option<u64>,
     ) -> io::Result<Transport> {
-        if !profile(params) {
+        let parent = self.parent.ok_or_else(invalid)?;
+        if !profile(params) || current() != Some(parent) {
             return Err(invalid());
         }
         for (i, f) in funding.iter().enumerate() {
@@ -95,7 +99,18 @@ impl Parts<'_> {
         for (payload, f) in self.frames()?.into_iter().zip(funding) {
             let entry = available(&f.point).ok_or_else(invalid)?;
             let spk = p2pkh_mldsa87_spk(f.payer.as_byte_slice());
-            if entry.script_public_key != spk || entry.is_coinbase {
+            // Use the selected parent, never the proposed future service date.
+            // Do not assume accelerated settlement or pending child change.
+            if entry.script_public_key != spk
+                || entry.block_daa_score > parent.daa_score
+                || (entry.is_coinbase
+                    && !crate::dns_finality::coinbase_spend_settled(
+                        entry.block_daa_score,
+                        parent.daa_score,
+                        params.coinbase_spend_maturity(),
+                        None,
+                    ))
+            {
                 return Err(invalid());
             }
             let len = payload.len() as u64;
@@ -121,6 +136,9 @@ impl Parts<'_> {
             native.check_transaction(&full, &populated).map_err(io::Error::other)?;
             costs.push(Cost { payload: len, compute: mass.compute_mass, transient: mass.transient_mass, storage, fee });
         }
-        Ok(Transport { reference: self.reference()?, costs: costs.try_into().map_err(|_| invalid())?, total_fee })
+        if current() != Some(parent) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Transport { parent, reference: self.reference()?, costs: costs.try_into().map_err(|_| invalid())?, total_fee })
     }
 }

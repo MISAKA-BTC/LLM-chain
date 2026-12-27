@@ -20,6 +20,7 @@ use std::{collections::BTreeSet, io};
 
 /// Only one contract, four fixed-size public packets, canonical seat order.
 pub struct Parts<'a> {
+    pub(super) parent: Option<PalwBlockContextV2>,
     pub(super) draft: &'a Draft,
     id: Hash64,
     network: Hash64,
@@ -56,7 +57,9 @@ impl<'a> Parts<'a> {
             }
             owners[i] = &bond.pubkey;
         }
-        Self::new(&incident, draft, id, owners)
+        let mut parts = Self::new(&incident, draft, id, owners)?;
+        parts.parent = Some(*parent);
+        Ok(parts)
     }
 
     pub(super) fn new(incident: &Incident, draft: &'a Draft, id: Hash64, owners: [&'a [u8]; 4]) -> io::Result<Self> {
@@ -70,7 +73,7 @@ impl<'a> Parts<'a> {
                 return Err(invalid());
             }
         }
-        Ok(Self { draft, id, network: incident.network, owners, used, packets: Default::default() })
+        Ok(Self { parent: None, draft, id, network: incident.network, owners, used, packets: Default::default() })
     }
 
     /// Return false only for a byte-identical retransmission. A conflicting or
