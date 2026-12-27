@@ -97,7 +97,7 @@ impl Authority {
         let mut pins = vec![spec, policy, record];
         for role in ROLES {
             let proof = Pin::open(&root.join(format!("role-intent-{role}.approval")), 2592 + 4627)?;
-            grant.verify(role, &proof)?;
+            grant.verify(role, &proof.bytes)?;
             pins.push(proof);
         }
         // Worker::open restores and writes signing records; only construct
