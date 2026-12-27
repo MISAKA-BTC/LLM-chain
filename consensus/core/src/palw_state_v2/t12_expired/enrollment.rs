@@ -29,7 +29,7 @@ pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
 mod checkpoint;
 pub(super) mod history;
-pub(super) mod rows;
+mod rows;
 pub use checkpoint::RestoredEnrollment;
 pub(crate) use checkpoint::SavedRoute;
 pub(crate) use rows::IncidentFrames;
@@ -89,7 +89,14 @@ pub(super) struct Opening {
 // Only called on a selected state produced by the native fold. Verify
 // references to the exact original packets without repeating the twenty
 // signature checks on every read. Import still requires the full review.
-pub(super) fn bound_packets(state: &PalwChainStateV2, draft: &Draft, opening: Opening, refs: [Hash64; 5]) -> io::Result<()> {
+pub(super) fn bound_packets(
+    state: &PalwChainStateV2,
+    incident: &super::Incident,
+    draft: &Draft,
+    opening: Opening,
+    refs: [Hash64; 5],
+) -> io::Result<()> {
+    rows::check(state, draft, Some(incident))?;
     let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
     for (i, point) in opening.points.iter().enumerate() {
         let raw = rows.get(&(TABLE, key(draft.incident, i as u8))).ok_or_else(invalid)?;

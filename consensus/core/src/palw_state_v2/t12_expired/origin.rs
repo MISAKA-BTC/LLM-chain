@@ -364,8 +364,7 @@ pub(crate) fn selected_epoch(state: &PalwChainStateV2, role: Option<Hash64>) -> 
     if refs[0] != id || draft.id()? != id {
         return Err(invalid());
     }
-    enrollment::rows::check(state, &draft, Some(&incident))?;
-    enrollment::bound_packets(state, &draft, opening, refs)?;
+    enrollment::bound_packets(state, &incident, &draft, opening, refs)?;
     let policy = state.tb1_stage_reservation(id)?.ok_or_else(invalid)?.policy;
     Ok(Some(checked_epoch(state, &incident, &draft, &at, refs, opening, point.daa_score, policy, historical)?.epoch))
 }
