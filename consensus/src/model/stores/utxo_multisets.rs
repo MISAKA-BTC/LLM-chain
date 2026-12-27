@@ -51,6 +51,12 @@ impl DbUtxoMultisetsStore {
         self.set_batch(batch, hash, multiset)
     }
 
+    /// The import owns the status writer through the synchronous commit.
+    /// Evict the pre-import view, including on a lost acknowledgement.
+    pub(crate) fn stage_import(&self, batch: &mut WriteBatch, hash: BlockHash, multiset: MuHash) -> Result<(), StoreError> {
+        self.access.write_many_without_cache(BatchDbWriter::new(batch), &mut std::iter::once((hash, multiset)))
+    }
+
     pub fn set_batch(&self, batch: &mut WriteBatch, hash: BlockHash, multiset: MuHash) -> Result<(), StoreError> {
         self.access.write(BatchDbWriter::new(batch), hash, multiset)?;
         Ok(())

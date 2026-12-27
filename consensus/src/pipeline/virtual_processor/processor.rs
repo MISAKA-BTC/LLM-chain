@@ -454,6 +454,21 @@ fn exec_v2_test_admitted_classes_v1(daa_score: u64) -> Vec<kaspa_hashes::Hash64>
     classes
 }
 
+fn pruning_utxo_store_fault(point: BlockHash, stage: &str, error: StoreError) -> PruningImportError {
+    pruning_utxo_io_fault(point, stage, crate::consensus::reader_store_io_error(error))
+}
+
+fn pruning_utxo_io_fault(point: BlockHash, stage: &str, error: std::io::Error) -> PruningImportError {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+    let reason = format!("UTXO {stage}: {error}");
+    match Wait::classify(&error) {
+        Some(Wait::Memory) => PruningImportError::PruningUtxoResourceWait(point, HistoryReadV1::Memory, reason),
+        Some(Wait::Storage) => PruningImportError::PruningUtxoResourceWait(point, HistoryReadV1::Storage, reason),
+        _ => PruningImportError::PruningPointImportContextUnavailable(point, reason),
+    }
+}
+
 /// Rows that must share a UTXO commit. Genesis has no earlier durable PALW tip
 /// to replay from, so its initial materialization must ride the delta and status.
 fn native_store_capacity_v1(
@@ -2025,18 +2040,45 @@ impl VirtualStateProcessor {
     /// ADR-0109 Decision 1: (re)build the index from the virtual UTXO set — once for a database from
     /// before the index, and whenever the set is replaced wholesale (a pruning-point import).
     pub(super) fn rebuild_evm_deposit_lock_index(&self, utxo_set: &crate::model::stores::utxo_set::DbUtxoSetStore) {
+        self.try_rebuild_deposit_index(utxo_set, None, self.genesis.hash)
+            .expect("cannot initialize virtual deposit-lock index");
+    }
+
+    fn try_rebuild_deposit_index(
+        &self,
+        utxo_set: &crate::model::stores::utxo_set::DbUtxoSetStore,
+        expected: Option<&crate::model::stores::utxo_set::DbUtxoSetStore>,
+        point: BlockHash,
+    ) -> PruningImportResult<()> {
+        let mut source = expected.map(|set| set.iterator());
         let mut store = self.evm_deposit_lock_store.write();
-        store.clear().unwrap();
+        let failure = |error| pruning_utxo_store_fault(point, "deposit index", error);
+        let scan = |error| pruning_utxo_io_fault(point, "copied UTXO scan",
+            crate::model::stores::gc2_bootstrap::recovery::availability::iterator(error));
+        let mismatch = || PruningImportError::PruningPointImportContextUnavailable(
+            point, "persisted virtual UTXO rows differ from authenticated staging".into(),
+        );
+        store.clear().map_err(failure)?;
         let mut locks = 0usize;
         for item in utxo_set.iterator() {
-            let (outpoint, entry) = item.unwrap();
+            let (outpoint, entry) = item.map_err(scan)?;
+            if let Some(rows) = source.as_mut() {
+                let (key, original) = rows.next().transpose().map_err(scan)?.ok_or_else(mismatch)?;
+                if key != outpoint || entry != original { return Err(mismatch()); }
+            }
             if let Some(record) = deposit_lock_record(&entry) {
-                store.insert(outpoint, record).unwrap();
+                store.insert(outpoint, record).map_err(failure)?;
                 locks += 1;
             }
         }
-        store.set_built().unwrap();
+        if let Some(mut rows) = source
+            && rows.next().transpose().map_err(scan)?.is_some()
+        {
+            return Err(mismatch());
+        }
+        store.set_built().map_err(failure)?;
         info!("[evm-bridge] deposit-lock index built from the virtual UTXO set: {locks} unclaimed lock(s)");
+        Ok(())
     }
 
     /// **ADR-0109 Decision 1 — the template's claims: the index's, oldest lock first, then whatever
@@ -2081,11 +2123,20 @@ impl VirtualStateProcessor {
     /// will necessarily arrive. Only the regular resolver may select or validate it.
     /// Called once by the virtual worker after startup pruning recovery.
     pub(crate) fn resume_stored_bodies(self: &Arc<Self>) {
-        let Ok((session, true)) = self.pruning_import_status() else { return };
-        if session.active.is_some() || session.utxos_started || session.utxos_imported
-            || !self.pruning_meta_stores.read().is_anticone_fully_synced()
-        {
-            return;
+        if self.is_consensus_exiting.load(Ordering::Acquire) { return; }
+        let ready = || -> kaspa_database::prelude::StoreResult<bool> {
+            let meta = self.pruning_meta_stores.read();
+            let session = meta.import_session()?;
+            Ok(session.active.is_none() && !session.utxos_started && !session.utxos_imported
+                && meta.try_pruning_utxoset_stable_flag()? && meta.try_is_anticone_fully_synced()?)
+        };
+        match ready() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                warn!("Consensus startup import check deferred: {}", self.gc2_wake.read_fault(error));
+                return;
+            }
         }
         // A relay observation can be the only durable change. A crash
         // before ReevaluateGc2 must not wait for an unrelated next block.
@@ -2094,14 +2145,14 @@ impl VirtualStateProcessor {
             Some(profile) => match self.gc2_certificate_archive.lock().publication_pending(profile) {
                 Ok(pending) => pending,
                 Err(error) => {
-                    warn!("Consensus startup: cannot read pending GC2 observations: {error}");
+                    warn!("Consensus startup: cannot read pending GC2 observations: {}", self.gc2_wake.read_fault(error));
                     return;
                 }
             },
         };
         {
-            let Ok(state) = self.virtual_stores.read().state.get() else { return };
-            let Ok(tips) = self.body_tips_store.read().get() else { return };
+            let Ok(state) = self.virtual_stores.read().state.get().map_err(|e| self.gc2_wake.read_fault(e)) else { return };
+            let Ok(tips) = self.body_tips_store.read().get().map_err(|e| self.gc2_wake.read_fault(e)) else { return };
             let tips = tips.read();
             if tips.is_empty() || state.parents.is_empty()
                 || (!pending && tips.len() == state.parents.len() && state.parents.iter().all(|parent| tips.contains(parent)))
@@ -2120,7 +2171,23 @@ impl VirtualStateProcessor {
     }
 
     fn worker_with_receiver(self: &Arc<Self>, receiver: &CrossbeamReceiver<VirtualStateProcessingMessage>) {
-        'outer: while let Ok(msg) = receiver.recv() {
+        let mut delay = std::time::Duration::ZERO;
+        'outer: loop {
+            // No synthetic queue entries and no sleeping under locks. A real
+            // task (including Exit) always supersedes a scheduled retry.
+            let msg = if let Some(after) = self.gc2_wake.retry_delay(&mut delay) {
+                match receiver.recv_timeout(after) {
+                    Ok(message) => message,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        self.resume_stored_bodies();
+                        continue;
+                    }
+                }
+            } else {
+                let Ok(message) = receiver.recv() else { break };
+                message
+            };
             if msg.is_exit_message() {
                 break;
             }
@@ -2152,7 +2219,8 @@ impl VirtualStateProcessor {
                     VirtualStateProcessingMessage::Process(task, virtual_state_result_transmitter) => {
                         // We don't care if receivers were dropped
                         let result = match &resolution {
-                            Ok(()) => Ok(statuses_read.get(task.block().hash()).unwrap()),
+                            Ok(()) => statuses_read.get(task.block().hash())
+                                .map_err(|error| self.gc2_wake.read_fault(error).into_rule_error_v1()),
                             Err(unavailable) => Err(unavailable.clone().into_rule_error_v1()),
                         };
                         let _ = virtual_state_result_transmitter.send(result);
@@ -2171,14 +2239,14 @@ impl VirtualStateProcessor {
 
     fn resolve_virtual(self: &Arc<Self>) -> Result<(), PalwLocalTransitionFaultV1> {
         self.check_shutdown_boundary()?;
-        let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
+        let pruning_point = self.pruning_point_store.read().pruning_point().map_err(|e| self.gc2_wake.read_fault(e))?;
         let virtual_read = self.virtual_stores.upgradable_read();
-        let prev_state = virtual_read.state.get().unwrap();
+        let prev_state = virtual_read.state.get().map_err(|e| self.gc2_wake.read_fault(e))?;
         if let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() {
             let previous=profile.active_at(prev_state.daa_score);
             // The next ordinary virtual DAA can cross activation with a still-legacy
             // sink. Probe the active fence before any blue-work sink walk writes a tip.
-            let tips=self.body_tips_store.read().get().map_err(gc2_virtual_v1::local)?;
+            let tips=self.body_tips_store.read().get().map_err(|e| self.gc2_wake.read_fault(e))?;
             let tips=tips.read();
             let mut active=previous;
             if !previous {
@@ -2192,7 +2260,8 @@ impl VirtualStateProcessor {
             if active {
                 let limit=usize::try_from(profile.manifest().history.max_parent_edges).map_err(|_|gc2_virtual_v1::local("GC2 tip cap"))?;
                 if tips.len()>limit {return Err(gc2_virtual_v1::local("GC2 body tip set exceeds bounded complete scan"));}
-                let mem=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((tips.len() as u64+1)*192)?;
+                let mem=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((tips.len() as u64+1)*192)
+                    .map_err(|reason| self.gc2_wake.reservation_fault(reason))?;
                 let candidates=tips.iter().copied().collect::<Vec<_>>();
                 drop(tips);
                 let result=self.resolve_gc2_virtual_v1(virtual_read,prev_state,profile,candidates);
@@ -6961,6 +7030,9 @@ impl VirtualStateProcessor {
         token: Option<kaspa_consensus_core::pruning::PruningImportSessionV1>,
         operation: impl FnOnce(&kaspa_consensus_core::pruning::PruningImportSessionStateV1) -> PruningImportResult<T>,
     ) -> PruningImportResult<T> {
+        if self.is_consensus_exiting.load(Ordering::Acquire) {
+            return Err(PruningImportError::PruningValidationInterrupted);
+        }
         let _mutation = self.pruning_import_session_lock.lock();
         let state = self.pruning_import_session()?;
         let point = token.map(|t| t.point).unwrap_or_default();
@@ -7008,7 +7080,6 @@ impl VirtualStateProcessor {
         chunk: &[(TransactionOutpoint, UtxoEntry)],
         multiset: &mut MuHash,
     ) -> PruningImportResult<()> {
-        use crate::model::stores::utxo_set::UtxoSetStore;
         let pruning = self.pruning_point_store.read();
         if let Some(point) = point
             && pruning.pruning_point().map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?
@@ -7050,9 +7121,15 @@ impl VirtualStateProcessor {
         }
         self.check_pruning_import_target_v1(&header)?;
         let mut meta = self.pruning_meta_stores.write();
-        meta.utxo_set.write_many(chunk).map_err(|e| {
-            PruningImportError::PruningPointImportContextUnavailable(target, format!("writing staged UTXOs: {e}"))
-        })?;
+        // The stream accumulator advances exactly once, only after every
+        // page of this immutable chunk is visible. Replaying a prefix after
+        // an ambiguous write replaces the same keys with identical values.
+        for page in chunk.chunks(1000) {
+            let mut batch = WriteBatch::default();
+            meta.utxo_set.stage_import_page(&mut batch, page.iter().map(|(o, e)| (*o, Arc::new(e.clone()))))
+                .map_err(|error| pruning_utxo_store_fault(target, "staging append", error))?;
+            self.db.write(batch).map_err(|error| pruning_utxo_store_fault(target, "append", error.into()))?;
+        }
         multiset.try_combine(&inner).map_err(|why| {
             PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import accumulation: {why}"))
         })?;
@@ -7225,9 +7302,9 @@ impl VirtualStateProcessor {
         supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
     ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
-        let unavailable = |where_: &str, e: StoreError| {
-            PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, format!("UTXO {where_}: {e}"))
-        };
+        let unavailable = |stage: &str, error: StoreError| pruning_utxo_store_fault(new_pruning_point, stage, error);
+        let scan = |error| pruning_utxo_io_fault(new_pruning_point, "staged table row",
+            crate::model::stores::gc2_bootstrap::recovery::availability::iterator(error));
         let require_target = |established: BlockHash| {
             if new_pruning_point == established {
                 Ok(())
@@ -7299,16 +7376,7 @@ impl VirtualStateProcessor {
         // bounded to 1,000 rows; this extra scan runs only during an import.
         let mut staged_multiset = MuHash::new_with_scheme(scheme);
         for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
-            let rows: Vec<_> = chunk
-                .map(|row| {
-                    row.map_err(|e| {
-                        PruningImportError::PruningPointImportContextUnavailable(
-                            new_pruning_point,
-                            format!("UTXO staged table row: {e}"),
-                        )
-                    })
-                })
-                .collect::<PruningImportResult<_>>()?;
+            let rows: Vec<_> = chunk.map(|row| row.map_err(scan)).collect::<PruningImportResult<_>>()?;
             let chunk_multiset = self.install(|| utxo_commitment_v2::import_commitment(&rows, scheme));
             staged_multiset.try_combine(&chunk_multiset).map_err(|why| {
                 PruningImportError::PruningPointImportContextUnavailable(
@@ -7350,16 +7418,24 @@ impl VirtualStateProcessor {
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-before-virtual-copy");
             *self.pq_deposit_owners.lock() = None;
-            virtual_write.utxo_set.clear().unwrap();
+            virtual_write.utxo_set.clear().map_err(|error| unavailable("virtual clear", error))?;
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-after-virtual-clear");
-            for chunk in &pruning_meta_read.utxo_set.iterator().map(|iter_result| iter_result.unwrap()).chunks(1000) {
-                virtual_write.utxo_set.write_from_iterator_without_cache(chunk).unwrap();
+            for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
+                if self.is_consensus_exiting.load(Ordering::Acquire) {
+                    return Err(PruningImportError::PruningValidationInterrupted);
+                }
+                let rows = chunk.map(|row| row.map_err(scan)).collect::<PruningImportResult<Vec<_>>>()?;
+                let mut batch = WriteBatch::default();
+                virtual_write.utxo_set.stage_import_page(&mut batch, rows.into_iter())
+                    .map_err(|error| unavailable("virtual page", error))?;
+                self.db.write(batch).map_err(|error| unavailable("virtual copy", error.into()))?;
                 #[cfg(any(test, feature = "private-integration-config"))]
                 self.pruning_import_crash_checkpoint("utxo-mid-virtual-copy");
             }
-            // ADR-0109 Decision 1: the set was replaced wholesale; the index follows it wholesale.
-            self.rebuild_evm_deposit_lock_index(&virtual_write.utxo_set);
+            // Compare both ordered tables while rebuilding the derived index.
+            // Only a complete, identical copy may acquire the built marker.
+            self.try_rebuild_deposit_index(&virtual_write.utxo_set, Some(&pruning_meta_read.utxo_set), new_pruning_point)?;
             #[cfg(any(test, feature = "private-integration-config"))]
             self.pruning_import_crash_checkpoint("utxo-after-virtual-copy");
         }
@@ -7370,10 +7446,14 @@ impl VirtualStateProcessor {
             // Submit partial UTXO state for the pruning point.
             // Note we only have and need the multiset; acceptance data and utxo-diff are irrelevant.
             let mut batch = WriteBatch::default();
-            self.utxo_multisets_store.set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone()).unwrap();
-
-            let statuses_write = self.statuses_store.set_batch(&mut batch, new_pruning_point, StatusUTXOValid).unwrap();
-            self.write_pruning_import_barrier(batch);
+            let statuses_write = self.statuses_store.write();
+            self.utxo_multisets_store.stage_import(&mut batch, new_pruning_point, imported_utxo_multiset.clone())
+                .map_err(|error| unavailable("multiset", error))?;
+            statuses_write.stage_import(&mut batch, new_pruning_point, StatusUTXOValid)
+                .map_err(|error| unavailable("status", error))?;
+            let mut options = WriteOptions::default();
+            options.set_sync(true);
+            self.db.write_opt(batch, &options).map_err(|error| unavailable("status and multiset", error.into()))?;
             drop(statuses_write);
         }
 

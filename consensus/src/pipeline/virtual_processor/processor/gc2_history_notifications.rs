@@ -1,19 +1,62 @@
 //! During cold verification, many bounded history continuations can run
 //! before the virtual worker starts. ReevaluateGc2 has no payload: one
 //! queued wake covers all observations visible before the next resolution.
-use super::{CrossbeamSender, VirtualStateProcessingMessage, VirtualStateProcessor};
+use super::{PalwLocalTransitionFaultV1, CrossbeamSender, VirtualStateProcessingMessage, VirtualStateProcessor};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
-pub(super) struct Wake(AtomicBool);
+pub(super) struct Wake {
+    queued: AtomicBool,
+    retry_read: AtomicBool,
+}
 
 impl Wake {
+    // Only a typed admission or I/O failure before staging is eligible.
+    // NativeCoverage::Unsupported is also used for permanent rule faults,
+    // so never classify the resolver's aggregate result as retryable.
+    pub(super) fn read_fault(&self, error: kaspa_database::prelude::StoreError) -> PalwLocalTransitionFaultV1 {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault;
+        use kaspa_database::prelude::StoreError;
+        if matches!(&error, StoreError::KeyNotFound(_)) {
+            return PalwLocalTransitionFaultV1::Context(Fault::HistoryUnavailable);
+        }
+        let cause = crate::consensus::reader_store_io_error(error);
+        if Wait::classify(&cause).is_some() {
+            self.retry_read.store(true, Ordering::Release);
+            return PalwLocalTransitionFaultV1::Resource(super::native_store_capacity_v1(
+                StoreError::LocalResourceUnavailable(cause.to_string()),
+            ));
+        }
+        kaspa_core::warn!("Failed to read virtual recovery inputs: {cause}");
+        PalwLocalTransitionFaultV1::Context(Fault::StoreUnreadable)
+    }
+
+    pub(super) fn reservation_fault(
+        &self, reason: kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1,
+    ) -> PalwLocalTransitionFaultV1 {
+        if matches!(&reason, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::Unsupported { .. }) {
+            self.retry_read.store(true, Ordering::Release);
+        }
+        PalwLocalTransitionFaultV1::Resource(reason)
+    }
+
+    pub(super) fn retry_delay(&self, delay: &mut std::time::Duration) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        if !self.retry_read.swap(false, Ordering::AcqRel) {
+            *delay = Duration::ZERO;
+            return None;
+        }
+        *delay = delay.saturating_mul(2).clamp(Duration::from_millis(250), Duration::from_secs(30));
+        Some(*delay)
+    }
+
     fn schedule(&self, sender: &CrossbeamSender<VirtualStateProcessingMessage>) {
         // An AcqRel swap even on an already pending wake chains all
         // producers to the consumer's acquire before reading the DB.
-        if !self.0.swap(true, Ordering::AcqRel) && sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2).is_err() {
+        if !self.queued.swap(true, Ordering::AcqRel) && sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2).is_err() {
             // The production channel is unbounded. Never latch a failed send.
-            self.0.store(false, Ordering::Release);
+            self.queued.store(false, Ordering::Release);
         }
     }
 
@@ -22,7 +65,7 @@ impl Wake {
         // Producers racing AFTER this point enqueue a new resolution,
         // including a continuation requested by resolution itself.
         if messages.iter().any(|m| matches!(m, VirtualStateProcessingMessage::ReevaluateGc2)) {
-            self.0.swap(false, Ordering::AcqRel);
+            self.queued.swap(false, Ordering::AcqRel);
         }
     }
 }
@@ -36,6 +79,26 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_resume_retries_only_typed_preparation_reads_and_resets_after_recovery() {
+        use kaspa_database::prelude::StoreError;
+        use std::time::Duration;
+        let wake = Wake::default();
+        let mut delay = Duration::ZERO;
+        for _ in 0..12 {
+            let reason = wake.read_fault(StoreError::LocalResourceUnavailable("reservation".into()));
+            assert!(matches!(reason, PalwLocalTransitionFaultV1::Resource(_)));
+            assert!(wake.retry_delay(&mut delay).is_some());
+        }
+        assert_eq!(delay, Duration::from_secs(30));
+        let cause = wake.read_fault(StoreError::DataInconsistency("bad root".into()));
+        assert!(matches!(cause, PalwLocalTransitionFaultV1::Context(_)));
+        assert_eq!(wake.retry_delay(&mut delay), None);
+        let _ = wake.read_fault(StoreError::LocalResourceUnavailable("reservation".into()));
+        assert_eq!(wake.retry_delay(&mut delay), Some(Duration::from_millis(250)));
+        assert_eq!(wake.retry_delay(&mut delay), None);
+    }
 
     #[test]
     fn bounded_history_wakes_rearm_before_resolution_and_survive_send_failure() {

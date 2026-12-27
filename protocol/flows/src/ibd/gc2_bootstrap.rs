@@ -59,6 +59,45 @@ impl Checkpoint {
             import(api)
         }).await
     }
+
+    /// Only repeat an immutable UTXO append or a pre-publication copy.
+    /// Each call passes through the checkpoint and session gates again.
+    /// No DB guard or worker is held across the asynchronous delay.
+    pub(super) async fn replayable_utxo<T: Send + 'static>(
+        self, session: &ConsensusProxy, router: &kaspa_p2p_lib::Router, point: BlockHash,
+        operation: impl Fn(&dyn ConsensusApi) -> PruningImportResult<T> + Sync + Send + 'static,
+    ) -> PruningImportResult<T> {
+        use std::time::Duration;
+        let operation = std::sync::Arc::new(operation);
+        let mut delay = Duration::from_millis(250);
+        loop {
+            if router.is_closed() {
+                return Err(PruningImportError::PruningUtxoResourceWait(
+                    point, kaspa_consensus_core::errors::consensus::HistoryReadV1::Source, "UTXO stream closed".into(),
+                ));
+            }
+            let attempt = operation.clone();
+            match self.import(session, point, move |api| attempt(api)).await {
+                Err(error) if same_utxo_step(point, &error) => {
+                    kaspa_core::warn!("Holding UTXO import for {delay:?}: {error}");
+                    let mut remaining = delay;
+                    while !remaining.is_zero() {
+                        let tick = remaining.min(Duration::from_millis(250));
+                        tokio::time::sleep(tick).await;
+                        if router.is_closed() { return Err(error); }
+                        remaining -= tick;
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+fn same_utxo_step(point: BlockHash, error: &PruningImportError) -> bool {
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1::{Memory, Storage};
+    matches!(error, PruningImportError::PruningUtxoResourceWait(target, Memory | Storage, _) if *target == point)
 }
 
 #[derive(Clone, Copy)]
@@ -250,6 +289,20 @@ mod tests {
     fn h(i: u64) -> BlockHash {
         BlockHash::from_u64_word(i)
     }
+    #[test]
+    fn only_local_resource_waits_at_the_same_utxo_point_repeat_the_step() {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1::*;
+        for kind in [Memory, Storage, Continue, Unavailable, InvalidData, Source, GenerationChanged, Interrupted] {
+            let error = PruningImportError::PruningUtxoResourceWait(h(1), kind, "same message".into());
+            assert_eq!(same_utxo_step(h(1), &error), matches!(kind, Memory | Storage));
+            assert!(!same_utxo_step(h(2), &error));
+            let protocol = ProtocolError::from(error);
+            assert!(protocol.is_local_native_resource_unavailable());
+        }
+        assert!(!same_utxo_step(h(1), &PruningImportError::PruningPointImportContextUnavailable(h(1), "same message".into())));
+        assert!(!same_utxo_step(h(1), &PruningImportError::PruningValidationInterrupted));
+    }
+
     fn fixture() -> (Fence, Header) {
         let mut header = Header::from_precomputed_hash(h(1), vec![h(2)]);
         header.daa_score = 10;

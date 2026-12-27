@@ -374,6 +374,9 @@ impl PruningProcessor {
         // returns true if recovery was completed successfully or was not needed
         let pruning_point_read = self.pruning_point_store.read();
         let pruning_meta_read = self.pruning_meta_stores.read();
+        if pruning_meta_read.is_in_transitional_ibd_state() {
+            return false;
+        }
         let read = || -> kaspa_database::prelude::StoreResult<_> {
             Ok((pruning_point_read.pruning_point()?, pruning_point_read.retention_checkpoint()?,
                 pruning_point_read.retention_period_root()?, pruning_meta_read.utxoset_position()?))
@@ -387,6 +390,16 @@ impl PruningProcessor {
         };
         drop(pruning_point_read);
         drop(pruning_meta_read);
+
+        // A lost acknowledgement may leave the new point readable before
+        // its WAL is durable. Never advance the serving set or delete the
+        // old history on the strength of that read alone.
+        if (pruning_utxoset_position != pruning_point || retention_checkpoint != retention_period_root)
+            && let Err(error) = self.db.flush_wal(true)
+        {
+            warn!("Waiting for durable pruning move at {pruning_point}: {error}");
+            return false;
+        }
 
         debug!(
             "[PRUNING PROCESSOR] recovery check: current pruning point: {}, retention checkpoint: {:?}, pruning utxoset position: {:?}",

@@ -189,6 +189,11 @@
 | N181 | kaspa-consensus | [`legacy_defaults_only_fill_absent_markers_before_import_without_overwriting_existing_rows`](../../consensus/src/model/stores/pruning_meta.rs) |
 | N182 | kaspa-consensus | [`missing_stability_after_import_cannot_be_upgraded_to_true`](../../consensus/src/model/stores/pruning_meta.rs) |
 | N183 | kaspa-consensus-core | [`payment_status_refusal_and_corruption_never_signal_absent_income`](../../consensus/core/src/palw_autonomous_income/credit.rs) |
+| N184 | kaspa-consensus | [`pruning_move_never_exposes_uncommitted_roots_and_recovers_lost_acknowledgement`](../../consensus/src/model/stores/pruning.rs) |
+| N185 | kaspa-consensus | [`virtual_resume_retries_only_typed_preparation_reads_and_resets_after_recovery`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_notifications.rs) |
+| N186 | kaspa-consensus | [`failed_import_page_has_no_speculative_utxos_and_repeating_a_committed_page_is_idempotent`](../../consensus/src/model/stores/utxo_set.rs) |
+| N187 | kaspa-p2p-flows | [`only_local_resource_waits_at_the_same_utxo_point_repeat_the_step`](../../protocol/flows/src/ibd/gc2_bootstrap.rs) |
+| N188 | kaspa-consensus | [`interrupted_deposit_index_rebuild_revokes_previous_completion_on_disk_and_in_cache`](../../consensus/src/model/stores/evm.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |

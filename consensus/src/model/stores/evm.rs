@@ -1716,12 +1716,37 @@ impl EvmDepositLockStore for DbEvmDepositLockStore {
         self.access.delete(BatchDbWriter::new(batch), outpoint.into())
     }
     fn insert(&mut self, outpoint: TransactionOutpoint, record: EvmDepositLockRecord) -> StoreResult<()> {
-        self.access.write(DirectDbWriter::new(&self.db), outpoint.into(), record)
+        self.access.write_many_without_cache(DirectDbWriter::new(&self.db), &mut std::iter::once((outpoint.into(), record)))
     }
     fn clear(&mut self) -> StoreResult<()> {
-        self.access.delete_all(DirectDbWriter::new(&self.db))
+        // The index is a derived view. An interrupted rebuild must never
+        // inherit the completion flag of the set that was just replaced.
+        let mut batch = WriteBatch::default();
+        self.built.stage_write(BatchDbWriter::new(&mut batch), &false)?;
+        self.access.delete_all(BatchDbWriter::new(&mut batch))?;
+        self.built.invalidate_cache();
+        self.db.write(batch)?;
+        Ok(())
     }
     fn set_built(&mut self) -> StoreResult<()> {
-        self.built.write(DirectDbWriter::new(&self.db), &true)
+        self.built.stage_write(DirectDbWriter::new(&self.db), &true)?;
+        self.built.cache_committed(true);
+        Ok(())
     }
+}
+
+#[test]
+fn interrupted_deposit_index_rebuild_revokes_previous_completion_on_disk_and_in_cache() {
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut writer = DbEvmDepositLockStore::new(db.clone(), CachePolicy::Count(4));
+    let reader = writer.clone();
+    writer.set_built().unwrap();
+    assert!(reader.is_built());
+    writer.clear().unwrap();
+    assert!(!reader.is_built());
+    assert!(!DbEvmDepositLockStore::new(db.clone(), CachePolicy::Empty).is_built());
+    writer.set_built().unwrap();
+    assert!(reader.is_built());
+    assert!(DbEvmDepositLockStore::new(db.clone(), CachePolicy::Empty).is_built());
 }

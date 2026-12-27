@@ -135,6 +135,11 @@ pub enum PruningImportError {
     #[error("PQ pruning point {0} needs the authenticated state at selected parent {1}")]
     MissingPqPruningParent(BlockHash, BlockHash),
 
+    /// A local wait before the current UTXO step was acknowledged. Reuse
+    /// only the same session and input, never a completed import.
+    #[error("UTXO import at {0} waiting for {1:?}: {2}")]
+    PruningUtxoResourceWait(BlockHash, super::consensus::HistoryReadV1, String),
+
     #[error("cannot establish import context for pruning point {0}: {1}")]
     PruningPointImportContextUnavailable(BlockHash, String),
 

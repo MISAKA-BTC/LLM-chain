@@ -138,6 +138,16 @@ impl DbUtxoSetStore {
         })
     }
 
+    /// Stage one bounded import page without ever inserting speculative
+    /// entries into the shared cache. The exclusive caller may replay the
+    /// identical puts after either a missing or a lost acknowledgement.
+    pub(crate) fn stage_import_page(
+        &mut self, batch: &mut WriteBatch,
+        rows: impl Iterator<Item = (TransactionOutpoint, Arc<UtxoEntry>)>,
+    ) -> Result<(), StoreError> {
+        self.access.write_many_without_cache(BatchDbWriter::new(batch), &mut rows.map(|(key, value)| (key.into(), value)))
+    }
+
     /// Clear the store completely in DB and cache
     pub fn clear(&mut self) -> Result<(), StoreError> {
         self.access.delete_all(DirectDbWriter::new(&self.db))
@@ -194,6 +204,31 @@ impl UtxoSetStore for DbUtxoSetStore {
 mod tests {
     use super::*;
     use itertools::Itertools;
+
+    #[test]
+    fn failed_import_page_has_no_speculative_utxos_and_repeating_a_committed_page_is_idempotent() {
+        use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut set = DbUtxoSetStore::new(db.clone(), CachePolicy::Count(4), vec![33]);
+        let a = TransactionOutpoint::new(Hash64::from_u64_word(99), 0);
+        let b = TransactionOutpoint::new(Hash64::from_u64_word(99), 1);
+        let old = UtxoEntry::new(10, Default::default(), 8, false);
+        let new = UtxoEntry::new(22, Default::default(), 9, true);
+        set.write_many(&[(a, old.clone())]).unwrap();
+        let reader = set.clone();
+        for attempt in 0..3 {
+            let mut batch = WriteBatch::default();
+            set.stage_import_page(&mut batch, [a, b].into_iter().map(|key| (key, Arc::new(new.clone())))).unwrap();
+            if attempt == 0 {
+                assert_eq!(UtxoSetStoreReader::get(&reader, a).unwrap().as_ref(), &old);
+                assert!(matches!(UtxoSetStoreReader::get(&reader, b), Err(StoreError::KeyNotFound(_))));
+                continue;
+            }
+            db.write(batch).unwrap();
+            assert_eq!(reader.iterator().count(), 2);
+            for key in [a, b] { assert_eq!(UtxoSetStoreReader::get(&reader, key).unwrap().as_ref(), &new); }
+        }
+    }
 
     #[test]
     fn utxo_index_padding_cannot_alias_a_live_outpoint() {

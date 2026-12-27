@@ -39,6 +39,12 @@ impl DbStatusesStore {
         Self::new(Arc::clone(&self.db), cache_policy)
     }
 
+    /// The import owns the status writer through the synchronous commit.
+    /// Evict the pre-import view, including on a lost acknowledgement.
+    pub(crate) fn stage_import(&self, batch: &mut WriteBatch, hash: BlockHash, status: BlockStatus) -> Result<(), StoreError> {
+        self.access.write_many_without_cache(BatchDbWriter::new(batch), &mut std::iter::once((hash, status)))
+    }
+
     pub fn set_batch(&mut self, batch: &mut WriteBatch, hash: BlockHash, status: BlockStatus) -> StoreResult<()> {
         self.access.write(BatchDbWriter::new(batch), hash, status)
     }

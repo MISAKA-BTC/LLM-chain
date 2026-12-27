@@ -3092,13 +3092,16 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
         let mut multiset = MuHash::new_with_scheme(scheme);
         while let Some(chunk) = chunk_stream.next(pruning_point).await? {
-            multiset = self.checkpoint.import(consensus, pruning_point, move |api| {
-                api.append_imported_pruning_point_utxos_for_session(import_session, &chunk, &mut multiset)?;
-                Ok(multiset)
+            multiset = self.checkpoint.replayable_utxo(consensus, &self.router, pruning_point, move |api| {
+                let mut next = multiset.clone();
+                api.append_imported_pruning_point_utxos_for_session(import_session, &chunk, &mut next)?;
+                Ok(next)
             }).await?;
         }
         let first = multiset.clone();
-        match self.checkpoint.import(consensus, pruning_point, move |api| api.import_pruning_point_utxo_set_for_session(import_session, first)).await {
+        match self.checkpoint.replayable_utxo(consensus, &self.router, pruning_point, move |api| {
+            api.import_pruning_point_utxo_set_for_session(import_session, first.clone())
+        }).await {
             Ok(()) => {}
             Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent)) if point == pruning_point => {
                 let body = self.request_pq_pruning_parent(consensus, parent).await?;

@@ -283,7 +283,7 @@ impl Router {
     }
 
     /// Set before PeerClosing is enqueued, even if the remote closes during initialization.
-    pub(crate) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.mutable_state.lock().shutdown_signal.is_none()
     }
 
