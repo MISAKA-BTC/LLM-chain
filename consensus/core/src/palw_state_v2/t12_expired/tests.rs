@@ -117,8 +117,10 @@ fn one_contract_and_no_old_right_revival_across_undo_redo() {
     let (policy, parent, _, extras) = fixture();
     let mut b = TransitionBuilder::new(&parent, &policy, false, false, false, false, &extras);
     let at = point(40001);
-    proposal::record(&mut b, &incident, h(200), at.block).unwrap();
-    assert!(proposal::record(&mut b, &incident, h(201), at.block).is_err());
+    let refs = [h(200), h(202), h(203), h(204), h(205)];
+    assert!(proposal::record(&mut b, &incident, [h(200); 5], at.block).is_err());
+    proposal::record(&mut b, &incident, refs, at.block).unwrap();
+    assert!(proposal::record(&mut b, &incident, [h(201), h(202), h(203), h(204), h(205)], at.block).is_err());
     let (after, delta) = finish(b, at, 11);
     let redone = apply_delta_v2(&parent, &delta, &policy).unwrap();
     assert_eq!(after.state_root(), redone.state_root());
@@ -205,7 +207,32 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
     let verify = |proofs: &[Vec<u8>], contract| {
         proposal::verify_keys(&incident, &draft, contract, owners, std::array::from_fn(|i| proofs[i].as_slice()))
     };
-    verify(&proofs, id).unwrap();
+    let canonical = verify(&proofs, id).unwrap();
+    let mut parts = Parts::new(&incident, &draft, id, owners).unwrap();
+    assert!(parts.insert(4, &proofs[0]).is_err());
+    assert!(parts.insert(1, &proofs[1][..33955]).is_err());
+    for i in [3, 0, 1] {
+        assert_eq!(proofs[i].len(), 33956);
+        assert!(parts.insert(i, &proofs[i]).unwrap());
+        assert!(!parts.insert(i, &proofs[i]).unwrap());
+        assert!(parts.insert(i, &proofs[2]).is_err());
+    }
+    assert_eq!(parts.received(), [true, true, false, true]);
+    assert!(parts.reference().is_err());
+    let mut bad = proofs[2].clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(parts.insert(2, &bad).is_err());
+    assert!(parts.insert(2, &proofs[2]).unwrap());
+    assert_eq!(parts.reference().unwrap(), canonical);
+    let mut restored = Parts::new(&incident, &draft, id, owners).unwrap();
+    for (i, packet) in parts.packets().unwrap().into_iter().enumerate() {
+        restored.insert(i, packet).unwrap();
+    }
+    assert_eq!(restored.reference().unwrap(), canonical);
+    let mut other = draft.clone();
+    other.rules = h(100);
+    let mut next = Parts::new(&incident, &other, other.id().unwrap(), owners).unwrap();
+    assert!(next.insert(0, &proofs[0]).is_err());
     assert!(verify(&proofs, h(1)).is_err());
     proofs.swap(1, 3);
     assert!(verify(&proofs, id).is_err());

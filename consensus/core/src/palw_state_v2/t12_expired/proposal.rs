@@ -10,16 +10,14 @@ use crate::{
         qf1_terminal_court::commit_stage_allocation,
     },
     palw_tb1::{
-        common_keys::{BODY_LEN, CHANNEL_ROW, CommonDutyKeyBinding, channel_commitment},
+        common_keys::{BODY_LEN, CHANNEL_ROW},
         common_rebootstrap::CommonRecovery,
         common_role::funded_common_candidates,
-        signatures,
         stage_capacity::Allocation,
     },
     tx::TransactionOutpoint,
 };
 use borsh::BorshSerialize;
-use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
@@ -32,8 +30,8 @@ pub(super) fn anchor() -> Hash64 {
 pub(super) const OWNER: &[u8] = b"MISAKA/T12/expired-keys/owner/v1";
 const ID: &[u8] = b"MISAKA/T12/expired-keys/contract/v1";
 const RECORD: &[u8] = b"TB1/T12/expired-keys/review/v1/";
-const SIG: usize = 4627;
-const PACKET: usize = BODY_LEN + 2 * SIG + 3 * CHANNEL_ROW;
+pub(super) const SIG: usize = 4627;
+pub(super) const PACKET: usize = BODY_LEN + 2 * SIG + 3 * CHANNEL_ROW;
 
 /// The candidate rule digest is externally pinned in a future versioned
 /// profile, never inferred from a proposal by its submitter.
@@ -152,46 +150,23 @@ pub struct Review {
     pub parent: Hash64,
     pub candidate: Hash64,
     pub reserved_until: u64,
+    pub reference: [Hash64; 5],
 }
 
 /// One complete proof per seat in canonical order. No fallback to a
 /// previous owner authorization, a worker signature or a BFT decision.
-pub(super) fn verify_keys(incident: &Incident, draft: &Draft, id: Hash64, owners: [&[u8]; 4], packets: [&[u8]; 4]) -> io::Result<()> {
-    let mut used = incident.old_keys.clone();
-    for pk in owners {
-        let key: &[u8; 2592] = pk.try_into().map_err(|_| invalid())?;
-        if *key == [0; 2592] || !used.insert(channel_commitment(key)) {
-            return Err(invalid());
-        }
+pub(super) fn verify_keys(
+    incident: &Incident,
+    draft: &Draft,
+    id: Hash64,
+    owners: [&[u8]; 4],
+    packets: [&[u8]; 4],
+) -> io::Result<[Hash64; 5]> {
+    let mut parts = super::Parts::new(incident, draft, id, owners)?;
+    for (i, packet) in packets.into_iter().enumerate() {
+        parts.insert(i, packet)?;
     }
-    for (i, packet) in packets.iter().enumerate() {
-        if packet.len() != PACKET {
-            return Err(invalid());
-        }
-        let (body, rest) = packet.split_first_chunk::<BODY_LEN>().ok_or_else(invalid)?;
-        let (possession, rest) = rest.split_first_chunk::<SIG>().ok_or_else(invalid)?;
-        let (signature, channels) = rest.split_at(SIG);
-        let row: CommonDutyKeyBinding = borsh::from_slice(body)?;
-        let seat = draft.terms.seats[i];
-        if row.assignment != id
-            || row.network != incident.network
-            || usize::from(row.seat) != i
-            || row.operator != seat.operator
-            || row.bond != seat.bond
-            || row.signing_key == [0; 2592]
-            || row.successor_key_commitment() != draft.keys[i]
-            || !used.insert(channel_commitment(&row.signing_key))
-            || row.channels.iter().any(|k| *k == Hash64::default() || !used.insert(*k))
-        {
-            return Err(invalid());
-        }
-        let owner = MLDSA87VerificationKey::new(owners[i].try_into().map_err(|_| invalid())?);
-        if !signatures::verify(&owner, signature, body, OWNER) {
-            return Err(invalid());
-        }
-        CommonDutyKeyBinding::verify_possessions(body, possession, channels).map_err(io::Error::other)?;
-    }
-    Ok(())
+    parts.reference()
 }
 
 /// Separate from all public admission paths. Check a complete T12 proposal
@@ -277,7 +252,7 @@ pub(super) fn review_inner(
     }
     let allocation = Allocation::check(params, state, id, &t.plan, at.blue_score, at.daa_score, t.terms.evidence_until_exclusive)?
         .ok_or_else(invalid)?;
-    verify_keys(&incident, draft, id, owners, packets)?;
+    let reference = verify_keys(&incident, draft, id, owners, packets)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
     let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
     common_tb1::bind(
@@ -296,11 +271,15 @@ pub(super) fn review_inner(
             return Err(invalid());
         }
     }
-    record(&mut b, &incident, id, at.block)?;
-    Ok(Review { contract: id, parent: p.block, candidate: at.block, reserved_until: t.terms.evidence_until_exclusive })
+    record(&mut b, &incident, reference, at.block)?;
+    Ok(Review { contract: id, parent: p.block, candidate: at.block, reserved_until: t.terms.evidence_until_exclusive, reference })
 }
 
-pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, id: Hash64, block: Hash64) -> io::Result<()> {
+pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, reference: [Hash64; 5], block: Hash64) -> io::Result<()> {
+    let id = reference[0];
+    if reference.iter().enumerate().any(|(i, k)| *k == Hash64::default() || reference[..i].contains(k)) {
+        return Err(invalid());
+    }
     let key = incident.consumption_key();
     let record = [RECORD, id.as_byte_slice()].concat();
     let rows = &b.state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
@@ -312,6 +291,7 @@ pub(super) fn record(b: &mut TransitionBuilder<'_>, incident: &Incident, id: Has
     {
         return Err(invalid());
     }
-    b.write_kernel_row_encoded_v1(TABLE, &record, Some(&(incident.id, incident.authority, block))).map_err(io::Error::other)?;
+    b.write_kernel_row_encoded_v1(TABLE, &record, Some(&(incident.id, incident.authority, block, reference)))
+        .map_err(io::Error::other)?;
     b.write_kernel_row_encoded_v1(TABLE, &key, Some(&id)).map_err(io::Error::other)
 }

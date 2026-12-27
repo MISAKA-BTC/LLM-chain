@@ -19,6 +19,8 @@ use crate::{
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
+mod parts;
+pub use parts::Parts;
 mod proposal;
 pub use proposal::{Draft, Review, review};
 #[cfg(test)]
