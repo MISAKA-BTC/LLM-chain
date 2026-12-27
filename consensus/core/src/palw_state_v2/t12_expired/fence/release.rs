@@ -20,14 +20,26 @@ struct Release<'a> {
     schedule: Hash,
 }
 
-// Setting a release requires a separate reviewed distribution. A JSON
-// override may request the ID but cannot supply or replace any of its pins.
-const DISTRIBUTION: Option<Release<'static>> = None;
+// Only the public Testnet12 incident at DAA 36536. The ID is opt-in.
+// Keep reviewed IDs independent of the local implementation of the rule.
+const CONTRACT: &str =
+    "01ee52e108044d2ad57e0368d8e20d79c2bef16afa336295b84fe5aa8bcc8c8963ec671f56fb0d5774fe52eeeadb8c80a4828346ba2c2760aebc5aa1c98348ad";
+const RULE: &str =
+    "3cbbfece8640ad433b0ef3d5d9905be4edcb57fcb60aa6e7d24c2a6785c5e893c043917b059d7b32ac52dd9c12b45e20b03d181fb5b494c84afdd19d68e5808f";
+const PARAMS: &str = "6c44bab561f9c826008a13914c91e46eebb35397c47ac24aca4acb0699e01ca4";
+const SCHEDULE: &str = "b40f4e7c902401c8b4744bab639096dea47ada4303ecdd30786f1115d3840e46";
 
 pub(crate) fn apply_release(prior: &Params, requested: Hash64) -> io::Result<Params> {
-    DISTRIBUTION
-        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no T12 replacement contract compiled"))?
-        .resolve(prior, requested)
+    Release {
+        rule: RULE.parse().map_err(|_| invalid())?,
+        activation: 36920,
+        contract: CONTRACT.parse().map_err(|_| invalid())?,
+        descriptor: include_bytes!("enrollment-36920.borsh"),
+        initial: include_bytes!("initial-36536-incident.borsh"),
+        params: PARAMS.parse().map_err(|_| invalid())?,
+        schedule: SCHEDULE.parse().map_err(|_| invalid())?,
+    }
+    .resolve(prior, requested)
 }
 
 impl Release<'_> {
@@ -62,6 +74,33 @@ mod tests {
         config::params::{OverrideParams, palw_t12_shipped_params},
         palw_state_v2::t12_expired::tests::{params, public_rows},
     };
+
+    #[test]
+    fn incident_36920_is_opt_in_and_matches_the_selected_public_receipt() {
+        let prior = params();
+        let id = CONTRACT.parse().unwrap();
+        let rows = public_rows();
+        let initial = rows.tb1_common_initial_recovery().unwrap().unwrap();
+        assert_eq!(borsh::to_vec(&initial).unwrap(), include_bytes!("initial-36536-incident.borsh").as_slice());
+        let bytes = include_bytes!("enrollment-36920.borsh");
+        let draft: Draft = borsh::from_slice(bytes).unwrap();
+        assert_eq!(draft.id().unwrap(), id);
+        assert_eq!((draft.fence, draft.terms.valid_from_daa, draft.enrollment_end), (36920, 36920, 36936));
+        assert_eq!(draft.terms.plan.rounds[0].vss_and_freeze_blue[0], 140745 + 135);
+        let selected = EnrollmentFence::candidate(&prior, &rows, 36920, id, bytes).unwrap();
+        let mut overlay = OverrideParams::from(prior.clone());
+        assert!(overlay.palw_t12_enrollment_id.is_none());
+        overlay.palw_t12_enrollment_id = Some(id);
+        let cold = palw_t12_shipped_params().override_params(overlay).unwrap();
+        assert_eq!(cold.consensus_params_id(), selected.consensus_params_id());
+        assert_eq!(cold.consensus_schedule_id(), selected.consensus_schedule_id());
+        assert_eq!(cold.consensus_params_id_at_role_cut(36919), prior.consensus_params_id());
+        assert_eq!(cold.consensus_params_id_at_role_cut(36920), selected.consensus_params_id());
+        assert!(apply_release(&cold, id).is_err());
+        assert!(apply_release(&prior, Hash64::default()).is_err());
+        assert!(apply_release(&palw_t12_shipped_params(), id).is_err());
+        assert!(super::selected(&cold, &PalwChainStateV2::genesis()).unwrap().is_none());
+    }
 
     #[test]
     fn empty_db_config_matches_selected_review_but_grants_no_right() {

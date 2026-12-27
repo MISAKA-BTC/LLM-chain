@@ -1,5 +1,5 @@
 //! Immutable, prospective T12 profile. Never derive the policy or keys from
-//! the first enrollment transaction. No shipped Params installs this profile.
+//! the first enrollment transaction. Only an explicit overlay selects the reviewed release.
 use super::*;
 use crate::palw_state_v2::PalwBlockContextV2;
 use std::sync::Arc;
