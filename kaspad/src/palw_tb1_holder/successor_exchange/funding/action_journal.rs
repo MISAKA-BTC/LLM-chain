@@ -35,6 +35,36 @@ fn decode_signed(bytes: &[u8], prepared: &PreparedFeeCarrier) -> io::Result<Tran
     Ok(tx)
 }
 
+// A nonblocking file operation is never a temporary absence of a native
+// coin. Keep the cause, but do not let a fresh quote skip a journal failure.
+pub(super) fn journal_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::WouldBlock { io::Error::other(error) } else { error }
+}
+
+/// Inspect a reserved action under the holder writer lease, without signing,
+/// migrating legacy packets or authorizing dispatch. Only an untouched pair
+/// of paths represents a reservation which has not reached Intent.
+pub(super) fn read_original(root: &Path, action: Hash64, binding: Hash64) -> io::Result<Option<Transaction>> {
+    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64).map_err(journal_error)?;
+    let signed = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES).map_err(journal_error)?;
+    if intent.is_none() && signed.is_none() {
+        return Ok(None);
+    }
+    if intent.as_deref() != Some(binding.as_byte_slice()) {
+        return Err(uncertain("missing or changed original funding intent"));
+    }
+    let raw = signed.ok_or_else(|| uncertain("intent exists but signed bytes are missing"))?;
+    let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| uncertain("truncated signed record"))?;
+    if checksum != &digest(wire) {
+        return Err(uncertain("signed record checksum differs"));
+    }
+    let tx: Transaction = borsh::from_slice(wire).map_err(|_| uncertain("signed transaction cannot be decoded"))?;
+    if !tx.id_is_current() || signed_record(&tx)? != raw {
+        return Err(uncertain("signed transaction differs from its canonical bytes"));
+    }
+    Ok(Some(tx))
+}
+
 /// Reconnect and ordinary publication both require the exact payment
 /// originally signed by this scope. A transaction ID alone omits witnesses.
 pub(super) fn require_original(root: &Path, action: Hash64, binding: Hash64, tx: &Transaction) -> io::Result<()> {
@@ -413,6 +443,37 @@ mod tests {
         assert!(checked.get());
         assert_eq!(borsh::to_vec(&first).unwrap(), borsh::to_vec(&second).unwrap());
         assert!(sign_once(dir.path(), action, b"changed", "old.borsh", true, &prepared, &key, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn observing_a_reservation_distinguishes_pre_intent_from_a_lost_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(5);
+        let binding = Hash64::from_bytes(digest(b"original"));
+        let intent = root.join(format!("funded-action-{action}.intent"));
+        let signed = root.join(format!("funded-action-{action}.signed"));
+        let read = || read_original(root, action, binding);
+        let reject = || assert!(read().unwrap_err().to_string().contains("SigningStateUncertain"));
+        assert!(read().unwrap().is_none());
+        let tx = sign_once(root, action, b"original", "old.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        let bytes = std::fs::read(&signed).unwrap();
+        assert_eq!(signed_record(&read().unwrap().unwrap()).unwrap(), bytes);
+        assert!(read_original(root, action, Hash64::default()).is_err());
+        std::fs::remove_file(&signed).unwrap();
+        reject();
+        assert!(!signed.exists());
+        assert_eq!(std::fs::read(&intent).unwrap().as_slice(), binding.as_byte_slice());
+        let mut corrupt = bytes.clone();
+        corrupt[0] ^= 1;
+        std::fs::write(&signed, corrupt).unwrap();
+        reject();
+        std::fs::write(&signed, &bytes).unwrap();
+        std::fs::remove_file(&intent).unwrap();
+        reject();
+        assert!(!intent.exists());
+        assert_eq!(std::fs::read(&signed).unwrap(), signed_record(&tx).unwrap());
     }
 
     #[test]

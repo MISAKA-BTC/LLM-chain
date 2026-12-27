@@ -1,11 +1,14 @@
 //! Realized income is separate from initial authority and wallet change.
 //! This module only accepts complete bundles returned by the own native reader.
 use super::*;
+use super::super::action_journal::{journal_error, read_original};
 use kaspa_consensus_core::{api::ConsensusApi, palw_autonomous_income::NativeServiceIncomeV1, tx::Transaction};
 use std::collections::VecDeque;
 
 #[path = "income_scan.rs"]
 mod scan;
+#[path = "income_coins.rs"]
+mod coins;
 
 const MAX_INCOME_BYTES: usize = 64 << 10;
 
@@ -108,9 +111,9 @@ impl Book {
     }
 }
 
-// Only fresh quotes use this path. A reservation never substitutes a
-// different input. Preserve a permanent failure, and reject even a pending
-// result from a different publication before recording a scheduling hint.
+// Fresh quotes and read-only spend observations can defer an origin.
+// A reservation never substitutes a different input. Preserve a permanent
+// failure and recheck the publication before recording a scheduling hint.
 fn origin_result<T>(
     result: io::Result<Option<T>>,
     current: impl FnOnce() -> io::Result<()>,
@@ -165,7 +168,7 @@ impl Policy {
         let mut missing = false;
         for index in 0..authority.maximum_outputs as usize {
             let name = format!("autonomous-income-{}-{index}", self.id);
-            match bounded_packet(&root.join(name), MAX_INCOME_BYTES)? {
+            match bounded_packet(&root.join(name), MAX_INCOME_BYTES).map_err(journal_error)? {
                 Some(raw) => {
                     if missing {
                         return Err(invalid("SigningStateUncertain: income journal has a gap"));
@@ -553,7 +556,7 @@ impl Policy {
 
     fn append_income(&mut self, root: &Path, proof: NativeServiceIncomeV1) -> io::Result<()> {
         let raw = borsh::to_vec(&proof)?;
-        super::super::super::retain_once(root, &format!("autonomous-income-{}-{}", self.id, self.income.receipts.len()), &raw)?;
+        super::super::super::retain_once(root, &format!("autonomous-income-{}-{}", self.id, self.income.receipts.len()), &raw).map_err(journal_error)?;
         self.add_income(proof)
     }
 
@@ -656,7 +659,7 @@ impl Policy {
             ))
         };
         let name = self.reinvestment_name(record.action)?;
-        if let Some(raw) = bounded_packet(&root.join(&name), MAX_INCOME_BYTES)? {
+        if let Some(raw) = bounded_packet(&root.join(&name), MAX_INCOME_BYTES).map_err(journal_error)? {
             // An observation is historical, never a new spending grant.
             let (.., block, state, epoch): ObservationV1 = borsh::from_slice(&raw)?;
             if encode(block, state, epoch)? != raw {
@@ -665,7 +668,7 @@ impl Policy {
             return Ok(true);
         }
         let Some((block, state, epoch)) = selected else { return Ok(false) };
-        super::super::super::retain_once(root, &name, &encode(block, state, epoch)?)?;
+        super::super::super::retain_once(root, &name, &encode(block, state, epoch)?).map_err(journal_error)?;
         Ok(true)
     }
 
@@ -709,29 +712,20 @@ impl Policy {
             let record = policy.reservations.get(&action).ok_or_else(|| invalid("missing income reservation"))?;
             let point = *record.sources.first().ok_or_else(|| invalid("missing reinvestment input"))?;
             let proof = policy.income.proof(point).ok_or_else(|| invalid("missing retained reinvestment origin"))?;
-            let Some(raw) = bounded_packet(&root.join(format!("funded-action-{}.signed", record.action)), 16 << 20)? else {
-                if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES)?.is_some() {
-                    return Err(invalid("missing original signed reinvestment"));
+            let Some(tx) = read_original(root, action, record.binding)? else {
+                if bounded_packet(&root.join(policy.reinvestment_name(action)?), MAX_INCOME_BYTES).map_err(journal_error)?.is_some() {
+                    return Err(invalid("SigningStateUncertain: missing original signed reinvestment"));
                 }
                 return Ok(SpendRead::Unconfirmed);
             };
-            let (checksum, wire) = raw.split_first_chunk::<64>().ok_or_else(|| invalid("truncated signed reinvestment"))?;
-            if checksum != blake2b_simd::blake2b(wire).as_bytes() {
-                return Err(invalid("corrupt signed reinvestment"));
-            }
-            let tx: kaspa_consensus_core::tx::Transaction = borsh::from_slice(wire)?;
-            super::super::action_journal::require_original(root, action, record.binding, &tx)?;
             if policy.reinvestment_evidence(root, record, &tx, None)? {
                 return Ok(SpendRead::Observed);
             }
             let change = TransactionOutpoint::new(tx.id(), 0);
-            if native.get_checked_virtual_utxo_entry_v1(point)?.is_some() || native.get_checked_selected_utxo_entry_v1(point)?.is_some() {
-                return Ok(SpendRead::Unconfirmed);
-            }
-            let Some(entry) = native.get_checked_virtual_utxo_entry_v1(change)? else { return Ok(SpendRead::Unconfirmed) };
-            if native.get_checked_selected_utxo_entry_v1(change)?.as_ref() != Some(&entry) { return Ok(SpendRead::Unconfirmed); }
-            if entry.is_coinbase || entry.amount != tx.outputs[0].value || entry.script_public_key != tx.outputs[0].script_public_key {
-                return Err(invalid("native reinvestment change differs from the signed spend"));
+            match coins::check(native, point, change, &tx.outputs[0], &current)? {
+                coins::State::Matched => (),
+                coins::State::Unconfirmed => return Ok(SpendRead::Unconfirmed),
+                coins::State::Waiting => return Ok(SpendRead::Pending { continues: false }),
             }
             // Only the original income's typed history walk can ask for
             // another slot. A journal error must never become a retry hint.
@@ -1278,6 +1272,28 @@ mod tests {
         }
         assert_eq!(completed.len(), ids.len());
         assert!(policy.income.observations.is_empty() && policy.income.actions.is_empty() && policy.income.total == 0);
+    }
+
+    #[test]
+    fn a_plain_coin_wait_keeps_the_first_payment_and_retires_the_independent_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut policy = open(tmp.path(), 2, 2000).unwrap();
+        let h = Hash64::from_u64_word;
+        policy.income.observations = VecDeque::from([h(1), h(2)]);
+        let mut visited = Vec::new();
+        let pass = policy.observe_spend_pass(3, |_, action| {
+            visited.push(action);
+            if action == h(1) { return Ok(SpendRead::Pending { continues: false }); }
+            Ok(SpendRead::Observed)
+        });
+        assert_eq!(pass.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(visited, [h(1), h(2)]);
+        assert_eq!(policy.income.observations, VecDeque::from([h(1)]));
+        policy.observe_spend_pass(3, |_, action| {
+            assert_eq!(action, h(1));
+            Ok(SpendRead::Observed)
+        }).unwrap();
+        assert!(policy.income.observations.is_empty());
     }
 
     #[test]

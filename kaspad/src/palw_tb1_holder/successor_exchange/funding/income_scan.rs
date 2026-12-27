@@ -101,12 +101,6 @@ fn path(root: &Path, policy: Hash64) -> PathBuf {
     root.join(format!("autonomous-income-scan-{policy}.cursor"))
 }
 
-// WouldBlock on the ledger can defer a single fresh candidate. A failed
-// cursor write must instead stop the pass and preserve its underlying cause.
-fn cursor_write_error(error: io::Error) -> io::Error {
-    if error.kind() == io::ErrorKind::WouldBlock { io::Error::other(error) } else { error }
-}
-
 #[derive(Default)]
 pub(super) struct Scan {
     page_tip: Option<Hash64>,
@@ -141,7 +135,7 @@ impl Book {
     }
 
     pub(super) fn save(&mut self, root: &Path, policy: Hash64) -> io::Result<()> {
-        self.persist_offset(root, policy).map_err(cursor_write_error)
+        self.persist_offset(root, policy).map_err(journal_error)
     }
 
     fn persist_offset(&mut self, root: &Path, policy: Hash64) -> io::Result<()> {
@@ -369,10 +363,10 @@ mod tests {
 
     #[test]
     fn cursor_write_contention_is_not_a_pending_ledger_read() {
-        let pending = cursor_write_error(io::Error::new(io::ErrorKind::WouldBlock, "cursor busy"));
+        let pending = journal_error(io::Error::new(io::ErrorKind::WouldBlock, "cursor busy"));
         assert_eq!(pending.kind(), io::ErrorKind::Other);
         assert_eq!(pending.get_ref().unwrap().downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(cursor_write_error(io::ErrorKind::PermissionDenied.into()).kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(journal_error(io::ErrorKind::PermissionDenied.into()).kind(), io::ErrorKind::PermissionDenied);
     }
 
     fn h(n: u64) -> Hash64 {

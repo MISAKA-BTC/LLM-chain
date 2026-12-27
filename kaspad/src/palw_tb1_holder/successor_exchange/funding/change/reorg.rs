@@ -201,3 +201,42 @@ fn a_batch_shares_one_root_but_rechecks_each_change_and_stops_on_publication_cha
     assert_eq!(branch.state_reads.load(Ordering::SeqCst), 4);
     assert_eq!(policy.reservations.len(), 2);
 }
+
+#[test]
+fn change_reuse_rejects_a_damaged_or_swapped_first_observation_without_rewriting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (config, policy, branch) = restored_pair(root);
+    let check = || policy.authorize_change_sources(root, &branch, &config, branch.get_sink(), 0, &branch.outputs);
+    check().unwrap();
+    let path = |index: usize| {
+        let point = branch.outputs[index].0;
+        let id = digest(&borsh::to_vec(&(b"MISAKA/change-observation/v1".as_slice(), policy.id, point)).unwrap());
+        root.join(format!("autonomous-change-observed-{id}"))
+    };
+    let first = std::fs::read(path(0)).unwrap();
+    for bad in [vec![1], std::fs::read(path(1)).unwrap()] {
+        std::fs::write(path(0), &bad).unwrap();
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(path(0)).unwrap(), bad);
+    }
+    std::fs::write(path(0), &first).unwrap();
+    check().unwrap();
+    assert_eq!(std::fs::read(path(0)).unwrap(), first);
+}
+
+#[test]
+fn restart_cannot_reconstitute_change_from_a_lone_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, mut policy, _) = restored_pair(root);
+    let action = policy.change.candidates.first_key_value().unwrap().1.parent_action;
+    let signed = root.join(format!("funded-action-{action}.signed"));
+    assert!(root.join(format!("funded-action-{action}.intent")).exists());
+    std::fs::remove_file(&signed).unwrap();
+    assert!(policy.validate_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    // Simulate the same failure before the change receipt was durable.
+    policy.change.candidates.retain(|_, c| c.parent_action != action);
+    assert!(policy.reconcile_changes(root).unwrap_err().to_string().contains("SigningStateUncertain"));
+    assert!(!signed.exists());
+}
