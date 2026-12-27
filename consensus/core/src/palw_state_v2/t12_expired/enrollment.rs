@@ -1,6 +1,6 @@
 //! Selected-parent replay for the proposed T12 enrollment. The
 //! local review also checks the live payer. Native spend validation remains mandatory.
-//! There is no admission dispatch, signer or published profile here.
+//! The native dispatch remains inactive until a separate release. No signer here.
 use super::{
     Draft, Parts, Review, TABLE, Transport, invalid,
     proposal::{PACKET, pinned, review_inner},
@@ -24,6 +24,7 @@ use std::io;
 
 mod block;
 pub(super) mod fold;
+pub(super) mod native;
 pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
 mod checkpoint;
@@ -443,21 +444,42 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         assert!(historical(true, &next, candidate, &unspent).is_err());
         unspent.insert(original.inputs[0].previous_outpoint, entry.clone());
         assert!(historical(false, &next, candidate, &unspent).is_err());
-        let (review, checked) = contract
-            .checked_block(&history::tests::Ancestry(parent_id, true), params, &parent, parent_id, &next, candidate, &extras, &unspent)
-            .unwrap();
-        assert_eq!(review, status);
+        assert_eq!(historical(true, &next, candidate, &unspent).unwrap(), status);
+        let pinned = |stable, block: &Block| {
+            native::verify_pinned(
+                &contract,
+                &history::tests::Ancestry(parent_id, stable),
+                params,
+                &parent,
+                parent_id,
+                &next,
+                block,
+                &extras,
+                &unspent,
+            )
+        };
+        assert!(matches!(pinned(false, candidate), Err(native::EnrollmentFault::Refused)));
+        let checked = pinned(true, candidate).unwrap();
+        // Replay the stored body without access to the producer's candidate.
+        let wire = borsh::to_vec(&candidate.transactions.to_vec()).unwrap();
+        let stored: Vec<Transaction> = borsh::from_slice(&wire).unwrap();
+        let replayed = Block::from_arcs(candidate.header.clone(), stored);
+        let replay_checked = pinned(true, &replayed).unwrap();
         let mut enabled = extras.clone();
         enabled.testnet_common_tb1 = true;
         fold::test_fold(params, &parent, &next, &enabled, checked, &b.entries);
+        fold::test_fold(params, &parent, &next, &enabled, replay_checked, &b.entries);
         enabled.common_role_release_v2 = configured.palw_common_role_release_v2_active_at(next.daa_score);
         let mut header = (*candidate.header).clone();
         header.palw_state_root = crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(&parent, &configured);
         header.finalize();
         let active = Block::new(header, candidate.transactions.to_vec());
         let point = PalwBlockContextV2 { block: active.hash(), ..next };
+        assert!(native::native_enrollment(&configured, draft.fence - 1).is_none());
+        let rule = native::native_enrollment(&configured, point.daa_score).unwrap();
+        assert!(rule.selectable(&original, Some(&parent)));
         let resolve = |network| {
-            configured.palw_t12_enrollment.as_ref().unwrap().resolve(
+            rule.clone().verify(
                 &history::tests::Ancestry(parent_id, true),
                 network,
                 &parent,
@@ -469,7 +491,7 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
             )
         };
         assert!(resolve(params).is_err());
-        assert!(matches!(resolve(&configured).unwrap(), Some(crate::palw_state_v2::Qf1TerminalUpdate::T12Enrollment(_))));
+        assert!(resolve(&configured).unwrap().is_some());
         if offset == 0 {
             let mut ctx = next;
             ctx.daa_score += 1;

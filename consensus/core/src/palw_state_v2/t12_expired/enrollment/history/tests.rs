@@ -45,7 +45,9 @@ impl Chain {
         header.daa_score = prev.daa_score + n % 2;
         header.blue_score = prev.blue_score + if n == 3 { 3 } else { 1 };
         header.palw_state_root = root(parent, params);
-        let mut txs = vec![Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE.clone(), 0, vec![n as u8])];
+        let mut payload = vec![0; crate::coinbase::COINBASE_PAYLOAD_FIXED_PREFIX_LEN];
+        payload.push(n as u8);
+        let mut txs = vec![Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE.clone(), 0, payload)];
         txs.extend(tx);
         header.hash_merkle_root = crate::merkle::calc_hash_merkle_root(txs.iter());
         let mut data = Vec::new();

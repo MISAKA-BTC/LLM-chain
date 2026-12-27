@@ -65,7 +65,7 @@ impl ReviewContract {
         }
         crate::palw_tb1::verify_accepted_body(block, at.block).map_err(|e| match e {
             crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
-            crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => io::Error::other(r.to_string()),
+            crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => io::Error::other(r),
         })?;
         let tx = carrier(block)?;
         let source = Payment::from_tx(tx)?.input;
@@ -73,8 +73,7 @@ impl ReviewContract {
         // each of the possible 3,246 candidates by rescanning the block.
         let count = block.transactions.iter().try_fold(0usize, |n, t| n.checked_add(t.inputs.len())).ok_or_else(invalid)?;
         let bytes = count.checked_mul(size_of::<TransactionOutpoint>()).ok_or_else(invalid)?;
-        let _lease =
-            crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64).map_err(|r| io::Error::other(r.to_string()))?;
+        let _lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64).map_err(io::Error::other)?;
         let mut spent = Vec::new();
         spent.try_reserve_exact(count).map_err(io::Error::other)?;
         spent.extend(block.transactions.iter().flat_map(|t| t.inputs.iter()).map(|i| i.previous_outpoint));
@@ -87,7 +86,9 @@ impl ReviewContract {
             || state.fast_job_locked_fee_outpoints()?.contains(&source)
             || state.minimal_review_fee_locked_outpoints()?.contains(&source)
             || state.gc2_native_locked_fee_outpoints()?.contains(&source)
-            || !history.palw_tb1_batch_parent_stable(selected_parent, selected_parent, proposal::anchor(), RecoveryPurpose::Role)?
+            || !history
+                .palw_tb1_batch_parent_stable(selected_parent, selected_parent, proposal::anchor(), RecoveryPurpose::Role)
+                .map_err(native::history_error)?
         {
             return Err(invalid());
         }

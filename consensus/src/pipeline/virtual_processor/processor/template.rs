@@ -771,7 +771,9 @@ impl VirtualStateProcessor {
             .then_some(virtual_state.ghostdag_data.selected_parent);
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
+        ).with_enrollment(kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
+            &self.native_redemption_params_v33, marker_daa,
+        )).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()

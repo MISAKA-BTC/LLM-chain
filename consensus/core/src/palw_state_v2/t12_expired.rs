@@ -22,6 +22,7 @@ use std::{collections::BTreeSet, io};
 mod enrollment;
 mod fence;
 pub use enrollment::history::{review_joint_template, review_selected_start};
+pub use enrollment::native::{EnrollmentFault, NativeEnrollment, native_enrollment};
 pub use enrollment::{CheckedEnrollment, EnrollmentReview, RestoredEnrollment, ReviewContract, review_carrier};
 pub(crate) use enrollment::{IncidentFrames, SavedRoute};
 pub use fence::EnrollmentFence;
@@ -79,7 +80,7 @@ fn profile(params: &Params) -> bool {
         && params.consensus_schedule_id().to_string() == PRIOR_SCHEDULE
 }
 
-/// Only inspect the pre-upgrade profile and its selected state. History
+/// Inspect only pinned T12 profiles and its selected state. History
 /// unavailability, malformed data, and a different branch must not grant rights.
 pub fn selected(params: &Params, state: &PalwChainStateV2) -> io::Result<Option<Incident>> {
     if !profile(params) {

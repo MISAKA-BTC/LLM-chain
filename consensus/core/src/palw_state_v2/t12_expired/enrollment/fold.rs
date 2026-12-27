@@ -161,7 +161,9 @@ impl CheckedEnrollment {
             if b.state.tb1_common_joint_ready(id).map_err(|_| REFUSED)?.is_some() {
                 return Err(REFUSED);
             }
-            proposal::reserve(b, at, id, &c.draft, allocation).map_err(|_| REFUSED)?;
+            // Propagate native capacity/context errors without reclassifying
+            // a local construction failure as an invalid candidate.
+            proposal::reserve(b, at, id, &c.draft, allocation)?;
             if b.entries[begin..] != c.entries[..*n] {
                 return Err(REFUSED);
             }

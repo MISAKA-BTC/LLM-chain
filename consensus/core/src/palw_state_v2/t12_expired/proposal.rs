@@ -284,7 +284,7 @@ pub(super) fn reserve(
     id: Hash64,
     draft: &Draft,
     allocation: &Allocation,
-) -> io::Result<()> {
+) -> Result<(), crate::palw_state_v2::PalwStateV2Error> {
     let t = &draft.terms;
     common_tb1::bind(
         b,
@@ -294,10 +294,8 @@ pub(super) fn reserve(
         t.terms.service_until_exclusive,
         t.terms.evidence_until_exclusive,
         t.terms.exposure_sompi,
-    )
-    .map_err(io::Error::other)?;
-    commit_stage_allocation(b, at, id, allocation).map_err(io::Error::other)?;
-    Ok(())
+    )?;
+    commit_stage_allocation(b, at, id, allocation)
 }
 
 pub(super) fn prepare<'a>(
@@ -348,7 +346,7 @@ pub(super) fn prepare<'a>(
     }
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid()) };
     let mut b = TransitionBuilder::try_new(state, &bundle.state, false, false, false, false, extras).map_err(io::Error::other)?;
-    reserve(&mut b, at, id, draft, &allocation)?;
+    reserve(&mut b, at, id, draft, &allocation).map_err(io::Error::other)?;
     for i in 0..4 {
         if !b.state.tb1_mining_duty_backed(id, i, at.daa_score, &mut unspent).map_err(io::Error::other)? {
             return Err(invalid());
