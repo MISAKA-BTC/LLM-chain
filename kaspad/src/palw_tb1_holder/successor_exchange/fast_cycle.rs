@@ -461,6 +461,7 @@ impl ActiveWorker {
                     return Err(bad("cycle channel seed differs from accepted operational key"));
                 }
                 view::current(native, tip, epoch)?;
+                self.dials.preflight(peer)?;
                 self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
                 view::current(native, tip, epoch)?;
                 self.private_attempts.insert(id, Instant::now());

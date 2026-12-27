@@ -13,8 +13,15 @@ pub(super) fn sources(
     if !both {
         return (succession(), intake());
     }
+    // The holder runs in spawn_blocking. A scoped OS thread does not
+    // inherit its Tokio context. Enter the SAME runtime for lease dials;
+    // the scope still joins only synchronous work, never socket completion.
+    let runtime = tokio::runtime::Handle::try_current().ok();
     thread::scope(|scope| {
-        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, succession);
+        let exchange = thread::Builder::new().name("tb1-lease".into()).spawn_scoped(scope, move || {
+            let _entered = runtime.as_ref().map(|handle| handle.enter());
+            succession()
+        });
         let job = intake();
         let lease = exchange.and_then(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
         (lease, job)
@@ -290,6 +297,73 @@ mod tests {
         assert_eq!(seen, [b, c, a, b, a]);
         visit(&BTreeSet::new(), &mut last, |_| unreachable!()).unwrap();
         assert!(last.is_none());
+    }
+
+    #[tokio::test]
+    async fn parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent() {
+        use crate::palw_tb1_holder::successor_exchange::dial::{Dials, Wake};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Handle::current().id();
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = server.local_addr().unwrap();
+        let budget = Duration::from_secs(2);
+        for parallel in [false, true] {
+            let wake = Wake::default();
+            let signal = wake.clone();
+            let mut dials = tokio::task::spawn_blocking(move || {
+                let caller = thread::current().id();
+                let mut dials = Dials::<u64>::default();
+                let (lease, job) = sources(
+                    parallel,
+                    || {
+                        assert_eq!(thread::current().id() != caller, parallel);
+                        assert_eq!(dials.preflight(1)?.id(), runtime);
+                        dials.start_reserved(7, 1, address, budget, signal, None)?;
+                        assert_eq!(dials.preflight(1).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(thread::current().id(), caller);
+                        Err(io::ErrorKind::WouldBlock.into())
+                    },
+                );
+                lease.unwrap();
+                assert_eq!(job.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                dials
+            }).await.unwrap();
+            tokio::time::timeout(budget, wake.notified()).await.unwrap();
+            assert!(dials.take(|id| id != 7).is_none());
+            let connected = dials.take(|id| id == 7).unwrap();
+            assert_eq!(connected.address, address);
+            connected.stream(budget).unwrap();
+            assert!(!dials.pending());
+        }
+    }
+
+    #[test]
+    fn absent_runtime_stops_before_a_finite_attempt_and_job_intake_still_runs() {
+        use crate::palw_tb1_holder::successor_exchange::dial::Dials;
+
+        for parallel in [true, false] {
+            let mut spent = false;
+            let mut intake = false;
+            let (lease, job) = sources(
+                parallel,
+                || {
+                    Dials::<u64>::default().preflight(2)?;
+                    spent = true;
+                    Ok(())
+                },
+                || {
+                    intake = true;
+                    Ok(())
+                },
+            );
+            assert!(lease.is_err());
+            job.unwrap();
+            assert!(intake && !spent);
+        }
     }
 
     #[test]

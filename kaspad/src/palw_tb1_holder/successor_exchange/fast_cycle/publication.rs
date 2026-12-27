@@ -142,6 +142,7 @@ impl ActiveWorker {
                     if !self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                         let body = borsh::to_vec(&route)?;
                         if resident && !self.authority.private_route_available(&body)? { continue; }
+                        self.dials.preflight(peer)?;
                         let permit = super::super::response::Frame::Fixed(VOTE_BYTES).reserve()?;
 
                         self.private_attempts.insert(id, Instant::now());

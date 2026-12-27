@@ -87,6 +87,13 @@ impl<K: Copy> Dials<K> {
         self.lanes.get(peer).is_none_or(Option::is_some)
     }
 
+    // Check before spending a durable attempt. This has no side effects
+    // and grants no right to send. start_reserved rechecks at dispatch.
+    pub(super) fn preflight(&self, peer: usize) -> io::Result<Handle> {
+        if self.busy(peer) { return Err(io::ErrorKind::WouldBlock.into()); }
+        Handle::try_current().map_err(io::Error::other)
+    }
+
     pub(in crate::palw_tb1_holder) fn start(
         &mut self, key: K, peer: usize, address: SocketAddr, budget: Duration, wake: Wake,
     ) -> io::Result<()> {
@@ -96,8 +103,7 @@ impl<K: Copy> Dials<K> {
     pub(super) fn start_reserved(
         &mut self, key: K, peer: usize, address: SocketAddr, budget: Duration, wake: Wake, permit: Option<Reservation>,
     ) -> io::Result<()> {
-        if self.busy(peer) { return Err(io::ErrorKind::WouldBlock.into()); }
-        let runtime = Handle::try_current().map_err(io::Error::other)?;
+        let runtime = self.preflight(peer)?;
         let began = Instant::now();
         let deadline = tokio::time::Instant::from_std(began + budget);
         let (tx, result) = oneshot::channel();

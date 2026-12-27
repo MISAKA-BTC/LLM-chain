@@ -134,6 +134,7 @@ impl LeaseSource {
                 return self.replies.dispatch(native, stream, [TAG, &len, &payload],
                     Some((seat, (epoch, lease, seat), permit)), check_send(&context, tip, epoch));
             }
+            self.dials.preflight(seat)?;
             let permit = super::super::super::response::Frame::Length { max: MAX_CONSENT, allow_empty: false }.reserve()?;
             if !self.reserve_exchange(lease, seat, &payload)? { continue; }
             context.recheck(native, tip, epoch)?;
