@@ -128,6 +128,7 @@ impl Worker {
             check_profile(params, &signed.terms)?;
             None
         };
+        signed.terms.check_replacement(params, Some(&keys[1]))?;
         let terms = signed.terms;
         retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
@@ -196,6 +197,11 @@ impl Worker {
         if !self.staged_duty() { return Ok(()); }
         if isolated_pools || self.activation.is_some() || !mandates.contains(&self.id) {
             return Err(invalid("staged duty requires its own payer mandate without isolated ROLE reserves"));
+        }
+        if let Some(scope) = self.terms.check_replacement(&self.params, Some(&self.keys[1]))?
+            && payer_window.as_ref().is_none_or(|window| window.start > scope.service_from || window.end < scope.service_until)
+        {
+            return Err(invalid("replacement payer does not cover the new service window"));
         }
         if payer_window.is_none_or(|window| {
             window.start.max(self.terms.not_before_daa) >= window.end.min(self.terms.expires_daa)

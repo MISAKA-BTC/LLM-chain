@@ -32,7 +32,7 @@ pub use enrollment::{consent, payments};
 pub use fence::EnrollmentFence;
 pub(crate) use fence::apply_release;
 mod origin;
-pub use origin::ServiceReview;
+pub use origin::{HolderScope, ServiceReview};
 pub(crate) use origin::VerifiedStart;
 pub(crate) use origin::{check_joint_window, selected_epoch, selected_paid_ready};
 mod parts;

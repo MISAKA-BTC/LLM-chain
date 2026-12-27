@@ -40,6 +40,35 @@ pub struct DutyKeyPolicyTermsV1 {
 }
 
 impl DutyKeyPolicyTermsV1 {
+    /// Check the one replacement cohort before creating or retaining a mandate.
+    /// An owner-only signing station knows the worker ID but not its public key.
+    /// The worker, joint signer and receiving holder must also check that key.
+    pub fn check_replacement(
+        &self,
+        params: &kaspa_consensus_core::config::params::Params,
+        worker: Option<&[u8; 2592]>,
+    ) -> io::Result<Option<kaspa_consensus_core::palw_state_v2::t12_expired::HolderScope>> {
+        let Some(fence) = params.palw_t12_enrollment.as_ref() else { return Ok(None) };
+        let Some(scope) = fence.holder_scope(params, self.owner, worker.map(|pk| (pk, self.channels)))? else { return Ok(None) };
+        let matches = worker.map(|key| scope.matches_worker(key, self.channels));
+        // Other lineages (including existing obligations) keep their own rules.
+        if self.initial_assignment != scope.assignment && self.initial_authority != scope.authority && matches != Some(true) {
+            return Ok(None);
+        }
+        self.check_finite()?;
+        if self.version != 3 || self.genesis != params.genesis.hash
+            || self.consensus_params != params.consensus_params_id() || self.consensus_schedule != params.consensus_schedule_id()
+            || self.initial_assignment != scope.assignment || self.initial_authority != scope.authority || self.profile != scope.profile
+            || matches == Some(false) || worker.is_some_and(|pk| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(pk) != self.worker)
+            || self.not_before_daa > scope.service_from || self.expires_daa < scope.service_until
+            || self.maximum_service_until_daa < scope.service_until || self.maximum_evidence_until_daa < scope.evidence_until
+            || self.maximum_role_exposure_sompi < scope.exposure
+        {
+            return Err(bad("T12 replacement duty does not cover its original seat, new keys, profile, authority or service window"));
+        }
+        Ok(Some(scope))
+    }
+
     pub fn check_finite(&self) -> io::Result<()> {
         let bytes = (kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN as u64)
             .checked_mul(u64::from(self.maximum_bindings)).ok_or_else(|| bad("duty key budget overflows"))?;

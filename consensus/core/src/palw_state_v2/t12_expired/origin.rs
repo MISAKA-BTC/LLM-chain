@@ -17,6 +17,8 @@ use crate::{
 use sha3::{Digest, Sha3_512};
 use std::io;
 mod channel;
+mod holder;
+pub use holder::HolderScope;
 
 pub(super) fn stored(state: &PalwChainStateV2, id: Hash64) -> io::Result<(PalwBlockContextV2, Opening)> {
     let bytes = state.kernel_route.as_ref().ok_or_else(invalid)?.aux.get(&(TABLE, key(START, id))).ok_or_else(invalid)?;
