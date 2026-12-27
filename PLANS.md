@@ -8765,3 +8765,9 @@ parallel_lease_connect_uses_the_holders_runtime_and_keeps_intake_independent、a
 基点f165e8a836、実装33c4f9d371。[実装管理表](docs/maintenance/t13-rfc-implementation.md)のRFC-0006・0014の追記。委任の同意を収集する3枠と実際の席番号を分離。2委任の独立巡回、同じ席番号の別宛先とIPv4射影、切替前の3枠占有、接続した相手と元の席の対応を回帰4件に追加。既存の送信末尾・期限切れ・応答読取の2件にも所有者の照合を追加。Rust 7ファイルの構文・差分空白を確認。型検査・ビルド・実行は別担当。全46項目のうちB06などで世代交代を追う。公開操作なし。
 
 合成例のGPT API review 1件完答、入力250・出力1895、推定0.077800米ドル。全寿命の占有確認と重複防止を採用。ハッシュと採否の記録は ../evidence/integrated-tb106/notes.md。Codex②・③から専用Goalの有効化と作業開始の報告を確認した。両担当の作業は専用ブランチに分離中。
+
+### 2026-12-27　T13　委任V4の履歴待ちを起点ごとに扱う
+
+基点7de3b7eb5f、実装9faec50aa2。[実装管理表](docs/maintenance/t13-rfc-implementation.md)に通常経路と実証条件を追記。[起点照合の回帰4件](kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/origins.rs)で候補の順序と履歴取得箇所、最初の待機理由と後続エラー、訪問開始と世代の境界、単独候補・名指し・旧版・先端の扱いを対象とした。Rust 5ファイルの構文と差分空白を確認。型検査、実行、全46項目の実証は別担当。公開操作なし。
+
+合成例によるGPT API review 1件完答、入力214・出力783、推定0.033032米ドル。訪問開始と終了後の区別、再照合と先行待ちの保全を採用。ハッシュと採否は ../evidence/integrated-tb107/notes.md。
