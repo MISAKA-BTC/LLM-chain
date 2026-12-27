@@ -95,7 +95,7 @@ fn included<T>(
 
 mod joint;
 
-fn check_seat(
+pub(super) fn check_seat(
     native: &dyn ConsensusApi,
     params: &Params,
     tip: Hash64,

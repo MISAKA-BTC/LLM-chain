@@ -26,8 +26,12 @@ mod block;
 pub(super) mod fold;
 pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
+mod checkpoint;
 pub(super) mod history;
 mod rows;
+pub use checkpoint::RestoredEnrollment;
+pub(crate) use checkpoint::SavedRoute;
+pub(crate) use rows::IncidentFrames;
 mod wire;
 pub use wire::ReviewContract;
 

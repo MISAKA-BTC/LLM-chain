@@ -101,6 +101,35 @@ impl Chain {
         let result = check(&self).unwrap();
         assert_eq!(result.assignment, draft.id().unwrap());
         assert_eq!(result.activation, self.blocks[4].hash());
+        let contract = ReviewContract::decode(draft.rules, draft.fence, draft.id().unwrap(), &borsh::to_vec(draft).unwrap()).unwrap();
+        for (i, state) in self.states.iter().enumerate().skip(1) {
+            let source = state.last_point().unwrap().block;
+            let route = state.kernel_route.as_ref().unwrap();
+            let bytes = borsh::to_vec(route).unwrap();
+            let restored = contract
+                .review_saved_route(&self, params, tip.block, source, &bytes)
+                .unwrap_or_else(|e| panic!("checkpoint {i}: {e}"));
+            if i <= 4 {
+                let count = [2usize, 3, 0, 1];
+                assert_eq!(
+                    restored,
+                    RestoredEnrollment::Collecting {
+                        received: std::array::from_fn(|seat| count[..i].contains(&seat)),
+                        expired: false
+                    }
+                );
+            } else {
+                assert_eq!(restored, RestoredEnrollment::Started(check(&self).unwrap()));
+            }
+            let mut corrupt = route.clone();
+            corrupt.aux.get_mut(&(TABLE, key(draft.incident, 2))).unwrap()[HEADER + 3] ^= 1;
+            assert!(contract.review_saved_route(&self, params, tip.block, source, &borsh::to_vec(&corrupt).unwrap()).is_err());
+            if i > 1 && i <= 4 {
+                let mut missing = route.clone();
+                missing.aux.remove(&(TABLE, key(draft.incident, 2)));
+                assert!(contract.review_saved_route(&self, params, tip.block, source, &borsh::to_vec(&missing).unwrap()).is_err());
+            }
+        }
         assert!(!result.exec_ready);
         assert!(result.prepared.is_none());
         let mut next = Header::from_precomputed_hash(Hash64::default(), vec![tip.block]);

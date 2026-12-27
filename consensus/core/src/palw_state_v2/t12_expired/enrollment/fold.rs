@@ -216,7 +216,14 @@ pub(super) fn test_fold(
     assert!(checked.check_parent(&b.state).is_err());
     assert!(fold_terminal_court(&mut b, Some(parent), point, update()).is_err());
     assert_eq!(b.entries, expected);
-    let (post, delta) = finish(b, *point, 18);
+    let (mut post, delta) = finish(b, *point, 18);
+    // Use the deserialized route, including the rebuilt BMR1 indexes, as
+    // the base of the undo, not the in-memory builder result.
+    let bytes = borsh::to_vec(post.kernel_route.as_ref().unwrap()).unwrap();
+    let restored = super::checkpoint::decode(&bytes, |route| Ok(route.clone())).unwrap();
+    post.kernel_route = Some(restored);
+    let undone = revert_delta_v2(&post, &delta, policy).unwrap();
+    checked.check_parent(&undone).unwrap();
     let replay = apply_delta_v2(state, &delta, policy).unwrap();
     assert_eq!(post.state_root(), replay.state_root());
     let back = revert_delta_v2(&replay, &delta, policy).unwrap();

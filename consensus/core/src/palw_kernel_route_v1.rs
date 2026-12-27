@@ -712,6 +712,19 @@ fn update_derived_index<T: Ord>(index: &mut std::collections::BTreeSet<T>, previ
 
 impl BorshDeserialize for PalwKernelRouteStateV1 {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        Self::decode_route::<_, false>(reader)
+    }
+}
+
+impl BorshDeserialize for crate::palw_state_v2::t12_expired::SavedRoute {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        PalwKernelRouteStateV1::decode_route::<_, true>(reader).map(Self)
+    }
+}
+
+impl PalwKernelRouteStateV1 {
+    fn decode_route<R: std::io::Read, const ENROLLMENT: bool>(reader: &mut R) -> std::io::Result<Self> {
+        let mut incident = crate::palw_state_v2::t12_expired::IncidentFrames::default();
         fn positive_blob<R: std::io::Read>(reader: &mut R, cap: usize) -> std::io::Result<Vec<u8>> {
             let length = u32::deserialize_reader(reader)? as usize;
             if length > cap {
@@ -779,7 +792,9 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             if table == crate::palw_state_v2::qf1_terminal_court::TABLE {
                 use crate::palw_native_resource_v1::NativeWireReaderV1;
                 let mut frame = NativeWireReaderV1::new(value.as_slice(), value.len() as u64);
-                crate::palw_state_v2::qf1_terminal_court::scan_row(&key, &mut frame)?;
+                if !ENROLLMENT || incident.scan(table, &key, &mut frame)?.is_none() {
+                    crate::palw_state_v2::qf1_terminal_court::scan_row(&key, &mut frame)?;
+                }
                 if frame.remaining() != 0 {
                     return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "trailing aux212 value bytes"));
                 }
@@ -807,6 +822,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
         };
+        if ENROLLMENT { incident.finish()?; }
         route.check_pq_accounts()?;
         route.check_moe3_snapshot(None)?;
         Ok(route)
