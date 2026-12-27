@@ -138,7 +138,7 @@ mod tests {
         let p = crate::palw_state_v2::t12_expired::tests::params();
         let policy = p.palw_tb1_stage_capacity_policy().unwrap();
         let id = policy.id();
-        assert_eq!((ROWS, STOCK), (138797, 317793));
+        assert_eq!((ROWS, STOCK), (138821, 317817));
         assert!(!policy.reserves_generation_booking(CANDIDATES, true, true, BOOKING + STOCK));
         assert!(covers(policy, STOCK));
         assert_eq!(policy.id(), id);

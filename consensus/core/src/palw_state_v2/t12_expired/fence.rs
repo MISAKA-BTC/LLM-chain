@@ -20,7 +20,7 @@ impl EnrollmentFence {
     pub fn rule_id() -> Hash64 {
         Hash64::from_bytes(
             Sha3_512::new()
-                .chain_update(b"MISAKA/T12/expired-keys/native-enrollment/v1")
+                .chain_update(b"MISAKA/T12/expired-keys/native-enrollment/v2")
                 .chain_update(PRIOR_PARAMS)
                 .chain_update(PRIOR_SCHEDULE)
                 .chain_update(INCIDENT)

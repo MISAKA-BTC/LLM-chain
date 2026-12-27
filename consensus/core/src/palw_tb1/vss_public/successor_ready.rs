@@ -83,6 +83,9 @@ impl CommonVssEpoch {
                 Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None)?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
+        if let Some(epoch) = crate::palw_state_v2::t12_expired::selected_epoch(state, None)? {
+            return Ok(Some(epoch));
+        }
         Self::initial(state)
     }
 
@@ -93,6 +96,9 @@ impl CommonVssEpoch {
             }
             return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None);
         }
+        if let Some(epoch) = crate::palw_state_v2::t12_expired::selected_epoch(state, Some(round))? {
+            return Ok(Some(epoch));
+        }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
     }
 
@@ -102,8 +108,8 @@ impl CommonVssEpoch {
         Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None, None)
     }
 
-    // Only reachable from the isolated review of a complete, unactivated
-    // T12 opening. No assignment accepted by the old paths is reinterpreted.
+    // Both native custody reads and retained-history review require the
+    // same verified start. The initial authority and handovers stay distinct.
     pub(crate) fn for_reviewed_start(
         state: &PalwChainStateV2,
         start: &crate::palw_state_v2::t12_expired::VerifiedStart<'_>,

@@ -29,6 +29,7 @@ pub use fence::EnrollmentFence;
 mod origin;
 pub use origin::ServiceReview;
 pub(crate) use origin::VerifiedStart;
+pub(crate) use origin::{check_joint_window, selected_epoch, selected_paid_ready};
 mod parts;
 mod transport;
 pub use parts::Parts;
@@ -90,8 +91,20 @@ pub fn selected(params: &Params, state: &PalwChainStateV2) -> io::Result<Option<
 }
 
 fn inspect(state: &PalwChainStateV2, genesis: Hash64) -> io::Result<Option<Incident>> {
+    let found = incident_at(state, genesis, false)?;
+    let Some(incident) = found else { return Ok(None) };
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    if route.aux.contains_key(&(TABLE, incident.consumption_key())) {
+        return Ok(None);
+    }
+    Ok(Some(incident))
+}
+
+// Historical custody can be read after a later handover. Only the live
+// admission path above decides whether the original authority is unused.
+fn incident_at(state: &PalwChainStateV2, genesis: Hash64, historical: bool) -> io::Result<Option<Incident>> {
     let point = state.last_point().ok_or_else(invalid)?;
-    if point.daa_score < 36536 || state.tb1_current_common_handover()?.is_some() {
+    if point.daa_score < 36536 || (!historical && state.tb1_current_common_handover()?.is_some()) {
         return Ok(None);
     }
     let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(None) };
@@ -156,7 +169,9 @@ fn inspect(state: &PalwChainStateV2, genesis: Hash64) -> io::Result<Option<Incid
     keys.sort_unstable();
     let mut hash = Sha3_512::new().chain_update(b"MISAKA/T12/expired-keys/incident/v1");
     for key in keys {
-        let raw = route.aux.get(&(TABLE, key.clone()));
+        // CURRENT was absent at the incident. A later selection can only
+        // affect historical reads, never a new admission.
+        let raw = if historical && key.as_slice() == handover::CURRENT { None } else { route.aux.get(&(TABLE, key.clone())) };
         hash.update(borsh::to_vec(&(key, raw.map(|v| v.as_slice())))?);
     }
     let id = Hash64::from_bytes(hash.finalize().into());
@@ -171,8 +186,5 @@ fn inspect(state: &PalwChainStateV2, genesis: Hash64) -> io::Result<Option<Incid
         old_keys,
         network: network.ok_or_else(invalid)?,
     };
-    if route.aux.contains_key(&(TABLE, incident.consumption_key())) {
-        return Ok(None);
-    }
     Ok(Some(incident))
 }

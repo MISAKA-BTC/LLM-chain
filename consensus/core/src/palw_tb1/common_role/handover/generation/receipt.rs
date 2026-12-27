@@ -71,6 +71,9 @@ pub(super) fn check_edge_origin(params:&Params,state:&PalwChainStateV2,epoch:&Co
 /// Both the PREPARED carrier and the exact EXEC close run the same check.
 /// Native Ready reconstruction verifies both complete, exact selected cuts.
 pub fn check_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEpoch, blue: u64, daa: u64) -> io::Result<()> {
+    if state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
+        crate::palw_state_v2::t12_expired::check_joint_window(params, state, epoch.assignment, blue, daa)?;
+    }
     if edge_active(params,state,epoch.assignment)? && state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
         return Err(invalid());
     }

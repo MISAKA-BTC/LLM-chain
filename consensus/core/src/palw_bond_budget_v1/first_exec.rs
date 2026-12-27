@@ -176,6 +176,8 @@ fn current_ready(state: &PalwChainStateV2, now: u64) -> std::io::Result<bool> {
             return Ok(false);
         }
         (receipt.assignment, receipt.plan)
+    } else if let Some(ready) = crate::palw_state_v2::t12_expired::selected_paid_ready(state, now)? {
+        return Ok(ready);
     } else if let Some(receipt) = state.tb1_common_initial_recovery()? {
         (receipt.terms.assignment(), receipt.terms.plan)
     } else {

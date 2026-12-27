@@ -29,7 +29,7 @@ pub use fold::CheckedEnrollment;
 pub(super) mod capacity;
 mod checkpoint;
 pub(super) mod history;
-mod rows;
+pub(super) mod rows;
 pub use checkpoint::RestoredEnrollment;
 pub(crate) use checkpoint::SavedRoute;
 pub(crate) use rows::IncidentFrames;
@@ -85,6 +85,29 @@ pub(super) struct Opening {
     pub(super) points: [(Hash64, u64); 4],
     pub(super) tx: Hash64,
     pub(super) full: Hash64,
+}
+// Only called on a selected state produced by the native fold. Verify
+// references to the exact original packets without repeating the twenty
+// signature checks on every read. Import still requires the full review.
+pub(super) fn bound_packets(state: &PalwChainStateV2, draft: &Draft, opening: Opening, refs: [Hash64; 5]) -> io::Result<()> {
+    let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
+    for (i, point) in opening.points.iter().enumerate() {
+        let raw = rows.get(&(TABLE, key(draft.incident, i as u8))).ok_or_else(invalid)?;
+        if raw.len() != HEADER + PACKET {
+            return Err(invalid());
+        }
+        let (head, packet) = raw.split_at(HEADER);
+        let receipt: Receipt = borsh::from_slice(head)?;
+        let row = state.tb1_common_duty_keys(refs[0], i as u8)?.ok_or_else(invalid)?;
+        if *point != (receipt.block, receipt.blue)
+            || !(draft.terms.valid_from_daa..draft.enrollment_end).contains(&receipt.daa)
+            || super::parts::packet_id(refs[0], i, packet) != refs[i + 1]
+            || borsh::to_vec(&row)? != packet[..BODY_LEN]
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 struct Enrollment<'a> {
     parts: Parts<'a>,

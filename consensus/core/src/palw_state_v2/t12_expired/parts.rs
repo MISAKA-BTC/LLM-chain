@@ -130,16 +130,20 @@ impl<'a> Parts<'a> {
         let parts = self.packets()?;
         let mut out = [self.id; 5];
         for (i, packet) in parts.into_iter().enumerate() {
-            out[i + 1] = Hash64::from_bytes(
-                Sha3_512::new()
-                    .chain_update(b"MISAKA/T12/expired-keys/part/v1")
-                    .chain_update(self.id.as_byte_slice())
-                    .chain_update([i as u8])
-                    .chain_update(packet)
-                    .finalize()
-                    .into(),
-            );
+            out[i + 1] = packet_id(self.id, i, packet);
         }
         Ok(out)
     }
+}
+
+pub(super) fn packet_id(id: Hash64, i: usize, packet: &[u8]) -> Hash64 {
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/T12/expired-keys/part/v1")
+            .chain_update(id.as_byte_slice())
+            .chain_update([i as u8])
+            .chain_update(packet)
+            .finalize()
+            .into(),
+    )
 }

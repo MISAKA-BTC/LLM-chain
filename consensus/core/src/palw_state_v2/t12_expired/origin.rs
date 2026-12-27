@@ -1,5 +1,4 @@
-//! Closed T12 review. These rows are written only to the disposable builder
-//! used by the five-carrier review. Neither the G1 receipt nor the previous
+//! T12 start and selected service resolution. Neither the G1 receipt nor the previous
 //! committee's successor edge is rewritten.
 use super::{Draft, Incident, TABLE, authorization, common_keys_row, enrollment::Opening, invalid, proposal::RECORD};
 use crate::{
@@ -20,7 +19,13 @@ use std::io;
 
 pub(super) fn stored(state: &PalwChainStateV2, id: Hash64) -> io::Result<(PalwBlockContextV2, Opening)> {
     let bytes = state.kernel_route.as_ref().ok_or_else(invalid)?.aux.get(&(TABLE, key(START, id))).ok_or_else(invalid)?;
-    borsh::from_slice(bytes)
+    let (at, opening, _): (PalwBlockContextV2, Opening, [u64; 3]) = borsh::from_slice(bytes)?;
+    Ok((at, opening))
+}
+
+fn calendar(draft: &Draft) -> io::Result<[u64; 3]> {
+    let blue = draft.terms.plan.rounds[0].vss_and_freeze_blue[0].checked_sub(135).ok_or_else(invalid)?;
+    Ok([draft.fence, draft.terms.valid_from_daa, blue])
 }
 
 pub(super) const START: &[u8] = b"TB1/T12/expired-keys/start/v1/";
@@ -133,7 +138,7 @@ pub(super) fn connect(
         b.write_kernel_row_encoded_v1(TABLE, &common_key_point_row(id, seat), Some(&opening.points[i])).map_err(io::Error::other)?;
     }
     b.write_kernel_row_encoded_v1(TABLE, &key(authorization::AUTHORITY, id), Some(&auth)).map_err(io::Error::other)?;
-    b.write_kernel_row_encoded_v1(TABLE, &key(START, id), Some(&(*at, opening))).map_err(io::Error::other)?;
+    b.write_kernel_row_encoded_v1(TABLE, &key(START, id), Some(&(*at, opening, calendar(draft)?))).map_err(io::Error::other)?;
     read(&b.state, params, incident, draft, at, refs, opening, at.daa_score)
 }
 
@@ -168,9 +173,23 @@ pub(super) fn resolve(
     opening: Opening,
     now: u64,
 ) -> io::Result<Resolved> {
+    let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.id();
+    checked_epoch(state, incident, draft, at, refs, opening, now, policy, false)
+}
+
+fn checked_epoch(
+    state: &PalwChainStateV2,
+    incident: &Incident,
+    draft: &Draft,
+    at: &PalwBlockContextV2,
+    refs: [Hash64; 5],
+    opening: Opening,
+    now: u64,
+    policy: Hash64,
+    historical: bool,
+) -> io::Result<Resolved> {
     let terms = &draft.terms;
     let id = draft.check(incident, draft.rules, at)?;
-    let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.id();
     let auth = authority(id, policy);
     let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
     let matches = |k: Vec<u8>, v: Vec<u8>| rows.get(&(TABLE, k)) == Some(&v);
@@ -180,9 +199,9 @@ pub(super) fn resolve(
         || now < at.daa_score
         || !matches(incident.consumption_key(), borsh::to_vec(&id)?)
         || !matches(key(RECORD, id), borsh::to_vec(&(incident.id, incident.authority, at.block, refs))?)
-        || !matches(key(START, id), borsh::to_vec(&(*at, opening))?)
+        || !matches(key(START, id), borsh::to_vec(&(*at, opening, calendar(draft)?))?)
         || state.tb1_cohort_successor(incident.authority)?.is_some()
-        || state.tb1_current_common_handover()?.is_some()
+        || (!historical && state.tb1_current_common_handover()?.is_some())
     {
         return Err(invalid());
     }
@@ -196,7 +215,7 @@ pub(super) fn resolve(
         || capacity.policy != policy
         || capacity.accepted_blue != at.blue_score
         || capacity.accepted_daa != at.daa_score
-        || !state.tb1_open_stage_assignments()?.contains(&id)
+        || (!historical && !state.tb1_open_stage_assignments()?.contains(&id))
     {
         return Err(invalid());
     }
@@ -235,7 +254,8 @@ pub(super) fn resolve(
     } else {
         None
     };
-    let exec_ready = prepared.is_some()
+    let exec_ready = !historical
+        && prepared.is_some()
         && now >= terms.terms.service_from_daa
         && now < duty.service_until_exclusive
         && first_exec::ready_for(state, now, epoch.assignment, &epoch.plan)?;
@@ -249,6 +269,105 @@ pub(super) fn resolve(
         exec_ready,
     };
     Ok(Resolved { review, epoch, ready })
+}
+
+fn selected_id(state: &PalwChainStateV2) -> io::Result<Option<Hash64>> {
+    use super::CONSUMED;
+    let Some(route) = &state.kernel_route else { return Ok(None) };
+    let rows = &route.aux;
+    let find = |prefix: &[u8]| {
+        rows.range((TABLE, prefix.to_vec())..)
+            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(prefix))
+            .find(|((_, k), _)| k.len() == prefix.len() + 64)
+            .map(|(_, v)| v)
+    };
+    let Some(raw) = find(CONSUMED) else {
+        if find(START).is_some() || find(RECORD).is_some() {
+            return Err(invalid());
+        }
+        return Ok(None);
+    };
+    let id: Hash64 = borsh::from_slice(raw)?;
+    Ok(Some(id))
+}
+
+/// A selected close identifies custody; only its configured network may
+/// use it. Require the first selected child before any Joint, and retain
+/// the two-Blue margin used by the history verifier.
+pub(crate) fn check_joint_window(params: &Params, state: &PalwChainStateV2, id: Hash64, blue: u64, daa: u64) -> io::Result<()> {
+    if selected_id(state)? != Some(id) {
+        return Ok(());
+    }
+    let fence = params.palw_t12_enrollment.as_deref().filter(|f| f.id() == id).ok_or_else(invalid)?;
+    let draft = &fence.terms().draft;
+    let (at, _) = stored(state, id)?;
+    let [exec, panel, _] = &draft.terms.plan.rounds;
+    if state.last_point().is_none_or(|p| p.blue_score <= at.blue_score || p.daa_score > daa || p.blue_score >= blue)
+        || !(draft.enrollment_end..exec.release_from_daa).contains(&daa)
+        || blue <= exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
+        || blue.checked_add(2).is_none_or(|n| n > exec.vss_and_freeze_blue[5])
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// Do not re-open a registration transaction or a closed service on the
+// budget hot path. A newly folded close cannot have a Joint in that block.
+pub(crate) fn selected_paid_ready(state: &PalwChainStateV2, now: u64) -> io::Result<Option<bool>> {
+    let Some(id) = selected_id(state)? else { return Ok(None) };
+    if state.tb1_common_joint_ready(id)?.is_none() {
+        return Ok(Some(false));
+    }
+    let (at, _, [_, a, _]): (PalwBlockContextV2, Opening, [u64; 3]) =
+        borsh::from_slice(state.kernel_route.as_ref().ok_or_else(invalid)?.aux.get(&(TABLE, key(START, id))).ok_or_else(invalid)?)?;
+    if now < a.checked_add(16).ok_or_else(invalid)? || now >= a.checked_add(316).ok_or_else(invalid)? || now < at.daa_score {
+        return Ok(Some(false));
+    }
+    let epoch = selected_epoch(state, None)?.ok_or_else(invalid)?;
+    Ok(Some(first_exec::ready_for(state, now, id, &epoch.plan)?))
+}
+
+// The state has exactly one writer for these records: an authenticated
+// enrollment close. No decoder or caller can choose new terms here. A
+// missing marker on a partially restored close must not reactivate G1.
+// A historical round lookup does not select its holder for new work.
+pub(crate) fn selected_epoch(state: &PalwChainStateV2, role: Option<Hash64>) -> io::Result<Option<CommonVssEpoch>> {
+    use super::{EnrollmentFence, common_round_ref, enrollment, incident_at, proposal};
+    let Some(id) = selected_id(state)? else { return Ok(None) };
+    let rows = &state.kernel_route.as_ref().ok_or_else(invalid)?.aux;
+    if role.is_some_and(|r| r != common_round_ref(id, RecoveryPurpose::Role)) {
+        return Ok(None);
+    }
+    let point = state.last_point().ok_or_else(invalid)?;
+    let historical = role.is_some() && state.tb1_current_common_handover()?.is_some();
+    let incident = incident_at(state, crate::config::genesis::PALW_T12_GENESIS.hash, historical)?.ok_or_else(invalid)?;
+    let (at, opening, [fence, origin, blue]): (PalwBlockContextV2, Opening, [u64; 3]) =
+        borsh::from_slice(rows.get(&(TABLE, key(START, id))).ok_or_else(invalid)?)?;
+    if point.blue_score < at.blue_score
+        || (point.blue_score == at.blue_score) != (point.block == at.block)
+        || (point.block == at.block && *point != at)
+    {
+        return Err(invalid());
+    }
+    let mut commitments = [Hash64::default(); 4];
+    for (i, c) in commitments.iter_mut().enumerate() {
+        let row = state.tb1_common_duty_keys(id, i as u8)?.ok_or_else(invalid)?;
+        if row.network != incident.network {
+            return Err(invalid());
+        }
+        *c = row.successor_key_commitment();
+    }
+    let draft = Draft::derive(&incident, EnrollmentFence::rule_id(), fence, origin, blue, proposal::anchor(), commitments)?;
+    let (_, _, _, refs): (Hash64, Hash64, Hash64, [Hash64; 5]) =
+        borsh::from_slice(rows.get(&(TABLE, key(RECORD, id))).ok_or_else(invalid)?)?;
+    if refs[0] != id || draft.id()? != id {
+        return Err(invalid());
+    }
+    enrollment::rows::check(state, &draft, Some(&incident))?;
+    enrollment::bound_packets(state, &draft, opening, refs)?;
+    let policy = state.tb1_stage_reservation(id)?.ok_or_else(invalid)?.policy;
+    Ok(Some(checked_epoch(state, &incident, &draft, &at, refs, opening, point.daa_score, policy, historical)?.epoch))
 }
 
 #[cfg(test)]
@@ -309,6 +428,36 @@ pub(super) fn exercise(
     let again = |s: &PalwChainStateV2, now| read(s, params, incident, draft, &at, refs, opening, now);
     let start = draft.enrollment_end;
     assert_eq!(again(&restored, start).unwrap(), result);
+    use crate::palw_tb1::common_role::RoleSource;
+    assert!(selected_epoch(parent, None).unwrap().is_none());
+    let current = CommonVssEpoch::from_state(&restored).unwrap().unwrap();
+    assert_eq!(current.assignment, id);
+    assert_eq!(current.activated_at, at.block);
+    assert_eq!(current.key_blocks, result.key_blocks);
+    let role = RoleSource::selected(&restored).unwrap().unwrap();
+    assert_eq!(role.epoch_number(), 3);
+    assert_eq!(role.round(), result.rounds[2]);
+    assert_eq!(RoleSource::for_schedule(&restored, id).unwrap().unwrap().round(), role.round());
+    assert_eq!(selected_paid_ready(&restored, start).unwrap(), Some(false));
+    let enabled = super::EnrollmentFence::candidate(params, parent, draft.fence, id, &borsh::to_vec(draft).unwrap()).unwrap();
+    let blue = t.plan.rounds[0].vss_and_freeze_blue[4].max(t.plan.rounds[1].vss_and_freeze_blue[4]) + 1;
+    assert!(check_joint_window(&enabled, &restored, id, blue, start).is_err());
+    let mut child = restored.clone();
+    child.last_point = Some(PalwBlockContextV2 { block: h(113), blue_score: at.blue_score + 1, ..at });
+    assert!(check_joint_window(params, &child, id, blue, start).is_err());
+    assert!(check_joint_window(&enabled, &child, id, blue, start - 1).is_err());
+    assert!(check_joint_window(&enabled, &child, id, blue - 1, start).is_err());
+    check_joint_window(&enabled, &child, id, blue, start).unwrap();
+    assert!(check_joint_window(&enabled, &child, id, t.plan.rounds[0].vss_and_freeze_blue[5] - 1, start).is_err());
+    assert!(check_joint_window(&enabled, &child, id, blue, t.plan.rounds[0].release_from_daa).is_err());
+    assert!(super::selected(params, &restored).unwrap().is_none());
+    for back in [1, 9, 17] {
+        let mut broken = restored.clone();
+        let start_row = broken.kernel_route.as_mut().unwrap().aux.get_mut(&(TABLE, key(START, id))).unwrap();
+        let pos = start_row.len() - back;
+        start_row[pos] ^= 1;
+        assert!(CommonVssEpoch::from_state(&broken).is_err());
+    }
     for k in [
         key(START, id),
         key(authorization::AUTHORITY, id),
@@ -319,9 +468,13 @@ pub(super) fn exercise(
         let mut broken = restored.clone();
         assert!(broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k)).is_some());
         assert!(again(&broken, start).is_err());
+        assert!(CommonVssEpoch::from_state(&broken).is_err());
     }
     let reverted = revert_delta_v2(&restored, &delta, &policy).unwrap();
     assert_eq!(reverted.state_root(), parent.state_root());
+    assert!(selected_epoch(&reverted, None).unwrap().is_none());
+    let replayed = apply_delta_v2(&reverted, &delta, &policy).unwrap();
+    assert_eq!(CommonVssEpoch::from_state(&replayed).unwrap().unwrap().assignment, id);
     assert!(again(&reverted, start).is_err());
     // Model only the retained Ready index, not dealer participation. A
     // receipt for another PANEL round must never unlock this assignment.
@@ -353,6 +506,10 @@ pub(super) fn exercise(
     assert_eq!(again(&s, start).unwrap().prepared, Some(marker));
     assert!(!again(&s, start - 1).unwrap().exec_ready);
     assert!(again(&s, start).unwrap().exec_ready);
+    assert_eq!(s.tb1_common_prepared_epoch(ready.block).unwrap().unwrap().assignment, id);
+    assert_eq!(selected_paid_ready(&s, start - 1).unwrap(), Some(false));
+    assert_eq!(selected_paid_ready(&s, start).unwrap(), Some(true));
+    assert_eq!(selected_paid_ready(&s, t.plan.rounds[0].release_from_daa).unwrap(), Some(false));
     assert!(!again(&s, t.plan.rounds[0].release_from_daa).unwrap().exec_ready);
     ready.rounds[1].round = result.rounds[2];
     s.kernel_route.as_mut().unwrap().aux.insert(k, borsh::to_vec(&ready).unwrap());

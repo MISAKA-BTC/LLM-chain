@@ -5,7 +5,7 @@ use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
 
 const PREFIX: &[u8] = b"TB1/T12/expired-keys/";
-pub(super) const OPEN_BYTES: usize = (64 + 3 * 8) + 64 + 4 * (64 + 8) + 2 * 64;
+pub(super) const OPEN_BYTES: usize = 3 * 8 + (64 + 3 * 8) + 64 + 4 * (64 + 8) + 2 * 64;
 
 // Keep the existing T + 32 / T + 64 byte namespaces even when the
 // beginning of a historical digest happens to contain this ASCII prefix.
