@@ -25,7 +25,9 @@ use std::io;
 mod block;
 pub(super) mod fold;
 pub(super) mod native;
+mod relay;
 pub use fold::CheckedEnrollment;
+pub use relay::check_local_relay;
 pub(super) mod capacity;
 mod checkpoint;
 mod local;
@@ -130,23 +132,27 @@ pub enum EnrollmentReview {
     Close(Review),
 }
 
+fn unique_payment(draft: &Draft, receipts: &[Option<Receipt>; 4], payment: Payment) -> io::Result<()> {
+    if [payment.tx, payment.full, payment.input.transaction_id].contains(&Hash64::default())
+        || payment.input.transaction_id == payment.tx
+        || draft.terms.seats.iter().any(|s| s.bond.0 == payment.input)
+        || receipts.iter().flatten().any(|r| {
+            let prior = r.payment;
+            prior.tx == payment.tx
+                || prior.full == payment.full
+                || prior.input == payment.input
+                || prior.tx == payment.input.transaction_id
+                || prior.input.transaction_id == payment.tx
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl<'a> Enrollment<'a> {
     fn unique(&self, payment: Payment) -> io::Result<()> {
-        if [payment.tx, payment.full, payment.input.transaction_id].contains(&Hash64::default())
-            || payment.input.transaction_id == payment.tx
-            || self.parts.draft.terms.seats.iter().any(|s| s.bond.0 == payment.input)
-            || self.receipts.iter().flatten().any(|r| {
-                let prior = r.payment;
-                prior.tx == payment.tx
-                    || prior.full == payment.full
-                    || prior.input == payment.input
-                    || prior.tx == payment.input.transaction_id
-                    || prior.input.transaction_id == payment.tx
-            })
-        {
-            return Err(invalid());
-        }
-        Ok(())
+        unique_payment(self.parts.draft, &self.receipts, payment)
     }
 
     fn restore(state: &PalwChainStateV2, parts: Parts<'a>) -> io::Result<Self> {
@@ -448,6 +454,10 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     let contract = decode(&descriptor).unwrap();
     let configured = super::EnrollmentFence::candidate(params, &parent, draft.fence, id, &descriptor).unwrap();
     let mut chain = history::tests::Chain::default();
+    let relay = |s: &PalwChainStateV2, at: &PalwBlockContextV2, t: &Transaction| {
+        let view = crate::utxo::utxo_collection::UtxoCollection::from([(t.inputs[0].previous_outpoint, entry.clone())]);
+        check_local_relay(&configured, s.last_point().unwrap().block, Some(s), at.blue_score, at.daa_score, t, &view)
+    };
     let start = parent.state_root();
     let mut changes = Vec::new();
     for (offset, i) in [2usize, 3, 0, 1].into_iter().enumerate() {
@@ -469,6 +479,25 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         let parent_id = parent.last_point().unwrap().block;
         use crate::{block::Block, utxo::utxo_collection::UtxoCollection};
         let candidate = chain.candidate();
+        assert_eq!(relay(&parent, &next, &original), Ok(()));
+        assert!(relay(&parent, &next, &close).is_err());
+        if offset == 0 {
+            use crate::errors::tx::TxRuleError;
+            let empty = UtxoCollection::new();
+            let test =
+                |network: &Params, tip, daa| check_local_relay(network, tip, Some(&parent), next.blue_score, daa, &original, &empty);
+            assert!(test(params, parent_id, next.daa_score).is_ok()); // pre-existing opaque relay policy
+            assert!(test(&configured, h(9999), next.daa_score).unwrap_err().is_local_native_retry_v1());
+            assert_eq!(test(&configured, parent_id, next.daa_score), Err(TxRuleError::T12EnrollmentRefused));
+            assert!(relay(&parent, &PalwBlockContextV2 { daa_score: draft.enrollment_end, ..next }, &original).is_err());
+            assert!(relay(&parent, &PalwBlockContextV2 { daa_score: draft.fence - 1, ..next }, &original).is_err());
+            let mut wrong = original.payload.clone();
+            *wrong.last_mut().unwrap() ^= 1;
+            // Authentic fee payer, wrong channel consent.
+            assert_eq!(relay(&parent, &next, &tx(i as u64, wrong)), Err(TxRuleError::T12EnrollmentRefused));
+        } else {
+            assert!(relay(&parent, &next, &part(i, 2)).is_err());
+        }
         let historical = |stable, ctx: &PalwBlockContextV2, blk: &Block, utxos: &UtxoCollection| {
             contract.review_block(&history::tests::Ancestry(parent_id, stable), params, &parent, parent_id, ctx, blk, &extras, utxos)
         };
@@ -561,6 +590,9 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
             read(&replay).unwrap().stage(&mut retry, &later, &original).unwrap(),
             EnrollmentReview::AlreadySelected { seat: i as u8 }
         );
+        assert!(relay(&replay, &later, &original).is_err());
+        let undo = revert_delta_v2(&replay, &delta, &policy).unwrap();
+        assert_eq!(relay(&undo, &next, &original), Ok(()));
         let view = history::tests::WireView::new(&replay, &original, &entry);
         assert!(contract.review_wire(&view, params, next.block, &later, &extras, &original).is_err());
         let mut changed = original.clone();
@@ -578,6 +610,11 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
     let activation = chain.append(params, &parent, Some(close.clone()));
+    assert_eq!(relay(&parent, &activation, &close), Ok(()));
+    let mut wrong = close.payload.clone();
+    *wrong.last_mut().unwrap() ^= 1;
+    assert!(relay(&parent, &activation, &tx(4, wrong)).is_err());
+    assert!(relay(&parent, &activation, &tx(2, close.payload.clone())).is_err());
     let parent_id = parent.last_point().unwrap().block;
     let inputs = crate::utxo::utxo_collection::UtxoCollection::from([(close.inputs[0].previous_outpoint, entry.clone())]);
     assert!(

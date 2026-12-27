@@ -49,6 +49,11 @@ impl<'a> Parts<'a> {
         }
         let id = draft.check(&incident, rule, at)?;
         crate::palw_tb1::common_rebootstrap::review_edge_calendar(&draft.terms, params, at.blue_score).map_err(io::Error::other)?;
+        Self::from_parent(state, &incident, draft, id)
+    }
+
+    pub(super) fn from_parent(state: &'a PalwChainStateV2, incident: &Incident, draft: &'a Draft, id: Hash64) -> io::Result<Self> {
+        let parent = state.last_point().ok_or_else(invalid)?;
         let mut owners: [&[u8]; 4] = [&[]; 4];
         for (i, seat) in draft.terms.seats.iter().enumerate() {
             let bond = state.bond(&seat.bond).ok_or_else(invalid)?;
@@ -57,7 +62,7 @@ impl<'a> Parts<'a> {
             }
             owners[i] = &bond.pubkey;
         }
-        let mut parts = Self::new(&incident, draft, id, owners)?;
+        let mut parts = Self::new(incident, draft, id, owners)?;
         parts.parent = Some(*parent);
         Ok(parts)
     }
@@ -88,8 +93,27 @@ impl<'a> Parts<'a> {
         let (body, rest) = packet.split_first_chunk::<BODY_LEN>().ok_or_else(invalid)?;
         let (possession, rest) = rest.split_first_chunk::<SIG>().ok_or_else(invalid)?;
         let (signature, channels) = rest.split_at(SIG);
+        let used = self.check_binding(i, body)?;
+        let owner = MLDSA87VerificationKey::new(self.owners[i].try_into().map_err(|_| invalid())?);
+        if !signatures::verify(&owner, signature, body, OWNER) {
+            return Err(invalid());
+        }
+        CommonDutyKeyBinding::verify_possessions(body, possession, channels).map_err(io::Error::other)?;
+        self.used = used;
+        self.packets[i] = Some(packet.into());
+        Ok(true)
+    }
+
+    // Seen keys can only restrict this temporary collector. Never install
+    // an unsigned packet or count the observed seat as an approval.
+    pub(super) fn exclude_selected_keys(&mut self, i: usize, body: &[u8]) -> io::Result<()> {
+        self.used = self.check_binding(i, body)?;
+        Ok(())
+    }
+
+    fn check_binding(&self, i: usize, body: &[u8]) -> io::Result<BTreeSet<Hash64>> {
         let row: CommonDutyKeyBinding = borsh::from_slice(body)?;
-        let seat = self.draft.terms.seats[i];
+        let seat = *self.draft.terms.seats.get(i).ok_or_else(invalid)?;
         let mut used = self.used.clone();
         if row.assignment != self.id
             || row.network != self.network
@@ -103,14 +127,7 @@ impl<'a> Parts<'a> {
         {
             return Err(invalid());
         }
-        let owner = MLDSA87VerificationKey::new(self.owners[i].try_into().map_err(|_| invalid())?);
-        if !signatures::verify(&owner, signature, body, OWNER) {
-            return Err(invalid());
-        }
-        CommonDutyKeyBinding::verify_possessions(body, possession, channels).map_err(io::Error::other)?;
-        self.used = used;
-        self.packets[i] = Some(packet.into());
-        Ok(true)
+        Ok(used)
     }
 
     pub fn received(&self) -> [bool; 4] {

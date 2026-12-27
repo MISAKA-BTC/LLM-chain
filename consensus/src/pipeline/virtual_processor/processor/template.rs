@@ -200,8 +200,18 @@ impl VirtualStateProcessor {
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
             self.validate_native_input_context(tx, utxo_view, virtual_state.daa_score, registry, TxValidationFlags::Full, None)?;
-        if let Some(gate) =
-            self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
+        let gate = self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
+        let selected = virtual_state.ghostdag_data.selected_parent;
+        kaspa_consensus_core::palw_state_v2::t12_expired::check_local_relay(
+            &self.native_redemption_params_v33,
+            selected,
+            gate.as_ref().and_then(|g| g.case_source_parent.as_ref()).filter(|(id, _)| *id == selected).map(|(_, s)| &***s),
+            virtual_state.ghostdag_data.blue_score,
+            virtual_state.daa_score,
+            tx,
+            utxo_view,
+        )?;
+        if let Some(gate) = gate
             && let Some(first) = tx.inputs.first()
             && gate.escrow.assignment.contains_key(&first.previous_outpoint)
         {

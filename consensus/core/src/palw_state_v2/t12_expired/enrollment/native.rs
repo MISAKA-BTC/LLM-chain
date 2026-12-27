@@ -62,7 +62,7 @@ fn fault(e: io::Error) -> EnrollmentFault {
     }
 }
 
-fn tagged(tx: &Transaction) -> bool {
+pub(super) fn tagged(tx: &Transaction) -> bool {
     tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && (tx.payload.starts_with(PART) || tx.payload.starts_with(CLOSE))
 }
 
