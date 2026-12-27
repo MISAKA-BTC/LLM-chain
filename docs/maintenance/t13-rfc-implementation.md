@@ -1566,3 +1566,11 @@ API review、gpt-6.3-astra high、合成例、完了。入力・出力・出力�
 - [補充で残った注文](../../mining/src/manager/exec_refill.rs)が前段で実際に保留した指値に依存するとき、[生成担当](../../mining/src/manager.rs)は通常の試行上限・同じ締切内で最大1回、早期除外を外して再選択する。最終的な重複照合は維持する。取引の再選出や同一秒への収録を保証しない。
 - [SCHEDULE凍結票](../../kaspad/src/palw_tb1_holder/successor_exchange/schedule/votes.rs)は定足数成立前の他席の票を保存し、現在の名簿で再確認。成立済み原本を優先。[再編時の注文再投入](../../mining/src/manager/selected_acceptance.rs)は検証とpool書込前に世代を再照合。[市場履歴](../../consensus/src/pipeline/virtual_processor/processor/template/market_window.rs)は公開世代が変われば中止し、外部V2の新規ロック容量と予約の確認を既存の払出と分離する。
 - [試験手順](../devnet/t13-market-rewards.md#exec-nonce-refill)を追加した。署名、資金、生成権、発効条件、合意の受理順は維持。実測は未実施。
+
+### 2026-12-27　RFC-0006・0014　現任と後継の委任同意を収集する通信枠
+
+[委任V4候補](../rfc/0006-tb1-randomness-and-release.md#certified-lease-v4)の[同意交換](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/exchange.rs)で、自席0からの送信枠を既存の3枠で共有する。[割当処理](../../kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/leases/lanes.rs)は同一取込世代で直前と今回の異なる委任を交互に巡回する際、同一委任が2枠使っていれば新規接続を保留する。切替前から3枠使用中のときは既存の通信を打ち切らず、空き次第ほかの委任も使える。相手の巡回位置は直近2委任まで保持する。任期ごとの専用物理枠を増設しない。
+
+接続、送信途中、応答取得までの占有を確認する。異なる相手が同じ席番号を持つ場合は別の空き枠を使用する。同じ委任と席、または同じIPとポートへの重複要求は開始しない。IPv4射影アドレスは同じIPとして扱う。取込世代、委任、接続先、元の選択親、原本、署名、試行予算は従来の契約で再照合する。送信記録、署名対象、応答の照合には元の席番号だけを使用する。ローカル枠の割当は公開発効や期限、合意条件を変更しない。
+
+実証担当は現任の1席が応答を待つ間に後継の同じ番号の別席が進むこと、同じ相手への二重送信がないこと、再編・取込世代変更・再起動後に試行上限が戻らないことを確認する。送信試行を開始できても期限内の同意、収録、後継の発効は別判定。
