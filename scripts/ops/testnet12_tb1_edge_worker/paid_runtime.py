@@ -54,7 +54,12 @@ def independent_scope(bridge,owner):
     """Expected binding. The parent supplies and consumes the independent approval."""
     static=bridge['static']
     c=static['candidate']
-    return w.encode(dict(purpose=('isolated-devnet-1-first-final-v1' if layout(static['plan'])==ONE else 'isolated-devnet-1-paid-two-job'),root=str(static['root']),
+    from .scope import AWARD
+    purpose = 'isolated-devnet-1-paid-two-job'
+    if layout(static['plan']) == ONE:
+        purpose = ('isolated-devnet-1-first-award-v1' if static['plan']['observation']==AWARD
+                   else 'isolated-devnet-1-first-final-v1')
+    return w.encode(dict(purpose=purpose,root=str(static['root']),
               sourceCommit=c['sourceCommit'],genesis=c['genesis'],candidateSha256=digest(w.encode(c)),
               approvedPlanSha256=digest(owner['plan_bytes']),reportSha256=bridge['report_pin'],
               launchSha256=digest(w.encode(bridge['launch_base'])),started=owner['started'],

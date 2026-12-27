@@ -74,6 +74,9 @@ pub enum DatabaseStorePrefixes {
     Gc2CertificateArchiveV1 = 66,
     /// Local first divergent market prefix or SafetyFault. Never undone by branch replay.
     Gc2MarketSafetyStopV1 = 67,
+    /// Original and EXEC transaction bodies for unclocked Court receipts.
+    /// Never a block-acceptance marker or a source of liability deadlines.
+    Qf1LegacySourceV1 = 68,
 
     // ---- Metadata ----
     MultiConsensusMetadata = 124,

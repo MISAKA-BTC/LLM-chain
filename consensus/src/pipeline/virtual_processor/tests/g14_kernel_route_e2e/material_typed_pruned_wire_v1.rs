@@ -1701,6 +1701,19 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         if !answering {
             let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
             let missing = || reopened.palw_qf1_missing_original_page(hash, None).unwrap().0.contains(&(original, origin));
+            if archived_state.qf1_deadlines(original).is_none() {
+                // A restart by itself must no longer discard an imported legacy
+                // body. Then explicitly remove only the disposable fixture row
+                // to exercise the original peer-failover regression.
+                let vp = &reopened.virtual_processor;
+                assert!(!missing());
+                assert_eq!(reopened.palw_qf1_source_body(origin).unwrap().hash(), origin);
+                assert!(reopened.get_block(origin).is_err());
+                let mut inventory = vp.qf1_legacy.lock();
+                let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1LegacySourceV1 as u8];
+                vp.db.delete([prefix.as_slice(),origin.as_byte_slice()].concat()).unwrap();
+                *inventory = Default::default();
+            }
             assert!(missing(), "cold node must recover an actual missing Original");
             let (short_source, _short_notifications) = start("short-source", true, cfg, true);
             assert!(short_source.factory.retained_fixture_active_consensus_v1().get_block(origin).is_err());

@@ -85,6 +85,39 @@ fn retain_outbox(root: &Path, pending: &Pending, next_index: usize, maximum_acti
     Ok(next_index + 1)
 }
 
+// One visit per action at a selected tip, including after the prior cursor
+// was retired. A restored journal can be larger than the active packet cap.
+fn dispatch_pass(pending: &BTreeMap<Hash64, Pending>, last: Option<Hash64>) -> Vec<Hash64> {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let start = last.map_or(Unbounded, Excluded);
+    pending
+        .range((start, Unbounded))
+        .chain(last.into_iter().flat_map(|action| pending.range(..=action)))
+        .take(64)
+        .map(|(&action, _)| action)
+        .collect()
+}
+
+/// Selection is only an observation cache. A pruned *previous* tip is
+/// enough to invalidate it, never to infer that any packet was accepted.
+/// Fail closed for a missing current tip or an unrelated storage error.
+fn needs_restore(
+    native: &dyn ConsensusApi,
+    previous: (Hash64, u64),
+    current: (Hash64, u64),
+) -> io::Result<bool> {
+    use kaspa_consensus_core::errors::consensus::ConsensusError;
+    if previous.1 != current.1 {
+        return Ok(true);
+    }
+    match native.is_chain_ancestor_of(previous.0, current.0) {
+        Ok(extends) => Ok(!extends),
+        Err(ConsensusError::HeaderNotFound(hash) | ConsensusError::BlockNotFound(hash) | ConsensusError::MissingData(hash))
+            if hash == previous.0 && hash != current.0 => Ok(true),
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
 impl ActiveWorker {
     pub(super) fn restore_outbox(&mut self) -> io::Result<()> {
         let terms = &self.authority.terms;
@@ -94,6 +127,7 @@ impl ActiveWorker {
             terms.maximum_signed_bytes,
             terms.first_sequence..terms.end_sequence_exclusive,
         )?;
+        self.authority.check_restored(&pending)?;
         if outbox_count < self.outbox_count {
             return Err(bad("SigningStateUncertain: resident outbox lost retained actions"));
         }
@@ -101,7 +135,7 @@ impl ActiveWorker {
         // passed validation. A bad suffix cannot discard the previous view.
         self.pending = pending;
         self.outbox_count = outbox_count;
-        self.next_packet = 0;
+        self.last_packet = None;
         // Native accepted/expired observations are reversible, never authority
         // to remove an immutable signed packet from future branch recovery.
         Ok(())
@@ -111,12 +145,10 @@ impl ActiveWorker {
     /// pruning import moves to another branch, even without a process restart.
     pub(super) fn reconcile_selection(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
         view::current(native, tip, epoch)?;
-        if let Some((previous, previous_epoch)) = self.last_selection {
-            let extends = previous_epoch == epoch
-                && native.is_chain_ancestor_of(previous, tip).map_err(io::Error::other)?;
-            if !extends {
-                self.restore_outbox()?;
-            }
+        if let Some(previous) = self.last_selection
+            && needs_restore(native, previous, (tip, epoch))?
+        {
+            self.restore_outbox()?;
         }
         view::current(native, tip, epoch)?;
         self.last_selection = Some((tip, epoch));
@@ -150,38 +182,51 @@ impl ActiveWorker {
             &row.payload,
         )
     }
-    fn reconciled(&mut self, row: &Pending, tip: Hash64, status: PacketDispositionV1) -> io::Result<()> {
+    fn reconciled(&mut self, action: Hash64, tip: Hash64, status: PacketDispositionV1) -> io::Result<()> {
         let evidence = match status {
             PacketDispositionV1::Accepted { block } => (1u8, block),
             PacketDispositionV1::Expired => (2u8, tip),
             _ => return Err(bad("pending payload has no native disposition")),
         };
-        let name = format!("fast-cycle-outbox-first-observation-{}", row.action);
+        let name = format!("fast-cycle-outbox-first-observation-{action}");
         if bounded_packet(&self.root.join(&name), 65)?.is_none() {
             retain_once(&self.root, &name, &borsh::to_vec(&evidence)?)?;
         }
-        self.pending.remove(&row.action);
+        self.pending.remove(&action);
         Ok(())
     }
     pub(super) fn next_dispatch(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<Option<Pending>> {
         self.reconcile_selection(native, tip, epoch)?;
         self.authority.check_dispatch(native.get_virtual_daa_score())?;
-        // One bounded turn also drains stale entries restored after restart.
-        for _ in 0..64 {
-            if self.pending.is_empty() {
-                return Ok(None);
-            }
-            let index = self.next_packet % self.pending.len();
-            let row = self.pending.values().nth(index).cloned().ok_or_else(|| bad("resident outbox cursor changed"))?;
-            self.next_packet = index + 1;
-            match self.disposition(native, tip, epoch, &row)? {
-                PacketDispositionV1::Ready => return Ok(Some(row)),
-                PacketDispositionV1::Accepted { block } => self.reconciled(&row, tip, PacketDispositionV1::Accepted { block })?,
-                PacketDispositionV1::Expired => self.reconciled(&row, tip, PacketDispositionV1::Expired)?,
+        let capacity = self.authority.terms.maximum_pending_packets as usize;
+        let mut selected = None;
+        let previous = self.last_packet;
+        for action in dispatch_pass(&self.pending, previous) {
+            // Don't wrap a cleanup probe past the previous stop. A failed
+            // disposition gets its own normal turn and cannot turn a second
+            // pass into a permanent barrier for the preceding ready row.
+            if selected.is_some() && Some(action) == previous { break; }
+            let row = self.pending.get(&action).ok_or_else(|| bad("resident outbox cursor changed"))?;
+            // A restart or branch change reloads even old, settled packets.
+            // Under pressure keep the first send turn, but use the rest of
+            // this same bounded pass to recover room for the next round.
+            if selected.is_none() { self.last_packet = Some(action); }
+            match self.disposition(native, tip, epoch, row)? {
+                PacketDispositionV1::Ready => {
+                    selected.get_or_insert(action);
+                }
+                status @ (PacketDispositionV1::Accepted { .. } | PacketDispositionV1::Expired) => {
+                    self.reconciled(action, tip, status)?;
+                }
                 PacketDispositionV1::Waiting => {}
             }
+            if selected.is_some() && self.pending.len() < capacity { break; }
         }
-        Ok(None)
+        let Some(action) = selected else { return Ok(None) };
+        view::current(native, tip, epoch)?;
+        self.authority.check_dispatch(native.get_virtual_daa_score())?;
+        let row = self.pending.get(&action).ok_or_else(|| bad("resident dispatch lost selected packet"))?;
+        Ok(Some(row.clone()))
     }
 }
 
@@ -230,6 +275,21 @@ mod tests {
         };
         row.action = digest(&borsh::to_vec(&(row.lease, row.sequence, row.round, &row.name)).unwrap());
         row
+    }
+
+    #[test]
+    fn waiting_packets_are_checked_once_and_retirement_preserves_the_next_turn() {
+        let mut rows: BTreeMap<_, _> = (0..70).map(packet).map(|row| (row.action, row)).collect();
+        let ordered: Vec<_> = rows.keys().copied().collect();
+        let pass = dispatch_pass(&rows, None);
+        assert_eq!(pass, ordered[..64]);
+        let last = *pass.last().unwrap();
+        rows.remove(&last);
+        let resumed = dispatch_pass(&rows, Some(last));
+        assert_eq!(&resumed[..6], &ordered[64..]);
+        assert_eq!(&resumed[6..], &ordered[..58]);
+        rows.retain(|id, _| *id == ordered[0]);
+        assert_eq!(dispatch_pass(&rows, Some(ordered[0])), vec![ordered[0]]);
     }
 
     #[test]

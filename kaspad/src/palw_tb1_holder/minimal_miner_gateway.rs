@@ -79,9 +79,7 @@ impl Gateway {
             for (claim, _) in page {
                 attempted = Some(claim);
                 let Some(vote) = self.authority.poll_miner(native, params, tip, claim, &self.root)? else { continue };
-                let mut frame = b"MNM3".to_vec();
-                frame.extend_from_slice(&(vote.payload.len() as u32).to_le_bytes());
-                frame.extend_from_slice(&vote.payload);
+                let frame = super::minimal_wire::Kind::Miner.encode(&vote.payload, params.palw_fast_final600.and_then(|p| p.meter).ok_or(io::ErrorKind::InvalidInput)?.max_facts_bytes)?;
                 if let Some(work) = prepare(&self.root, &self.collectors, frame, native, tip, epoch, |bytes| {
                     self.authority.reserve_miner_send(&self.root, bytes, kaspa_core::time::unix_now())
                 })? {

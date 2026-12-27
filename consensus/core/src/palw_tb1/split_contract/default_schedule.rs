@@ -43,8 +43,13 @@ pub fn rules_id() -> Hash64 {
 pub(crate) fn rules_id_for_scope(public: Option<PublicActivationV1>) -> io::Result<Hash64> {
     let Some(activation) = public else { return Ok(rules_id()) };
     let id = activation.id().map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{why:?}")))?;
+    let domain: &[u8] = if activation.is_mainnet() {
+        b"MISAKA/mainnet/TB1/default-schedule-rules/v1"
+    } else {
+        b"MISAKA/testnet-12/TB1/default-schedule-rules/v1"
+    };
     Ok(Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/testnet-12/TB1/default-schedule-rules/v1")
+        .chain_update(domain)
         .chain_update(id.as_byte_slice()).chain_update(rules_id().as_byte_slice()).finalize().into()))
 }
 pub(crate) fn rules_id_for_contract(public: Option<PublicActivationV1>, capacity: Option<IsolatedCapacityV1>) -> io::Result<Hash64> {

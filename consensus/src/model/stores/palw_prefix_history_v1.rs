@@ -495,8 +495,34 @@ impl DbPalwStateV2Store {
             PalwPrefixHistoryRecordV1::decode_authenticated_request_v1(&raw, request).map_err(StoreError::DataInconsistency)?;
         Ok(Some(record))
     }
-    /// Pruning point is irreversible. A losing candidate's future DAA or a tip clock
-    /// that can roll back may NEVER expire another branch's still-live public material.
+
+    /// The index is a scan hint, not authority to shorten a paid deadline.
+    /// Read only the fixed V1 header and movement identity before authenticating
+    /// the bounded raw bytes. Nested vectors must not allocate from a bad row.
+    fn verify_prefix_expiry_v1(&self, head: Hash64, until: u64) -> StoreResult<()> {
+        use borsh::BorshDeserialize;
+        use kaspa_consensus_core::palw_state_v2::PalwBondKeyV2;
+
+        let raw = self.db.get_pinned(record_key(head))?.ok_or_else(|| {
+            StoreError::DataInconsistency("public archive expiry references a missing record".into())
+        })?;
+        if raw.len() > PALW_PREFIX_HISTORY_MAX_RECORD_BYTES_V1 {
+            return Err(StoreError::DataInconsistency("public archive expiry exceeds bounded read".into()));
+        }
+        let mut bytes = &raw[..];
+        let (_, sequence, _, _, deadline) = <(Hash64, u64, BlockHash, u64, u64)>::deserialize_reader(&mut bytes)
+            .map_err(|e| StoreError::DataInconsistency(e.to_string()))?;
+        if deadline != until {
+            return Err(StoreError::DataInconsistency("public archive expiry differs from original deadline".into()));
+        }
+        let (_, claim, owner, reserved_daa, seed_id) = <(u16, Hash64, PalwBondKeyV2, u64, Hash64)>::deserialize_reader(&mut bytes)
+            .map_err(|e| StoreError::DataInconsistency(e.to_string()))?;
+        let request = PalwPrefixHistoryRequestV1 { head, sequence, material_until_daa: until, claim, owner, reserved_daa, seed_id };
+        PalwPrefixHistoryRecordV1::decode_authenticated_request_v1(&raw, &request).map_err(StoreError::DataInconsistency)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn gc_prefix_history_batch_v1(&self, batch: &mut WriteBatch, pruning_daa: u64, limit: usize) -> StoreResult<usize> {
         self.gc_prefix_history_page_v1(batch, pruning_daa, limit).map(|(count, _)| count)
     }
@@ -509,7 +535,7 @@ impl DbPalwStateV2Store {
         let first = prefix(b'e');
         let mut iterator = self.db.raw_iterator();
         iterator.seek(&first);
-        let mut count = 0;
+        let mut expired = Vec::with_capacity(limit.min(64));
         let mut next_deadline = None;
         while iterator.valid() {
             let Some(key) = iterator.key() else { break };
@@ -518,18 +544,25 @@ impl DbPalwStateV2Store {
                 return Err(StoreError::DataInconsistency("public archive expiry index has noncanonical key".into()));
             }
             let until = u64::from_be_bytes(key[first.len()..first.len() + 8].try_into().expect("8"));
-            if until >= pruning_daa || count == limit.min(64) {
+            if until >= pruning_daa || expired.len() == limit.min(64) {
                 next_deadline = Some(until);
                 break;
             }
             let head = Hash64::from_bytes(key[first.len() + 8..].try_into().expect("64"));
-            batch.delete(record_key(head));
-            batch.delete(key);
-            count += 1;
+            if iterator.value().is_none_or(|value| !value.is_empty()) {
+                return Err(StoreError::DataInconsistency("public archive expiry index has noncanonical value".into()));
+            }
+            self.verify_prefix_expiry_v1(head, until)?;
+            expired.push((head, until));
             iterator.next();
         }
         iterator.status()?;
-        Ok((count, next_deadline))
+        // A corrupt later row must not leave a partial deletion in the caller's batch.
+        for &(head, until) in &expired {
+            batch.delete(record_key(head));
+            batch.delete(expiry_key(until, head));
+        }
+        Ok((expired.len(), next_deadline))
     }
 }
 
@@ -603,6 +636,73 @@ mod tests {
         db.write(batch).unwrap();
         assert!(restored.prefix_history_record_v1(&query(&first)).unwrap().is_none());
     }
+    #[test]
+    fn confirmed_prefix_probe_is_read_only_across_multiple_collection_pages() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Empty);
+        let boundary = record(1000);
+        let mut batch = WriteBatch::default();
+        store.insert_prefix_history_record_batch_v1(&mut batch, &boundary).unwrap();
+        for block in 10..139 {
+            let mut expired = record(block);
+            expired.material_until_daa = 199;
+            store.insert_prefix_history_record_batch_v1(&mut batch, &expired).unwrap();
+        }
+        db.write(batch).unwrap();
+        for (expected, next) in [(64,199), (64,199), (1,200)] {
+            let reopened = DbPalwStateV2Store::new(db.clone(), CachePolicy::Empty);
+            let mut probe = WriteBatch::default();
+            assert_eq!(reopened.gc_prefix_history_page_v1(&mut probe, 200, 0).unwrap(), (0,Some(199)));
+            assert!(probe.is_empty());
+            let mut batch = WriteBatch::default();
+            assert_eq!(reopened.gc_prefix_history_page_v1(&mut batch, 200, 64).unwrap(), (expected,Some(next)));
+            db.write(batch).unwrap();
+            assert_eq!(reopened.prefix_history_record_v1(&query(&boundary)).unwrap().as_ref(),Some(&boundary));
+        }
+        assert_eq!(store.gc_prefix_history_page_v1(&mut WriteBatch::default(),200,64).unwrap(),(0,Some(200)));
+    }
+
+    #[test]
+    fn restored_prefix_gc_rejects_a_shortened_index_and_substituted_row_before_staging_any_delete() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(64));
+        let mut early = record(8);
+        early.material_until_daa = 150;
+        let protected = record(9);
+        let head = protected.head_v1().unwrap();
+        let mut batch = WriteBatch::default();
+        store.insert_prefix_history_record_batch_v1(&mut batch, &early).unwrap();
+        store.insert_prefix_history_record_batch_v1(&mut batch, &protected).unwrap();
+        batch.put(expiry_key(160, head), []);
+        db.write(batch).unwrap();
+        drop(store);
+
+        let restored = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(64));
+        let refuse = |daa| {
+            let mut batch = WriteBatch::default();
+            assert!(matches!(restored.gc_prefix_history_page_v1(&mut batch, daa, 64), Err(StoreError::DataInconsistency(_))));
+            db.write(batch).unwrap();
+            assert_eq!(restored.prefix_history_record_v1(&query(&early)).unwrap(), Some(early.clone()));
+        };
+        refuse(170);
+        assert_eq!(restored.prefix_history_record_v1(&query(&protected)).unwrap(), Some(protected.clone()));
+
+        let mut batch = WriteBatch::default();
+        batch.delete(expiry_key(160, head));
+        batch.put(record_key(head), borsh::to_vec(&record(10)).unwrap());
+        db.write(batch).unwrap();
+        refuse(201);
+
+        let mut batch = WriteBatch::default();
+        restored.insert_prefix_history_record_batch_v1(&mut batch, &protected).unwrap();
+        db.write(batch).unwrap();
+        let mut batch = WriteBatch::default();
+        assert_eq!(restored.gc_prefix_history_page_v1(&mut batch, 200, 64).unwrap(), (1, Some(200)));
+        db.write(batch).unwrap();
+        assert!(restored.prefix_history_record_v1(&query(&early)).unwrap().is_none());
+        assert_eq!(restored.prefix_history_record_v1(&query(&protected)).unwrap(), Some(protected));
+    }
+
     fn lease(seed: u64, until: u64) -> PalwStagedCacheLeaseV1 {
         PalwStagedCacheLeaseV1 {
             claim: Hash64::from_u64_word(1),

@@ -124,6 +124,8 @@ mod tests {
             blue_after_result: [[0; 6]; 3],
             daa_after_start: [[0; 2]; 3],
             max_shift: 0,
+            candidate_intent: false,
+            bounded_role_controls: false,
             edge_commitments: None,
             follow_plan: None,
             receipt_calendar: false,

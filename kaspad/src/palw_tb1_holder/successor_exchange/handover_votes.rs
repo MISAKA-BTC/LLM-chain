@@ -1,7 +1,7 @@
 //! Share the local predecessor ballot over the four existing custody endpoints.
 //! Each fixed-size push is one-way: two seats can send concurrently and drain
 //! their listeners on the next poll without waiting for each other's replies.
-use super::{TimedStream, retain_once};
+use super::{dial::Dials, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -12,8 +12,8 @@ use kaspa_consensus_core::{
 };
 use std::{
     fs::OpenOptions,
-    io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    io::{self, Read},
+    net::SocketAddr,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -35,9 +35,10 @@ pub(super) struct Exchange {
     next_peer: usize,
     last_send: Option<Instant>,
     quorum: Option<Hash64>,
+    dials: Dials<(Hash64, usize)>,
 }
 
-pub(super) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64) -> io::Result<()> {
+pub(in crate::palw_tb1_holder) fn current(native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64) -> io::Result<()> {
     let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
     if native.get_sink() != tip
         || status.epoch != import_epoch
@@ -69,28 +70,44 @@ pub(super) fn name(statement: &Statement, seat: usize) -> String {
 }
 
 impl Exchange {
+    pub(super) fn finished(&self) -> bool { self.dials.finished() }
+    pub(super) fn cancel_dials(&mut self) { self.dials = Default::default(); }
+    pub(super) fn reap(&mut self) { self.dials.reap(); }
+
     pub fn poll(
         &mut self,
         ballot: &Ballot,
         seat: usize,
         peers: &[SocketAddr; 4],
         keys: &[[u8; 2592]; 4],
-        check_view: impl Fn() -> io::Result<()>,
+        wake: &super::dial::Wake,
+        native: &dyn ConsensusApi,
+        (tip, import, generation): (Hash64, u64, u64),
+        writes: &mut super::response::OneWay,
     ) -> io::Result<()> {
+        let end = ballot.statement.deadline_exclusive_daa;
+        let check = move |api: &dyn ConsensusApi| super::Exchange::ballot_current(api, tip, import, generation, end);
+        let check_view = || check(native);
         check_view()?;
         let quorum = self.collect_quorum(ballot, keys, &check_view);
-        if self.last_send.is_some_and(|t| t.elapsed() < SEND_INTERVAL) {
-            return quorum;
+        let key = (ballot.statement.id(), seat);
+        self.dials.retain(|scope, peer, address| scope == key && peers[peer] == address);
+        if let Some(ready) = self.dials.take(|_| true) {
+            let peer = ready.peer;
+            check_view()?;
+            let outgoing = ready.stream(IO_TIMEOUT).and_then(|stream| {
+                let route = [seat as u8, peer as u8];
+                writes.dispatch(native, peer, stream, frame(&route, &key.0, &ballot.own_vote), check)
+            });
+            return quorum.and(outgoing);
         }
+        if self.last_send.is_some_and(|t| t.elapsed() < SEND_INTERVAL) { return quorum; }
         check_view()?;
-        let peer = self.next_peer;
-        let peer = if peer == seat { (peer + 1) % 4 } else { peer };
+        let Some(peer) = (0..4).map(|n| (self.next_peer + n) % 4)
+            .find(|&p| p != seat && !self.dials.busy(p) && !writes.busy(p)) else { return quorum };
         self.next_peer = (peer + 1) % 4;
         self.last_send = Some(Instant::now());
-        let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
-            .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
-            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote, check_view));
-        quorum.and(outgoing)
+        quorum.and(self.dials.start(key, peer, peers[peer], IO_TIMEOUT, wake.clone()))
     }
 
     pub(super) fn handle_body(
@@ -157,9 +174,8 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
     Ok(Some(data))
 }
 
-fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8],
-        check: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    super::write_checked_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote], check)
+fn frame<'a>(route: &'a [u8; 2], id: &'a Hash64, vote: &'a [u8]) -> [&'a [u8]; 4] {
+    [TAG, route, id.as_byte_slice(), vote]
 }
 
 fn receive_body(
@@ -235,9 +251,11 @@ mod tests {
                 ml_dsa_87::sign(&keys[signer].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice(),
             );
             let mut wire = Vec::new();
-            assert!(send(&mut wire, statement, signer, 0, &vote, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+            let route = [signer as u8, 0];
+            let id = statement.id();
+            assert!(super::super::write_checked_frame(&mut wire, frame(&route, &id, &vote), || Err(io::ErrorKind::WouldBlock.into())).is_err());
             assert!(wire.is_empty());
-            send(&mut wire, statement, signer, 0, &vote, || Ok(())).unwrap();
+            super::super::write_checked_frame(&mut wire, frame(&route, &id, &vote), || Ok(())).unwrap();
             let (from, verified) = receive_body(&mut &wire[4..], statement, 0, &pubkeys).unwrap();
             assert_eq!(from, signer);
             assert_eq!(verified.as_slice(), vote.as_slice());

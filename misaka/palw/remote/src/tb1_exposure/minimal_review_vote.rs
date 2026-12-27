@@ -1,4 +1,5 @@
 //! Full G14 and GateC replay with observed CCU and original-role journals.
+pub mod preload;
 use super::{common_keys::read_operator_seed, stable_import_epoch,
     gc2_panel_vote::worker_configuration_id, successor_dealer::common::retain_once,
     exec_input::registered_audit::replay_selected_minimal_facts};
@@ -168,9 +169,8 @@ fn journal_name(genesis:Hash64,s:&Scope)->String{
     format!("minimal-replay-{}",digest(&bytes))
 }
 fn check_accounting(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,s:&Scope,facts:&CanonicalExecutionFactsV1)->io::Result<()>{
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     let mut called=false;
-    native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
+    read_replay_state(native,tip,epoch,&mut |state|{
         if called{return Err(invalid("minimal accounting callback repeated"));}called=true;
         let verified=state.verify_retained_canonical_job_work(s.source.claim,facts)?;
         if verified.binding()!=s.source.work||*verified.source()!=s.source.accounting_source(){
@@ -178,7 +178,7 @@ fn check_accounting(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,s:&Scope,facts
         }Ok(())
     })?;
     if !called{return Err(io::ErrorKind::WouldBlock.into())}
-    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)
+    Ok(())
 }
 
 impl MismatchRecord {
@@ -212,12 +212,17 @@ impl ReplayStatus {
         }
     }
 }
+// The numerical cache is scoped to one selected execution. Unlike the
+// anti-equivocation journal, it must miss when the execution anchor changes.
+fn replay_identity(statement: Hash64, anchor: Hash64) -> Hash64 {
+    digest(&borsh::to_vec(&(statement, anchor)).expect("fixed replay key"))
+}
 type ReplayResult=io::Result<ReplayStatus>;
-fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&MinimalWorkerScopeV1,
+fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&MinimalWorkerScopeV1,resident:bool,
         retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
         use super::replay_slots::{Cache,Task,Next};
         static CACHE:Cache<ReplayStatus>=Cache::new();
-        let key=(approval(s).id(),policy.worker_configuration,policy.import_epoch);
+        let key=(replay_identity(approval(s).id(),s.execution_anchor),policy.worker_configuration,policy.import_epoch);
         let permit=match CACHE.poll(key,Task::Review{model:s.source.model},|status|match status{
             ReplayStatus::Mismatch(notice)=>ReplayStatus::Mismatch(notice.take()),
             other=>other.clone(),
@@ -229,19 +234,23 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&Min
         let Some(work)=native.palw_minimal_review_replay_work_v1(tip,s.source.claim,s.allocation.role,s.allocation.id())?
             else{return Ok(ReplayStatus::Pending)};
         if work.claim!=s.source.claim || work.role!=s.allocation.role || work.allocation!=s.allocation.id()
-            || work.original_block!=s.source.original_block || work.context.registration_id!=s.source.registration_id{
+            || work.original_block!=s.source.original_block || work.context.registration_id!=s.source.registration_id
+            || work.context.network_id!=s.source.network || work.context.execution_anchor!=s.execution_anchor
+            || work.subject.work_key!=s.source.work_key || work.subject.roots!=s.source.four_roots
+            || work.history.decoder.class_id!=s.source.model || work.context.rule!=s.source.execution_contract{
             return Err(invalid("minimal replay lost original selected duty"));
         }
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,policy.import_epoch)?;
         let observation=super::runtime_events::review(native,tip,&work);
-        CACHE.launch(permit,key,"palw-minimal-replay",move||{
+        let (configuration, import_epoch) = (policy.worker_configuration, policy.import_epoch);
+        CACHE.launch_with_permit(permit,key,"palw-minimal-replay",move|permit|{
                 let(start,end)=match work.role{
                     ReviewRoleV1::G14=>("g14_started","g14_finished"),
                     ReviewRoleV1::GateC=>("gate_c_started","gate_c_finished"),
                 };
                 let phase=observation.begin(start,end,
                     concat!(file!(),"::replay::worker"));
-                let result=replay_selected_minimal_facts(&model,&work);
+                let result=preload::execute(&model,&work,configuration,import_epoch,resident,permit);
                 let result = result.map(|facts| ReplayStatus::completed(facts, retain));
                 let outcome=match &result{Ok(ReplayStatus::Matched(_))=>"ok",Ok(ReplayStatus::Mismatch(_))=>"mismatch",_=>"error"};
                 // A later poll may never run on this branch. Preserve the I/O
@@ -297,6 +306,9 @@ pub fn poll_local_review(
     }
     let max_facts=profile.meter.ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"canonical meter unavailable"))?.max_facts_bytes as usize;
     let recheck = || -> io::Result<bool> {
+        if optional_file(&root.join("minimal-review-worker.json"),8192)?.as_deref()!=Some(raw.as_slice()){
+            return Ok(false);
+        }
         Ok(read_scope(native,params,tip,epoch,claim,role,&cfg)?
             .is_some_and(|(current, daa)| current == scope && daa == admitted_daa))
     };
@@ -334,7 +346,7 @@ pub fn poll_local_review(
     let journal = directory.to_owned();
     let filename = diagnostic.clone();
     let facts = match replay(native,tip,&scope,root.join(&cfg.model),&policy,
-        move || record.retain(&journal, &filename))? {
+        params.resident_service_v3_active_at(policy.admitted_daa),move || record.retain(&journal, &filename))? {
         ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
         ReplayStatus::Mismatch(notice) => {
             if !recheck()? { return Ok(MinimalReviewPoll::Pending); }
@@ -423,6 +435,14 @@ mod tests {
         for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Unsupported] {
             assert_eq!(candidate_daa(Err(kind.into()), 10, 100).unwrap_err().kind(), kind);
         }
+    }
+
+    #[test]
+    fn replay_results_do_not_follow_a_rotation_or_changed_execution_anchor() {
+        let h = Hash64::from_u64_word;
+        let key = replay_identity(h(1), h(2));
+        assert_ne!(key, replay_identity(h(3), h(2)));
+        assert_ne!(key, replay_identity(h(1), h(3)));
     }
 
     #[test]

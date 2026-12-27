@@ -18,10 +18,37 @@ use std::{collections::BTreeSet,fs,io::{self,Read,Write},path::{Path,PathBuf},sy
 fn invalid(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::InvalidData,why.to_string())}
 fn unavailable(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::WouldBlock,why.to_string())}
 #[derive(Debug,Clone)]
-pub struct VerifiedBootstrapV1 {profile:Hash64, public_activation:Option<Hash64>, commitments:BootstrapCommitments}
+pub struct VerifiedBootstrapV1 {
+    profile: Hash64,
+    public_activation: Option<Hash64>,
+    commitments: BootstrapCommitments,
+    inner_root: Hash64,
+    // Local, process-only preimage. An import cannot reconstruct or mint it.
+    legacy: Arc<Params>,
+    window: Option<Arc<freshness::Window>>,
+    pub(crate) recovery: Option<Arc<recovery::Generation>>,
+    retained_originals: u64,
+    retained_claim_captures: u64,
+}
+mod staged;
+pub mod recovery;
+pub(crate) mod freshness;
+pub use freshness::Adoption;
 impl VerifiedBootstrapV1 {
     pub fn profile_id(&self)->Hash64{self.profile}
     pub fn commitments(&self)->&BootstrapCommitments{&self.commitments}
+    /// Exact inverse opening independently read from every audited predecessor.
+    /// Its durable DB counterpart may no longer be present after a pruned import.
+    pub(crate) fn inner_root_v1(&self) -> Hash64 { self.inner_root }
+
+    /// The first Court edge was checked on all four original selected
+    /// chains. Do not export an unaudited legacy parameter as an activation.
+    pub(crate) fn includes_court_v1(
+        &self, stage: &kaspa_consensus_core::palw_gc2::public_court_activation_v1::PublicCourtActivationV1,
+    ) -> bool {
+        self.public_activation.is_some() && self.legacy.palw_public_court.as_ref() == Some(stage)
+            && self.commitments.daa_score >= stage.activation_daa
+    }
 }
 static VERIFIED:OnceLock<VerifiedBootstrapV1>=OnceLock::new();
 
@@ -53,6 +80,17 @@ impl Inventory<'_> {
     }
 }
 
+/// Diagnostic only. Import always rechecks the original capability and
+/// the actual staged state, even after this startup check passed.
+pub fn has_audited_predecessor_v1(profile: Gc2Profile) -> bool {
+    installed(profile).is_ok()
+}
+
+/// A read-only inventory is not authorization to start a pruned node.
+pub fn require_pruned_adoption_v1(params: &Params) -> io::Result<()> {
+    freshness::ready(params, true)
+}
+
 pub(crate) fn installed(profile:Gc2Profile)->io::Result<VerifiedBootstrapV1>{
     VERIFIED.get().filter(|proof|proof.profile_id()==profile.id() && proof.public_activation==profile.public_activation_id() && proof.commitments()==&profile.manifest().bootstrap)
         .cloned().ok_or_else(||unavailable("four native predecessor DBs and original journals have not been audited for this profile"))
@@ -79,6 +117,7 @@ pub trait CaptureReader {
 #[derive(serde::Serialize,Debug)]
 #[serde(rename_all="camelCase")]
 pub struct AuditReport {
+    pub timestamp_ms: u64,
     pub point:Hash64,pub daa:u64,pub blue:u64,pub palw:Hash64,pub utxo:Hash64,pub evm:Hash64,
     pub effective_order:Hash64,pub certified_index:Hash64,pub pending_liabilities:Hash64,pub retained_material:Hash64,
     pub retained_originals:u64,pub retained_claim_captures:u64,pub state_collections:u64,pub state_rows:u64,
@@ -90,6 +129,9 @@ impl Write for Writer {
     fn flush(&mut self)->io::Result<()>{Ok(())}
 }
 fn liabilities(state:&PalwChainStateV2,inventory:&mut Inventory)->io::Result<(Hash64,u64,u64)> {
+    liability_stream(state, Some(inventory))
+}
+fn liability_stream(state:&PalwChainStateV2,mut inventory:Option<&mut Inventory>)->io::Result<(Hash64,u64,u64)> {
     let mut writer=Writer(Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/legacy-obligations/v1"));
     let (mut tables,mut rows)=(0u64,0u64);
     let (scalars,_)=state.visit_direct_state_root_collections_v1(|label,at,count,emit|{
@@ -97,6 +139,7 @@ fn liabilities(state:&PalwChainStateV2,inventory:&mut Inventory)->io::Result<(Ha
         rows=rows.checked_add(count).ok_or_else(||invalid("state row count overflow"))?;
         writer.write_all(&(label.len() as u64).to_le_bytes())?;writer.write_all(label)?;
         writer.write_all(&(at as u64).to_le_bytes())?;writer.write_all(&count.to_le_bytes())?;
+        let Some(inventory)=inventory.as_deref_mut() else{return emit(&mut writer);};
         struct Tee<'a>(&'a mut Writer,Writer);
         impl Write for Tee<'_>{
             fn write(&mut self,bytes:&[u8])->io::Result<usize>{self.0.write_all(bytes)?;self.1.write_all(bytes)?;Ok(bytes.len())}
@@ -110,13 +153,94 @@ fn liabilities(state:&PalwChainStateV2,inventory:&mut Inventory)->io::Result<(Ha
     writer.write_all(&(scalars.len() as u64).to_le_bytes())?;writer.write_all(&scalars)?;
     Ok((Hash64::from_bytes(writer.0.finalize().into()),tables,rows))
 }
-fn body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->io::Result<Block>{
-    if let Some(body)=state.qf1_retained_source_body(block)?{return Ok(body)}
+fn legacy_binding(claim: Hash64, recorded: Hash64, close: Hash64, unclocked: bool) -> io::Result<Hash64> {
+    if !unclocked || claim != recorded || close == Hash64::default() {
+        return Err(invalid("legacy Original does not bind the requested claim and EXEC"));
+    }
+    Ok(close)
+}
+
+/// CLOCKS and SOURCE_CLOSE were introduced together. Missing either for
+/// a funded winner must not turn it into a legacy unclocked contract.
+pub(crate) fn legacy_close(db: &Arc<DB>, state: &PalwChainStateV2, claim: Hash64, origin: Hash64, params: &Params) -> io::Result<Hash64> {
+    if state.qf1_deadlines(claim).is_some() || state.qf1_source_close(claim).is_some()
+        || state.qf1_original_receipt(claim).map(|r|r.0) != Some(origin)
+    {
+        return Err(invalid("inconsistent legacy Court source identity"));
+    }
+    let original = body(db, state, origin)?;
+    let close = body(db, state, legacy_locator(&original,claim)?)?;
+    check_legacy_pair(state,claim,&original,&close,params)
+}
+
+pub(crate) fn legacy_locator(original:&Block,claim:Hash64)->io::Result<Hash64>{
+    let reference = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e|invalid(e.reason()))?.reference;
+    if reference.claim != claim || reference.close == original.hash() || reference.close == Hash64::default() {
+        return Err(invalid("legacy Original receipt differs from award"));
+    }
+    Ok(reference.close)
+}
+
+pub(crate) fn check_legacy_pair(state:&PalwChainStateV2,claim:Hash64,original:&Block,close:&Block,params:&Params)->io::Result<Hash64>{
+    if state.qf1_deadlines(claim).is_some() || state.qf1_source_close(claim).is_some()
+        || state.qf1_original_receipt(claim).map(|v|v.0)!=Some(original.hash()) || legacy_locator(original,claim)?!=close.hash(){
+        return Err(invalid("legacy source pair differs from retained contract"));
+    }
+    let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let work = HistoryWork::for_retention_audit_v1(domain.as_bytes(), state, claim, original, close)
+        .map_err(|err| match err {
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => unavailable(why),
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => invalid(why),
+        })?.ok_or_else(||unavailable("legacy winner registration unavailable"))?;
+    legacy_binding(claim, claim, close.hash(), work.unclocked_legacy_source_v1())
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_close_cannot_replace_a_funded_clock_or_another_claim() {
+    let h = Hash64::from_u64_word;
+    assert_eq!(legacy_binding(h(1),h(1),h(2),true).unwrap(),h(2));
+    assert!(legacy_binding(h(1),h(1),h(2),false).is_err());
+    assert!(legacy_binding(h(1),h(3),h(2),true).is_err());
+    assert!(legacy_binding(h(1),h(1),Hash64::default(),true).is_err());
+}
+
+fn verify_source_payload(db:&Arc<DB>,block:&Block)->io::Result<()> {
+    use super::evm::{DbEvmPayloadStore,EvmPayloadStoreReader};
+    use kaspa_database::prelude::StoreResultExt;
+    let payload=DbEvmPayloadStore::new(db.clone(),Empty).get(block.hash()).optional().map_err(unavailable)?;
+    let present=payload.is_some();
+    if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header,&payload.unwrap_or_default()){
+        return Err(if present {invalid("Court EVM payload differs from source header")}
+            else {unavailable("Court source needs its retained EVM payload")})
+    }
+    Ok(())
+}
+
+pub(crate) fn available_body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->io::Result<Option<Block>>{
+    if let Some(body)=state.qf1_retained_source_body(block)?{return Ok(Some(body))}
+    if let Some(body)=super::qf1_legacy::read(db,block)?{return Ok(Some(body))}
     let headers=DbHeadersStore::new(db.clone(),Empty,Empty);
     let txs=DbBlockTransactionsStore::new(db.clone(),Empty);
-    let body=Block::from_arcs(headers.get_header(block).map_err(unavailable)?,txs.get(block).map_err(unavailable)?);
-    kaspa_consensus_core::palw_tb1::verify_accepted_body(&body,block).map_err(|e|invalid(format!("{e:?}")))?;
-    Ok(body)
+    let header=match headers.get_header(block){
+        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(unavailable(e))
+    };
+    let transactions=match txs.get(block){
+        Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(unavailable(e))
+    };
+    let body=Block::from_arcs(header,transactions);
+    if body.is_header_only() || !body.transactions.iter().all(kaspa_consensus_core::tx::Transaction::id_is_current) {
+        return Err(invalid("empty or stale Court transaction body"));
+    }
+    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+    kaspa_consensus_core::palw_tb1::verify_accepted_body(&body,block).map_err(|e| match e {
+        NativeDecodeErrorV1::Decode(()) => invalid("Court body commitment mismatch"),
+        NativeDecodeErrorV1::Resource(why) => unavailable(why),
+    })?;
+    Ok(Some(body))
+}
+pub(crate) fn body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->io::Result<Block>{
+    available_body(db,state,block)?.ok_or_else(||unavailable("missing retained source body"))
 }
 #[derive(Clone,Debug,serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -376,7 +500,7 @@ fn audit_one(
     legacy:&Params,profile:Gc2Profile,source:&Source,db:&Arc<DB>,
     verify_archive:&mut impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,inventory:&mut Inventory,
-)->io::Result<(BootstrapCommitments,AuditReport)> {
+)->io::Result<(BootstrapCommitments,Hash64,AuditReport)> {
     let PalwConsensusMode::ConsensusV2(bundle)=&legacy.palw_consensus_mode else{return Err(invalid("missing PALW state rules"))};
     let meta=PruningMetaStores::new(db.clone(),Empty);
     if !meta.try_pruning_utxoset_stable_flag().map_err(unavailable)? || meta.import_session().map_err(unavailable)?.active.is_some(){
@@ -397,17 +521,19 @@ fn audit_one(
         return Err(invalid("bootstrap DB has another predecessor genesis"));
     }
     let header=header_store.get_header(point).map_err(unavailable)?;
+    let inner_root=state.state_root();
     if at!=point || state.last_point().map(|p|(p.block,p.daa_score,p.blue_score))!=Some((point,header.daa_score,header.blue_score))
         || kaspa_consensus_core::hashing::header::hash(&header)!=point || state.gc2_protocol_manifest()?.is_some()
-        || header.daa_score>=profile.manifest().activation_daa || store.state_root_of(point).map_err(unavailable)?!=state.state_root() {
+        || header.daa_score>=profile.manifest().activation_daa || store.state_root_of(point).map_err(unavailable)?!=inner_root {
         return Err(invalid("bootstrap header, type, retained native root and original state differ"));
     }
     if let Some(activation) = profile.public_activation() {
         state.check_public_court(legacy.palw_public_court)?;
         activation.check_bootstrap_state(&state)?;
+        super::gc2_predecessor_court::audit(db, legacy, &state)?;
     }
     inventory.event("nativeSource",Some(point),"verified",serde_json::json!({"consensusDb":source.consensus_db,"daa":header.daa_score,"blue":header.blue_score}),
-        serde_json::json!({"nativeInnerStateRoot":state.state_root(),"headerUtxoRoot":header.utxo_commitment,"headerEvmRoot":header.evm_commitment_root,
+        serde_json::json!({"nativeInnerStateRoot":inner_root,"headerUtxoRoot":header.utxo_commitment,"headerEvmRoot":header.evm_commitment_root,
             "headerAcceptedIdRoot":header.accepted_id_merkle_root}))?;
     predecessor_entries(db,&state,inventory)?;
     let (pending_liabilities,collections,rows)=liabilities(&state,inventory)?;
@@ -420,8 +546,11 @@ fn audit_one(
             |(list,next)|serde_json::json!({"rows":list.len(),"next":next}))? else{break;};
         for (claim,origin) in originals{
             let until=state.qf1_retention_end(claim);
-            let close=state.qf1_source_close(claim);
             let clock=state.qf1_deadlines(claim);
+            let close=if clock.is_none() {
+                inventory.inspect("qf1LegacyOriginalBinding",Some(claim),serde_json::json!({"originalBlock":origin}),
+                    legacy_close(db,&state,claim,origin,legacy), |id|serde_json::json!({"execClose":id}))?
+            } else {state.qf1_source_close(claim)};
             let required=state.qf1_material_required_at_tip(claim);
             let facts=serde_json::json!({"checkpointDaa":header.daa_score,"originalBlock":origin,"execClose":close,"storedRetentionEnd":until,
                 "acceptedDaa":clock.map(|r|r.accepted),"noticeUntil":clock.map(|r|r.notice_until),"hardUntil":clock.map(|r|r.hard_until),
@@ -445,6 +574,8 @@ fn audit_one(
                 let award=Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e|invalid(e.reason()))?;
                 if (award.reference.claim,award.reference.close)!=(claim,close){return Err(invalid("original material duty differs"));}
                 if !need{return Ok((award.reference.slot,None));}
+                verify_source_payload(db,&original)?;
+                verify_source_payload(db,&closure)?;
                 let work=HistoryWork::for_retention_audit_v1(chain.as_bytes(),&state,claim,&original,&closure)
                     .map_err(|e| match e {
                         kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => unavailable(format!("{why:?}")),
@@ -467,18 +598,9 @@ fn audit_one(
     let capture_count = legacy_capture_inventory(db,source,legacy,&state,header.daa_score,capture_reader,&mut material,inventory)?;
     // Read the physical table, undo the actual virtual diff and compare the
     // independently rebuilt sink to both the saved multiset and its header.
-    let mut stored=DbUtxoMultisetsStore::new(db.clone(),Empty).get(point).map_err(unavailable)?;
+    recovery::verify_utxos(db,legacy,&virt,&header)?;
+    let utxo=header.utxo_commitment;
     let set=DbUtxoSetStore::new(db.clone(),Empty,DatabaseStorePrefixes::VirtualUtxoset.into());
-    let mut computed=kaspa_muhash::MuHash::new_with_scheme(stored.scheme());
-    for row in set.iterator(){
-        let (outpoint,entry)=row.map_err(unavailable)?;
-        computed.add_utxo(&outpoint,&entry);
-    }
-    if computed.clone().finalize()!=virt.multiset.clone().finalize(){return Err(invalid("bootstrap physical virtual UTXO set differs"))}
-    for (outpoint,entry) in &virt.utxo_diff.add {computed.remove_utxo(outpoint,entry);}
-    for (outpoint,entry) in &virt.utxo_diff.remove {computed.add_utxo(outpoint,entry);}
-    let utxo=computed.finalize();
-    if utxo!=stored.finalize() || utxo!=header.utxo_commitment{return Err(invalid("bootstrap executed sink UTXO commitment differs"))}
     let reverse=virt.utxo_diff.as_reversed();
     let selected=(&set).compose(&reverse);
     state.check_moe3_maturity_utxos(legacy.genesis.hash,|outpoint|selected.get(&outpoint)).map_err(invalid)?;
@@ -516,10 +638,10 @@ fn audit_one(
         utxo_state:utxo,evm_state:evm,effective_order:order,certified_index:CertifiedCreditIndex::default().root().map_err(|e|invalid(format!("{e:?}")))?,
         pending_liabilities,retained_material:Hash64::from_bytes(material.finalize().into()),legacy_identity:legacy.consensus_identity_id(),
         legacy_schedule:legacy.consensus_schedule_id()};
-    let report=AuditReport{point,daa:header.daa_score,blue:header.blue_score,palw:commitments.palw_state,utxo,evm,effective_order:order,
+    let report=AuditReport{timestamp_ms:header.timestamp,point,daa:header.daa_score,blue:header.blue_score,palw:commitments.palw_state,utxo,evm,effective_order:order,
         certified_index:commitments.certified_index,pending_liabilities,retained_material:commitments.retained_material,
         retained_originals:retained,retained_claim_captures:capture_count,state_collections:collections,state_rows:rows};
-    Ok((commitments,report))
+    Ok((commitments,inner_root,report))
 }
 /// The private node supplies its existing signed-journal and provider archive
 /// readers. A supplied digest or deserialized report cannot install a proof.
@@ -536,11 +658,36 @@ pub fn audit_four(
 /// comparison never produces or installs a bootstrap capability.
 pub fn audit_four_with_inventory(
     legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    capture_reader:&mut impl CaptureReader,
+    emit:impl FnMut(InventoryEvent)->io::Result<()>,
+)->io::Result<Vec<AuditReport>> {
+    audit_with_adoption(legacy,profile,sources,activate,None,verify_journal,verify_archive,capture_reader,emit)
+}
+
+pub fn audit_with_adoption(
+    legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
     mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
     mut verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
+    let recovery = adoption.map(|policy|policy.generation(legacy, profile,sources)).transpose()?.flatten();
+    let clock = adoption.map(|policy| policy.validate(legacy, profile)).transpose()?;
+    if let Some(generation) = recovery.as_ref() {
+        // A public launcher supplies the final profile already. An isolated
+        // launcher installs its independently checked schedule only later.
+        if profile.public_activation_id().is_some() {
+            generation.check_config(legacy,profile)?;
+        }
+        emit(InventoryEvent{version:1,database:0,class:"recoveryInventory",subject:Some(generation.block()),
+            status:"pendingNativeRestore",source:serde_json::json!({"manifestSha256":generation.pin}),
+            observed:serde_json::json!({"logicalBytes":generation.bytes,"pagesVerified":false,"active":false})})?;
+    }
+    if activate && profile.public_activation_id().is_some() && adoption.is_none() {
+        return Err(invalid("public GC2 operation requires a pinned predecessor (v2) or recovery generation (v3)"));
+    }
     // Public callers pass the installed prospective configuration. Its exact
     // validated historical preimage is retained by the normal override parser;
     // clearing selected fields here would invent a different predecessor.
@@ -586,40 +733,63 @@ pub fn audit_four_with_inventory(
             let result=audit_one(legacy,profile,source,&db,
                 &mut |dir,genesis,close,slot,claim,work|verify_archive(index,dir,genesis,close,slot,claim,work),capture_reader,&mut log);
             let result=log.inspect("executedCheckpoint",Some(point),serde_json::json!({"path":source.consensus_db}),result,
-                |(_,r)|serde_json::json!({"palwRoot":r.palw,"utxoRoot":r.utxo,"evmRoot":r.evm,"effectiveOrder":r.effective_order,
+                |(_,_,r)|serde_json::json!({"palwRoot":r.palw,"utxoRoot":r.utxo,"evmRoot":r.evm,"effectiveOrder":r.effective_order,
                     "certifiedIndex":r.certified_index,"pendingLiabilities":r.pending_liabilities}))?;
-            if let Some((actual,report))=result && log.failures==0{
-                let matched=common.is_none_or(|other|other==actual);
+            if let Some((actual,inner,report))=result && log.failures==0{
+                let matched=checkpoint_matches(common, actual, inner);
                 let equality=if matched{Ok(())}else{Err(invalid("complete predecessor inventories or execution roots disagree"))};
                 log.inspect("fourDatabaseComparison",Some(point),serde_json::json!({"retainedMaterial":report.retained_material,
                     "materialOriginals":report.retained_originals,"claimCaptures":report.retained_claim_captures}),
                     equality,|_|serde_json::json!({"matchesPinnedBootstrap":actual==profile.manifest().bootstrap}))?;
-                if matched{common=Some(actual);reports.push(report);}
+                if matched{common=Some((actual,inner));reports.push(report);}
             }
         }
         log.event("databaseComplete",Some(point),if log.failures==0{"complete"}else{"incomplete"},serde_json::Value::Null,
             serde_json::json!({"failures":log.failures}))?;
         failures=failures.checked_add(log.failures).ok_or_else(||invalid("inventory failure count overflow"))?;
     }
-    let pinned=common==Some(profile.manifest().bootstrap);
+    let pinned=common.is_some_and(|(observed,_)|observed==profile.manifest().bootstrap);
     // A public descriptor already commits exact roots. Even its audit-only
     // command must fail on a different checkpoint; isolated inventory discovery
     // keeps its existing read-only, unpinned report behavior.
     let require_pinned=activate || profile.public_activation_id().is_some();
     let complete=complete_inventory(failures,reports.len(),require_pinned,pinned);
+    let window = if let (Some(policy), Some(start)) = (adoption, clock) {
+        if !complete || !pinned { return Err(unavailable("GC2 adopted checkpoint lacks a complete matching inventory")); }
+        let timestamp = reports.first().ok_or_else(|| unavailable("GC2 checkpoint header missing"))?.timestamp_ms;
+        if reports.iter().any(|r| r.timestamp_ms != timestamp) { return Err(invalid("checkpoint timestamps disagree")); }
+        let origin = recovery.as_ref().map_or(timestamp, |generation|generation.timestamp());
+        if origin < timestamp {return Err(invalid("GC2 recovery predates the audited predecessor"));}
+        Some(policy.bind(origin, start)?)
+    } else { None };
     emit(InventoryEvent{version:1,database:0,class:"inventoryComplete",subject:Some(point),status:if complete{"complete"}else{"incomplete"},
         source:serde_json::json!({"profile":profile.id(),"requestedActivation":activate,"pinnedBootstrapRequired":require_pinned}),observed:serde_json::json!({"failures":failures,
-            "completeMatchingDatabases":reports.len(),"matchesPinnedBootstrap":pinned})})?;
+            "completeMatchingDatabases":reports.len(),"matchesPinnedBootstrap":pinned,
+            "scope":"predecessor","requiresSeparateNativeRecovery":recovery.is_some()})})?;
     if !complete_inventory(failures,reports.len(),false,pinned){return Err(unavailable(format!("four-database inventory incomplete: {failures} failed checks; {} complete matching databases",reports.len())));}
     if require_pinned && !pinned{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
     if activate{
         if !complete{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
-        let proof=VerifiedBootstrapV1{profile:profile.id(),public_activation:profile.public_activation_id(),commitments:profile.manifest().bootstrap};
-        if VERIFIED.set(proof).is_err(){installed(profile)?;}
+        let report=reports.first().ok_or_else(||unavailable("audited bootstrap summary unavailable"))?;
+        let (commitments,inner_root)=common.ok_or_else(||unavailable("missing audited predecessor roots"))?;
+        let proof=VerifiedBootstrapV1{
+            profile:profile.id(), public_activation:profile.public_activation_id(), commitments, inner_root,
+            window, recovery, legacy:Arc::new(legacy.clone()), retained_originals:report.retained_originals,
+            retained_claim_captures:report.retained_claim_captures,
+        };
+        if let Err(duplicate) = VERIFIED.set(proof) && (duplicate.window.is_some() || installed(profile)?.inner_root_v1()!=inner_root) {
+            return Err(invalid("cannot change the audited root or renew a GC2 adoption in process"));
+        }
     }
     Ok(reports)
 }
 
+
+fn checkpoint_matches(
+    common: Option<(BootstrapCommitments, Hash64)>, observed: BootstrapCommitments, inner: Hash64,
+) -> bool {
+    common.is_none_or(|prior| prior == (observed, inner))
+}
 
 fn complete_inventory(failures:u64,matching_databases:usize,activate:bool,pinned:bool)->bool {
     failures==0 && matching_databases==4 && (!activate || pinned)

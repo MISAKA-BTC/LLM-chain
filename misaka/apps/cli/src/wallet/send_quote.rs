@@ -59,7 +59,7 @@ pub(super) struct Plan {
     pub(super) funding: Vec<(TransactionOutpoint, UtxoEntry)>,
 }
 
-fn signature_size_only() -> Result<Vec<u8>, CliError> {
+pub(crate) fn signature_size_only() -> Result<Vec<u8>, CliError> {
     let mut signature = vec![0; MLDSA87_SIG_LEN + 1];
     signature[MLDSA87_SIG_LEN] = SIG_HASH_ALL.to_u8();
     // These are deliberately invalid placeholders; only their fixed sizes enter

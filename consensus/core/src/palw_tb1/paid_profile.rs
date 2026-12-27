@@ -121,6 +121,35 @@ impl Params {
         .then_some(card)
     }
 
+    /// The first recovery is authenticated by the paid Genesis record. A later
+    /// ROLE cut can pin that predecessor without a Testnet enrollment ballot.
+    /// Never extend the grants or reinterpret the roster on a legacy MAD2 card.
+    pub(crate) fn mainnet_tb1_generation_predecessor(&self, cut: u64) -> Option<&PaidTb1Profile> {
+        let card = self.mainnet_paid_tb1_profile()?;
+        (card.activation_daa < cut
+            && cut != u64::MAX
+            && self.autonomous_model_governance_at(cut)
+            && self.mainnet_paid_tb1_matches_genesis()
+            && self.palw_mad2_first.is_none()
+            && self.palw_tb1_common_capacity.is_none()
+            && self.palw_common_recovery_cut() == Some(card.activation_daa)
+            && super::common_rebootstrap::authorized_ruleset(self).is_some())
+        .then_some(card)
+    }
+
+    /// Scope of a finite local KEY02 mandate on already validated parameters.
+    /// The generation Fence validates its predecessor pins; the selected ROLE
+    /// and the previous cohort still have to authorize the actual handover.
+    pub fn mainnet_tb1_generation_profile_at(&self, daa: u64) -> Option<&PaidTb1Profile> {
+        let rules = self.palw_tb1_generation?;
+        if rules.genesis != self.genesis.hash || daa < rules.activation_daa
+            || rules.edge_commitments.is_some() || rules.follow_plan.is_some()
+        {
+            return None;
+        }
+        self.mainnet_tb1_generation_predecessor(rules.activation_daa)
+    }
+
     pub(crate) fn mainnet_paid_tb1_matches_genesis(&self) -> bool {
         let Some(card) = self.mainnet_paid_tb1_profile() else { return false };
         card.stage_capacity.short_freeze

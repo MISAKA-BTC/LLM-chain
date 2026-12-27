@@ -572,6 +572,7 @@ pub mod palw_model_eligibility_v1;
 pub mod palw_model_fit_v1;
 pub mod palw_model_lines_v1;
 pub mod palw_model_market_v1;
+pub mod palw_market_observation_v1;
 pub mod palw_model_panel_one_v1;
 #[allow(dead_code)] // The private burn-pause preflight has no native writer yet.
 pub mod palw_model_pause_v1;

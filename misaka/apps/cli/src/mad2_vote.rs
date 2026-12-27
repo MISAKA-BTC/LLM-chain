@@ -242,6 +242,9 @@ fn prepare_request(
     let candidate = Candidate::parse(&read(&request.candidate, 1 << 20)?, &manifest.network)?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let proposal = state.common_admission_pending(request.anchor, intake_daa).ok_or("no pending proposal at anchor")?;
+    if request.yes {
+        state.preflight_model_addition(params, proposal.model, intake_daa)?;
+    }
     candidate.check_opening(params, state, intake_daa, &proposal, request.anchor, request.yes)?;
     // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
     let terms = decode(&manifest.mad2_terms_hex)?;

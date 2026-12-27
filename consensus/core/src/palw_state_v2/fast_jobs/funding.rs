@@ -108,16 +108,27 @@ fn body(native: &dyn ConsensusApi, id: Hash64) -> io::Result<Block> {
     Ok(block)
 }
 
-/// The v2 close reader owns its distinct tag, native accepted receipt and
-/// qualified rounds. It may never synthesize a legacy CommonVssEpoch.
-fn registration(native: &dyn ConsensusApi, state: &PalwChainStateV2, close: &Block, slot: u64) -> io::Result<Vec<u8>> {
+#[derive(Clone, Copy)]
+pub(super) enum QuoteScope {
+    LiveTip,
+    SelectedParent,
+}
+
+/// The signing RPC pins the current virtual generation. A candidate or a
+/// historical replay already owns its checked parent, which can differ from
+/// that tip. Both readers require the selected close and its exact v2 body.
+pub(super) fn registration(
+    native: &dyn ConsensusApi, state: &PalwChainStateV2, close: &Block, slot: u64, scope: QuoteScope,
+) -> io::Result<Vec<u8>> {
     let tip = state.last_point().ok_or_else(|| pending_error("Original quote has no selected point"))?.block;
     if !native.palw_gc2_checked_ancestor_v1(close.hash(), tip)? {
         return Err(invalid("Original close is not selected"));
     }
-    native
-        .palw_fast_exec_registration_v1(tip, close.hash(), slot)?
-        .ok_or_else(|| pending_error("actual v2 EXEC registration is not accepted"))
+    match scope {
+        QuoteScope::LiveTip => native.palw_fast_exec_registration_v1(tip, close.hash(), slot)?,
+        QuoteScope::SelectedParent => state.fast_exec_context(close, slot)?.map(<[u8]>::to_vec),
+    }
+    .ok_or_else(|| pending_error("actual v2 EXEC registration is not accepted"))
 }
 
 pub(super) fn check_original_slot(
@@ -139,6 +150,18 @@ pub fn quote(
     payload: &[u8],
     input: TransactionOutpoint,
 ) -> io::Result<Option<FastJobOriginalFunding>> {
+    quote_at(params, native, state, offer_id, payload, input, QuoteScope::LiveTip)
+}
+
+fn quote_at(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    offer_id: Hash64,
+    payload: &[u8],
+    input: TransactionOutpoint,
+    scope: QuoteScope,
+) -> io::Result<Option<FastJobOriginalFunding>> {
     let point = state.last_point().ok_or_else(|| pending_error("Original funding parent unavailable"))?;
     let Some(profile) = params.palw_fast_final600_at(point.daa_score) else { return Ok(None) };
     let Some(row) = state.fast_cycle_offer(offer_id)? else { return Ok(None) };
@@ -156,7 +179,7 @@ pub fn quote(
         return Err(invalid("Original quote lost its dedicated native lock"));
     }
     let close_body = body(native, close)?;
-    let context = registration(native, state, &close_body, slot)?;
+    let context = registration(native, state, &close_body, slot, scope)?;
     let registration = ExecRegistration::inspect_context(&context).map_err(|_| invalid("invalid accepted v2 EXEC context"))?;
     row.offer.job.check_registration(&registration, params, close_body.header.daa_score)?;
     let cycle = registration.fast_final.ok_or_else(|| invalid("Original quote lacks new cycle terms"))?;
@@ -383,7 +406,7 @@ pub fn prepare_original_payment(
     {
         return Err(invalid("Original fee proposal changes the actual native signed job or source"));
     }
-    let quote = quote(params, native, state, row.id(), &carrier.tx().payload, row.offer.original_fee.input)?
+    let quote = quote_at(params, native, state, row.id(), &carrier.tx().payload, row.offer.original_fee.input, QuoteScope::SelectedParent)?
         .ok_or_else(|| invalid("Original fee quote is outside its signed use window"))?;
     if quote.claim != admission.original || quote.parent != state.last_point().ok_or_else(|| invalid("missing Original parent"))?.block
     {
@@ -471,7 +494,7 @@ pub fn verify_pending_original_transfer(
         if checked {
             return Err(invalid("repeated Original source callback"));
         }
-        let quote = quote(params, native, original_parent, offer, &carrier.tx().payload, transfer.opening.input)?
+        let quote = quote_at(params, native, original_parent, offer, &carrier.tx().payload, transfer.opening.input, QuoteScope::SelectedParent)?
             .ok_or_else(|| invalid("original native fee authority no longer reconstructs"))?;
         if quote.claim != transfer.opening.claim || quote.verify_transaction(params, carrier)? != transfer.opening.fee {
             return Err(invalid("Original payment changed original fee authority"));

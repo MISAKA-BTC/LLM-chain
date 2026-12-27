@@ -15,7 +15,33 @@ funding=provider.funding
 t=funding.treasury
 OWNERS=(6,7)
 def derive(native,source,raw,*,first_window=False,single_final=False):
-    from .first_window import MODE, SINGLE, active_at
+    need(source['candidate']==native['build']['sourceCommit']==provider.COMMIT,
+         'private rule mismatch: different paid worker build')
+    return _calculate(native,source,raw,first_window=first_window,single_final=single_final)
+
+
+def paired_preview(native,source,raw):
+    """Unsigned timing and volume estimates only, also for an older stopped build."""
+    from testnet12_public_fence_preflight import digest64
+    import re
+    need(digest64(native['genesis']) and re.fullmatch('[a-f0-9]{40}',source['candidate']),
+         'invalid preview identity')
+    plan,_,_=_calculate(native,source,raw,first_window=False,single_final=False)
+    rows=[]
+    for slot,job in enumerate(plan['jobs']):
+        geometry=source['jobs'][slot]['geometry']
+        size=geometry['workMaterialBytes']
+        need(type(size) is int and size>0, 'invalid work material size')
+        rows.append(dict(generation=5+slot, window=job['watchWindow'], workMaterialBytes=size,
+                         winnerReservedBytes=geometry['winnerReservedBytes']))
+    return dict(genesis=native['genesis'], build=source['candidate'], worker=provider.COMMIT,
+                sameBuild=source['candidate']==provider.COMMIT, projections=rows,
+                signingAuthorized=False, launchAuthorized=False, qualification=False)
+
+
+def _calculate(native,source,raw,*,first_window,single_final):
+    from .first_window import MODE, active_at
+    from .scope import FIRST_MODE
     need(type(single_final) is bool and (not single_final or first_window), "single requires first EXEC")
     count=1 if single_final else 2
     need(type(first_window) is bool and (not first_window or active_at(native) is not None),
@@ -24,7 +50,7 @@ def derive(native,source,raw,*,first_window=False,single_final=False):
     rules=native['tb1Generation']['rules']
     cut=native['recoveryDaa']
     need(native['network']=='devnet-1' and native['genesis']==source['genesis']==rules['genesis']
-         and source['candidate']==native['build']['sourceCommit']==provider.COMMIT and native['build']['privateIntegrationClock'] is True
+         and source['candidate']==native['build']['sourceCommit'] and native['build']['privateIntegrationClock'] is True
          and (native['fullDaa'],cut)==(16,40) and native['shortCourtProfile'] is native['deferredAwardProfile'] is False
          and rules['receipt_calendar'] is True and rules['daa_after_start']==[[156,162],[162,170],[284,316]],'private rule mismatch')
     need(rules['activation_daa']==141 and native['build']['privateIntegrationConfig'] is True
@@ -74,7 +100,7 @@ def derive(native,source,raw,*,first_window=False,single_final=False):
         liability=liability,money=money,roles=dict(originalWindowBounds=windows),maximumRequestsTotal=3,
         model=dict(classId=SMOL,capitalBond=0,capitalSompi=principal,registeredCommitteeBonds=[4,5,6,7]))
     if first_window:
-        plan['observation']=SINGLE if single_final else MODE
+        plan['observation']=FIRST_MODE if single_final else MODE
     rt.budget(plan)
     return plan,clock,post
 

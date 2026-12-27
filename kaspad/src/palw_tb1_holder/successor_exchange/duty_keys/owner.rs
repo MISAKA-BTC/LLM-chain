@@ -1,5 +1,5 @@
-//! An explicitly enabled Testnet12 Bond owner. Only the two public wire
-//! records cross the exchange boundary. The owner's journal stays local.
+//! Explicit public KEY02/KEY06 Bond owner. Only public requests, responses
+//! and the KEY06 schedule locator cross the exchange boundary.
 use super::super::funding::CandidateGuard;
 use super::*;
 use std::{
@@ -36,8 +36,8 @@ impl<'a> Custody<'a> {
         let policy =
             bounded_packet(&root.join(DUTY_KEY_POLICY_FILE), 65536)?.ok_or_else(|| invalid("missing owner duty authority"))?;
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&policy)?;
-        if signed.terms.version != 3 {
-            return Err(invalid("separate owner requires public Testnet12 v3"));
+        if !signed.terms.public_binding() {
+            return Err(invalid("separate owner requires a public KEY02 or KEY06 mandate"));
         }
         let id = signed.terms.id()?;
         let me = Self { root, exchange, lock, channel, id, policy };
@@ -61,12 +61,22 @@ impl<'a> Custody<'a> {
     }
 
     fn request(&self, action: Hash64) -> io::Result<Option<Vec<u8>>> {
-        bounded_packet(&self.exchange.join(format!("{action}.request")), local_keys::COMMON_ROLE_KEY_PROOF_BYTES)
+        bounded_packet(&self.exchange.join(format!("{action}.request")), local_keys::SCHEDULE_ROLE_KEY_PROOF_BYTES)
+    }
+
+    fn check_locator(&self, intent: &Intent) -> io::Result<()> {
+        if !intent.proposal.is_empty()
+            && bounded_packet(&self.exchange.join(Intent::schedule_locator(intent.parent_authority)), 2048)?
+                != Some(borsh::to_vec(intent)?)
+        {
+            return Err(invalid("SigningStateUncertain: owner schedule changed in exchange"));
+        }
+        Ok(())
     }
 
     fn check_exchange(&self, action: Hash64, request: &[u8], original: Option<&[u8]>) -> io::Result<()> {
         self.check()?;
-        let published = bounded_packet(&self.exchange.join(format!("{action}.packet")), common_keys::PAYLOAD_LEN)?;
+        let published = bounded_packet(&self.exchange.join(format!("{action}.packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
         if self.request(action)?.as_deref() != Some(request) || published.as_deref().is_some_and(|p| Some(p) != original) {
             return Err(invalid("SigningStateUncertain: owner exchange differs from the original request or packet"));
         }
@@ -75,13 +85,11 @@ impl<'a> Custody<'a> {
 }
 
 // Authenticate the four signatures and policy identities BEFORE reserving
-// an intent or letting authorize_checked_key02 pin an owner-side body.
+// an intent or letting authorize_checked_public pin an owner-side body.
 fn authenticate(request: &[u8], intent: &Intent, worker: &Worker) -> io::Result<CommonDutyKeyBinding> {
-    let Some((body, rest)) = request.strip_prefix(b"TB1KPF01").and_then(|p| p.split_first_chunk::<{ common_keys::BODY_LEN }>()) else {
-        return Err(invalid("expected an original TB1KPF01 request"));
-    };
-    let (proof, channels) = rest.split_first_chunk::<4627>().ok_or_else(|| invalid("short TB1KPF01 request"))?;
-    let binding = CommonDutyKeyBinding::verify_possessions(body, proof, channels).map_err(invalid)?;
+    let parsed = intent.public_request(request)?;
+    let binding = CommonDutyKeyBinding::verify_possessions_for(parsed.body, parsed.possession, parsed.channels, parsed.consent)
+        .map_err(invalid)?;
     if binding.assignment != intent.assignment
         || binding.seat != intent.seat
         || !worker.matches_operational_keys(&binding.signing_key, &binding.channels)
@@ -93,23 +101,22 @@ fn authenticate(request: &[u8], intent: &Intent, worker: &Worker) -> io::Result<
 
 fn original(worker: &Worker, intent: &Intent, request: &[u8]) -> io::Result<Option<Vec<u8>>> {
     let Some(index) = worker.intents.iter().position(|old| old == intent) else {
-        worker.check_unsigned_key02(intent)?;
+        worker.check_unsigned_public(intent)?;
         return Ok(None);
     };
     if bounded_packet(&worker.root.join(worker.name(index, "intent")), 2048)? != Some(borsh::to_vec(intent)?) {
         return Err(invalid("SigningStateUncertain: missing original owner intent"));
     }
-    let Some(packet) = bounded_packet(&worker.root.join(worker.name(index, "packet")), common_keys::PAYLOAD_LEN)? else {
+    let Some(packet) = bounded_packet(&worker.root.join(worker.name(index, "packet")), intent.wire_format().1)? else {
         // Neither a possession request nor a locked body proves that signing
         // was interrupted before the signature was created.
-        worker.check_unsigned_key02(intent)?;
+        worker.check_unsigned_public(intent)?;
         return Ok(None);
     };
     let body = worker.root.join(format!("common-role-keys-{}-{}", intent.assignment, intent.seat));
-    if worker.key02_request(index)?.as_deref() != Some(request)
-        || !local_keys::matches_key02_request(request, &packet)
-        || bounded_packet(&body, common_keys::BODY_LEN)?.as_deref() != Some(&request[8..8 + common_keys::BODY_LEN])
-    {
+    let parsed = intent.public_request(request)?;
+    parsed.check_journal(&body)?;
+    if worker.public_request_record(index)?.as_deref() != Some(request) || !parsed.matches(&packet) {
         return Err(invalid("SigningStateUncertain: missing or conflicting original owner records"));
     }
     Ok(Some(packet))
@@ -126,11 +133,15 @@ pub(crate) fn serve_owner(
 ) -> io::Result<()> {
     let custody = Custody::open(root)?;
     let mut worker = Worker::open(root, params)?.ok_or_else(|| invalid("missing owner duty policy"))?;
-    if worker.id() != custody.id || worker.terms.version != 3 || worker.activation.is_some() {
+    if worker.id() != custody.id || !worker.terms.public_binding() || worker.activation.is_some() {
         return Err(invalid("separate owner requires the pinned ordinary duty authority"));
     }
-    let clock = CandidateGuard::for_packet(common_keys::TAG, native.palw_producer_read_generation_v1())?;
-    let Some(intent) = worker.next_intent(native, tip, import, admission)? else {
+    let tag = if worker.terms.version == 6 { common_keys::SCHEDULE_TAG } else { common_keys::TAG };
+    let clock = CandidateGuard::for_packet(tag, native.palw_producer_read_generation_v1())?;
+    let Some(intent) = worker.selected_intent(native, tip, import, admission, Some(&custody.exchange))? else {
+        if admission && let Some(plan)=worker.enrollment(native,tip,import)? {
+            plan.serve(&worker,native,&custody.exchange,||custody.check())?;
+        }
         return Ok(());
     };
     let action = intent.action()?;
@@ -140,12 +151,15 @@ pub(crate) fn serve_owner(
     let binding = authenticate(&request, &intent, &worker)?;
     let saved = original(&worker, &intent, &request)?;
     let candidate = native.palw_tb1_candidate_clock(tip)?.1;
-    let current = |worker: &Worker, state: &PalwChainStateV2| -> io::Result<()> {
+    let proposal: Option<DefaultScheduleProposal> =
+        if intent.proposal.is_empty() { None } else { Some(borsh::from_slice(&intent.proposal)?) };
+    let current = |worker: &Worker, state: &PalwChainStateV2, source: &PalwChainStateV2| -> io::Result<()> {
         if state.last_point().is_none_or(|pt| pt.block != tip) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         custody.check_exchange(action, &request, saved.as_deref())?;
-        worker.check_live(native, state, &intent, None, state, Some(candidate))?;
+        custody.check_locator(&intent)?;
+        worker.check_live(native, state, &intent, proposal.as_ref(), source, Some(candidate))?;
         handover_votes::current(native, tip, import)?;
         worker.check_signing_window(native.get_virtual_daa_score(), admission, saved.is_some())?;
         clock.check(native)
@@ -155,24 +169,25 @@ pub(crate) fn serve_owner(
         Some(params.genesis.hash),
     );
     let mut result = None;
-    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+    let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
         if result.is_some() {
             return Err(invalid("duplicate owner signing source"));
         }
-        current(&worker, state)?;
+        current(&worker, state, source)?;
         let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
         binding.check_selection(state, network, daa).map_err(invalid)?;
         let packet = if let Some(packet) = &saved {
-            let checked = CommonDutyKeyBinding::verify_at(params, packet, state, network, daa).map_err(invalid)?;
+            let checked = CommonDutyKeyBinding::verify_at_with_source(params, packet, state, network, daa,
+                proposal.as_ref().map(|_| source)).map_err(invalid)?;
             if checked.binding() != &binding {
                 return Err(invalid("owner binding differs from the original request"));
             }
             packet.clone()
         } else {
             let index = worker.reserve_intent(&intent, native.get_virtual_daa_score())?;
-            worker.check_unsigned_key02(&intent)?;
+            worker.check_unsigned_public(&intent)?;
             let owner = root.join("resident-duty-owner-87.seed");
-            let packet = local_keys::authorize_checked_key02(
+            let packet = local_keys::authorize_checked_public(
                 params,
                 state,
                 intent.assignment,
@@ -180,13 +195,14 @@ pub(crate) fn serve_owner(
                 &owner,
                 root,
                 &request,
+                proposal.as_ref().map(|p| (intent.terms, p, source)),
                 |checked| {
                     if checked != &binding {
                         return Err(invalid("changed owner request"));
                     }
                     retain_once(root, &worker.name(index, "request"), &request)?;
                     worker.check_owner_request(index, &intent, checked, &request)?;
-                    current(&worker, state)
+                    current(&worker, state, source)
                 },
             )
             .map_err(invalid)?;
@@ -197,7 +213,14 @@ pub(crate) fn serve_owner(
         };
         result = Some(packet);
         Ok(())
-    })?;
+    };
+    if let Some(bound) = &proposal {
+        native.palw_tb1_read_schedule_state(tip, bound.source_parent, &mut |source| {
+            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| sign_at(state, source))
+        })?;
+    } else {
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| sign_at(state, state))?;
+    }
     let packet = result.ok_or(io::ErrorKind::WouldBlock)?;
     if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &packet)? {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -205,6 +228,7 @@ pub(crate) fn serve_owner(
     if original(&worker, &intent, &request)?.as_deref() != Some(packet.as_slice()) {
         return Err(invalid("SigningStateUncertain: lost the signed owner original before delivery"));
     }
+    custody.check_locator(&intent)?;
     custody.check_exchange(action, &request, Some(&packet))?;
     handover_votes::current(native, tip, import)?;
     worker.check_signing_window(native.get_virtual_daa_score(), admission, saved.is_some())?;

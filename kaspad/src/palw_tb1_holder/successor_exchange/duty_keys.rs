@@ -3,6 +3,9 @@
 pub(super) mod deferred;
 mod worker_split;
 mod owner;
+pub(super) mod enrollment;
+mod elected_schedule;
+pub(in crate::palw_tb1_holder) mod key_relay;
 pub(super) use owner::serve_owner;
 use super::{funding::bounded_packet, handover_votes, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
@@ -38,11 +41,51 @@ impl Intent {
             (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN)
         }
     }
+    fn schedule_locator(authority: Hash64) -> String { format!("duty-{authority}.schedule") }
+
+    fn public_request<'a>(&self, request: &'a [u8]) -> io::Result<PublicRequest<'a>> {
+        let proposal: Option<DefaultScheduleProposal> =
+            if self.proposal.is_empty() { None } else { Some(borsh::from_slice(&self.proposal)?) };
+        let consent = if proposal.is_some() { common_keys::BindingConsent::Schedule(self.terms) }
+            else { common_keys::BindingConsent::Original };
+        let (body, possession, channels) = local_keys::open_key_proofs(request, consent, proposal.as_ref()).map_err(invalid)?;
+        Ok(PublicRequest { consent, body, possession, channels, request })
+    }
+
     pub(super) fn quote_packet(&self) -> Vec<u8> {
         let (tag, size) = self.wire_format();
         let mut out = vec![0; size];
         out[..8].copy_from_slice(tag);
         out
+    }
+}
+
+// Only the native packet verifier authenticates the additional owner signature.
+struct PublicRequest<'a> {
+    consent: common_keys::BindingConsent,
+    body: &'a [u8; common_keys::BODY_LEN],
+    possession: &'a [u8; 4627],
+    channels: &'a [u8],
+    request: &'a [u8],
+}
+
+impl PublicRequest<'_> {
+    fn matches(&self, packet: &[u8]) -> bool {
+        if self.consent == common_keys::BindingConsent::Original {
+            return local_keys::matches_key02_request(self.request, packet);
+        }
+        let prefix = &self.request[8..self.request.len() - self.channels.len()];
+        packet.strip_prefix(self.consent.tag().as_slice())
+            .and_then(|p| p.strip_prefix(prefix))
+            .and_then(|p| p.get(4627..)) == Some(self.channels)
+    }
+
+    fn check_journal(&self, path: &Path) -> io::Result<()> {
+        let expected = self.consent.message(self.body);
+        if bounded_packet(path, expected.len())?.as_deref() != Some(expected.as_ref()) {
+            return Err(invalid("SigningStateUncertain: missing or changed duty message"));
+        }
+        Ok(())
     }
 }
 
@@ -80,6 +123,8 @@ fn check_profile(params: &Params, terms: &DutyKeyPolicyTermsV1) -> io::Result<()
             2 => !params.is_paid_rolling_court_v7() || params.palw_fast_final600.is_some() || terms.profile != terms.genesis,
             3 => !ordinary_scope(params, terms.profile, terms.not_before_daa),
             4 => terms.check_isolated_generation(params, terms.not_before_daa).is_err(),
+            5 => terms.check_mainnet_generation(params, terms.not_before_daa).is_err(),
+            6 => terms.check_mainnet_schedule(params, terms.not_before_daa).is_err(),
             _ => true,
         }
     { return Err(invalid("duty key authority changes its exact native profile")); }
@@ -121,7 +166,7 @@ impl Worker {
             let Some(bytes) = bounded_packet(&root.join(self.name(usize::from(index), "intent")), 2048)? else {
                 gap = true;
                 if bounded_packet(&root.join(self.name(usize::from(index), "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?.is_some()
-                    || self.key02_request(usize::from(index))?.is_some()
+                    || self.public_request_record(usize::from(index))?.is_some()
                     || bounded_packet(&root.join(self.name(usize::from(index), "worker-split")), 64)?.is_some() {
                     return Err(invalid("SigningStateUncertain: duty packet or request has no original intent"));
                 }
@@ -147,7 +192,7 @@ impl Worker {
         self.keys[1].as_slice() == key && &self.terms.channels == channels
     }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
-    pub(super) fn original_binding(&self) -> bool { self.terms.version == 2 || self.staged_duty() }
+    pub(super) fn original_binding(&self) -> bool { matches!(self.terms.version, 2..=5) }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
     fn time(&self, daa: u64, fresh: bool) -> io::Result<()> {
         let end = if fresh { self.terms.expires_daa } else { self.terms.drain_until_daa };
@@ -175,7 +220,7 @@ impl Worker {
         if self.staged_duty() && !saved && !admission {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.time(daa, self.original_binding() && !saved)
+        self.time(daa, (self.original_binding() || self.staged_duty()) && !saved)
     }
     pub(super) fn check_standby_authority(&self, daa: u64, generation: u64) -> io::Result<()> {
         self.time(daa, true)?;
@@ -193,11 +238,13 @@ impl Worker {
         }
         Ok(())
     }
-    pub(super) fn staged_duty(&self) -> bool { matches!(self.terms.version, 3 | 4) }
+    pub(super) fn staged_duty(&self) -> bool { matches!(self.terms.version, 3..=6) }
     fn staged_scope(&self, daa: u64) -> bool {
         match self.terms.version {
             3 => ordinary_scope(&self.params, self.terms.profile, daa),
             4 => self.terms.check_isolated_generation(&self.params, daa).is_ok(),
+            5 => self.terms.check_mainnet_generation(&self.params, daa).is_ok(),
+            6 => self.terms.check_mainnet_schedule(&self.params, daa).is_ok(),
             _ => false,
         }
     }
@@ -334,6 +381,7 @@ impl Worker {
             }
             checked = Some(None);
             let Some(generation) = self.permitted_generation(state, next)? else { return Ok(()); };
+            self.check_generation(state, epoch.assignment, next, selected.block)?;
             let mut bindings = Vec::with_capacity(4);
             for (i, elected) in selected.seats.iter().enumerate() {
                 let binding = state.tb1_common_duty_keys(next, i as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
@@ -377,7 +425,15 @@ impl Worker {
     /// enrolled proposal. A moving tip cannot make four different schedules.
     pub(super) fn next_intent(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         new_payload_allowed: bool) -> io::Result<Option<Intent>> {
+        self.selected_intent(native, tip, import, new_payload_allowed, None)
+    }
+
+    fn selected_intent(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+        new_payload_allowed: bool, owner_exchange: Option<&Path>) -> io::Result<Option<Intent>> {
         handover_votes::current(native, tip, import)?;
+        if self.terms.version == 6 && native.get_virtual_daa_score() < self.terms.not_before_daa {
+            return Ok(None);
+        }
         let mut found = None;
         let mut end = None;
         let mut edge_rules = None;
@@ -416,6 +472,7 @@ impl Worker {
             if state.tb1_cohort_successor(parent_authority)?.is_some() {
                 return Err(invalid("certified ROLE successor lacks its expected key binding"));
             }
+            self.check_generation(state, epoch.assignment, assignment, selected.block)?;
             end = self.binding_end(state, &epoch)?;
             use kaspa_consensus_core::palw_tb1::common_role::{RoleSource, handover::generation::edge_contract::anchor::role_lock};
             let source = RoleSource::Common(epoch);
@@ -432,8 +489,8 @@ impl Worker {
                 let daa = native.get_virtual_daa_score();
                 self.time(daa, false)?;
                 let drain_only = !new_payload_allowed || daa >= self.terms.expires_daa;
-                if self.staged_duty() && (self.terms.version == 3 || drain_only)
-                    && bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
+                if self.staged_duty() && (self.terms.public_binding() || drain_only)
+                    && bounded_packet(&self.journal.join(self.name(index, "packet")), old.wire_format().1)?.is_none() {
                     if drain_only { return Ok(()); }
                     match self.split_reply(index, old, false) {
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
@@ -457,19 +514,45 @@ impl Worker {
                 self.check_original(state, assignment, point.daa_score)?;
                 let intent = Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
                     assignment, seat: seat as u8, terms: Hash64::default(), proposal: Vec::new() };
-                self.check_unsigned_key02(&intent)?;
+                self.check_unsigned_public(&intent)?;
                 found = Some(intent);
                 return Ok(());
             }
             if !default_schedule::required_for_assignment(&self.params, state, assignment, point.daa_score)? {
                 return Err(invalid("resident successor binding requires the adopted TB1KEY06 native schedule"));
             }
-            for earlier in 0..seat {
-                if state.tb1_common_duty_keys(assignment, earlier as u8)?.is_none() { return Ok(()); }
+            // Enrolled successors can independently reconstruct one schedule
+            // from the selected election result, even when seat zero is down.
+            // Older duties retain the original sequential signing order.
+            let independent = self.terms.version == 6 && state.tb1_role_key_lock(assignment)?.is_some();
+            if !independent {
+                for earlier in 0..seat {
+                    if state.tb1_common_duty_keys(assignment, earlier as u8)?.is_none() { return Ok(()); }
+                }
             }
-            let proposal = default_schedule::derive(&self.params, state, assignment, point.daa_score)?;
-            let terms = split_contract::proposal_signing_terms(&self.params, state, assignment,
-                point.daa_score, &proposal, None)?;
+            if self.terms.version == 6 && let Some(exchange) = owner_exchange {
+                // The worker may already have committed at an older selected parent.
+                // This locator is untrusted. The owner reopens the origin and verifies
+                // the native schedule and all four possessions before reserving it.
+                let locator = exchange.join(Intent::schedule_locator(parent_authority));
+                let Some(raw) = bounded_packet(&locator, 2048)? else { return Ok(()); };
+                let intent: Intent = borsh::from_slice(&raw)?;
+                self.check_shape(&intent)?;
+                if intent.parent_authority != parent_authority || intent.parent_assignment != epoch.assignment
+                    || intent.generation != generation + 1 || intent.assignment != assignment || intent.seat != seat as u8 {
+                    return Err(invalid("schedule request differs from the selected seat or predecessor"));
+                }
+                found = Some(intent);
+                return Ok(());
+            }
+            let (proposal, terms) = if independent && state.tb1_successor_proposal(assignment)?.is_none() {
+                self.elected_schedule(native, state, tip, round, selected.block, assignment)?
+            } else {
+                let proposal = default_schedule::derive(&self.params, state, assignment, point.daa_score)?;
+                let terms = split_contract::proposal_signing_terms(&self.params, state, assignment,
+                    point.daa_score, &proposal, None)?;
+                (proposal, terms)
+            };
             found = Some(Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
                 assignment, seat: seat as u8, terms, proposal: borsh::to_vec(&proposal)? });
             Ok(())
@@ -477,7 +560,7 @@ impl Worker {
         handover_votes::current(native, tip, import)?;
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
         // Both the operator and separate owner must reopen the same selected
-        // booking before creating or replaying a KEY02 intent. No new authority
+        // booking before creating or replaying a public intent. No new authority
         // is inferred from the presence of a timing projection.
         if let Some(intent) = &found {
             if edge_rules.is_some() && !(self.isolated_generation() && self.staged_scope(native.get_virtual_daa_score())) {
@@ -495,10 +578,29 @@ impl Worker {
         }
         Ok(found)
     }
+    fn check_generation(&self, state: &PalwChainStateV2, predecessor: Hash64, assignment: Hash64, result: Hash64) -> io::Result<()> {
+        if self.terms.version == 6 {
+            let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
+            let activation = self.params.isolated_gc2_profile_at(daa).and_then(|p| p.public_activation());
+            if !self.staged_scope(daa) || !activation.is_some_and(|a| a.is_mainnet())
+                || state.gc2_public_activation()? != activation {
+                return Err(invalid("scheduled duty lacks its selected Mainnet activation"));
+            }
+        }
+        if matches!(self.terms.version, 5 | 6) {
+            let rules = self.params.palw_tb1_generation.ok_or(io::ErrorKind::WouldBlock)?;
+            let decision = state.tb1_generation_decision(assignment)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if !decision.authorizes_successor(&rules, predecessor, result) {
+                return Err(invalid("successor mandate lacks its selected and funded ROLE generation"));
+            }
+        }
+        Ok(())
+    }
+
     fn check_original(&self, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
         let valid = match self.terms.version {
             2 => self.params.is_paid_rolling_court_v7(),
-            3 | 4 => self.staged_scope(daa),
+            3..=5 => self.staged_scope(daa),
             _ => false,
         };
         if !valid || common_keys::BindingConsent::requested(&self.params, state, assignment, daa, None)?
@@ -524,13 +626,14 @@ impl Worker {
         if selected.freeze != intent.assignment || selected.round != epoch.round_ref(RecoveryPurpose::Role) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        self.check_generation(state, epoch.assignment, intent.assignment, selected.block)?;
         let elected = &selected.seats[usize::from(intent.seat)];
         if state.bond(&elected.bond).is_none_or(|b| b.operator_id != elected.operator || b.pubkey.as_slice() != self.keys[0]) {
             return Err(invalid("native ROLE selection lost the authorized owner"));
         }
-        if self.terms.version == 3 && state.tb1_common_service_duty(intent.assignment).map_err(invalid)?
+        if self.terms.public_binding() && state.tb1_common_service_duty(intent.assignment).map_err(invalid)?
             .is_none_or(|duty| duty.seats[usize::from(intent.seat)] != (elected.operator, elected.bond)) {
-            return Err(invalid("KEY02 service duty differs from the elected ROLE operator or Bond"));
+            return Err(invalid("public service duty differs from the elected ROLE operator or Bond"));
         }
         if self.staged_duty() {
             let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
@@ -545,6 +648,14 @@ impl Worker {
         { return Err(io::ErrorKind::WouldBlock.into()); }
         let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
         let Some(proposal) = proposal else { return self.check_original(state, intent.assignment, daa); };
+        if self.terms.version == 6 && (!self.staged_scope(candidate.ok_or(io::ErrorKind::WouldBlock)?)
+            || source.last_point().is_none_or(|p| p.block != proposal.source_parent)) {
+            return Err(invalid("scheduled duty changed its selected origin or mandate"));
+        }
+        if self.terms.version == 6 && state.tb1_role_key_lock(intent.assignment)?.is_some() {
+            elected_schedule::check_origin(selected.block, proposal.source_parent,
+                state.tb1_successor_proposal(intent.assignment)?.map(|p| p.source_parent))?;
+        }
         if split_contract::proposal_signing_terms(&self.params, state, intent.assignment, daa, proposal, Some(source))? != intent.terms {
             return Err(invalid("successor schedule changed after its original duty intent"));
         }
@@ -588,11 +699,11 @@ impl Worker {
         }
         Ok(())
     }
-    // Serialize local v3 Holders sharing custody across the check, both
+    // Serialize local public Holders sharing custody across the check, both
     // signing stages and publication of the only original packet.
-    fn lock_key02(&self) -> io::Result<Option<std::fs::File>> {
+    fn lock_public_binding(&self) -> io::Result<Option<std::fs::File>> {
         use std::os::fd::AsRawFd;
-        if self.terms.version != 3 { return Ok(None); }
+        if !self.terms.public_binding() { return Ok(None); }
         let directory = std::fs::File::open(&self.root)?;
         // SAFETY: the returned File owns the descriptor until the guard drops.
         if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -602,32 +713,34 @@ impl Worker {
     }
     // Only requests produced here are passed to the owner. A file left by
     // a prior attempt is evidence for reconciliation, never signing input.
-    fn key02_request(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
-        if self.terms.version != 3 { return Ok(None); }
-        bounded_packet(&self.journal.join(self.name(index, "request")), local_keys::COMMON_ROLE_KEY_PROOF_BYTES)
+    fn public_request_record(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
+        if !self.terms.public_binding() { return Ok(None); }
+        let size = if self.terms.version == 6 { local_keys::SCHEDULE_ROLE_KEY_PROOF_BYTES }
+            else { local_keys::COMMON_ROLE_KEY_PROOF_BYTES };
+        bounded_packet(&self.journal.join(self.name(index, "request")), size)
     }
     fn check_owner_request(&self, index: usize, intent: &Intent, binding: &CommonDutyKeyBinding,
         request: &[u8]) -> io::Result<()> {
-        if self.terms.version != 3 || self.intents.get(index) != Some(intent)
+        if !self.terms.public_binding() || self.intents.get(index) != Some(intent)
             || binding.assignment != intent.assignment || binding.seat != intent.seat
             || !self.matches_operational_keys(&binding.signing_key, &binding.channels)
             || bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)? != Some(borsh::to_vec(intent)?)
-            || self.key02_request(index)?.as_deref() != Some(request)
-            || bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_some() {
-            return Err(invalid("SigningStateUncertain: KEY02 owner request differs from the retained duty"));
+            || self.public_request_record(index)?.as_deref() != Some(request)
+            || bounded_packet(&self.journal.join(self.name(index, "packet")), intent.wire_format().1)?.is_some() {
+            return Err(invalid("SigningStateUncertain: public owner request differs from the retained duty"));
         }
         Ok(())
     }
     // The common key helper syncs the body in custody immediately before
     // signing. A v3 intent alone can resume, but after that write a missing
     // packet cannot be distinguished from the loss of a signed original.
-    fn check_unsigned_key02(&self, intent: &Intent) -> io::Result<()> {
-        if self.terms.version == 3 {
+    fn check_unsigned_public(&self, intent: &Intent) -> io::Result<()> {
+        if self.terms.public_binding() {
             let name = format!("common-role-keys-{}-{}", intent.assignment, intent.seat);
             let index = self.intents.iter().position(|old| old == intent).unwrap_or(self.intents.len());
-            if bounded_packet(&self.root.join(name), common_keys::BODY_LEN)?.is_some()
-                || self.key02_request(index)?.is_some() {
-                return Err(invalid("SigningStateUncertain: retained KEY02 body or request requires its original signed packet"));
+            if bounded_packet(&self.root.join(name), common_keys::BODY_LEN + 64)?.is_some()
+                || self.public_request_record(index)?.is_some() {
+                return Err(invalid("SigningStateUncertain: retained duty message or request requires its original signed packet"));
             }
         }
         Ok(())
@@ -638,7 +751,7 @@ impl Worker {
             self.check_original_packet(index, intent)?;
         } else if self.staged_duty() {
             self.check_signing_window(daa, admission, false)?;
-            self.check_unsigned_key02(intent)?;
+            self.check_unsigned_public(intent)?;
             self.check_staged_custody()?;
         }
         let index = self.reserve_intent(intent, daa)?;
@@ -671,14 +784,14 @@ impl Worker {
         let mut result = None;
         let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
             if result.is_some() { return Err(invalid("duplicate duty signing source")); }
-            if self.terms.version == 3 && state.last_point().is_none_or(|point| point.block != tip) {
+            if self.terms.public_binding() && state.last_point().is_none_or(|point| point.block != tip) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
             handover_votes::current(native, tip, import)?;
             clock.check(native)?;
             let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
-            let _custody_guard = if saved.is_none() { self.lock_key02()? } else { None };
+            let _custody_guard = if saved.is_none() { self.lock_public_binding()? } else { None };
             let payload = if let Some(payload) = &saved {
                 let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                     self.params.net.to_string().as_bytes(), Some(self.params.genesis.hash));
@@ -687,8 +800,16 @@ impl Worker {
                 let binding = checked.binding();
                 if !payload.starts_with(intent.wire_format().0) || binding.assignment != intent.assignment || binding.seat != intent.seat
                     || binding.signing_key != self.keys[1] || binding.channels != self.terms.channels
-                    || self.key02_request(index)?.is_some_and(|req| !local_keys::matches_key02_request(&req, payload))
                 { return Err(invalid("saved duty key packet changes its signed intent or request")); }
+                if let Some(request) = self.public_request_record(index)? {
+                    let parsed = intent.public_request(&request)?;
+                    if !parsed.matches(payload) { return Err(invalid("stored duty packet differs from its request")); }
+                    if self.terms.version == 6 {
+                        parsed.check_journal(&self.root.join(format!("common-role-keys-{}-{}", intent.assignment, intent.seat)))?;
+                    }
+                } else if self.terms.version == 6 {
+                    return Err(invalid("SigningStateUncertain: missing original schedule request"));
+                }
                 payload.clone()
             } else {
                 if self.staged_duty() { self.check_staged_custody()?; } else { self.check_local_keys()?; }
@@ -697,13 +818,14 @@ impl Worker {
                 self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                 clock.check(native)?;
                 let owner = self.root.join("resident-duty-owner-87.seed");
-                let payload = if self.terms.version == 3 {
+                let payload = if self.terms.public_binding() {
                     // Both modes first retain exactly the same proofs of possession.
-                    let request = local_keys::prepare_common_role_key_proofs(
-                        &self.params, state, intent.assignment, intent.seat, &self.root).map_err(invalid)?;
+                    let request = local_keys::prepare_common_role_key_proofs_with_proposal(
+                        &self.params, state, intent.assignment, intent.seat, &self.root, expected,
+                        proposal.as_ref(), proposal.as_ref().map(|_| source)).map_err(invalid)?;
                     retain_once(&self.journal, &self.name(index, "request"), &request)?;
                     if separate {
-                        self.check_live(native, state, intent, None, state, candidate)?;
+                        self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
                         handover_votes::current(native, tip, import)?;
                         self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                         clock.check(native)?;
@@ -713,10 +835,11 @@ impl Worker {
                         return Err(io::ErrorKind::WouldBlock.into());
                     }
                     if self.split_worker()? { return Err(invalid("duty custody changed during preparation")); }
-                    local_keys::authorize_checked_key02(
-                        &self.params, state, intent.assignment, intent.seat, &owner, &self.root, &request, |binding| {
+                    local_keys::authorize_checked_public(
+                        &self.params, state, intent.assignment, intent.seat, &owner, &self.root, &request,
+                        proposal.as_ref().map(|p| (intent.terms, p, source)), |binding| {
                             self.check_owner_request(index, intent, binding, &request)?;
-                            self.check_live(native, state, intent, None, state, candidate)?;
+                            self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
                             handover_votes::current(native, tip, import)?;
                             self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                             clock.check(native)

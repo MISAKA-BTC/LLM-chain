@@ -1,4 +1,4 @@
-//! A node-local publication turn for co-located paid Devnet lanes. Neither
+//! A node-local publication turn for co-located production lanes. Neither
 //! the network nor consensus takes this lock. Competing work stays parallel.
 use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard};

@@ -3,6 +3,27 @@ use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
 use crate::palw_model_market_v1::moe3::{MarketAmounts, auction::listing::SWITCH_MS};
 use misaka_palw_kernel::rows::LedgerScalarsV1;
 
+// Metering-only fixture. Keep the encoded clock keys private to the venue.
+pub(in crate::palw_state_v2::moe3_order) fn metering_tip(model: Hash64, p: Profile, elapsed: u64, owner: Hash64) -> PalwChainStateV2 {
+    let h = Hash64::from_u64_word;
+    let mut selected = PalwChainStateV2::genesis();
+    let mut r = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 20, burned: 0 });
+    let clock = Listing::new(model, h(3), 17).unwrap().advance(17 + elapsed, |_| None).unwrap();
+    let row: State = (clock, 0);
+    let time: Clock = (100, 117 + elapsed, p);
+    r.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&time).unwrap());
+    let prefix = if clock.settled == ROUNDS { RUN } else { ACTIVE };
+    r.aux.insert((TABLE, index(prefix, model)), borsh::to_vec(&row).unwrap());
+    if clock.settled < ROUNDS {
+        let pending: Pending = ((model, owner, slot(clock), true), (100, 1, 10000, SWITCH_MS), (20, false));
+        r.aux.insert((TABLE, index(OPEN, h(11))), borsh::to_vec(&pending).unwrap());
+        let foreign: Pending = ((model, h(98), slot(clock), true), pending.1, pending.2);
+        r.aux.insert((TABLE, index(OPEN, h(12))), borsh::to_vec(&foreign).unwrap());
+    }
+    selected.kernel_route = Some(r);
+    selected
+}
+
 fn profile() -> Profile {
     Profile {
         activation_daa: 10,
@@ -114,6 +135,19 @@ fn check_auction_inputs(r: &Route, receipt: Hash64, close: Receipt, order: Hash6
     }
 }
 
+// Each simulated fold borrows the protection boundary of that block,
+// including forks whose selected view precedes a later maturity.
+fn advance_selected<'a>(
+    views: &'a [PalwTransitionExtrasV1],
+    builder: &mut TransitionBuilder<'a>,
+    ctx: &PalwBlockContextV2,
+    profile: Profile,
+    time: u64,
+) -> Result<(), PalwStateV2Error> {
+    builder.extras = &views[ctx.daa_score as usize];
+    advance_at(builder, ctx, profile, time)
+}
+
 #[test]
 fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let h = Hash64::from_u64_word;
@@ -144,9 +178,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         batch_auction: Some(p),
         moe3_burn_only: true,
         current_protocol_cut: Some(1),
-        batch_protected_before: Some(40),
         ..Default::default()
     };
+    let views: Vec<_> = (0..=20)
+        .map(|daa| PalwTransitionExtrasV1 { batch_protected_before: Some(daa), ..extras.clone() })
+        .collect();
     let ctx = |n| PalwBlockContextV2 { block: h(200 + n), daa_score: n, blue_score: n, subsidy: 0 };
     let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
     let order = |side| Order { genesis: h(1), model, bond: None, deadline: 70, side };
@@ -154,11 +190,40 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         order(Side::Limit { period, buy, tick, lots, nonce, max_fee: 10000, expires_ms: SWITCH_MS + 30_000 })
     };
     let last = ROUND_BASE + 39;
-    advance_at(&mut b, &ctx(11), p, 112).unwrap();
+    advance_selected(&views, &mut b, &ctx(11), p, 112).unwrap();
     assert!(b.state.market_phase(model).unwrap().is_none());
     opened(&mut b, &ctx(12), model).unwrap();
-    advance_at(&mut b, &ctx(12), p, 500).unwrap();
+    advance_selected(&views, &mut b, &ctx(12), p, 500).unwrap();
     assert!(opened(&mut b, &ctx(12), model).is_err());
+    {
+        // Empty rounds still advance to the continuous book. The whole
+        // transition must be reversible without creating trades or fees.
+        let mut idle = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let before = idle.state.state_root();
+        advance_selected(&views, &mut idle, &ctx(13), p, 500 + SWITCH_MS).unwrap();
+        let after = idle.state.state_root();
+        assert_ne!(before, after);
+        assert_eq!(idle.state.market_phase(model).unwrap().unwrap().0, CONTINUOUS);
+        assert_eq!(open_count(&idle.state), 0);
+        assert_eq!(idle.state.moe3_wallet_atoms(model, s), 100);
+        assert_eq!(idle.state.moe3_wallet_atoms(model, a), 0);
+        assert_eq!(idle.state.moe3_market(model), Some(market));
+        let r = db(&idle.state).unwrap();
+        for prefix in [CLOSE, FILL, TRADE, CANCEL] {
+            assert!(entries(r, prefix).next().is_none());
+        }
+        check_snapshot(r, &BTreeSet::new(), None).unwrap();
+        let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&idle.entries).unwrap()).unwrap();
+        for entry in delta.iter().rev() {
+            apply_delta_entry(&mut idle.state, entry, true).unwrap();
+        }
+        assert_eq!(idle.state.state_root(), before);
+        assert_eq!(idle.state.market_phase(model).unwrap().unwrap().0, ROUND_BASE);
+        for entry in &delta {
+            apply_delta_entry(&mut idle.state, entry, false).unwrap();
+        }
+        assert_eq!(idle.state.state_root(), after);
+    }
     {
         // A completed first auction while the listing is still ACTIVE.
         // Two sales at 9595 by one owner charge floor(19190/20) = 959.
@@ -169,7 +234,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, true, 101, 2, 0), a, h(702)).unwrap();
         let before = fork.state.state_root();
         let cut = fork.entries.len();
-        advance_at(&mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        advance_selected(&views, &mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
         let validate = |s: &PalwChainStateV2| check_snapshot(db(s).unwrap(), &BTreeSet::new(), None).unwrap();
         validate(&fork.state);
         let r = db(&fork.state).unwrap();
@@ -177,7 +242,21 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let close: Receipt = read(r, CLOSE, receipt).unwrap().unwrap();
         assert_eq!((close.0.2, close.1), (0, (9595, 2, 0, 1969, 0)));
         check_auction_inputs(r, receipt, close, h(700));
-        advance_at(&mut fork, &ctx(15), p, 501 + ROUND_MS).unwrap();
+        let sale = fork.state.checked_auction_order(p, h(700)).unwrap();
+        assert_eq!(sale["grossSompi"], 9595);
+        assert_eq!(sale["feeScope"], "owner-round");
+        assert!(sale["feeSompi"].is_null());
+        assert!(sale["sellerNetSompi"].is_null());
+        let partial = fork.state.auction_orders(&[h(700), h(702)]).unwrap();
+        assert!(partial["orders"][h(700).to_string()].get("ownerRoundSale").is_none());
+        let rows = fork.state.auction_orders(&[h(702), h(701), h(700)]).unwrap();
+        let total = &rows["orders"][h(700).to_string()]["ownerRoundSale"];
+        assert_eq!(total["grossSompi"], 19190);
+        assert_eq!(total["feeSompi"], 959);
+        assert_eq!(total["sellerNetSompi"], 18231);
+        assert_eq!(rows["orders"][h(701).to_string()]["ownerRoundSale"], *total);
+        assert_eq!(rows["orders"][h(702).to_string()]["feeSompi"], 1010);
+        advance_selected(&views, &mut fork, &ctx(15), p, 501 + ROUND_MS).unwrap();
         let after = fork.state.state_root();
         assert_eq!(fork.state.mdc_trial().unwrap().unwrap().credit(), (1575, 0, 0, 1));
         validate(&fork.state);
@@ -197,20 +276,30 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         // The pool can sell a lot even with no matched user pair.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, true, 105, 1, 0), a, h(703)).unwrap();
-        advance_at(&mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        advance_selected(&views, &mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
         let r = db(&fork.state).unwrap();
         let ((receipt, _, _), _): Outcome = read(r, FILL, h(703)).unwrap().unwrap();
         let close: Receipt = read(r, CLOSE, receipt).unwrap().unwrap();
         assert_eq!((close.1.1, close.1.2), (0, 1));
         check_snapshot(r, &BTreeSet::new(), None).unwrap();
     }
-    advance_at(&mut b, &ctx(13), p, 500 + 39 * ROUND_MS).unwrap();
+    advance_selected(&views, &mut b, &ctx(13), p, 500 + 39 * ROUND_MS).unwrap();
     assert_eq!(b.state.market_phase(model).unwrap().unwrap().0, last);
     accept_order(&mut b, &ctx(13), limit(last, false, 94, 2, 0), s, h(50)).unwrap();
     assert_eq!(open_count(&b.state), 0);
     accept_order(&mut b, &ctx(13), limit(last, false, 100, 2, 0), s, h(51)).unwrap();
     accept_order(&mut b, &ctx(13), limit(last, true, 101, 1, 0), a, h(52)).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["indication"]["lots"], 1);
+    let seller = b.state.checked_auction_order(p, h(51)).unwrap();
+    assert_eq!(seller["remainingLots"], 2);
+    assert_eq!(seller["heldAtoms"], "2");
+    assert_eq!(seller["deadlineDaa"], 70);
+    assert_eq!(seller["expiresMs"], SWITCH_MS + 30_000);
+    assert_eq!(seller["maxFeeSompi"], 10000);
+    assert_eq!(b.state.checked_auction_order(p, h(52)).unwrap()["heldSompi"], 10100);
+    assert!(b.state.checked_auction_order(Profile { max_lots: 49, ..p }, h(52)).is_err());
+    assert!(b.state.checked_auction_order(p, Hash64::default()).is_err());
+    assert_eq!(b.state.checked_auction_order(p, h(777)).unwrap()["status"], "not-found");
     // A live opening auction and an unknown ID expose the same absence.
     for id in [h(51), h(52), h(777)] {
         assert_eq!(b.state.continuous_order_snapshot(p, id, u64::MAX).unwrap(), None);
@@ -248,10 +337,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let replace = change(h(51), false, 1, 1);
         let start = 500 + 39 * ROUND_MS;
         for (block, offset, cancels, limits) in [(14, 599_999, true, true), (15, 600_000, false, true), (16, 750_000, false, false)] {
-            advance_at(&mut fork, &ctx(block), p, start + offset).unwrap();
+            advance_selected(&views, &mut fork, &ctx(block), p, start + offset).unwrap();
             let mut latest = fork.state.listing_status(model).unwrap();
             for (action, ok) in [(cancel, cancels), (replace, cancels), (sell, limits)] {
                 assert_eq!(b.state.listing_clock_allows(p, action, block, &latest).unwrap(), ok);
+                assert_eq!(fork.state.selected_listing_accepts(p, action, block).unwrap(), ok);
             }
             latest["clockAllowsCancel"] = serde_json::json!(true);
             if !cancels {
@@ -260,31 +350,33 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             latest["listingBlock"] = serde_json::json!(h(99));
             assert!(!b.state.listing_clock_allows(p, sell, block, &latest).unwrap());
         }
-        advance_at(&mut fork, &ctx(17), p, 500 + SWITCH_MS).unwrap();
+        advance_selected(&views, &mut fork, &ctx(17), p, 500 + SWITCH_MS).unwrap();
         let latest = fork.state.listing_status(model).unwrap();
         let next = limit(CONTINUOUS, false, 100, 1, 1);
         for action in [cancel, sell, next] {
             assert!(!b.state.listing_clock_allows(p, action, 17, &latest).unwrap());
         }
         assert!(fork.state.listing_clock_allows(p, next, 17, &latest).unwrap());
+        assert!(fork.state.selected_listing_accepts(p, next, 17).unwrap());
+        assert!(!fork.state.selected_listing_accepts(p, sell, 17).unwrap());
         assert_eq!(latest["burnOnly"], serde_json::json!(true));
         for wrong_fee in [serde_json::json!(false), serde_json::Value::Null] {
             let mut wrong = latest.clone();
             wrong["burnOnly"] = wrong_fee;
             assert!(!fork.state.listing_clock_allows(p, next, 17, &wrong).unwrap());
         }
-        advance_at(&mut fork, &ctx(18), p, 500 + SWITCH_MS + 30_001).unwrap();
+        advance_selected(&views, &mut fork, &ctx(18), p, 500 + SWITCH_MS + 30_001).unwrap();
         let late = fork.state.listing_status(model).unwrap();
         assert!(!fork.state.listing_clock_allows(p, next, 18, &late).unwrap());
         assert!(!fork.state.listing_clock_allows(p, next, 17, &latest).unwrap());
     }
-    advance_at(&mut b, &ctx(14), p, 500 + 39 * ROUND_MS + 600_000).unwrap();
+    advance_selected(&views, &mut b, &ctx(14), p, 500 + 39 * ROUND_MS + 600_000).unwrap();
     let locked = b.state.state_root();
     accept_order(&mut b, &ctx(14), change(h(51), false, 3, 1), s, h(63)).unwrap();
     assert_eq!(b.state.state_root(), locked);
     accept_order(&mut b, &ctx(14), order(Side::Cancel { target: h(51), period: last, nonce: 1 }), s, h(53)).unwrap();
     assert_eq!(open_count(&b.state), 2);
-    advance_at(&mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
+    advance_selected(&views, &mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["phase"], "intake-closed");
     {
         let mut corrupt = db(&b.state).unwrap().clone();
@@ -294,7 +386,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         c.validate().unwrap();
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         fork.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(c, rank))).unwrap();
-        assert!(advance_at(&mut fork, &ctx(16), p, 500 + SWITCH_MS).is_err());
+        assert!(advance_selected(&views, &mut fork, &ctx(16), p, 500 + SWITCH_MS).is_err());
         corrupt.aux.insert((TABLE, index(ACTIVE, model)), borsh::to_vec(&(c, rank)).unwrap());
         assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
     }
@@ -336,7 +428,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         };
         fork.write_kernel_row(TABLE, key(b'n', model.as_byte_slice()), None).unwrap();
         fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-model/", model), Some(&record)).unwrap();
-        advance_at(&mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
+        advance_selected(&views, &mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
         assert_eq!(fork.state.listing_status(model).unwrap()["phase"], "retired");
         assert!(fork.state.moe3_market(model).is_none());
         check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), None).unwrap();
@@ -347,10 +439,19 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     let opening = image(&b.state, 15);
     let split = b.entries.len();
-    advance_at(&mut b, &ctx(16), p, 500 + SWITCH_MS).unwrap();
+    advance_selected(&views, &mut b, &ctx(16), p, 500 + SWITCH_MS).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["phase"], "continuous");
     assert_eq!(open_count(&b.state), 0);
     assert_eq!(b.state.moe3_wallet_atoms(model, s), 99);
+    let sale = b.state.checked_auction_order(p, h(51)).unwrap();
+    assert_eq!(sale["unfilledLots"], 1);
+    assert_eq!(sale["remainingLots"], 0);
+    assert_eq!(sale["releasedAtoms"], "1");
+    assert_eq!(sale["heldAtoms"], "0");
+    assert_eq!(sale["priceSompi"], 9500);
+    assert_eq!(sale["sellerNetSompi"], 9025);
+    assert_eq!(sale["feeSompi"], 475);
+    assert_eq!(b.state.checked_auction_order(p, h(52)).unwrap()["priceImprovementSompi"], 100);
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
     // Branch with no other order. Consume the normal scheduled prefix and
     // follow the sole eligible burn through protection and its first slice.
@@ -363,7 +464,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         for n in 17..=19 {
             drain_consumed_queues_v2(&mut payment, &ctx(n)).unwrap();
             assert_eq!(payment.state.pending_payouts_iter().count(), 0);
-            advance_at(&mut payment, &ctx(n), p, 500 + SWITCH_MS + (n - 16) * 120_000).unwrap();
+            advance_selected(&views, &mut payment, &ctx(n), p, 500 + SWITCH_MS + (n - 16) * 120_000).unwrap();
             let ledger = payment.state.mdc_trial().unwrap().unwrap();
             assert_eq!(ledger.credit().0, if n < 18 { 0 } else { 780 });
             assert_eq!(ledger.extra(), u64::from(n == 19));
@@ -425,6 +526,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(buyer["walletAtoms"], "2");
         assert_eq!(buyer["heldSompi"], "0");
         assert_eq!(buyer["settlement"], "provisional");
+        assert_eq!(buyer["singleFill"], maker["singleFill"]);
+        assert_eq!(buyer["singleFill"]["maker"], serde_json::json!(h(160)));
+        assert_eq!(buyer["singleFill"]["taker"], serde_json::json!(h(162)));
+        assert_eq!(buyer["singleFill"]["lots"], "1");
+        assert_eq!(buyer["singleFillDetails"], maker["singleFillDetails"]);
+        assert_eq!(buyer["singleFillDetails"]["priceSompi"], "6650");
+        assert_eq!(buyer["singleFillDetails"]["buyerBurnSompi"], "350");
+        assert_eq!(buyer["singleFillDetails"]["sellerBurnSompi"], "332");
+        assert_eq!(maker["sellerNetSompi"], "6318");
+        assert_eq!(maker["maxFeeSompi"], "10000");
+        assert!(buyer["maxFeeSompi"].is_null());
+        assert_eq!(buyer["unfilledLots"], "0");
+        let mut missing = fork.state.clone();
+        let mirror = [TRADE, h(160).as_byte_slice(), h(162).as_byte_slice()].concat();
+        missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, mirror));
+        for id in [h(160), h(162)] {
+            assert!(missing.continuous_order_snapshot(p, id, 501 + SWITCH_MS + 7).is_err());
+            assert!(missing.checked_auction_order(p, id).is_err());
+        }
         assert_eq!(fork.state.state_root(), before_read);
         let mut broken = fork.state.clone();
         broken.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(RANK, h(160))));
@@ -447,9 +567,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let live = b.state.listing_status(model).unwrap();
         assert!(b.state.listing_clock_allows(p, cancel, 16, &live).unwrap());
         assert!(!b.state.listing_clock_allows(p, cancel, 71, &live).unwrap());
+        assert!(b.state.selected_listing_accepts(p, cancel, 16).unwrap());
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
-        advance_at(&mut fork, &ctx(17), p, 500 + SWITCH_MS + 30_001).unwrap();
+        advance_selected(&views, &mut fork, &ctx(17), p, 500 + SWITCH_MS + 30_001).unwrap();
         assert!(!b.state.listing_clock_allows(p, cancel, 17, &fork.state.listing_status(model).unwrap()).unwrap());
+        assert!(!fork.state.selected_listing_accepts(p, cancel, 17).unwrap());
     }
     let check_depth = |state: &PalwChainStateV2| {
         let r = db(state).unwrap();
@@ -483,6 +605,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
     {
+        // A single taker consumes two prices. Its limit and the first
+        // clearing price are both wrong for the final leg.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, false, 75, 1, 3), s, h(601)).unwrap();
+        accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 80, 6, 1), a, h(602)).unwrap();
+        let root = fork.state.state_root();
+        let buyer = fork.state.checked_auction_order(p, h(602)).unwrap();
+        assert_eq!(buyer["grossSompi"], 42500);
+        assert_eq!(buyer["remainingLots"], 0);
+        assert_eq!(buyer["priceImprovementSompi"], 5500);
+        assert_eq!(buyer["fills"][0]["priceSompi"], 6650);
+        assert_eq!(buyer["fills"][1]["priceSompi"], 6650);
+        assert_eq!(buyer["fills"][2]["priceSompi"], 7125);
+        assert_eq!(buyer["fills"][2]["buyerCostPerLotSompi"], 7500);
+        assert_eq!(buyer["fills"][2]["tradeIndex"], 2);
+        assert_eq!(buyer["fills"][2], fork.state.checked_auction_order(p, h(601)).unwrap()["fills"][0]);
+        assert_eq!(fork.state.state_root(), root);
+    }
+    {
         // Three independent takers hit the same resting maker in a block.
         // The first and third fills are byte-identical; both must count.
         let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
@@ -492,7 +633,19 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         let validate = |s: &PalwChainStateV2| check_snapshot(db(s).unwrap(), &BTreeSet::new(), None).unwrap();
         validate(&fork.state);
         // 975 + 3 * 350 + (332 + 333 + 332) = 3022.
-        advance_at(&mut fork, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+        let maker = fork.state.checked_auction_order(p, h(55)).unwrap();
+        assert_eq!(maker["feeSompi"], 997);
+        assert_eq!(maker["sellerNetSompi"], 18953);
+        for (index, burn) in [332, 333, 332].into_iter().enumerate() {
+            let fill = &maker["fills"][index];
+            assert_eq!(fill["priceSompi"], 6650);
+            assert_eq!(fill["sellerBurnSompi"], burn);
+            assert_eq!(fill["buyerBurnSompi"], 350);
+            assert_eq!(fill["tradeSequence"], index as u64 + 3);
+            assert_eq!(fill["tradeIndex"], 0);
+            assert_eq!(fork.state.checked_auction_order(p, h(601 + index as u64)).unwrap()["fills"][0], *fill);
+        }
+        advance_selected(&views, &mut fork, &ctx(18), p, 501 + SWITCH_MS).unwrap();
         assert_eq!(fork.state.mdc_trial().unwrap().unwrap().credit(), (2417, 0, 0, 3));
         validate(&fork.state);
     }
@@ -526,6 +679,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(cache[&model], continuous::load(db(&b.state).unwrap(), p, model, 3, Creator::Genesis).unwrap());
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["remainingLots"], 1);
     assert_eq!(b.state.auction_status(Some(h(57))).unwrap()["order"]["releasedSompi"], 2000);
+    assert_eq!(b.state.checked_auction_order(p, h(57)).unwrap()["priceImprovementSompi"], 2000);
     assert_eq!(b.state.moe3_market(model), Some(market));
     {
         let mut corrupt = db(&b.state).unwrap().clone();
@@ -572,7 +726,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     check_depth(&b.state);
     assert_eq!(b.state.state_root(), mid);
-    advance_at(&mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+    advance_selected(&views, &mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
     {
         // The existing maker must be removed before the cross. Cancelling
         // a same-block order cannot consume its owner's nonce.
@@ -597,6 +751,12 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert_eq!(cancelled["status"], "cancelled");
         assert_eq!(cancelled["heldAtoms"], "0");
         assert_eq!(cancelled["remainingLots"], "0");
+        assert_eq!(cancelled["unfilledLots"], "1");
+        assert_eq!(cancelled["releasedAtoms"], "1");
+        assert_eq!(cancelled["cancelTransaction"], serde_json::json!(h(72)));
+        assert_eq!(cancelled["cancelBlock"], serde_json::json!(ctx(18).block));
+        assert!(cancelled["expiresMs"].is_null());
+        assert!(cancelled["deadlineDaa"].is_null());
         assert_eq!(fork.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
         assert_eq!(fork.state.auction_status(Some(h(70))).unwrap()["order"]["status"], "filled");
         check_depth(&fork.state);
@@ -609,11 +769,25 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_order(&mut b, &ctx(18), limit(CONTINUOUS, true, 70, 2, 2), a, h(58)).unwrap();
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "filled");
     assert_eq!(b.state.continuous_order_snapshot(p, h(55), u64::MAX).unwrap().unwrap()["status"], "filled");
+    for id in [h(55), h(58)] {
+        let multi = b.state.continuous_order_snapshot(p, id, u64::MAX).unwrap().unwrap();
+        assert_eq!(multi.get("singleFill"), Some(&serde_json::Value::Null));
+    }
     assert_eq!(b.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
     let unconfirmed = b.state.state_root();
+    let buyer = b.state.checked_auction_order(p, h(58)).unwrap();
+    assert_eq!(buyer["fills"][0]["tradeIndex"], 0);
+    assert_eq!(buyer["fills"][1]["tradeIndex"], 1);
+    assert_eq!(buyer["fills"][0]["tradeSequence"], buyer["fills"][1]["tradeSequence"]);
     let boundary = b.entries.len();
     check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), None).unwrap();
-    advance_at(&mut b, &ctx(20), p, 501 + SWITCH_MS + 30_000).unwrap();
+    advance_selected(&views, &mut b, &ctx(20), p, 501 + SWITCH_MS + 30_000).unwrap();
+    let expired = b.state.checked_auction_order(p, h(56)).unwrap();
+    assert_eq!(expired["status"], "expired");
+    assert_eq!(expired["remainingLots"], 0);
+    assert_eq!(expired["unfilledLots"], 1);
+    assert_eq!(expired["releasedAtoms"], "1");
+    assert!(expired["cancelTransaction"].is_null());
     assert_eq!(open_count(&b.state), 0);
     check_depth(&b.state);
     assert_eq!(b.state.moe3_wallet_atoms(model, s), 95);

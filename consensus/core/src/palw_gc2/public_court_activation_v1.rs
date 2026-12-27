@@ -1,4 +1,4 @@
-//! Independently anchored public T12 predecessor to P2 V2. The old winner
+//! Independently anchored public predecessor to P2. The old winner
 //! clock stays in Params for previous openings. This descriptor grants no
 //! reservation, signature or P2 admission by itself.
 use super::{
@@ -19,11 +19,20 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub const VERSION: u16 = 1;
+pub const MAINNET_VERSION: u16 = 2;
+pub const MAINNET_MARKET_VERSION: u16 = 3;
+pub const MAINNET_MDC_VERSION: u16 = 4;
+const MDC_MAGIC: &[u8; 8] = b"MSKMNC04";
+const MDC_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/court-cycle-market/v4";
+const MARKET_MAGIC: &[u8; 8] = b"MSKMNC03";
+const MARKET_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/court-cycle-market/v3";
+const MAINNET_MAGIC: &[u8; 8] = b"MSKMNC02";
+const MAINNET_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/court-cycle-activation/v2";
 pub(crate) const MAGIC: &[u8; 8] = b"MSKT12C1";
 const DOMAIN: &[u8] = b"MISAKA/testnet-12/GC2/court-cycle-activation/v1";
 pub const MAX_BYTES: usize = 65_536;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublicCourtActivationV1 {
     pub version: u16,
     pub network: Hash64,
@@ -39,17 +48,64 @@ pub struct PublicCourtActivationV1 {
     pub shared: SharedSupply,
     pub profile: FastFinalProfileV1,
     pub schedule: SchedulePolicy,
+    pub market: Option<super::mainnet_market::MarketV1>,
+    /// RFC-0017. Only v4 carries the predecessor BMR1 policy ID.
+    pub responsibility_profile: Option<Hash64>,
+}
+
+// No extension tag on retained T12 v1 and Mainnet v2 descriptors.
+impl BorshSerialize for PublicCourtActivationV1 {
+    fn serialize<W: io::Write>(&self, w: &mut W) -> io::Result<()> {
+        (self.version, self.network, self.genesis, self.activation_daa, self.adoption_anchor, self.prior_params_id,
+            self.prior_schedule_id, self.prior_identity_id, self.recovery_ruleset, self.court, self.shared, self.profile, self.schedule).serialize(w)?;
+        match (self.version, self.market, self.responsibility_profile) {
+            (VERSION | MAINNET_VERSION, None, None) => Ok(()),
+            (MAINNET_MARKET_VERSION, Some(market), None) => market.serialize(w),
+            (MAINNET_MDC_VERSION, Some(market), Some(policy)) => (market, policy).serialize(w),
+            _ => Err(invalid("Court version and market terms differ")),
+        }
+    }
+}
+
+impl BorshDeserialize for PublicCourtActivationV1 {
+    fn deserialize_reader<R: io::Read>(r: &mut R) -> io::Result<Self> {
+        let version = u16::deserialize_reader(r)?;
+        if !matches!(version, VERSION | MAINNET_VERSION | MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION) {
+            return Err(invalid("unknown Court version"));
+        }
+        let (network, genesis, activation_daa, adoption_anchor, prior_params_id, prior_schedule_id, prior_identity_id,
+            recovery_ruleset, court, shared, profile, schedule) = BorshDeserialize::deserialize_reader(r)?;
+        let market = if matches!(version, MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION) { Some(BorshDeserialize::deserialize_reader(r)?) } else { None };
+        let responsibility_profile = if version == MAINNET_MDC_VERSION { Some(Hash64::deserialize_reader(r)?) } else { None };
+        Ok(Self { version, network, genesis, activation_daa, adoption_anchor, prior_params_id, prior_schedule_id, prior_identity_id,
+            recovery_ruleset, court, shared, profile, schedule, market, responsibility_profile })
+    }
 }
 
 fn invalid(reason: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("invalid public T12 Court predecessor: {reason}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("invalid public Court predecessor: {reason}"))
 }
 
 impl PublicCourtActivationV1 {
+    pub fn is_mainnet(&self) -> bool {
+        matches!(self.version, MAINNET_VERSION | MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION) && super::public_activation::mainnet_scope(self.network, self.genesis)
+    }
+
+    /// This commitment is confined to the new Court descriptor. Neither the
+    /// signed recovery nor the original stage policy ID is rewritten.
+    pub fn mainnet_recovery_scope(ruleset: kaspa_hashes::Hash, capacity: Hash64) -> kaspa_hashes::Hash {
+        use sha3::{Digest, Sha3_256};
+        kaspa_hashes::Hash::from_bytes(Sha3_256::new().chain_update(b"MISAKA/mainnet/GC2/recovery-policy/v2")
+            .chain_update(ruleset.as_bytes()).chain_update(capacity.as_bytes()).finalize().into())
+    }
+
     pub fn validate(&self) -> io::Result<()> {
-        let net = NetworkId::with_suffix(NetworkType::Testnet, 12);
-        if self.version != VERSION
-            || self.genesis != PALW_T12_GENESIS.hash
+        let net = match self.version {
+            VERSION if self.genesis == PALW_T12_GENESIS.hash => NetworkId::with_suffix(NetworkType::Testnet, 12),
+            MAINNET_VERSION | MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION if self.is_mainnet() => NetworkId::new(NetworkType::Mainnet),
+            _ => return Err(invalid("unknown network or Court version")),
+        };
+        if self.network == Hash64::default()
             || self.network != crate::palw_attempt_v2::palw_network_domain_v2_for(net.to_string().as_bytes(), Some(self.genesis))
             || [self.adoption_anchor.block, self.adoption_anchor.palw_state].contains(&Hash64::default())
             || [self.prior_params_id, self.prior_schedule_id, self.prior_identity_id, self.recovery_ruleset]
@@ -57,6 +113,16 @@ impl PublicCourtActivationV1 {
             || self.adoption_anchor.blue_score == u64::MAX
         {
             return Err(invalid("version, network, predecessor IDs or selected parent"));
+        }
+        match (self.version, self.responsibility_profile) {
+            (MAINNET_MDC_VERSION, Some(id)) if id != Hash64::default() => (),
+            (VERSION | MAINNET_VERSION | MAINNET_MARKET_VERSION, None) => (),
+            _ => return Err(invalid("Court version and responsibility policy differ")),
+        }
+        match (self.version, self.market) {
+            (VERSION | MAINNET_VERSION, None) => (),
+            (MAINNET_MARKET_VERSION | MAINNET_MDC_VERSION, Some(market)) => market.check(self).map_err(invalid)?,
+            _ => return Err(invalid("Court version and market terms differ")),
         }
         self.check_child_daa(self.activation_daa)?;
         self.profile.validate_native_activation().map_err(invalid)?;
@@ -98,13 +164,21 @@ impl PublicCourtActivationV1 {
     pub fn validate_against_params(&self, prior: &Params) -> Result<(), String> {
         self.validate().map_err(|e| e.to_string())?;
         let parent = self.adoption_anchor.daa_score;
-        if prior.net != NetworkId::with_suffix(NetworkType::Testnet, 12)
+        let ruleset = crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior).ok_or("missing initial recovery scope")?;
+        let (net, expected) = if self.is_mainnet() {
+            let card = prior.mainnet_tb1_generation_profile_at(parent).ok_or("missing Genesis-funded Mainnet handover")?;
+            if prior.palw_resident_service_v3.is_some() || prior.palw_genesis_work_v1.is_some() || !prior.autonomous_model_governance_at(parent) {
+                return Err("Court must precede new Mainnet service and work terms".into());
+            }
+            (NetworkId::new(NetworkType::Mainnet), Self::mainnet_recovery_scope(ruleset, card.stage_capacity.id()))
+        } else { (NetworkId::with_suffix(NetworkType::Testnet, 12), ruleset) };
+        if prior.net != net
             || prior.genesis.hash != self.genesis
             || prior.is_paid_devnet()
             || prior.consensus_params_id() != self.prior_params_id
             || prior.consensus_schedule_id() != self.prior_schedule_id
             || prior.consensus_identity_id() != self.prior_identity_id
-            || crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior) != Some(self.recovery_ruleset)
+            || expected != self.recovery_ruleset
             || prior.palw_public_court.is_some()
             || prior.public_court_predecessor().is_some()
             || prior.isolated_gc2_profile().is_some()
@@ -156,7 +230,17 @@ impl PublicCourtActivationV1 {
         let mut candidate = prior.clone();
         candidate.palw_fast_final600 = Some(self.profile);
         candidate.palw_exec_schedule = Some(self.schedule);
-        if candidate.palw_winner_schedule_policy() != Some(self.schedule) {
+        if let Some(market) = self.market {
+            if prior.palw_tx_profile.is_some() || prior.palw_batch_auction.is_some()
+                || prior.palw_moe3_burn_only.is_some() || prior.palw_moe3_market_burn_v2.is_some()
+            {
+                return Err("market adoption cannot migrate an existing book or fee contract implicitly".into());
+            }
+            market.install(&mut candidate, self)?;
+            if self.schedule.plan_anchor == Hash64::default() || !candidate.schedule_terms_valid(&self.schedule) {
+                return Err("invalid Mainnet market carrier schedule".into());
+            }
+        } else if candidate.palw_winner_schedule_policy() != Some(self.schedule) {
             return Err("I17 is not an admissible native public winner schedule".into());
         }
         Ok(())
@@ -194,7 +278,7 @@ impl PublicCourtActivationV1 {
         let terms = &receipt.terms;
         if terms.generation != 1
             || terms.genesis != self.genesis
-            || terms.ruleset != self.recovery_ruleset
+            || (!self.is_mainnet() && terms.ruleset != self.recovery_ruleset)
             || terms.valid_from_daa > self.adoption_anchor.daa_score
             || terms.valid_from_daa >= terms.deadline_exclusive_daa
             || receipt.block == receipt.parent
@@ -204,12 +288,18 @@ impl PublicCourtActivationV1 {
             return Err(invalid("inconsistent original common recovery"));
         }
         let initial = terms.assignment();
-        let policy = Some(TESTNET12_INITIAL_POLICY.id());
         let first_round = common_round_ref(initial, RecoveryPurpose::Role);
         if state.tb1_common_handover(first_round)?.is_some() {
             return Err(invalid("handover shadows the original common recovery"));
         }
         let first = CommonVssEpoch::for_role_round(state, first_round)?.ok_or_else(|| invalid("missing initial common custody"))?;
+        let policy = if self.is_mainnet() {
+            let capacity = first.capacity_policy.filter(|p| *p != Hash64::default()).ok_or_else(||invalid("initial capacity"))?;
+            if Self::mainnet_recovery_scope(terms.ruleset,capacity) != self.recovery_ruleset {
+                return Err(invalid("initial Mainnet recovery or stage policy differs"));
+            }
+            Some(capacity)
+        } else { Some(TESTNET12_INITIAL_POLICY.id()) };
         if first.epoch_number != terms.generation
             || first.assignment != initial
             || first.authority_id.is_none_or(|id| id == Hash64::default())
@@ -230,12 +320,16 @@ impl PublicCourtActivationV1 {
 
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
-        super::commitment(DOMAIN, self).map_err(|e| invalid(format!("{e:?}")))
+        super::commitment(match self.version { MAINNET_MDC_VERSION => MDC_DOMAIN, MAINNET_MARKET_VERSION => MARKET_DOMAIN, MAINNET_VERSION => MAINNET_DOMAIN, _ => DOMAIN }, self).map_err(|e| invalid(format!("{e:?}")))
+    }
+
+    fn magic(&self) -> &'static [u8; 8] {
+        match self.version { MAINNET_MDC_VERSION => MDC_MAGIC, MAINNET_MARKET_VERSION => MARKET_MAGIC, MAINNET_VERSION => MAINNET_MAGIC, _ => MAGIC }
     }
 
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = self.magic().to_vec();
         BorshSerialize::serialize(self, &mut bytes)?;
         if bytes.len() > MAX_BYTES {
             return Err(invalid("wire length"));
@@ -247,8 +341,10 @@ impl PublicCourtActivationV1 {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("wire length"));
         }
-        let body = bytes.strip_prefix(MAGIC.as_slice()).ok_or_else(|| invalid("wire magic"))?;
-        Self::from_native_bytes(body)
+        let (magic, body) = bytes.split_at_checked(MAGIC.len()).ok_or_else(|| invalid("wire magic"))?;
+        let value = Self::from_native_bytes(body)?;
+        if magic != value.magic() { return Err(invalid("wire version")); }
+        Ok(value)
     }
 
     /// Native rows omit the external magic. Pin the same bounded body and
@@ -282,7 +378,7 @@ impl<'de> serde::Deserialize<'de> for PublicCourtActivationV1 {
 }
 
 crate::palw_native_resource_v1::native_struct!(PublicCourtActivationV1; version, network, genesis, activation_daa,
-    adoption_anchor, prior_params_id, prior_schedule_id, prior_identity_id, recovery_ruleset, court, shared, profile, schedule);
+    adoption_anchor, prior_params_id, prior_schedule_id, prior_identity_id, recovery_ruleset, court, shared, profile, schedule, market);
 
 /// Synthetic short-window predecessor and prospective public grid for unit
 /// tests. No production path derives service rates or activation coordinates.
@@ -326,6 +422,8 @@ pub(crate) fn fixture() -> (Params, PublicCourtActivationV1) {
         shared,
         profile,
         schedule,
+        market: None,
+        responsibility_profile: None,
     };
     (prior, value)
 }

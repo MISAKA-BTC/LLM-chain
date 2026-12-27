@@ -673,3 +673,27 @@ async fn template_parent_snapshot_waits_for_pruning_row_before_building() {
         assert_eq!(result.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(), root);
     });
 }
+
+#[tokio::test]
+async fn expired_exec_template_stops_before_history_or_transaction_selection() {
+    use kaspa_consensus_core::{block::TemplateTransactionSelectorFactory, errors::block::RuleError};
+    struct Expired;
+    impl TemplateTransactionSelectorFactory for Expired {
+        fn realtime_exec_deadline(&self) -> Option<std::time::Instant> {
+            Some(std::time::Instant::now())
+        }
+
+        fn build_selector(&self, _: Option<u64>) -> Box<dyn TemplateTransactionSelector> {
+            panic!("an expired producer cannot draw transactions")
+        }
+    }
+    let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+    let ctx = TestContext::new(TestConsensus::new(&config));
+    let vp = ctx.consensus.virtual_processor().clone();
+    let before = vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed);
+    for mode in [TemplateBuildMode::Standard, TemplateBuildMode::Infallible] {
+        let result = ctx.consensus.build_block_template_with_selector_factory(ctx.miner_data.clone(), &Expired, mode);
+        assert!(matches!(result, Err(RuleError::LocalExecTemplateExpired)));
+        assert_eq!(vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed), before);
+    }
+}

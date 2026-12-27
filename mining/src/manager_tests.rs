@@ -56,12 +56,18 @@ mod tests {
         let point = saved.inputs[0].previous_outpoint;
         let other = create_transaction(&funding, 5 * DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE);
         consensus.add_transaction(funding, 1);
+        assert!(proxy.accepted_spend_in_mempool(&point).unwrap().is_none());
         assert!(!proxy.conflicts_with_saved_spend(&point, &saved));
         manager.validate_and_insert_transaction(
             &consensus, saved.clone(), Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden,
         ).unwrap();
         let exact = manager.get_transaction(&saved.id(), TransactionQuery::TransactionsOnly).unwrap().tx;
         assert!(proxy.outpoint_is_spent_in_mempool(&point));
+        let snapshot = proxy.accepted_spend_in_mempool(&point).unwrap().unwrap();
+        assert_eq!(&snapshot, exact.as_ref());
+        snapshot.set_mass(exact.mass().wrapping_add(1));
+        assert_ne!(snapshot.mass(), exact.mass());
+        assert_eq!(proxy.accepted_spend_in_mempool(&point).unwrap().as_ref(), Some(exact.as_ref()));
         assert!(!proxy.conflicts_with_saved_spend(&point, &exact));
         assert!(proxy.conflicts_with_saved_spend(&point, &other));
         let mut changed = (*exact).clone();
@@ -74,6 +80,24 @@ mod tests {
         assert_eq!(changed.id(), exact.id());
         assert!(proxy.conflicts_with_saved_spend(&point, &changed));
         assert!(proxy.outpoint_is_spent_in_mempool(&point));
+        manager.handle_new_block_transactions(&consensus, 2, &build_block_transactions(std::iter::once(&saved))).unwrap();
+        assert!(proxy.accepted_spend_in_mempool(&point).unwrap().is_none());
+    }
+
+    #[test]
+    fn accepted_spend_snapshot_never_uses_an_orphan() {
+        let consensus = Arc::new(ConsensusMock::new());
+        let manager = Arc::new(MiningManager::new(
+            TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, Arc::new(MiningCounters::default()),
+        ));
+        let proxy = crate::manager::MiningManagerProxy::new(manager.clone());
+        let (_, children) = create_arrays_of_parent_and_children_transactions(&consensus, 1);
+        let child = &children[0];
+        manager.validate_and_insert_transaction(
+            consensus.as_ref(), child.clone(), Priority::Low, Orphan::Allowed, RbfPolicy::Forbidden,
+        ).unwrap();
+        assert!(manager.get_transaction(&child.id(), TransactionQuery::OrphansOnly).is_some());
+        assert!(proxy.accepted_spend_in_mempool(&child.inputs[0].previous_outpoint).unwrap().is_none());
     }
 
     #[test]

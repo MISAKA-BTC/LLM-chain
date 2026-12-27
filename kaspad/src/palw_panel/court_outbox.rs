@@ -40,7 +40,22 @@ pub(super) type CourtMoveV1 = (Hash64, u32, bool, PalwConsensusObjectV2);
 #[derive(Clone, Copy)]
 struct CourtMoveStampV1 {
     at: u64,
-    waiting_for_provider: bool,
+    provider: ProviderRecoveryV1,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderRecoveryV1 {
+    None,
+    AwaitingAdmission,
+    InFlightOrTried,
+}
+
+pub(super) struct ProviderRequestV1 {
+    pub(super) claim: Hash64,
+    pub(super) carrier: Hash64,
+    pub(super) roots: misaka_palw_remote::evidence::ClaimRoots,
+    pub(super) deadline_daa: u64,
+    keys: Vec<CourtMoveKeyV1>,
 }
 
 #[derive(Default)]
@@ -354,14 +369,62 @@ impl CourtOutboxV1 {
     }
     pub(super) fn disclosure_waits_for_retry(&self, key: &CourtMoveKeyV1, now: u64, provider_ready: impl FnOnce() -> bool) -> bool {
         self.submitted.get(key).is_some_and(|stamp| {
-            now < stamp.at.saturating_add(super::COURT_MOVE_REPLAN_DAA) && !(stamp.waiting_for_provider && provider_ready())
+            super::court_progress::retry_wait_v1(stamp.at, now, super::COURT_MOVE_REPLAN_DAA)
+                && !(stamp.provider != ProviderRecoveryV1::None && provider_ready())
         })
     }
     pub(super) fn mark_provider_material_miss(&mut self, key: CourtMoveKeyV1, at: u64) {
-        self.submitted.insert(key, CourtMoveStampV1 { at, waiting_for_provider: true });
+        self.submitted.insert(key, CourtMoveStampV1 { at, provider: ProviderRecoveryV1::AwaitingAdmission });
     }
+    /// The live native duties are the queue. Keep only a retry hint per
+    /// existing move key, never a backlog of captures or old duty objects.
+    /// A skipped HTTP admission cannot count as a provider attempt.
+    pub(super) fn next_provider_request(
+        &self,
+        duties: &[kaspa_consensus_core::palw_producer_v2::PalwDisclosureDutyV1],
+        keys: &std::collections::BTreeMap<(Hash64, kaspa_consensus_core::palw_da_rcore_v1::PalwDaUnitV1), CourtMoveKeyV1>,
+        now: u64,
+        mut resolve: impl FnMut(Hash64, Hash64) -> Option<misaka_palw_remote::evidence::ClaimRoots>,
+    ) -> Option<ProviderRequestV1> {
+        let eligible = |duty: &kaspa_consensus_core::palw_producer_v2::PalwDisclosureDutyV1| {
+            let key = *keys.get(&(duty.claim_id, duty.unit))?;
+            let stamp = self.submitted.get(&key)?;
+            (stamp.provider == ProviderRecoveryV1::AwaitingAdmission
+                && stamp.at <= now
+                && !duty.free_prompt
+                && super::palw_disclosure_due_v1(duty, now)
+                && !self.pending.iter().any(|(id, round, side, _)| (*id, *round, *side) == key))
+                .then_some(key)
+        };
+        for duty in duties {
+            if eligible(duty).is_none() {
+                continue;
+            }
+            let (claim, carrier) = (duty.claim_id, duty.accepted_block);
+            let Some(roots) = resolve(claim, carrier) else { continue };
+            if roots.execution_root != duty.execution_root || roots.trace_root != duty.trace_root {
+                continue;
+            }
+            // Multipart keys are stage digests, not necessarily the claim id.
+            let keys = duties.iter().filter(|d| d.claim_id == claim && d.accepted_block == carrier).filter_map(eligible).collect();
+            return Some(ProviderRequestV1 { claim, carrier, roots, deadline_daa: duty.deadline_daa, keys });
+        }
+        None
+    }
+
+    pub(super) fn provider_fetch_started(&mut self, request: ProviderRequestV1, at: u64) {
+        for key in request.keys {
+            if let Some(stamp) = self.submitted.get_mut(&key)
+                && stamp.provider == ProviderRecoveryV1::AwaitingAdmission
+            {
+                stamp.provider = ProviderRecoveryV1::InFlightOrTried;
+                stamp.at = at;
+            }
+        }
+    }
+
     pub(super) fn clear_provider_material_miss(&mut self, key: &CourtMoveKeyV1) {
-        if self.submitted.get(key).is_some_and(|stamp| stamp.waiting_for_provider) {
+        if self.submitted.get(key).is_some_and(|stamp| stamp.provider != ProviderRecoveryV1::None) {
             self.submitted.remove(key);
         }
     }
@@ -371,7 +434,7 @@ impl CourtOutboxV1 {
     /// Historical move/debounce timestamp: never a Done/accepted transition.
     /// The carrier stamps successful submission; legacy eager sites still stamp queue attempts.
     pub(super) fn mark_submitted(&mut self, key: CourtMoveKeyV1, at: u64) -> Option<u64> {
-        self.submitted.insert(key, CourtMoveStampV1 { at, waiting_for_provider: false }).map(|stamp| stamp.at)
+        self.submitted.insert(key, CourtMoveStampV1 { at, provider: ProviderRecoveryV1::None }).map(|stamp| stamp.at)
     }
     pub(super) fn forget_submitted(&mut self, key: &CourtMoveKeyV1) -> Option<u64> {
         self.submitted.remove(key).map(|stamp| stamp.at)
@@ -457,7 +520,7 @@ impl CourtOutboxV1 {
         Self {
             pending,
             due,
-            submitted: submitted.into_iter().map(|(key, at)| (key, CourtMoveStampV1 { at, waiting_for_provider: false })).collect(),
+            submitted: submitted.into_iter().map(|(key, at)| (key, CourtMoveStampV1 { at, provider: ProviderRecoveryV1::None })).collect(),
             payload_tickets: CourtPayloadTicketsV1::default(),
             rider_guards: CourtRoutingV2::default(),
             source_guards: CourtSourceResponsesV1::default(),

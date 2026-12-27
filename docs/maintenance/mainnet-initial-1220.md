@@ -8,7 +8,7 @@
 | RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
 | RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付、隔離設定とCLI | [発効前4台の旧DB再開とオフライン署名](#account-carrier)のみ確認 | 未実証 | 未発効 |
 | RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | [隔離v6の実装とローカル照合](listing-clob-1220.md#v6) | 未実証 | 未実証 | 未発効 |
-| MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
+| MDC-24 | [Mainnet v4の経済条件を採択](../rfc/0016-position-market-and-rewards.md#mdc24-mainnet-v4) | Court・P2・移行履歴の照合を接続。実網の移行原本は未承認 | 未実証 | 未実証 | 未発効 |
 | RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | [4台の短いDB再開](#four-reopen)を確認、両IBD・長履歴は未実証 | 未実証 | 未発効 |
 
 ## 通常経路と検証順序
@@ -19,7 +19,7 @@
 | 有償Job → Ticket → Claim → G14 → Final → 自然受賞 → 拘束 | 元契約の役務と原期限、TB1・ROLE世代、Mass・資料・Court枠、独立した後続費用と支払権限。落選・係争中の自動増額なし | moe3-award、受賞UTXO、公開反証・Court、未決元本を追跡。新旧の認証を混ぜない |
 | 認証不足 → 後続Job → 成熟 → 決済 → 予約解放 | 通常workerで実需・所有者の件数/金額/期限・担保外UTXOと手数料を再確認。資料欠落時は探索再開。新規発行に依存しない適格仕事を優先 | 署名journalと選択枝を照合して再送。advance_deferred_maturity_with_gc2、支払先・frontier・出力・消費を突合。応答消失、再起動、reorgをまたいで一回だけ。時間のみの解除なし |
 | 鍵登録 → 通常取引 → 注文・取消 → 予約・清算 → 残余返却 | 既存管理両署名と所持確認、世代・nonce・独立復旧。通常EVMはFalcon-padded-512、UTXOはML-DSA-87。注文の指値、期限、実在庫、seed、所有者別競合を検査 | ウォレット、RPC、mempool、ブロック、口座と市場journalで照合。高保護・旧履歴と新規受付を分離。上場各回の600秒、受付終了、900秒と10時間の切替前後で価格・約定・手数料・資産保存を照合 |
-| 確定かつ成熟したBurn → Credit → 原資予約 → 発行 → MOE3 | MDC案の4/5、120秒、720期、5倍、30日基礎30M LMCを隔離検査。分割不変、平準化、厳密な移動窓のため。起算時計・繰延べと既債務は候補固定前に決定 | 明細ID、世代、残額、失効、予約と発行を同時復元。正常参加との差を共謀、価格、検閲、再編で比較。正の差と原因を保留条件として記録 |
+| 確定かつ成熟したBurn → Credit → 原資予約 → 発行 → MOE3 | 採択値は4/5、120合意秒、720期、5倍、30日基礎30M LMC。P2起点のRateClock、未消化失効、履歴から既債務と累計を引継ぎ。個別Courtの40/60もP2以降の新規責任に固定 | 明細ID、世代、残額、失効、予約と発行を同時復元。正常参加との差を共謀、価格、検閲、再編で比較。正の差と原因を保留条件として記録 |
 | 復元・同期 → 後継運転 | 認証済み起点、同一profile、旧DB、Pruned/Archival、未決資料と署名journal | 再編前後にroot・残高・元期限・二重払い防止・次Job・次ROLEを照合。統合commit・設定・実行物・実測を公開担当と共有 |
 
 Testnet固有の債務はTestnetで追跡する。Mainnet引継ぎ対象の明細は未確定。引き継ぐ場合は受取人・残高・原期限・責任・一回決済を元契約ごとに照合し、旧認証が生成不能なら版付き移行の実証まで発効保留。MODEL_RULE_UPDATEとGenesisからの全Work再実行同期は将来候補。
@@ -55,7 +55,7 @@ macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebu
 - 隔離専用の市場試験はprivate nodeとCLIの `--minimal-gc2-activation FILE SHA256` に同一ファイルを渡す。第4版のJSONは `version` を4、`release` を従来の第2版または第3版の完全な設定、`market` を `activation_daa, max_step_ms, lot_atoms, max_tick, max_orders, max_lots, mdc` とする。MinimalGC2、provisional TX、売買burn、清算の境界を揃えた新規のpaid Devnet専用。公開設定への上書き不可。Nodeの起動要約でmarketTrialとparamsId、scheduleIdを照合する。保護済み祖先は市場出口と同じ選択Work・深さを用い、祖先と同DAAを除外する。
 - [隔離第5版の長期会計と照会](mainnet-market-1220.md#mdc-rolling)ではMDCを必須とし、`max_events=0` を使う。
 - 第4版の `market.mdc` は無効ならnull。試験値は `base_30_days`（sompi）、`supply_limit`（sompi）、`max_events`（1〜4096）、`maturity_daa`（正）を明記する。短時間試験では原資の予約・実発行を同時処理し、既存の正規受賞上限にも従う。発行枠超過時は拒否。イベント履歴の上限で検証を停止するため、長期運転には使用しない。旧補助金の全置換、競合原資の有効額、発効前30日分と既存債務の移入、長期履歴の集約、総発行量との突合は残る。MinimalGC2の現行pruned import制限を解除していない。
-- MDC案の経済試算は `python3 scripts/sim/palw-mdc24-sim.py` で終了0。仮定と算例は[提案§5](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md#mdc24-risk)。価格の外部利用、初回収録の遅延、別Workへの再編で増益する条件が残る。既存の逐次売買の感度分析と新バッチの清算試験を区別する。全会計の合格、数値採択、Mainnet発効は保留。
+- MDC案の経済試算は `python3 scripts/sim/palw-mdc24-sim.py` で終了0。仮定と算例は[提案§5](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md#mdc24-risk)。価格の外部利用、初回収録の遅延、別Workへの再編で増益する条件が残る。既存の逐次売買の感度分析と新バッチの清算試験を区別する。数値は2026-12-27採択。全会計の合格とMainnet発効は保留。
 - 共有変更は `consensus/core` の照会・配賦・受賞・口座・市場、`consensus/src` の選択状態と受付、`rpc/core`・`rpc/service` のop 227、`crypto/pq-auth`、`misaka/evm/core`、`misaka/apps/cli`、`misaka/pq/validator-core`、Cargo.lock。TB1側の同じファイルと新しいprofileを統合前に照合する。旧profileを切り替えずに旧履歴・既存DBの読込を先行し、新規kernel行の保存とundo/redo・IBDの往復を別途照合する。
 
 ### 統合検査と比較試験

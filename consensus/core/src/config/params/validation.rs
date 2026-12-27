@@ -267,11 +267,21 @@ impl Params {
             }
             return prior.validate_public_predecessor_pins();
         }
+        // The Mainnet initial generation precedes Court. Its original pins
+        // are checked recursively on the retained pre-Court Params.
+        if self.palw_public_court.is_some_and(|s| s.is_mainnet()) {
+            if self.palw_common_role_release_v2.is_some()
+                || self.public_court_predecessor().is_none_or(|prior| prior.palw_tb1_generation != self.palw_tb1_generation)
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("Mainnet Court requires its exact original generation"));
+            }
+            return self.validate_gc2_predecessor_pins();
+        }
         if let Some(rules) = self.palw_tb1_generation {
             let mut prior = self.clone();
             prior.palw_tb1_generation = None;
             if !rules.valid(&prior) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid T12 generation rule or predecessor"));
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid TB1 generation rule or predecessor"));
             }
             return prior.validate_public_predecessor_pins();
         }
@@ -293,11 +303,29 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        // Check proposed market terms independently of whether this network
+        // has an adoption mechanism. A successful check grants no capability.
+        if self.palw_tx_profile.is_some() || self.palw_batch_auction.is_some() {
+            self.preflight_market_tx_terms().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
+        }
         self.validate_public_predecessor_pins()?;
+        self.check_genesis_work_schedule().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+            "invalid genesis model work list, profile or disclosure",
+        ))?;
+        if let Some(at) = self.palw_resident_service_v3
+            && !self.resident_service_v3_active_at(at)
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "resident service requires a finite fence and active native review profile",
+            ));
+        }
         if let Some(profile) = self.palw_fast_final600 {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
             profile.validate_native_activation().map_err(Invalid)?;
+            if profile.uses_admitted_classes() && self.palw_resident_service_v3 != Some(profile.activation_daa) {
+                return Err(Invalid("admitted model classes require a new profile activated with resident V3"));
+            }
             let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
                 self.net.to_string().as_bytes(), Some(self.genesis.hash),
             );
@@ -320,24 +348,23 @@ impl Params {
             ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
-        if let Some(profile)=self.palw_batch_auction {
-            use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
-            if profile.listing.is_some() && !self.is_paid_devnet() { return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("listing trial requires isolated paid Devnet")); }
-            if profile.mdc.is_some() && (self.net.network_type() != NetworkType::Devnet
-                || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
-                || self.palw_tx_profile_at(profile.activation_daa).is_none())
-            {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MDC trial requires isolated devnet with selected work protection"));
+        if let Some(profile) = self.palw_batch_auction {
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            if profile.listing.is_some() && self.palw_market_book_at(profile.activation_daa) != Some(profile) {
+                return Err(Invalid("listing requires its exact adopted market contract"));
             }
-            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
-                self.net.to_string().as_bytes(), Some(self.genesis.hash),
-            );
-            if !profile.valid() || !self.palw_tx_profile_at(profile.activation_daa).is_some_and(|t| profile.fits_selected(network, t.market))
-                || !self.moe3_market_burn_active(profile.activation_daa)
-                || !self.palw_current_protocol_active_at(profile.activation_daa)
-                || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa
-                    && matches!(s.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{..})) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("batch market requires funded deposits, bounded limits and a monotonic EXEC clock"));
+            if profile.mdc.is_some() {
+                let supported = match self.net.network_type() {
+                    NetworkType::Devnet => self.isolated_gc2_profile_at(profile.activation_daa).is_some(),
+                    NetworkType::Mainnet => self.mainnet_market_at(profile.activation_daa).is_some_and(|m| m.book == profile),
+                    _ => false,
+                };
+                if !supported {
+                    return Err(Invalid("MDC requires isolated work protection or the approved Mainnet migration"));
+                }
+            }
+            if self.palw_tx_profile_at(profile.activation_daa).is_none() {
+                return Err(Invalid("batch market requires an adopted EXEC_TX contract at the market cut"));
             }
         }
         if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
@@ -1878,7 +1905,9 @@ impl Params {
         let pinned_model = self.paid_devnet_manifest().is_some_and(|m| m.matches_model_row(bundle));
         #[cfg(not(feature = "private-integration-config"))]
         let pinned_model = false;
-        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() && !pinned_model {
+        if self.net.network_type() == NetworkType::Mainnet {
+            mainnet_tir::validate(self, bundle)?;
+        } else if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() && !pinned_model {
             return Err(PalwModeV2Error::Invalid(
                 "this ruleset's genesis set registers an IR class: IR genesis rows arrive with RFC-0002 Phase H",
             ));

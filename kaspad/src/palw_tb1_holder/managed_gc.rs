@@ -229,7 +229,7 @@ impl Controller {
             let digest = archive.save()?;
             retain_once(&self.root, &saved, digest.as_bytes())?;
         }
-        let receipt = archive.collect_native(native)?;
+        let receipt = archive.collect_native_for(native, Some(release_id))?;
         if receipt.claim != claim || receipt.genesis != self.plan.genesis || receipt.release_id != release_id {
             return Err(invalid("native archive release changed during managed collection"));
         }

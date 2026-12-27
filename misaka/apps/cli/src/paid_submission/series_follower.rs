@@ -239,6 +239,7 @@ fn resolve_chain(
     mut selected: impl FnMut(Assignment, &Path, &super::AssignmentPin) -> Result<bool, CliError>,
 ) -> Result<Option<Assignment>, CliError> {
     let mut predecessor = None;
+    let mut assignments = std::collections::HashSet::new();
     for link in chain {
         let directory = root.join(link.directory_name());
         if !directory.try_exists().map_err(error)? { return Ok(None); }
@@ -250,6 +251,9 @@ fn resolve_chain(
         };
         if matches!(selector, Assignment::Exact(id) if id != pin.assignment) {
             return Err(error("relative predecessor pin belongs to a different job"));
+        }
+        if !assignments.insert(pin.assignment) {
+            return Err(error("relative predecessor chain repeats a retained assignment"));
         }
         if !selected(selector, &directory.join("registration.json"), &pin)? { return Ok(None); }
         predecessor = Some(Assignment::Successor { successor_of: pin.authority });
@@ -290,6 +294,11 @@ mod tests {
         write(chain[1], h(4), h(5));
         assert_eq!(resolve().ok(), Some(Some(Assignment::Successor { successor_of: h(5) })));
         assert_eq!(resolve_chain(&root, h(1), &chain, |_, _, _| Ok(false)).ok(), Some(None));
+        // Replaying an older Job's pin under another directory must not
+        // release waiting followers, even before a node is connected.
+        write(chain[1], h(2), h(3));
+        assert!(resolve_chain(&root, h(1), &chain, |_, _, _| Ok(true)).is_err());
+        write(chain[1], h(4), h(5));
         write(chain[0], h(2), h(9));
         assert!(resolve().is_err());
         write(chain[0], h(4), h(5));

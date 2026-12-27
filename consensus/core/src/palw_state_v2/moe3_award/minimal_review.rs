@@ -112,6 +112,18 @@ pub(super) fn credit_maturity(route:&crate::palw_kernel_route_v1::PalwKernelRout
     }
     Ok(Some(daa))
 }
+pub(super) fn check_retained_confirmation(
+    state: &PalwChainStateV2,
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim: Hash64,
+    source: Hash64,
+) -> Result<(), &'static str> {
+    let key = slot_key(true, claim);
+    let raw = route.aux.get(&(TABLE, key.clone())).ok_or("missing Minimal issuance proof")?;
+    let slot = decode(&key, raw).map_err(|_| "invalid Minimal issuance proof")?;
+    slot.confirmation.check_retained(state, claim, source).map_err(|_| "Minimal issuance confirmation differs from selected history")
+}
+
 pub(crate) fn issued(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim:Hash64,receipt:&AwardReceipt)->Result<u64,&'static str>{
     Ok(checked(route,claim,receipt)?.map_or(receipt.coinbase,|r|r.quote.issued_sompi))
 }

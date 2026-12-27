@@ -135,6 +135,86 @@ fn autonomous_t12_stored_approval_and_stop_survive_committee_absence() {
 }
 
 #[test]
+fn autonomous_model_addition_preflight_preserves_genesis_and_yes_without_online_voters() {
+    use crate::{
+        config::params::{ForkActivation, MAINNET_PARAMS, palw_t12_shipped_params},
+        palw_producer_v2::palw_producer_class_hold_v1,
+        palw_state_v2::qf1_terminal_court::{TABLE, key},
+        palw_tb1::{
+            mad2_admission::control::{Action, Control},
+            mad2_profile::{ModelGovernanceProfile, test_profile},
+            qf1_original_carrier::check_winner_intake_authority,
+        },
+    };
+
+    let mut network = MAINNET_PARAMS;
+    let terms = ModelGovernanceProfile { service_grant: false, ..test_profile(11, 10) };
+    let mut payload = network.genesis.coinbase_payload.to_vec();
+    payload.extend(terms.autonomous_genesis_trailer().unwrap());
+    network.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
+    network.palw_full_protocol_v1 = Some(ForkActivation::new(10));
+    network.palw_current_protocol_v1 = Some(ForkActivation::new(11));
+    network.palw_common_admission_v1 = network.palw_current_protocol_v1;
+    let cut = network.palw_current_protocol_cut();
+    let (mut parent, p, classes) = chain_with_classes(3, 1_000_000);
+    install_admission_route(&mut parent);
+    let (genesis, model, other) = (classes[0], classes[1], classes[2]);
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let initial = parent.class(&genesis).unwrap().artifact_root;
+    let proposal = AdmissionProposal { model, artifact_root: artifact, ..admission_proposal() };
+    let opening = ctx(11, 11, 11);
+    let first = ctx(12, 12, 12);
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: cut, ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    // Supply already checked rows, as on re-open. There is no live roster,
+    // and the genesis row alone must not satisfy a signed winner descriptor.
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'z', &genesis.as_bytes()), Some(&initial)).unwrap();
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    let yes = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    common_admission::record_decision(&mut b, &first, &yes).unwrap();
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    let root = b.state.state_root();
+    assert!(b.state.mad2_admission_authority().is_none());
+    assert!(b.state.preflight_model_addition(&network, model, 10).is_ok());
+    let automatic = PalwTransitionExtrasV1 {
+        autonomous_genesis_models: Some(std::sync::Arc::new(vec![(genesis, initial)])),
+        current_protocol_cut: cut, ..Default::default()
+    };
+    let native = TransitionBuilder::new(&b.state, &p, false, false, false, false, &automatic);
+    for id in [genesis, model] {
+        assert!(common_admission::check_fold_addition(&native, id, 12).is_err());
+        assert!(common_admission::check_fold_addition(&b, id, 12).is_ok());
+    }
+    common_admission::check_fold_addition(&native, other, 12).unwrap();
+    drop(native);
+    assert!(b.state.preflight_model_addition(&palw_t12_shipped_params(), model, 12).is_ok());
+    for daa in [12, terms.service_until_exclusive, 4096] {
+        for id in [genesis, model] {
+            assert!(b.state.preflight_model_addition(&network, id, daa).is_err());
+            assert_eq!(palw_producer_class_hold_v1(&b.state, id, daa, true, cut), None);
+        }
+        assert!(b.state.preflight_model_addition(&network, other, daa).is_ok());
+        assert!(!b.state.model_mining_authorized_at_cut(other, daa, cut));
+        let intake = |id| check_winner_intake_authority(
+            &b.state, &p, cut, daa, (id, first.block, proposal.descriptor), bond_key(1),
+        );
+        intake(model).unwrap();
+        assert!(intake(genesis).is_err());
+        assert_eq!(b.state.state_root(), root);
+    }
+
+    let stop = Control {
+        model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
+        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+    };
+    common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &stop).unwrap();
+    assert!(b.state.preflight_model_addition(&network, model, 4096).is_err());
+    assert!(!b.state.model_mining_authorized_at_cut(model, 4096, cut));
+    assert!(b.state.model_mining_authorized_at_cut(genesis, 4096, cut));
+    assert_eq!(b.state.common_admission_decision(first.block), Some(yes));
+}
+
+#[test]
 fn paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_expiry() {
     use crate::{
         palw_model_market_v1::moe3::MarketAmounts,

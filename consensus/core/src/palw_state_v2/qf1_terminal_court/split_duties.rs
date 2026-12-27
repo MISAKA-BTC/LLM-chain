@@ -653,6 +653,8 @@ mod tests {
             prior_schedule: Default::default(),
             genesis: profile.genesis.hash,
             activation_daa: 500,
+            candidate_intent: false,
+            bounded_role_controls: false,
             edge_commitments: None,
             follow_plan: None,
             receipt_calendar: true,

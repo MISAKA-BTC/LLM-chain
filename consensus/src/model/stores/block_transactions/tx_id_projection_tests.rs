@@ -94,3 +94,72 @@ fn trailing_bytes_match_real_default_bincode_and_both_store_paths() {
     assert_eq!(warm.get(hash).unwrap().iter().map(Transaction::id).collect::<Vec<_>>(), expected);
     assert_eq!(warm.rpc_transaction_ids_v1(hash).unwrap().ids, expected);
 }
+
+#[test]
+fn retained_body_reopens_with_exact_projection_and_original_replay_meter() {
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let writer = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Count(2)).with_body_packing(true);
+    let reader = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Empty);
+    let block = BlockHash::from_u64_word(404);
+    let txs = (1..=30).map(|n| transaction(n, false)).collect::<Vec<_>>();
+    let original = bincode::serialize(&BlockBody(txs.clone().into())).unwrap();
+    let ids = txs.iter().map(Transaction::id).collect::<Vec<_>>();
+    let mut batch = WriteBatch::default();
+    writer.insert_batch(&mut batch, block, txs.into()).unwrap();
+    db.write(batch).unwrap();
+    let key = kaspa_database::prelude::DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
+    let packed = db.get(&key).unwrap().unwrap();
+    assert!(packed.len() + 128 <= original.len());
+    assert!(verify_body_row(key.as_ref(), &packed, false).is_err());
+    verify_body_row(key.as_ref(), &packed, true).unwrap();
+    assert_eq!(reader.rpc_transaction_ids_v1(block).unwrap().ids, ids);
+    assert_eq!(writer.rpc_transaction_ids_v1(block).unwrap().ids, ids);
+    assert_eq!(bincode::serialize(&BlockBody(reader.get(block).unwrap())).unwrap(), original);
+    assert!(reader.archive_transaction_with_limits_v2(block, 0, packed.len() as u64, u64::MAX).unwrap().is_err());
+    assert!(cold::decode(BlockHash::from_u64_word(405), &packed).is_err());
+    for position in [8, 12, packed.len()-1] {
+        let mut changed = packed.clone();
+        changed[position] ^= 1;
+        assert!(cold::decode(block, &changed).is_err());
+    }
+    let mut trailing = packed.clone();
+    trailing.extend_from_slice(&packed);
+    assert!(cold::decode(block, &trailing).is_err());
+    assert!(cold::decode(block, &packed[..packed.len()-1]).is_err());
+    assert!(cold::pack(block, &vec![1; cold::MAX+1]).is_none());
+}
+
+#[test]
+fn body_sweep_stops_before_replacement_and_resumes_across_mixed_rows() {
+    use kaspa_database::prelude::DbKey;
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let plain = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Empty);
+    let packed = plain.clone_with_new_cache(CachePolicy::Empty).with_body_packing(true);
+    let id = |i| BlockHash::from_bytes([i; 64]);
+    let key = |i| DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], id(i));
+    for i in 1..=6 {
+        let txs = (1..=20).map(|n| transaction(n, false)).collect::<Vec<_>>();
+        plain.insert(id(i), txs.into()).unwrap();
+        db.put(DbKey::new(&[DatabaseStorePrefixes::Gc2AcceptedLinksV1 as u8], id(i)), [1]).unwrap();
+    }
+    let before = db.get(key(1)).unwrap().unwrap();
+    let mut sweep = BodySweep::default();
+    let mut checks = 0;
+    assert!(packed.compact_bodies(&mut sweep, || {
+        checks += 1;
+        if checks == 6 { Err(StoreError::LocalResourceUnavailable("import changed".to_string())) } else { Ok(()) }
+    }).is_err());
+    assert_eq!(sweep.rewritten, 0);
+    assert_eq!(db.get(key(1)).unwrap().unwrap(), before);
+    packed.compact_bodies(&mut sweep, || Ok(())).unwrap();
+    assert_eq!(sweep.rewritten, 4);
+    assert!(!sweep.complete);
+    let mut restart = BodySweep::default();
+    packed.compact_bodies(&mut restart, || Ok(())).unwrap();
+    packed.compact_bodies(&mut restart, || Ok(())).unwrap();
+    assert!(restart.complete);
+    assert_eq!(restart.rewritten, 2);
+    for i in 1..=6 {
+        assert_eq!(bincode::serialize(&BlockBody(plain.get(id(i)).unwrap())).unwrap(), before);
+    }
+}

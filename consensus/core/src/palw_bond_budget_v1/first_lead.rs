@@ -46,7 +46,7 @@ mod policy;
 pub(crate) mod t12;
 pub use t12::{ExecHistory, Testnet12Fence};
 pub use policy::Policy;
-pub(crate) use policy::{approved_rule, selected_plan};
+pub(crate) use policy::{approved_rule, ordinary_bootstrap, selected_plan};
 
 pub(super) fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
@@ -366,6 +366,48 @@ mod tests {
         ] {
             assert!(bad.validate(&m).is_err());
         }
+    }
+
+    #[test]
+    fn ordinary_bootstrap_lead_survives_reassignment_without_taking_a_second_slot() {
+        let (m, _, _) = setup();
+        let c = card(&m);
+        let alloc = m.allocation_at(0).unwrap();
+        let mut b = PalwBondBudgetStateV1::new(0, &m.policy);
+        let rank = |id| Some(u64::from(id != h(1)));
+        let roll = |b: &mut PalwBondBudgetStateV1, index| {
+            b.roll_epoch_v3(alloc, index, index * 720, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        };
+        roll(&mut b, 0);
+        c.derive(&m, &b, 0, rank).unwrap().apply(&mut b, &m, 0, |_| true, &mut vec![]).unwrap();
+        let before = b.clone();
+        let first = ordinary_bootstrap(Some(c), None, &b, 1, h(1), rank).unwrap().unwrap();
+        assert!(!first.usable(&b, 1));
+        assert!(ordinary_bootstrap(Some(c), None, &b, 1, h(1), |_| None).is_err());
+        assert!(ordinary_bootstrap(None, None, &b, 1, h(1), rank).unwrap().is_none());
+        assert!(ordinary_bootstrap(Some(Policy { activation: 2, ..c }), None, &b, 1, h(1), rank).unwrap().is_none());
+        let mut journal = vec![];
+        first.record_ordinary(&mut b, &mut journal);
+        assert!(ordinary_bootstrap(Some(c), None, &b, 2, h(1), rank).unwrap().is_none());
+        let spent = b.clone();
+        replay(&mut b, &journal, true);
+        assert_eq!(b, before);
+        replay(&mut b, &journal, false);
+        assert_eq!(b, spent);
+        b = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+        b.assign(alloc, bond(1), &[(h(1), 7000), (h(2), 7000)], 1, 14000, 0, |_| true, &mut vec![]).unwrap();
+        roll(&mut b, 2);
+        let rule = c.derive(&m, &b, 1440, rank).unwrap();
+        rule.apply(&mut b, &m, 1440, |_| true, &mut vec![]).unwrap();
+        assert_eq!(first.decision(&b), Some("ordinary"));
+        let other = rule.plans.iter().find(|p| p.model == h(2)).unwrap();
+        assert!(other.held(&b, 1440));
+        b.assign(alloc, bond(1), &[(h(1), 14000)], 2, 14000, 2, |_| true, &mut vec![]).unwrap();
+        roll(&mut b, 4);
+        let rule = c.derive(&m, &b, 2880, rank).unwrap();
+        rule.apply(&mut b, &m, 2880, |_| true, &mut vec![]).unwrap();
+        assert_eq!(first.decision(&b), Some("ordinary"));
+        assert!(!rule.plans.iter().any(|p| p.held(&b, 2880)));
     }
 
     #[test]

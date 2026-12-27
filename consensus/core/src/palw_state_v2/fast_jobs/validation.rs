@@ -1,5 +1,6 @@
 //! Native snapshot and undo/redo invariants for the finite collected job queue.
 use super::*;
+mod atomic;
 
 fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Error> {
     let row = state.fast_cycle_offer(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
@@ -45,7 +46,9 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
             row.accepted.blue_score,row.accepted.daa_score).map_err(|_| INVALID)?
         || (lease.lease.independent() && (offer.version != 2 || global.len() != 1
             || state.fast_vss_ready(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_none_or(|ready|
-                !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&ready.accepted.daa_score))
+                !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&ready.accepted.daa_score)
+                    || (lease.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::RESIDENT
+                        && ready.accepted.block == row.accepted.block))
             || get_id(key(ASSIGNED,offer.job.id()))? != Some(id)))
         || !lease.lease.admits_sequence(offer.cycle_sequence)
         || get_id(collection::global_offer_key(offer.profile, offer.cycle_sequence, id))? != Some(id)
@@ -97,6 +100,7 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
             if close == Hash64::default()
                 || reservation == Hash64::default()
                 || slot != expected
+                || (offer.version == 2 && !execution::has_bound_close(route, offer.lease, offer.cycle_sequence, close))
                 || budget.claim_row(&row.reward_reservation).is_some()
             {
                 return Err(INVALID);
@@ -214,7 +218,7 @@ pub(in crate::palw_state_v2) fn check_delta(
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
     funding::check_delta(state, delta, revert)?;
-    execution::check_delta(state, delta, revert)?;
+    let mut atomic = atomic::JobChanges::default();
     let mut touched = BTreeSet::new();
     let mut touched_queue = false;
     for entry in &delta.entries {
@@ -229,8 +233,9 @@ pub(in crate::palw_state_v2) fn check_delta(
             if next.id() != id {
                 return Err(INVALID);
             }
-            if let Some(raw) = old {
-                transition(&borsh::from_slice(raw).map_err(|_| INVALID)?, &next, delta.point)?;
+            let prior = old.as_deref().map(borsh::from_slice::<AcceptedJobOfferV1>).transpose().map_err(|_| INVALID)?;
+            if let Some(prior) = prior.as_ref() {
+                transition(prior, &next, delta.point)?;
             } else if next.accepted != delta.point
                 || next.phase != JobPhaseV1::Queued
                 || next.original_fee_paid.is_some()
@@ -238,6 +243,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             {
                 return Err(INVALID);
             }
+            atomic.offer(id, prior.as_ref(), &next)?;
             touched.insert(id);
         } else if let Some(suffix) = k.strip_prefix(PUBLIC_CONTRACT) {
             let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
@@ -303,9 +309,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             }
             touched.insert(id);
         } else if k.starts_with(FEE_LOCK) || k.starts_with(ACTIVE) {
-            if old.is_some() == new.is_some() {
-                return Err(INVALID);
-            }
+            atomic.index(k, old.as_deref(), new.as_deref())?;
             let id = if let Some(suffix) = k.strip_prefix(ACTIVE) {
                 Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
             } else {
@@ -316,6 +320,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             return Err(INVALID);
         }
     }
+    atomic.finish(state, delta, revert)?;
     if (!touched.is_empty() || touched_queue) && revert && state.last_point().map(|p| p.block) != Some(delta.point.block) {
         return Err(INVALID);
     }

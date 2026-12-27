@@ -333,6 +333,25 @@ pub fn prepare_lifecycle_fee_only(config: &Config, key: &ml_dsa_87::MLDSA87Verif
     Ok(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(*key.as_ref()) })
 }
 
+/// Verify a retained, single-payer native transaction against all ordered
+/// funding entries and the independently reconstructed unsigned envelope.
+pub fn verify_retained_funded_transaction(
+    unsigned: Transaction, entries: Vec<UtxoEntry>, signed: &Transaction,
+) -> Result<(), String> {
+    use kaspa_consensus_core::mldsa87_primitives::{MLDSA87_PUBKEY_LEN, p2pkh_mldsa87_spk};
+    if entries.is_empty() || unsigned.inputs.len() != entries.len() || signed.inputs.len() != entries.len() {
+        return Err("retained funding input count differs".into());
+    }
+    let key = signed.inputs[0].signature_script.last_chunk::<MLDSA87_PUBKEY_LEN>()
+        .ok_or("retained funding public key missing")?;
+    let script = p2pkh_mldsa87_spk(&kaspa_hashes::blake2b_512_address_payload(key).as_bytes());
+    if entries.iter().any(|entry| entry.script_public_key != script) {
+        return Err("retained funding payer differs".into());
+    }
+    PreparedFeeCarrier { unsigned: MutableTransaction::with_entries(unsigned, entries),
+        public_key: ml_dsa_87::MLDSA87VerificationKey::new(*key) }.verify_signed(signed)
+}
+
 /// Authenticate a previously reserved one-input carrier without producing a signature.
 pub fn verify_retained_fee_carrier(unsigned: Transaction, entry: UtxoEntry,
     key: &ml_dsa_87::MLDSA87VerificationKey, signed: &Transaction) -> Result<(), String> {
@@ -519,6 +538,46 @@ mod tests {
         let actual=4_000_000-tx.outputs[0].value;assert!(actual>0 && actual<=1_000_000);
         assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&coins,actual-1).unwrap().is_none());
         assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&[coin(1),coin(1)],1_000_000).is_err());
+    }
+
+    #[test]
+    fn funded_role_limits_cover_the_real_payer_script_and_reject_dust_before_signing() {
+        use kaspa_consensus_core::palw_tb1::{
+            common_keys,
+            common_role::{funded, intent, handover::{generation::Rules, restart::RestartWindows}},
+        };
+        let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        // Synthetic descriptor for the fee boundary only. No preset or public activation.
+        params.palw_tb1_generation = Some(Rules {
+            genesis: params.genesis.hash, prior_params: Default::default(), prior_schedule: Default::default(),
+            activation_daa: 500, candidate_intent: true, bounded_role_controls: true, receipt_calendar: true,
+            edge_commitments: None, follow_plan: None, max_shift: 0,
+            restart: Some(RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 }),
+            blue_after_result: [[110,130,150,170,190,210],[60,80,100,120,140,230],[240,260,280,300,320,340]],
+            daa_after_start: [[100,110],[112,120],[160,185]],
+        });
+        let config = Config::new(params);
+        let key = ml_dsa_87::generate_key_pair([42; 32]);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes());
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(12), 1);
+        let mut entry = UtxoEntry::new(100_000_000, script, 1, false);
+        for (tag, len) in [(intent::JOIN, intent::JOIN_LEN), (intent::WITHDRAW, intent::WITHDRAW_LEN),
+            (common_keys::TAG, common_keys::PAYLOAD_LEN), (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN)] {
+            let mut packet = vec![0; len];
+            packet[..8].copy_from_slice(tag);
+            let (prepared, quote) = prepare_holder_carrier_with_quote(
+                &config, &key.verification_key, point, &entry, packet.clone(), u64::MAX).unwrap();
+            assert!(funded::quote_fits(&config.params, &packet, quote.compute_mass, quote.transient_mass, quote.storage_mass));
+            funded::check_payment(&config.params, 500, prepared.unsigned_transaction(), &entry, false).unwrap();
+            let signed = prepared.sign(&key).unwrap();
+            funded::check_payment(&config.params, 500, &signed, &entry, true).unwrap();
+            let prior = entry.amount;
+            entry.amount = quote.fee_sompi + 1;
+            let tiny = prepare_holder_carrier(&config, &key.verification_key, point, &entry, packet, u64::MAX).unwrap();
+            assert!(funded::check_payment(&config.params, 500, tiny.unsigned_transaction(), &entry, false).is_err());
+            entry.amount = prior;
+        }
     }
 
     #[test]

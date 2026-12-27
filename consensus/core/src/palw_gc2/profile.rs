@@ -330,11 +330,30 @@ pub struct Gc2Profile {
     public_minimal: Option<super::public_minimal_activation_v1::PublicMinimalActivationV1>,
 }
 impl Gc2Profile {
+    /// The isolated cut is named by its P2 manifest. A public P2 has no
+    /// annex. Only the later, explicitly versioned Minimal contract can opt
+    /// into one after checking the original Court, market and P2 identities.
+    /// This only describes configured capability. Recheck each header DAA.
+    pub fn exec_annex_activation_daa(&self) -> Option<u64> {
+        if let Some(id) = self.public_activation_id {
+            let m = self.public_minimal.as_ref()?;
+            return (m.version == super::public_minimal_activation_v1::MAINNET_EXEC_VERSION
+                && self.manifest.exec_annex.is_none() && self.minimal_activation.is_none()
+                && m.prior_public_activation_id == id && m.base_profile_id == self.id
+                && m.network == self.manifest.network && m.genesis == self.manifest.genesis
+                && m.schedule.activation_daa == self.manifest.activation_daa
+                && m.activation_daa > self.manifest.activation_daa)
+                .then_some(m.activation_daa);
+        }
+        let a = self.manifest.exec_annex?;
+        let m = self.minimal_activation.as_ref()?;
+        (m.activation_daa == a.activation_daa && m.base_profile_id == self.id
+            && m.schedule.purpose_domain == a.tx_profile && m.profile.carrier_policy == a.schedule_id)
+            .then_some(a.activation_daa)
+    }
+
     pub fn exec_annex_at(&self, daa: u64) -> bool {
-        self.public_activation_id.is_none() && self.manifest.exec_annex.is_some_and(|a| {
-            daa >= a.activation_daa && self.minimal_activation.is_some_and(|m| m.activation_daa == a.activation_daa
-                && m.base_profile_id == self.id && m.schedule.purpose_domain == a.tx_profile && m.profile.carrier_policy == a.schedule_id)
-        })
+        self.exec_annex_activation_daa().is_some_and(|at| daa >= at)
     }
 
     /// Reopen only an already accepted immutable Original under its retained
@@ -429,9 +448,19 @@ impl Gc2Profile {
         self
     }
 
-    pub(crate) fn with_public_minimal_activation(mut self, value: super::public_minimal_activation_v1::PublicMinimalActivationV1) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn with_public_minimal_activation(self, value: super::public_minimal_activation_v1::PublicMinimalActivationV1) -> io::Result<Self> {
+        self.with_public_minimal_and_court(value, None)
+    }
+
+    pub(crate) fn with_public_minimal_and_court(
+        mut self,
+        value: super::public_minimal_activation_v1::PublicMinimalActivationV1,
+        court: Option<&super::public_court_activation_v1::PublicCourtActivationV1>,
+    ) -> io::Result<Self> {
         let public = self.public_activation().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing public P2 V2"))?;
         value.validate_for_public(&public)?;
+        value.check_exec_market(&public, court)?;
         if self.public_minimal.is_some_and(|old| old != value) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "existing public Minimal activation cannot be replaced"));
         }

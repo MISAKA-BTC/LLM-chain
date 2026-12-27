@@ -178,7 +178,7 @@ impl PalwChainStateV2 {
             return Ok(false);
         }
         if !lease.independent() { return Ok(true); }
-        if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence(&duty.profile, clock).map_err(invalid)? != sequence
+        if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence_for(lease.version, &duty.profile, clock).map_err(invalid)? != sequence
             || daa >= lease.original_service_until_exclusive_daa { return Ok(false); }
         let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else { return Ok(false); };
         let refs = crate::palw_fast_final600::cycle::CyclePlanV1::independent(lease, sequence)
@@ -478,7 +478,8 @@ fn project_offer(
     if !lease.review_window_possible(&body, point.daa_score)? {
         return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ReviewWindow));
     }
-    let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
+    let public = if body.version == 2 && (params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+        || params.palw_public_gc2.is_some()) {
         let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
             .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
         if params.palw_exec_schedule != Some(descriptor.schedule) || profile != descriptor.profile
@@ -520,7 +521,14 @@ fn project_offer(
     };
     if body.source_anchor == parent.block { check_source(state)?; }
     else {
-        if !native.is_chain_ancestor_of(body.source_anchor, parent.block).map_err(io::Error::other)? {
+        // Preserve WouldBlock for an unavailable retained link on a V3 retry.
+        // A known competing branch remains an invalid source.
+        let selected = if lease.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::RESIDENT {
+            native.palw_gc2_checked_ancestor_v1(body.source_anchor, parent.block)?
+        } else {
+            native.is_chain_ancestor_of(body.source_anchor, parent.block).map_err(io::Error::other)?
+        };
+        if !selected {
             return Err(invalid("Job source anchor is outside selected history"));
         }
         native.palw_tb1_read_schedule_state(parent.block, body.source_anchor, &mut check_source)?;
@@ -542,6 +550,18 @@ fn project_offer(
     let fee = unspent(&input).ok_or_else(|| invalid("job Original fee source is not actually unspent"))?;
     let funding = state.bond(&body.job.quote.funding_bond).ok_or_else(|| invalid("job reward bond is absent"))?;
     let funding_coin = unspent(&body.job.quote.funding_bond.0).ok_or_else(|| invalid("job reward collateral is spent"))?;
+    if lease.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::RESIDENT {
+        // The immutable snapshot alone cannot establish that the same Miner
+        // still has live collateral at the actual parent.
+        let snapshot = review_snapshot.as_ref().ok_or_else(|| invalid("resident Job lacks its Miner snapshot"))?;
+        let miner = state.bond(&snapshot.miner_bond).ok_or_else(|| invalid("resident Job lost its Miner bond"))?;
+        let input = snapshot.miner_bond.0;
+        if candidate_spends(&input) || miner.pubkey.as_slice() != snapshot.miner_signing_key.as_slice()
+            || unspent(&input).is_none_or(|coin| coin.amount < miner.collateral)
+        {
+            return Err(invalid("resident Job Miner collateral is spent or differs from the selected authority"));
+        }
+    }
     let payer = fee_payer(&body.original_fee.payer_key);
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("job queue lacks native reservation table"))?;
     let global = collection::global_ids(state, &profile, body.cycle_sequence)?;
@@ -551,7 +571,8 @@ fn project_offer(
         || lease.lease.profile != profile.id()
         || !lease.lease.admits_sequence(body.cycle_sequence)
         || !state.fast_job_window(&lease, body.cycle_sequence, clock, point.blue_score, point.daa_score)?
-        || (lease.lease.independent() && (!params.is_paid_devnet() || body.version != 2 || !global.is_empty()
+        || !params.admits_new_cycle_version(lease.lease.version, point.daa_score)
+        || (lease.lease.independent() && (body.version != 2 || !global.is_empty()
             || state.fast_vss_ready(body.lease, body.cycle_sequence)?.is_none_or(|ready|
                 !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score))
             || route.aux.contains_key(&(TABLE, key(ASSIGNED, body.job.id())))))
@@ -815,7 +836,12 @@ pub(super) fn sweep(
             && !row.original_fee_released
             && clock.0 > start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or(INVALID)?
         {
-            write::<Hash64>(builder, row.offer.lease, fee_key(row.offer.original_fee.input), None)?;
+            // Expiry only releases this Job's own still-held input. Match
+            // the same live owner required by the actual Original debit.
+            let input = fee_key(row.offer.original_fee.input);
+            let owner = builder.state.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, input.clone()))).ok_or(INVALID)?;
+            if borsh::from_slice::<Hash64>(owner).map_err(|_| INVALID)? != id { return Err(INVALID); }
+            write::<Hash64>(builder, row.offer.lease, input, None)?;
             funding::expire_pending(builder, &row)?;
             row.original_fee_released = true;
             changed = true;

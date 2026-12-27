@@ -96,13 +96,19 @@ impl ReserveOpening {
         let f = &self.freeze;
         let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
             .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
+        self.validate_plan(native, parent, blue, state, &plan)
+    }
+
+    fn validate_plan(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
+    ) -> io::Result<Hash64> {
+        let f = &self.freeze;
         let timing = plan.timing();
         if state.last_point().is_none_or(|p| p.block != parent)
             || plan.round().network != f.network
             || plan.round().roster != f.roster
             || self.commitment()? != plan.reservation_intent()
-            || blue < timing.ready_through
-            || timing.release_from.saturating_sub(blue) < 6
+            || !freeze_window(blue, timing.ready_through, timing.release_from)
         {
             return Err(invalid("reservation differs from the approved plan or short-publication window"));
         }
@@ -110,6 +116,52 @@ impl ReserveOpening {
         plan.roster_keys(state)?;
         Ok(plan.assignment())
     }
+
+    /// Read-only quote for a funded TX reservation. An ordinary wait, a
+    /// missed deadline or a retained lock skips this fee row only. The fold
+    /// still validates the opening against the real accepting block.
+    pub fn preview_tx(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2,
+        policy: &SchedulePolicy, elapsed_ms: u64,
+    ) -> io::Result<Option<Hash64>> {
+        let f = &self.freeze;
+        if reserve_tag(policy.allocation_policy) != RESERVE_V2 || !matches_carrier_policy(f, policy) {
+            return Err(invalid("TX reservation differs from selected policy"));
+        }
+        if !state.has_schedule_anchor(policy.plan_anchor) || !self.available_on(state, policy, elapsed_ms) {
+            return Ok(None);
+        }
+        let Some(plan) = SchedulePlan::read(native, policy, parent, f.generation, f.round)? else { return Ok(None) };
+        let timing = plan.timing();
+        if !freeze_window(blue, timing.ready_through, timing.release_from) {
+            return Ok(None);
+        }
+        self.validate_plan(native, parent, blue, state, &plan).map(Some)
+    }
+
+    fn available_on(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, elapsed_ms: u64) -> bool {
+        let Some(control) = policy.control_slot(elapsed_ms) else { return false };
+        state.exec_slot_cursor().is_some_and(|closed| control > closed)
+            && super::future_slots(self.freeze.first_slot, control, elapsed_ms / super::UAI1_CARRIER_SLOT_MS_V1, policy.publication_lead_slots)
+            && self.reservation_unused_on(state)
+    }
+
+    /// The offline handoff can check permanent locks before a control
+    /// slot opens. Releasing a hold does not erase its original use.
+    pub fn reservation_unused_on(&self, state: &PalwChainStateV2) -> bool {
+        let Some(route) = state.kernel_route.as_ref() else { return false };
+        let f = &self.freeze;
+        let seal = [super::ROUND_FREEZE, &f.generation.to_be_bytes(), &f.round.to_be_bytes()].concat();
+        !route.aux.contains_key(&(TABLE, seal))
+            && self.credits.iter().all(|(work, _)| {
+                let lock = [super::LOCK, work.as_byte_slice(), f.reservation.as_byte_slice()].concat();
+                !route.aux.contains_key(&(TABLE, lock))
+            })
+    }
+}
+
+fn freeze_window(blue: u64, ready_through: u64, release_from: u64) -> bool {
+    blue >= ready_through && release_from.saturating_sub(blue) >= 6
 }
 
 /// The approved 64-slot mask withholds Court/control slots. Earlier freezes on
@@ -315,4 +367,70 @@ fn changes(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id;
+
+    #[test]
+    fn tx_preview_uses_the_projected_blue_including_skips_and_the_last_six_positions() {
+        let parent = 90;
+        assert!(!freeze_window(parent + 1, 93, 100));
+        assert!(freeze_window(93, 93, 100));
+        assert!(freeze_window(94, 93, 100));
+        assert!(!freeze_window(95, 93, 100));
+        assert!(!freeze_window(u64::MAX, 93, 100));
+    }
+
+    #[test]
+    fn tx_preview_preserves_protected_calendar_and_original_locks_across_branch_changes() {
+        use super::super::{CURSOR, LOCK, ROUND_FREEZE};
+        let h = Hash64::from_u64_word;
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy {
+            exec_slot_mask: (1 << 9) | (1 << 10) | (1 << 11) | (1 << 14),
+            permit_lifetime_slots: 4,
+            publication_lead_slots: 2,
+            allocation_policy: tx_policy_id(100, true).unwrap(),
+            ..activation.schedule
+        };
+        let freeze = ScheduleFreeze {
+            network: h(1), carrier_network: policy.carrier_network, policy_generation: policy.generation,
+            generation: 2, round: 3, roster: h(4), purpose_domain: policy.purpose_domain,
+            credit_set: h(5), reservation: h(6), allocation_policy: policy.allocation_policy,
+            first_slot: 14, end_slot_exclusive: 24,
+        };
+        let permit = h(20);
+        let opening = ReserveOpening::new(freeze, BTreeMap::from([(permit, ExecPurpose::Transactions)]));
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let put = |state: &mut PalwChainStateV2, key, value| {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), value);
+        };
+        put(&mut state, CURSOR.to_vec(), borsh::to_vec(&7u64).unwrap());
+        assert_eq!(policy.control_slot(11_999), Some(8));
+        assert!(opening.available_on(&state, &policy, 11_999));
+        assert!(!opening.available_on(&state, &policy, 12_000));
+        let other = state.clone();
+        put(&mut state, CURSOR.to_vec(), borsh::to_vec(&8u64).unwrap());
+        assert!(!opening.available_on(&state, &policy, 11_999));
+        let mut sealed = other.clone();
+        put(&mut sealed, [ROUND_FREEZE, &2u64.to_be_bytes(), &3u64.to_be_bytes()].concat(), vec![1]);
+        assert!(!opening.reservation_unused_on(&sealed));
+        assert!(!opening.available_on(&sealed, &policy, 11_999));
+        let mut released = other.clone();
+        let lock = (h(7), 2u64, 3u64, ExecPurpose::Transactions);
+        put(&mut released, [LOCK, permit.as_byte_slice(), h(6).as_byte_slice()].concat(), borsh::to_vec(&lock).unwrap());
+        assert!(released.exec_credit_hold(permit).is_none());
+        assert!(!opening.reservation_unused_on(&released));
+        assert!(opening.reservation_unused_on(&other));
+        let mut fresh = opening.clone();
+        fresh.freeze.reservation = h(61);
+        assert!(fresh.reservation_unused_on(&released));
+        assert!(!opening.available_on(&released, &policy, 11_999));
+        assert!(opening.available_on(&other, &policy, 11_999));
+    }
 }

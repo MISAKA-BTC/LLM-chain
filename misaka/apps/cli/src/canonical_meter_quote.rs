@@ -82,18 +82,6 @@ fn quote_from_state(
     policy.validate().map_err(fail)?;
     let point = state.last_point().ok_or_else(|| fail("authenticated model state has no exact point"))?;
     let cut = params.palw_current_protocol_cut();
-    let (decision_block, decision) = state.effective_admission_receipt_at_cut(candidate.class_id, point.daa_score, cut)
-        .ok_or_else(|| fail("model has no effective native MAD2 decision at the authenticated state"))?;
-    if !decision.yes || state.common_admission_conflict(decision.anchor).is_some()
-        || !state.model_mining_authorized_at_cut(candidate.class_id, point.daa_score, cut)
-    {
-        return Err(fail("model lacks a current unconflicted YES and ordinary mining authorization"));
-    }
-    let proposal = decision.proposal;
-    let record = state.tir_class_v1(&proposal.model).ok_or_else(|| fail("selected model has no retained TIR"))?;
-    check_definition(candidate, &params.net.to_string(), proposal.model, proposal.artifact_root,
-        proposal.descriptor, record.tokenizer_id)?;
-    record.check_program_v1().map_err(fail)?;
     let encoded = &candidate.program_disclosure_hex;
     if encoded.is_empty() || encoded.len() % 2 != 0
         || encoded.len() / 2 > kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
@@ -102,8 +90,30 @@ fn quote_from_state(
     }
     let mut wire = vec![0; encoded.len() / 2];
     faster_hex::hex_decode(encoded.as_bytes(), &mut wire).map_err(fail)?;
-    let decoder = registration::open_registered_hex64(&proposal, state, &wire, params, point.daa_score)
-        .ok_or_else(|| fail("candidate decoder does not open the actual selected MAD2 registration"))?;
+    let record = state.tir_class_v1(&candidate.class_id).ok_or_else(|| fail("selected model has no retained TIR"))?;
+    let (model, artifact, descriptor, kernel_contract, decoder, authority) =
+        if let Some((row, decoder)) = state.genesis_meter_source(params, candidate.class_id, &wire).map_err(fail)? {
+            let m = row.model;
+            (m.model, m.artifact, m.descriptor, m.kernel_contract, decoder,
+                ("existingGenesisWork".to_owned(), serde_json::json!({"acceptedModel":row.id(),
+                    "registrationRef":row.registration,"profile":row.profile,"containerRoot":row.container_root})))
+        } else {
+            let (block, decision) = state.effective_admission_receipt_at_cut(candidate.class_id, point.daa_score, cut)
+                .ok_or_else(|| fail("model has no native admission at the authenticated state"))?;
+            if !decision.yes || state.common_admission_conflict(decision.anchor).is_some()
+                || !state.model_mining_authorized_at_cut(candidate.class_id, point.daa_score, cut) {
+                return Err(fail("model lacks a current unconflicted YES and ordinary mining authorization"));
+            }
+            let proposal = decision.proposal;
+            let decoder = registration::open_registered_hex64(&proposal, state, &wire, params, point.daa_score)
+                .ok_or_else(|| fail("candidate decoder does not open the actual selected MAD2 registration"))?;
+            (proposal.model, proposal.artifact_root, proposal.descriptor, proposal.kernel_contract, decoder,
+                ("existingModelDecision".to_owned(), serde_json::json!({"block":block,"opening":decision.anchor,
+                    "generation":proposal.generation,"proposalId":proposal.proposal_id,
+                    "registrationRef":proposal.registration_ref,"yes":true})))
+        };
+    check_definition(candidate, &params.net.to_string(), model, artifact, descriptor, record.tokenizer_id)?;
+    record.check_program_v1().map_err(fail)?;
     check_geometry(policy.reference, maximum, decoder.max_positions, decoder.spec.max_new_tokens)?;
     let meter = CheckedTirMeterV1::compile(record.program.as_ref(), policy).map_err(fail)?;
     let reference_work = meter.work(policy.reference).map_err(fail)?;
@@ -111,8 +121,8 @@ fn quote_from_state(
     let proposed = ModelWorkProfileV1 {
         version: VERSION,
         network: palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)),
-        model: proposal.model, artifact: proposal.artifact_root, tokenizer: record.tokenizer_id,
-        descriptor: proposal.descriptor, kernel_contract: proposal.kernel_contract,
+        model, artifact, tokenizer: record.tokenizer_id,
+        descriptor, kernel_contract,
         graph: kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_graph_ir_root_v1(record.program.as_ref()),
         meter: policy.id(), reference_job: policy.reference_job_id(), maximum,
         w_ref: reference_work.ccu().map_err(fail)?, w_max: maximum_work.ccu().map_err(fail)?,
@@ -143,8 +153,7 @@ fn quote_from_state(
         ("consensusParamsId".to_owned(), serde_json::json!(params.consensus_params_id())),
         ("consensusScheduleId".to_owned(), serde_json::json!(params.consensus_schedule_id())),
         ("authenticatedStatePoint".to_owned(), serde_json::json!({"block": point.block, "daaScore": point.daa_score, "blueScore": point.blue_score})),
-        ("existingModelDecision".to_owned(), serde_json::json!({"block": decision_block, "opening": decision.anchor, "generation": proposal.generation,
-            "proposalId": proposal.proposal_id, "registrationRef": proposal.registration_ref, "yes": true})),
+        authority,
         ("model".to_owned(), serde_json::json!(proposed.model)),
         ("artifact".to_owned(), serde_json::json!(proposed.artifact)),
         ("tokenizer".to_owned(), serde_json::json!(proposed.tokenizer)),

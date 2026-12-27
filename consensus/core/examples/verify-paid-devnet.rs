@@ -4,6 +4,10 @@ fn main() -> Result<(), String> {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [option] if option == "--version") {
+        println!("verify-paid-devnet {}", kaspa_utils::git::version_with_commit());
+        return Ok(());
+    }
     let [network, manifest, digest, economics, options @ ..] = args.as_slice() else {
         return Err("expected NETWORK MANIFEST SHA256 RELEASE_PROFILE [--common-role-release-v2 FILE SHA256]".into());
     };

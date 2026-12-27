@@ -43,6 +43,46 @@ fn isolated_and_public_duties_are_disjoint() {
     assert!(t.check_finite().is_err());
 }
 
+#[test]
+fn mainnet_key02_needs_separate_keys_and_a_matching_paid_chain() {
+    let mut t = terms();
+    t.version = 5;
+    t.profile = Hash64::from_u64_word(101);
+    assert!(t.public_key02());
+    t.check_finite().unwrap();
+    for p in [kaspa_consensus_core::config::params::MAINNET_PARAMS, kaspa_consensus_core::config::params::DEVNET_PARAMS] {
+        let mut unconfigured = t.clone();
+        unconfigured.genesis = p.genesis.hash;
+        unconfigured.consensus_params = p.consensus_params_id();
+        unconfigured.consensus_schedule = p.consensus_schedule_id();
+        assert!(unconfigured.check_mainnet_generation(&p, t.not_before_daa).is_err());
+    }
+    assert!(DutyKeyPolicyTermsV1 { worker: t.owner, ..t.clone() }.check_finite().is_err());
+    assert!(DutyKeyPolicyTermsV1 { channels: [t.channels[0]; 3], ..t.clone() }.check_finite().is_err());
+    assert!(DutyKeyPolicyTermsV1 { version: 4, ..t.clone() }.check_finite().is_err());
+    assert!(DutyKeyPolicyTermsV1 { version: 7, ..t }.check_finite().is_err());
+}
+
+#[test]
+fn scheduled_duty_cannot_reuse_the_key02_grant_or_an_unconfigured_profile() {
+    let mut v6 = terms();
+    v6.version = 6;
+    v6.profile = Hash64::from_u64_word(101);
+    let v5 = DutyKeyPolicyTermsV1 { version: 5, ..v6.clone() };
+    assert_ne!(v6.id().unwrap(), v5.id().unwrap());
+    assert!(v6.public_binding() && !v6.public_key02());
+    assert!(DutyKeyPolicyTermsV1 { genesis: PALW_T12_GENESIS.hash, ..v6.clone() }.check_finite().is_err());
+    assert!(DutyKeyPolicyTermsV1 { worker: v6.owner, ..v6.clone() }.check_finite().is_err());
+    assert!(DutyKeyPolicyTermsV1 { channels: [v6.channels[0]; 3], ..v6.clone() }.check_finite().is_err());
+    for p in [kaspa_consensus_core::config::params::MAINNET_PARAMS, kaspa_consensus_core::config::params::DEVNET_PARAMS] {
+        v6.genesis = p.genesis.hash;
+        v6.consensus_params = p.consensus_params_id();
+        v6.consensus_schedule = p.consensus_schedule_id();
+        assert!(v6.check_mainnet_schedule(&p, v6.not_before_daa).is_err());
+        assert!(v6.check_mainnet_generation(&p, v6.not_before_daa).is_err());
+    }
+}
+
 #[cfg(feature = "private-tb1-generation")]
 #[test]
 #[ignore = "requires an independently pinned paid devnet manifest and generation rules"]

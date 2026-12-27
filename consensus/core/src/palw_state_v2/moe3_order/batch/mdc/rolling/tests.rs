@@ -3,16 +3,31 @@ use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
 use crate::palw_model_market_v1::moe3::mdc24::MONTH;
 use misaka_palw_kernel::rows::LedgerScalarsV1;
 
-fn run(test: impl FnOnce(&mut TransitionBuilder<'_>, Trial)) {
+fn run(test: impl for<'a> FnOnce(&mut TransitionBuilder<'a>, Trial, &'a [PalwTransitionExtrasV1])) {
     let id = Hash64::from_u64_word;
     let mut state = PalwChainStateV2::genesis();
     state.kernel_route =
         Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 }));
     let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap();
-    let extras = PalwTransitionExtrasV1 { batch_protected_before: Some(100_000), ..Default::default() };
-    let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    // The final clearing matures at DAA 12 + 16 * 3. Never borrow its
+    // later protection boundary for an earlier simulated block.
+    let views: Vec<_> = (0..=12 + 16 * 3)
+        .map(|daa| PalwTransitionExtrasV1 { batch_protected_before: Some(daa), ..Default::default() })
+        .collect();
+    let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &views[0]);
     let trial = Trial { base_30_days: MONTH * 100, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 };
-    test(&mut b, trial);
+    test(&mut b, trial, &views);
+}
+
+fn mature_selected<'a>(
+    views: &'a [PalwTransitionExtrasV1],
+    b: &mut TransitionBuilder<'a>,
+    trial: Trial,
+    now: u64,
+    daa: u64,
+) -> Checked<()> {
+    b.extras = &views[daa as usize];
+    super::super::mature(b, trial, now, daa)
 }
 
 fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: u64) -> Checked<()> {
@@ -48,7 +63,7 @@ fn award(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, i: u64, amount: 
 
 #[test]
 fn source_index_survives_old_event_limit_trim_reorg_and_same_clock() {
-    run(|b, t| {
+    run(|b, t, _| {
         for i in 0..4200 {
             award(b, t, i / 2 * TICK, i + 1, 50).unwrap();
         }
@@ -84,7 +99,7 @@ fn source_index_survives_old_event_limit_trim_reorg_and_same_clock() {
 
 #[test]
 fn old_clearing_cannot_reenter_after_expiry_and_backpressure_is_released() {
-    run(|b, t| {
+    run(|b, t, views| {
         let h = Hash64::from_u64_word;
         let mut first = None;
         for p in 0..17u64 {
@@ -97,9 +112,9 @@ fn old_clearing_cannot_reenter_after_expiry_and_backpressure_is_released() {
                 enqueue(b, t, 10 + p * 3, id, 7).unwrap();
             }
             let now = (p + 1) * PERIOD_MS;
-            super::super::mature(b, t, now, 11 + p * 3).unwrap();
+            mature_selected(views, b, t, now, 11 + p * 3).unwrap();
             assert!(!room(route(&b.state).unwrap(), 1).unwrap());
-            super::super::mature(b, t, now, 12 + p * 3).unwrap();
+            mature_selected(views, b, t, now, 12 + p * 3).unwrap();
             assert!(room(route(&b.state).unwrap(), MAX_PENDING as usize).unwrap());
         }
         let r = route(&b.state).unwrap();
@@ -113,7 +128,7 @@ fn old_clearing_cannot_reenter_after_expiry_and_backpressure_is_released() {
 
 #[test]
 fn mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes() {
-    run(|b, t| {
+    run(|b, t, _| {
         award(b, t, 0, 1, 100).unwrap();
         award(b, t, TICK, 2, 100).unwrap();
         award(b, t, 2 * TICK, 3, 100).unwrap();
@@ -133,7 +148,7 @@ fn mdc24_import_rejects_old_tick_overdraft_even_with_balanced_prefixes() {
 
 #[test]
 fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
-    run(|b, t| {
+    run(|b, t, views| {
         let h = Hash64::from_u64_word;
         let id = receipt_id(h(11), h(12), 0, h(13));
         let receipt: Receipt = ((h(11), h(12), 0, h(13)), (10, 2, 0, 900, 9), h(14));
@@ -169,7 +184,7 @@ fn mdc24_confirmed_credit_replays_each_slice_after_full_expiry() {
             credits::record(&mut stage, PERIOD_MS, 12, 11, 0, &[(0, id, 900)]).unwrap();
             route(&stage.state).unwrap().aux[&(TABLE, key.clone())].clone()
         };
-        super::super::mature(b, t, PERIOD_MS, 12).unwrap();
+        mature_selected(views, b, t, PERIOD_MS, 12).unwrap();
         b.write_kernel_row(TABLE, key.clone(), Some(raw)).unwrap();
         assert!(award(b, t, PERIOD_MS, 1, 101).is_err());
         award(b, t, PERIOD_MS + TICK, 2, 101).unwrap();

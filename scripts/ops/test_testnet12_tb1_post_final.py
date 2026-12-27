@@ -20,9 +20,11 @@ class FinalRecovery(TestCase):
         lot[136:200] = claim
         lot[200:264] = bytes.fromhex(ident(16))
         lot[456:584] = duty + actor
-        self.proof = dict(claim=claim.hex(), daa=89, accepted={
+        self.proof = dict(claim=claim.hex(), daa=89, acceptingBlock=ident(19), accepted={
+            'Final': dict(parent=ident(18), acceptingDaa=89, acceptingBlock=ident(19)),
             'G14': dict(parent=approval.hex()), 'Original': dict(parent=ident(16))})
-        self.bodies = {approval.hex(): dict(transactions=[{}, dict(payload=lot.hex())]),
+        self.bodies = {ident(18): dict(header=dict(hash=ident(18), daaScore=89)),
+                       approval.hex(): dict(transactions=[{}, dict(payload=lot.hex())]),
                        ident(16): dict(transactions=[{}, dict(payload=(b'FOW1PR01'+miner).hex())])}
         self.key = b'FOW1G14F'+subject
         self.work = b'W'+bytes.fromhex(ident(17))
@@ -37,6 +39,23 @@ class FinalRecovery(TestCase):
         for k in self.rows:
             with self.assertRaises(ValueError):
                 self.receipt({k: self.rows[k]})
+
+    def test_child_advances_after_final_inclusion(self):
+        self.proof['daa'] = self.proof['accepted']['Final']['acceptingDaa'] = 90
+        self.assertEqual(self.receipt(self.rows)['settledAtFinal'], 0)
+        incorrect = self.rows[self.key][:-8] + (90).to_bytes(8, 'little')
+        with self.assertRaisesRegex(ValueError, 'Final DAA'):
+            self.receipt({**self.rows, self.key: incorrect})
+
+    def test_unbound_or_backward_child(self):
+        for field, value in [('acceptingDaa', 90), ('acceptingBlock', ident(20))]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                proof = deepcopy(self.proof)
+                proof['accepted']['Final'][field] = value
+                post.final_receipt(self.rows, proof, self.bodies)
+        self.proof['daa'] = self.proof['accepted']['Final']['acceptingDaa'] = 88
+        with self.assertRaises(ValueError):
+            self.receipt(self.rows)
 
     def test_ambiguous_owner_or_final(self):
         for key in self.rows:
@@ -74,6 +93,14 @@ class FinalRecovery(TestCase):
             with self.assertRaises(ValueError):
                 post.check_chain(bad, points, blocks)
 
+    def test_next_read_daa_uses_the_selected_floor_and_does_not_wrap(self):
+        limit = (1 << 64)-1
+        for tip, virtual, expected in [(0, 0, 1), (290, 290, 291), (290, 295, 295), (limit, limit, limit)]:
+            self.assertEqual(post.next_read_daa(dict(daa=tip, virtual=virtual)), expected)
+        for tip, virtual in [(False, 1), (19, 18), (limit+1, limit+1), (1, 2.0)]:
+            with self.assertRaises(ValueError):
+                post.next_read_daa(dict(daa=tip, virtual=virtual))
+
     def test_utxo_order_is_irrelevant_but_spend_and_payout_are_not(self):
         claim, sink = ident(1), ident(2)
         end = dict(row=dict(sink=sink, virtual=6, daa=5), view={})
@@ -91,6 +118,14 @@ class FinalRecovery(TestCase):
             return post.financial_state(data, end, claim, {spent})
 
         original = check(state)
+        # A stationary virtual DAA still evaluates user views at tip+1.
+        end['row']['virtual'] = state['getPalwAcceptanceReads']['virtualDaa'] = 5
+        check(state)
+        stale = deepcopy(state)
+        stale['moe3-award']['nowDaa'] = 5
+        with self.assertRaises(ValueError):
+            check(stale)
+        end['row']['virtual'] = state['getPalwAcceptanceReads']['virtualDaa'] = 6
         entries.reverse()
         self.assertEqual(original, check(state))
         for field, values in [('getPalwSettlement', dict(settled=True)),

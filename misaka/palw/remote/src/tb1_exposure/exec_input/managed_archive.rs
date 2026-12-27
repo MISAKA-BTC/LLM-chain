@@ -49,43 +49,102 @@ fn regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_copy(source: &mut File, mut out: impl Write) -> io::Result<(u64, String)> {
+fn hash_pinned(source: &mut File, mut out: impl Write, before: &fs::Metadata) -> io::Result<(u64, String)> {
     let mut h = blake2b_simd::State::new();
     let mut buffer = [0; 64 * 1024];
     let mut total = 0u64;
-    loop {
-        let n = source.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
+    while total < before.len() {
+        let n = (before.len() - total).min(buffer.len() as u64) as usize;
+        source.read_exact(&mut buffer[..n])?;
         h.update(&buffer[..n]);
         out.write_all(&buffer[..n])?;
         total = total.checked_add(n as u64).ok_or_else(|| invalid("archive length overflow"))?;
     }
+    let after = source.metadata()?;
+    if (before.len(), before.mtime(), before.mtime_nsec()) != (after.len(), after.mtime(), after.mtime_nsec()) {
+        return Err(invalid("archive changed during copy"));
+    }
     Ok((total, h.finalize().to_hex().to_string()))
 }
-fn check(path: &Path, entry: &Entry) -> io::Result<()> {
+fn checked_copy(path: &Path, entry: &Entry) -> io::Result<(File, fs::Metadata)> {
     let mut f = regular(path)?;
-    if f.metadata()?.len() != entry.bytes || hash_copy(&mut f, io::sink())?.1 != entry.digest {
+    let meta = f.metadata()?;
+    if meta.len() != entry.bytes || hash_pinned(&mut f, io::sink(), &meta)?.1 != entry.digest {
         return Err(invalid("archive file differs from sealed bytes"));
+    }
+    Ok((f, meta))
+}
+
+fn check(path: &Path, entry: &Entry) -> io::Result<()> {
+    checked_copy(path, entry).map(|_| ())
+}
+
+fn still_pinned(path: &Path, before: &fs::Metadata) -> io::Result<()> {
+    let now = regular(path)?.metadata()?;
+    if (before.dev(), before.ino(), before.len(), before.mtime(), before.mtime_nsec())
+        != (now.dev(), now.ino(), now.len(), now.mtime(), now.mtime_nsec())
+    {
+        return Err(invalid("legacy archive changed before release"));
     }
     Ok(())
 }
 fn copy_to(source: &Path, dest: &Path, expected: Option<&Entry>) -> io::Result<(u64, String)> {
     let dir = dest.parent().ok_or_else(|| invalid("missing archive directory"))?;
+    use kaspa_utils::storage_budget::{StorageCategory, reserve_global, volume_free_bytes};
+    let mut input = regular(source)?;
+    let pinned = input.metadata()?;
+    if pinned.len() == 0 || expected.is_some_and(|e| e.bytes != pinned.len()) {
+        return Err(invalid("archive length differs from expected size"));
+    }
+    let verify = |mut existing: File, bytes: u64, digest: &str| -> io::Result<()> {
+        let saved = existing.metadata()?;
+        if (saved.dev(), saved.ino()) == (pinned.dev(), pinned.ino())
+            || saved.len() != bytes
+            || hash_pinned(&mut existing, io::sink(), &saved)?.1 != digest
+        {
+            return Err(invalid("conflicting or aliased archive destination"));
+        }
+        existing.sync_all()?;
+        still_pinned(dest, &saved)?;
+        still_pinned(source, &pinned)?;
+        File::open(dir)?.sync_all()
+    };
+    // A retry needs no space for another full-sized copy.
+    match regular(dest) {
+        Ok(existing) => {
+            let (bytes, digest) = hash_pinned(&mut input, io::sink(), &pinned)?;
+            if expected.is_some_and(|e| e.digest != digest) {
+                return Err(invalid("backup failed its pinned digest"));
+            }
+            verify(existing, bytes, &digest)?;
+            return Ok((bytes, digest));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    let charge = pinned.len().checked_add(8192).ok_or_else(|| invalid("archive allocation overflow"))?;
+    let mut reservation =
+        reserve_global(StorageCategory::PalwRetained, charge).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+    if let Some(r) = &reservation {
+        r.check_fresh_allocation(dir).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+    } else if volume_free_bytes(dir).is_none_or(|bytes| bytes < charge) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "archive destination space unavailable"));
+    }
     let mut tmp = NamedTempFile::new_in(dir)?;
-    let (bytes, digest) = hash_copy(&mut regular(source)?, tmp.as_file_mut())?;
+    let (bytes, digest) = hash_pinned(&mut input, tmp.as_file_mut(), &pinned)?;
     if expected.is_some_and(|e| e.bytes != bytes || e.digest != digest) {
         return Err(invalid("backup failed its pinned digest"));
     }
     tmp.as_file().sync_all()?;
+    still_pinned(source, &pinned)?;
     match tmp.persist_noclobber(dest) {
-        Ok(_) => File::open(dir)?.sync_all()?,
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            if hash_copy(&mut regular(dest)?, io::sink())? != (bytes, digest.clone()) {
-                return Err(invalid("conflicting archive destination"));
+        Ok(_) => {
+            if let Some(r) = &mut reservation {
+                r.handoff_retained(charge);
             }
+            File::open(dir)?.sync_all()?;
         }
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => verify(regular(dest)?, bytes, &digest)?,
         Err(e) => return Err(e.error),
     }
     Ok((bytes, digest))
@@ -254,12 +313,8 @@ impl Archive {
             if digest.len() != 128 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(invalid("invalid archive inventory digest"));
             }
-            match regular(&pin) {
-                Ok(mut file) => {
-                    if file.metadata()?.len() > 4096 || !hash_copy(&mut file, io::sink())?.1.eq_ignore_ascii_case(digest) {
-                        return Err(invalid("local inventory differs from supplied digest"));
-                    }
-                }
+            match inventory_bytes(&pin) {
+                Ok(_) => (),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     let raw = inventory_bytes(&self.inventory_at(&self.cold)?)?;
                     if !blake2b_simd::blake2b(&raw).to_hex().as_str().eq_ignore_ascii_case(digest) {
@@ -275,7 +330,11 @@ impl Archive {
                 Err(e) => return Err(e),
             }
         }
-        for e in &self.decode(&inventory_bytes(&pin)?)?.entries {
+        let raw = inventory_bytes(&pin)?;
+        if expected.is_some_and(|digest| !blake2b_simd::blake2b(&raw).to_hex().as_str().eq_ignore_ascii_case(digest)) {
+            return Err(invalid("local inventory differs from supplied digest"));
+        }
+        for e in &self.decode(&raw)?.entries {
             let cold = self.cold.join(&e.name);
             let hot = self.dir.join(&e.name);
             if let Some(duty) = &e.duty_journal {
@@ -299,7 +358,8 @@ impl Archive {
         Ok(())
     }
 
-    pub fn gc_legacy(&self) -> io::Result<()> {
+    pub fn gc_legacy(&self, mut release: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        release()?;
         let _guard = self.lock()?;
         let local = inventory_bytes(&self.inventory_at(&self.dir)?)?;
         let inv = self.decode(&local)?;
@@ -311,8 +371,20 @@ impl Archive {
         }
         for e in inv.entries {
             let path = self.dir.join(&e.name);
-            match check(&path, &e) {
-                Ok(()) => fs::remove_file(path)?,
+            match checked_copy(&path, &e) {
+                Ok((_hot, previous)) => {
+                    let cold = self.cold.join(&e.name);
+                    let (_backup, saved) = checked_copy(&cold, &e)?;
+                    release()?;
+                    if inventory_bytes(&self.inventory_at(&self.dir)?)? != local
+                        || inventory_bytes(&self.inventory_at(&self.cold)?)? != local
+                    {
+                        return Err(invalid("legacy inventory changed during release"));
+                    }
+                    still_pinned(&path, &previous)?;
+                    still_pinned(&cold, &saved)?;
+                    fs::remove_file(path)?;
+                }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err),
             }
@@ -325,25 +397,35 @@ impl Archive {
     /// Read the already selected/finalized native view in the holder process.
     /// A negative or absent release never creates a local deletion journal.
     pub fn collect_native(&self, consensus: &dyn ConsensusApi) -> io::Result<GcReceipt> {
-        let (_, json) = consensus
-            .palw_court_state_v1(PalwCourtTargetV1::ArchiveRelease { claim: self.claim })?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "native Court release view unavailable"))?;
-        let json = json.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "native Court release not selected"))?;
-        self.collect_json(&json)
+        self.collect_native_for(consensus, None)
     }
 
-    /// The CLI receives the same view from the explicitly selected operator node.
-    pub fn collect_json(&self, json: &str) -> io::Result<GcReceipt> {
-        let value: serde_json::Value = serde_json::from_str(json)?;
-        if value.get("release").and_then(serde_json::Value::as_bool) != Some(true) {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "native finalized Court release pending"));
+    pub fn collect_native_for(&self, consensus: &dyn ConsensusApi, expected: Option<Hash64>) -> io::Result<GcReceipt> {
+        self.collect_with_release(expected, || {
+            let (_, json) = consensus
+                .palw_court_state_v1(PalwCourtTargetV1::ArchiveRelease { claim: self.claim })?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "native Court release view unavailable"))?;
+            let json = json.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "native Court release not selected"))?;
+            let value: serde_json::Value = serde_json::from_str(&json)?;
+            if value.get("release").and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "native finalized Court release pending"));
+            }
+            Ok(serde_json::from_value(value)?)
+        })
+    }
+
+    /// Callers supply the live node read, never a stored response. A
+    /// selected/finalized head can advance while a large file is verified.
+    pub fn collect_with_release(
+        &self,
+        expected: Option<Hash64>,
+        mut read: impl FnMut() -> io::Result<ReleaseProof>,
+    ) -> io::Result<GcReceipt> {
+        let proof = read()?;
+        if expected.is_some_and(|id| proof.release_id != id) {
+            return Err(invalid("managed archive release changed before collection"));
         }
-        let proof: ReleaseProof = serde_json::from_value(value)?;
-        self.collect_verified(proof)
-    }
-
-    pub fn collect_verified(&self, proof: ReleaseProof) -> io::Result<GcReceipt> {
-        managed_gc::run(self, proof)
+        managed_gc::run_checked(self, proof, read)
     }
 }
 
@@ -373,6 +455,28 @@ mod tests {
     }
 
     #[test]
+    fn existing_backup_is_rechecked_and_reused_without_replacing_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, b"payload").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        assert!(copy_to(&a, &b, None).is_err());
+        fs::remove_file(&b).unwrap();
+        let content = copy_to(&a, &b, None).unwrap();
+        let ino = b.metadata().unwrap().ino();
+        assert_eq!(copy_to(&a, &b, None).unwrap(), content);
+        assert_eq!(b.metadata().unwrap().ino(), ino);
+        fs::write(&b, b"changed").unwrap();
+        assert!(copy_to(&a, &b, None).is_err());
+        let pinned = a.metadata().unwrap();
+        fs::write(&a, b"payload+").unwrap();
+        let mut out = Vec::new();
+        assert!(hash_pinned(&mut regular(&a).unwrap(), &mut out, &pinned).is_err());
+        assert_eq!(out, b"payload");
+    }
+
+    #[test]
     fn conflicting_backup_retains_source_and_restore_rebinds_the_panel_alias() {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let claim = Hash64::from_bytes([1; 64]);
@@ -389,14 +493,27 @@ mod tests {
         let cold_pin = a.inventory_at(&a.cold).unwrap();
         let original_pin = fs::read(&cold_pin).unwrap();
         fs::write(&cold_pin, b"different inventory").unwrap();
-        assert!(a.gc_legacy().is_err());
+        assert!(a.gc_legacy(|| Ok(())).is_err());
         assert!(a.dir.join(&tiles).exists());
         fs::write(&cold_pin, original_pin).unwrap();
         fs::write(a.cold.join(&panel), b"other").unwrap();
-        assert!(a.gc_legacy().is_err());
+        assert!(a.gc_legacy(|| Ok(())).is_err());
         assert!(a.dir.join(&tiles).exists());
         fs::write(a.cold.join(&panel), b"panel").unwrap();
-        a.gc_legacy().unwrap();
+        let mut reads = 0;
+        assert!(
+            a.gc_legacy(|| {
+                reads += 1;
+                if reads > 1 {
+                    return Err(invalid("release revoked"));
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(reads, 2);
+        assert!(a.dir.join(&tiles).exists());
+        a.gc_legacy(|| Ok(())).unwrap();
         assert!(!a.dir.join(&tiles).exists() && a.dir.join(&duty).exists());
         fs::remove_file(&a.pin).unwrap();
         fs::remove_file(a.dir.join(&duty)).unwrap();

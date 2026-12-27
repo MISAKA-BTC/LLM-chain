@@ -5,16 +5,15 @@
 use super::*;
 use crate::{node::Ctx, paid_submission, wallet};
 use kaspa_consensus_core::{
-    mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
     palw_native_carriage_v22::NativeCarriageMassParamsV22,
     palw_state_v2::{PalwChainStateV2, exec_carrier::tx_budget::permit_id},
     palw_unified_carrier_and_eligibility_v1::{
         ExecCreditLifecycleStateV1 as Stage, UAI1_CARRIER_SLOT_MS_V1,
-        schedule::{SchedulePlanBody, allocation::tx_policy},
+        schedule::{SchedulePlan, allocation::tx_policy},
     },
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
-use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use misaka_palw_remote::tb1_exposure::resident_authority::legacy::CommonFeePlanV1;
 use std::{collections::BTreeSet, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, time::Duration};
 
@@ -135,63 +134,27 @@ fn stage(path: &Path, packet: &[u8]) -> CliResult {
 }
 
 type Round = (u64, u64);
-fn approved(
-    state: &PalwChainStateV2,
-    policy: &SchedulePolicy,
-    assignment: Hash64,
-    targets: &[Target],
-    mass: &NativeCarriageMassParamsV22,
-) -> Result<BTreeMap<Round, SchedulePlanBody>, CliError> {
-    let anchor = policy.plan_anchor;
-    let selected = state.last_point().ok_or_else(|| error("missing selected point"))?;
-    let blue = state
-        .schedule_plan_blue_at(selected.block, anchor)
-        .map_err(error)?
-        .ok_or_else(|| error("missing selected SCHEDULE anchor"))?;
-    let projection = state.retained_schedule_plans(anchor).map_err(error)?.ok_or_else(|| error("missing funded plan projection"))?;
-    if projection.rows.len() > policy.max_plan_entries as usize {
-        return Err(error("SCHEDULE plan count exceeds profile"));
-    }
-    let mut plans = BTreeMap::new();
-    let mut approvals = BTreeMap::<Round, u8>::new();
-    for (_, _, _, packet) in projection.rows {
-        let mut raw = packet.strip_prefix(b"TB1SPL01").ok_or_else(|| error("invalid SCHEDULE plan tag"))?;
-        let body = <SchedulePlanBody as borsh::BorshDeserialize>::deserialize(&mut raw).map_err(error)?;
-        if raw.len() != 8 * MLDSA87_SIGNATURE_LEN {
-            return Err(error("invalid SCHEDULE plan signature length"));
-        }
-        let round = (body.generation, body.round);
-        if let Some(other) = plans.insert(round, body.clone())
-            && other != body
+
+fn expired(plan: &SchedulePlan, daa: u64, blue: u64) -> bool {
+    daa >= plan.evidence_until_exclusive_daa() || plan.timing().release_from.saturating_sub(blue) < 7
+}
+
+impl Target {
+    // A recovered packet and a chain freeze must identify exactly the
+    // same requested opening, even if the user omitted the credit root.
+    fn check_opening(&self, opening: &ReserveOpening, intent: Hash64) -> CliResult {
+        let mut expected = self.freeze.clone();
+        expected.credit_set = opening.freeze.credit_set;
+        if expected != opening.freeze
+            || self.asserted.is_some_and(|root| root != opening.freeze.credit_set)
+            || opening.credits.len() != self.count
+            || opening.credits.iter().any(|(_, p)| *p != ExecPurpose::Transactions)
+            || opening.commitment().map_err(error)? != intent
         {
-            return Err(error("conflicting SCHEDULE plan bodies"));
+            return Err(error("reservation does not match this approved SCHEDULE round"));
         }
-        if !targets.iter().any(|t| (t.freeze.generation, t.freeze.round) == round) {
-            continue;
-        }
-        if body.assignment != assignment || state.tb1_cohort_authority(assignment).map_err(error)? != Some(body.cohort_authority) {
-            return Err(error("SCHEDULE plan has a different seat authority"));
-        }
-        body.check_candidate(policy, blue, mass).map_err(error)?;
-        for (seat, pair) in raw.chunks_exact(2 * MLDSA87_SIGNATURE_LEN).enumerate() {
-            let key =
-                state.tb1_common_duty_keys(assignment, seat as u8).map_err(error)?.ok_or_else(|| error("missing SCHEDULE seat"))?;
-            let (vote, channel) = pair.split_at(MLDSA87_SIGNATURE_LEN);
-            if key.network == body.network
-                && body.verify_enrollment(seat as u8, &MLDSA87VerificationKey::new(key.signing_key), vote, channel).is_ok()
-            {
-                *approvals.entry(round).or_default() |= 1 << seat;
-            }
-        }
+        Ok(())
     }
-    for t in targets {
-        let f = &t.freeze;
-        let round = (f.generation, f.round);
-        if approvals.get(&round) != Some(&15) || plans.get(&round).is_none_or(|b| b.network != f.network || b.roster != f.roster) {
-            return Err(error("reservation lacks the four selected SCHEDULE enrollments"));
-        }
-    }
-    Ok(plans)
 }
 
 /// One budget per window. Iterate earliest expiry first. Only the exact
@@ -227,6 +190,36 @@ fn select(
     Ok(None)
 }
 
+#[derive(Default)]
+struct Prepared {
+    packets: Vec<(String, Vec<u8>)>,
+    waiting: usize,
+    expired: Vec<Round>,
+    frozen: usize,
+    recovered: usize,
+    rechecking: Vec<Round>,
+}
+
+// A previously staged file is immutable. Keep its slots and credits
+// fenced even while the selected prefix temporarily cannot honor it.
+fn recover(
+    opening: &ReserveOpening,
+    policy: &SchedulePolicy,
+    occupied: &mut BTreeSet<u64>,
+    pending: &mut BTreeSet<Hash64>,
+    eligible: impl FnOnce() -> bool,
+) -> bool {
+    let f = &opening.freeze;
+    let slots = (f.first_slot..f.end_slot_exclusive).filter(|&s| policy.exec_slot(s));
+    let required = opening.credits.len();
+    let ready = slots.clone().filter(|s| !occupied.contains(s)).take(required).count() == required
+        && opening.credits.iter().all(|(id, _)| !pending.contains(id))
+        && eligible();
+    pending.extend(opening.credits.iter().map(|(id, _)| *id));
+    occupied.extend(slots);
+    ready
+}
+
 fn prepare(
     state: &PalwChainStateV2,
     node: &wallet::NodeView,
@@ -234,10 +227,18 @@ fn prepare(
     assignment: Hash64,
     targets: &[Target],
     output: &Path,
-) -> Result<(Vec<(String, Vec<u8>)>, usize), CliError> {
+) -> Result<Prepared, CliError> {
     let point = state.last_point().ok_or_else(|| error("missing selected SCHEDULE point"))?;
-    let Some(contract) = state.gc2_minimal_contract().map_err(error)? else { return Ok((vec![], targets.len())) };
-    if contract.schedule != *policy || node.params.palw_tx_profile_at(point.daa_score).is_none() {
+    let Some(contract) = state.gc2_minimal_contract().map_err(error)? else { return Ok(Prepared { waiting: targets.len(), ..Default::default() }) };
+    let profile = node.params.isolated_gc2_profile_at(point.daa_score).ok_or_else(|| error("missing selected GC2 profile"))?;
+    state.check_gc2_protocol_profile(Some(profile)).map_err(error)?;
+    if state.gc2_consensus_fault_receipt(profile.id()).map_err(error)?.is_some() {
+        return Err(error("GC2 SafetyFault prevents automatic EXEC_TX reservations"));
+    }
+    if contract.schedule != *policy
+        || node.params.palw_active_exec_schedule_at(point.daa_score).as_ref() != Some(policy)
+        || node.params.palw_tx_profile_at(point.daa_score).is_none_or(|tx| !tx.matches_schedule(policy))
+    {
         return Err(error("selected EXEC_TX profile differs from the reservation policy"));
     }
     let clock = state.selected_rate_clock_ms().map_err(error)?.ok_or_else(|| error("missing authenticated carrier clock"))?;
@@ -246,17 +247,90 @@ fn prepare(
         if targets.iter().all(|t| slot >= t.freeze.first_slot) {
             return Err(error("SCHEDULE anchor absent through final window"));
         }
-        return Ok((vec![], targets.len()));
+        return Ok(Prepared { waiting: targets.len(), ..Default::default() });
     }
-    let plans = approved(state, policy, assignment, targets, &NativeCarriageMassParamsV22::from_consensus_params(&node.params))?;
+    let earliest = slot.saturating_add(policy.publication_lead_slots);
+    let plans = SchedulePlan::read_retained(
+        state, policy, NativeCarriageMassParamsV22::from_consensus_params(&node.params),
+    ).map_err(error)?;
+    let plans: BTreeMap<Round, _> = plans.into_iter().map(|plan| {
+        let r = plan.round();
+        ((r.generation, r.round), plan)
+    }).collect();
     let mut occupied = BTreeSet::new();
     let mut pending = BTreeSet::new();
-    for &(generation, round) in plans.keys() {
-        if let Some((at, freeze)) = state.schedule_evidence_freeze(generation, round).map_err(error)? {
+    let mut frozen = BTreeSet::new();
+    let requested: BTreeMap<Round, _> = targets.iter().map(|t| ((t.freeze.generation, t.freeze.round), t)).collect();
+    for (&round, plan) in &plans {
+        if let Some((at, freeze)) = state.schedule_evidence_freeze(round.0, round.1).map_err(error)? {
             let inventory =
                 state.frozen_exec_inventory(&freeze, at).map_err(error)?.ok_or_else(|| error("missing SCHEDULE inventory"))?;
+            if let Some(target) = requested.get(&round) {
+                if plan.assignment() != assignment {
+                    return Err(error("frozen SCHEDULE round belongs to another assignment"));
+                }
+                let old = ReserveOpening { freeze, credits: inventory.credits.into_iter().collect() };
+                target.check_opening(&old, plan.reservation_intent())?;
+                frozen.insert(round);
+            }
             occupied.extend(inventory.eligible_slots);
         }
+    }
+    let reservable = |opening: &ReserveOpening| {
+        opening.reservation_unused_on(state)
+            && state.can_reserve_schedule(opening, policy, point.daa_score, node.params.palw_current_protocol_cut())
+    };
+    let mut result = Prepared { frozen: frozen.len(), ..Default::default() };
+    let mut candidates = Vec::new();
+    let max = policy.flow_cap.wire_bytes.min(node.params.max_block_mass as u64);
+    // Recover every still-live handoff before allocating a single new slot.
+    // On restart an earlier window may no longer see the same free permits
+    // that were visible when a later packet was placed in the holder inbox.
+    for target in targets {
+        let f = &target.freeze;
+        let round = (f.generation, f.round);
+        if frozen.contains(&round) {
+            // Frozen inventory was checked above. Do not require retired
+            // seats or new fee authority for a historical reservation.
+            continue;
+        }
+        // Never infer that a fee input was released or rewrite an old
+        // packet. This only excludes a missed *local* handoff from the
+        // prospective calendar. Native freezes above remain authoritative.
+        if f.first_slot <= earliest {
+            result.expired.push(round);
+            continue;
+        }
+        let plan = plans.get(&round).ok_or_else(|| error("missing selected SCHEDULE plan"))?;
+        if expired(plan, point.daa_score, point.blue_score) {
+            result.expired.push(round);
+            continue;
+        }
+        if plan.assignment() != assignment || plan.round().network != f.network || plan.round().roster != f.roster {
+            return Err(error("SCHEDULE plan has a different seat authority"));
+        }
+        // Same four-seat enrollment, channel independence, duty term
+        // and partition checks as the native reader. Live anchor and UTXO
+        // checks remain with the holder before it can authorize a fee.
+        plan.roster_keys(state).map_err(error)?;
+        let intent = plan.reservation_intent();
+        let name = format!("reservation-{intent}.packet");
+        check_fees(output, assignment, node.params.genesis.hash, &name)?;
+        if let Some(raw) = read_bounded(&output.join(&name), usize::try_from(max).map_err(error)?)? {
+            let old = ReserveOpening::decode(&raw, policy).map_err(error)?;
+            target.check_opening(&old, intent)?;
+            if recover(&old, policy, &mut occupied, &mut pending, || reservable(&old)) {
+                result.recovered += 1;
+            } else {
+                result.waiting += 1;
+                result.rechecking.push(round);
+            }
+            continue;
+        }
+        candidates.push((target, intent, name));
+    }
+    if candidates.is_empty() {
+        return Ok(result);
     }
     let mut budgets = Vec::new();
     for claim in state.exec_tx_budget_claims().map_err(error)? {
@@ -266,57 +340,25 @@ fn prepare(
         }
     }
     budgets.sort_unstable();
-    let mut packets = Vec::new();
-    let mut waiting = 0;
-    for target in targets {
+    for (target, intent, name) in candidates {
         let f = &target.freeze;
-        let plan = &plans[&(f.generation, f.round)];
-        if let Some((_, frozen)) = state.schedule_evidence_freeze(f.generation, f.round).map_err(error)? {
-            let mut expected = f.clone();
-            expected.credit_set = frozen.credit_set;
-            if frozen != expected || target.asserted.is_some_and(|r| r != frozen.credit_set) {
-                return Err(error("round already frozen with different terms"));
-            }
-            continue;
-        }
-        let name = format!("reservation-{}.packet", plan.reservation_intent);
-        check_fees(output, assignment, node.params.genesis.hash, &name)?;
-        let max = policy.flow_cap.wire_bytes.min(node.params.max_block_mass as u64);
-        if let Some(raw) = read_bounded(&output.join(&name), usize::try_from(max).map_err(error)?)? {
-            let old = ReserveOpening::decode(&raw, policy).map_err(error)?;
-            let mut expected = f.clone();
-            expected.credit_set = old.freeze.credit_set;
-            if old.commitment().map_err(error)? != plan.reservation_intent
-                || old.freeze != expected
-                || target.asserted.is_some_and(|r| r != old.freeze.credit_set)
-                || old.credits.len() != target.count
-                || old.credits.iter().any(|(_, p)| *p != ExecPurpose::Transactions)
-            {
-                return Err(error("existing packet does not match this approved SCHEDULE round"));
-            }
-            pending.extend(old.credits.into_iter().map(|(id, _)| id));
-            occupied.extend((f.first_slot..f.end_slot_exclusive).filter(|&s| policy.exec_slot(s)));
-            continue;
-        }
-        if point.daa_score >= plan.evidence_until_exclusive_daa
-            || plan.cuts[5].saturating_sub(point.blue_score) < 7
-            || slot.saturating_add(policy.publication_lead_slots) >= f.first_slot
-        {
-            return Err(error(format!("SCHEDULE round {} missed its original publication window", f.round)));
-        }
         let slots: Vec<_> = (f.first_slot..f.end_slot_exclusive).filter(|s| policy.exec_slot(*s) && !occupied.contains(s)).collect();
         if slots.len() < target.count {
-            return Err(error("insufficient residual SCHEDULE slots"));
+            // A preceding pending packet may expire, or a reorg may
+            // change this branch's frozen inventory. Keep this target
+            // pending only until its own original publication cut.
+            result.waiting += 1;
+            continue;
         }
-        let Some(opening) = select(target, plan.reservation_intent, policy, &budgets, |id| {
+        let Some(opening) = select(target, intent, policy, &budgets, |id| {
             !pending.contains(&id) && state.exec_credit_state(id, point.daa_score) == Some(Stage::Active)
         })?
         else {
-            waiting += 1;
+            result.waiting += 1;
             continue;
         };
-        if !state.can_reserve_schedule(&opening, policy, point.daa_score, node.params.palw_current_protocol_cut()) {
-            waiting += 1;
+        if !reservable(&opening) {
+            result.waiting += 1;
             continue;
         }
         let packet = opening.payload().map_err(error)?;
@@ -325,9 +367,13 @@ fn prepare(
         }
         pending.extend(opening.credits.into_iter().map(|(id, _)| id));
         occupied.extend(slots);
-        packets.push((name, packet));
+        result.packets.push((name, packet));
     }
-    Ok((packets, waiting))
+    Ok(result)
+}
+
+async fn selected_tip(node: &wallet::NodeView) -> Result<Hash64, CliError> {
+    Ok(read_with_transport_retry(|| node.client.get_block_dag_info()).await.map_err(error)?.sink)
 }
 
 pub(super) async fn run(
@@ -344,33 +390,53 @@ pub(super) async fn run(
         return Err(error("automatic output must be the holder's existing approved-ASSIGNMENT directory"));
     }
     let node = wallet::connect(ctx).await?;
-    if !node.params.is_paid_devnet() || node.params.palw_winner_schedule_policy() != Some(policy) {
-        return Err(error("automatic EXEC_TX selection requires the matching isolated paid profile"));
+    if ctx.palw_drill_genesis_salt.is_some()
+        || node.params.palw_winner_schedule_policy() != Some(policy)
+        || node.params.palw_tx_profile_at(policy.activation_daa).is_none_or(|tx| !tx.matches_schedule(&policy))
+    {
+        return Err(error("automatic EXEC_TX selection requires the adopted schedule and matching transaction profile"));
     }
     paid_submission::check_paid_profile(&node).await?;
     let mut previous = None;
     loop {
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = selected_tip(&node).await?;
         if previous != Some(tip) {
-            let (view, _) = paid_submission::selected_carriage(&node, tip).await?;
-            let (packets, waiting) = prepare(&view.state, &node, &policy, assignment, &targets, &output)?;
-            if node.client.get_block_dag_info().await.map_err(error)?.sink == tip {
+            let observed = paid_submission::selected_carriage(&node, tip).await.and_then(|(view, _)| {
+                let prepared = prepare(&view.state, &node, &policy, assignment, &targets, &output)?;
+                Ok((view.parent, prepared))
+            });
+            // If the pinned view disappeared during acquisition, discard
+            // its result entirely. A failure on a stable view is fatal.
+            if selected_tip(&node).await? == tip {
+                let (parent, Prepared { packets, waiting, expired, frozen, recovered, rechecking }) = observed?;
+                let staged = packets.len();
                 for (name, packet) in packets {
                     stage(&output.join(&name), &packet)?;
                     println!(
                         "{}",
-                        serde_json::json!({"status":"staged","selectedParent":view.parent,"packet":name,
+                        serde_json::json!({"status":"staged","selectedParent":parent,"packet":name,
                         "assignment":assignment,"payloadBytes":packet.len(),"signatures":0})
                     );
                 }
+                if !rechecking.is_empty() {
+                    println!("{}", serde_json::json!({"status":"handoffWaiting","selectedParent":parent,
+                        "waiting":waiting,"recheckingRounds":rechecking,"frozen":frozen,
+                        "staged":staged,"recovered":recovered,"signatures":0}));
+                }
                 if waiting == 0 {
+                    let status = if expired.is_empty() { "handoffComplete" }
+                        else if expired.len() == targets.len() { "handoffExpired" } else { "handoffPartial" };
                     println!(
                         "{}",
-                        serde_json::json!({"status":"handoffComplete","windows":targets.len(),"selectedParent":view.parent})
+                        serde_json::json!({"status":status,"windows":targets.len(),"selectedParent":parent,
+                            "expiredRounds":expired,"handedOffOrFrozen":staged+recovered+frozen,
+                            "staged":staged,"recovered":recovered,"frozen":frozen,"signatures":0})
                     );
                     return Ok(());
                 }
                 previous = Some(tip);
+            } else {
+                previous = None;
             }
         }
         tokio::time::sleep(Duration::from_millis(UAI1_CARRIER_SLOT_MS_V1)).await;
@@ -386,8 +452,7 @@ mod tests {
         palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, allocation::tx_policy_id, meter::CarrierMeter},
     };
 
-    #[test]
-    fn automatic_tx_selection_skips_spent_indices_and_cannot_replace_the_approved_set() {
+    fn window() -> (SchedulePolicy, Target, ReserveOpening) {
         let h = Hash64::from_u64_word;
         let row = Cad1FlowVectorV1::from_array([1; 10]);
         let allocation = tx_policy_id(100, true).unwrap();
@@ -430,7 +495,61 @@ mod tests {
         let id = |index| permit_id(budget, index, allocation).unwrap();
         let expected =
             ReserveOpening::new(freeze.clone(), [0, 2, 3].map(|i| (id(i), ExecPurpose::Transactions)).into_iter().collect());
-        let target = Target { freeze, count: 3, asserted: None };
+        (policy, Target { freeze, count: 3, asserted: None }, expected)
+    }
+
+    #[test]
+    fn recovery_checks_frozen_count_intent_purpose_and_optional_root() {
+        let (_, mut target, expected) = window();
+        let intent = expected.commitment().unwrap();
+        target.check_opening(&expected, intent).unwrap();
+        assert!(target.check_opening(&expected, Hash64::default()).is_err());
+        target.count += 1;
+        assert!(target.check_opening(&expected, intent).is_err());
+        target.count -= 1;
+        target.asserted = Some(Hash64::default());
+        assert!(target.check_opening(&expected, intent).is_err());
+        target.asserted = None;
+        let slice = ReserveOpening::new(target.freeze.clone(), expected.credits.iter()
+            .map(|&(id, _)| (id, ExecPurpose::Slice)).collect());
+        assert!(target.check_opening(&slice, slice.commitment().unwrap()).is_err());
+    }
+
+    #[test]
+    fn stale_file_fences_its_original_children_without_blocking_unrelated_windows() {
+        let (policy, _, opening) = window();
+        let mut occupied = BTreeSet::new();
+        let mut pending = BTreeSet::new();
+        assert!(!recover(&opening, &policy, &mut occupied, &mut pending, || false));
+        assert_eq!(occupied, BTreeSet::from([200, 202, 204, 206, 208, 210]));
+        assert_eq!(pending.len(), 3);
+
+        let mut next = opening.freeze.clone();
+        next.round += 1;
+        next.first_slot += 12;
+        next.end_slot_exclusive += 12;
+        let conflict = ReserveOpening::new(next.clone(), opening.credits.iter().copied().collect());
+        let mut independent = occupied.clone();
+        let mut credits = pending.clone();
+        assert!(!recover(&conflict, &policy, &mut independent, &mut credits, || panic!("duplicate credit")));
+        let budget = Hash64::from_bytes([0xff; 64]);
+        let fresh = ReserveOpening::new(next, [4, 5, 6].map(|index|
+            (permit_id(budget, index, policy.allocation_policy).unwrap(), ExecPurpose::Transactions)).into_iter().collect());
+        assert!(recover(&fresh, &policy, &mut occupied, &mut pending, || true));
+        assert_eq!(pending.len(), 6);
+        // A different selected view can either remove four of six slots
+        // or restore the entire original range without changing the file.
+        let mut partial = BTreeSet::from([200, 202, 204, 206]);
+        assert!(!recover(&opening, &policy, &mut partial, &mut BTreeSet::new(), || panic!("insufficient slots")));
+        assert!(recover(&opening, &policy, &mut BTreeSet::new(), &mut BTreeSet::new(), || true));
+    }
+
+    #[test]
+    fn automatic_tx_selection_skips_spent_indices_and_cannot_replace_the_approved_set() {
+        let (policy, target, expected) = window();
+        let h = Hash64::from_u64_word;
+        let budget = Hash64::from_bytes([0xff; 64]);
+        let id = |index| permit_id(budget, index, policy.allocation_policy).unwrap();
         let intent = expected.commitment().unwrap();
         let sources = [(10, budget, 100)];
         assert_eq!(select(&target, intent, &policy, &sources, |p| p != id(1)).unwrap(), Some(expected));

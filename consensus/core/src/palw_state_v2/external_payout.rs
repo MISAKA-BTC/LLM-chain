@@ -1,5 +1,6 @@
-//! Isolated V2. A primary record changes exactly once. Its three indexes
+//! External payout V2. A primary record changes exactly once. Its three indexes
 //! survive payment, so neither a nonce nor a source can be recycled.
+use super::{external_settlement::selected, restore_scratch::Scratch};
 use super::qf1_terminal_court::TABLE;
 use super::*;
 use crate::market_external_v2::{LockRow, PAY_TAG, Payment, Payout, PayoutPolicy, Prefix, Request};
@@ -87,8 +88,12 @@ fn valid(p: &PayoutPolicy, row: &LockRow) -> bool {
         && ![row.source_tx, row.fee_tx, row.block, row.intent_tx].contains(&Hash64::default())
         && ![row.source_tx, row.fee_tx].contains(&row.intent_tx)
         && row.paid.is_none_or(|m| {
-            m.daa >= row.daa
+            // The protected state used by the UTXO reader is strictly later
+            // than both inputs. DAA may stay equal from that state to payment.
+            m.daa > row.daa
+                && m.prefix.block != row.block
                 && m.block != row.block
+                && m.prefix.block != m.block
                 && ![m.tx, m.block, m.fee_tx, m.prefix.block, m.prefix.root].contains(&Hash64::default())
                 && ![row.intent_tx, row.source_tx, row.fee_tx, m.fee_tx].contains(&m.tx)
                 && ![source, fee, Point::new(row.intent_tx, 0)].contains(&Point::new(m.fee_tx, m.fee_index))
@@ -179,7 +184,7 @@ impl AcceptedPayout {
                 return Err(InvalidData.into());
             }
             let mut row = protected.external_payout_lock(pay.request)?.ok_or(InvalidData)?;
-            if latest.external_payout_lock(pay.request)? != Some(row) {
+            if row.daa >= prefix.daa_score || row.block == prefix.block || latest.external_payout_lock(pay.request)? != Some(row) {
                 return Err(InvalidData.into());
             }
             policy.open_payout(tx, &row)?;
@@ -245,11 +250,21 @@ pub(super) fn fold(
 ) -> Result<(), PalwStateV2Error> {
     let Some(first) = batch.first() else { return Ok(()) };
     let p = first.policy;
-    let bad = PalwStateV2Error::DeltaMismatch("invalid isolated payout");
+    let bad = PalwStateV2Error::DeltaMismatch("invalid protected market payout");
     let profile = builder.extras.gc2_protocol_profile.ok_or(bad.clone())?;
-    let activation = profile.minimal_activation_at(ctx.daa_score).ok_or(bad.clone())?;
-    if profile.public_activation_id().is_some()
-        || activation.network != p.network
+    let activation = profile.market_payment_contract_at(ctx.daa_score).ok_or(bad.clone())?;
+    if let super::gc2_protocol_profile::MinimalContract::Public(minimal) = activation {
+        let stage = builder.state.gc2_public_court().map_err(|_| bad.clone())?.ok_or(bad.clone())?;
+        if stage.market.and_then(|m| m.tx.external_payout) != Some(p)
+            || builder.state.gc2_public_activation().map_err(|_| bad.clone())? != profile.public_activation()
+            || builder.state.gc2_minimal_contract().map_err(|_| bad.clone())? != Some(activation)
+            || stage.schedule != minimal.schedule || stage.profile != minimal.profile
+            || builder.extras.exec_schedule_policy.as_ref() != Some(&stage.schedule)
+        {
+            return Err(bad);
+        }
+    }
+    if activation.network != p.network
         || activation.genesis != p.genesis
         || activation.schedule.purpose_domain != p.profile_id()
         || builder.state.gc2_consensus_fault_receipt(profile.id()).map_err(|_| bad.clone())?.is_some()
@@ -304,15 +319,110 @@ pub(super) fn fold(
     builder.write_kernel_row_encoded_v1(TABLE, TOTAL, Some(&(p, t)))
 }
 
+// Reconstruct known output roles from the retained carriers. Every lock's
+// output 0 belongs exclusively to its own payment, whose output 0 in turn
+// belongs to the destination. Only change at index 1 can fund another
+// operation, and the owner and escrow keys are distinct by construction.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Use {
+    Carrier { escrow_change: bool },
+    Spend { index: u32, escrow: bool },
+}
+
+struct PayoutUses(Scratch<(Hash64, Use, u64)>);
+
+impl PayoutUses {
+    fn new(count: usize) -> io::Result<Self> {
+        Ok(Self(Scratch::new(count.checked_mul(5).ok_or(InvalidData)?)?))
+    }
+
+    fn record(&mut self, row: &LockRow) -> io::Result<()> {
+        self.0.push((row.intent_tx, Use::Carrier { escrow_change: false }, row.daa))?;
+        self.0.push((row.source_tx, Use::Spend { index: row.source_index, escrow: false }, row.daa))?;
+        self.0.push((row.fee_tx, Use::Spend { index: row.fee_index, escrow: false }, row.daa))?;
+        if let Some(m) = row.paid {
+            self.0.push((m.tx, Use::Carrier { escrow_change: true }, m.daa))?;
+            self.0.push((m.fee_tx, Use::Spend { index: m.fee_index, escrow: true }, m.daa))?;
+        }
+        Ok(())
+    }
+
+    fn validate(&mut self) -> io::Result<()> {
+        let mut previous = None;
+        let mut change = None;
+        let mut last_index = None;
+        for &(tx, usage, daa) in self.0.sorted() {
+            if previous != Some(tx) {
+                previous = Some(tx);
+                change = None;
+                last_index = None;
+            }
+            match usage {
+                Use::Carrier { escrow_change } => {
+                    if change.replace((escrow_change, daa)).is_some() { return Err(InvalidData.into()); }
+                }
+                Use::Spend { index, escrow } => {
+                    if last_index.replace(index) == Some(index)
+                        || change.is_some_and(|(owner, origin)| index != 1 || owner != escrow || origin >= daa)
+                    {
+                        return Err(InvalidData.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PalwChainStateV2 {
+    /// Cold-start / import only. Read the retained rows in primary-key order.
+    /// The caller discards all observations if any row or the final totals fail.
+    pub fn visit_external_payouts_v2(&self, mut visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        walk(route, |policy, row| {
+            at_tip(self.last_point(), row)?;
+            visit(policy, row)
+        })
+    }
+}
+
+fn at_tip(tip: Option<&PalwBlockContextV2>, row: &LockRow) -> io::Result<()> {
+    selected(tip, row.block, row.daa)?;
+    if let Some(m) = row.paid {
+        selected(tip, m.block, m.daa)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_selected_snapshot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    tip: Option<&PalwBlockContextV2>,
+) -> io::Result<()> {
+    walk(route, |_, row| at_tip(tip, row))
+}
+
 pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<()> {
+    walk(route, |_, _| Ok(()))
+}
+
+fn walk(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    mut visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>,
+) -> io::Result<()> {
     let mut rows = route.aux.range((TABLE, ROOT.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(ROOT)).peekable();
     if rows.peek().is_none() {
         return Ok(());
     }
     let (p, expected) = decode(route.aux.get(&(TABLE, TOTAL.to_vec())).ok_or(InvalidData)?)?;
+    if p.network.as_bytes() != route.header.policy.network_domain || 1 + 4 * u64::from(expected.rows) > route.aux.len() as u64 {
+        return Err(InvalidData.into());
+    }
     let mut t = Totals::default();
     let mut count = 0u64;
-    let mut inputs = std::collections::HashSet::new();
+    if rows.clone().filter(|((_, k), _)| k.starts_with(ROW)).take(expected.rows as usize).count() != expected.rows as usize {
+        return Err(InvalidData.into());
+    }
+    let mut uses = PayoutUses::new(expected.rows as usize)?;
     for ((_, key), bytes) in rows {
         count += 1;
         if count > 1 + 4 * u64::from(expected.rows) {
@@ -329,32 +439,23 @@ pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRout
         {
             return Err(InvalidData.into());
         }
-        for point in [
-            Some(Point::new(row.source_tx, row.source_index)),
-            Some(Point::new(row.fee_tx, row.fee_index)),
-            row.paid.map(|m| Point::new(m.fee_tx, m.fee_index)),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !inputs.insert(point) || (point.index == 0 && route.aux.contains_key(&(TABLE, escrow(point.transaction_id)))) {
-                return Err(InvalidData.into());
-            }
-        }
+        uses.record(&row)?;
+        visit(&p, &row)?;
         t.apply(&LockRow { paid: None, ..row })?;
         if row.paid.is_some() {
             t.apply(&row)?;
         }
     }
+    uses.validate()?;
     if t != expected || count != 1 + 4 * u64::from(t.rows) {
         return Err(InvalidData.into());
     }
     Ok(())
 }
-pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
-    validate_delta(delta).map_err(|_| PalwStateV2Error::DeltaMismatch("isolated payout replay"))
+pub(super) fn check_delta(delta: &PalwStateDeltaV2, network: Option<Hash64>) -> Result<(), PalwStateV2Error> {
+    validate_delta(delta, network).map_err(|error| super::external_settlement::local_or_invalid(error, PalwStateV2Error::DeltaMismatch("market payout replay")))
 }
-fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
+fn validate_delta(delta: &PalwStateDeltaV2, network: Option<Hash64>) -> io::Result<()> {
     let mut changes = std::collections::BTreeMap::new();
     let mut ordered = Vec::new();
     for entry in &delta.entries {
@@ -375,9 +476,10 @@ fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
     let (prior, bytes) = changes.remove(TOTAL).ok_or(InvalidData)?;
     let (p, expected) = decode(bytes)?;
     let (prev, mut t) = prior.map(decode).transpose()?.unwrap_or((p, Totals::default()));
-    if p != prev || ordered.is_empty() {
+    if Some(p.network) != network || p != prev || ordered.is_empty() {
         return Err(InvalidData.into());
     }
+    let mut uses = PayoutUses::new(ordered.len())?;
     for key in ordered {
         let (old, new) = changes.remove(key).ok_or(InvalidData)?;
         let row: LockRow = borsh::from_slice(new)?;
@@ -385,6 +487,7 @@ fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
         if !valid(&p, &row) || key != primary(id).as_slice() {
             return Err(InvalidData.into());
         }
+        uses.record(&row)?;
         let point = if let Some(m) = row.paid {
             if borsh::from_slice::<LockRow>(old.ok_or(InvalidData)?)? != (LockRow { paid: None, ..row }) {
                 return Err(InvalidData.into());
@@ -401,6 +504,7 @@ fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
             return Err(InvalidData.into());
         }
     }
+    uses.validate()?;
     if !changes.is_empty() || t != expected {
         return Err(InvalidData.into());
     }
@@ -411,8 +515,8 @@ fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
-    #[test]
-    fn tx09_payment_replay_rejects_duplicate_preserves_indexes_and_reverses_every_atom() {
+
+    fn fixture() -> (PayoutPolicy, LockRow) {
         let h = Hash64::from_u64_word;
         let p = PayoutPolicy {
             network: h(1),
@@ -442,7 +546,6 @@ mod tests {
             source: Request::source_id(&Point::new(h(10), 1)),
             policy: p.id(),
         };
-        let id = request.id().unwrap();
         let row = LockRow {
             request,
             source_tx: h(10),
@@ -455,6 +558,97 @@ mod tests {
             daa: 10,
             paid: None,
         };
+        (p, row)
+    }
+
+    #[test]
+    fn tx09_snapshot_and_replay_forbid_shared_payment_and_fee_inputs_across_distinct_locks() {
+        let h = Hash64::from_u64_word;
+        let (p, lock) = fixture();
+        let p = PayoutPolicy { max_pending: 2, ..p };
+        let one = LockRow { request: Request { policy: p.id(), ..lock.request }, ..lock };
+        let two = LockRow {
+            request: Request { nonce: 2, source: Request::source_id(&Point::new(h(10), 3)), ..one.request },
+            source_index: 3,
+            fee_index: 4,
+            intent_tx: h(20),
+            ..one
+        };
+        let first = Payment {
+            tx: h(14),
+            block: h(15),
+            daa: 15,
+            fee_tx: h(13),
+            fee_index: 1,
+            fee: 6,
+            prefix: Prefix { block: h(16), root: h(17) },
+        };
+        let second = Payment { tx: h(21), fee_index: 2, ..first };
+        // Both kinds of change can fund a later operation of their
+        // respective owner. Reverse iteration must give the same answer.
+        let mut uses = PayoutUses::new(2).unwrap();
+        let later = LockRow {
+            request: Request { source: Request::source_id(&Point::new(one.intent_tx, 1)), ..two.request },
+            source_tx: one.intent_tx, source_index: 1, daa: 16, block: h(71),
+            paid: Some(Payment { fee_tx: first.tx, fee_index: 1, daa: 19, block: h(72),
+                prefix: Prefix { block: h(73), root: h(74) }, ..second }),
+            ..two
+        };
+        uses.record(&later).unwrap();
+        uses.record(&LockRow { paid: Some(first), ..one }).unwrap();
+        uses.validate().unwrap();
+        for (payment, independent) in [
+            (second, true),
+            (Payment { tx: first.tx, ..second }, false),
+            (Payment { tx: one.intent_tx, ..second }, false),
+            (Payment { fee_index: first.fee_index, ..second }, false),
+            (Payment { fee_tx: one.intent_tx, fee_index: 0, ..second }, false),
+            (Payment { fee_tx: one.intent_tx, fee_index: 1, ..second }, false),
+            (Payment { fee_tx: first.tx, fee_index: 0, ..second }, false),
+            (Payment { fee_tx: first.tx, fee_index: 1, ..second }, false),
+            (Payment { fee_tx: first.tx, fee_index: 2, ..second }, false),
+            (Payment { fee_tx: one.fee_tx, fee_index: one.fee_index, ..second }, false),
+        ] {
+            let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+            let mut entries = Vec::new();
+            for (row, pay) in [(one, first), (two, payment)] {
+                let id = row.request.id().unwrap();
+                let paid = LockRow { paid: Some(pay), ..row };
+                assert!(valid(&p, &paid));
+                let bytes = borsh::to_vec(&paid).unwrap();
+                route.aux.insert((TABLE, primary(id)), bytes.clone());
+                for key in keys(&row) {
+                    route.aux.insert((TABLE, key), borsh::to_vec(&id).unwrap());
+                }
+                entries.push(PalwDeltaEntryV2::KernelRouteRow {
+                    table: TABLE,
+                    key: primary(id),
+                    old: Some(borsh::to_vec(&row).unwrap()),
+                    new: Some(bytes),
+                });
+            }
+            let start = Totals { rows: 2, pending: 2, held: 140, paid: 0, fees: 6 };
+            let end = Totals { rows: 2, pending: 0, held: 0, paid: 140, fees: 18 };
+            let end = borsh::to_vec(&(p, end)).unwrap();
+            route.aux.insert((TABLE, TOTAL.to_vec()), end.clone());
+            entries.push(PalwDeltaEntryV2::KernelRouteRow {
+                table: TABLE,
+                key: TOTAL.to_vec(),
+                old: Some(borsh::to_vec(&(p, start)).unwrap()),
+                new: Some(end),
+            });
+            let point = PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 };
+            assert_eq!(check_snapshot(&route).is_ok(), independent);
+            assert_eq!(check_delta(&PalwStateDeltaV2 { point, entries }, Some(p.network)).is_ok(), independent);
+        }
+    }
+
+    #[test]
+    fn tx09_payment_replay_rejects_duplicate_preserves_indexes_and_reverses_every_atom() {
+        let h = Hash64::from_u64_word;
+        let (p, row) = fixture();
+        let request = row.request;
+        let id = request.id().unwrap();
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
         let before = state.state_root();
@@ -466,7 +660,7 @@ mod tests {
         let held = borsh::to_vec(&(p, Totals { rows: 1, pending: 1, held: 70, paid: 0, fees: 3 })).unwrap();
         entries.push(make(TOTAL.to_vec(), None, held.clone()));
         let lock = PalwStateDeltaV2 { point: PalwBlockContextV2 { block: h(12), daa_score: 10, blue_score: 10, subsidy: 0 }, entries };
-        check_delta(&lock).unwrap();
+        check_delta(&lock, Some(p.network)).unwrap();
         for e in &lock.entries {
             apply_delta_entry(&mut state, e, false).unwrap();
         }
@@ -480,7 +674,7 @@ mod tests {
             fee_tx: h(13),
             fee_index: 1,
             fee: 6,
-            prefix: Prefix { block: h(12), root: locked },
+            prefix: Prefix { block: h(16), root: locked },
         };
         let paid = LockRow { paid: Some(payment), ..row };
         let settled = borsh::to_vec(&(p, Totals { rows: 1, pending: 0, held: 0, paid: 70, fees: 9 })).unwrap();
@@ -491,12 +685,33 @@ mod tests {
                 make(TOTAL.to_vec(), Some(held), settled),
             ],
         };
-        check_delta(&pay).unwrap();
+        check_delta(&pay, Some(p.network)).unwrap();
+        assert!(check_delta(&pay, Some(h(99))).is_err());
+        for block in [row.block, payment.block] {
+            let mut wrong = paid;
+            wrong.paid.as_mut().unwrap().prefix.block = block;
+            assert!(!valid(&p, &wrong));
+        }
+        let mut same_height = paid;
+        same_height.paid.as_mut().unwrap().daa = row.daa;
+        assert!(!valid(&p, &same_height));
         for e in &pay.entries {
             apply_delta_entry(&mut state, e, false).unwrap();
         }
         check_snapshot(state.kernel_route.as_ref().unwrap()).unwrap();
         assert_eq!(state.external_payout_lock(id).unwrap(), Some(paid));
+        let mut imported = state.clone();
+        imported.last_point = Some(pay.point);
+        let mut seen = Vec::new();
+        imported.visit_external_payouts_v2(|policy, item| { seen.push((*policy, *item)); Ok(()) }).unwrap();
+        assert_eq!(seen, [(p, paid)]);
+        imported.last_point = Some(PalwBlockContextV2 { block: h(91), ..pay.point });
+        imported.visit_external_payouts_v2(|_, _| Ok(())).unwrap();
+        imported.last_point = Some(lock.point);
+        assert!(imported.visit_external_payouts_v2(|_, _| Ok(())).is_err());
+        imported.last_point = Some(pay.point);
+        imported.kernel_route.as_mut().unwrap().header.policy.network_domain = h(98).as_bytes();
+        assert!(imported.visit_external_payouts_v2(|_, _| Ok(())).is_err());
         assert!(!state.external_payout_available(&p, &Request { nonce: 2, ..request }).unwrap());
         assert!(!state.external_payout_available(&p, &Request { source: h(18), ..request }).unwrap());
         assert!(state.external_payout_available(&p, &Request { source: h(18), nonce: 2, ..request }).unwrap());
@@ -511,13 +726,13 @@ mod tests {
         if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut pay.entries[0] {
             *old = Some(borsh::to_vec(&paid).unwrap());
         }
-        assert!(check_delta(&pay).is_err());
+        assert!(check_delta(&pay, Some(p.network)).is_err());
         if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut pay.entries[0] {
             *old = Some(borsh::to_vec(&row).unwrap());
         }
         if let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut pay.entries[1] {
             *new = Some(borsh::to_vec(&(p, Totals { rows: 1, pending: 0, held: 0, paid: 69, fees: 9 })).unwrap());
         }
-        assert!(check_delta(&pay).is_err());
+        assert!(check_delta(&pay, Some(p.network)).is_err());
     }
 }

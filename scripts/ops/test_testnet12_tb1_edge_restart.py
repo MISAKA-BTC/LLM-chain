@@ -41,6 +41,14 @@ class Restart(TestCase):
                 self.assertEqual('MISAKA_MOE3_SOURCE_REQUEST' in env,i==0)
                 self.assertEqual(env.get('MISAKA_PRIVATE_SOURCE_ONLY'),'1' if i==0 else None)
                 self.assertIn('--palw-tb1-custody-dir=/private/holder-'+str(i),args)
+                self.assertNotIn('MISAKA_PRIVATE_FLOOR_PARENT',env)
+                path='/private/run/floor-parent'
+                gated_args,gated=settings(Path('/private'),{},i,1,dict(launch,floorParent=path))
+                self.assertEqual(gated_args.count('--palw-moe3-source-only'), int(i==0))
+                self.assertNotIn('MISAKA_PRIVATE_SOURCE_ONLY',gated)
+                self.assertEqual(gated.get('MISAKA_PRIVATE_FLOOR_PARENT'),path if i==0 else None)
+            with self.assertRaisesRegex(ValueError,'foreign private turn'):
+                settings(Path('/private'),{},0,1,dict(launch,floorParent='/elsewhere'))
 
 
 class PortRestart(TestCase):

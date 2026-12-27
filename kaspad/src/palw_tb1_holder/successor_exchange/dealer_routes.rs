@@ -143,6 +143,9 @@ pub(super) struct WindowCounts {
 
 #[derive(Default)]
 pub(crate) struct Outbound {
+    // Connecting is neither proof of possession nor a completed route.
+    pub(super) dials: super::dial::Dials<(usize, super::Hash64)>,
+    pub(super) conversations: super::conversations::Conversations,
     counts: [WindowCounts; 3],
     // A seat names the same endpoint across all three purposes only
     // within this assignment. begin_assignment resets the entire scheduler.
@@ -179,7 +182,7 @@ impl Outbound {
         result
     }
 
-    fn timed_out(&mut self, i: usize, now: Instant) {
+    pub(super) fn timed_out(&mut self, i: usize, now: Instant) {
         let count = &mut self.counts[(i % 24) / 8].timeouts;
         *count = count.saturating_add(1);
         self.retries[i % 4] = Some(Retry { since: now, bypasses: 0 });
@@ -251,7 +254,8 @@ impl Outbound {
                     .map(|step| (self.cursor[p] + step) % 40)
                     .filter(|&slot| {
                         let i = slot / 8 * 24 + p * 8 + slot % 8;
-                        i % 4 > seat && !yielding[i % 4] && !done[i] && blocked[p] & (1 << slot) == 0
+                        i % 4 > seat && !self.dials.busy(i % 4) && !self.conversations.busy(i % 4) && !yielding[i % 4]
+                            && !done[i] && blocked[p] & (1 << slot) == 0
                     })
                     // Preserve purpose fairness. Give a bypassed peer one
                     // probe on re-entry, then resume the normal route sweep.

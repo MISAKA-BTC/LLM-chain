@@ -1,0 +1,425 @@
+//! Read-only Job checks. A Ready cut permits a consent request, never an
+//! assumption of acceptance. Resume through the exact original offer receipt.
+use kaspa_consensus_core::{
+    Hash64,
+    config::params::Params,
+    header::Header,
+    palw_fast_final600::{
+        ConsensusTimeMs,
+        cycle::{CycleLeaseV1, CyclePlanV1},
+        offer::JobOfferV1,
+    },
+    palw_state_v2::{
+        PalwBlockContextV2,
+        fast_jobs::JobPhaseV1,
+        fast_vss::{CycleReadyReceiptV1, PhaseCutV1, cycle_id},
+        gc2_protocol_profile::MinimalContract,
+    },
+    palw_tb1::fast_cycle_vss::QualifiedRoundV1,
+    palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy,
+};
+use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi};
+use kaspa_wrpc_client::KaspaRpcClient;
+use serde_json::{Value, json};
+use std::io;
+
+const VIEW: &str = "minimal-resident-cycle-v1";
+
+fn bad(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+fn field<T: std::str::FromStr + ToString>(v: &Value) -> io::Result<T> {
+    let raw = v.as_str().ok_or_else(|| bad("missing resident Job field"))?;
+    raw.parse::<T>().ok().filter(|n| n.to_string() == raw).ok_or_else(|| bad("noncanonical resident Job field"))
+}
+fn nonzero(v: &Value) -> io::Result<Hash64> {
+    let h = field(v)?;
+    if h == Hash64::default() {
+        return Err(bad("empty resident Job reference"));
+    }
+    Ok(h)
+}
+
+fn phase(v: &Value) -> io::Result<PhaseCutV1> {
+    Ok(PhaseCutV1 {
+        block: nonzero(&v["block"])?,
+        blue_score: field(&v["blue"])?,
+        daa_score: field(&v["daa"])?,
+        clock_ms: field(&v["clockMs"])?,
+    })
+}
+fn lease_opening(hex: &Value) -> io::Result<CycleLeaseV1> {
+    let encoded = hex
+        .as_str()
+        .filter(|s| s.len() == 2 * CycleLeaseV1::WIRE_BYTES)
+        .ok_or_else(|| bad("missing fixed-size cycle lease opening"))?;
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Ok(c - b'0'),
+        b'a'..=b'f' => Ok(c - b'a' + 10),
+        _ => Err(bad("noncanonical cycle lease hex")),
+    };
+    let mut raw = [0; CycleLeaseV1::WIRE_BYTES];
+    for (byte, pair) in raw.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
+        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    let lease: CycleLeaseV1 = borsh::from_slice(&raw)?;
+    if lease.version != CycleLeaseV1::RESIDENT || borsh::to_vec(&lease)?.as_slice() != raw {
+        return Err(bad("noncanonical or pre-resident lease"));
+    }
+    Ok(lease)
+}
+
+fn no_later_than(a: PhaseCutV1, b: PhaseCutV1) -> bool {
+    a == b || (a.block != b.block && a.blue_score < b.blue_score && a.daa_score <= b.daa_score && a.clock_ms <= b.clock_ms)
+}
+
+fn history(state: &Value, bounds: [u64; 6], accepted: PhaseCutV1, tip: PhaseCutV1) -> io::Result<()> {
+    let init = phase(&state["preparation"]["initialized"])?;
+    if init.daa_score < field::<u64>(&state["lease"]["acceptedDaa"])?
+        || init.clock_ms < field::<u64>(&state["lease"]["acceptedClockMs"])?
+        || !(bounds[0]..=bounds[1]).contains(&init.clock_ms)
+        || !no_later_than(init, tip)
+        || accepted.clock_ms <= bounds[5]
+        || !no_later_than(accepted, tip)
+    {
+        return Err(bad("Ready history differs from selected duty or clock"));
+    }
+    let mut previous = init;
+    for (index, end) in bounds[1..].iter().enumerate() {
+        let cut = phase(&state["preparation"]["cuts"][index])?;
+        if !no_later_than(previous, cut) || cut.clock_ms > *end || !no_later_than(cut, accepted) {
+            return Err(bad("nonmonotonic resident preparation cut"));
+        }
+        previous = cut;
+    }
+    Ok(())
+}
+
+fn ready(state: &Value, lease: Hash64, sequence: u64) -> io::Result<CycleReadyReceiptV1> {
+    let preparation = &state["preparation"];
+    if preparation["version"] != CyclePlanV1::INDEPENDENT
+        || preparation.get("reclaimedAt") != Some(&Value::Null)
+        || preparation["cuts"].as_array().is_none_or(|cuts| cuts.len() != 5)
+    {
+        return Err(bad("independent cycle preparation is absent or reclaimed"));
+    }
+    let cut = phase(&preparation["cuts"][4])?;
+    let v = &state["ready"];
+    let accepted = phase(&v["accepted"])?;
+    let rounds = v["rounds"].as_array().filter(|r| r.len() == 2).ok_or_else(|| bad("both Ready rounds are required"))?;
+    let qualified = |q: &Value| -> io::Result<QualifiedRoundV1> {
+        let row = QualifiedRoundV1 {
+            round: nonzero(&q["round"])?,
+            ready_cut: nonzero(&q["readyCut"])?,
+            ready_blue: cut.blue_score,
+            qual_root: nonzero(&q["qualificationRoot"])?,
+            roster_root: nonzero(&q["rosterRoot"])?,
+            dealer_mask: q["dealerMask"].as_u64().and_then(|i| i.try_into().ok()).ok_or_else(|| bad("invalid Ready mask"))?,
+        };
+        row.validate()?;
+        if row.ready_cut != cut.block {
+            return Err(bad("wrong Ready cut"));
+        }
+        Ok(row)
+    };
+    let receipt =
+        CycleReadyReceiptV1 { lease, cycle_sequence: sequence, accepted, rounds: [qualified(&rounds[0])?, qualified(&rounds[1])?] };
+    if cut.block == accepted.block
+        || cut.blue_score >= accepted.blue_score
+        || cut.daa_score > accepted.daa_score
+        || cut.clock_ms >= accepted.clock_ms
+        || receipt.rounds[0].round == receipt.rounds[1].round
+        || receipt.id() != nonzero(&v["id"])?
+    {
+        return Err(bad("Ready does not bind the two original rounds, cut, lease and sequence"));
+    }
+    Ok(receipt)
+}
+
+fn free_cycle(state: &Value) -> io::Result<()> {
+    if state["offersComplete"] != true
+        || ["offers", "profileOffers"].iter().any(|k| state[*k].as_array().is_none_or(|a| !a.is_empty()))
+        || ["queue", "exec"].iter().any(|k| state.get(*k) != Some(&Value::Null))
+        || state["lease"]["closed"] != false
+    {
+        return Err(bad("resident cycle closed, already occupied or incompletely observed"));
+    }
+    Ok(())
+}
+
+async fn selected_header(client: &(impl RpcApi + ?Sized), tip: Hash64) -> io::Result<Header> {
+    let block = client.get_block(tip, false).await.map_err(|e| io::Error::other(e.to_string()))?;
+    let header = Header::try_from(&block.header).map_err(|e| io::Error::other(e.to_string()))?;
+    if kaspa_consensus_core::hashing::header::hash(&header) != tip
+        || block.verbose_data.as_ref().is_none_or(|v| v.hash != tip || !v.is_chain_block)
+    {
+        return Err(bad("resident Job observation left the selected branch"));
+    }
+    Ok(header)
+}
+
+/// Augment the native unsigned-offer preflight for a resident v3 assignment.
+/// Query exactly the offered sequence. Never walk forward to another Ready pair.
+pub async fn intake(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    offer: &JobOfferV1,
+    parent: &PalwBlockContextV2,
+    candidate_daa: u64,
+) -> io::Result<Value> {
+    let tip = offer.source_anchor;
+    let lease = offer.lease;
+    let sequence = offer.cycle_sequence;
+    if !params.admits_new_cycle_version(CycleLeaseV1::RESIDENT, candidate_daa) {
+        return Err(bad("resident Job intake inactive"));
+    }
+    let profile = params.palw_fast_final600_at(candidate_daa).ok_or_else(|| bad("missing Job profile"))?;
+    offer.validate(&profile)?;
+    let schedule = params.palw_exec_schedule.ok_or_else(|| bad("missing Job schedule"))?;
+    if !matches!(schedule.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{origin_ms} if origin_ms==profile.origin_ms)
+        || Params::fast_final600_schedule_id(&schedule) != profile.carrier_policy
+    {
+        return Err(bad("resident Job clock differs from the carrier profile"));
+    }
+    let reply = client
+        .get_palw_fence_schedule(GetPalwFenceScheduleRequest { view: VIEW.into(), key: format!("{tip}/{lease}/{sequence}") })
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if !reply.available || !reply.found || reply.view_json.len() > 8 << 20 {
+        return Err(bad("resident cycle not available"));
+    }
+    let v: Value = serde_json::from_str(&reply.view_json)?;
+    let header = selected_header(client, tip).await?;
+    let contract = params
+        .isolated_gc2_profile_at(header.daa_score)
+        .and_then(|p| MinimalContract::at(p, header.daa_score))
+        .ok_or_else(|| bad("missing active Minimal contract"))?;
+    let activation = contract.id()?;
+    if v["version"] != 1
+        || v["kind"] != VIEW
+        || v["found"] != true
+        || v["readOnly"] != true
+        || nonzero(&v["selectedBlock"])? != tip
+        || nonzero(&v["genesis"])? != params.genesis.hash
+        || v["consensusParamsId"] != params.consensus_params_id().to_string()
+        || v["consensusScheduleId"] != params.consensus_schedule_id().to_string()
+        || nonzero(&v["configuredMinimalActivation"])? != activation
+        || nonzero(&v["nativeMinimalActivation"])? != activation
+        || contract.profile != profile
+        || contract.schedule != schedule
+        || parent.block != tip
+        || parent.daa_score != header.daa_score
+        || parent.blue_score != header.blue_score
+        || header.daa_score != reply.now_daa
+        || candidate_daa < header.daa_score
+        || field::<u64>(&v["selectedDaa"])? != header.daa_score
+        || field::<u64>(&v["selectedBlue"])? != header.blue_score
+        || field::<u64>(&v["acceptedTimestampMs"])? != header.timestamp
+    {
+        return Err(bad("resident Job chain, activation or selected header differs"));
+    }
+    let cursor = field::<u64>(&v["rateClockElapsedMs"])?;
+    let absolute = |n| profile.origin_ms.checked_add(n).ok_or_else(|| bad("resident clock overflow"));
+    let previous = absolute(cursor)?;
+    let clock = ConsensusTimeMs(absolute(
+        schedule.rate_clock.fold_elapsed_ms(Some(cursor), header.timestamp).ok_or_else(|| bad("resident clock before origin"))?,
+    )?);
+    let state = &v["state"];
+    let duty = &state["lease"];
+    let start = profile.cycle_start(sequence).map_err(bad)?;
+    let original = lease_opening(&state["canonicalLeaseHex"])?;
+    let refs = CyclePlanV1::independent(&original, sequence).and_then(|plan| plan.round_refs(&original, &profile)).map_err(bad)?;
+    let cut = original.intake_cut(&profile, sequence).map_err(bad)?;
+    if original.id() != lease
+        || candidate_daa >= original.original_service_until_exclusive_daa
+        || original.role_epoch != field::<u64>(&duty["roleEpoch"])?
+        || original.role_assignment != nonzero(&duty["roleAssignment"])?
+        || original.source_anchor != nonzero(&duty["sourceAnchor"])?
+        || original.first_sequence != field::<u64>(&duty["firstSequence"])?
+        || original.end_sequence_exclusive != field::<u64>(&duty["endSequenceExclusive"])?
+    {
+        return Err(bad("resident lease, generation or service horizon changed"));
+    }
+    if previous != field::<u64>(&v["rateClockAbsoluteMs"])?
+        || sequence != CycleLeaseV1::intake_sequence_for(CycleLeaseV1::RESIDENT, &profile, clock).map_err(bad)?
+        || sequence != field::<u64>(&state["sequence"])?
+        || cycle_id(lease, sequence) != nonzero(&state["cycle"])?
+        || nonzero(&duty["id"])? != lease
+        || duty["leaseVersion"] != CycleLeaseV1::RESIDENT
+        || nonzero(&duty["profile"])? != profile.id()
+        || start != field::<u64>(&state["cycleStartMs"])?
+        || cut != field::<u64>(&state["intakeCutMs"])?
+        || clock.0 >= cut
+    {
+        return Err(bad("Job is not in its first eligible resident intake window"));
+    }
+    free_cycle(state)?;
+    let r = ready(state, lease, sequence)?;
+    let point = PhaseCutV1 { block: tip, blue_score: header.blue_score, daa_score: header.daa_score, clock_ms: previous };
+    history(state, original.phases.absolute(start).map_err(bad)?, r.accepted, point)?;
+    if r.rounds.map(|q| q.round) != refs.map(|reference| reference.id())
+        || !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&r.accepted.daa_score)
+        || client.get_sink().await.map_err(|e| io::Error::other(e.to_string()))?.sink != tip
+    {
+        return Err(bad("resident Ready outside original Job window or selected parent changed"));
+    }
+    Ok(json!({"selectedBlock":tip,"nativePostStateRoot":nonzero(&v["nativePostStateRoot"])?,
+        "lease":lease,"roleAssignment":original.role_assignment,"roleEpoch":original.role_epoch.to_string(),
+        "sequence":sequence.to_string(),"cycle":cycle_id(lease,sequence),"ready":r.id(),"rounds":r.rounds.map(|q|q.round),
+        "inclusionClockMs":clock.0.to_string(),"intakeCutMs":cut.to_string(),"candidateDaa":candidate_daa.to_string()}))
+}
+
+/// Inspect the parent state committed by a selected block. A missing receipt
+/// (including a reorg) cannot authorize reassignment or a second signature.
+/// Look up the original duty by ID even after the active committee has rotated.
+pub async fn accepted(client: &KaspaRpcClient, params: &Params, block: Hash64, offer: &JobOfferV1) -> io::Result<Value> {
+    let view = crate::state_carriage_rpc::fetch_state_carriage_v1(client, params, block).await.map_err(io::Error::other)?;
+    let state = &view.state;
+    let row = state
+        .fast_cycle_offer(offer.id())?
+        .ok_or_else(|| bad("no exact accepted offer at the committed parent; assignment unknown, do not redraw"))?;
+    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(|| bad("original Job duty missing"))?;
+    offer.validate(&duty.profile)?;
+    let sequence = offer.cycle_sequence;
+    if row.offer != *offer
+        || duty.id() != offer.lease
+        || offer.version != 2
+        || row.accepted.daa_score > view.parent_daa
+        || !state.fast_job_window(
+            &duty,
+            sequence,
+            ConsensusTimeMs(row.accepted_clock_ms),
+            row.accepted.blue_score,
+            row.accepted.daa_score,
+        )?
+    {
+        return Err(bad("Job receipt differs from the accepted original terms"));
+    }
+    let ready = state.fast_vss_ready(offer.lease, sequence)?;
+    if duty.lease.independent()
+        && state.fast_cycle_profile_occupancy(
+            &duty.profile,
+            sequence,
+            usize::try_from(duty.profile.max_jobs_per_cycle).map_err(|_| bad("Job profile capacity overflow"))?,
+        )? != [(offer.id(), offer.lease)]
+    {
+        return Err(bad("independent Job no longer owns its exact profile cycle"));
+    }
+    if duty.lease.independent()
+        && ready.is_none_or(|r| {
+            (duty.lease.version == CycleLeaseV1::RESIDENT && r.accepted.block == row.accepted.block)
+                || !(offer.job.earliest_open_daa..=offer.job.latest_open_daa).contains(&r.accepted.daa_score)
+        })
+    {
+        return Err(bad("accepted Job lost its original Ready"));
+    }
+    let phase = match row.phase {
+        JobPhaseV1::Queued => json!({"kind":"queued"}),
+        JobPhaseV1::Unexecuted { block, clock_ms } => json!({"kind":"unexecuted","block":block,"clockMs":clock_ms.to_string()}),
+        JobPhaseV1::ExecBound { close, slot, reservation } => {
+            let (claim, final_id) = if let Some((claim, _)) = state.qf1_original_for_slot(close, slot)? {
+                if state.minimal_review_original_offer(claim)?.as_ref() != Some(&row) {
+                    return Err(bad("Original differs from this exact EXEC assignment"));
+                }
+                (Some(claim), state.minimal_native_final_receipt(claim)?.map(|r| r.id()))
+            } else {
+                (None, None)
+            };
+            json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation,"claim":claim,"historicalFinal":final_id})
+        }
+    };
+    // The selected tip may have advanced during the paged read. Recheck the
+    // pinned child on the selected chain instead of requiring a stationary tip.
+    selected_header(client, block).await?;
+    Ok(json!({"version":1,"kind":"accepted-review-job","readOnly":true,"committingBlock":block,
+        "observedParent":view.parent,"observedParentDaa":view.parent_daa.to_string(),"stateRoot":view.state_root,
+        "offer":row.id(),"publicMinimalContract":state.fast_job_public_contract(row.id())?,"job":offer.job.id(),"model":offer.job.accepted_model,"profile":offer.profile,
+        "sourceAnchor":offer.source_anchor,"acceptedBlock":row.accepted.block,"acceptedDaa":row.accepted.daa_score.to_string(),
+        "acceptedClockMs":row.accepted_clock_ms.to_string(),"lease":duty.id(),"leaseClosed":duty.closed(),"leaseVersion":duty.lease.version,
+        "roleAssignment":duty.lease.role_assignment,"roleEpoch":duty.lease.role_epoch.to_string(),"sequence":sequence.to_string(),
+        "ready":ready.map(|r|r.id()),"rounds":ready.map(|r|r.rounds.map(|q|q.round)),"phase":phase,"reassignmentAuthorized":false}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resident_lease_wire_requires_fixed_lowercase_hex_and_version() {
+        let hex = "0300".to_owned() + &"00".repeat(CycleLeaseV1::WIRE_BYTES - 2);
+        let decoded = lease_opening(&json!(hex)).unwrap();
+        assert_eq!(decoded.version, CycleLeaseV1::RESIDENT);
+        for malformed in
+            [&hex[..hex.len() - 2], &("FF".to_owned() + &hex[2..]), &("0200".to_owned() + &hex[4..]), &(hex.clone() + "00")]
+        {
+            assert!(lease_opening(&json!(malformed)).is_err());
+        }
+    }
+
+    #[test]
+    fn preparation_accepts_a_shared_cut_but_not_two_blocks_at_one_blue_score() {
+        let h = Hash64::from_u64_word;
+        let cut = json!({"block":h(1),"blue":"2","daa":"1","clockMs":"8"});
+        let mut state =
+            json!({"lease":{"acceptedDaa":"1","acceptedClockMs":"7"},"preparation":{"initialized":cut,"cuts":vec![cut.clone();5]}});
+        let accepted = PhaseCutV1 { block: h(2), blue_score: 3, daa_score: 1, clock_ms: 20 };
+        let check = |s: &Value| history(s, [8, 9, 10, 11, 12, 13], accepted, accepted);
+        check(&state).unwrap();
+        state["preparation"]["cuts"][3]["block"] = json!(h(3));
+        assert!(check(&state).is_err());
+    }
+
+    #[test]
+    fn joint_ready_cannot_change_duty_cycle_purpose_or_cut() {
+        let h = Hash64::from_u64_word;
+        let rounds = [1, 2].map(|n| QualifiedRoundV1 {
+            round: h(n),
+            ready_cut: h(3),
+            ready_blue: 42,
+            qual_root: h(4),
+            roster_root: h(5),
+            dealer_mask: 7,
+        });
+        let accepted = PhaseCutV1 { block: h(6), blue_score: 43, daa_score: 25, clock_ms: 100 };
+        let r = CycleReadyReceiptV1 { lease: h(7), cycle_sequence: 8, accepted, rounds };
+        let state = json!({"preparation":{"version":CyclePlanV1::INDEPENDENT,"reclaimedAt":null,
+            "cuts":[null,null,null,null,{"block":h(3),"blue":"42","daa":"25","clockMs":"90"}]},
+            "ready":{"id":r.id(),"accepted":{"block":h(6),"blue":"43","daa":"25","clockMs":"100"},
+            "rounds":rounds.map(|q|json!({"round":q.round,"readyCut":q.ready_cut,"qualificationRoot":q.qual_root,"rosterRoot":q.roster_root,"dealerMask":q.dealer_mask}))}});
+        let read = |s: &Value| ready(s, h(7), 8);
+        assert_eq!(read(&state).unwrap(), r);
+        assert!(ready(&state, h(8), 8).is_err());
+        assert!(ready(&state, h(7), 9).is_err());
+        let mut swapped = state.clone();
+        swapped["ready"]["rounds"].as_array_mut().unwrap().swap(0, 1);
+        assert!(read(&swapped).is_err());
+        for (path, value) in [
+            ("/preparation/cuts/4/blue", json!("41")),
+            ("/ready/rounds/0/dealerMask", json!(11)),
+            ("/ready/accepted/daa", json!("025")),
+            ("/preparation/reclaimedAt", json!({})),
+            ("/ready", Value::Null),
+        ] {
+            let mut changed = state.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(read(&changed).is_err());
+        }
+    }
+
+    #[test]
+    fn successor_duty_cannot_reuse_an_occupied_or_unknown_profile_cycle() {
+        let state = json!({"lease":{"closed":false},"offersComplete":true,"profileOffers":[],"offers":[],"queue":null,"exec":null});
+        free_cycle(&state).unwrap();
+        for (path, value) in [
+            ("/lease/closed", json!(true)),
+            ("/profileOffers", json!([{"lease":"old"}])),
+            ("/offersComplete", json!(false)),
+            ("/profileOffers", Value::Null),
+            ("/queue", json!({})),
+            ("/exec", json!({})),
+        ] {
+            let mut changed = state.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(free_cycle(&changed).is_err());
+        }
+    }
+}

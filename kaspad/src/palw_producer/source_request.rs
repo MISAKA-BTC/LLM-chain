@@ -7,6 +7,53 @@ use std::{fs::File, io::{self, Read}, path::Path};
 
 pub(super) type Source = (Moe2AwardReference, SourceContract);
 
+/// A queue pin is not an exemption from any admission or verification hold.
+/// Only the historical private contract has a separate non-claim carrier.
+#[derive(Clone, Copy)]
+pub(super) enum Required {
+    Normal(Source),
+    #[cfg(feature = "private-integration-config")]
+    PrivateCarrier(Source),
+}
+
+impl Required {
+    pub(super) fn source(self) -> Source {
+        match self {
+            Self::Normal(v) => v,
+            #[cfg(feature = "private-integration-config")]
+            Self::PrivateCarrier(v) => v,
+        }
+    }
+
+    pub(super) fn private_parent(self, _parent: Hash64) -> Option<Hash64> {
+        match self {
+            Self::Normal(_) => None,
+            #[cfg(feature = "private-integration-config")]
+            Self::PrivateCarrier(_) => Some(_parent),
+        }
+    }
+}
+
+/// This switch only narrows the work the operator is willing to perform.
+/// Missing or conflicting configuration must never become an ordinary draw.
+pub(super) fn only_mode(enabled: bool, legacy: bool, queue: bool, riders: bool, drill: bool)
+    -> Result<bool, &'static str>
+{
+    if enabled && (legacy || !queue || riders || drill) {
+        return Err("--palw-moe3-source-only requires a source queue and no riders or private overrides");
+    }
+    Ok(enabled)
+}
+
+pub(super) fn check_marker(extra: &[u8], expected: Option<Hash64>) -> Result<(), String> {
+    let declared = kaspa_consensus_core::palw_minimal_reward_v1::source_claim_from_extra(extra)
+        .map_err(|e| e.to_string())?;
+    if declared != expected {
+        return Err("MOE3 source marker differs from the selected issuance quote".into());
+    }
+    Ok(())
+}
+
 pub(super) fn require_matching(requested: Option<Source>, selected: Option<Source>) -> Result<(), String> {
     if requested.is_some() && requested != selected {
         return Err("MOE3 source request changed after producer readiness check".into());
@@ -44,6 +91,19 @@ pub(super) fn read(path: &Path, genesis: Hash64, parent: Hash64) -> io::Result<O
     decode(genesis, parent, &bytes)
 }
 
+// Only a missing child in a configured directory means "waiting for a
+// request". A dangling link, a missing configuration file or the wrong
+// parent must not cause the watcher to spend a publication grant.
+pub(super) fn read_queue(path: &Path, genesis: Hash64, parent: Hash64) -> io::Result<Option<Source>> {
+    match read(path, genesis, parent) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+            && path.join(format!("{parent}.json")).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && path.metadata().is_ok_and(|m| m.is_dir()) => Ok(None),
+        Ok(None) => Err(io::Error::new(io::ErrorKind::InvalidData, "wrong MOE3 source parent")),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod source_contract_tests {
     use super::*;
@@ -69,6 +129,59 @@ mod source_contract_tests {
         assert_eq!(draw_phase(true, None), "network_check_error");
         assert_eq!(draw_phase(true, Some(false)), "network_lost");
         assert_eq!(draw_phase(true, Some(true)), "draw_won");
+    }
+
+    #[test]
+    fn source_only_is_restrictive_on_all_networks() {
+        assert_eq!(only_mode(false, false, false, false, false), Ok(false));
+        assert_eq!(only_mode(true, false, true, false, false), Ok(true));
+        for (old, queue, riders, drill) in [(true,true,false,false),(false,false,false,false),
+                                          (false,true,true,false),(false,true,false,true)] {
+            assert!(only_mode(true, old, queue, riders, drill).is_err());
+        }
+        let id = Hash64::from_u64_word;
+        let job = Moe2AwardReference { claim: id(1), attempt: [2; 32], close: id(3), slot: 4, reservation: id(5) };
+        let pin = Required::Normal((job, SourceContract::Expiry));
+        assert_eq!(pin.source(), (job, SourceContract::Expiry));
+        assert_eq!(pin.private_parent(id(7)), None);
+    }
+
+    #[test]
+    fn minimal_source_never_falls_back_to_a_different_claim_or_an_old_marker() {
+        let claim = Hash64::from_u64_word(1);
+        let marker = kaspa_consensus_core::palw_minimal_reward_v1::source_marker(claim);
+        assert!(check_marker(&marker, Some(claim)).is_ok());
+        assert!(check_marker(&marker, None).is_err());
+        assert!(check_marker(&marker, Some(Hash64::from_u64_word(2))).is_err());
+        assert!(check_marker(&marker[..marker.len()-1], Some(claim)).is_err());
+        assert!(check_marker(b"MDVSRC01", Some(claim)).is_err());
+        assert!(check_marker(b"", None).is_ok());
+    }
+
+    #[test]
+    fn only_an_empty_parent_slot_can_signal_source_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word;
+        let parent = id(7);
+        let file = dir.path().join(format!("{parent}.json"));
+        let poll = || read_queue(dir.path(), id(6), parent);
+        assert!(read_queue(&file, id(6), parent).is_err());
+        assert!(poll().unwrap().is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("missing"), &file).unwrap();
+            assert!(poll().is_err());
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::write(&file, b"{").unwrap();
+        assert!(poll().is_err());
+        let job = Moe2AwardReference { claim: id(1), attempt: [2; 32], close: id(3), slot: 4, reservation: id(5) };
+        let extra = String::from_utf8(source_template_request_at(id(6), job, false)).unwrap();
+        let write = |point| std::fs::write(&file, serde_json::json!({"parent":point,"extraData":extra}).to_string()).unwrap();
+        write(id(8));
+        assert!(poll().is_err());
+        write(parent);
+        assert_eq!(poll().unwrap(), Some((job, SourceContract::Legacy)));
     }
 
     #[test]

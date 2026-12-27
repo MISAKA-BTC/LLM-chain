@@ -3809,6 +3809,45 @@ function pagePosition() {
       <label>Allowance spender payload <input name="spender" required pattern="[0-9a-fA-F]{128}"></label>
       <button>Read wallet balance and allowance</button>
     </form><div id="positionModelNft"></div><pre id="positionResult" role="status"></pre>
+    <h2>Order settlement</h2>
+    <p>Check an auction or continuous order. Check again to compare with the previous snapshot.
+      This read-only view cannot authorize a withdrawal.</p>
+    <form id="positionOrder" autocomplete="off">
+      <label>Order ID <input name="order" required pattern="[0-9a-fA-F]{128}" placeholder="128 hexadecimal characters" spellcheck="false"></label>
+      <button class="btn btn-accent">Check order</button>
+      <div class="order-history">
+        <label><input type="checkbox" name="remember" autocomplete="off" aria-describedby="orderHistoryHint"> Remember on this device</label>
+        <button type="button" class="btn" id="forgetOrder">Forget this order</button>
+        <button type="button" class="btn" id="clearOrderHistory">Clear all saved comparisons</button>
+      </div>
+    </form>
+    <p class="note" id="orderHistoryHint">By default, comparisons last only on this page. To resume, select Remember again and enter the
+      same order ID on the same network and node. Saved block references and checksums expire after 30 days.
+      No amounts or signatures are saved.</p>
+    <div id="positionOrderResult" role="status"></div>
+    <details class="market-capacity">
+      <summary>Market capacity and accepted block rates</summary>
+      <p>Read the interval since the protected block. Enter a Claim ID to include its EXEC_TX permits.</p>
+      <form id="marketCapacity">
+        <label>Claim ID (optional) <input name="claim" pattern="[0-9a-fA-F]{128}" spellcheck="false"></label>
+        <button class="btn">Read capacity</button>
+      </form>
+      <pre id="marketCapacityResult" role="status"></pre>
+    </details>
+    <details class="market-capacity" id="serviceIncomePanel">
+      <summary>Service income and successor Job</summary>
+      <p>Look up an earned service payment by Claim and recipient. Memberships do not earn this payment.
+        Leave the last field blank to look for a live payment, or enter the offer that spent it directly.</p>
+      <form id="serviceIncome" autocomplete="off">
+        <label>Claim ID <input name="claim" required pattern="[0-9a-fA-F]{128}" placeholder="128 hexadecimal characters" spellcheck="false"></label>
+        <label>Recipient payload <input name="recipient" required pattern="[0-9a-fA-F]{128}" placeholder="128 hexadecimal characters" spellcheck="false"></label>
+        <label>Successor Job offer ID (optional) <input name="successor" pattern="[0-9a-fA-F]{128}" placeholder="128 hexadecimal characters" spellcheck="false"></label>
+        <button class="btn">Read service income</button>
+      </form>
+      <p class="note">Read-only node observation. This page checks the payment breakdown and journal identifiers.
+        It does not independently verify the chain, wallet ownership or spend eligibility. No spending is authorized.</p>
+      <pre id="serviceIncomeResult" role="status"></pre>
+    </details>
     <h2>Prepare a native wallet action</h2>
     <form id="positionAction">
       <label>Operation <select name="operation"><option>transfer</option><option>approve</option><option>transferFrom</option></select></label>
@@ -3817,6 +3856,86 @@ function pagePosition() {
       <label>POSITION amount <input name="amount" type="text" inputmode="decimal" required placeholder="0.00000001"></label>
       <button>Prepare SDK action JSON</button>
     </form><pre id="actionResult" role="status"></pre></section>`;
+  const orderForm = $('#positionOrder');
+  const orderOutput = $('#positionOrderResult');
+  const reader = window.MisakaPositionRead;
+  const capacityForm = $('#marketCapacity');
+  const capacityOutput = $('#marketCapacityResult');
+  if (window.MisakaServiceIncome) {
+    window.MisakaServiceIncome.mount($('#serviceIncome'), $('#serviceIncomeResult'), rpc, CFG.NETWORK_NAME, reader.track, keccakF);
+  } else {
+    $('#serviceIncome button').disabled = true;
+    $('#serviceIncomeResult').textContent = 'Service income unknown. The payment reader did not load.';
+  }
+  const beginCapacity = reader.track(capacityForm, capacityOutput);
+  capacityForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const current = beginCapacity();
+    capacityOutput.textContent = 'Reading the selected market interval…';
+    try {
+      const summary = await reader.readCapacity(rpc, capacityForm.elements.claim.value, CFG.NETWORK_NAME, current);
+      if (current()) capacityOutput.textContent = summary;
+    } catch (err) {
+      if (current()) capacityOutput.textContent = 'Capacity unavailable. ' + err.message;
+    }
+  });
+  const beginOrder = reader.track(orderForm, orderOutput);
+  const history = reader.orderHistory();
+  const remember = orderForm.elements.remember;
+  remember.checked = false;
+  remember.disabled = typeof MOCK !== 'undefined' && MOCK;
+  let previous = null, previousEndpoint = null;
+  remember.addEventListener('change', () => { previous = null; });
+  async function forgetOrder(all) {
+    const input = orderForm.elements.order;
+    if (!all && !input.reportValidity()) return;
+    const current = beginOrder();
+    previous = null;
+    remember.checked = false;
+    orderOutput.textContent = 'Clearing saved order comparisons…';
+    try {
+      if (all) await history.clear();
+      else await history.forget(input.value, CFG.NETWORK_NAME, wrpc.url);
+      if (current()) orderOutput.textContent = all ? 'Saved order comparisons cleared for all networks on this site.'
+        : 'Comparison point removed for this order and node.';
+    } catch (err) {
+      if (current()) orderOutput.textContent = 'Could not clear saved comparisons. ' + err.message;
+    }
+  }
+  $('#forgetOrder').disabled = $('#clearOrderHistory').disabled = remember.disabled;
+  $('#forgetOrder').addEventListener('click', () => forgetOrder(false));
+  $('#clearOrderHistory').addEventListener('click', () => forgetOrder(true));
+  orderForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const active = beginOrder();
+    const id = orderForm.elements.order.value;
+    const network = CFG.NETWORK_NAME;
+    const save = remember.checked && !remember.disabled;
+    const endpoint = wrpc.url;
+    if (previousEndpoint !== endpoint) previous = null;
+    const current = () => active() && network === CFG.NETWORK_NAME && id === orderForm.elements.order.value
+      && save === (remember.checked && !remember.disabled) && endpoint === wrpc.url;
+    orderOutput.textContent = 'Checking selected and protected order states…';
+    try {
+      const result = save ? await history.compare(rpc, id, network, endpoint, current)
+        : await reader.readOrder(rpc, id, network, previous, current);
+      if (!result || !current()) return;
+      const report = reader.describeOrder(result.doc);
+      const summary = document.createElement('pre');
+      summary.textContent = result.note ? report.summary + '\n\n' + result.note : report.summary;
+      const details = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = 'Blocks, roots and contract';
+      const refs = document.createElement('pre');
+      refs.textContent = report.details;
+      details.append(title, refs);
+      orderOutput.replaceChildren(summary, details);
+      previous = result.anchor;
+      previousEndpoint = endpoint;
+    } catch (err) {
+      if (current()) orderOutput.textContent = 'Order status unavailable. ' + err.message;
+    }
+  });
   const form = $('#positionAction');
   function selectAction() {
     const op = form.elements.operation.value;

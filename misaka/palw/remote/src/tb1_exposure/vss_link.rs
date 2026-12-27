@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
     },
 };
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
-pub use misaka_palw_tb1_channel::Phase;
+pub use misaka_palw_tb1_channel::{Phase, Progress as BootstrapProgress};
 use misaka_palw_tb1_channel::Record;
 use ring::{
     aead,
@@ -82,37 +82,75 @@ impl BootstrapVssLink {
         Ok(Self { round, dealer, sender, recipient, phase, sender_key: key(sender)?, recipient_key: key(recipient)?, record })
     }
 
-    /// Route a worker exchange from its leased identity. Rebuild the private
-    /// holder input from the durable dealer record for each cross-check.
-    pub(super) fn transfer_bootstrap(
-        &self,
-        stream: &mut (impl Read + Write),
-        journal: &mut Tb1ExposureJournal,
-        plan: &Tb1BootstrapPlan,
-        params: &Params,
-        key: &MLDSA87KeyPair,
-        storage: &[u8; 32],
-    ) -> io::Result<()> {
-        let slot = journal.slot;
-        let sending = slot == self.sender;
-        self.enroll(journal, key, sending)?;
-        if matches!(self.phase, Phase::Dealer) {
-            return if sending {
-                self.send_stored_dealer_pair(stream, journal, key, storage)
-            } else {
-                self.receive_dealer_pair(stream, journal, key, storage).map(|_| ())
-            };
-        }
+    // Never carry a journal or borrowed dealer row across a socket wait.
+    // Reopen the original input when the authenticated answer is applied.
+    fn with_holder<T>(
+        &self, journal: &Tb1ExposureJournal, plan: &Tb1BootstrapPlan, params: &Params,
+        key: &MLDSA87KeyPair, storage: &[u8; 32],
+        apply: impl FnOnce(&mut VssHolder<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let (row, column) = journal.stored_dealer_input(params, plan, self.round.purpose, self.dealer, key, storage)?;
         let coordinates = Tb1BootstrapPlan::coordinates();
         let keys = plan.holder_keys.map(MLDSA87VerificationKey::new);
         let roster = kaspa_consensus_core::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
-        let mut holder = VssHolder::new(roster, self.round.id(), self.dealer, slot, &row, &column)?;
-        if sending {
-            self.send_cross_check(stream, journal, key, storage, &holder)
-        } else {
-            self.receive_cross_check(stream, journal, key, storage, &mut holder)
+        let mut holder = VssHolder::new(roster, self.round.id(), self.dealer, journal.slot, &row, &column)?;
+        if holder.dealer_slot() != self.dealer || !holder.matches_enrollment(&self.round, journal.slot, &key.verification_key) {
+            return Err(invalid("wrong bootstrap VSS cross-check holder"));
         }
+        apply(&mut holder)
+    }
+
+    pub(super) fn advance_bootstrap(
+        &self, progress: Option<BootstrapProgress>, stream: &mut (impl Read + Write), journal: &mut Tb1ExposureJournal,
+        plan: &Tb1BootstrapPlan, params: &Params, key: &MLDSA87KeyPair, storage: &[u8; 32],
+    ) -> io::Result<Option<BootstrapProgress>> {
+        let sending = journal.slot == self.sender;
+        self.enroll(journal, key, sending)?;
+        let peer = if sending { &self.recipient_key } else { &self.sender_key };
+        let state = if let Some(progress) = progress {
+            progress
+        } else {
+            let body = if sending {
+                let mut encoded = Zeroizing::new(Vec::with_capacity(4 * 66));
+                match self.phase {
+                    Phase::Dealer => {
+                        let (row, column) = self.dealer_pair_at(journal, key, storage, self.recipient)?;
+                        for field in row.into_iter().chain(column) { encoded.extend_from_slice(&field.to_bytes()); }
+                    }
+                    Phase::CrossCheck => {
+                        self.with_holder(journal, plan, params, key, storage, |holder| {
+                            let (a, b) = holder.cross_check_to(self.recipient).ok_or_else(|| invalid("VSS cross-check recipient missing"))?;
+                            for field in [a, b] { encoded.extend_from_slice(&field.to_bytes()); }
+                            Ok(())
+                        })?;
+                    }
+                }
+                self.reserve(journal, storage, &encoded)?;
+                Some(encoded)
+            } else {
+                if matches!(self.phase, Phase::CrossCheck) {
+                    self.with_holder(journal, plan, params, key, storage, |_| Ok(()))?;
+                }
+                None
+            };
+            self.record.begin_bootstrap(key, peer, body)?
+        };
+        self.record.advance_bootstrap(state, stream, key, peer, sending, |body| {
+            self.enroll(journal, key, false)?;
+            match self.phase {
+                Phase::Dealer => {
+                    Self::fields::<4>(body)?;
+                    self.reserve(journal, storage, body)
+                }
+                Phase::CrossCheck => {
+                    let [a, b] = Self::fields(body)?;
+                    self.with_holder(journal, plan, params, key, storage, |holder| {
+                        self.reserve(journal, storage, body)?;
+                        holder.receive_cross_check(self.sender, (a, b))
+                    })
+                }
+            }
+        })
     }
 
     fn enroll(&self, journal: &Tb1ExposureJournal, local: &MLDSA87KeyPair, sending: bool) -> io::Result<()> {

@@ -349,6 +349,29 @@ pub fn fetch_verifier_http_material_v1(
     fetch_claim_material_any(&providers, &claim_id.to_string(), roots, limits, claim_id)
 }
 
+/// A Court responder may use the same configured directories as a seat.
+/// Prefer a complete local copy. A partial or rejected directory manifest
+/// must not pin the HTTP retry to that manifest. Both paths bind the same
+/// claim, limits and original retention horizon, with no deadline reset.
+pub fn fetch_verifier_court_material_v1(
+    directories: &[PathBuf],
+    endpoints: &[NumericEvidenceEndpointV1],
+    claim_id: Hash64,
+    roots: &ClaimRoots,
+    limits: &ManifestLimits,
+    deadline: std::time::Instant,
+) -> Result<(Vec<u8>, FetchReport), ClaimFetchErrorV1> {
+    if !directories.is_empty() {
+        let providers: Vec<_> = directories.iter().map(crate::evidence::fs::FsProvider::new).collect();
+        let providers: Vec<&dyn EvidenceProvider> = providers.iter().map(|p| p as &dyn EvidenceProvider).collect();
+        let local = fetch_claim_material_any(&providers, &claim_id.to_string(), roots, limits, claim_id);
+        if local.is_ok() || endpoints.is_empty() || std::time::Instant::now() >= deadline {
+            return local;
+        }
+    }
+    fetch_verifier_http_material_v1(endpoints, claim_id, roots, limits, deadline)
+}
+
 struct NumericEvidenceGetV1 {
     endpoint: NumericEvidenceEndpointV1,
     deadline: std::time::Instant,
@@ -2146,6 +2169,13 @@ mod tests {
         assert_eq!(local, chunks().concat());
         let (network, _) = fetch_verifier_http_material_v1(&http, claim, &roots(), &limits, deadline()).unwrap();
         assert_eq!(network, local);
+        assert_eq!(fetch_verifier_court_material_v1(&dirs, &[], claim, &roots(), &limits, deadline()).unwrap().0, local);
+        let missing = [dirs[0].join("missing-court-provider")];
+        assert_eq!(fetch_verifier_court_material_v1(&missing, &http, claim, &roots(), &limits, deadline()).unwrap().0, local);
+        assert!(fetch_verifier_court_material_v1(&missing, &http, claim, &roots(), &limits, std::time::Instant::now()).is_err());
+        assert!(fetch_verifier_court_material_v1(
+            &dirs, &http, claim, &roots(), &ManifestLimits { max_total_bytes: 1, ..limits }, deadline(),
+        ).is_err());
         assert!(
             fetch_verifier_http_material_v1(&http, claim, &roots(), &ManifestLimits { max_total_bytes: 1, ..limits }, deadline())
                 .is_err()
@@ -2155,6 +2185,7 @@ mod tests {
         let refusal = fetch_verifier_http_material_v1(&http, claim, &extended_roots, &limits, deadline()).unwrap_err();
         assert!(matches!(refusal, ClaimFetchErrorV1::NoAdmissibleManifest { offered: 1, .. }));
         assert!(crate::evidence::fs::fetch_claim_material(&dirs, &claim_hex(), &extended_roots, &limits, claim).is_err());
+        assert!(fetch_verifier_court_material_v1(&dirs, &http, claim, &extended_roots, &limits, deadline()).is_err());
 
         let mut extended = raw;
         extended.retention_until_daa = extended_roots.retention_deadline;

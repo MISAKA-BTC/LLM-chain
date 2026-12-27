@@ -20,6 +20,8 @@ use rocksdb::WriteBatch;
 use sha3::{Digest, Sha3_512};
 use std::sync::Arc;
 
+mod compact;
+pub(crate) use compact::{Sweep as LinkSweep, check_link_extent};
 mod publication_v2;
 pub(crate) use publication_v2::{Gc2VirtualPublication, Gc2VirtualSidecarV2, GC2_VIRTUAL_MAX_BYTES};
 
@@ -240,6 +242,7 @@ impl PreparedGc2AcceptedLinkV2 {
         Ok(Self { stored: Gc2StoredLinkV2::from_parent(link, parent, params)? })
     }
     pub fn block(&self) -> BlockHash { self.stored.record.block }
+    pub(crate) fn multiset_parent(&self) -> BlockHash { self.stored.record.parent }
 }
 
 #[derive(Clone)]
@@ -272,8 +275,8 @@ impl DbGc2LedgerStore {
         batch.put([u8::from(DatabaseStorePrefixes::Gc2VirtualV1)], row.encode()?.as_bytes());
         Ok(())
     }
-    pub fn accepted_record(&self, block: BlockHash) -> StoreResult<Option<Gc2StoredLinkV2>> {
-        self.db.get_pinned(link_key(block))?.map(|raw| decode_link(&raw, block)).transpose()
+    pub fn accepted_record(&self, expected: Gc2LinkRecord) -> StoreResult<Option<Gc2StoredLinkV2>> {
+        self.db.get_pinned(link_key(expected.block))?.map(|raw| compact::decode(&raw, expected)).transpose()
     }
     /// Only the ordinary owner can supply this opaque, actual-fold-bound link.
     /// Stage it with status, acceptance, UTXO and PALW deltas in the SAME batch.
@@ -289,9 +292,8 @@ impl DbGc2LedgerStore {
 
     pub fn stage_prepared_link(&self, batch: &mut WriteBatch, prepared: PreparedGc2AcceptedLinkV2) -> StoreResult<()> {
         let stored = prepared.stored;
-        let bytes: [u8; GC2_LINK_BYTES] = encode_fixed(LINK_MAGIC, &stored)?;
-        decode_link(&bytes, stored.record.block)?;
-        if let Some(previous) = self.accepted_record(stored.record.block)? {
+        let bytes = compact::encode(&stored)?;
+        if let Some(previous) = self.accepted_record(stored.record)? {
             if previous != stored {
                 return Err(invalid("immutable GC2 accepted link changed"));
             }

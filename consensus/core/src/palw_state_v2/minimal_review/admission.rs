@@ -2,7 +2,7 @@
 use super::*;
 use super::super::bmr1::minimal_review as lots;
 
-fn context_clock(b:&TransitionBuilder<'_>,point:&PalwBlockContextV2,lease:Hash64)->Result<u64,PalwStateV2Error>{
+pub(super) fn context_clock(b:&TransitionBuilder<'_>,point:&PalwBlockContextV2,lease:Hash64)->Result<u64,PalwStateV2Error>{
     let lease=b.state.fast_cycle_lease(lease).map_err(|_|INVALID)?.ok_or(INVALID)?;
     let carrier=b.extras.exec_carrier.as_ref().and_then(|r|r.as_ref().ok()).filter(|r|r.block()==point.block).ok_or(INVALID)?;
     lease.profile.origin_ms.checked_add(carrier.inclusion_window().rate_clock_ms).ok_or(INVALID)
@@ -50,7 +50,8 @@ impl PalwChainStateV2 {
     /// Funding preflight only. No reservation, vote or admission can be derived
     /// from this preview. Native verification repeats all checks at inclusion.
     pub fn minimal_review_funding_room(
-        &self,checked:&crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,
+        &self,params:&Params,native:&dyn ConsensusApi,candidate_blue:u64,candidate_daa:u64,
+        checked:&crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,
         admission:&MinimalMinerAdmissionV1,
     )->io::Result<bool>{
         let claim=checked.source().claim;
@@ -58,12 +59,14 @@ impl PalwChainStateV2 {
         let offer=self.minimal_review_original_offer(claim)?.ok_or_else(||invalid("review funding lost original offer"))?;
         let terms=offer.offer.review.as_ref().ok_or_else(||invalid("review funding lost terms"))?;
         let snapshot=self.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(||invalid("review funding lost candidates"))?;
-        let lease=self.fast_cycle_lease(snapshot.lease)?.ok_or_else(||invalid("review funding lost lease"))?;
+        let lease=snapshot::check_retained_snapshot(self,&snapshot)?;
         let parent=*self.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        let now=lease.profile.origin_ms.checked_add(self.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
-            .ok_or_else(||invalid("review funding clock overflow"))?;
-        if lease.closed() || parent.daa_score>snapshot.original_deadline_daa
-            || now.checked_add(snapshot.policy.randomness.certificate_end_ms).is_none_or(|n|n>=snapshot.original_deadline_ms)
+        if candidate_blue<=parent.blue_score || candidate_daa<parent.daa_score {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let now=super::super::fast_jobs::inclusion_clock(params,native,self,&lease.profile)?.0;
+        if lease.closed() || params.palw_fast_final600_at(candidate_daa).is_none_or(|p|p.review.is_none())
+            || !review_fits(lease.lease.version,&snapshot.policy,now,snapshot.original_deadline_ms,candidate_daa,snapshot.original_deadline_daa)
             || !active_room(self,snapshot.policy.max_active_reviews)?
             || !self.fast_review_owns_court(offer.id(),claim)?
             || !super::super::minimal_review_fee::claim_room(self,offer.id(),claim)? {return Ok(false)}
@@ -75,8 +78,13 @@ impl PalwChainStateV2 {
         can_retain(self,snapshot.lease,&snapshot.policy,work_growth(&work)?)
     }
 }
-pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,payload:&[u8])
+pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,
+    tx:&crate::tx::Transaction,lookup:impl FnOnce(&crate::tx::TransactionOutpoint)->Option<crate::tx::UtxoEntry>)
     ->io::Result<VerifiedMinimalUpdateV1>{
+    if tx.subnetwork_id!=crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
+        return Err(invalid("minimal review requires a native lifecycle carrier"));
+    }
+    let payload=tx.payload.as_slice();
     let parent=*state.last_point().ok_or_else(||invalid("minimal review requires selected parent state"))?;
     if point.block==Hash64::default() || point.blue_score<=parent.blue_score || point.daa_score<parent.daa_score {
         return Err(invalid("minimal review acceptance does not follow selected parent"));
@@ -89,8 +97,7 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         let offer=state.minimal_review_original_offer(hint.claim)?.ok_or_else(||invalid("Miner facts have no exact native Job offer"))?;
         let terms=offer.offer.review.as_ref().ok_or_else(||invalid("legacy Original cannot enter minimal review"))?;
         let snapshot=state.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(||invalid("Miner lost pre-EXEC native candidate snapshot"))?;
-        snapshot::check_retained_snapshot(state,&snapshot)?;
-        let lease=state.fast_cycle_lease(snapshot.lease)?.ok_or_else(||invalid("Miner lost original service lease"))?;
+        let lease=snapshot::check_retained_snapshot(state,&snapshot)?;
         let now=super::super::fast_jobs::inclusion_clock(params,native,state,&lease.profile)?.0;
         let original=state.gc2_original_source(hint.claim)?.ok_or_else(||invalid("Miner facts precede the natural Original"))?;
         let header=native.get_header(original.original_block).map_err(io::Error::other)?;
@@ -110,9 +117,8 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
             || terms.snapshot_parent!=snapshot.parent.block || terms.miner_bond!=snapshot.miner_bond
             || statement.miner_operator!=snapshot.miner_operator || statement.result_commitment!=statement.claim
             || state.qf1_original_producer(hint.claim,original.original_block)!=Some(snapshot.miner_bond)
-            || now>=snapshot.original_deadline_ms || point.daa_score>snapshot.original_deadline_daa
+            || !review_fits(lease.lease.version,&snapshot.policy,now,snapshot.original_deadline_ms,point.daa_score,snapshot.original_deadline_daa)
             || !active_room(state,snapshot.policy.max_active_reviews)?
-            || now.checked_add(snapshot.policy.randomness.certificate_end_ms).is_none_or(|n|n>=snapshot.original_deadline_ms)
         {return Err(invalid("Miner facts change the frozen Job, native producer, result or finite review capacity"));}
         let original_admission=digest(b"MISAKA/PALW/MinimalGC2/native-original-admission/v2",&(original,offer.id(),snapshot.id(),statement.id()));
         let set=review_set(&checked,&snapshot,original_admission,statement.result_commitment,accepted,point);
@@ -141,7 +147,14 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
         {return Err(invalid("replay does not approve the exact original CCU before its unchanged role deadline"));}
         MinimalUpdate::Replay(ReplayRecord {lease:work.lease,claim:hint.claim,role:hint.role,allocation:a.id(),signed:payload.to_vec(),accepted:point,accepted_ms:now})
     }else if payload.starts_with(crate::palw_minimal_review_v1::court::WORK_FAULT_TAG){
-        MinimalUpdate::Fault(fault::verify(params,native,state,point,payload)?)
+        let record=fault::verify(params,native,state,point,payload)?;
+        // Never accept an address supplied separately from the signed evidence.
+        use crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource;
+        let source=match super::super::bmr1::qf1::claim_split(state,record.case.claim).map_err(io::Error::other)? {
+            crate::palw_bmr1::CourtSplit::Finder40=>Qf1FilingSource::from_transaction(tx,lookup),
+            crate::palw_bmr1::CourtSplit::Legacy49=>Qf1FilingSource{transaction:tx.id(),funding:None},
+        };
+        MinimalUpdate::Fault(record,source)
     }else{return Err(invalid("unknown minimal review native carrier"))};
     Ok(VerifiedMinimalUpdateV1 {parent:parent.block,update})
 }
@@ -157,7 +170,7 @@ pub(in crate::palw_state_v2) fn bind(b:&mut TransitionBuilder<'_>,point:&PalwBlo
             super::super::minimal_review_fee::bind_claim(b,row.offer,row.set.source.claim)?;
             write(b,row.lease,key(ACTIVE,row.set.source.claim),Some(&row.lease))?;
         },
-        MinimalUpdate::Fault(row)=>fault::bind(b,point,row)?,
+        MinimalUpdate::Fault(row,source)=>fault::bind(b,point,row,*source)?,
         MinimalUpdate::Replay(row)=>{
             if row.accepted!=*point || context_clock(b,point,row.lease)?!=row.accepted_ms
                 || b.state.minimal_work_fault(row.claim).map_err(|_|INVALID)?.is_some()

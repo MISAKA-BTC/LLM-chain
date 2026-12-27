@@ -1,0 +1,174 @@
+//! Physical representation only. Nothing outside this store sees compressed
+//! bytes, in particular neither paid replay metering nor the ID projection.
+use super::*;
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1;
+use kaspa_database::prelude::{DbKey, StoreResult};
+use sha3::{Digest, Sha3_512};
+use std::ops::Deref;
+
+const TAG: &[u8; 8] = b"MSKBDY01";
+const PREFIX: usize = 8 + 4 + 64;
+const MIN: usize = 512;
+pub(crate) const MAX: usize = 256 << 10;
+const PER_PASS: usize = 4;
+const GAIN: usize = 128;
+
+fn bad() -> StoreError {
+    StoreError::DataInconsistency("GC2 stored body frame or original digest mismatch".into())
+}
+
+fn digest(block: BlockHash, bytes: &[u8]) -> [u8; 64] {
+    let mut h = Sha3_512::new();
+    h.update(TAG);
+    h.update(block.as_byte_slice());
+    h.update((bytes.len() as u32).to_le_bytes());
+    h.update(bytes);
+    h.finalize().into()
+}
+
+pub(super) enum BodyBytes<'a> {
+    Raw(&'a [u8]),
+    Expanded(Vec<u8>, Option<NativeDemandLeaseV1>),
+}
+impl Deref for BodyBytes<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Raw(bytes) => bytes,
+            Self::Expanded(bytes, _lease) => bytes,
+        }
+    }
+}
+
+pub(super) fn decode(block: BlockHash, raw: &[u8]) -> StoreResult<BodyBytes<'_>> {
+    if !raw.starts_with(TAG) {
+        return Ok(BodyBytes::Raw(raw));
+    }
+    if raw.len() <= PREFIX || raw.len() > MAX {
+        return Err(bad());
+    }
+    let len = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
+    if !(MIN..=MAX).contains(&len) || raw.len() + GAIN > len {
+        return Err(bad());
+    }
+    let lease = reserve_native_pending_requests_v1((len + 1 + (256 << 10)) as u64)
+        .map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?;
+    let mut bytes = vec![0; len + 1];
+    let mut decoder = Decompress::new(true);
+    let status = decoder.decompress(&raw[PREFIX..], &mut bytes, FlushDecompress::Finish).map_err(|_| bad())?;
+    if status != Status::StreamEnd || decoder.total_in() as usize != raw.len() - PREFIX || decoder.total_out() as usize != len {
+        return Err(bad());
+    }
+    bytes.truncate(len);
+    if digest(block, &bytes).as_slice() != &raw[12..PREFIX] {
+        return Err(bad());
+    }
+    if let Some(owner) = &lease {
+        owner.materialized_v1();
+    }
+    Ok(BodyBytes::Expanded(bytes, lease))
+}
+
+pub(super) fn pack(block: BlockHash, bytes: &[u8]) -> Option<Vec<u8>> {
+    if !(MIN..=MAX).contains(&bytes.len()) || bytes.starts_with(TAG) {
+        return None;
+    }
+    // Compression is optional. An exhausted local budget never changes
+    // block acceptance or reduces the replay limits of the original row.
+    let _lease = reserve_native_pending_requests_v1((MAX + (1 << 20)) as u64).ok()?;
+    let mut out = vec![0; bytes.len() - GAIN];
+    let mut encoder = Compress::new(Compression::fast(), true);
+    let status = encoder.compress(bytes, &mut out[PREFIX..], FlushCompress::Finish).ok()?;
+    if status != Status::StreamEnd || encoder.total_in() as usize != bytes.len() {
+        return None;
+    }
+    out.truncate(PREFIX + encoder.total_out() as usize);
+    out[..8].copy_from_slice(TAG);
+    out[8..12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out[12..PREFIX].copy_from_slice(&digest(block, bytes));
+    if &*decode(block, &out).ok()? != bytes {
+        return None;
+    }
+    Some(out)
+}
+
+pub(crate) fn verify_body_row(k: &[u8], raw: &[u8], enabled: bool) -> StoreResult<()> {
+    if !raw.starts_with(TAG) {
+        return Ok(());
+    }
+    if !enabled || k.len() != 65 || k[0] != DatabaseStorePrefixes::BlockTransactions as u8 {
+        return Err(bad());
+    }
+    let bytes = decode(BlockHash::from_bytes(k[1..].try_into().unwrap()), raw)?;
+    tx_id_projection::scan_ids(&bytes, |_| {}).map_err(|_| bad())?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BodySweep {
+    after: Option<BlockHash>,
+    pub complete: bool,
+    pub rewritten: u64,
+    pub saved: u64,
+}
+
+impl DbBlockTransactionsStore {
+    /// Visit immutable GC2 rows only. New bodies already use the writer
+    /// above. The single pruning worker cannot concurrently delete these
+    /// pinned dependencies. Never overwrite a changed or missing value.
+    pub(crate) fn compact_bodies(&self, cursor: &mut BodySweep, mut guard: impl FnMut() -> StoreResult<()>) -> StoreResult<()> {
+        if cursor.complete || !self.pack_bodies {
+            return Ok(());
+        }
+        let _lease = reserve_native_pending_requests_v1((MAX * PER_PASS + (128 << 10)) as u64)
+            .map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?;
+        guard()?;
+        let prefix = [DatabaseStorePrefixes::Gc2AcceptedLinksV1 as u8];
+        let mut iter = self.db.raw_iterator();
+        if let Some(id) = cursor.after {
+            let key = DbKey::new(&prefix, id);
+            iter.seek(&key);
+            if iter.key() == Some(key.as_ref()) {
+                iter.next();
+            }
+        } else {
+            iter.seek(prefix);
+        }
+        let mut blocks = Vec::with_capacity(PER_PASS);
+        while blocks.len() < PER_PASS {
+            let Some(k) = iter.key().filter(|k| k.starts_with(&prefix)) else { break };
+            blocks.push(BlockHash::from_bytes(k[1..].try_into().map_err(|_| bad())?));
+            iter.next();
+        }
+        iter.status()?;
+        let complete = iter.key().is_none_or(|k| !k.starts_with(&prefix));
+        drop(iter);
+        let mut next = *cursor;
+        let mut batch = WriteBatch::default();
+        for block in blocks {
+            guard()?;
+            next.after = Some(block);
+            let k = DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
+            let bytes = self.db.get_pinned(&k)?.ok_or_else(bad)?;
+            if bytes.starts_with(TAG) {
+                continue;
+            }
+            let Some(out) = pack(block, &bytes) else { continue };
+            tx_id_projection::scan_ids(&bytes, |_| {}).map_err(|_| bad())?;
+            if self.db.get_pinned(&k)?.as_deref() != Some(&*bytes) {
+                return Err(bad());
+            }
+            next.rewritten = next.rewritten.saturating_add(1);
+            next.saved = next.saved.saturating_add((bytes.len() - out.len()) as u64);
+            batch.put(k, out);
+        }
+        if next.rewritten != cursor.rewritten {
+            guard()?;
+            self.db.write(batch)?;
+        }
+        next.complete = complete;
+        *cursor = next;
+        Ok(())
+    }
+}

@@ -36,6 +36,71 @@ fn fixture() -> (PayoutPolicy, Plan, Prefix) {
 }
 
 #[test]
+fn status_reopens_the_original_receipt_without_creating_or_rebinding_any_plan() {
+    let (policy, plan, prefix) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    let id = plan.request.id().unwrap();
+    assert!(Journal::existing(&dir, policy, id).is_err());
+    drop(Journal::open(&dir, policy, plan, 100).unwrap());
+    let before = std::fs::read(dir.join("records")).unwrap();
+    let journal = Journal::existing(&dir, policy, id).unwrap();
+    assert!(!journal.created_here());
+    let pending = std::array::from_fn(|_| Response::Pending);
+    let status = journal.inspection(&pending).unwrap();
+    assert_eq!(status["fourReaderAgreement"], false);
+    assert_eq!(status["externalUseAuthorized"], false);
+    assert_eq!(status["destination"], serde_json::json!(policy.destination));
+    assert_eq!(status["source"]["index"], plan.funding[0].point.index);
+    assert_eq!(status["amountSompi"], plan.request.amount.to_string());
+    let mut rows = std::array::from_fn(|_| {
+        Response::Observed(Snapshot {
+            prefix,
+            row: None,
+            lock_protected: false,
+            payment_protected: false,
+            funding: [None, None, None],
+            escrow: None,
+            recipient: None,
+            available: false,
+        })
+    });
+    assert_eq!(journal.inspection(&rows).unwrap()["status"], "lockNotObserved");
+    if let Response::Observed(s) = &mut rows[1] {
+        s.prefix.root = Hash64::from_u64_word(72);
+    }
+    assert_eq!(journal.inspection(&rows).unwrap()["status"], "pending");
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), before);
+    drop(journal);
+    assert!(Journal::existing(&dir, policy, Hash64::from_u64_word(53)).is_err());
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), before);
+}
+
+#[test]
+fn unexplained_escrow_stops_reuse_on_every_reader_including_restart() {
+    let (p, plan, prefix) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, p).unwrap();
+    let journal = Journal::open(&dir, p, plan, 100).unwrap();
+    let mut rows = std::array::from_fn(|_| Response::Pending);
+    rows[2] = Response::Observed(Snapshot {
+        prefix,
+        row: None,
+        lock_protected: false,
+        payment_protected: false,
+        funding: [None, None, None],
+        escrow: Some(UtxoEntry::new(p.max_amount, p.escrow_script(), 12, false)),
+        recipient: None,
+        available: false,
+    });
+    assert!(journal.inspection(&rows).is_err());
+    drop(journal);
+    assert!(Journal::existing(&dir, p, plan.request.id().unwrap()).is_err());
+}
+
+#[test]
 fn journal_preserves_first_clock_and_excludes_reused_source_nonce_or_fee() {
     let (p, plan, _) = fixture();
     let root = tempfile::tempdir().unwrap();
@@ -213,4 +278,183 @@ fn four_readers_must_match_and_even_one_safety_fault_survives_restart() {
     assert!(j.agreement(&observations).is_err());
     drop(j);
     assert!(Journal::open(&dir, p, plan, 101).is_err());
+}
+
+#[test]
+fn correct_keys_and_genesis_cannot_replace_adopted_payout_terms() {
+    use kaspa_consensus_core::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS};
+    let owner = ValidatorKey::from_seed([42; 32]);
+    let escrow = ValidatorKey::from_seed([43; 32]);
+    for params in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS] {
+        let (mut p, mut plan, _) = fixture();
+        p.genesis = params.genesis.hash;
+        p.network =
+            kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(p.genesis));
+        p.owner = kaspa_hashes::blake2b_512_address_payload(owner.public_key());
+        p.escrow = kaspa_hashes::blake2b_512_address_payload(escrow.public_key());
+        plan.request.genesis = p.genesis;
+        plan.request.network = p.network;
+        plan.request.owner = p.owner;
+        plan.request.policy = p.id();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("journal");
+        Journal::initialize(&dir, p).unwrap();
+        let mut j = Journal::open(&dir, p, plan, 1).unwrap();
+        let before = j.report().unwrap();
+        let readings = std::array::from_fn(|_| Response::Pending);
+        assert_eq!(j.advance(&params, &readings, [&owner, &escrow], 2).err().unwrap().kind(), InvalidInput);
+        assert_eq!(j.report().unwrap(), before);
+    }
+}
+
+#[test]
+fn moved_funding_can_only_rebind_acceptance_before_the_first_intent() {
+    let (p, plan, prefix) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, p).unwrap();
+    drop(Journal::open(&dir, p, plan, 100).unwrap());
+    let mut moved = plan;
+    moved.funding[0].accepting_block = Hash64::from_u64_word(1000);
+    let mut swapped = moved;
+    swapped.funding[1].point.index += 1;
+    assert!(Journal::open(&dir, p, swapped, 101).is_err());
+    let mut j = Journal::open(&dir, p, moved, 102).unwrap();
+    assert!(!j.created_here());
+    assert_eq!(j.query(prefix.block).funding, moved.funding);
+    assert_eq!(j.report().unwrap()["firstRequestMs"], 100);
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(p.max_amount, p2pkh_mldsa87_spk(&p.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &p, &moved, prefix, None, [coin.clone(), coin]).unwrap();
+    j.book.records[0].lock = Some(Attempt { intent, signed: None, sent_ms: None });
+    j.commit().unwrap();
+    drop(j);
+    assert!(Journal::open(&dir, p, plan, 103).is_err());
+    assert_eq!(Journal::open(&dir, p, moved, 104).unwrap().query(prefix.block).previous, Some(prefix));
+}
+
+#[test]
+fn spent_recipient_requires_protected_acceptance_and_exact_durable_dispatches() {
+    use kaspa_consensus_core::market_external_v2::Payment;
+    let h = Hash64::from_u64_word;
+    let (mut p, mut plan, prefix) = fixture();
+    let owner_key = ValidatorKey::from_seed([17; 32]);
+    let escrow_key = ValidatorKey::from_seed([19; 32]);
+    p.owner = kaspa_hashes::blake2b_512_address_payload(owner_key.public_key());
+    p.escrow = kaspa_hashes::blake2b_512_address_payload(escrow_key.public_key());
+    p.max_pending = 1;
+    plan.request.owner = p.owner;
+    plan.request.policy = p.id();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, p).unwrap();
+    let mut j = Journal::open(&dir, p, plan, 100).unwrap();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(p.max_amount, p2pkh_mldsa87_spk(&p.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &p, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let [src, fee, pay_fee] = plan.funding.map(|v| v.point);
+    let Action::Submit(lock) = j.dispatch(intent.clone(), None, &owner_key, 110).unwrap() else { panic!() };
+    let locked = LockRow {
+        request: plan.request,
+        source_tx: src.transaction_id,
+        source_index: src.index,
+        fee_tx: fee.transaction_id,
+        fee_index: fee.index,
+        fee: intent.fee,
+        paid: None,
+        intent_tx: lock.id(),
+        block: h(40),
+        daa: p.activation_daa,
+    };
+    let protection = Prefix { block: h(41), root: h(42) };
+    let escrow = UtxoEntry::new(p.max_amount, p.escrow_script(), locked.daa, false);
+    let pay = Envelope::prepare(&params, &p, &plan, protection, Some(locked), [escrow.clone(), escrow]).unwrap();
+    j.book.records[0].protected = Some((120, locked, protection));
+    let Action::Submit(tx) = j.dispatch(pay.clone(), Some(locked), &escrow_key, 130).unwrap() else { panic!() };
+    let paid = LockRow {
+        paid: Some(Payment {
+            tx: tx.id(),
+            block: h(43),
+            daa: locked.daa + 10,
+            fee_tx: pay_fee.transaction_id,
+            fee_index: pay_fee.index,
+            prefix: protection,
+            fee: pay.fee,
+        }),
+        ..locked
+    };
+    drop(j);
+    let mut j = Journal::open(&dir, p, plan, 140).unwrap();
+    let mut snapshot = Snapshot {
+        prefix: protection,
+        row: Some(paid),
+        lock_protected: true,
+        payment_protected: false,
+        funding: [None, None, None],
+        escrow: None,
+        recipient: None,
+        available: false,
+    };
+    let before = std::fs::read(dir.join("records")).unwrap();
+    let original = paid.paid.unwrap();
+    assert!(j.verify_payment(paid).is_ok());
+    for changed in [
+        Payment { daa: locked.daa, ..original },
+        Payment { block: protection.block, ..original },
+        Payment { fee: original.fee + 1, ..original },
+        Payment { fee_index: original.fee_index + 1, ..original },
+    ] {
+        assert!(j.verify_payment(LockRow { paid: Some(changed), ..paid }).is_err());
+    }
+    let views = std::array::from_fn(|_| Response::Observed(snapshot.clone()));
+    let review = j.inspection(&views).unwrap();
+    assert_eq!(review["status"], "awaitingPayoutProtection");
+    assert_eq!(review["payment"]["recipientLive"], false);
+    assert_eq!(review["payment"]["signedPrefix"]["block"], serde_json::json!(protection.block));
+    let observed = j.agreement(&views).unwrap().unwrap();
+    assert!(matches!(j.record_payment(observed, paid, 141).unwrap(), Action::Held));
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), before);
+    snapshot.payment_protected = true;
+    snapshot.prefix = Prefix { block: h(44), root: h(45) };
+    let mut views = std::array::from_fn(|_| Response::Observed(snapshot.clone()));
+    views[3] = Response::Pending;
+    assert!(j.agreement(&views).unwrap().is_none());
+    views[3] = Response::Observed(snapshot.clone());
+    let observed = j.agreement(&views).unwrap().unwrap();
+    let status = j.inspection(&views).unwrap();
+    assert_eq!(status["status"], "payoutProtected");
+    assert_eq!(status["payment"]["recipientLive"], false);
+    assert_eq!(std::fs::read(dir.join("records")).unwrap(), before);
+    assert!(matches!(j.record_payment(observed, paid, 150).unwrap(), Action::Settled));
+    drop(j);
+
+    let mut j = Journal::open(&dir, p, plan, 160).unwrap();
+    let report = j.report().unwrap();
+    assert_eq!(report["payoutProtectedAllMs"], 150);
+    assert_eq!(report["protectedWithoutLiveRecipientObservation"], true);
+    assert_eq!(report["payoutDispatchUnconfirmed"], false);
+    assert_eq!(report["externalUseAuthorized"], false);
+    assert!(report["recipientAllMs"].is_null() && report["elapsedMs"].is_null());
+    assert_eq!(j.query(h(46)).previous, Some(snapshot.prefix));
+    assert!(matches!(j.record_payment(observed, paid, 161).unwrap(), Action::Settled));
+    assert_eq!(j.report().unwrap(), report);
+    drop(j);
+
+    let mut next = plan;
+    next.request.nonce += 1;
+    next.funding.iter_mut().for_each(|v| v.point.index += 1);
+    next.request.source = Request::source_id(&next.funding[0].point);
+    let mut j = Journal::open(&dir, p, next, 170).unwrap();
+    assert_eq!(j.query(h(46)).previous, Some(snapshot.prefix));
+    assert!(j.settlement_check(h(46)).is_none());
+    j.book.records[1].protected = Some((171, locked, protection));
+    assert_eq!(j.query(h(46)).previous, Some(protection));
+    assert_eq!(j.settlement_check(h(46)).unwrap().previous, Some(snapshot.prefix));
+    drop(j);
+
+    let mut j = Journal::open(&dir, p, plan, 180).unwrap();
+    j.book.records[0].pay.as_mut().unwrap().signed.as_mut().unwrap().1.pop();
+    assert!(j.record_payment(observed, paid, 181).is_err());
+    drop(j);
+    assert!(Journal::open(&dir, p, next, 182).is_err());
 }

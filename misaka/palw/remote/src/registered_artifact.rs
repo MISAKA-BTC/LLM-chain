@@ -31,7 +31,7 @@ impl ModelFetchPending {
     }
 }
 
-const POLICY: &str = "MISAKA_PAID_ARTIFACT_FETCH_CONFIG";
+pub(crate) const POLICY: &str = "MISAKA_PAID_ARTIFACT_FETCH_CONFIG";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,15 +85,29 @@ pub fn open_for_stage(
     {
         return Ok((artifact, false));
     }
+    read_policy(false)?.0.fetch(network, class, root, stage)
+}
+
+fn read_policy(passive: bool) -> Result<(Policy, Hash64)> {
     let config = std::env::var_os(POLICY).ok_or("registered artifact is missing and no operator fetch policy was configured")?;
     const LIMIT: usize = 64 << 10;
     let mut bytes = Vec::new();
-    File::open(config)?.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let file = if passive {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(config)?;
+        if !file.metadata()?.is_file() {
+            return Err("passive model lookup requires a regular policy file".into());
+        }
+        file
+    } else {
+        File::open(config)?
+    };
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > LIMIT {
         return Err("registered model fetch policy exceeds byte limit".into());
     }
     let policy: Policy = serde_json::from_slice(&bytes)?;
-    policy.fetch(network, class, root, stage)
+    Ok((policy, Hash64::from_bytes(*blake2b_simd::blake2b(&bytes).as_array())))
 }
 
 /// A resident worker releases its old chain view after a cold fetch. Its next ordinary poll checks the
@@ -113,8 +127,34 @@ pub(crate) fn open_selected(path: &Path, network: Hash64, class: Hash64, root: H
     Ok(artifact)
 }
 
+/// Read-only mirror of the operator's selected source. An existing explicit
+/// file always wins. The cache may only be consulted on NotFound. This
+/// lookup grants no authority to use the bytes or to launch a fetch.
+pub(crate) struct LocalSelection {
+    configured: PathBuf,
+    cache: Option<(Policy, Hash64)>,
+}
+impl LocalSelection {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        let cache = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => Some(read_policy(true).ok()?),
+            _ => return None,
+        };
+        Some(Self { configured: path.to_owned(), cache })
+    }
+
+    pub(crate) fn resolve(&self, network: Hash64, class: Hash64, root: Hash64) -> Option<(PathBuf, Option<Hash64>)> {
+        let Some((policy, identity)) = &self.cache else { return Some((self.configured.clone(), None)) };
+        let (dir, name, _) = policy.destination(network, class, root).ok()?;
+        let target = dir.join(name);
+        let meta = fs::symlink_metadata(&target).ok()?;
+        (meta.is_file() && meta.len() != 0 && meta.len() <= policy.max_file_bytes).then_some((target, Some(*identity)))
+    }
+}
+
 impl Policy {
-    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage_kind: FetchStage) -> Result<(TirArtifactV1, bool)> {
+    fn destination(&self, network: Hash64, class: Hash64, root: Hash64) -> Result<(PathBuf, String, Instant)> {
         if !self.helper.is_absolute()
             || !self.cache_dir.is_absolute()
             || self.providers.trim().is_empty()
@@ -127,9 +167,12 @@ impl Policy {
             return Err("invalid operator policy for registered model acquisition".into());
         }
         let deadline = Instant::now().checked_add(Duration::from_secs(self.timeout_seconds)).ok_or("invalid model fetch timeout")?;
-        let dir = self.cache_dir.join(network.to_string()).join(class.to_string());
+        Ok((self.cache_dir.join(network.to_string()).join(class.to_string()), format!("{root}.palwtir"), deadline))
+    }
+
+    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage_kind: FetchStage) -> Result<(TirArtifactV1, bool)> {
+        let (dir, name, deadline) = self.destination(network, class, root)?;
         fs::create_dir_all(&dir)?;
-        let name = format!("{root}.palwtir");
         let target = dir.join(&name);
         if let Some(artifact) = local(&target)? {
             return Ok((artifact, false));
@@ -293,6 +336,39 @@ printf '%s' "$MISAKA_ARTIFACT_FETCH_STAGE" > "$dest/observed"
             policy.run_hook(dir.path(), id, id, id, Instant::now() + Duration::from_secs(10), stage).unwrap();
             assert_eq!(fs::read_to_string(dir.path().join("observed")).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn passive_selection_uses_exact_cache_coordinates_and_never_creates_or_substitutes_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = dir.path().join("worker-model");
+        let policy = Policy {
+            helper: dir.path().join("unused"),
+            providers: "provider".into(),
+            cache_dir: dir.path().to_owned(),
+            max_file_bytes: 4,
+            whole_container: false,
+            max_memory_bytes: 1,
+            timeout_seconds: 1,
+        };
+        let h = Hash64::from_u64_word;
+        let mut lookup = LocalSelection { configured: configured.clone(), cache: Some((policy, h(5))) };
+        assert!(lookup.resolve(h(1), h(2), h(3)).is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let target = dir.path().join(h(1).to_string()).join(h(2).to_string()).join(format!("{}.palwtir", h(3)));
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"1234").unwrap();
+        assert_eq!(lookup.resolve(h(1), h(2), h(3)), Some((target.clone(), Some(h(5)))));
+        for (network, class, root) in [(4, 2, 3), (1, 4, 3), (1, 2, 4)] {
+            assert!(lookup.resolve(h(network), h(class), h(root)).is_none());
+        }
+        fs::write(&configured, b"x").unwrap();
+        assert_eq!(LocalSelection::read(&configured).unwrap().resolve(h(1), h(2), h(3)), Some((configured, None)));
+        fs::write(&target, b"12345").unwrap();
+        assert!(lookup.resolve(h(1), h(2), h(3)).is_none());
+        fs::write(&target, b"1234").unwrap();
+        lookup.cache.as_mut().unwrap().0.max_memory_bytes = 0;
+        assert!(lookup.resolve(h(1), h(2), h(3)).is_none());
     }
 
     #[test]

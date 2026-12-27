@@ -1,7 +1,9 @@
 //! Existing numerical Owner and Review workers share two process slots. An
 //! idle Owner slot may admit another model's full review only while that
 //! worker is installed. This never shares a result, signing key or journal.
+use super::minimal_review_vote::preload::{Binding, Prepared, Stamp};
 use kaspa_consensus_core::Hash64;
+use misaka_palw_tir_exec::node::qf1::RunControl;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,9 +17,22 @@ struct Slots {
     owner: bool,
     owner_waiting: bool,
     reviews: [Option<Hash64>; 2],
+    warming: Option<RunControl>,
+    prepared: Option<Box<Prepared>>,
+    failed: VecDeque<(Binding, Stamp, Hash64)>,
+    // A cancelled scan must not get ahead of the worker it yielded to.
+    yielded: bool,
 }
 impl Slots {
     fn take(&mut self, task: Task) -> bool {
+        // Cancel at the next authenticated inventory chunk. Keep the slot
+        // occupied until the old mapping is actually released.
+        if let Some(scan) = &self.warming {
+            scan.cancel();
+            self.yielded = true;
+            return false;
+        }
+        self.yielded = false;
         let count = self.reviews.iter().flatten().count();
         match task {
             Task::Owner => {
@@ -29,6 +44,9 @@ impl Slots {
                     return false;
                 }
                 self.owner = true;
+                if count != 0 {
+                    self.prepared = None;
+                }
             }
             Task::Review { model } => {
                 if self.reviews.contains(&Some(model)) {
@@ -72,19 +90,138 @@ impl Drop for InstalledOwner {
         }
     }
 }
+/// An idle review slot can authenticate one local container. The token
+/// drops on a failed spawn or unwind, before the slot is offered again.
+struct Scan(RunControl);
+impl Drop for Scan {
+    fn drop(&mut self) {
+        SLOTS.lock().unwrap_or_else(|p| p.into_inner()).warming = None;
+    }
+}
+
+impl Slots {
+    fn idle_for_scan(&mut self) -> bool {
+        if self.owner || self.owner_waiting || self.reviews.iter().any(Option::is_some) || self.warming.is_some() {
+            return false;
+        }
+        // Leave one poll for a cancelling duty to reclaim the slot. Do not
+        // disable warmup permanently if that allocation was disconnected.
+        !std::mem::take(&mut self.yielded)
+    }
+}
+
+/// True means stop looking on this turn. Only an unavailable candidate
+/// permits falling through to another offer, never a busy numerical slot.
+pub(super) fn preload(binding: Binding, path: std::path::PathBuf, file: Stamp, offer: Hash64) -> io::Result<bool> {
+    let mut slots = SLOTS.lock().map_err(|_| io::Error::other("preload slots unavailable"))?;
+    let attempt = (binding, file, offer);
+    if !slots.idle_for_scan() {
+        return Ok(true);
+    }
+    if slots.failed.contains(&attempt) {
+        return Ok(false);
+    }
+    if let Some(prepared) = &slots.prepared {
+        if prepared.stamp == file {
+            if prepared.binding == binding {
+                return Ok(true);
+            }
+            if !prepared.binding.same_artifact(&binding) {
+                // The same authenticated container cannot provide a different model.
+                return Ok(false);
+            }
+        }
+    }
+    slots.prepared = None;
+    let scan = Scan(RunControl::new(None));
+    slots.warming = Some(scan.0.clone());
+    drop(slots);
+    std::thread::Builder::new().name("palw-g14-preload".into()).spawn(move || {
+        let ready = Prepared::load(binding, path, file, &scan.0);
+        {
+            let mut slots = SLOTS.lock().unwrap_or_else(|p| p.into_inner());
+            if scan.0.check().is_ok() {
+                if let Some(ready) = ready {
+                    slots.prepared = Some(Box::new(ready));
+                } else {
+                    // Bound even adversarial offer churn. A new file, policy,
+                    // import epoch or offer can be tried again immediately.
+                    if slots.failed.len() == 32 {
+                        slots.failed.pop_front();
+                    }
+                    slots.failed.push_back(attempt);
+                }
+            }
+        }
+        drop(scan);
+    })?;
+    Ok(true)
+}
+
 pub(super) struct Permit(Task);
 impl Permit {
     pub(super) fn acquire(task: Task) -> Option<Self> {
-        if !SLOTS.lock().unwrap_or_else(|p| p.into_inner()).take(task) {
-            return None;
+        let mut slots = SLOTS.lock().unwrap_or_else(|p| p.into_inner());
+        slots.take(task).then(|| Self(task))
+    }
+
+    /// Take a matching mapping only after native inputs are available.
+    /// Never run filesystem operations or numerical work under this mutex.
+    pub(super) fn prepared(&self, requested: Option<(Binding, Stamp)>) -> Option<Box<Prepared>> {
+        let mut slots = SLOTS.lock().unwrap_or_else(|p| p.into_inner());
+        if slots.prepared.as_ref().is_some_and(|p| requested == Some((p.binding, p.stamp))) {
+            return slots.prepared.take();
         }
-        Some(Self(task))
+        if slots.installed == 0 || slots.owner || slots.reviews.iter().flatten().count() == 2 {
+            slots.prepared = None;
+        }
+        None
     }
 }
+
+pub(super) fn retain_prepared(value: Box<Prepared>) {
+    let mut slots = SLOTS.lock().unwrap_or_else(|p| p.into_inner());
+    // One resident mapping at most, including while a different live review runs.
+    if slots.warming.is_none() && slots.prepared.as_ref().is_none_or(|old| !old.binding.keep_ahead_of(&value.binding)) {
+        slots.prepared = Some(value);
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         SLOTS.lock().unwrap_or_else(|p| p.into_inner()).release(self.0)
     }
+}
+
+#[test]
+fn elected_replay_cancels_an_incomplete_inventory_before_reusing_the_slot() {
+    let mut slots = Slots::default();
+    let scan = RunControl::new(None);
+    slots.warming = Some(scan.clone());
+    let duty = Task::Review { model: Hash64::from_u64_word(1) };
+    assert!(!slots.take(duty));
+    assert!(scan.check().is_err());
+    assert!(slots.reviews.iter().all(Option::is_none));
+    assert!(slots.yielded);
+    slots.warming = None;
+    assert!(slots.take(duty));
+    assert!(!slots.yielded);
+    slots.release(duty);
+}
+
+#[test]
+fn a_disconnected_cancelling_duty_does_not_disable_later_warmups() {
+    let mut slots = Slots::default();
+    slots.warming = Some(RunControl::new(None));
+    assert!(!slots.take(Task::Owner));
+    assert!(!slots.idle_for_scan());
+    slots.warming = None;
+    assert!(!slots.idle_for_scan());
+    assert!(slots.idle_for_scan());
+    assert!(slots.take(Task::Owner));
+    assert!(!slots.idle_for_scan());
+    slots.release(Task::Owner);
+    assert!(slots.idle_for_scan());
 }
 
 #[test]
@@ -139,8 +276,17 @@ impl<T: Send + 'static> Cache<T> {
         name: &str,
         run: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> io::Result<()> {
+        self.launch_with_permit(permit, key, name, move |_| run())
+    }
+    pub(super) fn launch_with_permit(
+        &'static self,
+        permit: Permit,
+        key: Key,
+        name: &str,
+        run: impl FnOnce(&Permit) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<()> {
         std::thread::Builder::new().name(name.into()).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&permit)))
                 .unwrap_or_else(|_| Err(io::Error::other("numerical replay stopped")));
             let mut cache = self.0.lock().unwrap_or_else(|p| p.into_inner());
             if cache.len() == 32 {
@@ -167,7 +313,8 @@ fn blocked_full_review_does_not_block_other_model_or_cached_results() {
     let (release, wait) = mpsc::channel();
     let Next::Start(first) = poll(0) else { panic!("first claim unavailable") };
     CACHE
-        .launch(first, keys[0], "test-review-wait", move || {
+        .launch_with_permit(first, keys[0], "test-review-wait", move |permit| {
+            assert!(matches!(permit.0, Task::Review { model } if model == keys[0].0));
             wait.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
             Ok(11)
         })

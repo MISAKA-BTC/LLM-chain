@@ -1,7 +1,9 @@
 //! A pruning caller must prove exact-point PALW serving readiness before deleting
 //! the delta history used to reconstruct it. Local faults never invalidate work.
 mod retry;
+mod confirmed_prefix;
 use super::*;
+use crate::model::stores::palw_state_v2::DbPalwStateV2Store;
 use crate::processes::palw_state_walk::PalwStateWalkError;
 use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
 use kaspa_database::prelude::StoreError;
@@ -77,6 +79,61 @@ impl VirtualStateProcessor {
 
     pub(crate) const PREFIX_GC_BATCH: usize = 64;
 
+    /// Cache grants, acknowledgements and archive reclamation all require
+    /// one completed generation. Keep it pinned through the read or DB write.
+    fn with_material_gc_v1<T>(
+        &self,
+        visit: impl FnOnce(&DbPalwStateV2Store, BlockHash, BlockHash, u64) -> kaspa_database::prelude::StoreResult<T>,
+    ) -> kaspa_database::prelude::StoreResult<Option<T>> {
+        let Some(_import) = self.pruning_import_session_lock.try_lock() else {
+            debug!("PALW prefix GC held: reason=IMPORT_LOCK_BUSY");
+            return Ok(None);
+        };
+        let Some(pruning) = self.pruning_point_store.try_read() else {
+            debug!("PALW prefix GC held: reason=PRUNING_POINT_BUSY");
+            return Ok(None);
+        };
+        let Some(meta) = self.pruning_meta_stores.try_read() else {
+            debug!("PALW prefix GC held: reason=PRUNING_METADATA_BUSY");
+            return Ok(None);
+        };
+        let point = pruning.pruning_point()?;
+        let checkpoint = pruning.retention_checkpoint()?;
+        let import = meta.import_session()?;
+        if import.active.is_some() || import.utxos_started || import.utxos_imported || !meta.try_pruning_utxoset_stable_flag()?
+            || (self.native_redemption_params_v33.isolated_gc2_profile().is_some() && !meta.try_is_anticone_fully_synced()?) {
+            debug!("PALW prefix GC held: reason=IBD_IN_PROGRESS point={point} checkpoint={checkpoint}");
+            return Ok(None);
+        }
+        if checkpoint != pruning.retention_period_root()?
+            || meta.utxoset_position()? != point
+            || (point == self.genesis.hash && checkpoint != point)
+        {
+            debug!("PALW prefix GC held: reason=RETENTION_CHECKPOINT_NOT_READY point={point} checkpoint={checkpoint}");
+            return Ok(None);
+        }
+        let Some(palw) = self.palw_state_v2_store.try_write() else {
+            debug!("PALW prefix GC held: reason=PALW_STATE_BUSY");
+            return Ok(None);
+        };
+        if point != self.genesis.hash && palw.pruning_snapshot_key()?.is_none_or(|(captured, _)| captured != point) {
+            debug!("PALW prefix GC held: reason=PRUNING_SNAPSHOT_NOT_READY point={point} checkpoint={checkpoint}");
+            return Ok(None);
+        }
+        visit(&palw, point, checkpoint, import.epoch).map(Some)
+    }
+
+    /// Disposable cache leases use the irreversible point, even on archival
+    /// nodes. The public archive itself follows the older retention checkpoint.
+    pub(super) fn with_verified_cache_gc_v1<T>(
+        &self,
+        visit: impl FnOnce(&DbPalwStateV2Store, BlockHash, u64) -> kaspa_database::prelude::StoreResult<T>,
+    ) -> Result<T, String> {
+        self.with_material_gc_v1(|palw, point, _, _| visit(palw, point, self.headers_store.get_daa_score(point)?))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "native cache GC deferred until pruning generation is stable".to_string())
+    }
+
     /// Drain one bounded expiry batch even when the pruning point stays fixed.
     /// Use the completed retention checkpoint and hold the import/point generation
     /// through the DB write. A busy transition leaves the batch for the next tick.
@@ -84,46 +141,20 @@ impl VirtualStateProcessor {
         if self.palw_state_params_v2.is_none() {
             return Ok(0);
         }
-        let Some(_import) = self.pruning_import_session_lock.try_lock() else {
-            debug!("PALW prefix GC held: reason=IMPORT_LOCK_BUSY");
+        let Some((point, checkpoint, daa, count, next)) = self.with_material_gc_v1(|palw, point, checkpoint, _| {
+            if checkpoint == self.genesis.hash {
+                return Ok((point, checkpoint, 0, 0, None));
+            }
+            let daa = self.headers_store.get_daa_score(checkpoint)?;
+            let mut batch = WriteBatch::default();
+            let (count, next) = palw.gc_prefix_history_page_v1(&mut batch, daa, Self::PREFIX_GC_BATCH)?;
+            if count != 0 {
+                self.db.write(batch)?;
+            }
+            Ok((point, checkpoint, daa, count, next))
+        })? else {
             return Ok(0);
         };
-        let Some(pruning) = self.pruning_point_store.try_read() else {
-            debug!("PALW prefix GC held: reason=PRUNING_POINT_BUSY");
-            return Ok(0);
-        };
-        let Some(meta) = self.pruning_meta_stores.try_read() else {
-            debug!("PALW prefix GC held: reason=PRUNING_METADATA_BUSY");
-            return Ok(0);
-        };
-        let point = pruning.pruning_point()?;
-        let checkpoint = pruning.retention_checkpoint()?;
-        if meta.import_session()?.active.is_some() || !meta.try_pruning_utxoset_stable_flag()? {
-            debug!("PALW prefix GC held: reason=IBD_IN_PROGRESS point={point} checkpoint={checkpoint}");
-            return Ok(0);
-        }
-        if checkpoint == self.genesis.hash || checkpoint != pruning.retention_period_root()? || meta.utxoset_position()? != point {
-            debug!("PALW prefix GC held: reason=RETENTION_CHECKPOINT_NOT_READY point={point} checkpoint={checkpoint}");
-            return Ok(0);
-        }
-        let Some(palw) = self.palw_state_v2_store.try_write() else {
-            debug!("PALW prefix GC held: reason=PALW_STATE_BUSY");
-            return Ok(0);
-        };
-        if palw.pruning_snapshot_key()?.is_none_or(|(captured, _)| captured != point) {
-            debug!("PALW prefix GC held: reason=PRUNING_SNAPSHOT_NOT_READY point={point} checkpoint={checkpoint}");
-            return Ok(0);
-        }
-        let daa = self.headers_store.get_daa_score(checkpoint)?;
-        let mut batch = WriteBatch::default();
-        let (count, next) = palw.gc_prefix_history_page_v1(&mut batch, daa, Self::PREFIX_GC_BATCH)?;
-        if count != 0 {
-            self.db.write(batch)?;
-        }
-        drop(palw);
-        drop(meta);
-        drop(pruning);
-        drop(_import);
         let drained = next.is_none_or(|until| until >= daa);
         debug!(
             "PALW prefix GC: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count} drained={drained} next_expiry={next:?}"

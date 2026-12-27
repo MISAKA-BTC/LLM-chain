@@ -1,6 +1,7 @@
 //! Every transport or scoring read reauthenticates the original paid freeze and
 //! signatures. No current carrier, wall-clock window or stored frame confers credit.
 use super::*;
+use super::palw_historical_state_v1::PalwHistoricalViewV1;
 use crate::{consensus::reader_store_io_error,model::stores::relations::RelationsStoreReader};
 use kaspa_consensus_core::palw_gc2::{certificate::{CertificateEnvelope,VerifiedObservedEnvelope,CertificateError},
     credit::observed::ObservedCreditIndex,profile::Gc2Profile,relay::{CertificateFrameV1,CertificateInventoryV1,CertificateSubmitV1}};
@@ -21,6 +22,20 @@ fn verification_pair() -> Option<&'static rayon::ThreadPool> {
 }
 
 impl VirtualStateProcessor {
+    // Linearize the pending check with the ordinary frame writer and
+    // virtual publication. In particular do not observe DeleteRange
+    // between the synchronous DB write and the in-memory generation swap.
+    pub(crate) fn gc2_clean_generation_v1(&self, profile: Gc2Profile, expected: u64) -> io::Result<u64> {
+        let archive = self.gc2_certificate_archive.try_lock().ok_or_else(|| pending("GC2 archive busy"))?;
+        if archive.publication_pending(profile).map_err(reader_store_io_error)? {
+            return Err(pending("GC2 observations await virtual publication"));
+        }
+        if self.lkg_virtual_state.load_versioned().0 != expected {
+            return Err(pending("GC2 virtual publication changed during checkpoint read"));
+        }
+        Ok(expected)
+    }
+
     fn gc2_relay_profile_v1(&self,id:Hash64)->io::Result<Gc2Profile> {
         let profile=self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         if profile.id()!=id {return Err(invalid("GC2 relay profile differs"));}
@@ -35,17 +50,17 @@ impl VirtualStateProcessor {
             }))
     }
     pub(crate) fn gc2_authenticate_observed_certificate_v1<'a>(&self,profile:Gc2Profile,original:Hash64,bytes:&'a[u8])->io::Result<VerifiedObservedEnvelope<'a>> {
-        self.gc2_authenticate_with_source_v1(profile,original,bytes,None).map(|(frame,_)|frame)
+        self.gc2_authenticate_with_source_v1(profile,original,bytes,None,None).map(|(frame,_)|frame)
     }
-    fn gc2_authenticate_with_source_v1<'a>(&self,profile:Gc2Profile,original:Hash64,bytes:&'a[u8],known_id:Option<Hash64>)->io::Result<(VerifiedObservedEnvelope<'a>,Hash64)>{
+    fn gc2_authenticate_with_source_v1<'a>(&self,profile:Gc2Profile,original:Hash64,bytes:&'a[u8],known_id:Option<Hash64>,restore:Option<PalwHistoricalViewV1>)->io::Result<(VerifiedObservedEnvelope<'a>,Hash64)>{
         self.gc2_checked_history_read_v1(|| {
             if bytes.starts_with(kaspa_consensus_core::palw_gc2::certificate::minimal::MAGIC) {
-                return self.gc2_authenticate_minimal_history_v1(profile, original, bytes, known_id);
+                return self.gc2_authenticate_minimal_history_v1(profile, original, bytes, known_id, restore);
             }
             let frame=CertificateEnvelope::read(profile,bytes).map_err(|why|invalid(format!("GC2 wire: {why:?}")))?;
             let cert=frame.seed_certificate();
             let link=self.gc2_accepted_link_inner_checked_v1(cert)?;
-            if link.profile()!=profile.id() || !self.gc2_is_chain_ancestor_inner_checked_v1(original,cert)? {return Err(invalid("GC2 original locator or profile differs from CERT history"));}
+            if link.profile()!=profile.id() || !self.gc2_certificate_ancestor_v1(restore, original,cert)? {return Err(invalid("GC2 original locator or profile differs from CERT history"));}
             // A selected C1 sender proved its release in this exact parent state.
             // This also preserves the independent payment source of an observation
             // learned on a former branch. Missing old hints use ordinary discovery.
@@ -58,7 +73,7 @@ impl VirtualStateProcessor {
             // The paid CERT row exists independently of any C1. First-time gossip
             // can therefore locate the exact accepting state of a former branch.
             for at in [paid_hint,selected_hint].into_iter().flatten() {
-                match self.gc2_history_hint_frame_v1(profile,original,cert,at,&frame){
+                match self.gc2_history_hint_frame_v1(profile,original,cert,at,&frame,restore){
                     Ok(Some(value))=>return Ok((value,at)),
                     Ok(None)=>(),
                     Err(error) if matches!(error.kind(),ErrorKind::NotFound|ErrorKind::WouldBlock)=>(),
@@ -69,8 +84,8 @@ impl VirtualStateProcessor {
             // durable native poststate from any such branch can reopen the same freeze.
             // Try the current selected tip as well, including delayed payment.
             if let Some(row)=self.lkg_virtual_state.load().gc2_sidecar() {
-                if self.gc2_is_chain_ancestor_inner_checked_v1(cert,row.ledger_tip)? {
-                    let owner=self.palw_historical_state_checked_v1(row.ledger_tip)?;
+                if self.gc2_certificate_ancestor_v1(restore, cert,row.ledger_tip)? {
+                    let owner=self.palw_certificate_state_v1(row.ledger_tip, restore)?;
                     let paid=owner.state().gc2_retained_gate_c_release(cert)?;
                     if paid.is_some(){
                         let result=self.gc2_observed_from_state_v1(owner.state(),profile,original,&frame);
@@ -104,7 +119,7 @@ impl VirtualStateProcessor {
                 if status!=Some(StatusUTXOValid){continue;}
                 let child_link=self.gc2_accepted_link_inner_checked_v1(child)?;
                 if child_link.parent()!=cert {continue;}
-                let owner=self.palw_historical_state_checked_v1(child)?;
+                let owner=self.palw_certificate_state_v1(child, restore)?;
                 let source=owner.state().gc2_retained_gate_c_release(cert)?;
                 if source.is_some(){
                     let result=self.gc2_observed_from_state_v1(owner.state(),profile,original,&frame);
@@ -117,7 +132,7 @@ impl VirtualStateProcessor {
         })
     }
     fn gc2_authenticate_minimal_history_v1<'a>(
-        &self, profile: Gc2Profile, original: Hash64, bytes: &'a [u8], known_id: Option<Hash64>,
+        &self, profile: Gc2Profile, original: Hash64, bytes: &'a [u8], known_id: Option<Hash64>, restore: Option<PalwHistoricalViewV1>,
     ) -> io::Result<(VerifiedObservedEnvelope<'a>, Hash64)> {
         use kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1;
         let frame = MinimalCertificateEnvelopeV1::read(profile, bytes)
@@ -127,10 +142,10 @@ impl VirtualStateProcessor {
         }
         let link = self.gc2_accepted_link_inner_checked_v1(frame.history_block)?;
         if link.profile() != profile.id()
-            || !self.gc2_is_chain_ancestor_inner_checked_v1(original, frame.history_block)? {
+            || !self.gc2_certificate_ancestor_v1(restore, original, frame.history_block)? {
             return Err(invalid("minimal GC2 proof is outside the accepted Original lineage"));
         }
-        let owner = self.palw_historical_state_checked_v1(frame.history_block)?;
+        let owner = self.palw_certificate_state_v1(frame.history_block, restore)?;
         if owner.block() != frame.history_block
             || owner.state().last_point().map(|p| p.block) != Some(frame.history_block) {
             return Err(invalid("minimal GC2 history does not open the named accepted state"));
@@ -143,10 +158,10 @@ impl VirtualStateProcessor {
         Ok((verified, frame.history_block))
     }
 
-    fn gc2_history_hint_frame_v1<'a>(&self,profile:Gc2Profile,original:Hash64,cert:Hash64,at:Hash64,frame:&CertificateEnvelope<'a>)
+    fn gc2_history_hint_frame_v1<'a>(&self,profile:Gc2Profile,original:Hash64,cert:Hash64,at:Hash64,frame:&CertificateEnvelope<'a>,restore:Option<PalwHistoricalViewV1>)
         ->io::Result<Option<VerifiedObservedEnvelope<'a>>> {
-        if !self.gc2_is_chain_ancestor_inner_checked_v1(cert,at)?{return Ok(None)}
-        let owner=self.palw_historical_state_checked_v1(at)?;
+        if !self.gc2_certificate_ancestor_v1(restore, cert,at)?{return Ok(None)}
+        let owner=self.palw_certificate_state_v1(at, restore)?;
         let has_release=owner.state().gc2_retained_gate_c_release(cert)?.is_some();
         let checked=if has_release{Some(self.gc2_observed_from_state_v1(owner.state(),profile,original,frame)?)}else{None};
         self.check_palw_historical_state_v1(&owner)?;
@@ -157,25 +172,44 @@ impl VirtualStateProcessor {
             if self.gc2_certificate_archive.lock().metadata_count(profile).map_err(reader_store_io_error)? >= 2
                 && let Some(pool) = verification_pair()
             {
-                match self.gc2_rebuild_observed_v1(profile, Some(pool)) {
+                match self.gc2_rebuild_observed_v1(profile, Some(pool), None, false) {
                     Err(e) if e.kind() == ErrorKind::WouldBlock => (), // release both reservations before retry
                     result => return result,
                 }
             }
-            self.gc2_rebuild_observed_v1(profile, None)
+            match self.gc2_rebuild_observed_v1(profile, None, None, false) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock
+                    && e.get_ref().is_some_and(|cause| cause.is::<super::gc2_history_checked_v1::HistoricalPathTooLong>()) => {
+                    // Use the same freshness guard and retained proof scan on
+                    // both archival and pruned nodes with an adopted window.
+                    // The failed scan and both reservations have been dropped.
+                    self.gc2_restore_index_v1(profile, self.palw_historical_view_checked_v1()?, false)
+                }
+                result => result,
+            }
         })
     }
 
+    // Keep the archive iterator and completed observations in place during
+    // a long cold walk. Restarting a scan from row zero can starve a later
+    // certificate once earlier routes fill the bounded ancestry cache.
+    pub(super) fn gc2_restore_index_v1(&self, profile: Gc2Profile, view: PalwHistoricalViewV1, published_only: bool) -> io::Result<ObservedCreditIndex> {
+        self.gc2_recovery_guard_v1(view)?;
+        let index = self.gc2_rebuild_observed_v1(profile, None, Some(view), published_only)?;
+        self.gc2_recovery_guard_v1(view)?;
+        Ok(index)
+    }
+
     fn gc2_checked_observation_v1<'a>(&self, profile: Gc2Profile, id: Hash64, original: Hash64,
-        bytes: &'a [u8]) -> io::Result<VerifiedObservedEnvelope<'a>> {
-        let (envelope, _) = self.gc2_authenticate_with_source_v1(profile, original, bytes, Some(id))?;
+        bytes: &'a [u8], restore: Option<PalwHistoricalViewV1>) -> io::Result<VerifiedObservedEnvelope<'a>> {
+        let (envelope, _) = self.gc2_authenticate_with_source_v1(profile, original, bytes, Some(id), restore)?;
         if envelope.certificate().certificate_id() != id {
             return Err(invalid("GC2 archive key differs from verified historical certificate"));
         }
         Ok(envelope)
     }
 
-    fn gc2_rebuild_observed_v1(&self, profile: Gc2Profile, pool: Option<&rayon::ThreadPool>)
+    fn gc2_rebuild_observed_v1(&self, profile: Gc2Profile, pool: Option<&rayon::ThreadPool>, restore: Option<PalwHistoricalViewV1>, published_only: bool)
         -> io::Result<ObservedCreditIndex> {
         use kaspa_consensus_core::palw_gc2::credit::observed::ObservedCreditError;
         fn observed_error(e:ObservedCreditError)->io::Error{match e{
@@ -187,8 +221,10 @@ impl VirtualStateProcessor {
         let mut fail = None;
         let archive = self.gc2_certificate_archive.lock();
         let result = archive.for_each(profile, |id, original, bytes| {
+            if published_only && archive.pending_member(profile, id)? { return Ok(()); }
             let checked = (|| -> io::Result<()> {
-                let right = || self.gc2_checked_observation_v1(profile, id, original, bytes);
+                if let Some(view) = restore { self.gc2_recovery_guard_v1(view)?; }
+                let right = || self.gc2_checked_observation_v1(profile, id, original, bytes, restore);
                 if let Some(pool) = pool {
                     // One leased copy plus the borrowed iterator row. Results
                     // enter the index in archive order, never completion order.
@@ -196,7 +232,7 @@ impl VirtualStateProcessor {
                         first = Some((id, CertificateFrameV1::copy_from(profile, original, bytes)?));
                         return Ok(());
                     };
-                    let left = || self.gc2_checked_observation_v1(profile, key, frame.original_block(), frame.bytes());
+                    let left = || self.gc2_checked_observation_v1(profile, key, frame.original_block(), frame.bytes(), None);
                     let (a, b) = pool.install(|| rayon::join(left, right));
                     index.observe(&a?).map_err(observed_error)?;
                     index.observe(&b?).map_err(observed_error)?;
@@ -214,22 +250,22 @@ impl VirtualStateProcessor {
         if let Some(e) = fail { return Err(e); }
         result.map_err(reader_store_io_error)?;
         if let Some((id, frame)) = first {
-            let verified = self.gc2_checked_observation_v1(profile, id, frame.original_block(), frame.bytes())?;
+            let verified = self.gc2_checked_observation_v1(profile, id, frame.original_block(), frame.bytes(), None)?;
             index.observe(&verified).map_err(observed_error)?;
         }
         Ok(index)
     }
     pub(crate) fn gc2_submit_certificate_v1(&self, original:Hash64,bytes:&[u8])->io::Result<CertificateSubmitV1> {
         let profile=self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
-        let (verified,history)=self.gc2_authenticate_with_source_v1(profile,original,bytes,None)?;
+        let (verified,history)=self.gc2_authenticate_with_source_v1(profile,original,bytes,None,None)?;
         let inserted=self.gc2_certificate_archive.lock().insert_verified(profile,original,history,&verified).map_err(reader_store_io_error)?;
-        if inserted { let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2); }
+        if inserted { self.request_gc2_resolution(); }
         Ok(CertificateSubmitV1{certificate_id:verified.certificate().certificate_id(),inserted})
     }
     pub(crate) fn gc2_certificate_frame_v1(&self, profile:Hash64,id:Hash64)->io::Result<Option<CertificateFrameV1>>{
         let profile=self.gc2_relay_profile_v1(profile)?;
         let Some(frame)=self.gc2_certificate_archive.lock().get(profile,id).map_err(reader_store_io_error)? else {return Ok(None);};
-        let (checked,_)=self.gc2_authenticate_with_source_v1(profile,frame.original_block(),frame.bytes(),Some(id))?;
+        let (checked,_)=self.gc2_authenticate_with_source_v1(profile,frame.original_block(),frame.bytes(),Some(id),None)?;
         if checked.certificate().certificate_id()!=id { return Err(invalid("GC2 archived key changes its authenticated certificate")); }
         Ok(Some(frame))
     }

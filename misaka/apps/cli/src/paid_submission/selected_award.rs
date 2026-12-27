@@ -4,7 +4,7 @@ use super::selected_replay::SignedRetry;
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
-    palw_state_v2::moe3_award, tx::Transaction,
+    palw_state_v2::{minimal_review_fee::MinimalReviewRewardQuoteV1, moe3_award}, tx::Transaction,
 };
 use misaka_cli::paid_hex64::{AssignmentClaimAuthorization, CandidateTipChanged, SourceAuthority, has_source_subsidy};
 use std::{
@@ -13,6 +13,10 @@ use std::{
     os::fd::AsRawFd,
     path::{Path, PathBuf},
 };
+
+#[path = "reward_observation.rs"]
+mod reward_observation;
+pub(super) use reward_observation::selected_economics;
 
 fn matches_request(file: File, request: &serde_json::Value) -> Result<bool, CliError> {
     let mut bytes = Vec::new();
@@ -196,6 +200,37 @@ fn checked_release(
     Ok(Some((expires_at, released)))
 }
 
+// The nominal amount fixes the allocation split. Only the actual
+// issuance (plus any fees) enters the Minimal award's funding output.
+fn verify_funding(
+    job: &Moe2AwardReference,
+    nominal: u64,
+    original: Option<MinimalReviewRewardQuoteV1>,
+    retained: Option<MinimalReviewRewardQuoteV1>,
+    funding: Option<moe3_award::IssuedFunding>,
+) -> CliResult {
+    if original != retained {
+        return Err(error("Minimal issuance differs from the original CCU and fee settlement"));
+    }
+    let required = if let Some(quote) = original {
+        quote.validate().map_err(error)?;
+        if quote.claim != job.claim || quote.nominal_sompi != nominal || quote.issued_sompi == 0
+            || funding.and_then(|f| f.expiry_close_slot) != Some((job.close, job.slot))
+        {
+            return Err(error("Minimal issuance lacks its exact claim, nominal allocation or funded slot"));
+        }
+        quote.issued_sompi
+    } else {
+        nominal
+    };
+    if funding.is_some_and(|f| f.attempt != job.attempt || f.output_value < required
+        || f.expiry_close_slot.is_some_and(|pair| pair != (job.close, job.slot)))
+    {
+        return Err(error("award receipt differs from issued source funding"));
+    }
+    Ok(())
+}
+
 pub(super) fn verify_receipt(
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     job: &Moe2AwardReference,
@@ -206,16 +241,24 @@ pub(super) fn verify_receipt(
     receipt.check_conservation().map_err(error)?;
     let permit = state.moe3_consumed_slot(job.reservation).map_err(error)?;
     let funding = state.moe3_issued_funding(claim);
-    if let Some(funded) = funding.as_ref() {
-        if funded.attempt != job.attempt
-            || funded.output_value < receipt.coinbase
-            || funded.expiry_close_slot.is_some_and(|pair| pair != (job.close, job.slot))
+    let original = state.minimal_review_reward_quote(claim, receipt.coinbase).map_err(error)?;
+    let retained = if original.is_some() {
+        let native = state.minimal_native_final_receipt(claim).map_err(error)?
+            .ok_or_else(|| error("Minimal award lost its native Final"))?;
+        if state.moe3_award_receipt(claim).as_ref() != Some(receipt)
+            || state.fow1_public_final_receipt(&native.subject().as_bytes()).as_ref() != Some(final_receipt)
+            || native.work() != receipt.work
         {
-            return Err(error("award receipt differs from issued source funding"));
+            return Err(error("Minimal award differs from its selected Final or Work"));
         }
-    }
+        Some(state.checked_minimal_award_issuance(claim).map_err(error)?)
+    } else {
+        state.moe3_minimal_review_award(claim).map_err(error)?
+    };
+    verify_funding(job, receipt.coinbase, original, retained.map(|r| r.quote), funding)?;
 
-    if receipt.reservation != job.reservation
+    if final_receipt.claim != job.claim
+        || receipt.reservation != job.reservation
         || receipt.miner != final_receipt.miner
         || !state.moe3_award_owns_consumption(*job, receipt.work).map_err(error)?
         || permit.is_some_and(|(owner, _)| owner != claim)
@@ -246,6 +289,24 @@ fn reconcile_submission(retry: &mut SignedRetry, tip: Hash64, result: CliResult,
     }
 }
 
+// submit_selected_claim separately reviews this tip and searches for
+// acceptance from the first signed source, including a replaced sibling.
+fn restore_award_review(packet: &mut serde_json::Value, tip: Hash64, parent: Hash64) -> Result<Hash64, CliError> {
+    let result = &packet["result"];
+    if result["source"] != serde_json::json!(tip) || result["sourceParent"] != serde_json::json!(parent)
+        || packet["point"] != serde_json::json!(parent) {
+        return Err(error("award preparation differs from current selected review"));
+    }
+    let first = &result["firstAwardReview"];
+    let source: Hash64 = serde_json::from_value(first["source"].clone()).map_err(error)?;
+    let initial: Hash64 = serde_json::from_value(first["parent"].clone()).map_err(error)?;
+    if source == Hash64::default() || initial == Hash64::default() || source == initial || (source == tip && initial != parent) {
+        return Err(error("invalid first award acceptance review"));
+    }
+    packet["point"] = serde_json::json!(initial);
+    Ok(source)
+}
+
 pub(super) async fn follow_tip(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -272,6 +333,7 @@ pub(super) async fn follow_tip(
         .ok_or_else(|| error("award attempt has no matching public Final"))?;
     if let Some(receipt) = state.moe3_award_receipt(claim) {
         let permit = verify_receipt(state, &job, &final_receipt, &receipt)?;
+        let economics = selected_economics(state, &job, &receipt, view.parent_daa)?;
         if worker_sink(node).await? != head.hash {
             return Ok(false);
         }
@@ -281,7 +343,8 @@ pub(super) async fn follow_tip(
             "execClose":close,"originalBlock":original,"awardBlock":receipt.block,"sourceBlock":receipt.source,"slot":auth.slot,
             "reservation":job.reservation,"coinbase":receipt.coinbase,"panel":receipt.panel,"bft":receipt.bft,
             "purchase":receipt.purchase,"lpCash":receipt.lp_cash,"liabilityUntil":permit.map(|(_,until)| until),
-            "sink":head.hash,"stateRoot":view.committed_root})
+            "sink":head.hash,"stateRoot":view.committed_root,"stateParent":view.parent,"innerStateRoot":view.state_root,
+            "selectedEconomics":economics})
         );
         return Ok(true);
     }
@@ -338,6 +401,12 @@ pub(super) async fn follow_tip(
                 Ok((request, expected))
             };
             let result = review_and_offer(authority, node.params.genesis.hash, job.reservation, parent, claim, available, template).await?;
+            // On a quiet Devnet parent, IBD or BASE cadence can clear without
+            // a child. Only a transient pre-publication wait reopens the entire
+            // selected review. No offer outcome (including exhaustion) retries.
+            if result.is_none() && node.params.is_paid_devnet() && peer.is_some() {
+                retry.await_source(parent, std::time::Instant::now());
+            }
             let outcome = match result {
                 Some(Offer::Published) => Some("source_request_published"),
                 Some(Offer::Occupied) => Some("source_request_parent_occupied"),
@@ -353,13 +422,14 @@ pub(super) async fn follow_tip(
         return Ok(false);
     }
     if saved.is_none() {
-        let packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
+        let mut packet = match auth.prepare(&node.client, &node.params, state, head, close, original).await {
             Ok(packet) => packet,
             Err(e) if e.is::<CandidateTipChanged>() || SourceAuthority::temporarily_unavailable(&*e) => return Ok(false),
             Err(e) => return Err(error(e)),
         };
-        save(output, head.hash, &node.params, &packet)?;
-        *saved = Some(serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?);
+        let pin = restore_award_review(&mut packet, head.hash, view.parent)?;
+        save(output, pin, &node.params, &packet)?;
+        *saved = super::signing_journal::read(output, 64 << 20)?;
     }
     let submission = saved.as_ref().ok_or_else(|| error("missing funded award packet"))?;
     check_saved_peer(submission, peer)?;
@@ -375,6 +445,38 @@ pub(super) async fn follow_tip(
 #[cfg(test)]
 mod source_grant_tests {
     use super::*;
+
+    #[test]
+    fn minimal_award_funds_only_authenticated_actual_issuance_and_keeps_legacy_floor() {
+        let h = Hash64::from_u64_word;
+        let job = Moe2AwardReference { claim:h(1), attempt:[1;32], close:h(2), slot:3, reservation:h(4) };
+        let quote = MinimalReviewRewardQuoteV1 {
+            version:2, offer:h(5), claim:job.claim, payer:h(6), fee_finalization:h(7), nominal_sompi:100,
+            panel_budget_sompi:5, paid_service_sompi:2, reimbursement_sompi:2, unissued_sompi:3, issued_sompi:97,
+        };
+        let funding = moe3_award::IssuedFunding {
+            outpoint:kaspa_consensus_core::tx::TransactionOutpoint::new(h(8), 0), output_value:97, attempt:job.attempt,
+            source_daa:50, expiry_close_slot:Some((job.close,job.slot)),
+        };
+        let check = |retained, source| verify_funding(&job, 100, Some(quote), retained, source);
+        assert!(check(Some(quote), Some(funding)).is_ok());
+        assert!(check(Some(quote), Some(moe3_award::IssuedFunding {output_value:99, ..funding})).is_ok());
+        for wrong in [
+            moe3_award::IssuedFunding {output_value:96, ..funding},
+            moe3_award::IssuedFunding {expiry_close_slot:None, ..funding},
+            moe3_award::IssuedFunding {attempt:[2;32], ..funding},
+            moe3_award::IssuedFunding {expiry_close_slot:Some((job.close,4)), ..funding},
+        ] {
+            assert!(check(Some(quote), Some(wrong)).is_err());
+        }
+        assert!(check(Some(quote), None).is_err());
+        assert!(check(None, Some(funding)).is_err());
+        assert!(check(Some(MinimalReviewRewardQuoteV1 {payer:h(9), ..quote}), Some(funding)).is_err());
+        assert!(verify_funding(&job, 100, None, Some(quote), Some(funding)).is_err());
+        assert!(verify_funding(&job, 100, None, None, Some(funding)).is_err());
+        assert!(verify_funding(&job, 100, None, None, Some(moe3_award::IssuedFunding {output_value:100, ..funding})).is_ok());
+        assert!(verify_funding(&job, 100, None, None, None).is_ok());
+    }
 
     fn offer(
         authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value,
@@ -568,6 +670,8 @@ mod source_grant_tests {
         assert!(!check("disabled", ""));
         assert!(!check("syncing", ""));
         assert!(check("drawing", ""));
+        assert!(check("holding", "waiting for selected MOE3 source request"));
+        assert!(!check("disabled", "invalid MOE3 source queue"));
         assert!(check("holding", "model block opportunity"));
     }
 
@@ -625,6 +729,26 @@ mod source_grant_tests {
         for code in [exit::GENERIC, exit::PAID_WINDOW_EXPIRED] {
             assert_eq!(reconcile_submission(&mut retry, tip, failure(code), now).unwrap_err().code, code);
         }
+    }
+
+    #[test]
+    fn resumed_award_keeps_original_acceptance_pin_after_source_replacement() {
+        let h = Hash64::from_u64_word;
+        let make = |source: Hash64, parent: Hash64| serde_json::json!({
+            "point":h(8), "result":{"source":h(9),"sourceParent":h(8),
+                "firstAwardReview":{"source":source,"parent":parent},"transactions":["a","b","c"]}
+        });
+        for (source, parent) in [(h(9),h(8)), (h(7),h(8)), (h(3),h(2))] {
+            let mut packet = make(source,parent);
+            let unchanged = packet["result"].clone();
+            assert_eq!(restore_award_review(&mut packet,h(9),h(8)).unwrap(), source);
+            assert_eq!(packet["point"], serde_json::json!(parent));
+            assert_eq!(packet["result"], unchanged);
+        }
+        for (source,parent) in [(h(9),h(7)), (h(3),h(3)), (Hash64::default(),h(8)), (h(3),Hash64::default())] {
+            assert!(restore_award_review(&mut make(source,parent),h(9),h(8)).is_err());
+        }
+        assert!(restore_award_review(&mut make(h(3),h(2)),h(10),h(8)).is_err());
     }
 
     #[test]

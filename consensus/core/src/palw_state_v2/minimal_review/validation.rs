@@ -5,7 +5,11 @@ use super::super::bmr1::minimal_review as lots;
 pub(super) fn validate_work(state:&PalwChainStateV2,row:&ReviewRecord)->io::Result<()> {
     row.set.validate()?;
     let snapshot=state.minimal_review_candidate_snapshot(row.snapshot)?.ok_or_else(||invalid("review lost candidate snapshot"))?;
-    snapshot::check_retained_snapshot(state,&snapshot)?;
+    let lease=snapshot::check_retained_snapshot(state,&snapshot)?;
+    if !review_fits(lease.lease.version,&snapshot.policy,row.frozen_clock_ms,snapshot.original_deadline_ms,
+        row.set.frozen_at.daa_score,snapshot.original_deadline_daa) {
+        return Err(invalid("retained review exceeds its original admission window"));
+    }
     let offer=state.fast_cycle_offer(row.offer)?.ok_or_else(||invalid("review lost signed Job"))?;
     let terms=offer.offer.review.as_ref().ok_or_else(||invalid("review source is a legacy Job"))?;
     let original=state.gc2_original_source(row.set.source.claim)?.ok_or_else(||invalid("review lost natural Original"))?;
@@ -98,10 +102,17 @@ pub(in crate::palw_state_v2) fn restored_pointer_count(route:&PalwKernelRouteSta
     }Ok(count)
 }
 
+// Blue strictly increases on this selected history. DAA and absolute
+// consensus time may plateau. Equal Blue requires the very same point.
+pub(super) fn point_at_or_before(first: PalwBlockContextV2, last: PalwBlockContextV2) -> bool {
+    first.block != Hash64::default() && last.block != Hash64::default()
+        && (first == last || (first.block != last.block && first.blue_score < last.blue_score && first.daa_score <= last.daa_score))
+}
+
 pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)->Result<(),PalwStateV2Error>{
     let Some(route)=&state.kernel_route else{return Ok(())};
     if route.aux.keys().any(|(_,k)|k.starts_with(LEGACY_PREFIX)){return Err(INVALID);}
-    let at=state.last_point();let mut active=0usize;let mut active_limit=u32::MAX;let mut profiles=std::collections::BTreeMap::new();
+    let at=state.last_point().copied();let mut active=0usize;let mut active_limit=u32::MAX;let mut profiles=std::collections::BTreeMap::new();
     let mut history=std::collections::BTreeMap::<(Hash64,usize),Vec<AllocationRecord>>::new();
     for ((table,k),raw) in route.aux.range((TABLE,PREFIX.to_vec())..){
         if *table!=TABLE || !k.starts_with(PREFIX){break;}
@@ -118,7 +129,7 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             profiles.insert(row.lease,row.policy);
         }else if k.starts_with(WORK){
             let row:ReviewRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
-            if *k!=key(WORK,row.set.source.claim) || at.is_none_or(|p|row.set.frozen_at.blue_score>p.blue_score){return Err(INVALID)}
+            if *k!=key(WORK,row.set.source.claim) || at.is_none_or(|p|!point_at_or_before(row.set.frozen_at,p)) || row.set.frozen_at.daa_score>row.set.original_deadline_daa{return Err(INVALID)}
             validate_work(state,&row).map_err(|_|INVALID)?;
             let duty = state.fast_cycle_lease(row.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
             if duty.lease.independent() {
@@ -137,7 +148,9 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
             let row:AllocationRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
             let work=state.minimal_work_record(row.allocation.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
             if *k!=key(ALLOCATION,row.allocation.id()) || row.lease!=work.lease || row.allocated_ms>=work.set.original_deadline_ms
-                || at.is_none_or(|p|row.allocation.accepted.blue_score>p.blue_score){return Err(INVALID)}
+                || row.allocated_ms < work.frozen_clock_ms || row.allocation.accepted.daa_score > work.set.original_deadline_daa
+                || !point_at_or_before(work.set.frozen_at,row.allocation.accepted)
+                || at.is_none_or(|p|!point_at_or_before(row.allocation.accepted,p)){return Err(INVALID)}
             validate_allocation(state,&work,&row.allocation).map_err(|_|INVALID)?;
             history.entry((row.allocation.claim,row.allocation.role.index())).or_default().push(row);
         }else if k.starts_with(REPLAY){
@@ -152,10 +165,11 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
                 ||*k!=role_key(REPLAY,row.claim,row.role)||row.lease!=work.lease||row.allocation!=a.id()
                 || signed.role!=row.role||signed.allocation!=a.id()||signed.panel_id!=c.panel_id||signed.operator_id!=c.operator_id
                 ||signed.selected_position!=a.position||!signed.matches_source(&work.set.source)||signed.verdict!=ReplayVerdictV1::Matches
-                ||row.accepted.blue_score<=a.accepted.blue_score||at.is_none_or(|p|row.accepted.blue_score>p.blue_score){return Err(INVALID)}
+                ||row.accepted.blue_score<=a.accepted.blue_score || row.accepted.daa_score < a.accepted.daa_score
+                ||row.accepted.daa_score>work.set.original_deadline_daa||at.is_none_or(|p|!point_at_or_before(row.accepted,p)){return Err(INVALID)}
         }else if k.starts_with(APPROVED){
             let row:ApprovalRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
-            if *k!=key(APPROVED,row.receipt.claim)||at.is_none_or(|p|row.receipt.accepted.blue_score>p.blue_score){return Err(INVALID)}
+            if *k!=key(APPROVED,row.receipt.claim)||at.is_none_or(|p|!point_at_or_before(row.receipt.accepted,p)){return Err(INVALID)}
             state.verified_minimal_approval(row.receipt.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
         }else if k.starts_with(ACTIVE){
             let claim=Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_|INVALID)?);
@@ -193,8 +207,13 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state:&PalwChainStateV2)
     Ok(())
 }
 pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
+    let mut timing=super::super::court6h::DeltaTime::default();
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow{table,key:k,old,new}=entry else{continue};
+        if *table==TABLE && k.starts_with(b"fast600/") {
+            if let Some(raw)=new {timing.observe(delta.point,k,raw)?;}
+            continue;
+        }
         if k.starts_with(LEGACY_PREFIX){return Err(INVALID)}
         if !k.starts_with(PREFIX){continue;}
         if *table!=TABLE{return Err(INVALID)}
@@ -207,18 +226,57 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
         if k.starts_with(CURRENT){if new.is_none() || old==new{return Err(INVALID)};continue;}
         if old.is_some()||new.is_none(){return Err(INVALID)}
         let raw=new.as_ref().ok_or(INVALID)?;
-        supply::check_new(k,raw,delta.point).map_err(|_|INVALID)?;
-        fault::check_new(k,raw,delta.point).map_err(|_|INVALID)?;
-        failure::check_new(k,raw,delta.point).map_err(|_|INVALID)?;
-        if k.starts_with(WORK)&&borsh::from_slice::<ReviewRecord>(raw).map_err(|_|INVALID)?.set.frozen_at!=delta.point{return Err(INVALID)}
-        if k.starts_with(ALLOCATION)&&borsh::from_slice::<AllocationRecord>(raw).map_err(|_|INVALID)?.allocation.accepted!=delta.point{return Err(INVALID)}
-        if k.starts_with(REPLAY)&&borsh::from_slice::<ReplayRecord>(raw).map_err(|_|INVALID)?.accepted!=delta.point{return Err(INVALID)}
-        if k.starts_with(APPROVED)&&borsh::from_slice::<ApprovalRecord>(raw).map_err(|_|INVALID)?.receipt.accepted!=delta.point{return Err(INVALID)}
-    }Ok(())
+        let (point,ms) = if k.starts_with(WORK) {
+            let row:ReviewRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.set.frozen_at,row.frozen_clock_ms)
+        } else if k.starts_with(ALLOCATION) {
+            let row:AllocationRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.allocation.accepted,row.allocated_ms)
+        } else if k.starts_with(REPLAY) {
+            let row:ReplayRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.accepted,row.accepted_ms)
+        } else if k.starts_with(APPROVED) {
+            let row:ApprovalRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.receipt.accepted,row.clock_ms)
+        } else if k.starts_with(supply::PROBE) {
+            let row:supply::ProbeRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.accepted,row.clock_ms)
+        } else if k.starts_with(supply::READY) {
+            let row:supply::NativeSupplyStartV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.opened,row.opened_ms)
+        } else if k.starts_with(fault::FAULT) {
+            let row:fault::FaultRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.accepted,row.clock_ms)
+        } else if k.starts_with(failure::FAILED) {
+            let row:failure::FailedMinimalReviewV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            (row.closed,row.closed_ms)
+        } else { continue };
+        if point!=delta.point {return Err(INVALID)}
+        timing.require(ms)?;
+    }
+    timing.finish()
 }
 pub(in crate::palw_state_v2) fn finish_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
     if delta.entries.iter().any(|e|matches!(e,PalwDeltaEntryV2::KernelRouteRow{key,..} if key.starts_with(PREFIX))) {
         validate_restored_state(state)?;
         super::super::minimal_review_fee::check_review_slots(state, None).map_err(|_| INVALID)?;
     }Ok(())
+}
+
+
+#[cfg(test)]
+mod chronology_tests {
+    use super::*;
+    #[test]
+    fn selected_history_allows_daa_plateaus_but_not_peer_blocks_at_one_blue_score() {
+        let h = Hash64::from_u64_word;
+        let p = PalwBlockContextV2 { block: h(1), blue_score: 10, daa_score: 22, subsidy: 3 };
+        let next = PalwBlockContextV2 { block: h(2), blue_score: 12, ..p };
+        assert!(point_at_or_before(p, p));
+        assert!(point_at_or_before(p, next));
+        assert!(!point_at_or_before(next, p));
+        assert!(!point_at_or_before(p, PalwBlockContextV2 { block: h(2), ..p }));
+        assert!(!point_at_or_before(p, PalwBlockContextV2 { daa_score: 21, ..next }));
+        assert!(!point_at_or_before(p, PalwBlockContextV2 { blue_score: 13, ..p }));
+    }
 }

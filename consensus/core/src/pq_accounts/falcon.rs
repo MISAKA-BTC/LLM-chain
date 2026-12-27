@@ -46,14 +46,53 @@ pub(super) fn check_delta(
     Ok(())
 }
 
+fn check_retained(account: AccountPolicy, row: Row) -> Result<()> {
+    let ((owner, generation, _, _), _) = row;
+    if account.owner != owner || account.generation < generation
+        || (account.generation == generation && account.require_both_for_spend)
+    {
+        return Err(invalid("invalid Falcon account generation"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_installation(
+    registry: &PalwKernelRouteStateV1,
+    network: Hash64,
+    k: &[u8],
+    raw: &[u8],
+) -> Result<()> {
+    let ((owner, generation, _, _), _) = decode(network, k, raw)?;
+    let account = registry.pq_account(owner, internal_address(network, owner))?
+        .ok_or_else(|| invalid("orphan Falcon installation"))?;
+    if account.generation != generation || account.require_both_for_spend {
+        return Err(invalid("Falcon installation requires the current normal account"));
+    }
+    Ok(())
+}
+
 impl PalwKernelRouteStateV1 {
+    pub(super) fn has_falcon_rows(&self) -> bool {
+        self.aux.range((TABLE, PREFIX.to_vec())..).next()
+            .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(PREFIX))
+    }
+
+    pub(super) fn checked_falcon_row(&self, address: [u8; 20], account: Option<AccountPolicy>) -> Result<Option<Row>> {
+        let k = key(address);
+        let Some(raw) = self.aux.get(&(TABLE, k.clone())) else { return Ok(None) };
+        let row = decode(Hash64::from_bytes(self.header.policy.network_domain), &k, raw)?;
+        check_retained(account.ok_or_else(|| invalid("orphan Falcon key"))?, row)?;
+        Ok(Some(row))
+    }
+
     pub(super) fn check_falcon_rows(&self, first_launch: Option<(u64, Schedule)>) -> Result<()> {
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, k), raw) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !k.starts_with(PREFIX) {
                 break;
             }
-            let ((owner, generation, policy, suite), _) = decode(network, k, raw)?;
+            let row = decode(network, k, raw)?;
+            let ((owner, _, policy, suite), _) = row;
             // Only a first Falcon launch can assert this. Its predecessor
             // has no EVM registry. A later account recovery can leave a
             // stale key, but cannot change the schedule that admitted it.
@@ -66,11 +105,7 @@ impl PalwKernelRouteStateV1 {
             let account = self
                 .pq_account(owner, internal_address(network, owner))?
                 .ok_or_else(|| invalid("orphan Falcon key"))?;
-            if account.generation < generation
-                || (account.generation == generation && account.require_both_for_spend)
-            {
-                return Err(invalid("invalid Falcon account generation"));
-            }
+            check_retained(account, row)?;
         }
         Ok(())
     }
@@ -86,27 +121,12 @@ impl PalwKernelRouteStateV1 {
         };
         let mut binding = None;
         if let Some(schedule) = schedule
-            && !account.require_both_for_spend
+            && let Some(((_, account_generation, policy, suite), (generation, key_digest))) =
+                self.checked_falcon_row(address, Some(account))?
+            && account_generation == account.generation
+            && (policy, suite) == (schedule.generation, schedule.suite)
         {
-            let k = key(address);
-            if let Some(raw) = self.aux.get(&(TABLE, k.clone())) {
-                let ((id, account_generation, policy, suite), (generation, key_digest)) = decode(
-                    Hash64::from_bytes(self.header.policy.network_domain),
-                    &k,
-                    raw,
-                )?;
-                if id != owner || account_generation > account.generation {
-                    return Err(invalid("inconsistent Falcon account"));
-                }
-                if account_generation == account.generation
-                    && (policy, suite) == (schedule.generation, schedule.suite)
-                {
-                    binding = Some(Binding {
-                        generation,
-                        key_digest,
-                    });
-                }
-            }
+            binding = Some(Binding { generation, key_digest });
         }
         Ok(Some((account, binding)))
     }
@@ -151,7 +171,7 @@ impl PalwKernelRouteStateV1 {
             (binding.generation, binding.key_digest),
         );
         let new = borsh::to_vec(&row)?;
-        check_delta(network, &key, old.as_deref(), Some(&new))?;
+        super::check_registry_delta(self, TABLE, &key, old.as_deref(), Some(&new))?;
         Ok(PalwDeltaEntryV2::KernelRouteRow {
             table: TABLE,
             key,
@@ -183,6 +203,63 @@ mod tests {
         assert!(check(Some(&reset), None).is_err());
         assert!(check_delta(h(2), &k, None, Some(&first)).is_err());
     }
+    #[test]
+    fn journal_requires_the_matching_account_in_both_replay_directions() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let owner = h(2);
+        let policy = palw_kernel_route_policy_v1(h(1), owner);
+        let network = Hash64::from_bytes(policy.network_domain);
+        let address = internal_address(network, owner);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, Default::default());
+        let account = AccountPolicy { owner, generation: 0, key_commitment: h(3), require_both_for_spend: false };
+        let account_key = super::super::key(address);
+        let binding_key = key(address);
+        let schedule = Schedule { genesis: h(1), generation: 5, suite: 9, register_from: 10, spend_from: 20 };
+        let encode_key = |generation: u64, n: u64| {
+            let row: Row = ((owner, generation, 5, 9), (n, h(10 + generation + n)));
+            borsh::to_vec(&row).unwrap()
+        };
+        let first = encode_key(0, 0);
+        let next = encode_key(1, 0);
+        let normal = encode(account).unwrap();
+        let successor = AccountPolicy { generation: 1, key_commitment: h(4), ..account };
+        let rotated = encode(successor).unwrap();
+        let install = |r: &PalwKernelRouteStateV1, raw: &[u8]| check_registry_delta(r, TABLE, &binding_key, None, Some(raw));
+        assert!(install(&route, &first).is_err());
+        route.aux.insert((TABLE, binding_key.clone()), first.clone());
+        assert!(check_registry_delta(&route, TABLE, &account_key, None, Some(&normal)).is_err());
+        assert!(wallet::Authority::read(&route, owner, schedule).is_err());
+        route.aux.remove(&(TABLE, binding_key.clone()));
+        route.aux.insert((TABLE, account_key.clone()), normal.clone());
+        install(&route, &first).unwrap();
+        assert!(install(&route, &next).is_err());
+        route.aux.insert((TABLE, binding_key.clone()), first.clone());
+        let root = route.aux_root();
+        check_registry_delta(&route, TABLE, &account_key, Some(&normal), Some(&rotated)).unwrap();
+        route.aux.insert((TABLE, account_key.clone()), rotated.clone());
+        let stale_root = route.aux_root();
+        let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
+        assert_eq!(restored.evm_binding(owner, address, Some(schedule)).unwrap(), Some((successor, None)));
+        assert!(install(&restored, &first).is_err());
+        assert!(check_registry_delta(&restored, TABLE, &binding_key, Some(&first), Some(&encode_key(1, 1))).is_err());
+        check_registry_delta(&restored, TABLE, &binding_key, Some(&first), Some(&next)).unwrap();
+        restored.aux.insert((TABLE, binding_key.clone()), next.clone());
+        assert_eq!(restored.evm_binding(owner, address, Some(schedule)).unwrap().unwrap().1.unwrap().generation, 0);
+        // Undoing the account change first would leave a future key live.
+        assert!(check_registry_delta(&restored, TABLE, &account_key, Some(&normal), Some(&rotated)).is_err());
+        check_registry_delta(&restored, TABLE, &binding_key, Some(&first), Some(&next)).unwrap();
+        restored.aux.insert((TABLE, binding_key.clone()), first.clone());
+        assert_eq!(restored.aux_root(), stale_root);
+        check_registry_delta(&restored, TABLE, &account_key, Some(&normal), Some(&rotated)).unwrap();
+        restored.aux.insert((TABLE, account_key.clone()), normal);
+        assert_eq!(restored.aux_root(), root);
+        restored.aux.insert((TABLE, account_key), encode(AccountPolicy { require_both_for_spend: true, ..account }).unwrap());
+        assert!(install(&restored, &first).is_err());
+        assert!(restored.evm_binding(owner, address, Some(schedule)).is_err());
+        assert!(restored.check_pq_accounts().is_err());
+    }
+
     #[test]
     fn devnet_dual_authorization_to_falcon_carriage_and_rollback() {
         use crate::evm::EVM_CHAIN_ID;
@@ -267,7 +344,7 @@ mod tests {
                 panic!("expected registry transition")
             };
             assert_eq!(table, TABLE);
-            super::super::check_delta(network, table, &key, old.as_deref(), Some(&new)).unwrap();
+            super::super::check_registry_delta(r, table, &key, old.as_deref(), Some(&new)).unwrap();
             assert_eq!(r.aux.insert((table, key.clone()), new), old);
             key
         };
@@ -351,5 +428,30 @@ mod tests {
         reopened.aux.insert((TABLE, k), row);
         assert_eq!(reopened.aux_root(), route.aux_root());
         assert!(evm::authorize(&wire, &ctx(&load(&reopened)), 8192).is_some());
+
+        // A dual-authorized account update retires the EVM binding even
+        // when its public key and the owner's address stay in the journal.
+        use misaka_pq_auth::account::{POSSESSION, ROTATE};
+        let (next, digest) = AccountPolicy::prepare(network, owner, Some(&account), &keys, true).unwrap();
+        let mut rotate = COMMAND_MAGIC.to_vec();
+        rotate.push(1);
+        rotate.extend(owner.as_bytes());
+        rotate.push(1);
+        rotate.extend(&keys);
+        rotate.extend(sign(digest, ROTATE));
+        rotate.extend(&keys);
+        rotate.extend(sign(digest, POSSESSION));
+        let prior = reopened.aux_root();
+        let policy_key = stage(&mut reopened, 9, &rotate);
+        let restored = load(&reopened);
+        assert_eq!(restored.evm_binding(owner, address, Some(schedule)).unwrap(), Some((next, None)));
+        assert!(evm::authorize(&wire, &ctx(&restored), 8192).is_none());
+        assert!(restored.pq_authority_change(&rules, genesis, 9, &rotate, |_| Ok(false)).is_err());
+        let old = encode(account).unwrap();
+        let current = encode(next).unwrap();
+        check_registry_delta(&restored, TABLE, &policy_key, Some(&old), Some(&current)).unwrap();
+        reopened.aux.insert((TABLE, policy_key), old);
+        assert_eq!(reopened.aux_root(), prior);
+        assert_eq!(evm::authorize(&wire, &ctx(&load(&reopened)), 8192).unwrap().nonce, 37);
     }
 }

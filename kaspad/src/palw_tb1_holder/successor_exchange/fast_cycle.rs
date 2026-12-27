@@ -3,18 +3,24 @@
 mod authority;
 mod clock;
 mod dispatch;
+mod continuation;
 mod jobs;
 mod leases;
 pub(super) const LEASE_TAG: &[u8;4] = leases::TAG;
-pub(super) use jobs::ready as job_packet_ready;
+pub(super) use jobs::{JobPacket, ready as job_packet_ready};
+pub(super) use leases::LeasePacket;
 mod progress;
 mod publication;
+mod round_window;
+use round_window::Stage;
+mod turns;
 use super::{Settings, TimedStream, funding::bounded_packet, read_configuration, read_key, retain_once};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
     config::params::Params,
+    palw_fast_final600::cycle::CycleLeaseV1,
     palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
     palw_tb1::{
         common_keys::{CommonDutyKeyBinding, channel_commitment},
@@ -28,19 +34,36 @@ use misaka_palw_remote::tb1_exposure::successor_dealer::common::fast_cycle::{Dea
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use misaka_palw_remote::tb1_exposure::resident_authority::successor_generation;
 pub(super) const TAG: &[u8; 4] = b"FCP1";
+pub(super) const CONSENT_LIMIT: usize = leases::MAX_CONSENT;
+const ROUTE_BYTES: usize = 140;
+
+/// Only framing. The ordinary receiver still checks the exact signed round
+/// and the selected seat before processing either side of the exchange.
+pub(super) fn request_extent(body: &[u8]) -> usize {
+    ROUTE_BYTES + if body.get(ROUTE_BYTES - 1) == Some(&publication::SHORT_ROUTE) {
+        publication::VOTE_BYTES
+    } else { 0 }
+}
+// Only this public route contains a complete signed packet before
+// any interaction. Ordinary dealer prefixes still need a live handshake.
+pub(super) fn buffered_vote(body: &[u8]) -> bool {
+    body.len() == ROUTE_BYTES + publication::VOTE_BYTES
+        && body[ROUTE_BYTES - 1] == publication::SHORT_ROUTE
+}
+
 fn bad(why: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
 }
 fn digest(bytes: &[u8]) -> Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
 }
-#[derive(Clone, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, BorshSerialize, BorshDeserialize)]
 struct Route {
     lease: Hash64,
     sequence: u64,
@@ -72,14 +95,18 @@ struct ActiveWorker {
     leases: Option<leases::LeaseSource>,
     key: MLDSA87KeyPair,
     storage: zeroize::Zeroizing<[u8; 32]>,
-    next_lease: usize,
-    next_round: usize,
+    last_lease: Option<Hash64>,
+    turns: turns::Turns,
     next_route: usize,
-    next_packet: usize,
+    last_packet: Option<Hash64>,
     outbox_count: usize,
     last_selection: Option<(Hash64, u64)>,
     pending: BTreeMap<Hash64, Pending>,
     private_attempts: BTreeMap<Hash64, Instant>,
+    dials: super::dial::Dials<continuation::Private>,
+    sessions: continuation::Sessions,
+    wake: super::dial::Wake,
+    short_replies: super::response::Replies<(u64, Route, Hash64)>,
 }
 impl ActiveWorker {
     pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
@@ -100,14 +127,18 @@ impl ActiveWorker {
             leases,
             key,
             storage,
-            next_lease: 0,
-            next_round: 0,
+            last_lease: None,
+            turns: Default::default(),
             next_route: 0,
-            next_packet: 0,
+            last_packet: None,
             outbox_count: 0,
             last_selection: None,
             pending: BTreeMap::new(),
             private_attempts: BTreeMap::new(),
+            short_replies: Default::default(),
+            dials: Default::default(),
+            sessions: Default::default(),
+            wake: Default::default(),
         };
         worker.restore_outbox()?;
         Ok(Some(worker))
@@ -129,7 +160,10 @@ impl ActiveWorker {
         super::check_peers(&peers)?;
         Ok(peers)
     }
-    fn channels(&self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1, purpose: usize) -> io::Result<[[u8; 2592]; 4]> {
+    fn channels(
+        &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1, purpose: usize,
+    ) -> io::Result<Option<[[u8; 2592]; 4]>> {
+        use kaspa_consensus_core::errors::consensus::ConsensusError;
         let mut keys = [[0; 2592]; 4];
         let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
         for seat in 0..4 {
@@ -138,7 +172,20 @@ impl ActiveWorker {
             let bytes = match read_configuration(&self.root.join(&cache)) {
                 Ok(bytes) => bytes,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let block = native.get_block(snapshot.key_blocks[seat]).map_err(io::Error::other)?;
+                    let block = match native.get_block(snapshot.key_blocks[seat]) {
+                        Ok(block) => block,
+                        Err(ConsensusError::BlockNotFound(hash))
+                            if snapshot.lease.lease.independent()
+                                && hash == snapshot.key_blocks[seat] && hash != snapshot.tip =>
+                        {
+                            // An unavailable historical body is local to this
+                            // opening. Never substitute the current committee.
+                            view::current(native, snapshot.tip, snapshot.import_epoch)?;
+                            kaspa_core::debug!("[palw-tb1-holder] waiting for channel opening {hash} seat={seat} purpose={purpose}");
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(io::Error::other(error)),
+                    };
                     if block.hash() != snapshot.key_blocks[seat] {
                         return Err(bad("new cycle lost original channel opening block"));
                     }
@@ -167,7 +214,7 @@ impl ActiveWorker {
             keys[seat] = bytes;
         }
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
-        Ok(keys)
+        Ok(Some(keys))
     }
     fn custody<'a>(
         root: &Path,
@@ -187,52 +234,134 @@ impl ActiveWorker {
             roster_keys: roster,
             channel_keys: channels,
         };
-        DealerCustody::prepare(root, &plan, seat, snapshot.clock, storage)
+        if snapshot.clock.0 <= cycle.phases_ms[1] {
+            DealerCustody::prepare(root, &plan, seat, snapshot.clock, storage)
+        } else {
+            DealerCustody::resume(root, &plan, seat, storage)
+        }
     }
     pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
         self.reconcile_selection(native, tip, epoch)?;
+        // This cache only throttles retries. The durable route action debit
+        // remains authoritative across handovers, restarts and branch changes.
+        self.private_attempts.retain(|_, at| at.elapsed() < Duration::from_secs(2));
         let leases = view::discover(native, tip, epoch)?;
-        let selected: Vec<_> = leases
+        let candidate_daa = native.get_virtual_daa_score();
+        view::current(native, tip, epoch)?;
+        let authority = &self.authority.terms;
+        let reserved = self.authority.reserved_leases();
+        let selected = leases
             .iter()
             .filter(|r| {
-                r.profile.id() == self.authority.terms.profile
+                round_window::service_turn(
+                    candidate_daa,
+                    r.lease.original_service_until_exclusive_daa,
+                    r.lease.first_sequence..r.lease.end_sequence_exclusive,
+                    authority.first_sequence..authority.end_sequence_exclusive,
+                ) && r.profile.id() == authority.profile
                     && r.lease.operational_keys.contains(&kaspa_consensus_core::palw_fast_final600::permit::owner_key_commitment(
                         self.key.verification_key.as_ref(),
                     ))
             })
+            .map(|row| row.id())
+            .filter(|lease| reserved.len() < authority.maximum_leases as usize || reserved.contains(lease))
             .collect();
-        if selected.is_empty() {
-            return Ok(());
+        self.turns.retain(&selected);
+        // Retire stale replies without materializing a new history view.
+        let _ = self.short_replies.take_if(|(import, route, _)| *import != epoch || !selected.contains(&route.lease));
+        self.dials.retain(|k, _, _| k.import == epoch && selected.contains(&k.route.lease));
+        // One existing conversation and one ordinary scheduling turn.
+        // A slow peer never monopolizes subsequent cycle preparation.
+        let resumed = match self.sessions.take(|k| k.import == epoch && selected.contains(&k.route.lease)) {
+            Some(source) => self.resume_private(native, tip, epoch, settings, source),
+            None => Ok(()),
+        };
+        if let Some(connected) = self.dials.take(|_| true) {
+            return resumed.and(self.resume_private(native, tip, epoch, settings, continuation::Source::Dial(connected)));
         }
-        let lease = selected[self.next_lease % selected.len()].id();
-        self.next_lease = self.next_lease.wrapping_add(1);
-        let Some(snapshot) = view::read(native, &self.params, tip, epoch, lease)? else { return Ok(()) };
-        let Some(seat) = self.seat(&snapshot) else { return Ok(()) };
-        let peers = self.peers(settings, &snapshot, seat)?;
+        let mut last = self.last_lease;
+        let result = turns::visit(&selected, &mut last, |lease| self.poll_lease(native, tip, epoch, settings, lease));
+        self.last_lease = last;
+        resumed.and(result)
+    }
+
+    fn poll_lease(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        lease: Hash64,
+    ) -> io::Result<bool> {
+        let snapshot = view::read(native, &self.params, tip, epoch, lease)?;
+        let Some((snapshot, seat)) = snapshot.and_then(|s| self.seat(&s).map(|seat| (s, seat))) else {
+            let _ = self.short_replies.take_if(|(_, route, _)| route.lease == lease);
+            return Ok(false);
+        };
+        // Consume only replies for this selected lease; reuse its bounded
+        // history read for both the vote and the normal publication turn.
+        self.finish_short(native, &snapshot, seat)?;
         // The dispatcher alone retires accepted or expired native packets.
         // Review publication continues beyond the Ready preparation boundary.
         let rounds: Vec<_> = snapshot
             .cycles
             .iter()
             .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
-            .filter(|(c, _, r)| {
-                let through = c.review.and_then(|s| s.bounds().ok().map(|b| b[8])).or_else(||
-                    snapshot.profile.cycle_start(c.sequence).ok().and_then(|s| s.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS)));
-                c.phases_ms[0] <= snapshot.clock.0
-                    && through.is_some_and(|end| snapshot.clock.0 <= end)
-                    && r.certificate.is_none()
-                    && c.accepted.as_ref().is_none_or(|r| (r.outcome.is_none() || r.ready().is_some()) && r.reclaimed_at.is_none())
-            })
+            .filter(|(c, _, r)| Stage::selected(&self.authority, &snapshot, c, r).is_some())
             .collect();
-        if rounds.is_empty() {
-            return Ok(());
+        let candidates = || rounds.iter().map(|(cycle, _, round)| {
+            let obligation = round.freeze.is_some() || cycle.review.is_some() || cycle.queue.is_some() || !cycle.offers.is_empty();
+            (round.round.id(), obligation)
+        });
+        let Some(first) = self.turns.select(lease, candidates()) else { return Ok(false) };
+        let peers = self.peers(settings, &snapshot, seat)?;
+        // An idle round must not take the sole transfer opportunity from a
+        // different round. Probe at most one other candidate. No retry after
+        // reserving a fresh duty, signing, sending or an ambiguous error.
+        let mut candidate = first;
+        for attempt in 0..2 {
+            let (index, id, route) = candidate;
+            let (cycle, purpose, round) = rounds[index];
+            let channels = self.channels(native, &snapshot, purpose)?;
+            if let Some(keys) = &channels {
+                self.next_route = route;
+                let result = self.poll_round(native, &snapshot, cycle, purpose, round, seat, &peers, keys);
+                // Keep an independent routing cursor even on peer failure.
+                self.turns.advance(lease, id, self.next_route);
+                if result? || !snapshot.lease.lease.independent() {
+                    return Ok(true);
+                }
+            }
+            if attempt == 1 {
+                break;
+            }
+            view::current(native, tip, epoch)?;
+            // A missing channel applies to every round of that purpose.
+            let Some(other) = self.turns.select_available(lease, candidates(), |i| {
+                i != index && (channels.is_some() || rounds[i].1 != purpose)
+            }) else { break };
+            candidate = other;
         }
-        let (cycle, purpose, round) = rounds[self.next_round % rounds.len()];
-        self.next_round = self.next_round.wrapping_add(1);
-        self.authority.round(&self.root, snapshot.point.daa_score, lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
-        let channels = self.channels(native, &snapshot, purpose)?;
+        Ok(false)
+    }
+
+    fn poll_round(
+        &mut self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        purpose: usize,
+        round: &RoundSnapshotV1,
+        seat: usize,
+        peers: &[SocketAddr; 4],
+        channels: &[[u8; 2592]; 4],
+    ) -> io::Result<bool> {
+        let (tip, epoch, lease) = (snapshot.tip, snapshot.import_epoch, snapshot.lease.id());
+        let claim = cycle.review.as_ref().map(|s| s.claim);
+        let reserved = self.authority.has_round_slot(lease, claim, &round.round);
+        self.authority.round(&self.root, snapshot.point.daa_score, lease, claim, &round.round)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
-        let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
+        let custody = Self::custody(&self.root, snapshot, cycle, round, seat, &roster, channels, &self.storage)?;
         if snapshot.clock.0 <= cycle.phases_ms[1] {
             let mut routes = Vec::new();
             for phase in 0..5 {
@@ -250,65 +379,73 @@ impl ActiveWorker {
                     }
                 }
             }
+            let independent = snapshot.lease.lease.independent();
+            let mut material = [None; 4];
             for n in 0..routes.len() {
                 let at = (self.next_route + n) % routes.len();
                 let route = &routes[at];
-                let id = route.id()?;
-                if bounded_packet(&self.root.join(format!("fast-cycle-transfer-{id}")), 256)?.is_some()
-                    || self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                let peer = usize::from(route.sender.max(route.recipient));
+                if self.dials.busy(peer) || self.sessions.busy(route.purpose, peer) { continue; }
+                let wire = borsh::to_vec(route)?;
+                let id = digest(&wire);
+                if let Some(sent) = bounded_packet(&self.root.join(format!("fast-cycle-transfer-{id}")), 256)? {
+                    if sent != wire {
+                        return Err(bad("retained private transfer changed its route"));
+                    }
+                    continue;
+                }
+                if self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                    || independent && !self.authority.private_route_available(&wire)?
                 {
                     continue;
                 }
+                if independent && route.sender as usize == seat && route.cross < 4 {
+                    // One local opening per dealer per pass. Missing rows do
+                    // not spend a route attempt or delay unrelated peers.
+                    let dealer = route.cross as usize;
+                    let ready = match material[dealer] {
+                        Some(ready) => ready,
+                        None => {
+                            let ready = custody.cross_source_present(dealer, &self.storage)?;
+                            material[dealer] = Some(ready);
+                            ready
+                        }
+                    };
+                    if !ready { continue; }
+                }
                 self.next_route = at + 1;
-                self.private_attempts.insert(id, Instant::now());
-                let wire = borsh::to_vec(route)?;
-                self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
-                view::current(native, tip, epoch)?;
-                let peer = usize::from(route.sender).max(usize::from(route.recipient));
-                let timeout = Duration::from_secs(2);
-                let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-                super::write_frame(&mut stream, [TAG, &wire])?;
+                // Key loading, history and the durable debit precede the
+                // communication window. Recheck the selected view after I/O.
                 let channel = ml_dsa_87::generate_key_pair(read_key(
                     &self.root.join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[purpose].name())),
                 )?);
-                Self::transfer(&custody, route, snapshot.clock, &channel, &self.storage, &mut stream)?;
+                if channel.verification_key.as_slice() != channels[seat].as_slice() {
+                    return Err(bad("cycle channel seed differs from accepted operational key"));
+                }
                 view::current(native, tip, epoch)?;
-                retain_once(&self.root, &format!("fast-cycle-transfer-{id}"), &wire)?;
-                break;
+                self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
+                view::current(native, tip, epoch)?;
+                self.private_attempts.insert(id, Instant::now());
+                let key = continuation::Private { route: *route, tip, import: epoch, claim, vote: None };
+                self.dials.start(key, peer, peers[peer], Duration::from_secs(2), self.wake.clone())?;
+                return Ok(true);
             }
+            // Seat 3 only responds to inbound connections. It still needs
+            // its own first custody preparation before yielding this slot.
+            Ok(!reserved)
         } else if cycle.accepted.as_ref().is_some_and(|r| r.ready().is_some()) {
-            self.poll_publication(native, &snapshot, cycle, round, purpose, seat, &peers, &custody)?;
+            self.poll_publication(native, snapshot, cycle, round, purpose, seat, peers, &custody)?;
+            Ok(true)
         } else {
-            let packets = custody.packets(native, &snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+            let packets = custody.packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
                 self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
             })?;
+            let acted = !reserved || !packets.is_empty();
             for (name, payload) in packets {
                 let action = digest(&borsh::to_vec(&(lease, cycle.sequence, round.round.id(), &name))?);
                 self.retain_pending(Pending { lease, sequence: cycle.sequence, round: round.round.id(), action, name, payload })?;
             }
-        }
-        Ok(())
-    }
-    fn transfer(
-        custody: &DealerCustody<'_>,
-        route: &Route,
-        clock: kaspa_consensus_core::palw_fast_final600::ConsensusTimeMs,
-        channel: &MLDSA87KeyPair,
-        storage: &[u8; 32],
-        stream: &mut (impl Read + Write),
-    ) -> io::Result<()> {
-        if route.cross == 255 {
-            custody.transfer_dealer_pair(clock, route.sender as usize, route.recipient as usize, channel, storage, stream)
-        } else {
-            custody.transfer_cross_check(
-                clock,
-                route.cross as usize,
-                route.sender as usize,
-                route.recipient as usize,
-                channel,
-                storage,
-                stream,
-            )
+            Ok(acted)
         }
     }
     pub fn receive(
@@ -317,9 +454,9 @@ impl ActiveWorker {
         tip: Hash64,
         epoch: u64,
         settings: &Settings,
-        stream: &mut (impl Read + Write),
+        mut stream: TimedStream,
     ) -> io::Result<()> {
-        let mut raw = [0; 140];
+        let mut raw = [0; ROUTE_BYTES];
         stream.read_exact(&mut raw)?;
         let route: Route = borsh::from_slice(&raw)?;
         if route.purpose > 1
@@ -330,12 +467,26 @@ impl ActiveWorker {
         {
             return Err(bad("invalid cycle private request"));
         }
+        // A short vote has a fixed, public signed frame. Drain it before
+        // reading the selected history. Authenticated VSS exchanges still
+        // require the native route before their interactive handshake.
+        let short_vote = if route.cross == publication::SHORT_ROUTE {
+            let mut vote = vec![0; publication::VOTE_BYTES];
+            stream.read_exact(&mut vote)?;
+            Some(vote)
+        } else {
+            None
+        };
         let snapshot = view::read(native, &self.params, tip, epoch, route.lease)?
             .ok_or_else(|| bad("private request has no accepted native lease"))?;
         let seat = self.seat(&snapshot).ok_or_else(|| bad("private request has no original local operational key"))?;
-        self.peers(settings, &snapshot, seat)?;
+        let peers = self.peers(settings, &snapshot, seat)?;
         if ![route.sender, route.recipient].contains(&(seat as u8)) || route.sender.min(route.recipient) as usize >= seat {
             return Err(bad("cycle private request is not the original lower-seat connection"));
+        }
+        let peer = usize::from(route.sender.min(route.recipient));
+        if short_vote.is_none() && self.sessions.busy(route.purpose, peer) {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         let cycle = snapshot
             .cycles
@@ -347,17 +498,55 @@ impl ActiveWorker {
             .get(route.purpose as usize)
             .filter(|r| r.round.id() == route.round)
             .ok_or_else(|| bad("private request changes accepted full RoundRefV2"))?;
-        if route.cross != publication::SHORT_ROUTE
-            && (snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1]) {
-            return Err(bad("cycle private request outside native exchange window"));
+        let expected = if route.cross == publication::SHORT_ROUTE { Stage::Publication } else { Stage::Exchange };
+        if native.get_virtual_daa_score() >= snapshot.lease.lease.original_service_until_exclusive_daa
+            || Stage::selected(&self.authority, &snapshot, cycle, round) != Some(expected)
+            || (expected == Stage::Publication
+                && (round.short_freeze.is_some()
+                    || cycle.review.is_some_and(|s| s.bounds().map_or(true, |b| snapshot.clock.0 > b[6]))))
+        {
+            return Err(bad("cycle private request outside its original active duty"));
         }
+        // Authenticate a complete public vote before it can charge a
+        // finite route or reserve a local round. Private traffic still
+        // requires the original interactive exchange.
+        if let Some(packet) = &short_vote {
+            if usize::from(route.recipient) != seat || route.sender >= route.recipient {
+                return Err(bad("short-freeze route changes original peer order"));
+            }
+            publication::check_vote(&snapshot, round, usize::from(route.sender), packet)?;
+            publication::check_publication(&snapshot)(native)?;
+        }
+        let channels = self.channels(native, &snapshot, route.purpose as usize)?.ok_or(io::ErrorKind::WouldBlock)?;
         self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
-        self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
-        let channels = self.channels(native, &snapshot, route.purpose as usize)?;
+        if let Some(packet) = &short_vote {
+            publication::check_publication(&snapshot)(native)?;
+            publication::retain_checked_vote(&self.root, &snapshot, round, usize::from(route.sender), packet)?;
+            publication::check_publication(&snapshot)(native)?;
+            if stream.detached_body().is_some() {
+                // No outgoing attempt or local vote is required to keep a
+                // verified statement from a peer who has stopped waiting.
+                super::timing::sample("public_reply_expired_count", 1);
+                return Ok(());
+            }
+        }
+        let check_row = snapshot.lease.lease.independent() && route.sender as usize == seat && route.cross < 4;
+        if check_row {
+            self.authority.check_private_attempt(snapshot.point.daa_score, &raw)?;
+        } else {
+            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+        }
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
-        if route.cross == publication::SHORT_ROUTE {
-            return self.receive_short(native, &snapshot, cycle, round, &route, seat, &custody, stream);
+        if check_row {
+            if !custody.cross_source_present(route.cross as usize, &self.storage)? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            view::current(native, tip, epoch)?;
+            self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+        }
+        if short_vote.is_some() {
+            return self.answer_short(native, &snapshot, cycle, round, seat, &custody, stream);
         }
         let channel = ml_dsa_87::generate_key_pair(read_key(
             &self
@@ -365,9 +554,14 @@ impl ActiveWorker {
                 .join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[route.purpose as usize].name())),
         )?);
         view::current(native, tip, epoch)?;
-        Self::transfer(&custody, &route, snapshot.clock, &channel, &self.storage, stream)?;
-        view::current(native, tip, epoch)?;
-        retain_once(&self.root, &format!("fast-cycle-transfer-{}", route.id()?), &raw)
+        let key = continuation::Private {
+            tip, import: epoch, route, claim: cycle.review.as_ref().map(|s| s.claim), vote: None,
+        };
+        let item = continuation::Conversation {
+            key, peer, address: peers[peer], outgoing: false, stream: stream.cooperative(), written: 0, progress: None,
+        };
+        self.sessions.advance(item, &self.root, &custody, snapshot.clock, &channel, &self.storage, &raw,
+            || view::current(native, tip, epoch))
     }
 }
 
@@ -398,6 +592,50 @@ impl Worker {
         }
         Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources: jobs::planned_sources(root)?, last_progress: None, authority_wait: Default::default(), new_payload_allowed: false }))
     }
+    pub(super) fn cancel_sessions(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.sessions = Default::default();
+            active.dials = Default::default();
+            active.short_replies = Default::default();
+            if let Some(leases) = &mut active.leases {
+                leases.dials = Default::default();
+                leases.replies = Default::default();
+            }
+        }
+    }
+    pub(super) fn progress_writes(&mut self, native: &dyn ConsensusApi) {
+        if let Some(active) = &mut self.active {
+            active.short_replies.progress(native);
+            if let Some(leases) = &mut active.leases { leases.replies.progress(native); }
+        }
+    }
+    pub(super) fn pause_sessions(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.sessions.pause();
+            active.short_replies.pause_writes();
+            if let Some(leases) = &mut active.leases { leases.replies.pause_writes(); }
+        }
+    }
+    pub(super) fn resume_sessions(&mut self) -> bool {
+        self.active.as_mut().is_some_and(|active| {
+            active.sessions.resume();
+            let short = active.short_replies.resume_writes();
+            let lease = active.leases.as_mut().is_some_and(|l| l.replies.resume_writes());
+            active.sessions.pending() || short || lease
+        })
+    }
+    pub(super) fn reap(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.dials.reap();
+            if let Some(source) = &mut active.leases { source.dials.reap(); }
+        }
+    }
+    pub(super) fn connecting_finished(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.sessions.pending() || a.dials.finished() || a.leases.as_ref().is_some_and(|l| l.dials.finished()))
+    }
+    pub(super) fn active(&self) -> bool {
+        self.active.is_some()
+    }
     pub fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_allowed = allowed;
     }
@@ -421,26 +659,33 @@ impl Worker {
         progress::save(&self.root, &observation.with_admission(self.new_payload_allowed), &mut self.last_progress)?;
         Ok(false)
     }
-    pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
+    pub fn poll(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings, wake: &super::dial::Wake,
+    ) -> io::Result<()> {
         view::current(native, tip, epoch)?;
         if !self.ready(tip, epoch)? {
             return Ok(());
         }
         let active = self.active.as_mut().ok_or_else(|| bad("resident activation lost its authority"))?;
-        // A temporary source/funding failure cannot suppress already accepted
-        // randomness and release obligations. Each branch uses its own bounds.
-        let leases = match &mut active.leases {
-            Some(source) => source.poll(native, &active.params, tip, epoch, settings, &active.key, self.new_payload_allowed),
-            None => Ok(()),
-        };
-        let jobs = if self.new_payload_allowed {
-            match &mut active.jobs {
-                Some(source) => source.supply(&active.root, &active.params, &mut active.authority, native, tip, epoch),
-                None => Ok(()),
-            }
-        } else { Ok(()) };
+        // Obligations and Job supply share one finite action journal. Reserve
+        // the former first and never poll those two writers concurrently.
+        active.wake = wake.clone();
         let obligations = active.poll(native, tip, epoch, settings);
-        obligations.and(leases).and(jobs)
+        let ActiveWorker { leases, jobs, params, key, root, authority, .. } = active;
+        let params = &*params;
+        let allowed = self.new_payload_allowed;
+        let (succession, intake) = turns::sources(
+            leases.is_some() && jobs.is_some() && allowed,
+            || match leases {
+                Some(source) => source.poll(native, params, tip, epoch, settings, key, allowed, wake),
+                None => Ok(()),
+            },
+            || match jobs {
+                Some(source) if allowed => source.supply(root, params, authority, native, tip, epoch, None, &self.protected_sources).map(|_| ()),
+                _ => Ok(()),
+            },
+        );
+        obligations.and(succession).and(intake)
     }
     pub(super) fn fundable_lease(
         &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
@@ -452,7 +697,7 @@ impl Worker {
         source.fundable(native,&active.params,tip,epoch)
     }
     pub(super) fn receive_lease(
-        &mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,stream:&mut TimedStream,
+        &mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,stream:TimedStream,
     )->io::Result<()> {
         view::current(native,tip,epoch)?;
         if !self.ready(tip,epoch)? {return Err(io::ErrorKind::WouldBlock.into());}
@@ -461,7 +706,7 @@ impl Worker {
         source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
     }
     pub(super) fn fundable_job(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, funding: &mut super::funding::JobFunding<'_>,
     ) -> io::Result<Option<(Hash64, jobs::JobPacket)>> {
         view::current(native, tip, epoch)?;
         if !self.ready(tip, epoch)? { return Ok(None); }
@@ -469,7 +714,9 @@ impl Worker {
         active.authority.check_dispatch(native.get_virtual_daa_score())?;
         let Some(source) = &mut active.jobs else { return Ok(None); };
         // Drain already signed offers while new-payload admission is paused.
-        Ok(source.fundable(&active.root, &active.authority, native, &active.params, tip, epoch)?.map(|packet| (active.authority.id(), packet)))
+        let packet = source.fundable(&active.root, &mut active.authority, native, &active.params, tip, epoch,
+            funding, &self.protected_sources, self.new_payload_allowed)?;
+        Ok(packet.map(|packet| (active.authority.id(), packet)))
     }
     pub fn receive(
         &mut self,
@@ -477,7 +724,7 @@ impl Worker {
         tip: Hash64,
         epoch: u64,
         settings: &Settings,
-        stream: &mut (impl Read + Write),
+        stream: TimedStream,
     ) -> io::Result<()> {
         view::current(native, tip, epoch)?;
         if !self.ready(tip, epoch)? {

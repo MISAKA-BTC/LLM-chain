@@ -261,16 +261,7 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) ->
         if number(key)? != total || r.aux_row::<u64>(TABLE, &index(OWNER, id)) != Some(total) {
             return Err(bad());
         }
-        let claim: Hash64 = r.aux_row(TABLE, &row(b's', id.as_byte_slice())).ok_or_else(bad)?;
-        let award: AwardReceipt = r.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or_else(bad)?;
-        let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, &award).map_err(DeltaMismatch)?;
-        if actual != amount || award.check_conservation().is_err()
-            || r.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice())) != Some(claim)
-            || (award.source, award.work, award.reservation, award.model, award.coinbase) != (id, work, ticket, model, cap)
-            || blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&award.miner).map_err(|_| bad())?) != recipient
-        {
-            return Err(bad());
-        }
+        verify_debit(r, ((id, work, ticket, recipient), (model, amount, cap)))?;
         let mut prev = None;
         let mut sum = base;
         for (generation, take) in debits {

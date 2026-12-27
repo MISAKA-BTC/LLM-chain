@@ -71,7 +71,14 @@ pub(crate) struct PalwCarrierSweepV1 {
     pub market: Vec<(TransactionId, Arc<Transaction>)>,
 }
 
+mod selected_acceptance;
+
 pub struct MiningManager {
+    // Published after releasing the pool writer and invalidating the
+    // template. A plain producer cache clear must never advance this.
+    template_revision: std::sync::atomic::AtomicU64,
+    selected_acceptance: parking_lot::Mutex<selected_acceptance::Cursor>,
+    selected_profile: std::sync::OnceLock<Box<kaspa_consensus_core::palw_gc2::profile::Gc2Profile>>,
     // Node-local search cursor. Repeated template attempts must visit every
     // page even when the selected DAA score stalls or advances by two.
     original_turn: std::sync::atomic::AtomicU64,
@@ -94,11 +101,45 @@ pub struct MiningManager {
     evm_tx_admission_tx: broadcast::Sender<kaspa_hashes::EvmH256>,
 }
 
+struct ExecRefill<'a> {
+    deadline: std::time::Instant,
+    select: &'a dyn Fn(kaspa_consensus_core::BlockHash, &[Transaction]) -> std::collections::BTreeSet<TransactionId>,
+    deferred: std::cell::Cell<bool>,
+}
+
+impl ExecRefill<'_> {
+    fn check_time(&self) -> Result<(), BuilderError> {
+        if std::time::Instant::now() >= self.deadline {
+            return Err(BlockRuleError::LocalExecTemplateExpired.into());
+        }
+        Ok(())
+    }
+}
+
 struct MiningSelectorFactory<'a> {
     manager: &'a MiningManager,
+    exec_refill: Option<&'a ExecRefill<'a>>,
 }
 
 impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
+    fn realtime_exec_deadline(&self) -> Option<std::time::Instant> {
+        self.exec_refill.map(|refill| refill.deadline)
+    }
+
+    fn deferred_exec_limits(
+        &self,
+        selected_parent: kaspa_consensus_core::BlockHash,
+        batch: &[Transaction],
+    ) -> std::collections::BTreeSet<TransactionId> {
+        self.exec_refill.map(|refill| (refill.select)(selected_parent, batch)).unwrap_or_default()
+    }
+
+    fn note_exec_limit_deferred(&self) {
+        if let Some(refill) = self.exec_refill {
+            refill.deferred.set(true);
+        }
+    }
+
     fn build_selector(&self, latest_ready_epoch: Option<u64>) -> Box<dyn TemplateTransactionSelector> {
         self.manager.build_selector(latest_ready_epoch)
     }
@@ -245,7 +286,7 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
+        Self { template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
     }
 
     /// kaspa-pq EVM Lane v0.4 (§16): admit a raw EIP-2718 EVM transaction into
@@ -536,7 +577,34 @@ impl MiningManager {
         }
     }
 
+    // The template cache key does not include the GC2 certificate archive
+    // or local settlement stop. Reopen market requests against the current
+    // selected clock, nonce, protected prefix and suffix capacity on every build.
+    fn requires_market_publication(tx: &Transaction) -> bool {
+        use kaspa_consensus_core::{market_external_v1, market_external_v2};
+        kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(tx)
+            || tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && [market_external_v1::LOCK_TAG, market_external_v2::LOCK_TAG, market_external_v2::PAY_TAG]
+                .iter()
+                .any(|tag| tx.payload.starts_with(*tag))
+    }
+
     pub fn get_block_template(&self, consensus: &dyn ConsensusApi, miner_data: &MinerData) -> MiningManagerResult<BlockTemplate> {
+        self.template_for_producer(consensus, miner_data, None)
+    }
+
+    fn template_for_producer(
+        &self,
+        consensus: &dyn ConsensusApi,
+        miner_data: &MinerData,
+        exec_refill: Option<&ExecRefill<'_>>,
+    ) -> MiningManagerResult<BlockTemplate> {
+        if let Some(refill) = exec_refill {
+            refill.check_time()?;
+        }
+        // Retry an incomplete receipt or missed notification before holding
+        // the template cache. Reconciliation can invalidate this same cache.
+        self.poll_selected_acceptance(consensus);
         let virtual_state_approx_id = consensus.get_virtual_state_approx_id();
         // kaspa-pq DNS-finality (DoS hotfix): when an attestation epoch is ready and the
         // local mempool holds any attestation shard, bypass the immutable template cache so
@@ -554,18 +622,28 @@ impl MiningManager {
         };
         let bypass_cache_for_attestation =
             latest_ready_epoch.is_some() && self.config.attestation_policy.enabled && self.mempool.read().attestation_tx_count() > 0;
-        let mut cache_lock = self.block_template_cache.lock(virtual_state_approx_id);
-        let immutable_template = if bypass_cache_for_attestation {
-            cache_lock.clear();
-            None
+        // Keep one build per lane. Admission and selected receipt changes
+        // can retire the cache while either build is still in progress.
+        let (ordinary, _exec_turn) = if let Some(refill) = exec_refill {
+            refill.check_time()?;
+            let turn = self.block_template_cache.try_exec(virtual_state_approx_id).ok_or(BuilderError::ExecBuilderBusy)?;
+            (None, Some(turn))
         } else {
-            cache_lock.get_immutable_cached_template()
+            (Some(self.block_template_cache.lock(virtual_state_approx_id)), None)
         };
+        let immutable_template = ordinary.as_ref().and_then(|turn| {
+            if bypass_cache_for_attestation {
+                turn.discard();
+                None
+            } else {
+                turn.get_immutable_cached_template()
+            }
+        });
 
         // We first try and use a cached template if not expired
         if let Some(immutable_template) = immutable_template {
             if immutable_template.miner_data == *miner_data {
-                drop(cache_lock);
+                drop(ordinary);
                 return Ok(immutable_template.try_clone_v2().map_err(BuilderError::from)?);
             }
 
@@ -575,14 +653,14 @@ impl MiningManager {
                 .iter()
                 .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(PANEL_CLOSE_TAG))
             {
-                drop(cache_lock);
+                drop(ordinary);
                 return Ok(BlockTemplateBuilder::modify_block_template(consensus, miner_data, &immutable_template)?);
             }
 
             // A PANEL close can require a marker when consensus assembles the
             // replacement coinbase. Retargeting a cached coinbase skips that step.
             drop(immutable_template);
-            cache_lock.clear();
+            if let Some(turn) = &ordinary { turn.discard(); }
         }
 
         // Rust rewrite:
@@ -599,9 +677,21 @@ impl MiningManager {
             // candidates, RE-selected per build attempt (P0-2) — a retry after the
             // virtual state advanced re-reads the live canonical nonces instead of
             // reusing stale candidates. Inclusion only (acceptance is a later block).
-            let evm_template_data = self.build_evm_template_data(consensus);
+            let evm_template_data = if let Some(refill) = exec_refill {
+                // Realtime polls do not spend EVM claim retries, hold
+                // the EVM queue writer or compete for its payload budget.
+                refill.check_time()?;
+                kaspa_consensus_core::evm::EvmTemplateData::default()
+            } else {
+                self.build_evm_template_data(consensus)
+            };
 
-            let selector_factory = MiningSelectorFactory { manager: self };
+            let order_admissions = self.mempool.read().order_admissions;
+            if let Some(refill) = exec_refill {
+                // Do not attribute a failed attempt's holds to its successor.
+                refill.deferred.set(false);
+            }
+            let selector_factory = MiningSelectorFactory { manager: self, exec_refill };
             let block_template_builder = BlockTemplateBuilder::new();
             let build_mode = if attempts < self.config.maximum_build_block_template_attempts {
                 TemplateBuildMode::Standard
@@ -687,17 +777,21 @@ impl MiningManager {
                     }
                     // Consensus-generated miner data belongs to this build.
                     // A cache hit may replace the entire coinbase extra data.
-                    if block_template.miner_data != *miner_data {
+                    let Some(turn) = ordinary else { return Ok(block_template) };
+                    if block_template.miner_data != *miner_data
+                        || block_template.block.transactions.iter().any(Self::requires_market_publication)
+                    {
                         return Ok(block_template);
                     }
-                    let block_template = cache_lock.set_immutable_cached_template(block_template);
+                    let block_template = turn.set_immutable_cached_template(block_template);
                     return Ok(block_template.try_clone_v2().map_err(BuilderError::from)?);
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::TemplateBuildFailedAfterAttestationDrops(source, dropped))) => {
                     self.reconcile_attestation_template_drops(&dropped, latest_ready_epoch);
                     match *source {
+                        err @ BlockRuleError::LocalExecTemplateExpired => return Err(BuilderError::ConsensusError(err).into()),
                         BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions) => {
-                            self.remove_invalid_block_template_transactions(invalid_transactions)
+                            self.remove_invalid_for_attempt(invalid_transactions, order_admissions)
                                 .map_err(BuilderError::ConsensusError)?;
                         }
                         err => {
@@ -707,8 +801,9 @@ impl MiningManager {
                     }
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::InvalidTransactionsInNewBlock(invalid_transactions))) => {
-                    self.remove_invalid_block_template_transactions(invalid_transactions).map_err(BuilderError::ConsensusError)?;
+                    self.remove_invalid_for_attempt(invalid_transactions, order_admissions).map_err(BuilderError::ConsensusError)?;
                 }
+                Err(err @ BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)) => return Err(err.into()),
                 Err(err) => {
                     warn!("Building a new block template failed: {}", err);
                     return Err(err)?;
@@ -717,9 +812,19 @@ impl MiningManager {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_invalid_block_template_transactions(
         &self,
         invalid_transactions: HashMap<TransactionId, TxRuleError>,
+    ) -> Result<(), BlockRuleError> {
+        let admissions = self.mempool.read().order_admissions;
+        self.remove_invalid_for_attempt(invalid_transactions, admissions)
+    }
+
+    fn remove_invalid_for_attempt(
+        &self,
+        invalid_transactions: HashMap<TransactionId, TxRuleError>,
+        order_admissions: u64,
     ) -> Result<(), BlockRuleError> {
         // A local retry ends this build attempt. It must not enter the manager's
         // remove-and-rebuild loop, evict the transaction, or spin on the same set.
@@ -737,8 +842,15 @@ impl MiningManager {
         let mut missing_outpoint: usize = 0;
         let mut invalid: usize = 0;
 
+        let protect_market = self.protect_pending_orders();
         let mut mempool_write = self.mempool.write();
         invalid_transactions.iter().for_each(|(x, err)| {
+            // The builder returns only IDs. A new signed row with the same
+            // ID can arrive between selection and cleanup. Revalidate it on
+            // the next bounded attempt rather than applying a stale verdict.
+            if mempool_write.order_admissions != order_admissions && mempool_write.has_market_order(x) {
+                return;
+            }
             // A local collateral read has not judged the transaction. Keep it
             // and its descendants for a later template with available capacity.
             if err.is_local_native_retry_v1() {
@@ -755,6 +867,10 @@ impl MiningManager {
             //
             // For all other errors, we do remove the redeemers.
             let removal_result = if *err == TxRuleError::MissingTxOutpoints {
+                // An unavailable input alone cannot tell us which branch
+                // accepted the spend. The selector already excluded this tx
+                // and the bounded final attempt only uses validated rows.
+                if protect_market && mempool_write.has_market_order(x) { return; }
                 missing_outpoint += 1;
                 mempool_write.remove_transaction(x, false, TxRemovalReason::Muted, "")
             } else {
@@ -773,6 +889,11 @@ impl MiningManager {
         });
         drop(mempool_write);
 
+        // The other lane may have selected these same transactions.
+        // Invalidate its pending publication after releasing the pool writer.
+        if missing_outpoint != 0 || invalid != 0 {
+            self.block_template_cache.clear();
+        }
         debug!("Building a new block template failed for {} txs missing outpoint and {} invalid txs", missing_outpoint, invalid);
         Ok(())
     }
@@ -827,6 +948,9 @@ impl MiningManager {
         }
         drop(mempool_write);
 
+        if quarantined > 0 || evicted > 0 {
+            self.block_template_cache.clear();
+        }
         if quarantined > 0 {
             self.counters.attestation_quarantined_counts.fetch_add(quarantined, std::sync::atomic::Ordering::Relaxed);
             let quarantine_len = self.mempool.read().attestation_quarantine_len();
@@ -848,22 +972,34 @@ impl MiningManager {
         self.mempool.read().build_selector(latest_ready_epoch)
     }
 
-    /// kaspa-pq DNS-finality (E4/§6.2): clear the block-template cache iff at least
-    /// one freshly accepted tx is a `StakeAttestationShard` (subnetwork 0x11), so the
-    /// next `get_block_template` rebuilds from scratch and runs the §6.2 selection-loop
-    /// classifier over the new shard instead of serving the stale (possibly near-empty)
-    /// cached template for the remainder of the cache lifetime. Inert (no clear) for
-    /// ordinary tx admission — the short cache lifetime already bounds their staleness;
-    /// only attestation admission needs the immediate invalidation (the wedge was
-    /// fresh shards never reaching templates in time).
-    fn invalidate_template_cache_on_attestation(&self, accepted: &[Arc<Transaction>]) {
-        if accepted.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_STAKE_ATTESTATION_SHARD) {
+    fn publish_template_change(&self) {
+        self.block_template_cache.clear();
+        self.template_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// A new order or cancellation must be visible to the next EXEC poll
+    /// even if its first draw for this parent was empty. Never acquire the
+    /// cache lock until the pool writer has been released. Return whether
+    /// this admission already published a new producer revision.
+    fn invalidate_template_on_admission<'a>(&self, accepted: impl Iterator<Item = &'a Arc<Transaction>>) -> bool {
+        let mut shard = false;
+        let mut market = false;
+        for tx in accepted {
+            shard |= tx.subnetwork_id == SUBNETWORK_ID_STAKE_ATTESTATION_SHARD;
+            market |= Self::requires_market_publication(tx);
+        }
+        if market {
+            self.publish_template_change();
+        } else if shard {
             self.block_template_cache.clear();
+        }
+        if shard {
             // kaspa-pq audit v24 (M-5): refresh the attestation-mempool size gauge on insert too,
             // not only after the TTL sweep, so the metric tracks the live count between sweeps.
             let attestation_txs = self.mempool.read().attestation_tx_count();
             self.counters.attestation_txs_sample.store(attestation_txs as u64, std::sync::atomic::Ordering::Relaxed);
         }
+        market
     }
 
     /// Returns realtime feerate estimations based on internal mempool state
@@ -1006,12 +1142,7 @@ impl MiningManager {
                 accepted_transactions.extend(self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions));
                 self.counters.increase_tx_counts(1, priority);
 
-                // kaspa-pq DNS-finality (E4/§6.2): if a `StakeAttestationShard` was just
-                // admitted, drop the cached template so the next `get_block_template`
-                // re-runs the selection-loop classifier and includes the fresh shard
-                // (otherwise a stale near-empty template is served for up to the cache
-                // lifetime — the live-testnet wedge). No-op if no shard was accepted.
-                self.invalidate_template_cache_on_attestation(&accepted_transactions);
+                self.invalidate_template_on_admission(accepted_transactions.iter());
 
                 Ok(TransactionInsertion::new(removed, accepted_transactions))
             }
@@ -1200,12 +1331,7 @@ impl MiningManager {
         insert_results
             .extend(self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions).into_iter().map(Ok));
 
-        // kaspa-pq DNS-finality (E4/§6.2): drop the cached template if any accepted tx in
-        // this batch was a `StakeAttestationShard`, so the next template includes the fresh
-        // shard instead of serving a stale near-empty one. No-op otherwise.
-        if insert_results.iter().any(|r| r.as_ref().is_ok_and(|tx| tx.subnetwork_id == SUBNETWORK_ID_STAKE_ATTESTATION_SHARD)) {
-            self.block_template_cache.clear();
-        }
+        self.invalidate_template_on_admission(insert_results.iter().filter_map(|r| r.as_ref().ok()));
 
         insert_results
     }
@@ -1307,14 +1433,27 @@ impl MiningManager {
         block_daa_score: u64,
         block_transactions: &[Transaction],
     ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
-        // TODO: should use tx acceptance data to verify that new block txs are actually accepted into virtual state.
-        // TODO: avoid returning a result from this function (and the underlying function). Any possible error is a
-        // problem of the internal implementation and unrelated to the caller
+        // Historical networks retain their original body-driven behavior.
+        self.apply_accepted_transactions(consensus, block_daa_score, block_transactions.get(1..).unwrap_or_default(), None)
+    }
 
+    fn apply_accepted_transactions(
+        &self,
+        consensus: &dyn ConsensusApi,
+        block_daa_score: u64,
+        transactions: &[Transaction],
+        mut selected: Option<&mut selected_acceptance::Edge>,
+    ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
         // write lock on mempool
         let (unorphaned_transactions, palw_carrier_sweep) = {
             let mut mempool = self.mempool.write();
-            let unorphaned = mempool.handle_new_block_transactions(block_daa_score, block_transactions)?;
+            let unorphaned = mempool.handle_new_block_transactions(block_daa_score, transactions, |row, descendant| {
+                if let Some(edge) = selected.as_deref_mut()
+                    && kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(&row.mtx.tx)
+                {
+                    edge.remember(&row.mtx.tx, row.priority, descendant);
+                }
+            })?;
             // M1: the DAA moved and rows renewed — re-ask the tip which possession proofs escalate.
             mempool.refresh_palw_readiness(consensus);
             mempool.refresh_native_carriers(consensus);
@@ -1332,6 +1471,15 @@ impl MiningManager {
 
         // no lock, then write lock on mempool
         self.evict_palw_refused_carriers(consensus, palw_carrier_sweep);
+        let published = self.invalidate_template_on_admission(accepted_transactions.iter());
+        // Removing a selected parent promotes already admitted children
+        // without incrementing either admission counter. A concurrent
+        // template read may have raced ahead of the pool writer. Even an
+        // empty selected receipt can change the market window or readiness.
+        // A repeated poll at the same tip never applies a receipt.
+        if !published && (selected.is_some() || !transactions.is_empty()) {
+            self.publish_template_change();
+        }
 
         Ok(accepted_transactions)
     }
@@ -1381,7 +1529,8 @@ impl MiningManager {
                 return Vec::new();
             }
             let txs: Vec<Arc<Transaction>> = window.iter().map(|(_, tx)| tx.clone()).collect();
-            window.iter().zip(ask(&txs)).filter_map(|((id, _), refusal)| refusal.map(|why| (*id, why))).collect::<Vec<_>>()
+            window.iter().zip(ask(&txs))
+                .filter_map(|((id, tx), refusal)| refusal.map(|why| (*id, tx.clone(), why))).collect::<Vec<_>>()
         };
         let h1_refused = judged(&h1, &|txs| consensus.palw_h1_carrier_refusals_v1(txs));
         let market_refused = judged(&market, &|txs| consensus.palw_market_carrier_refusals_v1(txs));
@@ -1391,9 +1540,10 @@ impl MiningManager {
         let (mut h1_evicted, mut market_evicted) = (0usize, 0usize);
         let mut mempool = self.mempool.write();
         for (market, refused) in [(false, h1_refused), (true, market_refused)] {
-            for (id, why) in refused {
-                // Mined, replaced or evicted since the window was taken: nothing to do.
-                if !mempool.has_transaction(&id, TransactionQuery::TransactionsOnly) {
+            for (id, tx, why) in refused {
+                // An ID omits the signature script. A reorg may replace
+                // exactly this ID with a different, independently signed row.
+                if !mempool.still_pooled(&tx) {
                     continue;
                 }
                 let reason = if market {
@@ -1506,6 +1656,9 @@ impl MiningManager {
         const TRANSACTION_CHUNK_SIZE: usize = 1000;
 
         // read lock on mempool
+        // Also drive catch-up on nodes that do not produce templates.
+        self.poll_selected_acceptance(consensus);
+        let protect_market = self.protect_pending_orders();
         // Prepare a vector with clones of high priority transactions found in the mempool
         let mempool = self.mempool.read();
         let transaction_ids = mempool.all_transaction_ids_with_priority(Priority::High);
@@ -1547,7 +1700,7 @@ impl MiningManager {
                 if mempool.has_accepted_transaction(&transaction_id) {
                     accepted += 1;
                     None
-                } else if mempool.has_transaction(&transaction_id, TransactionQuery::TransactionsOnly) {
+                } else if mempool.still_pooled(&x.tx) {
                     x.clear_entries();
                     mempool.populate_mempool_entries(&mut x);
                     match x.is_fully_populated() {
@@ -1589,6 +1742,12 @@ impl MiningManager {
             let _swo = Stopwatch::<60>::with_threshold("revalidate update_revalidated_transaction op");
             for (transaction, validation_result) in chunk {
                 let transaction_id = transaction.id();
+                // A stale validation cannot replace the new witness, evict
+                // its descendants or authorize rebroadcast on its behalf.
+                if !mempool.still_pooled(&transaction.tx) {
+                    other += 1;
+                    continue;
+                }
                 match validation_result {
                     Ok(()) => {
                         // Only consider transactions still being in the mempool since during the validation some might have been removed.
@@ -1606,6 +1765,12 @@ impl MiningManager {
                         }
                     }
                     Err(RuleError::RejectMissingOutpoint) => {
+                        if protect_market && mempool.has_market_order(&transaction_id) {
+                            // No rebroadcast and no eviction until a checked
+                            // receipt resolves the spend or revalidation succeeds.
+                            other += 1;
+                            continue;
+                        }
                         let missing_txs = transaction
                             .entries
                             .iter()
@@ -1737,6 +1902,26 @@ impl MiningManagerProxy {
         consensus.clone().spawn_blocking(move |c| self.inner.get_block_template(c, &miner_data)).await
     }
 
+    /// One uncached build. The filter receives only an immutable local
+    /// snapshot and the current batch; it must not call consensus or the pool.
+    /// The caller supplies the original dispatch deadline, including queue time.
+    pub async fn get_realtime_exec_template<F>(
+        self,
+        consensus: &ConsensusProxy,
+        miner_data: MinerData,
+        filter: F,
+        deadline: std::time::Instant,
+    ) -> MiningManagerResult<(BlockTemplate, bool)>
+    where
+        F: Fn(kaspa_consensus_core::BlockHash, &[Transaction]) -> std::collections::BTreeSet<TransactionId> + Send + 'static,
+    {
+        consensus.clone().spawn_blocking(move |api| {
+            let refill = ExecRefill { deadline, select: &filter, deferred: std::cell::Cell::new(false) };
+            let template = self.inner.template_for_producer(api, &miner_data, Some(&refill))?;
+            Ok((template, refill.deferred.get()))
+        }).await
+    }
+
     /// Constructs a local operator's funded MAD2 carrier pair without placing either
     /// transaction in the public mempool or shared template cache. The caller checks
     /// exact inclusion and the native admission marker after heartbeat adaptation.
@@ -1753,6 +1938,12 @@ impl MiningManagerProxy {
                 miner_data, Box::new(selector), TemplateBuildMode::Standard, self.inner.build_evm_template_data(c),
             )
         }).await
+    }
+
+    /// Observe completed changes to the transaction frontier independently
+    /// of cumulative admissions. This does not grant a new signing turn.
+    pub fn template_revision(&self) -> u64 {
+        self.inner.template_revision.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Refresh a template after out-of-band submission to a controlled miner.
@@ -1999,6 +2190,15 @@ impl MiningManagerProxy {
         self.inner.outpoint_is_spent_in_mempool(outpoint)
     }
 
+    /// One accepted spend by input. Err(owner) means the index and row do
+    /// not agree. A snapshot does not reserve an input or grant a retry.
+    pub fn accepted_spend_in_mempool(
+        &self,
+        outpoint: &kaspa_consensus_core::tx::TransactionOutpoint,
+    ) -> Result<Option<Transaction>, TransactionId> {
+        self.inner.mempool.read().accepted_spend(outpoint)
+    }
+
     /// Check the owner and the full transaction under a single read lock.
     /// This is only for reusing an existing signature, never for funding a new spend.
     pub fn conflicts_with_saved_spend(
@@ -2138,6 +2338,61 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::subnets;
     use std::iter::repeat_n;
+
+    #[test]
+    fn realtime_poll_leaves_evm_claim_strikes_and_ordinary_owner_intact() {
+        use crate::testutils::consensus_mock::ConsensusMock;
+        use kaspa_consensus_core::{evm::{DepositClaim, EvmAddress}, tx::{ScriptPublicKey, TransactionOutpoint, scriptvec}};
+        use std::time::{Duration, Instant};
+        let manager = MiningManager::new(1_000, false, 500_000, Some(u64::MAX), Arc::new(MiningCounters::default()));
+        let consensus = ConsensusMock::new();
+        let miner = MinerData::new(ScriptPublicKey::new(0, scriptvec![0x51]), vec![]);
+        let view = || consensus.get_virtual_state_approx_id();
+        manager.get_block_template(&consensus, &miner).unwrap();
+        let owner = manager.block_template_cache.lock(view()).get_immutable_cached_template().unwrap();
+        let op = TransactionOutpoint::new(kaspa_hashes::Hash64::from_bytes([7; 64]), 0);
+        assert!(manager.submit_evm_deposit_claim(DepositClaim {
+            deposit_outpoint: op, evm_address: EvmAddress::from_bytes([7; 20]), amount_sompi: 1000, claim_tip_sompi: 0,
+        }));
+        for _ in 1..crate::evm_mempool::MAX_CLAIM_ABSENT_STRIKES {
+            assert!(!manager.evm_mempool.write().note_claim_absent(&op));
+        }
+        let mut refill = ExecRefill {
+            deadline: Instant::now(), select: &|_, _| Default::default(), deferred: Default::default(),
+        };
+        let build = |request: &ExecRefill<'_>| manager.template_for_producer(&consensus, &miner, Some(request));
+        assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ConsensusError(BlockRuleError::LocalExecTemplateExpired)))));
+        refill.deadline = Instant::now() + Duration::from_secs(10);
+        let turn = manager.block_template_cache.try_exec(view()).unwrap();
+        assert!(matches!(build(&refill), Err(MiningManagerError::BlockTemplateBuilderError(BuilderError::ExecBuilderBusy))));
+        drop(turn);
+        build(&refill).unwrap();
+        assert!(manager.evm_mempool.write().note_claim_absent(&op));
+        assert!(Arc::ptr_eq(&owner, &manager.block_template_cache.lock(view()).get_immutable_cached_template().unwrap()));
+    }
+
+    #[test]
+    fn external_market_requests_never_reuse_a_cached_publication() {
+        use crate::testutils::consensus_mock::ConsensusMock;
+        use kaspa_consensus_core::{market_external_v1, market_external_v2, tx::{ScriptPublicKey, scriptvec}};
+
+        let miner = MinerData::new(ScriptPublicKey::new(0, scriptvec![0x51]), vec![]);
+        for tag in [market_external_v1::LOCK_TAG, market_external_v2::LOCK_TAG, market_external_v2::PAY_TAG,
+            kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG] {
+            let manager = MiningManager::new(1_000, false, 500_000, Some(u64::MAX), Arc::new(MiningCounters::default()));
+            let mut consensus = ConsensusMock::new();
+            consensus.market_exit_tag = Some(tag);
+            let first = manager.get_block_template(&consensus, &miner).unwrap();
+            assert!(first.block.transactions.iter().any(MiningManager::requires_market_publication));
+            assert!(manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_none());
+            // Same virtual id and same miner, but the protected view no longer
+            // permits the external transaction on the next selection.
+            consensus.market_exit_tag = None;
+            let next = manager.get_block_template(&consensus, &miner).unwrap();
+            assert!(!next.block.transactions.iter().any(MiningManager::requires_market_publication));
+            assert!(manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_some());
+        }
+    }
 
     #[test]
     fn panel_close_cache_rebuilds_the_coinbase_for_a_different_request() {

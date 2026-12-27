@@ -14,27 +14,44 @@ use kaspa_core::time::Stopwatch;
 use std::{collections::HashSet, sync::atomic::Ordering};
 
 impl Mempool {
+    pub(crate) fn has_market_order(&self, id: &TransactionId) -> bool {
+        self.transaction_pool.get(id).is_some_and(|row|
+            kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(&row.mtx.tx))
+    }
+
+    pub(crate) fn retract_accepted_ids(&mut self, ids: &[TransactionId]) {
+        for id in ids {
+            self.accepted_transactions.remove(id);
+        }
+        self.counters.accepted_sample.store(self.accepted_transactions.len() as u64, Ordering::Relaxed);
+    }
+
+    /// Receives non-coinbase transactions only. A selected receipt does
+    /// not have a synthetic coinbase at position zero.
     pub(crate) fn handle_new_block_transactions(
         &mut self,
         block_daa_score: u64,
         block_transactions: &[Transaction],
+        mut remember: impl FnMut(&MempoolTransaction, bool),
     ) -> RuleResult<Vec<MempoolTransaction>> {
         let _sw = Stopwatch::<400>::with_threshold("handle_new_block_transactions op");
         let mut unorphaned_transactions = vec![];
         let mut tx_accepted_counts = 0;
         let mut input_counts = 0;
         let mut output_counts = 0;
-        for transaction in block_transactions[1..].iter() {
+        for transaction in block_transactions.iter() {
             let transaction_id = transaction.id();
             // Rust rewrite: This behavior does differ from golang implementation.
             // If the transaction got accepted via a peer but is still an orphan here, do not remove
             // its redeemers in the orphan pool. We give those a chance to be unorphaned and included
             // in the next block template.
             if !self.orphan_pool.has(&transaction_id) {
-                self.remove_transaction(&transaction_id, false, TxRemovalReason::Accepted, "")?;
+                self.remove_transaction_recording(&transaction_id, false, TxRemovalReason::Accepted, "", &mut remember)?;
             }
-            self.remove_double_spends(transaction)?;
-            self.orphan_pool.remove_orphan(&transaction_id, false, TxRemovalReason::Accepted, "")?;
+            self.remove_double_spends(transaction, &mut remember)?;
+            for tx in self.orphan_pool.remove_orphan(&transaction_id, false, TxRemovalReason::Accepted, "")? {
+                remember(&tx, false);
+            }
             if self.accepted_transactions.add(transaction_id, block_daa_score) {
                 tx_accepted_counts += 1;
                 input_counts += transaction.inputs.len();
@@ -45,12 +62,12 @@ impl Mempool {
         if self.config.palw_h1_carrier_priority {
             // M1: the lane's turn — after a block that carried a possession proof, waiting H-1
             // carriers lead the next templates (`TransactionsPool::build_palw_carrier_lane`).
-            let carried = block_transactions[1..].iter().any(|transaction| {
+            let carried = block_transactions.iter().any(|transaction| {
                 kaspa_consensus_core::palw_readiness_escalation_v1::PalwReadinessCarrierV1::of_tx(transaction).is_some()
             });
             self.transaction_pool.note_palw_block_carried_readiness(carried);
         }
-        self.counters.block_tx_counts.fetch_add(block_transactions.len() as u64 - 1, Ordering::Relaxed);
+        self.counters.block_tx_counts.fetch_add(block_transactions.len() as u64, Ordering::Relaxed);
         self.counters.tx_accepted_counts.fetch_add(tx_accepted_counts, Ordering::Relaxed);
         self.counters.input_counts.fetch_add(input_counts as u64, Ordering::Relaxed);
         self.counters.output_counts.fetch_add(output_counts as u64, Ordering::Relaxed);
@@ -74,7 +91,7 @@ impl Mempool {
         self.transaction_pool.collect_expired_low_priority_transactions(consensus.get_virtual_daa_score())
     }
 
-    fn remove_double_spends(&mut self, transaction: &Transaction) -> RuleResult<()> {
+    fn remove_double_spends(&mut self, transaction: &Transaction, remember: &mut impl FnMut(&MempoolTransaction, bool)) -> RuleResult<()> {
         let mut transactions_to_remove = HashSet::new();
         for input in transaction.inputs.iter() {
             if let Some(redeemer_id) = self.transaction_pool.get_outpoint_owner_id(&input.previous_outpoint) {
@@ -82,7 +99,7 @@ impl Mempool {
             }
         }
         transactions_to_remove.iter().try_for_each(|x| {
-            self.remove_transaction(x, true, TxRemovalReason::DoubleSpend, format!(" favouring {}", transaction.id()).as_str())
+            self.remove_transaction_recording(x, true, TxRemovalReason::DoubleSpend, format!(" favouring {}", transaction.id()).as_str(), remember)
         })
     }
 }

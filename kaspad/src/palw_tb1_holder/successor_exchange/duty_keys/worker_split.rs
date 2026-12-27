@@ -1,4 +1,4 @@
-//! v3 worker custody. A split request is not a signed packet. The private
+//! Public KEY02/KEY06 worker custody. A split request is not a signed packet. The private
 //! journal decides whether a request can be relayed again after a restart.
 use super::*;
 
@@ -14,7 +14,7 @@ impl Worker {
             return Ok(false);
         }
         let exchange = self.root.join("exchange");
-        if self.terms.version != 3
+        if !self.terms.public_binding()
             || enabled.as_deref() != Some(self.id.as_byte_slice())
             || pin.is_some_and(|v| v != self.id.as_byte_slice())
             || !std::fs::symlink_metadata(&exchange)?.is_dir()
@@ -28,7 +28,7 @@ impl Worker {
     }
 
     pub(super) fn arm_split(&self, index: usize, intent: &Intent) -> io::Result<bool> {
-        self.check_unsigned_key02(intent)?;
+        self.check_unsigned_public(intent)?;
         let mode = self.name(index, "worker-split");
         if !self.split_worker()? {
             if bounded_packet(&self.journal.join(mode), 64)?.is_some() {
@@ -44,11 +44,11 @@ impl Worker {
     // None means signing has not started. WouldBlock means the request has
     // already been exported. An incoming response still needs native checks.
     pub(super) fn split_reply(&self, index: usize, intent: &Intent, publish: bool) -> io::Result<Option<Vec<u8>>> {
-        if self.terms.version != 3 {
+        if !self.terms.public_binding() {
             return Ok(None);
         }
         let Some(stamp) = bounded_packet(&self.journal.join(self.name(index, "worker-split")), 64)? else {
-            self.check_unsigned_key02(intent)?;
+            self.check_unsigned_public(intent)?;
             return Ok(None);
         };
         let action = intent.action()?;
@@ -58,21 +58,26 @@ impl Worker {
         {
             return Err(invalid("SigningStateUncertain: separate duty work lost its original binding"));
         }
-        let Some(request) = self.key02_request(index)? else {
-            self.check_unsigned_key02(intent)?;
+        let Some(request) = self.public_request_record(index)? else {
+            self.check_unsigned_public(intent)?;
             return Ok(None);
         };
-        if request.len() != local_keys::COMMON_ROLE_KEY_PROOF_BYTES || !request.starts_with(b"TB1KPF01") {
-            return Err(invalid("invalid original worker request"));
-        }
-        let raw = &request[8..8 + common_keys::BODY_LEN];
-        let body: CommonDutyKeyBinding = borsh::from_slice(raw)?;
+        let parsed = intent.public_request(&request)?;
+        let body: CommonDutyKeyBinding = borsh::from_slice(parsed.body)?;
         self.check_owner_request(index, intent, &body, &request)?;
         let name = format!("common-role-keys-{}-{}", intent.assignment, intent.seat);
-        if bounded_packet(&self.root.join(name), common_keys::BODY_LEN)?.as_deref() != Some(raw) {
-            return Err(invalid("SigningStateUncertain: worker request lacks its original body"));
-        }
+        parsed.check_journal(&self.root.join(name))?;
         let exchange = self.root.join("exchange");
+        if !intent.proposal.is_empty() {
+            let locator = Intent::schedule_locator(intent.parent_authority);
+            let bytes = borsh::to_vec(intent)?;
+            match bounded_packet(&exchange.join(&locator), 2048)? {
+                Some(existing) if existing != bytes => return Err(invalid("conflicting duty schedule in exchange")),
+                Some(_) => (),
+                None if publish => retain_once(&exchange, &locator, &bytes)?,
+                None => return Ok(None),
+            }
+        }
         let name = format!("{action}.request");
         match bounded_packet(&exchange.join(&name), request.len())? {
             Some(existing) if existing != request => return Err(invalid("conflicting duty request in exchange")),
@@ -82,8 +87,8 @@ impl Worker {
             None => return Ok(None),
         }
         let reply =
-            bounded_packet(&exchange.join(format!("{action}.packet")), common_keys::PAYLOAD_LEN)?.ok_or(io::ErrorKind::WouldBlock)?;
-        if !local_keys::matches_key02_request(&request, &reply) {
+            bounded_packet(&exchange.join(format!("{action}.packet")), intent.wire_format().1)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if !parsed.matches(&reply) {
             return Err(invalid("separate owner packet differs from retained request"));
         }
         Ok(Some(reply))

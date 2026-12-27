@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod tx_id_projection;
+mod cold;
+pub(crate) use cold::{BodySweep, verify_body_row};
 
 pub trait BlockTransactionsStoreReader {
     fn get(&self, hash: BlockHash) -> Result<kaspa_consensus_core::block::BlockTransactionsV3, StoreError>;
@@ -60,15 +62,29 @@ impl MemSizeEstimator for BlockBody {
 pub struct DbBlockTransactionsStore {
     db: Arc<DB>,
     access: CachedDbAccess<BlockHash, BlockBody, BlockHasher>,
+    pack_bodies: bool,
 }
 
 impl DbBlockTransactionsStore {
     pub fn new(db: Arc<DB>, cache_policy: CachePolicy) -> Self {
-        Self { db: Arc::clone(&db), access: CachedDbAccess::new(db, cache_policy, DatabaseStorePrefixes::BlockTransactions.into()) }
+        Self { db: Arc::clone(&db), pack_bodies: false, access: CachedDbAccess::new(db, cache_policy, DatabaseStorePrefixes::BlockTransactions.into()) }
     }
 
     pub fn clone_with_new_cache(&self, cache_policy: CachePolicy) -> Self {
-        Self::new(Arc::clone(&self.db), cache_policy)
+        Self::new(Arc::clone(&self.db), cache_policy).with_body_packing(self.pack_bodies)
+    }
+
+    pub(crate) fn with_body_packing(mut self, enabled: bool) -> Self {
+        self.pack_bodies = enabled;
+        self
+    }
+
+    fn encode_body(&self, block: BlockHash, bytes: Vec<u8>) -> Vec<u8> {
+        if self.pack_bodies {
+            cold::pack(block, &bytes).unwrap_or(bytes)
+        } else {
+            bytes
+        }
     }
 
     /// Read stored cached IDs without cold-decoding a transaction body. A warm
@@ -97,6 +113,7 @@ impl DbBlockTransactionsStore {
         let prefix: Vec<u8> = DatabaseStorePrefixes::BlockTransactions.into();
         let key = kaspa_database::prelude::DbKey::new(&prefix, hash);
         let bytes = self.db.get_pinned(&key)?.ok_or(StoreError::KeyNotFound(key))?;
+        let bytes = cold::decode(hash, &bytes)?;
         let ids =
             tx_id_projection::project_ids(&bytes, reserve, kaspa_consensus_core::tx::TransactionId::from_bytes).map_err(|why| {
                 match why {
@@ -128,6 +145,7 @@ impl DbBlockTransactionsStore {
         let prefix = [u8::from(DatabaseStorePrefixes::BlockTransactions)];
         let key = kaspa_database::prelude::DbKey::new(&prefix, close.hash);
         let raw = self.db.get_pinned(&key)?.ok_or(StoreError::KeyNotFound(key))?;
+        let raw = cold::decode(close.hash, &raw)?;
         let mut payload = None;
         let mut multiple = false;
         tx_id_projection::scan_transactions(&raw, |_, subnet, bytes| {
@@ -168,6 +186,7 @@ impl DbBlockTransactionsStore {
         let prefix = [u8::from(DatabaseStorePrefixes::BlockTransactions)];
         let key = kaspa_database::prelude::DbKey::new(&prefix, block);
         let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        let raw = cold::decode(block, &raw)?;
         let bytes = raw.len() as u64;
         if bytes > maximum_bytes {
             return Ok(Err("block archive exceeds replay byte limit"));
@@ -193,7 +212,7 @@ impl DbBlockTransactionsStore {
         if self.access.has(hash)? {
             return Err(StoreError::KeyAlreadyExists(hash.to_string()));
         }
-        self.access.write(BatchDbWriter::new(batch), hash, BlockBody(transactions))?;
+        self.access.write_with_encoder(BatchDbWriter::new(batch), hash, BlockBody(transactions), |bytes| self.encode_body(hash, bytes))?;
         Ok(())
     }
 
@@ -204,7 +223,10 @@ impl DbBlockTransactionsStore {
 
 impl BlockTransactionsStoreReader for DbBlockTransactionsStore {
     fn get(&self, hash: BlockHash) -> Result<kaspa_consensus_core::block::BlockTransactionsV3, StoreError> {
-        Ok(self.access.read(hash)?.0)
+        Ok(self.access.read_with_decoder(hash, |row| {
+            let bytes = cold::decode(hash, row)?;
+            Ok(bincode::deserialize(&bytes)?)
+        })?.0)
     }
 }
 
@@ -213,7 +235,7 @@ impl BlockTransactionsStore for DbBlockTransactionsStore {
         if self.access.has(hash)? {
             return Err(StoreError::KeyAlreadyExists(hash.to_string()));
         }
-        self.access.write(DirectDbWriter::new(&self.db), hash, BlockBody(transactions))?;
+        self.access.write_with_encoder(DirectDbWriter::new(&self.db), hash, BlockBody(transactions), |bytes| self.encode_body(hash, bytes))?;
         Ok(())
     }
 

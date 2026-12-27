@@ -212,3 +212,8 @@ crate::palw_native_resource_v1::native_struct!(VerifiedCanonicalJobWorkV1;source
 mod tests;
 #[cfg(test)]
 pub(crate) fn test_work() -> (CanonicalJobSourceV1, VerifiedCanonicalJobWorkV1) { tests::test_work() }
+
+#[cfg(test)]
+pub(crate) fn genesis_work_fixture() -> (ModelWorkProfileV1, CanonicalMeterPolicyV1, Vec<u8>) {
+    tests::genesis_work_fixture()
+}

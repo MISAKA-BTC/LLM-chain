@@ -1,5 +1,8 @@
 //! Ordinary MOE3 orders from the accepted transaction stream. The native
 //! payer's ALL signature binds its inputs, order, cash sink and refund owner.
+mod activation;
+#[cfg(test)]
+pub(crate) use activation::tests::market_stage as fixture_market_stage;
 pub mod provisional;
 pub mod batch;
 use super::*;
@@ -682,13 +685,21 @@ impl PalwChainStateV2 {
         use std::io::{Error, ErrorKind};
         let route = self.kernel_route.as_ref().ok_or(ErrorKind::WouldBlock)?;
         let bytes = route.aux.get(&(TABLE, key(b'n', &model.as_bytes()))).ok_or(ErrorKind::NotFound)?;
-        let market = borsh::from_slice(bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+        let market: crate::palw_model_market_v1::moe3::MarketAmounts =
+            borsh::from_slice(bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
         let source = self.position_source(model, owner, bond).ok_or(ErrorKind::PermissionDenied)?;
         let corrupt = |e: PalwStateV2Error| Error::new(ErrorKind::InvalidData, e.to_string());
+        let balance: u128 = self.position_value(&source).map_err(corrupt)?;
+        // Only released atoms are visible here. Open sells have already been
+        // debited from the wallet, and never encumber a bond's own balance.
+        let reserved = if bond.is_none() { batch::reserved_wallet_atoms(self, model, owner).map_err(corrupt)? } else { 0 };
+        if market.effective_reserve().is_err() || balance.checked_add(reserved).is_none_or(|total| total > market.holders) {
+            return Err(Error::new(ErrorKind::InvalidData, "POSITION holdings or backing inconsistent with market"));
+        }
         Ok(PositionView {
             settlement: None,
             market, root: self.state_root(),
-            balance: self.position_value(&source).map_err(corrupt)?,
+            balance,
             allowance: self.position_value(&allowance_key(&source, owner, spender)).map_err(corrupt)?,
             next_nonce: self.moe3_next_nonce(model, owner).map_err(corrupt)?,
         })

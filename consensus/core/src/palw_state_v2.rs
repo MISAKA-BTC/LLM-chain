@@ -12053,6 +12053,8 @@ pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod exec_carrier;
 pub mod moe3_order;
+mod external_settlement;
+mod restore_scratch;
 pub mod external_lock;
 pub mod external_payout;
 mod moe3_migration;
@@ -16331,6 +16333,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(models) = &extras.autonomous_genesis_models {
         common_admission::activate_genesis_models(&mut builder, parent, ctx, models)?;
     }
+    canonical_ccu::activate_genesis_work(&mut builder, parent, ctx)?;
     mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
     if let Some(step) = extras.pq_t12_step {
         if let Some(row) = step.insertion(parent, ctx, extras.pq_authority_profile).map_err(PalwStateV2Error::DeltaMismatch)? {
@@ -17268,8 +17271,9 @@ fn apply_palw_transition_v7_inner(
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
     exec_carrier::tx_budget::check_delta(&delta)?;
-    external_lock::check_delta(&delta)?;
-    external_payout::check_delta(&delta)?;
+    let settlement_network = builder.state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
+    external_lock::check_delta(&delta, settlement_network)?;
+    external_payout::check_delta(&delta, settlement_network)?;
     let materials =
         PositiveAssignmentMaterialOutcomeV2 { records: builder.assignment_materials, case_records: builder.assignment_case_materials };
     materials.validate_v2(&delta.entries)?;
@@ -20197,7 +20201,7 @@ fn apply_reporter_revealed(
         return refuse("the offence under the key was never consumed");
     };
     if let Some(receipt) = builder.state.qf1_bmr1_recovery(offence_key)
-        && (committed.committed_daa >= receipt.filing_daa || !bmr1::qf1::submitted(&builder.state, receipt, reporter)?
+        && (committed.committed_daa >= receipt.filing_daa || !bmr1::qf1::submitted(&builder.state, receipt, reporter, consumed.kind)?
             || !bmr1::qf1::independent(&builder.state, offence_key, receipt.claim, reporter)?)
     {
         return refuse("reporter must precommit before disclosure and be independent of the responsible parties");
@@ -22174,6 +22178,7 @@ pub struct PalwTransitionExtrasV1 {
     /// Only an active, genesis-bound autonomous governance card supplies
     /// this immutable roster. Never sourced from a transaction or RPC.
     pub autonomous_genesis_models: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
+    pub genesis_work_v1: Option<std::sync::Arc<Vec<crate::palw_state_v2::canonical_ccu::GenesisWorkV1>>>,
     pub model_review_limit_daa: Option<u64>,
     pub model_evidence_window_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
@@ -22212,6 +22217,9 @@ pub struct PalwTransitionExtrasV1 {
     pub testnet_winner_contracts: bool,
     pub winner_material_stock_bytes: Option<u64>,
     pub exec_schedule_policy: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    /// Full adopted TB1 partition before SCHEDULE reservations. Native input
+    /// for capture and replay only, never read from a carrier or an RPC peer.
+    pub exec_schedule_tb1_partition: Option<[u64; 6]>,
     pub exec_carrier: Option<Result<exec_carrier::AcceptedCarrier, exec_carrier::LookupError>>,
     pub schedule_acceptance: Option<Vec<u8>>,
     pub schedule_plan_acceptance: Option<Vec<u8>>,
@@ -24888,6 +24896,9 @@ fn check_delta_before_replay_v2(
     delta: &PalwStateDeltaV2,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    if !revert {
+        block_preparation::queue_drain_workspace_v2::check_replayed_payouts(state, delta)?;
+    }
     if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
     mad2_first::replay(state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
@@ -24902,10 +24913,13 @@ fn check_delta_before_replay_v2(
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
-    external_lock::check_delta(delta)?;
-    external_payout::check_delta(delta)?;
+    let settlement_network = state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
+    external_lock::check_delta(delta, settlement_network)?;
+    external_payout::check_delta(delta, settlement_network)?;
     if revert {
         exec_carrier::tx_budget::check_replayed_issuance(state, delta)?;
+        moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
+        moe3_award::service_replay::check(state, delta)?;
         qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
@@ -24919,9 +24933,14 @@ fn check_delta_after_replay_v2(
     delta: &PalwStateDeltaV2,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    if revert {
+        block_preparation::queue_drain_workspace_v2::check_replayed_payouts(state, delta)?;
+    }
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
     if !revert {
+        moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
+        moe3_award::service_replay::check(state, delta)?;
         qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
@@ -24987,7 +25006,7 @@ fn apply_kernel_route_row_v1(
     let Some(kernel) = state.kernel_route.as_mut() else {
         return Err(PalwStateV2Error::DeltaMismatch("a kernel route row for a state with no kernel route"));
     };
-    crate::pq_accounts::check_delta(Hash64::from_bytes(kernel.header.policy.network_domain), table, key, old.as_deref(), new.as_deref())
+    crate::pq_accounts::check_registry_delta(kernel, table, key, old.as_deref(), new.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid PQ policy journal entry"))?;
     let ledger_table = table < crate::palw_kernel_route_v1::PALW_KERNEL_ROUTE_TABLE_BOND_KEYS_V1;
     if ledger_table {
@@ -27871,8 +27890,11 @@ impl PalwStateCarriageV2 {
             )));
         }
         if let Some(route) = &self.kernel_route {
-            route.check_moe3_snapshot(Some((&self.pending_payouts, self.last_point.map(|p| p.block))))
-                .map_err(|error| PalwStateV2Error::CarriageInconsistent(error.to_string()))?;
+            route.check_moe3_snapshot(Some((&self.pending_payouts, self.last_point.as_ref())))
+                .map_err(|error| {
+                    let invalid = PalwStateV2Error::CarriageInconsistent(error.to_string());
+                    external_settlement::local_or_invalid(error, invalid)
+                })?;
         }
         for (class_id, row) in &self.class_semantics {
             let Some(class) = self.classes.get(class_id) else {
@@ -28156,6 +28178,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
         bmr1::qf1::validate_recoveries(&state)?;
+        state.check_position_supply()?;
         moe3_order::batch::mdc::history::validate_state(&state)?;
         fast_jobs::validate_state(&state)?;
         minimal_review_fee::validate_state(&state)?;

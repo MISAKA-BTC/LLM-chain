@@ -8,6 +8,15 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{io, ops::Deref};
 
+pub const MAINNET_VERSION: u16 = 2;
+/// A distinct first Minimal adoption on a market P2. No default height,
+/// upgrade of an installed contract, or change to the public EXEC release gate.
+pub const MAINNET_EXEC_VERSION: u16 = 3;
+const EXEC_MAGIC: &[u8; 8] = b"MSKMNM03";
+const EXEC_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v3";
+type Court = super::public_court_activation_v1::PublicCourtActivationV1;
+const MAINNET_MAGIC: &[u8; 8] = b"MSKMNM02";
+const MAINNET_DOMAIN: &[u8] = b"MISAKA/mainnet/GC2/minimal-activation/v2";
 const MAGIC: &[u8; 8] = b"MSKT12M1";
 const DOMAIN: &[u8] = b"MISAKA/testnet-12/GC2/minimal-activation/v1";
 pub const MAX_BYTES: usize = 65_536;
@@ -30,10 +39,23 @@ impl Deref for PublicMinimalActivationV1 {
 }
 
 impl PublicMinimalActivationV1 {
+    pub fn is_mainnet(&self) -> bool {
+        matches!(self.version, MAINNET_VERSION | MAINNET_EXEC_VERSION)
+            && super::public_activation::mainnet_scope(self.network, self.genesis)
+    }
+
+    fn magic(&self) -> &'static [u8; 8] {
+        match self.version {
+            MAINNET_EXEC_VERSION => EXEC_MAGIC,
+            MAINNET_VERSION => MAINNET_MAGIC,
+            _ => MAGIC,
+        }
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         self.profile.validate_native_activation().map_err(invalid)?;
-        if self.version != 1
-            || self.genesis != crate::config::genesis::PALW_T12_GENESIS.hash
+        let t12 = self.version == 1 && self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash;
+        if !(t12 || self.is_mainnet())
             || [
                 self.network,
                 self.base_profile_id,
@@ -55,6 +77,15 @@ impl PublicMinimalActivationV1 {
         {
             return Err(invalid("version, network, immutable policy or predecessor pins"));
         }
+        if self.version == MAINNET_EXEC_VERSION {
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy;
+            if self.schedule.activation_daa != self.profile.activation_daa
+                || self.schedule.purpose_domain == Hash64::default()
+                || !matches!(tx_policy(self.schedule.allocation_policy), Some((_, true)))
+            {
+                return Err(invalid("EXEC requires the original provisional market schedule"));
+            }
+        }
         self.check_child_daa(self.activation_daa)
     }
 
@@ -70,17 +101,36 @@ impl PublicMinimalActivationV1 {
     pub fn validate_for_public(&self, public: &PublicActivationV1) -> io::Result<()> {
         self.validate()?;
         let m = &public.manifest;
-        if public.adoption_v2.is_none()
+        if self.is_mainnet() != public.is_mainnet()
+            || public.adoption_v2.is_none()
             || public.id().map_err(|e| invalid(format!("{e:?}")))? != self.prior_public_activation_id
             || m.network != self.network
             || m.genesis != self.genesis
             || m.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
             || m.activation_daa > self.adoption_anchor.daa_score
+            || self.version == MAINNET_EXEC_VERSION && (m.activation_daa != self.schedule.activation_daa
+                || m.history.direct_exec_limit() == 0 || m.exec_annex.is_some())
             || self.activation_daa >= m.dealer.enroll_until_daa
         {
             return Err(invalid("exact public P2 V2 and original dealer lifetime required"));
         }
         crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(m, self.activation_daa)
+    }
+
+    /// Run on configuration, selected crossing and snapshot restore. Neither
+    /// an isolated manifest nor a schedule by itself identifies a public book.
+    pub(crate) fn check_exec_market(&self, public: &PublicActivationV1, stage: Option<&Court>) -> io::Result<()> {
+        if self.version != MAINNET_EXEC_VERSION { return Ok(()); }
+        let stage = stage.ok_or_else(|| invalid("EXEC requires the selected market Court"))?;
+        stage.validate()?;
+        public.validate_court_stage(stage).map_err(|e| invalid(format!("{e:?}")))?;
+        let market = stage.market.as_ref().ok_or_else(|| invalid("EXEC requires a public market"))?;
+        if stage.profile != self.profile || stage.schedule != self.schedule
+            || !market.tx.matches_schedule(&self.schedule)
+        {
+            return Err(invalid("EXEC differs from the original market schedule or cycle"));
+        }
+        Ok(())
     }
 
     fn check_existing_policies(&self, prior: &Params) -> Result<(), String> {
@@ -90,12 +140,51 @@ impl PublicMinimalActivationV1 {
         Ok(())
     }
 
+    /// An inspection can identify every missing release prerequisite but
+    /// cannot install a capability. Bad predecessor pins remain hard errors.
+    pub fn market_exec_holds(&self, prior: &Params) -> Result<Vec<&'static str>, String> {
+        if self.version != MAINNET_EXEC_VERSION {
+            return Err("market EXEC inspection requires Mainnet Minimal v3".into());
+        }
+        self.validate_predecessor(prior)?;
+        let at = self.activation_daa;
+        let mut holds = Vec::new();
+        if !crate::palw_exec_v2::palw_exec_payload_v2_armable_on(prior) {
+            holds.push("public EXEC v2 release not approved");
+        }
+        if !prior.palw_exec_payload_v2_fence().is_some_and(|fence| fence.is_active(at)) {
+            holds.push("EXEC v2 payload fence inactive");
+        }
+        if prior.palw_execution_lane_at(at).is_none_or(|lane| lane.max_per_mergeset == 0) {
+            holds.push("execution lane inactive");
+        }
+        if prior.palw_active_exec_schedule_at(at) != Some(self.schedule) {
+            holds.push("market schedule inactive");
+        }
+        if prior.mainnet_market_at(at).is_none() {
+            holds.push("market contract inactive");
+        }
+        Ok(holds)
+    }
+
     pub fn validate_against_params(&self, prior: &Params) -> Result<(), String> {
+        if self.version != MAINNET_EXEC_VERSION {
+            return self.validate_predecessor(prior);
+        }
+        let holds = self.market_exec_holds(prior)?;
+        if holds.is_empty() { Ok(()) } else { Err(holds.join(", ")) }
+    }
+
+    fn validate_predecessor(&self, prior: &Params) -> Result<(), String> {
         let profile = prior.palw_public_gc2.ok_or("missing public P2")?;
         let public = profile.public_activation().ok_or("missing public P2 descriptor")?;
         self.validate_for_public(&public).map_err(|e| e.to_string())?;
         self.check_existing_policies(prior)?;
+        self.check_exec_market(&public, prior.palw_public_court.as_ref()).map_err(|e| e.to_string())?;
         if prior.is_paid_devnet()
+            || (self.is_mainnet() && (prior.mainnet_tb1_generation_profile_at(self.adoption_anchor.daa_score).is_none()
+                || !prior.resident_service_v3_active_at(self.adoption_anchor.daa_score)
+                || prior.palw_public_court.is_none_or(|c| !c.is_mainnet() || c.profile != self.profile || c.schedule != self.schedule)))
             || prior.genesis.hash != self.genesis
             || profile.public_minimal_activation().is_some()
             || prior.consensus_params_id() != self.prior_params_id
@@ -112,6 +201,9 @@ impl PublicMinimalActivationV1 {
     pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let public = state.gc2_public_activation()?.ok_or_else(|| invalid("missing native public P2 descriptor"))?;
         self.validate_for_public(&public)?;
+        if self.version == MAINNET_EXEC_VERSION {
+            self.check_exec_market(&public, state.gc2_public_court()?.as_ref())?;
+        }
         let parent = state.last_point().ok_or_else(|| invalid("missing selected parent"))?;
         state
             .selected_rate_clock_ms()?
@@ -129,7 +221,12 @@ impl PublicMinimalActivationV1 {
 
     pub fn id(&self) -> io::Result<Hash64> {
         self.validate()?;
-        super::commitment(DOMAIN, self).map_err(|e| invalid(format!("{e:?}")))
+        let domain = match self.version {
+            MAINNET_EXEC_VERSION => EXEC_DOMAIN,
+            MAINNET_VERSION => MAINNET_DOMAIN,
+            _ => DOMAIN,
+        };
+        super::commitment(domain, self).map_err(|e| invalid(format!("{e:?}")))
     }
 
     /// Human-readable, explicitly supplied inputs for offline assembly. Persistent
@@ -155,7 +252,7 @@ impl PublicMinimalActivationV1 {
 
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = self.magic().to_vec();
         BorshSerialize::serialize(self, &mut bytes)?;
         if bytes.len() > MAX_BYTES {
             return Err(invalid("wire length"));
@@ -167,17 +264,27 @@ impl PublicMinimalActivationV1 {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("wire length"));
         }
-        let body = bytes.strip_prefix(MAGIC.as_slice()).ok_or_else(|| invalid("wire magic"))?;
+        let (magic, body) = bytes.split_at_checked(MAGIC.len()).ok_or_else(|| invalid("wire magic"))?;
         let value: Self = borsh::from_slice(body)?;
         value.validate()?;
+        if magic != value.magic() { return Err(invalid("wire version")); }
         Ok(value)
     }
 
     pub fn view(&self) -> io::Result<serde_json::Value> {
-        Ok(serde_json::json!({ "version":self.version,"activationId":self.id()?,
+        let mut view = serde_json::json!({ "version":self.version,"activationId":self.id()?,
             "priorPublicActivationId":self.prior_public_activation_id,"activationDaa":self.activation_daa,
             "adoptionAnchor":self.adoption_anchor,"baseProfileId":self.base_profile_id,"cycleId":self.profile.id(),
-            "priorParamsId":self.prior_params_id,"priorScheduleId":self.prior_schedule_id,"priorIdentityId":self.prior_identity_id }))
+            "priorParamsId":self.prior_params_id,"priorScheduleId":self.prior_schedule_id,"priorIdentityId":self.prior_identity_id });
+        if self.version == MAINNET_EXEC_VERSION {
+            view["execAnnex"] = serde_json::json!({
+                "activationDaa": self.activation_daa, "marketDaa": self.schedule.activation_daa,
+                "txProfile": self.schedule.purpose_domain, "scheduleId": self.profile.carrier_policy,
+                "publicPayloadArmable": crate::palw_exec_v2::PALW_EXEC_PAYLOAD_V2_ARMABLE,
+            });
+        }
+        super::minimal_activation_v1::append_recovery_capability(&mut view);
+        Ok(view)
     }
 }
 
@@ -204,6 +311,7 @@ impl Params {
         let profile = self.palw_public_gc2?;
         profile.public_minimal_activation()?;
         let mut prior = self.clone();
+        prior.palw_certified_successor_v4 = None;
         prior.palw_public_gc2 = Some(profile.without_public_minimal_activation());
         Some(prior)
     }
@@ -219,7 +327,7 @@ impl Params {
         self.validate_palw_v2().map_err(|e| format!("invalid public Minimal predecessor: {e}"))?;
         value.validate_against_params(self)?;
         let mut configured = self.clone();
-        configured.palw_public_gc2 = Some(base.with_public_minimal_activation(value).map_err(|e| e.to_string())?);
+        configured.palw_public_gc2 = Some(base.with_public_minimal_and_court(value, self.palw_public_court.as_ref()).map_err(|e| e.to_string())?);
         configured.validate_palw_v2().map_err(|e| e.to_string())?;
         *self = configured;
         Ok(())
@@ -257,6 +365,21 @@ pub(crate) fn fixture() -> (PublicActivationV1, PublicMinimalActivationV1) {
 mod tests {
     use super::*;
     use crate::config::params::{OverrideParams, palw_t12_shipped_params};
+
+    #[test]
+    fn public_recovery_capability_does_not_modify_contract_or_adopt_peer_state() {
+        let (_, descriptor) = fixture();
+        let canonical = descriptor.to_bytes().unwrap();
+        let id = descriptor.id().unwrap();
+        let view = descriptor.view().unwrap();
+        assert_eq!(view["archivalRequired"], false);
+        assert_eq!(view["prunedImportSupported"], true);
+        assert_eq!(view["postActivationRecovery"]["requiresIndependentPin"], true);
+        assert_eq!(view["postActivationRecovery"]["acceptsPeerCheckpoint"], false);
+        assert_eq!(view["postActivationRecovery"]["requiresFullSuffix"], true);
+        assert_eq!(descriptor.to_bytes().unwrap(), canonical);
+        assert_eq!(descriptor.id().unwrap(), id);
+    }
 
     #[test]
     fn public_wire_predecessor_and_boundary_are_immutable() {

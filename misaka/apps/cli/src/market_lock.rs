@@ -44,6 +44,9 @@ pub(crate) enum Command {
     Status {
         #[arg(long)]
         request: Option<Hash64>,
+        /// Independently known principal txid:index for this reservation.
+        #[arg(long, requires = "request")]
+        source: Option<String>,
     },
 }
 
@@ -72,8 +75,8 @@ pub(crate) struct Terms {
 impl Terms {
     fn points(&self) -> Result<[TransactionOutpoint; 2], CliError> {
         let points = [crate::bond::parse_outpoint(&self.source)?, crate::bond::parse_outpoint(&self.fee_input)?];
-        if points[0] == points[1] {
-            return Err(error("the lock and fee must spend distinct outputs"));
+        if points[0] == points[1] || points.iter().any(|p| p.transaction_id == Hash64::default()) {
+            return Err(error("the lock and fee must spend distinct nonempty outputs"));
         }
         Ok(points)
     }
@@ -225,8 +228,10 @@ async fn prepare(
     }
     // The authenticated carriage commits the parent's post-state. Also
     // check the selected child for an intervening nonce or outpoint use.
-    let child = node.client.get_block(tip, true).await.map_err(error)?;
-    if child.header.hash != tip || child.transactions.iter().any(|tx| conflicts(tx, &points, terms)) {
+    let child = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, tip).await.map_err(error)?;
+    if active(&node.params, child.header.daa_score)? != policy
+        || child.transactions.iter().any(|tx| conflicts(&RpcTransaction::from(tx), &points, terms))
+    {
         return Err(error("selected child changed or conflicts with the lock"));
     }
     let pending = node.client.get_mempool_entries_by_addresses(vec![payer], true, false).await.map_err(error)?;
@@ -237,19 +242,38 @@ async fn prepare(
     Ok(packet)
 }
 
-fn status(state: &PalwChainStateV2, policy: LockPolicy, request: Option<Hash64>) -> Result<Value, CliError> {
+fn check_reservation(
+    row: kaspa_consensus_core::market_external_v1::LockRow,
+    policy: LockPolicy,
+    id: Hash64,
+    source: Option<TransactionOutpoint>,
+    parent_daa: u64,
+) -> CliResult {
+    if row.request.id().map_err(error)? != id
+        || !policy.matches(&row.request)
+        || row.daa < policy.activation_daa
+        || row.daa > parent_daa
+        || [row.block, row.source_tx, row.intent_tx].contains(&Hash64::default())
+        || source.is_some_and(|p| p.transaction_id != row.source_tx || Request::source_id(&p) != row.request.source)
+    {
+        return Err(error("selected reservation differs from the requested lock, original output or policy"));
+    }
+    Ok(())
+}
+
+fn status(state: &PalwChainStateV2, policy: LockPolicy, request: Option<Hash64>, source: Option<&str>) -> Result<Value, CliError> {
     let mut result = json!({"policy":policy,"policyId":policy.id(),"profileId":policy.profile_id(),"requestId":request});
+    let source = source.map(crate::bond::parse_outpoint).transpose()?;
     if let Some(id) = request {
         let Some(row) = state.external_lock(id).map_err(error)? else {
             result["reservation"] = json!("absentAtParent");
             return Ok(result);
         };
         let r = row.request;
-        if r.id().map_err(error)? != id || !policy.matches(&r) || row.daa < policy.activation_daa {
-            return Err(error("selected reservation does not match the requested policy and ID"));
-        }
+        check_reservation(row, policy, id, source, state.last_point().ok_or_else(|| error("missing parent DAA"))?.daa_score)?;
         result["reservation"] = json!({"block":row.block,"daa":row.daa,"sourceTransaction":row.source_tx,"intentTransaction":row.intent_tx,
-            "sourceId":r.source,"owner":r.owner,"nonce":r.nonce,"amountSompi":r.amount.to_string()});
+            "sourceId":r.source,"sourceIndexChecked":source.map(|p|p.index),"owner":r.owner,"nonce":r.nonce,
+            "asset":r.asset,"destination":r.destination,"amountSompi":r.amount.to_string()});
     }
     Ok(result)
 }
@@ -284,8 +308,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     }
     let result = match &cmd {
         Command::Prepare { terms, .. } | Command::Inspect { terms, .. } => prepare(&node, tip, &view.state, policy, terms).await?,
-        Command::Status { request } => status(&view.state, policy, *request)?,
+        Command::Status { request, source } => status(&view.state, policy, *request, source.as_deref())?,
     };
+    wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
     let end = node.client.get_server_info().await.map_err(error)?;
     if !end.is_synced || end.virtual_daa_score != node.virtual_daa || node.client.get_sink().await.map_err(error)?.sink != tip {
         return Err(error("selected wallet view changed during external lock inspection"));
@@ -341,6 +366,30 @@ mod tests {
         let spk = pay_to_address_script(&terms.payer(&params));
         let entries = [UtxoEntry::new(terms.amount_sompi, spk.clone(), 5, false), UtxoEntry::new(100_000_000, spk, 6, false)];
         (params, policy, terms, entries)
+    }
+
+    #[test]
+    fn lock_status_binds_the_exact_principal_and_parent_not_just_its_transaction() {
+        use kaspa_consensus_core::market_external_v1::LockRow;
+        let (params, policy, terms, entries) = fixture();
+        let (request, _) = quote(&params, policy, &terms, entries).unwrap();
+        let source = terms.points().unwrap()[0];
+        let row = LockRow {
+            request,
+            source_tx: source.transaction_id,
+            intent_tx: Hash64::from_u64_word(14),
+            block: Hash64::from_u64_word(15),
+            daa: 11,
+        };
+        let id = request.id().unwrap();
+        assert!(check_reservation(row, policy, id, Some(source), 11).is_ok());
+        assert!(check_reservation(row, policy, id, None, 11).is_ok());
+        assert!(check_reservation(row, policy, id, Some(source), 10).is_err());
+        assert!(check_reservation(row, policy, id, Some(TransactionOutpoint::new(source.transaction_id, 2)), 11).is_err());
+        let changed = LockRow { request: Request { amount: request.amount - 1, ..request }, ..row };
+        assert!(check_reservation(changed, policy, id, Some(source), 11).is_err());
+        let changed = LockRow { request: Request { destination: Hash64::from_u64_word(16), ..request }, ..row };
+        assert!(check_reservation(changed, policy, changed.request.id().unwrap(), Some(source), 11).is_err());
     }
 
     #[test]

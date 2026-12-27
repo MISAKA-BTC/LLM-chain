@@ -56,6 +56,16 @@ impl PartialEq for EffectiveAcceptanceOrder {
     }
 }
 impl Eq for EffectiveAcceptanceOrder {}
+impl super::profile::HistoryLimits {
+    /// One ordinary SecurityParent, no other DAG history and no path walk.
+    /// This is a structural upper bound, never a grant of transaction space.
+    pub fn direct_exec_limit(&self) -> u32 {
+        self.max_merge_groups.saturating_sub(1)
+            .min(self.max_parent_edges.saturating_sub(1) / 2)
+            .min(self.max_parent_reads / 2)
+    }
+}
+
 impl EffectiveAcceptanceOrder {
     pub fn profile(&self) -> Hash64 {
         self.profile
@@ -136,13 +146,25 @@ impl EffectiveAcceptanceOrder {
         let raw = count.checked_sub(self.annex.map_or(0, |(n, _)| n)).ok_or(OrderError::Limit)?;
         let domain: &[u8] = if self.annex.is_some() {
             if !profile.exec_annex_at(candidate_daa) { return Err(OrderError::AcceptanceGroups); }
-            b"MISAKA/PALW/GC2/isolated-exec-annex/v1"
+            if profile.public_activation_id().is_some() {
+                b"MISAKA/mainnet/GC2/exec-annex/v1"
+            } else {
+                b"MISAKA/PALW/GC2/isolated-exec-annex/v1"
+            }
         } else { b"MISAKA/PALW/GC2/effective-acceptance-order/v1" };
         let mut hasher = Sha3_512::new()
             .chain_update(domain)
             .chain_update(self.profile.as_byte_slice())
             .chain_update(self.parent.as_byte_slice())
             .chain_update(raw.to_le_bytes());
+        // The base public P2 identity precedes the Minimal contract. Bind
+        // its exact subsequent adoption in both the lane's own order and
+        // the importing order, including blocks with no transactions.
+        if profile.public_activation_id().is_some() && profile.exec_annex_at(candidate_daa) {
+            let minimal = profile.public_minimal_activation().ok_or(OrderError::AcceptanceGroups)?;
+            hasher.update(b"MISAKA/mainnet/GC2/market-order/v1");
+            hasher.update(minimal.id().map_err(|_| OrderError::AcceptanceGroups)?.as_byte_slice());
+        }
         if self.annex.is_none() {
             // The pinned successor applies only to this isolated population. Empty
             // blocks also commit the new schedule; pre-fence bytes remain identical.
@@ -459,10 +481,28 @@ mod tests {
     }
 
     #[test]
+    fn direct_exec_limit_charges_the_raw_parent_and_both_direct_lookups() {
+        use crate::palw_gc2::profile::HistoryLimits;
+        let tight = HistoryLimits { max_merge_groups: 2, max_parent_reads: 2, max_parent_edges: 3, max_accepted_transactions: 8 };
+        assert_eq!(tight.direct_exec_limit(), 1);
+        for short in [
+            HistoryLimits { max_merge_groups: 1, ..tight },
+            HistoryLimits { max_parent_reads: 1, ..tight },
+            HistoryLimits { max_parent_edges: 2, ..tight },
+        ] {
+            assert_eq!(short.direct_exec_limit(), 0);
+        }
+    }
+
+    #[test]
     fn gc2_exec_annex_commits_direct_tx_order_and_retains_empty_groups() {
+        check_tx_order(crate::palw_gc2::profile::fixture_exec_annex_profile());
+        check_tx_order(crate::palw_gc2::mainnet_contract_tests::market_exec_profile());
+    }
+
+    fn check_tx_order(profile: Gc2Profile) {
         use crate::palw_exec_v2_anchor::*;
-        let profile = crate::palw_gc2::profile::fixture_exec_annex_profile();
-        let daa = profile.manifest().exec_annex.unwrap().activation_daa;
+        let daa = profile.exec_annex_activation_daa().unwrap();
         let parent = h(42);
         let raw = effective_acceptance_order(profile, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
         let tx = |round, hash| PalwExecV2MemberV1 { hash, key: PalwExecV2MemberKeyV1::Tx { round, permit_index: 0 } };
@@ -478,9 +518,24 @@ mod tests {
             block_hash, accepted_transactions: Vec::new(),
         }).collect();
         groups[0].accepted_transactions.push(AcceptedTxEntry { transaction_id: h(17), index_within_block: 0 });
-        let expected = Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/isolated-exec-annex/v1")
-            .chain_update(profile.id().as_byte_slice()).chain_update(parent.as_byte_slice()).chain_update(1u32.to_le_bytes())
-            .chain_update(parent.as_byte_slice()).chain_update(1u32.to_le_bytes()).chain_update(0u32.to_le_bytes())
+        let mut expected = Sha3_512::new();
+        if profile.public_activation_id().is_some() {
+            let base = profile.without_public_minimal_activation();
+            assert!(plan.commitment(base, daa, &groups).is_err());
+            assert_eq!(raw.commitment(base, daa-1, &groups[..1]), raw.commitment(profile, daa-1, &groups[..1]));
+            assert_ne!(raw.commitment(base, daa, &groups[..1]).unwrap(), raw.commitment(profile, daa, &groups[..1]).unwrap());
+            expected.update(b"MISAKA/mainnet/GC2/exec-annex/v1");
+        } else {
+            expected.update(b"MISAKA/PALW/GC2/isolated-exec-annex/v1");
+        }
+        expected.update(profile.id().as_byte_slice());
+        expected.update(parent.as_byte_slice());
+        expected.update(1u32.to_le_bytes());
+        if let Some(minimal) = profile.public_minimal_activation() {
+            expected.update(b"MISAKA/mainnet/GC2/market-order/v1");
+            expected.update(minimal.id().unwrap().as_byte_slice());
+        }
+        let expected = expected.chain_update(parent.as_byte_slice()).chain_update(1u32.to_le_bytes()).chain_update(0u32.to_le_bytes())
             .chain_update(h(17).as_byte_slice()).chain_update(2u32.to_le_bytes()).chain_update(anchor.root.as_byte_slice())
             .chain_update(h(9).as_byte_slice()).chain_update(0u32.to_le_bytes())
             .chain_update(h(8).as_byte_slice()).chain_update(0u32.to_le_bytes()).finalize();

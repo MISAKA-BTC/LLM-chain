@@ -275,6 +275,12 @@ pub struct HistoryWork {
 }
 
 impl HistoryWork {
+    /// Only a signed pre-GC2 registration without a funded clock may
+    /// recover its EXEC locator directly from the accepted Original.
+    pub fn unclocked_legacy_source_v1(&self) -> bool {
+        self.service_policy.is_none() && self.gc2_input.is_none()
+    }
+
     pub fn maximum_position_tiles(&self) -> u32 { self.service_policy.map_or(0, |p| p.max_position_tiles) }
 
     pub fn from_original(chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, block: &Block, close: &Block)

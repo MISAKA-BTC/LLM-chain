@@ -224,6 +224,8 @@ pub struct Args {
     /// ADR-0042: run the in-process PALW-RC block producer. Only a `ConsensusV2` network has
     /// anything for it to do, and it says so and stops otherwise.
     pub palw_produce: bool,
+    /// Restrict ordinary block production to an eligible selected-claim funding request.
+    pub palw_moe3_source_only: bool,
     /// ADR-0060 Decision 1: run the bondless heartbeat miner, paying the lane's fees to this
     /// ML-DSA-87 address. One CPU thread, fee-only, only meaningful on a ConsensusV2 network.
     pub palw_heartbeat_miner_address: Option<String>,
@@ -262,6 +264,10 @@ pub struct Args {
     pub palw_court_worker_dir: Option<String>,
     /// Enrolled bootstrap holder configuration and release outbox.
     pub palw_tb1_holder_dir: Option<String>,
+    /// Same-custodian succession after release of the original OS lease.
+    pub palw_tb1_standby: Option<String>,
+    /// Public exchange only, with worker and owner custody on separate nodes.
+    pub palw_tb1_duty_transfer: Option<String>,
     /// Provision a new custody journal for an existing roster identity, then exit.
     pub palw_tb1_enroll_dir: Option<String>,
     /// Optional second independent holder in a local, three-node paid rehearsal.
@@ -859,10 +865,8 @@ pub struct Args {
     #[cfg(feature = "private-integration-config")]
     #[serde(skip)]
     pub paid_devnet_manifest_selected: bool,
-    /// Set only by the isolated paid-node entry point after checking its manifest.
-    #[cfg(feature = "private-integration-config")]
-    #[serde(skip)]
-    pub paid_exec_realtime: bool,
+    /// Restrict active scheduled EXEC production to the current round.
+    pub palw_exec_realtime: bool,
     pub simnet: bool,
     pub archival: bool,
     pub sanity: bool,
@@ -976,8 +980,8 @@ pub struct Args {
     pub min_disk_free_percent: u8,
 
     /// G14 capacity lane: the byte cap of the node's managed storage root (`<appdir>/<network>`).
-    /// `None` (the default) disables the storage budget entirely; 30_000_000_000 is the pruned-node
-    /// recommendation. Node-local: no consensus rule reads it.
+    /// Without an override pruned MinimalGC2 uses the existing 30 GB design
+    /// budget. Other profiles retain the uncapped default. Node-local only.
     pub storage_cap_bytes: Option<u64>,
     /// Headroom under which the node pauses write intake (default: 1 % of the cap, ≥ 64 MiB).
     pub storage_safety_margin_bytes: Option<u64>,
@@ -1027,6 +1031,7 @@ impl Default for Args {
             enforce_chain_participation: false,
             clear_quarantine: false,
             palw_produce: false,
+            palw_moe3_source_only: false,
             palw_heartbeat_miner_address: None,
             palw_round_lane: None,
             palw_producer_key: None,
@@ -1041,6 +1046,8 @@ impl Default for Args {
             palw_kernel_export_dir: None,
             palw_court_worker_dir: None,
             palw_tb1_holder_dir: None,
+            palw_tb1_standby: None,
+            palw_tb1_duty_transfer: None,
             palw_tb1_enroll_dir: None,
             #[cfg(feature = "private-integration-config")]
             private_extra_tb1_holder_dir: None,
@@ -1184,8 +1191,7 @@ impl Default for Args {
             devnet: false,
             #[cfg(feature = "private-integration-config")]
             paid_devnet_manifest_selected: false,
-            #[cfg(feature = "private-integration-config")]
-            paid_exec_realtime: false,
+            palw_exec_realtime: false,
             simnet: false,
             archival: false,
             sanity: false,
@@ -1264,7 +1270,32 @@ impl Default for Args {
     }
 }
 
+fn node_storage_cap(requested: Option<u64>, archival: bool, minimal: bool) -> Option<u64> {
+    requested.or_else(|| (!archival && minimal).then_some(kaspa_utils::storage_budget::RECOMMENDED_STORAGE_CAP_BYTES))
+}
+
+#[cfg(test)]
+#[test]
+fn pruned_minimal_budget_can_be_tuned_but_does_not_change_other_defaults() {
+    assert_eq!(node_storage_cap(None, false, true), Some(kaspa_utils::storage_budget::RECOMMENDED_STORAGE_CAP_BYTES));
+    assert_eq!(node_storage_cap(None, true, true), None);
+    assert_eq!(node_storage_cap(None, false, false), None);
+    assert_eq!(node_storage_cap(Some(41_000_000_000), false, true), Some(41_000_000_000));
+    // Explicit zero must reach the ordinary invalid-cap check.
+    assert_eq!(node_storage_cap(Some(0), false, true), Some(0));
+}
+
 impl Args {
+    pub(crate) fn effective_storage_cap(&self, config: &Config) -> Option<u64> {
+        node_storage_cap(
+            self.storage_cap_bytes,
+            self.archival,
+            config.params.isolated_gc2_profile().is_some_and(|p| {
+                p.minimal_activation().is_some() || p.public_minimal_activation().is_some()
+            }),
+        )
+    }
+
     pub fn apply_to_config(&self, config: &mut Config) {
         config.utxoindex = self.utxoindex;
         config.disable_upnp = self.disable_upnp;
@@ -1285,7 +1316,7 @@ impl Args {
         // G14 capacity lane: RPC-only EVM indexes of pruned blocks are reclaimed under a storage cap
         // (or on request); an archival node keeps everything.
         config.storage_gc_pruned_evm_indexes =
-            !self.archival && (self.storage_gc_pruned_evm_indexes || self.storage_cap_bytes.is_some());
+            !self.archival && (self.storage_gc_pruned_evm_indexes || self.effective_storage_cap(config).is_some());
         config.evm_shadow_state_backend = self.evm_shadow_state_backend; // C-01 S4: shadow dual-write
         config.evm_flat_authoritative = self.evm_flat_authoritative; // C-01 S9: flat-authoritative executor seed
         config.evm_retire_206 = self.evm_retire_206; // C-01 S9b: stop persisting the per-block 206 snapshot
@@ -2126,6 +2157,13 @@ pub fn cli() -> Command {
         .arg(
             arg!(--"palw-produce" "PALW ADR-0042: run the in-process PALW-RC block producer. Needs --palw-producer-key and --palw-producer-bond; --palw-producer-pay-address defaults to the key's own address. Only a ConsensusV2 network can use it. Default off.")
                 .env("KASPAD_PALW_PRODUCE"),
+        )
+        .arg(
+            arg!(--"palw-moe3-source-only" "Only attempt an eligible active MOE3 issuance for the selected parent from MISAKA_MOE3_SOURCE_REQUEST. No fallback draw. Requires --palw-produce.")
+                .requires("palw-produce"),
+        )
+        .arg(
+            arg!(--"palw-exec-realtime" "Poll only the current round for active scheduled EXEC v2 permits. Requires a configured producer key and bond. Does not enable a lane or change network rules."),
         )
         .arg(
             Arg::new("palw-producer-key")
@@ -3408,9 +3446,23 @@ pub fn cli() -> Command {
                 .help("Monitor QF1 Originals and serve public openings using this directory’s pinned genesis and dedicated fee inputs."),
         )
         .arg(
+            Arg::new("palw-tb1-duty-transfer").long("palw-tb1-duty-transfer")
+                .require_equals(true).value_name("ABSOLUTE_CONFIG_PATH")
+                .value_parser(clap::value_parser!(String))
+                .conflicts_with_all(["palw-tb1-holder-dir", "palw-tb1-standby", "palw-tb1-enroll-dir", "palw-court-worker-dir"])
+                .help("Relay public TB1 enrollment and scheduled duty requests and replies between separate exchange directories. Supply a canonical absolute JSON file path on a node without local custody or payment credentials."),
+        )
+        .arg(
+            Arg::new("palw-tb1-standby").long("palw-tb1-standby")
+                .require_equals(true).value_name("APPROVAL@ABSOLUTE_DIR")
+                .value_parser(clap::value_parser!(String))
+                .conflicts_with_all(["palw-tb1-holder-dir", "palw-tb1-enroll-dir", "palw-court-worker-dir"])
+                .help("Wait for exclusive local ownership of an existing common holder and resume its complete configured duties. Use the same custody directory and approved ROLE mandate ID. Never use a copy or a network mount."),
+        )
+        .arg(
             Arg::new("palw-tb1-holder-dir").long("palw-tb1-custody-dir").visible_alias("palw-tb1-holder-dir")
                 .require_equals(true).value_parser(clap::value_parser!(String))
-                .help("Serve selected common Bond duties using the local custody and peer directory. Existing bootstrap and QF1 custody directories retain their original duties."),
+                .help("Serve selected common Bond duties or relay already signed KEY transactions from a separate directory pinned by role-key-relay-v1.json. Existing bootstrap and QF1 custody directories retain their original duties."),
         )
         .arg(
             Arg::new("palw-kernel-export-dir")
@@ -4058,7 +4110,7 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
                 .long("override-params-file")
                 .require_equals(true)
                 .value_parser(clap::value_parser!(String))
-                .help("Path to a JSON file containing override parameters.")
+                .help("Consensus JSON. Mainnet accepts only a Genesis-bound TB1 generation or the complete reviewed Court/P2/Minimal configuration.")
         )
         .arg(
             Arg::new("palw-gc2-bootstrap-inputs").long("palw-gc2-bootstrap-inputs")
@@ -4101,7 +4153,7 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
                 .env("KASPAD_STORAGE_CAP_BYTES")
                 .require_equals(true)
                 .value_parser(clap::value_parser!(u64))
-                .help("G14: cap the node's managed storage root (<appdir>/<network>: DBs, staging DBs, WAL, PALW retention, spill files, logs) at this many bytes. Reservations are taken before IBD staging DBs and spill files, obsolete data is reclaimed first, RocksDB footprints are bounded, and below the safety margin write intake pauses (nothing is invalidated) until space is reclaimed. Off by default; 30000000000 is the pruned-node recommendation. Put the root on a dedicated quota-capable volume."),
+                .help("G14: cap the node's managed storage root (<appdir>/<network>: DBs, staging DBs, WAL, PALW retention, spill files, logs) at this many bytes. Reservations are taken before IBD staging DBs and spill files, obsolete data is reclaimed first, RocksDB footprints are bounded, and below the safety margin write intake pauses (nothing is invalidated) until space is reclaimed. Pruned MinimalGC2 defaults to 30000000000 bytes. Other profiles default to off. Put the root on a dedicated quota-capable volume."),
         )
         .arg(
             Arg::new("storage-safety-margin-bytes")
@@ -4290,6 +4342,9 @@ impl Args {
                 "enforce-chain-participation",
                 defaults.enforce_chain_participation,
             ),
+            palw_moe3_source_only: arg_match_unwrap_or::<bool>(
+                &m, "palw-moe3-source-only", defaults.palw_moe3_source_only,
+            ),
             palw_produce: arg_match_unwrap_or::<bool>(&m, "palw-produce", defaults.palw_produce),
             palw_panel: arg_match_named_flag(&m, "palw-panel").or(defaults.palw_panel),
             palw_strict_carrier_policy: m.get_one::<String>("palw-strict-carrier-policy").cloned(),
@@ -4316,6 +4371,8 @@ impl Args {
             private_extra_tb1_holder_dir: None,
             palw_tb1_enroll_dir: m.get_one::<String>("palw-tb1-enroll-dir").cloned(),
             palw_court_worker_dir: m.get_one::<String>("palw-court-worker-dir").cloned().or(defaults.palw_court_worker_dir),
+            palw_tb1_standby: m.get_one::<String>("palw-tb1-standby").cloned().or(defaults.palw_tb1_standby),
+            palw_tb1_duty_transfer: m.get_one::<String>("palw-tb1-duty-transfer").cloned().or(defaults.palw_tb1_duty_transfer),
             palw_tb1_holder_dir: m.get_one::<String>("palw-tb1-holder-dir").cloned().or(defaults.palw_tb1_holder_dir),
             palw_kernel_export_dir: m.get_one::<String>("palw-kernel-export-dir").cloned().or(defaults.palw_kernel_export_dir),
             palw_kernel_relay_dir: m.get_one::<String>("palw-kernel-relay-dir").cloned().or(defaults.palw_kernel_relay_dir),
@@ -4549,8 +4606,7 @@ impl Args {
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
             #[cfg(feature = "private-integration-config")]
             paid_devnet_manifest_selected: false,
-            #[cfg(feature = "private-integration-config")]
-            paid_exec_realtime: false,
+            palw_exec_realtime: arg_match_unwrap_or::<bool>(&m, "palw-exec-realtime", defaults.palw_exec_realtime),
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),
@@ -4643,6 +4699,11 @@ impl Args {
             allow_public_rpc: arg_match_unwrap_or::<bool>(&m, "allow-public-rpc", defaults.allow_public_rpc),
         };
 
+        // Keep private test overrides command-line only. A Mainnet operator
+        // may pin the reviewed activation path beside the four-DB audit inputs.
+        if !args.testnet && !args.devnet && !args.simnet && args.override_params_file.is_none() {
+            args.override_params_file = defaults.override_params_file;
+        }
         apply_profile_defaults(&mut args, &m, &cfg_baseline);
 
         if arg_match_unwrap_or::<bool>(&m, "enable-mainnet-mining", false) {
@@ -4650,7 +4711,48 @@ impl Args {
         }
 
         args.apply_profile();
+        // Clap conflicts do not see defaults supplied by the config file.
+        args.check_tb1_duty_transfer()?;
+        if let Some(spec) = args.palw_tb1_standby.as_deref() {
+            if args.palw_tb1_holder_dir.is_some() || args.palw_court_worker_dir.is_some() || args.palw_tb1_enroll_dir.is_some() {
+                return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict,
+                    "standby cannot also start active custody, Court or provisioning"));
+            }
+            crate::palw_tb1_holder::Standby::check_spec(spec)
+                .map_err(|e| clap::Error::raw(clap::error::ErrorKind::ValueValidation, e.to_string()))?;
+        }
         Ok(args)
+    }
+
+    // Also used by callers constructing Args directly or attaching a private
+    // rehearsal holder after parsing. No custody directory is opened here.
+    pub(crate) fn check_tb1_duty_transfer(&self) -> Result<(), clap::Error> {
+        use clap::error::ErrorKind;
+        let Some(spec) = self.palw_tb1_duty_transfer.as_deref() else { return Ok(()) };
+        #[cfg(feature = "private-integration-config")]
+        if self.private_extra_tb1_holder_dir.is_some() {
+            return Err(clap::Error::raw(ErrorKind::ArgumentConflict, "TB1 duty transfer conflicts with an extra holder"));
+        }
+        if self.palw_tb1_holder_dir.is_some()
+            || self.palw_tb1_standby.is_some()
+            || self.palw_tb1_enroll_dir.is_some()
+            || self.palw_court_worker_dir.is_some()
+            || self.palw_producer_key.is_some()
+            || self.palw_fee_outpoint.is_some()
+            || self.palw_strict_carrier_policy.is_some()
+        {
+            return Err(clap::Error::raw(ErrorKind::ArgumentConflict,
+                "TB1 duty transfer requires a separate node without custody, provisioning, signing or payment credentials"));
+        }
+        let path = std::path::Path::new(spec);
+        if !path.is_absolute()
+            || !path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+            || !path.canonicalize().is_ok_and(|canonical| canonical.as_os_str() == path.as_os_str())
+        {
+            return Err(clap::Error::raw(ErrorKind::ValueValidation,
+                "TB1 duty transfer requires a canonical absolute path to an existing regular configuration file"));
+        }
+        Ok(())
     }
 
     /// Apply the `--profile` bundle (design §9): fill in the default RPC listeners for
@@ -5249,6 +5351,67 @@ mod ibd_checkpoint_arg_tests {
         format!("{:02x}", n).repeat(64)
     }
 
+    #[test]
+    fn duty_transfer_requires_an_explicit_canonical_file_without_custody() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let file = root.join("transfer.json");
+        fs::write(&file, "{}").unwrap();
+        let flag = format!("--palw-tb1-duty-transfer={}", file.display());
+        assert!(parse(&[]).palw_tb1_duty_transfer.is_none());
+        let parsed = parse(&[&flag]);
+        assert!(parsed.network().is_mainnet());
+        assert_eq!(parsed.palw_tb1_duty_transfer.as_deref(), file.to_str());
+        let alias = root.join("alias.json");
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        for path in [std::path::PathBuf::from("transfer.json"), root.join("missing"), root.join("./transfer.json"), alias, root] {
+            let arg = format!("--palw-tb1-duty-transfer={}", path.display());
+            assert!(Args::parse(["kaspad", &arg]).is_err());
+        }
+        for other in [
+            "--palw-tb1-holder-dir=/tmp/holder",
+            "--palw-tb1-custody-dir=/tmp/holder",
+            "--palw-court-worker-dir=/tmp/court",
+            "--palw-tb1-enroll-dir=/tmp/enroll",
+            "--palw-producer-key=/tmp/key",
+            "--palw-fee-outpoint=fee",
+        ] {
+            assert!(Args::parse(["kaspad", &flag, other]).is_err());
+        }
+        #[cfg(feature = "private-integration-config")]
+        {
+            let mut private = parsed;
+            private.private_extra_tb1_holder_dir = Some("/tmp/extra".into());
+            assert!(private.check_tb1_duty_transfer().is_err());
+        }
+    }
+
+    #[test]
+    fn duty_transfer_checks_merged_cli_and_config_in_both_directions() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().canonicalize().unwrap();
+        let config = tempfile::NamedTempFile::new().unwrap();
+        let arg = format!("--configfile={}", config.path().display());
+        fs::write(config.path(), format!("palw-tb1-duty-transfer = '{}'\n", path.display())).unwrap();
+        assert_eq!(parse(&[&arg]).palw_tb1_duty_transfer.as_deref(), path.to_str());
+        let standby = format!("--palw-tb1-standby={}@/tmp/holder", hash(7));
+        assert!(Args::parse(["kaspad", &arg, &standby]).is_err());
+        fs::write(config.path(), "palw-tb1-holder-dir = '/tmp/holder'\n").unwrap();
+        let transfer = format!("--palw-tb1-duty-transfer={}", path.display());
+        assert!(Args::parse(["kaspad", &arg, &transfer]).is_err());
+    }
+
+    #[test]
+    fn tb1_standby_is_explicit_and_separate_from_active_custody() {
+        let spec = format!("{}@/tmp/custody", hash(7));
+        let flag = format!("--palw-tb1-standby={spec}");
+        assert!(parse(&[]).palw_tb1_standby.is_none());
+        assert_eq!(parse(&[&flag]).palw_tb1_standby.as_deref(), Some(spec.as_str()));
+        for other in ["--palw-tb1-custody-dir=/tmp/a", "--palw-tb1-enroll-dir=/tmp/b", "--palw-court-worker-dir=/tmp/c"] {
+            assert!(Args::parse(vec!["kaspad", flag.as_str(), other]).is_err());
+        }
+    }
+
     /// `--checkpoint=<daa>:<hash>` is repeatable, lands in the config sorted and de-duplicated beside
     /// testnet-12's built-in list (DAA 100, 200 and 300 since the DAA-750 release), and moves no
     /// consensus identity (node policy only).
@@ -5536,6 +5699,20 @@ mod public_claim_target_tests {
 mod public_gc2_bootstrap_args_tests {
     use super::Args;
     #[test]
+    fn mainnet_public_activation_file_follows_explicit_cli_precedence() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "override-params-file = 'reviewed.json'\n").unwrap();
+        let arg = format!("--configfile={}", file.path().display());
+        let from_file = Args::parse(["kaspad", arg.as_str()]).unwrap();
+        assert!(from_file.network().is_mainnet());
+        assert_eq!(from_file.override_params_file.as_deref(), Some("reviewed.json"));
+        let cli = Args::parse(["kaspad", arg.as_str(), "--override-params-file=other.json"]).unwrap();
+        assert_eq!(cli.override_params_file.as_deref(), Some("other.json"));
+        let private = Args::parse(["kaspad", arg.as_str(), "--devnet"]).unwrap();
+        assert!(private.override_params_file.is_none());
+    }
+
+    #[test]
     fn public_bootstrap_inputs_are_an_explicit_pair() {
         assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs=/tmp/input.json"]).is_err());
         assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs-sha256=aa"]).is_err());
@@ -5544,5 +5721,23 @@ mod public_gc2_bootstrap_args_tests {
             "--palw-gc2-bootstrap-inputs-sha256=aa", "--palw-gc2-bootstrap-audit-only"]).unwrap();
         assert_eq!(parsed.palw_gc2_bootstrap_inputs.as_deref(), Some("/tmp/input.json"));
         assert!(parsed.palw_gc2_bootstrap_audit_only);
+    }
+}
+
+#[cfg(test)]
+mod producer_policy_cli_tests {
+    #[test]
+    fn realtime_is_opt_in_on_the_normal_command() {
+        assert!(!super::Args::default().palw_exec_realtime);
+        let parsed = super::cli().try_get_matches_from(["kaspad", "--palw-exec-realtime"]).unwrap();
+        assert!(parsed.get_flag("palw-exec-realtime"));
+    }
+
+    #[test]
+    fn source_only_is_explicit_on_the_normal_command() {
+        let flag = "--palw-moe3-source-only";
+        assert!(!super::Args::default().palw_moe3_source_only);
+        let parsed = super::cli().try_get_matches_from(["kaspad", "--palw-produce", flag]).unwrap();
+        assert!(parsed.get_flag("palw-moe3-source-only"));
     }
 }

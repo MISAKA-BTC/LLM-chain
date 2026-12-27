@@ -152,6 +152,13 @@ impl Authority {
                 None => gap = true,
             }
         }
+        if out.reserved_leases().len() > out.terms.maximum_leases as usize
+            || out.rounds.iter().chain(out.review_rounds.iter().map(|r| &r.duty)).any(|r| {
+                !(out.terms.first_sequence..out.terms.end_sequence_exclusive).contains(&r.sequence)
+            })
+        {
+            return Err(bad("SigningStateUncertain: retained rounds exceed the original lease or sequence scope"));
+        }
         gap = false;
         for index in 0..out.terms.maximum_actions {
             match bounded_packet(&root.join(format!("fast-cycle-action-{id}-{index}")), 512)? {
@@ -167,12 +174,55 @@ impl Authority {
         }
         Ok(Some(out))
     }
+    // Reservations persist across selection changes. A retired assignment
+    // continues to count against the signed limit even after it stops polling.
+    pub(super) fn reserved_leases(&self) -> BTreeSet<Hash64> {
+        self.rounds.iter().map(|r| r.lease).chain(self.review_rounds.iter().map(|r| r.duty.lease)).collect()
+    }
     fn check_time(&self, daa: u64, new: bool) -> io::Result<()> {
         if daa < self.terms.not_before_daa || daa > self.terms.drain_until_daa || new && daa >= self.terms.expires_daa {
             return Err(bad("PolicyExpired: finite cycle worker authority ended"));
         }
         Ok(())
     }
+    // Presence only. Keep a changed native round in the validation path
+    // so round() can reject the conflict with its original custody binding.
+    pub(super) fn has_round_slot(&self, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+        match (claim, round.purpose) {
+            (None, PurposeV2::Exec | PurposeV2::Panel) => {
+                let purpose = u8::from(round.purpose == PurposeV2::Panel);
+                self.rounds.iter().any(|r| (r.lease, r.sequence, r.purpose) == (lease, round.cycle_sequence, purpose))
+            }
+            (Some(claim), PurposeV2::Panel | PurposeV2::GateC) => {
+                let purpose = u8::from(round.purpose == PurposeV2::GateC);
+                self.review_rounds.iter().any(|r| (r.claim, r.duty.lease, r.duty.purpose) == (claim, lease, purpose))
+            }
+            _ => false,
+        }
+    }
+
+    // A scheduling hint only. A retained slot may drain after fresh intake
+    // closes, but round() still checks its complete immutable binding.
+    pub(super) fn exchange_turn(&self, daa: u64, lease: Hash64, claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> bool {
+        if self.has_round_slot(lease, claim, round) {
+            return self.check_time(daa, false).is_ok();
+        }
+        if self.check_time(daa, true).is_err()
+            || round.profile != self.terms.profile
+            || !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&round.cycle_sequence)
+            || self.rounds.len() + self.review_rounds.len() >= self.terms.maximum_rounds as usize
+        {
+            return false;
+        }
+        match (claim, round.purpose) {
+            (None, PurposeV2::Exec | PurposeV2::Panel) => true,
+            (Some(id), PurposeV2::Panel | PurposeV2::GateC) => {
+                id != Hash64::default() && self.review_purposes.contains(&u8::from(round.purpose == PurposeV2::GateC))
+            }
+            _ => false,
+        }
+    }
+
     pub fn round(&mut self, root: &Path, daa: u64, lease: Hash64, review_claim: Option<Hash64>, round: &ExecutionRoundRefV2) -> io::Result<()> {
         if let Some(claim) = review_claim { return self.review_round(root, daa, lease, claim, round); }
         let purpose = match round.purpose {
@@ -190,7 +240,7 @@ impl Authority {
             };
         }
         self.check_time(daa, true)?;
-        let mut leases: BTreeSet<_> = self.rounds.iter().map(|r| r.lease).chain(self.review_rounds.iter().map(|r| r.duty.lease)).collect();
+        let mut leases = self.reserved_leases();
         leases.insert(lease);
         if round.profile != self.terms.profile
             || !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&row.sequence)
@@ -212,7 +262,7 @@ impl Authority {
             return if *old == row { Ok(()) } else { Err(bad("SigningStateUncertain: Original review round changed after custody reservation")) };
         }
         self.check_time(daa, true)?;
-        let mut leases: BTreeSet<_> = self.rounds.iter().map(|r| r.lease).chain(self.review_rounds.iter().map(|r| r.duty.lease)).collect();
+        let mut leases = self.reserved_leases();
         leases.insert(lease);
         if claim == Hash64::default() || round.profile != self.terms.profile
             || !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&round.cycle_sequence)
@@ -238,11 +288,7 @@ impl Authority {
         self.private_bytes = private;
         Ok(())
     }
-    fn reserve(&mut self, root: &Path, daa: u64, row: Action) -> io::Result<()> {
-        if let Some(old) = self.actions.get(&row.id) {
-            self.check_time(daa, false)?;
-            return if *old == row { Ok(()) } else { Err(bad("SigningStateUncertain: cycle action changed")) };
-        }
+    fn check_fresh_action(&self, daa: u64, row: &Action) -> io::Result<()> {
         self.check_time(daa, true)?;
         if self.actions.len() >= self.terms.maximum_actions as usize
             || self.signed_bytes.checked_add(row.signed_bytes).is_none_or(|n| n > self.terms.maximum_signed_bytes)
@@ -250,6 +296,14 @@ impl Authority {
         {
             return Err(bad("finite cycle work budget exceeded"));
         }
+        Ok(())
+    }
+    fn reserve(&mut self, root: &Path, daa: u64, row: Action) -> io::Result<()> {
+        if let Some(old) = self.actions.get(&row.id) {
+            self.check_time(daa, false)?;
+            return if *old == row { Ok(()) } else { Err(bad("SigningStateUncertain: cycle action changed")) };
+        }
+        self.check_fresh_action(daa, &row)?;
         retain_once(root, &format!("fast-cycle-action-{}-{}", self.id, self.actions.len()), &borsh::to_vec(&row)?)?;
         self.add(row)
     }
@@ -291,21 +345,86 @@ impl Authority {
         }
         self.reserve(root, daa, Self::job_action(template, ordinal, message)?)
     }
+    fn packet_action(round: Hash64, name: &str, message: &[u8]) -> io::Result<Action> {
+        let id = digest(&borsh::to_vec(&(b"cycle-packet".as_slice(), round, name))?);
+        Ok(Action { id, binding: digest(message), signed_bytes: message.len() as u64 + 4627, private_bytes: 0 })
+    }
+
+    // Restoration never grants fresh authority. A journal from an older
+    // generation still needs the matching lease, full round and exact debit.
+    pub(super) fn check_restored(&self, pending: &BTreeMap<Hash64, super::Pending>) -> io::Result<()> {
+        use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
+        let mut leases = BTreeSet::new();
+        let mut duties = BTreeMap::new();
+        for row in self.rounds.iter().chain(self.review_rounds.iter().map(|r| &r.duty)) {
+            leases.insert(row.lease);
+            if row.lease == Hash64::default()
+                || row.round == Hash64::default()
+                || !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&row.sequence)
+                || leases.len() > self.terms.maximum_leases as usize
+                || duties.insert(row.round, (row.lease, row.sequence)).is_some()
+            {
+                return Err(bad("SigningStateUncertain: restored cycle exceeds its original duty scope"));
+            }
+        }
+        for packet in pending.values() {
+            // Local signatures charge their original unsigned body. A quorum
+            // aggregate or certificate instead charges the complete packet.
+            let body = if packet.payload.starts_with(wire::SHORT_TAG) || packet.payload.starts_with(wire::CERTIFICATE_TAG) {
+                packet.payload.as_slice()
+            } else {
+                let len = packet.payload.len().checked_sub(wire::SIGNATURE_BYTES)
+                    .ok_or_else(|| bad("SigningStateUncertain: truncated retained cycle signature"))?;
+                &packet.payload[..len]
+            };
+            let expected = Self::packet_action(packet.round, &packet.name, body)?;
+            if duties.get(&packet.round) != Some(&(packet.lease, packet.sequence))
+                || self.actions.get(&expected.id) != Some(&expected)
+            {
+                return Err(bad("SigningStateUncertain: retained packet lost its exact round or signing debit"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn packet(&mut self, root: &Path, daa: u64, round: Hash64, name: &str, message: &[u8]) -> io::Result<()> {
         if !self.rounds.iter().any(|r| r.round == round) && !self.review_rounds.iter().any(|r| r.duty.round == round) {
             return Err(bad("cycle signature has no finite duty reservation"));
         }
-        let id = digest(&borsh::to_vec(&(b"cycle-packet".as_slice(), round, name))?);
-        self.reserve(root, daa, Action { id, binding: digest(message), signed_bytes: message.len() as u64 + 4627, private_bytes: 0 })
+        self.reserve(root, daa, Self::packet_action(round, name, message)?)
     }
-    pub fn private_attempt(&mut self, root: &Path, daa: u64, route: &[u8]) -> io::Result<()> {
+    fn next_private_action(&self, route: &[u8]) -> io::Result<Option<Action>> {
+        let binding = digest(route);
+        let mut next = None;
         for attempt in 0..self.terms.maximum_private_attempts_per_route {
             let id = digest(&borsh::to_vec(&(b"cycle-private-attempt".as_slice(), route, attempt))?);
-            if !self.actions.contains_key(&id) {
-                return self.reserve(root, daa, Action { id, binding: digest(route), signed_bytes: 0, private_bytes: 65536 });
+            let action = Action { id, binding, signed_bytes: 0, private_bytes: 65536 };
+            match self.actions.get(&id) {
+                Some(old) if next.is_some() || old != &action => {
+                    return Err(bad("SigningStateUncertain: private exchange attempt changed or has a gap"));
+                }
+                None if next.is_none() => next = Some(action),
+                _ => {}
             }
         }
-        Err(io::Error::new(io::ErrorKind::WouldBlock, "bounded private exchange retry authority exhausted"))
+        Ok(next)
+    }
+    // Only a scheduling hint. The actual transfer still reserves its next
+    // action durably and checks the original time and aggregate limits.
+    pub(super) fn private_route_available(&self, route: &[u8]) -> io::Result<bool> {
+        Ok(self.next_private_action(route)?.is_some())
+    }
+    // On an inbound request, preflight the same finite debit before
+    // opening local custody. Missing private input never spends the debit.
+    pub(super) fn check_private_attempt(&self, daa: u64, route: &[u8]) -> io::Result<()> {
+        let action = self.next_private_action(route)?.ok_or(io::ErrorKind::WouldBlock)?;
+        self.check_fresh_action(daa, &action)
+    }
+    pub fn private_attempt(&mut self, root: &Path, daa: u64, route: &[u8]) -> io::Result<()> {
+        let action = self.next_private_action(route)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "bounded private exchange retry authority exhausted")
+        })?;
+        self.reserve(root, daa, action)
     }
 }
 

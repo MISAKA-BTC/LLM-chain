@@ -108,7 +108,27 @@ class Observations(TestCase):
     def test_only_confirmed_opening_installs_a_sponsor(self):
         self.exercise_handover(True)
 
-    def exercise_handover(self, sponsored):
+    def test_restart_receipt_is_durable_before_sponsorship(self):
+        receipt = dict(consumptionKey='ef'*64, generation=2, window='normal')
+        with patch.object(rounds.restart, 'capture', return_value=receipt) as observe:
+            self.exercise_handover(True, restart=True)
+        observe.assert_called_once()
+        _, prior, incoming, records, certified, start, point = observe.call_args.args
+        self.assertEqual((prior['generation'], incoming['generation']), (1, 2))
+        self.assertEqual(certified['parent'], records[-2]['selectedBlock'])
+        self.assertEqual(point['parent'], start['sink'])
+        saved = rounds.document(self.tmp/'generation-2-restart.json')
+        self.assertEqual((saved['selected'], saved['receipt']), (point, receipt))
+
+    def test_missing_proof_never_installs_sponsor_or_records_start(self):
+        with patch.object(rounds.restart, 'capture', side_effect=ValueError('unavailable proof')), \
+                self.assertRaisesRegex(ValueError, 'unavailable proof'):
+            self.exercise_handover(True, restart=True)
+        self.assertIsNone(self.fleet.edge_expected)
+        self.assertFalse((self.tmp/'generation-2-start.json').exists())
+        self.assertFalse((self.tmp/'generation-2-restart.json').exists())
+
+    def exercise_handover(self, sponsored, *, restart=False):
         sample = duties.SuccessorTest()
         sample.setUp()
         self.fleet.after.update(sample.installed)
@@ -123,7 +143,10 @@ class Observations(TestCase):
         installed = []
         if sponsored:
             self.fleet.after['tb1Generation'] = dict(rules=dict(edge_commitments=['test']))
+            if restart:
+                self.fleet.after['tb1Generation']['rules']['restart'] = dict(normal_until_offset=4, from_offset=8, until_offset=10)
             def accept(point, committee, frozen, proposal):
+                self.assertEqual((self.tmp/'generation-2-restart.json').exists(), restart)
                 self.assertEqual(frozen['currentGeneration'],prior)
                 self.assertEqual(committee['currentGeneration'],sample.generation)
                 self.assertEqual(point['parent'],start['selectedBlock'])

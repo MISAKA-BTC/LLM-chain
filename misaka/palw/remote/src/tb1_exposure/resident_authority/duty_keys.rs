@@ -17,6 +17,8 @@ pub struct DutyKeyPolicyTermsV1 {
     /// Local signed mandate only. 1 binds the scheduled profile, 2 the
     /// isolated rolling cohort, 3 ordinary Testnet12 and its exact stage table.
     /// 4 requires an explicit private paid genesis with pinned generation rules.
+    /// 5 binds the autonomous Mainnet generation, using its own funded table.
+    /// 6 pins the Mainnet public activation and its per-duty KEY06 schedule.
     pub version: u16,
     pub genesis: Hash64,
     pub consensus_params: kaspa_hashes::Hash,
@@ -48,11 +50,12 @@ impl DutyKeyPolicyTermsV1 {
             1 | 2 => true,
             3 => public,
             4 => cfg!(feature = "private-tb1-generation") && !public,
+            5 | 6 => !public,
             _ => false,
         };
         if !network_allowed
-            || (matches!(self.version, 3 | 4) && (self.profile != kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
-                || self.owner == self.worker || self.channels[0] == self.channels[1]
+            || (matches!(self.version, 3 | 4) && self.profile != kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
+            || (matches!(self.version, 3..=6) && (self.owner == self.worker || self.channels[0] == self.channels[1]
                 || self.channels[0] == self.channels[2] || self.channels[1] == self.channels[2]))
             || (self.version == 2 && self.profile != self.genesis)
             || [self.genesis, self.profile, self.initial_assignment, self.initial_authority, self.owner, self.worker]
@@ -76,6 +79,44 @@ impl DutyKeyPolicyTermsV1 {
         }
         Ok(())
     }
+    /// Both public ordinary mandates use the original KEY02 exchange. The
+    /// signed version and corresponding native scope remain network-specific.
+    pub fn public_key02(&self) -> bool { matches!(self.version, 3 | 5) }
+
+    pub fn public_binding(&self) -> bool { self.public_key02() || self.version == 6 }
+
+    /// KEY06 is a separate grant. A stage-capacity ID never delegates a
+    /// scheduled successor, even on a node which has since activated GC2.
+    pub fn check_mainnet_schedule(&self, params: &kaspa_consensus_core::config::params::Params, daa: u64) -> io::Result<()> {
+        self.check_finite()?;
+        if self.version != 6 || self.genesis != params.genesis.hash
+            || !(self.not_before_daa..self.drain_until_daa).contains(&daa)
+            || self.consensus_params != params.consensus_params_id()
+            || self.consensus_schedule != params.consensus_schedule_id()
+            || params.mainnet_tb1_generation_profile_at(self.not_before_daa)
+                .is_none_or(|card| params.palw_tb1_stage_capacity_policy().is_none_or(|p| p.id() != card.stage_capacity.id()))
+            || params.isolated_gc2_profile_at(self.not_before_daa).is_none_or(|p|
+                p.public_activation_id() != Some(self.profile) || !p.public_activation().is_some_and(|a| a.is_mainnet()))
+        {
+            return Err(bad("KEY06 requires the pinned active Mainnet GC2 and funded ROLE generation"));
+        }
+        Ok(())
+    }
+
+    pub fn check_mainnet_generation(&self, params: &kaspa_consensus_core::config::params::Params, daa: u64) -> io::Result<()> {
+        self.check_finite()?;
+        if self.version != 5 || self.genesis != params.genesis.hash
+            || !(self.not_before_daa..self.drain_until_daa).contains(&daa)
+            || self.consensus_params != params.consensus_params_id()
+            || self.consensus_schedule != params.consensus_schedule_id()
+            || params.mainnet_tb1_generation_profile_at(self.not_before_daa)
+                .is_none_or(|card| card.stage_capacity.id() != self.profile)
+        {
+            return Err(bad("public KEY02 mandate requires its active autonomous Mainnet generation and capacity policy"));
+        }
+        Ok(())
+    }
+
     /// Used before opening signing keys and on the selected branch. A private
     /// mandate cannot authorize even another exercise with a different schedule.
     pub fn check_isolated_generation(&self, params: &kaspa_consensus_core::config::params::Params, daa: u64) -> io::Result<()> {

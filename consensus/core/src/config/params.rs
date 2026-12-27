@@ -24,6 +24,8 @@ pub mod pq_fence;
 mod public_court;
 pub use common_role_release_v2::CommonRoleReleaseV2;
 mod fast_final600;
+mod mainnet_tir;
+pub mod mainnet_activation;
 
 use kaspa_addresses::Prefix;
 use kaspa_hashes::{ConsensusParamsId, Hash};
@@ -432,7 +434,7 @@ impl OverrideParams {
 impl From<Params> for OverrideParams {
     fn from(p: Params) -> Self {
         Self {
-            palw_common_duty: CommonDutySettings::from_params(&p),
+            palw_common_duty: if p.mainnet_paid_tb1_profile().is_some() { None } else { CommonDutySettings::from_params(&p) },
             palw_exec_schedule: p.palw_exec_schedule,
             palw_tx_profile: p.palw_tx_profile,
             palw_tb1_generation: p.palw_tb1_generation,
@@ -2700,6 +2702,11 @@ pub struct Params {
     /// Explicit prospective FastFinal600 contract. No preset or override enables
     /// this value; native readiness, a pinned schedule and the genesis must agree.
     pub palw_fast_final600: Option<crate::palw_fast_final600::FastFinalProfileV1>,
+    /// RFC-0006. A separately scheduled switch for NEW leases and Jobs only.
+    /// No CLI override or activation in shipped network presets.
+    pub palw_resident_service_v3: Option<u64>,
+    /// Immutable network rules for already registered genesis TIR classes.
+    pub palw_genesis_work_v1: Option<std::sync::Arc<Vec<crate::palw_state_v2::canonical_ccu::GenesisWorkV1>>>,
     /// Dedicated canonical winner material bytes, after protecting existing storage obligations.
     pub palw_winner_material_stock_bytes: Option<u64>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
@@ -5523,6 +5530,23 @@ impl Params {
         self.palw_moe3_market_burn_v2.is_some_and(|f| f != ForkActivation::never() && f.is_active(source_daa))
     }
 
+    pub(crate) fn check_moe3_market_fences(&self) -> Result<(), &'static str> {
+        // Existing books carry the original fee bit through fills, reservations and replay.
+        // Never reprice resting orders or mix two units of account in the same book.
+        if let Some(start) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())
+            && (!(self.palw_current_protocol_active_at(start.daa_score()) || self.private_common_admission())
+                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score())) {
+            return Err(
+                "MOE3 burn-only fees require the current protocol and must precede or coincide with book activation",
+            );
+        }
+        if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
+            && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
+            return Err("MOE3 market burn must follow the current protocol cut");
+        }
+        Ok(())
+    }
+
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
@@ -5533,19 +5557,7 @@ impl Params {
             && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
         }
-        // Existing books carry the original fee bit through fills, reservations and replay.
-        // Never reprice resting orders or mix two units of account in the same book.
-        if let Some(start) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())
-            && (!(self.palw_current_protocol_active_at(start.daa_score()) || self.private_common_admission())
-                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score())) {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                "MOE3 burn-only fees require the current protocol and must precede or coincide with book activation",
-            ));
-        }
-        if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
-            && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MOE3 market burn must follow the current protocol cut"));
-        }
+        self.check_moe3_market_fences().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         if let Some(policy) = self.palw_qf1_supplier_attribution
             && (!policy.valid(self.max_block_mass)
                 || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
@@ -5829,6 +5841,22 @@ impl Params {
             }
             configured.palw_exec_schedule = Some(stage.schedule);
             configured.palw_fast_final600 = Some(stage.profile);
+            if activation.is_mainnet() {
+                let inventory = predecessor.mainnet_genesis_work_inventory();
+                if self.palw_resident_service_v3.is_some_and(|at| at != stage.profile.activation_daa)
+                    || self.palw_genesis_work_v1.is_some() && self.palw_genesis_work_v1 != inventory
+                    || matches!(&self.palw_consensus_mode, crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
+                        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && inventory.is_none())
+                {
+                    return Err("missing or inconsistent Mainnet genesis work inventory or service fence".into());
+                }
+                if let Some(market) = stage.market {
+                    market.install(&mut configured, &stage)?;
+                }
+                configured.palw_resident_service_v3 = Some(stage.profile.activation_daa);
+                configured.palw_genesis_work_v1 = inventory;
+                configured.check_genesis_work_schedule().map_err(|e| e.to_string())?;
+            }
         }
         configured.palw_public_gc2 = self.palw_public_gc2.or(Some(profile));
         configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
@@ -6076,9 +6104,9 @@ impl Params {
         let tx = self.palw_tx_profile_at(daa)?;
         let policy = tx.external_payout?;
         let profile = self.isolated_gc2_profile_at(daa)?;
-        let activation = profile.minimal_activation_at(daa)?;
-        (profile.public_activation_id().is_none() && tx.matches_schedule(&activation.schedule)
-            && policy.genesis == self.genesis.hash && policy.network == activation.network).then_some(policy)
+        let activation = profile.market_payment_contract_at(daa)?;
+        (self.palw_exec_schedule == Some(activation.schedule)
+            && self.check_market_tx_binding(&tx, &activation.schedule, activation.network).is_ok()).then_some(policy)
     }
 
     pub fn market_lock_policy_at(&self, daa: u64) -> Option<crate::market_external_v1::LockPolicy> {
@@ -6087,23 +6115,47 @@ impl Params {
 
     /// The full profile and its matching schedule are validated at startup.
     pub fn palw_tx_profile_at(&self, daa: u64) -> Option<crate::palw_tx_profile::TxProfile> {
-        self.palw_tx_profile.filter(|p| daa >= p.activation_daa && self.is_paid_devnet()
-            && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa))
+        let tx = self.palw_tx_profile.filter(|p| daa >= p.activation_daa
+            && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa))?;
+        (self.is_paid_devnet() || self.mainnet_market_at(daa).is_some()).then_some(tx)
+    }
+
+    /// Check the same service gates when funding a candidate, selecting its
+    /// anchor and consuming a permit. Common recovery binds the T12 fence,
+    /// the isolated manifest or the mainnet paid genesis card respectively.
+    fn palw_exec_service_active_at(&self, daa: u64) -> bool {
+        self.palw_common_admission_active_at(daa)
+            && self.palw_common_recovery_active_at(daa)
+            && self.palw_tb1_common_roles_active_at(daa)
+            && self.palw_ticket_qualified_panel_active_at(daa)
+            && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= daa)
+            && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= daa && court.valid())
+    }
+
+    /// Same activation predicate for the selected permit reader and local producer.
+    /// This does not issue a permit or select an anchor.
+    pub fn palw_active_exec_schedule_at(&self, daa: u64) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+        self.palw_winner_schedule_policy().filter(|policy|
+            daa >= policy.activation_daa && self.palw_exec_service_active_at(daa))
     }
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
-            && self.palw_tb1_common_roles_active_at(p.activation_daa)
-            && (self.palw_t12_initial_recovery_active_at(p.activation_daa)
-                || (self.is_paid_devnet() && self.palw_common_recovery_active_at(p.activation_daa)))
-            && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
-            && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
+        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p))
     }
 
     /// The eventual acceptance block is unknown when a plan transaction is funded.
     /// All profile checks except the later selection of that exact anchor apply.
     pub fn palw_schedule_candidate_valid(&self, p: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> bool {
-        p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
+        self.schedule_terms_valid(p) && self.palw_tx_profile.is_none_or(|_| {
+            (self.is_paid_devnet() || self.mainnet_market_at(p.activation_daa).is_some())
+                && self.isolated_gc2_profile_at(p.activation_daa).is_some()
+        })
+    }
+
+    /// A Court can commit a future schedule before its P2 descriptor exists.
+    /// This check never grants a permit or selects the active schedule.
+    pub(crate) fn schedule_terms_valid(&self, p: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> bool {
+        p.activation_daa != u64::MAX && self.palw_exec_service_active_at(p.activation_daa)
             && p.plan_history_limit().is_some() && p.purpose_domain != crate::Hash64::default()
             && p.carrier_network != [0; 32] && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.carrier_meter.valid(p.flow_cap)
             && p.exec_slot_mask != 0 && p.exec_slot_mask != u64::MAX
@@ -6111,17 +6163,18 @@ impl Params {
             && p.calendar_can_progress()
             && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
-            && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
+            // Use the same startup-validated partition as the native reservation ledger.
+            && self.palw_tb1_stage_capacity_policy().is_some_and(|stage| {
+                stage.partition.subtract(p.schedule_partition).is_some_and(|room| {
+                    self.palw_tb1_generation.is_none_or(|rules| !rules.bounded_role_controls)
+                        || crate::palw_tb1::common_role::funded::fits_in(self, room)
+                })
+            })
             && match self.palw_tx_profile {
                 None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-                Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
-                    && profile.external_payout.is_none_or(|l| self.genesis.hash == l.genesis
-                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
-                    && profile.external_lock.is_none_or(|l| self.genesis.hash == l.genesis
-                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
-                    && self.palw_common_admission_active_at(p.activation_daa)
-                    && self.isolated_gc2_profile_at(p.activation_daa).is_some()
-                    && self.palw_fast_final600.is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),
+                Some(profile) => self.palw_fast_final600.is_some_and(|f|
+                        self.check_market_tx_binding(&profile, p, f.network).is_ok()
+                            && f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),
             }
             && p.max_schedule_slots != 0 && p.max_reservation_changes != 0
     }
@@ -7194,6 +7247,10 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let paid_mainnet = self.mainnet_paid_tb1_profile().is_some() && self.autonomous_model_governance_at(u64::MAX);
+        if paid_mainnet && overrides.palw_common_duty.is_some() {
+            return Err("Mainnet paid duty is fixed by genesis and cannot be supplied as a T12 overlay".into());
+        }
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
         let authority = overrides.palw_t12_model_authority.or(self.palw_t12_model_authority);
         if self.palw_t12_model_authority.is_some() && authority != self.palw_t12_model_authority {
@@ -7261,8 +7318,12 @@ impl Params {
         }
         // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
         // historical fences. Native parameter experiments keep their existing rules.
-        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some() || stage.is_some() || mad2_first.is_some())
-            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
+        let keep_public_fences = (paid_mainnet || ((self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some()
+                || stage.is_some() || mad2_first.is_some()))) && overrides.matches_native_params(&self);
+        if paid_mainnet && !keep_public_fences {
+            return Err("Mainnet paid activation cannot change the native base parameters".into());
+        }
         let mut configured = Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
@@ -7444,7 +7505,11 @@ impl Params {
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_common_role_release_v2: None,
             palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
-            palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
+            palw_t12_initial_recovery_v1: if self.net.network_type() == NetworkType::Mainnet {
+                self.palw_t12_initial_recovery_v1
+            } else {
+                overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1)
+            },
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
@@ -7458,6 +7523,8 @@ impl Params {
             palw_public_gc2: self.palw_public_gc2,
             palw_public_gc2_predecessor: self.palw_public_gc2_predecessor.clone(),
             palw_fast_final600: self.palw_fast_final600,
+            palw_resident_service_v3: self.palw_resident_service_v3,
+            palw_genesis_work_v1: self.palw_genesis_work_v1.clone(),
             #[cfg(feature = "private-integration-config")]
             paid_devnet: self.paid_devnet.clone(),
             #[cfg(feature = "private-integration-config")]
@@ -7676,6 +7743,11 @@ impl Params {
             evm_pq_launch: self.evm_pq_launch,
             t12_pq_rules: self.t12_pq_rules,
         };
+        // Unlike T12, a Mainnet Court must reopen the exact already
+        // authenticated first generation before accepting any later overlay.
+        if configured.palw_public_court.or(stage).is_some_and(|v| v.is_mainnet()) {
+            configured.palw_tb1_generation = generation.or(self.palw_tb1_generation);
+        }
         if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
             if mad2_first.is_some() && mad2_first != predecessor.palw_mad2_first {
                 return Err("MAD2 first enrollment must be installed in the exact public P2 predecessor".into());
@@ -8761,6 +8833,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
+    palw_resident_service_v3: None,
+    palw_genesis_work_v1: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
@@ -9190,6 +9264,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
+    palw_resident_service_v3: None,
+    palw_genesis_work_v1: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
@@ -9601,6 +9677,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
+    palw_resident_service_v3: None,
+    palw_genesis_work_v1: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,
@@ -11690,8 +11768,9 @@ pub fn mainnet_shipped_params() -> Params {
         if let Err(e) = mainnet_card_coherence_v1(false, PALW_MAINNET_GENESIS_BONDS.len()) {
             panic!("{e}");
         }
+        assert!(mainnet_tir::PINNED.is_none(), "the mainnet TIR catalog requires a funded genesis card");
         assert!(governance.is_none(), "mainnet model governance requires the funded genesis card");
-        return MAINNET_PARAMS;
+        return pq_fence::mainnet::install(MAINNET_PARAMS).expect("Mainnet Falcon requires a funded genesis card");
     }
     let bonds: Vec<_> = PALW_MAINNET_GENESIS_BONDS
         .iter()
@@ -11734,7 +11813,12 @@ pub fn mainnet_shipped_params() -> Params {
     )
     .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
     assert!(governance.is_some(), "funded Mainnet genesis requires the autonomous model governance card");
-    params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies")
+    let mut params = params;
+    if let Some(card) = mainnet_tir::PINNED {
+        card.install_service(&mut params).expect("inconsistent Mainnet service terms");
+    }
+    let params = params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies");
+    pq_fence::mainnet::install(params).expect("invalid Mainnet Falcon launch card")
 }
 
 /// **The mainnet card assembly, with its constants as ARGUMENTS** (mainnet audit 2026-09-06, M-7).
@@ -11758,7 +11842,11 @@ fn mainnet_card_params_v1(
     bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
     genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
 ) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
-    let base = mainnet_card_base_v1(MAINNET_PARAMS, qwen25_a16_artifact_root.is_some());
+    let mut base = mainnet_card_base_v1(MAINNET_PARAMS, qwen25_a16_artifact_root.is_some());
+    if let Some(card) = mainnet_tir::PINNED {
+        card.prepare_base(&mut base)?;
+    }
+    let tir = mainnet_tir::PINNED.map(|card| (card, genesis_utxos.clone()));
     let assembled = match qwen36_artifact_root {
         Some(hybrid) => palw_v2_params_with_classes_on_base_with_utxos(
             base,
@@ -11769,6 +11857,10 @@ fn mainnet_card_params_v1(
             genesis_utxos,
         )?,
         None => palw_v2_params_from_artifacts_on_base_with_utxos(base, artifact_root, bonds, genesis_utxos)?,
+    };
+    let assembled = match tir {
+        Some((card, outputs)) => card.assemble(assembled, &outputs)?,
+        None => assembled,
     };
     Ok(palw_rc_arm_phase1(mainnet_certify_registered_classes_v1(assembled)))
 }
@@ -15450,6 +15542,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
+    palw_resident_service_v3: None,
+    palw_genesis_work_v1: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_batch_auction: None,

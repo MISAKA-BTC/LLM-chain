@@ -4,9 +4,36 @@
 use super::*;
 use kaspa_consensus_core::palw_state_v2::{
     PalwDeltaEntryV2,
+    exec_carrier::throughput::SuffixReader,
+    moe3_order::provisional::MarketCapacityV1,
     moe3_order::provisional::{MarketCheckpointV1, MarketLimitsV1, MarketWindowV1, accounting_root, is_order},
 };
 use std::time::Instant;
+
+pub(super) fn unmarked_escrow_spend(
+    profile: &kaspa_consensus_core::palw_tx_profile::TxProfile,
+    tx: &Transaction,
+    entries: &[UtxoEntry],
+) -> bool {
+    if let Some(lock) = profile.external_lock {
+        let escrow = lock.escrow_script();
+        return entries.iter().any(|entry| entry.block_daa_score >= lock.activation_daa && entry.script_public_key == escrow);
+    }
+    if let Some(payout) = profile.external_payout
+        && !tx.payload.starts_with(kaspa_consensus_core::market_external_v2::PAY_TAG)
+    {
+        let escrow = payout.escrow_script();
+        return entries.iter().any(|entry| entry.script_public_key == escrow);
+    }
+    false
+}
+
+struct Observation {
+    publication: (u64, Hash64, Hash64),
+    carriers: Option<SuffixReader>,
+    suffix_blocks: u64,
+    latest_root: Option<Hash64>,
+}
 
 struct Replay {
     start: Instant,
@@ -28,31 +55,33 @@ impl VirtualStateProcessor {
     /// A relay never treats a local receipt as spend authority. Read the
     /// checked publication once per batch and release all guards before
     /// doing the two ALL checks. Consensus reopens the actual parent later.
-    fn admit_external_locks_v1(&self, state: &Arc<VirtualState>, txs: &[MutableTransaction], results: &mut [TxResult<()>]) {
+    fn admit_external_locks_v1<T: AsRef<Transaction>>(
+        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>],
+    ) {
         use kaspa_consensus_core::{market_external_v1::LOCK_TAG, palw_state_v2::external_lock::AcceptedLock};
         let Some(policy) = self.native_redemption_params_v33.market_lock_policy_at(state.daa_score) else { return };
         let escrow = policy.escrow_script();
-        let relevant = |tx: &MutableTransaction| {
-            tx.tx.payload.starts_with(LOCK_TAG)
-                || tx.tx.outputs.iter().any(|output| output.script_public_key == escrow)
+        let relevant = |tx: &MutableTransaction<T>| {
+            tx.tx.as_ref().payload.starts_with(LOCK_TAG)
+                || tx.tx.as_ref().outputs.iter().any(|output| output.script_public_key == escrow)
                 || tx.entries.iter().flatten().any(|e| e.block_daa_score >= policy.activation_daa && e.script_public_key == escrow)
         };
         if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
             return;
         }
         let publication = (|| {
-            let (generation, tip, prefix) = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
+            let heads @ (_, tip, prefix) = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
             if self.gc2_template_security_parent(state).ok()? != tip {
                 return None;
             }
             let bound = self.headers_store.get_daa_score(prefix).ok()?;
             let selected = self.palw_historical_state_checked_v1(tip).ok()?;
-            Some((generation, bound, selected))
+            Some((heads, bound, selected))
         })();
         let refusal = || {
             kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "isolated market lock relay",
+                    "market lock relay",
                     "unprotected source, reserved script, invalid or conflicting request",
                 ),
             )
@@ -75,9 +104,9 @@ impl VirtualStateProcessor {
                 *result = Err(refusal());
             }
         }
-        let unchanged = publication.is_some_and(|(generation, _, selected)| {
+        let unchanged = publication.is_some_and(|(heads, _, selected)| {
             self.check_palw_historical_state_v1(&selected).is_ok()
-                && self.lkg_virtual_state.load_versioned().0 == generation
+                && self.checked_lock_publication_v1(Some(heads), &mut || Ok(())).is_ok()
                 && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
         });
         if !unchanged {
@@ -89,13 +118,21 @@ impl VirtualStateProcessor {
         }
     }
 
-    fn admit_external_payouts_v2(&self, state: &Arc<VirtualState>, txs: &[MutableTransaction], results: &mut [TxResult<()>]) {
-        let Some(policy) = self.native_redemption_params_v33.market_external_payout_policy(state.daa_score) else { return };
-        let relevant = |tx: &MutableTransaction| Self::market_payout_candidate_v2(tx, policy);
+    fn admit_external_payouts_v2<T: AsRef<Transaction>>(
+        &self, state: &Arc<VirtualState>, txs: &[MutableTransaction<T>], results: &mut [TxResult<()>],
+    ) {
+        // Keep the reserved script closed between EXEC_TX and the Minimal
+        // boundary. A missing active payout policy cannot bypass the check.
+        let params = &self.native_redemption_params_v33;
+        let Some(policy) = params.palw_tx_profile_at(state.daa_score).and_then(|tx| tx.external_payout) else { return };
+        let relevant = |tx: &MutableTransaction<T>| Self::market_payout_candidate_v2(tx, policy);
         if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
             return;
         }
         let publication = (|| {
+            if params.market_external_payout_policy(state.daa_score) != Some(policy) {
+                return None;
+            }
             let heads = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
             if self.gc2_template_security_parent(state).ok()? != heads.1 {
                 return None;
@@ -105,7 +142,7 @@ impl VirtualStateProcessor {
         let refusal = || {
             kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "isolated market payout relay",
+                    "market payout relay",
                     "unprotected input, conflict, invalid payout or unavailable history",
                 ),
             )
@@ -140,6 +177,51 @@ impl VirtualStateProcessor {
         }
     }
 
+    /// Capture just the external requests under the selector's original UTXO
+    /// guard. Borrow transactions so their signatures and payloads stay intact.
+    pub(super) fn external_template_inputs<'a>(
+        &self,
+        state: &VirtualState,
+        txs: &'a [Transaction],
+        view: &impl UtxoView,
+    ) -> Vec<MutableTransaction<&'a Transaction>> {
+        use kaspa_consensus_core::{market_external_v1, market_external_v2};
+        let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score) else { return Vec::new() };
+        if policy.external_lock.is_none() && policy.external_payout.is_none() {
+            return Vec::new();
+        }
+        let lock = policy.external_lock.map(|p| p.escrow_script());
+        txs.iter()
+            .filter(|tx| {
+                tx.payload.starts_with(market_external_v1::LOCK_TAG)
+                    || lock.as_ref().is_some_and(|script| tx.outputs.iter().any(|out| &out.script_public_key == script))
+                    || policy.external_payout.is_some() && (tx.payload.starts_with(market_external_v2::LOCK_TAG)
+                        || tx.payload.starts_with(market_external_v2::PAY_TAG))
+            })
+            .map(|tx| {
+                let mut row = MutableTransaction::new(tx);
+                for (entry, input) in row.entries.iter_mut().zip(&tx.inputs) {
+                    *entry = view.get(&input.previous_outpoint);
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// Recheck batched conflicts, escrow authority, protected ancestry and the
+    /// publication stop after dropping virtual_read. Deferral is local only.
+    pub(super) fn deferred_external_requests(
+        &self,
+        state: &Arc<VirtualState>,
+        txs: &[MutableTransaction<&Transaction>],
+    ) -> std::collections::HashSet<Hash64> {
+        if txs.is_empty() { return Default::default(); }
+        let mut results: Vec<_> = txs.iter().map(|_| Ok(())).collect();
+        self.admit_external_locks_v1(state, txs, &mut results);
+        self.admit_external_payouts_v2(state, txs, &mut results);
+        txs.iter().zip(results).filter_map(|(tx, result)| result.is_err().then(|| tx.id())).collect()
+    }
+
     /// Run once per authenticated batch, outside the virtual UTXO lock.
     /// Preserve the original relay order even after parallel script checks.
     pub(in crate::pipeline::virtual_processor::processor) fn admit_market_mempool_v1(
@@ -161,12 +243,14 @@ impl VirtualStateProcessor {
         for (tx, result) in txs.iter().zip(results) {
             if result.is_ok()
                 && is_order(&tx.tx)
-                && !(unchanged && window.as_mut().is_some_and(|w| w.reserve_template_order(&tx.tx, self.genesis.hash)))
+                && !(unchanged && window.as_mut().is_some_and(|w| {
+                    w.reserve_template_order_at(&tx.tx, self.genesis.hash, state.daa_score, self.native_redemption_params_v33.palw_market_book_at(state.daa_score))
+                }))
             {
                 *result = Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
                     kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                         "MOE3 provisional relay",
-                        "selected suffix changed, unavailable or at capacity",
+                        "order outside the active listing or selected suffix changed, unavailable or at capacity",
                     ),
                 ));
             }
@@ -178,14 +262,35 @@ impl VirtualStateProcessor {
     /// evict signed orders or reject an otherwise valid control block.
     pub(super) fn market_template_window_v1(&self, state: &VirtualState) -> Option<Option<MarketWindowV1>> {
         let profile = self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score)?;
-        let window = self.read_market_window_v1(state, profile.id(), profile.market);
+        let window = self.read_market_window_v1(state, profile.id(), profile.market, None);
         if window.is_none() {
             debug!("MOE3 provisional admission deferred: market history or capacity unavailable");
         }
         Some(window)
     }
 
-    fn read_market_window_v1(&self, state: &VirtualState, profile: Hash64, limits: MarketLimitsV1) -> Option<MarketWindowV1> {
+    /// The RPC brackets this pass with checked_order_publication_v1. Verify
+    /// those exact heads inside the pass as well, including the empty suffix.
+    pub(crate) fn selected_market_capacity_v1(
+        &self, publication: (u64, Hash64, Hash64),
+    ) -> std::io::Result<MarketCapacityV1> {
+        use std::io::ErrorKind;
+        let (generation, state) = self.lkg_virtual_state.load_versioned();
+        if generation != publication.0 { return Err(ErrorKind::WouldBlock.into()); }
+        let params = &self.native_redemption_params_v33;
+        let profile = params.palw_tx_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        params.palw_market_book_at(state.daa_score).and_then(|p|p.listing).ok_or(ErrorKind::Unsupported)?;
+        let mut sample = Observation { publication, carriers: Some(SuffixReader::default()), suffix_blocks: 0, latest_root: None };
+        let window = self.read_market_window_v1(&state, profile.id(), profile.market, Some(&mut sample))
+            .ok_or(ErrorKind::WouldBlock)?;
+        let carriers = sample.carriers.and_then(|reader|reader.finish(publication.2));
+        window.accepted_capacity(sample.suffix_blocks, sample.latest_root.ok_or(ErrorKind::WouldBlock)?, carriers)
+            .ok_or_else(||ErrorKind::InvalidData.into())
+    }
+
+    fn read_market_window_v1(
+        &self, state: &VirtualState, profile: Hash64, limits: MarketLimitsV1, mut observation: Option<&mut Observation>,
+    ) -> Option<MarketWindowV1> {
         if !limits.valid() {
             return None;
         }
@@ -200,7 +305,8 @@ impl VirtualStateProcessor {
         let view = self.palw_historical_view_checked_v1().ok()?;
         let generation = self.lkg_virtual_state.load_versioned().0;
         let (mut cursor, prefix, heads) = self.gc2_checked_market_publication_v1(gc2).ok()?;
-        if cursor != self.gc2_template_security_parent(state).ok()? {
+        if observation.as_ref().is_some_and(|s| s.publication != (generation, cursor, prefix))
+            || cursor != self.gc2_template_security_parent(state).ok()? {
             return None;
         }
         let checkpoint = {
@@ -232,13 +338,31 @@ impl VirtualStateProcessor {
             self.check_palw_historical_state_v1(&owner).ok()?;
             checkpoint
         };
-        let mut window = MarketWindowV1::new(limits, checkpoint)?;
+        // Use the same GC2 ledger tip as the suffix, not the protected prefix
+        // or an independently sampled DAG sink. Capture once before the virtual
+        // lock and recheck the publication generation after replay.
+        let selected = if self.native_redemption_params_v33.palw_market_book_at(state.daa_score).is_some_and(|p| p.listing.is_some())
+        {
+            let (tip, owner) = self.palw_v2_reader_state(self.palw_state_params_v2.as_ref()?).ok()??;
+            if tip != cursor || owner.last_point()?.block != cursor {
+                return None;
+            }
+            if let Some(sample) = observation.as_deref_mut() {
+                sample.latest_root = Some(owner.state_root());
+            }
+            Some(owner)
+        } else {
+            None
+        };
+        let mut window = MarketWindowV1::with_selected_tip(limits, checkpoint, selected)?;
         replay.consume(0, 1)?;
         // Include empty blocks in the retained suffix. Reserve one slot for this template.
-        let mut slots = limits.max_blocks.checked_sub(1)?;
+        // A diagnostic may read the final legal block. No template receives
+        // that extra slot and an over-limit replay never publishes partial data.
+        let mut slots = limits.max_blocks.checked_sub(u64::from(observation.is_none()))?;
         while cursor != prefix {
             slots = slots.checked_sub(1)?;
-            let parent = self.gc2_security_parent_inner_checked_v1(cursor).ok()?;
+            let (parent, algo) = self.gc2_parent_and_algo_checked_v1(cursor).ok()?;
             if parent == cursor {
                 return None;
             }
@@ -301,8 +425,20 @@ impl VirtualStateProcessor {
             {
                 return None;
             }
+            if let Some(sample) = observation.as_deref_mut() {
+                sample.suffix_blocks = sample.suffix_blocks.checked_add(1)?;
+                if let Some(reader) = sample.carriers.as_mut() {
+                    replay.consume(0, delta.entries.len() as u64)?;
+                    if reader.prepend(cursor, parent, algo, &delta.entries).is_none() {
+                        // Pre-activation / incomplete carrier history does not
+                        // imply a zero rate. Capacity is independently observed.
+                        sample.carriers = None;
+                    }
+                }
+            }
             cursor = parent;
         }
+        if observation.is_some() { replay.consume(0, 0)?; }
         self.check_palw_historical_view_v1(&view).ok()?;
         (self.lkg_virtual_state.load_versioned().0 == generation).then_some(window)
     }

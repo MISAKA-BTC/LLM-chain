@@ -1,5 +1,11 @@
 //! TODO: module comment about locking safety and consistency of various pruning stores
 
+#[path = "gc2_replay.rs"]
+mod gc2_replay;
+#[path = "gc2_serving.rs"]
+mod gc2_serving;
+#[path = "legacy_court.rs"]
+mod legacy_court;
 #[path = "prune_row_locks.rs"]
 mod prune_row_locks;
 
@@ -168,6 +174,12 @@ pub struct PruningProcessor {
     // same compute path the virtual processor validates with (before below-pp rows are pruned).
     virtual_processor: Arc<VirtualStateProcessor>,
 
+    // At most one verified serving accumulator. Never persisted or reused
+    // after an import epoch or cursor change.
+    gc2_served: parking_lot::Mutex<Option<(u64,BlockHash,MuHash)>>,
+    gc2_link_sweep: parking_lot::Mutex<crate::model::stores::gc2_ledger::LinkSweep>,
+    gc2_body_sweep: parking_lot::Mutex<crate::model::stores::block_transactions::BodySweep>,
+
     // Pruning lock
     pruning_lock: SessionLock,
 
@@ -206,6 +218,9 @@ impl PruningProcessor {
             pruning_proof_manager: services.pruning_proof_manager.clone(),
             parents_manager: services.parents_manager.clone(),
             virtual_processor,
+            gc2_served: Default::default(),
+            gc2_link_sweep: Default::default(),
+            gc2_body_sweep: Default::default(),
             pruning_lock,
             config,
             is_consensus_exiting,
@@ -256,6 +271,29 @@ impl PruningProcessor {
         }
     }
 
+    pub(crate) fn gc2_link_storage(&self) -> serde_json::Value {
+        if self.config.is_archival { return serde_json::Value::Null; }
+        let sweep = *self.gc2_link_sweep.lock();
+        serde_json::json!({"scanComplete":sweep.complete,"convertedThisInstance":sweep.rewritten,
+            "logicalBytesSavedThisInstance":sweep.saved})
+    }
+
+    pub(crate) fn gc2_body_storage(&self) -> serde_json::Value {
+        if self.config.is_archival { return serde_json::Value::Null; }
+        let sweep = *self.gc2_body_sweep.lock();
+        serde_json::json!({"scanComplete":sweep.complete,"convertedThisInstance":sweep.rewritten,
+            "logicalBytesSavedThisInstance":sweep.saved})
+    }
+
+    fn collect_public_prefix_page(&self) -> kaspa_database::prelude::StoreResult<usize> {
+        if !self.config.is_archival && self.config.retention_period_days.is_none()
+            && self.config.params.isolated_gc2_profile().is_some()
+        {
+            return self.virtual_processor.gc_confirmed_prefix_history_v1();
+        }
+        self.virtual_processor.gc_expired_prefix_history()
+    }
+
     pub fn worker(self: &Arc<Self>) {
         // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
         // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
@@ -271,7 +309,30 @@ impl PruningProcessor {
                 recv(gc_ticks) -> _ => {
                     let mut interval = idle_gc_interval;
                     if recovered && !self.is_consensus_exiting.load(Ordering::Relaxed) {
-                        match self.virtual_processor.gc_expired_prefix_history() {
+                        if self.config.params.isolated_gc2_profile().is_some() {
+                            // Single local writer, no observer lock across native history reads.
+                            let mut bodies = *self.gc2_body_sweep.lock();
+                            if !bodies.complete {
+                                match self.virtual_processor.compact_gc2_body_page(&mut bodies) {
+                                    Ok(()) => {
+                                        *self.gc2_body_sweep.lock() = bodies;
+                                        if !bodies.complete { interval = Duration::from_secs(1); }
+                                    }
+                                    Err(error) => warn!("GC2 body storage migration deferred: {error}"),
+                                }
+                            }
+                            let mut scan = *self.gc2_link_sweep.lock();
+                            if !scan.complete {
+                                match self.virtual_processor.compact_gc2_link_page(&mut scan) {
+                                    Ok(()) => {
+                                        *self.gc2_link_sweep.lock() = scan;
+                                        if !scan.complete { interval = Duration::from_secs(1); }
+                                    }
+                                    Err(error) => warn!("GC2 accepted-link storage migration deferred: {error}"),
+                                }
+                            }
+                        }
+                        match self.collect_public_prefix_page() {
                             Ok(rows) if rows == VirtualStateProcessor::PREFIX_GC_BATCH => {
                                 // Yield to block processing between bounded commits. Recheck the
                                 // checkpoint and import guards on every pass through the backlog.
@@ -302,11 +363,18 @@ impl PruningProcessor {
     pub(crate) fn recover_pruning_workflows_if_needed(&self) -> bool {
         // returns true if recovery was completed successfully or was not needed
         let pruning_point_read = self.pruning_point_store.read();
-        let pruning_point = pruning_point_read.pruning_point().unwrap();
-        let retention_checkpoint = pruning_point_read.retention_checkpoint().unwrap();
-        let retention_period_root = pruning_point_read.retention_period_root().unwrap();
         let pruning_meta_read = self.pruning_meta_stores.read();
-        let pruning_utxoset_position = pruning_meta_read.utxoset_position().unwrap();
+        let read = || -> kaspa_database::prelude::StoreResult<_> {
+            Ok((pruning_point_read.pruning_point()?, pruning_point_read.retention_checkpoint()?,
+                pruning_point_read.retention_period_root()?, pruning_meta_read.utxoset_position()?))
+        };
+        let (pruning_point, retention_checkpoint, retention_period_root, pruning_utxoset_position) = match read() {
+            Ok(values) => values,
+            Err(error) => {
+                warn!("Pruning recovery held on missing or unreadable progress: {error}");
+                return false;
+            }
+        };
         drop(pruning_point_read);
         drop(pruning_meta_read);
 
@@ -337,9 +405,17 @@ impl PruningProcessor {
         }
         let pruning_meta_read = self.pruning_meta_stores.read();
 
-        // don't prune if in a transitional ibd state.
-        if pruning_meta_read.is_in_transitional_ibd_state() {
-            return false;
+        // A damaged completion marker cannot authorize resuming deletion.
+        let ready = pruning_meta_read.try_is_anticone_fully_synced().and_then(|synced| {
+            if synced { pruning_meta_read.try_pruning_utxoset_stable_flag() } else { Ok(false) }
+        });
+        match ready {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                warn!("Pruning recovery deferred reading import completion at {pruning_point}: {error}");
+                return false;
+            }
         }
 
         drop(pruning_meta_read);
@@ -371,6 +447,10 @@ impl PruningProcessor {
         if delete_pending || recover_palw_snapshot {
             return self.capture_and_prune(pruning_point, delete_pending.then_some(retention_period_root));
         }
+        if let Err(why) = self.check_gc2_serving_before_gc(pruning_point) {
+            warn!("Deferred GC2 serving recovery at {pruning_point}: {why}");
+            return false;
+        }
         true
     }
 
@@ -378,7 +458,10 @@ impl PruningProcessor {
         match self.virtual_processor.with_pruning_snapshots_before_delete_while_v1(
             point,
             || !self.is_consensus_exiting.load(Ordering::Relaxed),
-            || retention_root.map_or(Ok(()), |root| self.prune(point, root)),
+            || {
+                self.check_gc2_serving_before_gc(point).map_err(|e| e.to_string())?;
+                retention_root.map_or(Ok(()), |root| self.prune(point, root))
+            },
         ) {
             Ok(Ok(())) => true,
             Ok(Err(why)) => {
@@ -414,6 +497,12 @@ impl PruningProcessor {
                 );
                 return true;
             }
+            if self.config.params.isolated_gc2_profile().is_some()
+                && let Err(why) = self.serving_span(current_pruning_point, new_pruning_point)
+            {
+                info!("GC2 pruning deferred before point movement: {why}");
+                return true;
+            }
             let retention_period_root = pruning_point_read.retention_period_root().unwrap();
 
             // Update past pruning points and pruning point stores
@@ -429,9 +518,15 @@ impl PruningProcessor {
             let adjusted_retention_period_root = if self.config.is_archival {
                 retention_period_root
             } else {
-                let adjusted_retention_period_root = self.advance_retention_period_root(retention_period_root, new_pruning_point);
-                pruning_point_write.set_retention_period_root(&mut batch, adjusted_retention_period_root).unwrap();
-                adjusted_retention_period_root
+                let requested = self.advance_retention_period_root(retention_period_root, new_pruning_point);
+                // Only the physical retention target is local. The selected
+                // pruning point and proof progress independently of replay.
+                let physical = self.gc2_retention_root(retention_period_root, requested).unwrap_or_else(|why| {
+                    warn!("GC2 retention held at {retention_period_root}: {why}");
+                    retention_period_root
+                });
+                pruning_point_write.set_retention_period_root(&mut batch, physical).unwrap();
+                physical
             };
 
             self.db.write(batch).unwrap();
@@ -464,6 +559,16 @@ impl PruningProcessor {
         // for this reason, pruning is held until virtual has advanced enough.
         if !self.confirm_pruning_depth_below_virtual(new_pruning_point) {
             return false;
+        }
+
+        if self.config.params.isolated_gc2_profile().is_some() {
+            return match self.advance_gc2_serving(utxoset_position,new_pruning_point) {
+                Ok(()) => true,
+                Err(why) => {
+                    warn!("GC2 serving UTXO progress held at a verified edge: {why}");
+                    false
+                }
+            };
         }
 
         for chain_block in self.reachability_service.forward_chain_iterator(utxoset_position, new_pruning_point, true).skip(1) {
@@ -645,6 +750,40 @@ impl PruningProcessor {
         // below is about to delete.
         self.ensure_pp_evm_anchor(new_pruning_point)?;
 
+        // Recovery can arrive here with a pending deletion written by an
+        // older binary or an import. Check before the first destructive batch,
+        // not only when scheduling normal retention above.
+        let requested_root = retention_period_root;
+        let mut repeat_gc2_cut = false;
+        let retention_period_root = if self.config.params.isolated_gc2_profile().is_some() {
+            let completed = self.pruning_point_store.read().retention_checkpoint().map_err(|e| format!("retention checkpoint: {e}"))?;
+            match self.gc2_retention_root(completed, requested_root) {
+                Ok(root) => {
+                    repeat_gc2_cut = root == completed;
+                    root
+                }
+                Err(why) if completed == requested_root => {
+                    // No pending deletion. Leave the current checkpoint and
+                    // the separate idle material collector operational.
+                    warn!("GC2 body collection held at {completed}: {why}");
+                    return Ok(());
+                }
+                Err(why) => return Err(why),
+            }
+        } else {
+            requested_root
+        };
+
+        // For an exact bootstrap import the predecessor anticone may be
+        // outside the origin's future. It remains an input to ordinary replay
+        // even when a newer pruning point has a different anticone.
+        // At a completed physical cut a newer logical point still needs
+        // its material sweep and tip cleanup. Its newer proof window cannot
+        // authorize rewriting any of the retained GHOSTDAG rows.
+        let preserve_history = repeat_gc2_cut || self.config.params.isolated_gc2_profile().is_some_and(|p| {
+            retention_period_root == p.manifest().bootstrap.block && retention_period_root != self.config.genesis.hash
+        });
+
         info!("Header and Block pruning: preparing proof and anticone data...");
 
         let proof = self.pruning_proof_manager.try_get_pruning_point_proof().map_err(|e| format!("pruning proof: {e}"))?;
@@ -673,11 +812,20 @@ impl PruningProcessor {
         info!("Header and Block pruning: waiting for consensus write permissions...");
 
         let mut initial = PruningWritePhase::acquire(&self.pruning_lock, new_pruning_point, "initial", "court-pins");
-        let court_evm_pins = self.court_evm_pins(new_pruning_point)?;
+        let mut court_cut = self.court_cut(new_pruning_point)?;
+        let mut court_evm_pins = self.court_evm_pins(new_pruning_point)?;
+        let mut legacy_inventory = self.virtual_processor.qf1_legacy.lock();
+        let mut legacy_pins = self.legacy_court_pins(new_pruning_point)?;
+        court_evm_pins.extend(legacy_pins.iter().copied());
+        if court_cut != self.court_cut(new_pruning_point)? { return Err("Court view changed during pin audit".into()); }
+        if court_cut.is_some() {
+            legacy_inventory.sweep(&self.db,&legacy_pins).map_err(|e|format!("legacy Court collection: {e}"))?;
+        }
         initial.stage = "court-marker-release";
         let release_started = Instant::now();
         let mut release_stats = CourtPinReleaseStats::default();
         let release = self.release_court_evm_pins(&court_evm_pins, &mut release_stats);
+        drop(legacy_inventory);
         let release_elapsed = release_started.elapsed();
         info!(
             "Pruning {new_pruning_point}: pin_release_ms={} complete={} scanned={} pinned={} committed_markers={} committed_payload_deletes={} committed_batches={}",
@@ -699,7 +847,20 @@ impl PruningProcessor {
             let mut counter = 0;
             let mut batch = WriteBatch::default();
             // At this point keep_relations only holds level-0 relations which is the correct filtering criteria for primary GHOSTDAG
-            for kept in keep_relations.keys().copied() {
+            // Resolve every fallible ancestry query before staging the first
+            // cache mutation. A read failure must leave the old view intact.
+            let mut retained = BlockHashSet::default();
+            if !preserve_history && self.config.params.isolated_gc2_profile().is_some() {
+                for kept in keep_relations.keys().copied() {
+                    if self.ghostdag_store.get_data(kept).optional().map_err(|e| format!("GC2 GHOSTDAG read: {e}"))?.is_some()
+                        && self.reachability_service.try_is_dag_ancestor_of(retention_period_root, kept)
+                            .map_err(|e| format!("GC2 retained GHOSTDAG ancestry: {e:?}"))?
+                    {
+                        retained.insert(kept);
+                    }
+                }
+            }
+            for kept in keep_relations.keys().copied().filter(|h| !preserve_history && !retained.contains(h)) {
                 let Some(ghostdag) = self.ghostdag_store.get_data(kept).optional().unwrap() else {
                     continue;
                 };
@@ -764,6 +925,7 @@ impl PruningProcessor {
         }
 
         let mut traversal = PruningWritePhase::acquire(&self.pruning_lock, new_pruning_point, "traversal", "tips-and-chain-index");
+        self.refresh_court_pins(new_pruning_point,&mut court_cut,&mut legacy_pins,&mut court_evm_pins)?;
         let mut reachability_read = self.reachability_store.upgradable_read();
 
         {
@@ -818,7 +980,11 @@ impl PruningProcessor {
             traversal.acquired_at.elapsed().as_micros()
         );
         traversal.stage = "dag-rows";
-        let mut queue = VecDeque::<BlockHash>::from_iter(reachability_read.get_children(ORIGIN).unwrap().iter().copied());
+        let mut queue = if preserve_history {
+            VecDeque::new()
+        } else {
+            VecDeque::<BlockHash>::from_iter(reachability_read.get_children(ORIGIN).unwrap().iter().copied())
+        };
         let (mut counter, mut traversed) = (0, 0);
         #[cfg(test)]
         let observer = self.virtual_processor.pruning_traversal_for_test.get();
@@ -855,6 +1021,7 @@ impl PruningProcessor {
                     return Err("consensus is exiting".into());
                 }
                 traversal.blocking_yield();
+                self.refresh_court_pins(new_pruning_point,&mut court_cut,&mut legacy_pins,&mut court_evm_pins)?;
                 reachability_read = self.reachability_store.upgradable_read();
             }
 
@@ -867,6 +1034,11 @@ impl PruningProcessor {
             self.block_window_cache_for_past_median_time.remove(&current);
 
             if !keep_blocks.contains(&current) {
+                // Copy a still-owned preimage before the first destructive
+                // batch. On restart the same hash can only name identical bytes.
+                if legacy_pins.contains(&current) {
+                    self.preserve_legacy_preimage(current)?;
+                }
                 let mut batch = WriteBatch::default();
                 // Match virtual's PALW -> statuses order, retaining the header
                 // processor's relations -> reachability-relations -> statuses order.
@@ -914,10 +1086,9 @@ impl PruningProcessor {
                 // A no-op (delete-of-absent) on every network without a V2 bundle, which is every
                 // shipped preset.
                 palw_write.delete_delta_batch(&mut batch, current).unwrap();
-                // Paid public prefix material outlives a body's pruning while its original
-                // horizon is live. Only this irreversible point can advance archive GC.
-                let archive_pruning_daa = self.headers_store.get_daa_score(new_pruning_point).unwrap();
-                palw_write.gc_prefix_history_batch_v1(&mut batch, archive_pruning_daa, 64).unwrap();
+                // Paid public material has its own lifetime. The proposed pruning
+                // point can be newer than the completed retention checkpoint.
+                // Reclaim it only after checkpoint publication, never per body.
                 // kaspa-pq ADR-0020 (EVM lane): prune this pruned block's per-block
                 // EVM data (audit H-01 — without this the EVM stores grew O(state ×
                 // blocks) and were never reclaimed). All keyed by the L1 block hash;
@@ -1071,9 +1242,19 @@ impl PruningProcessor {
             // Set the retention checkpoint to the new retention root only after we successfully pruned its past
             let mut pruning_point_write = self.pruning_point_store.write();
             let mut batch = WriteBatch::default();
+            if retention_period_root != requested_root {
+                // A pre-upgrade pending target is complete only up to the
+                // protected boundary. Publish the two markers atomically.
+                pruning_point_write.set_retention_period_root(&mut batch, retention_period_root).unwrap();
+            }
             pruning_point_write.set_retention_checkpoint(&mut batch, retention_period_root).unwrap();
             self.db.write(batch).unwrap();
             drop(pruning_point_write);
+        }
+        // Use the same bounded, generation-checked path as the idle worker.
+        // Local archive faults do not invalidate an already completed prune.
+        if let Err(error) = self.collect_public_prefix_page() {
+            warn!("Post-checkpoint PALW prefix GC deferred: {error}");
         }
         Ok(())
     }
@@ -1153,8 +1334,8 @@ impl PruningProcessor {
         let Ok(virtual_state) = self.virtual_stores.read().state.get() else {
             return false;
         };
-        let pp_bs = self.headers_store.get_blue_score(pruning_point).unwrap();
-        virtual_state.ghostdag_data.blue_score >= pp_bs + self.config.params.pruning_depth()
+        let Ok(pp_bs) = self.headers_store.get_blue_score(pruning_point) else { return false };
+        pp_bs.checked_add(self.config.params.pruning_depth()).is_some_and(|minimum| virtual_state.ghostdag_data.blue_score >= minimum)
     }
 
     fn assert_proof_rebuilding(

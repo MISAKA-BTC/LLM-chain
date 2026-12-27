@@ -5,6 +5,9 @@ use super::maturity_receipt::{custody_opening,DebitReceipt};
 use super::worker_forfeiture;
 use crate::tx::TransactionOutpoint;
 
+#[path = "service_delta.rs"]
+mod service_delta;
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct DeferredCustodyPoint{
     pub block:Hash64,

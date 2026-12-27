@@ -13,7 +13,7 @@ from testnet12_tb1_trial_fleet import verify_selected_body
 
 f, same, require = c.funding, c.same, c.require
 RESPONSE = 'supplierResponse'
-SOURCE = 'cada65240507aecae911cebb31ca8ae23443291b'
+SOURCE = c.provider.COMMIT
 
 
 def _token(key):
@@ -59,7 +59,7 @@ class FeeGuard:
     """
 
     def __init__(self, bridge, owner, *, observe, rounds, owners):
-        from .scope import layout, ONE
+        from .scope import layout, ONE, source_plan
 
         self.failed = True
         self.base = owner['funds']
@@ -108,8 +108,12 @@ class FeeGuard:
                                 for stage,size in expected.items() for n in range(size)}, 'missing fee purpose')
         self.pairs = [frozenset(groups[i,RESPONSE,j] for j in range(2)) for i in range(shape.jobs)]
         self.phases = {}
+        self.continuous = getattr(rounds.fleet,'source_turns',False) is True
+        require(not self.continuous or source_plan(plan),
+                'source payments cannot extend an inspection')
+        phases = dict(STAGES, Award=('award',)) if self.continuous else STAGES
         for i in range(shape.jobs):
-            for stage, names in STAGES.items():
+            for stage, names in phases.items():
                 group = frozenset(k for (s,name,_),k in groups.items() if i == s and name in names)
                 require(group and group not in self.phases, 'ambiguous phase')
                 self.phases[group] = (i,stage)
@@ -132,11 +136,15 @@ class FeeGuard:
     def _check(self, point, group, delegated, slot):
         live = self.observe(deepcopy(point))
         peers, aux, history = live['peers'], live['aux'], live['history']
-        committee = self.rounds.committee['currentGeneration']
-        require(committee['generation'] == self.first+slot and c.digest64(committee['assignment'])
-                and c.digest64(committee['authority']) and type(aux) is dict
-                and aux.get(b'TB1COA01'+bytes.fromhex(committee['assignment'])) == bytes.fromhex(committee['authority']),
-                'wrong selected supplier authority')
+        require(type(aux) is dict, 'missing selected reservation state')
+        # The supplier authority must be current for initial admission and
+        # delegation. Later payments follow the original contract across rotations.
+        if not self.bound or delegated:
+            committee = self.rounds.committee['currentGeneration']
+            require(committee['generation'] == self.first+slot and c.digest64(committee['assignment'])
+                    and c.digest64(committee['authority'])
+                    and aux.get(b'TB1COA01'+bytes.fromhex(committee['assignment'])) == bytes.fromhex(committee['authority']),
+                    'wrong selected supplier authority')
         check = group | delegated
         require(all(_owner_key(k) not in aux for k in check), 'SUPPLIER_ALREADY_ASSIGNED')
         tip = verify_selected_body(history['blocks'][-1], point)
@@ -177,9 +185,14 @@ class FeeGuard:
         else:
             require(group in self.phases, 'wrong transaction group')
             slot, stage = self.phases[group]
+            if stage == 'Award':
+                prior = set().union(*(keys for keys,(i,name) in self.phases.items() if i==slot and name!='Award'))
+                require(self.continuous and self.count>0 and prior <= self.claimed
+                        and self.pairs[slot] <= self.claimed, 'premature award payment')
             if stage in ('EXEC','Original'):
                 delegated = self.pairs[slot]
                 require(delegated.isdisjoint(self.claimed), 'supplier response reuse')
+            if delegated or self.continuous:
                 self._check(point,group,delegated,slot)
         # Preserve the existing eight-peer read and exact four-observer return
         # shape. Delegation is checked alongside the stage but is not a spend.

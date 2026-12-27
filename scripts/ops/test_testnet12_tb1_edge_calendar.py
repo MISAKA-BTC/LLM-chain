@@ -156,6 +156,22 @@ class WallTime(TestCase):
         return check.wall_projection([row,last], prepare_daa=30, terminal_daa=40, setup_ms=7000,
                                      drive_ms=12000, saved_ms=saved)
 
+    def test_other_target_does_not_rewrite_or_mix_recorded_plans(self):
+        row = dict(steps=0, fromTip='a', tip='a', elapsedMs=1050789, daa=153, intervalMs=0,
+                   deltaDaa=0, diagnosticOnly=True, qualification=False, prepareDaa=275)
+        last = dict(row, steps=200, tip='b', elapsedMs=1642432, daa=253, deltaDaa=100, intervalMs=591643)
+        def project():
+            return check.wall_projection([row,last],prepare_daa=1454,terminal_daa=2037,setup_ms=3000000,
+                                         drive_ms=7155000,recorded_prepare_daa=275)
+        result=project()
+        self.assertEqual(result['prepare'],dict(status='budgetRisk',estimateMs=8748065))
+        self.assertEqual(result['recordedPrepareDaa'],row['prepareDaa'])
+        self.assertEqual(result['targetPrepareDaa'],1454)
+        self.assertFalse(result['launchAuthorized'] or result['signingAuthorized'] or result['qualification'])
+        last['prepareDaa']=1454
+        with self.assertRaises(ValueError):
+            project()
+
     def test_strict_limit_and_savings_counted_once(self):
         self.assertEqual(self.estimate()['prepare'], dict(status='budgetRisk', estimateMs=7000))
         r = self.estimate(saved=500)

@@ -200,6 +200,16 @@ impl VirtualStateProcessor {
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
             self.validate_native_input_context(tx, utxo_view, virtual_state.daa_score, registry, TxValidationFlags::Full, None)?;
+        // Untagged escrow spends can predate activation in the mempool.
+        // Reuse the just-verified inputs. Tagged requests are checked against
+        // the protected publication outside the virtual UTXO guard.
+        if let Some(profile) = self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score)
+            && market_window::unmarked_escrow_spend(&profile, tx, &entries)
+        {
+            return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwModelMarketNotEligible(
+                "external escrow requires an authorized market request".into(),
+            ));
+        }
         if let Some(gate) =
             self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
             && let Some(first) = tx.inputs.first()
@@ -486,6 +496,16 @@ impl VirtualStateProcessor {
         // TODO (relaxed): additional tests
         //
 
+        // Sample the local cut once. Never consult a producer clock on
+        // the block acceptance path or grant an extra refill after expiry.
+        let exec_deadline = selector_factory.and_then(|factory| factory.realtime_exec_deadline());
+        let check_budget = |drops: &[kaspa_consensus_core::block::AttestationTemplateDrop]| {
+            if exec_deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                return Err(RuleError::LocalExecTemplateExpired.with_attestation_template_drops(drops));
+            }
+            Ok(())
+        };
+        check_budget(&[])?;
         // Capture owned state, then warm WITHOUT a virtual/PALW store guard.
         let pruning = self.template_parent_pruning_guard_v1();
         let warm_virtual = self.virtual_stores.read().state.get().unwrap();
@@ -614,6 +634,7 @@ impl VirtualStateProcessor {
         let template_bond_view = self.initial_active_bond_view();
         let latest_ready_epoch = self.latest_ready_epoch_for_template_snapshot(&virtual_state);
         let native = self.native_carriage_for_template_snapshot_v22(&virtual_state, &prepared);
+        check_budget(&[])?;
         let mut tx_selector = tx_selector_provider(latest_ready_epoch, native.clone());
         let mut txs = tx_selector.select_transactions();
         let mut calculated_fees = Vec::with_capacity(txs.len());
@@ -693,24 +714,26 @@ impl VirtualStateProcessor {
         let mut market_deferred = 0usize;
         let mut market_deferred_ids: std::collections::HashSet<kaspa_consensus_core::tx::TransactionId> =
             std::collections::HashSet::new();
+        let active_book = self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score);
         let mut market_room_for = |tx: &Transaction| -> bool {
+            let mut reserve_payout = || {
+                let Some(budget) = market_budget.as_mut() else { return true };
+                let paid = self.palw_current_protocol_active_at(virtual_state.daa_score)
+                    && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                        tx, self.genesis.hash, virtual_utxo_view, active_book,
+                    );
+                budget.admit_authenticated(tx, paid).is_ok()
+            };
             if kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(tx)
                 && let Some(window) = &mut provisional_market
-                && !window.as_mut().is_some_and(|w| w.reserve_template_order(tx, self.genesis.hash))
             {
-                return false;
+                // A deferred payout cannot hold the last provisional slot
+                // needed by the next cancellation or refill candidate.
+                return window.as_mut().is_some_and(|w| {
+                    w.reserve_template_order_if(tx, self.genesis.hash, virtual_state.daa_score, active_book, reserve_payout)
+                });
             }
-            match market_budget.as_mut() {
-                Some(budget) => {
-                    let paid = self.palw_current_protocol_active_at(virtual_state.daa_score) &&
-                        kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, virtual_utxo_view,
-                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
-                    );
-                    budget.admit_authenticated(tx, paid).is_ok()
-                }
-                None => true,
-            }
+            reserve_payout()
         };
         let batch_point = self.palw_v2_template_point(&virtual_state);
         let batch_active = self.palw_lifecycle_kind_fences.batch_court_in_force_at(batch_point.daa_score);
@@ -776,6 +799,20 @@ impl VirtualStateProcessor {
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
             .filter(|_| prepared.checked.is_ok()).map(|(_, state)| &***state);
+        // A reorg may change both the selected consent and the fee UTXO.
+        // A miss defers only this transaction and cannot claim the singleton.
+        let defer_role_payment = |tx: &Transaction| {
+            use kaspa_consensus_core::palw_tb1::common_role::funded;
+            let params = &self.native_redemption_params_v33;
+            use kaspa_consensus_core::palw_tb1::common_role::intent;
+            funded::relevant(tx) && funded::active(params, marker_daa)
+                && !role_parent.is_some_and(|state| {
+                    (!intent::is_control(&tx.payload)
+                        || intent::pending_at(params, state, batch_point.blue_score, marker_daa, &tx.payload))
+                        && funded::permits(params, state, marker_daa, tx,
+                            |point| virtual_utxo_view.get(point)).unwrap_or(false)
+                })
+        };
         let mut marker_deferred_ids = std::collections::HashSet::new();
         let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
@@ -1032,6 +1069,17 @@ impl VirtualStateProcessor {
         let original_packet_permits = |tx: &Transaction| {
             !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx)
         };
+        // The paid packet selector may have replaced the initial batch.
+        // Only now is it safe to calculate the local hold set. Validate
+        // every transaction as usual and reserve no provisional or payout
+        // capacity for an exact repeat. A refill is a new batch.
+        let deferred_limits = |batch: &[Transaction]| {
+            selector_factory.map(|factory| {
+                factory.deferred_exec_limits(virtual_state.ghostdag_data.selected_parent, batch)
+            }).unwrap_or_default()
+        };
+        check_budget(&dropped_attestation_shards)?;
+        let initial_holds = deferred_limits(&txs);
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
@@ -1041,7 +1089,7 @@ impl VirtualStateProcessor {
                 Ok(fee) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
-                        || role_selection.deferred_at(tx, role_parent, unpaid_joint)
+                        || defer_role_payment(tx) || role_selection.deferred_at(tx, role_parent, unpaid_joint)
                         || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                         || (primary && primary_kept && !(paid_primary_kept && paid_primary(tx)))
                         || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
@@ -1049,6 +1097,10 @@ impl VirtualStateProcessor {
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !batch_slot_due(tx) {
                         batch_deferred_ids.insert(tx.id());
+                        tx_selector.reject_selection_for_refill(tx.id());
+                    } else if initial_holds.contains(&tx.id()) {
+                        if let Some(factory) = selector_factory { factory.note_exec_limit_deferred(); }
+                        market_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !market_room_for(tx) {
                         market_deferred += 1;
@@ -1102,6 +1154,7 @@ impl VirtualStateProcessor {
         }
 
         while has_rejections {
+            check_budget(&dropped_attestation_shards)?;
             has_rejections = false;
             let next_batch = tx_selector.select_transactions(); // Note that once next_batch is empty the loop will exit
             let next_batch_results =
@@ -1116,6 +1169,7 @@ impl VirtualStateProcessor {
                     txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
                 });
             }
+            let refill_holds = deferred_limits(&next_batch);
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {
                     Err(e) => {
@@ -1126,13 +1180,17 @@ impl VirtualStateProcessor {
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
-                            || role_selection.deferred_at(&tx, role_parent, unpaid_joint)
+                            || defer_role_payment(&tx) || role_selection.deferred_at(&tx, role_parent, unpaid_joint)
                             || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
                             || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !batch_slot_due(&tx) {
+                            tx_selector.reject_selection_for_refill(tx.id());
+                            has_rejections = true;
+                        } else if refill_holds.contains(&tx.id()) {
+                            if let Some(factory) = selector_factory { factory.note_exec_limit_deferred(); }
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !market_room_for(&tx) {
@@ -1171,6 +1229,7 @@ impl VirtualStateProcessor {
             }
         }
 
+        check_budget(&dropped_attestation_shards)?;
         // Any later producer constraint that removed one member must
         // remove the entire package, keeping fees aligned and the remaining
         // transactions in the pool for a future template. Refill has ended and
@@ -1246,7 +1305,16 @@ impl VirtualStateProcessor {
         // ADR-0109 Decision 1: every lock the virtual set holds is claimed here, unasked — read under
         // the same lock as `virtual_utxo_view`, so `prepare_deposit_claims` below validates each
         // claim against exactly the generation it was read from.
-        let evm_template_data = self.with_indexed_deposit_claims(evm_template_data, virtual_state.daa_score);
+        // EXEC_TX adaptation always discards the EVM payload. Do not load
+        // and sort the bridge index for that local unsigned candidate. A
+        // caller supplying any actual EVM inputs keeps the ordinary path.
+        let evm_template_data = if exec_deadline.is_some()
+            && evm_template_data == kaspa_consensus_core::evm::EvmTemplateData::default()
+        {
+            evm_template_data
+        } else {
+            self.with_indexed_deposit_claims(evm_template_data, virtual_state.daa_score)
+        };
         let empty_evm = evm_template_data.transactions.is_empty() && evm_template_data.system_ops.is_empty();
         if let Some(packet) = original_packet {
             if !packet.complete(&txs) {
@@ -1422,7 +1490,10 @@ impl VirtualStateProcessor {
             });
             Some((tx, inputs))
         });
+        let external_inputs = self.external_template_inputs(&virtual_state, &txs, virtual_utxo_view);
         drop(virtual_read);
+        let external_deferred = self.deferred_external_requests(&virtual_state, &external_inputs);
+        drop(external_inputs);
 
         if let Some((tx, inputs)) = booking_snapshot {
             let pruning = self.template_parent_pruning_guard_v1();
@@ -1438,6 +1509,11 @@ impl VirtualStateProcessor {
             if !valid { defer_packet_rows(&mut txs, &mut calculated_fees, is_booking); }
         }
 
+        if !external_deferred.is_empty() {
+            defer_packet_rows(&mut txs, &mut calculated_fees, |tx| external_deferred.contains(&tx.id()));
+        }
+
+        check_budget(&dropped_attestation_shards)?;
         // Build the template
         self.build_block_template_from_prepared_virtual_state_v1(
             virtual_state,
@@ -1494,11 +1570,15 @@ impl VirtualStateProcessor {
         self.palw_source_bootstrap_template_preflight_v1(&virtual_state, &prepared)?;
         if txs.iter().any(kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order)
             && let Some(mut budget) = self.market_template_window_v1(&virtual_state)
-            && !budget.as_mut().is_some_and(|w| txs.iter().all(|tx| w.reserve_template_order(tx, self.genesis.hash)))
+            && !budget.as_mut().is_some_and(|w| {
+                txs.iter().all(|tx| w.reserve_template_order_at(
+                    tx, self.genesis.hash, virtual_state.daa_score, self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score),
+                ))
+            })
         {
             return Err(RuleError::LocalNativeCapacityUnavailable(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "MOE3 supplied template", "selected suffix unavailable or at capacity",
+                    "MOE3 supplied template", "order terms outside the active listing or selected suffix unavailable or at capacity",
                 )));
         }
         self.build_block_template_from_prepared_virtual_state_v1(

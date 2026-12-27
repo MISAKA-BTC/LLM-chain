@@ -27,6 +27,23 @@ pub(crate) fn inspect(
     let yes = receipt.as_ref().filter(|(_, decision)| {
         decision.yes && decision.proposal.model == model && decision.proposal.artifact_root == row.artifact_root
     });
+    // A genesis FastJob refers to a selected GenesisWorkV1, never to a
+    // synthetic MAD2 vote. Verify it through the native intake rules,
+    // including the fixed catalog, profile, selected binding and meter.
+    let genesis = state.genesis_work(model).map_err(|_| "invalid selected genesis work")?;
+    let genesis_id = genesis.as_ref().map(|g| g.id());
+    let active_genesis = match genesis_id {
+        Some(id) => state.verified_model_work(params, model, id, daa)
+            .map_err(|_| "invalid selected genesis work source")?.is_some(),
+        None => false,
+    };
+    let pause = if let Some(g) = &genesis {
+        state.model_mining_temporarily_paused_at_cut(model, row.artifact_root, g.id(), g.model.descriptor, daa, cut)
+    } else {
+        yes.is_some_and(|(accepted, vote)| state.model_mining_temporarily_paused_at_cut(
+            model, row.artifact_root, *accepted, vote.proposal.descriptor, daa, cut,
+        ))
+    };
     let mut missing = Vec::new();
     if !registration::registered_hex64_active(params, daa) {
         missing.push("REGISTERED_HEX64_INACTIVE");
@@ -43,14 +60,19 @@ pub(crate) fn inspect(
     if !market {
         missing.push("NO_MOE3_MARKET");
     }
-    if yes.is_none() {
+    if genesis.is_some() && !active_genesis {
+        missing.push("NO_EFFECTIVE_GENESIS_WORK");
+    } else if genesis.is_none() && yes.is_none() {
         missing.push("NO_EFFECTIVE_MODEL_YES");
     }
-    // No decision means there is no authenticated descriptor to compare.
     // A supplied file alone must never turn an unverified opening into a match.
-    let matched = yes.zip(disclosure).map(|((_, decision), wire)| {
-        registration::open_registered_hex64(&decision.proposal, state, wire, params, daa).is_some()
-    });
+    let matched = if let Some(g) = &genesis {
+        active_genesis.then_some(g).zip(disclosure).map(|(g, wire)| g.program_disclosure.as_slice() == wire)
+    } else {
+        yes.zip(disclosure).map(|((_, decision), wire)| {
+            registration::open_registered_hex64(&decision.proposal, state, wire, params, daa).is_some()
+        })
+    };
     match (disclosure, matched) {
         (None, _) => missing.push("DISCLOSURE_NOT_SUPPLIED"),
         (_, Some(false)) => missing.push("DISCLOSURE_REJECTED"),
@@ -60,7 +82,9 @@ pub(crate) fn inspect(
         "model":model, "atDaa":daa, "artifactRoot":row.artifact_root, "registeredDaa":row.registered_daa,
         "registeredTir":tir.is_some(), "containerBoundDaa":binding.map(|r|r.bound_daa),
         "activeContainerRegistrant":registrant, "miningAuthorized":mining, "marketExists":market,
-        "effectiveYesBlock":yes.map(|(block,_)|block), "disclosureMatches":matched, "blockers":missing,
+        "effectiveYesBlock":yes.map(|(block,_)|block), "genesisWorkId":genesis_id,
+        "genesisWorkEligible":active_genesis,"temporarilyPaused":pause,
+        "disclosureMatches":matched, "blockers":missing,
         "scope":"Registered HEX64 model inputs at one state. Recheck at preparation and close. No Job, capacity, funding or submission."
     }))
 }

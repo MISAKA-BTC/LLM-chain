@@ -333,6 +333,30 @@ CLIはwork順に正規化してcredit_setを導出する。freezeに `credit_set
 GにはSCHEDULE policyのgenerationを指定する。台帳は受理時に正規枝の予約状態、slot窓終了、
 または失効・無効化の原因を照合する。両コマンドともRPC接続・鍵・署名を要しない。
 
+<a id="schedule-handoff"></a>
+### EXEC_TX予約の自動引渡し
+
+同じ `misaka mining prepare-schedule-reservation` で、REQUEST.json の `freeze` と同じ階層に
+`automatic` を指定すると同期済みノードに接続する。手動の `credits` と `tx_budgets` は省略する。
+`automatic.assignment` は既存の役務割当ID、`automatic.count` は先頭回で使う生成権の件数。
+任意の `automatic.following` は追加する回の `freeze` と `count` を持つオブジェクトの配列。
+同一世代・同一回の重複は拒否する。`--candidate-policy` には発効済みの日程を指定し、
+`--output-dir` は当該Holderの既存の `approved-ASSIGNMENT` とする。手数料計画に当該packetの承認が必要。
+このコマンドが作るものは未署名のファイルであり、稼働中のHolderが受理すれば既存の承認範囲で署名と支出が発生し得る。
+
+CLIは承認済みアンカーの全計画と保持履歴を同時に照合する。予約前に元の委員と鍵、
+計画の `reservation_intent`、生成権、制御枠を除いた利用可能枠を確認する。
+選択先端が変わった読取りは破棄し、次の巡回で取得し直す。再起動時に既存ファイルを置き換えない。
+再編で条件を失った回は元の期限内だけ待機する。ほかの回に同じ生成権を流用しない。
+
+| 出力 | 判定 |
+| --- | --- |
+| `staged` | 当該packetを書き出した。Holderの取込みと署名はこの時点では未確認。 |
+| `handoffWaiting` | 既存ファイルに再確認待ちがある。`recheckingRounds` は対象の世代と回、`waiting` は未準備を含む全待機件数。 |
+| `handoffComplete` / `handoffPartial` / `handoffExpired` | 全件引渡し又は凍結済み、一部期限切れ、全件期限切れを区別する。`staged` は最終巡回の新規引渡し、`recovered` は同巡回の再確認済み、`frozen` は選択台帳で凍結済み。`handedOffOrFrozen` はその合計。 |
+
+実際の署名・費用はHolderのjournalで確認する。凍結後の公開、割当の使用、EXECの配信と市場の正規取込みは別に追跡する。
+
 ### SCHEDULE割当を使うPXE2 producer
 
 役務Bondの通常nodeは、TX候補とSLICE候補について同じnative readerから署名できるroundを読む。

@@ -62,6 +62,24 @@ impl CertifiedCreditIndex {
         self.own.get(&anchor).copied().unwrap_or(Uint512::ZERO)
     }
 
+    /// Selected receipts are a subset. An authenticated observation from
+    /// another branch can contribute to the same execution anchor.
+    pub(crate) fn covers_selected(
+        &self,
+        work: Hash64,
+        receipt: &crate::palw_state_v2::gc2_certification::SelectedCertificationReceipt,
+    ) -> bool {
+        let weight = Uint512::from_le_bytes(receipt.weight_le);
+        self.work.get(&work) == Some(&CreditRecord {
+            work_key: work,
+            attempt: receipt.attempt,
+            anchor: receipt.execution_anchor,
+            certificate_id: receipt.certificate,
+            weight,
+        }) && self.attempts.get(&receipt.attempt) == Some(&work)
+            && self.own(receipt.execution_anchor) >= weight
+    }
+
     /// The root commits to effective credits, their uniqueness indexes, and
     /// per-anchor totals. Undo order is local to the authenticated transition
     /// history and does not appear in the logical credit root.
@@ -163,6 +181,38 @@ mod tests {
 
     fn id(value: u64) -> Hash64 {
         Hash64::from_u64_word(value)
+    }
+
+    #[test]
+    fn selected_coverage_checks_both_uniqueness_maps_and_exact_credit() {
+        use crate::palw_state_v2::gc2_certification::SelectedCertificationReceipt;
+        let (original, subject, certified) = verified_credit_fixture(id(1), 1, id(2), false);
+        let work = subject.work_key;
+        let mut index = CertifiedCreditIndex::default();
+        let undo = index.apply(&certified, &original, &subject).unwrap().unwrap();
+        // The caller has already checked original and selection against the opening.
+        let receipt = SelectedCertificationReceipt {
+            original: subject.original_id,
+            attempt: subject.attempt,
+            selection: id(3),
+            certificate: certified.certificate_id(),
+            execution_anchor: original.execution_anchor,
+            weight_le: undo.record.weight.to_le_bytes(),
+        };
+        assert!(index.covers_selected(work, &receipt));
+        for other in [
+            SelectedCertificationReceipt { attempt: id(111), ..receipt },
+            SelectedCertificationReceipt { certificate: id(112), ..receipt },
+            SelectedCertificationReceipt { execution_anchor: id(113), ..receipt },
+            SelectedCertificationReceipt { weight_le: [0; 64], ..receipt },
+        ] {
+            assert!(!index.covers_selected(work, &other));
+        }
+        index.attempts.remove(&receipt.attempt);
+        assert!(!index.covers_selected(work, &receipt));
+        index.attempts.insert(receipt.attempt, work);
+        index.undo(&undo).unwrap();
+        assert!(!index.covers_selected(work, &receipt));
     }
 
     #[test]

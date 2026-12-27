@@ -1,0 +1,470 @@
+//! Reconcile the last paid coinbase at the same publication as the virtual
+//! UTXO table. Earlier payments can already be spent. The selected tip's
+//! coinbase, however, is first accepted *by virtual*, at virtual's DAA.
+use super::VirtualStateProcessor;
+use crate::pipeline::virtual_processor::utxo_validation::moe3_debits::{self, Debit};
+use smallvec::SmallVec;
+use crate::{
+    consensus::reader_store_io_error,
+    model::stores::{
+        block_transactions::BlockTransactionsStoreReader,
+        headers::HeaderStoreReader,
+        utxo_set::{DbUtxoSetStore, UtxoSetStoreReader},
+        virtual_state::VirtualState,
+    },
+};
+use kaspa_consensus_core::{
+    BlockHash,
+    block::Block,
+    mldsa87_primitives::p2pkh_mldsa87_spk,
+    palw_native_resource_v1::{NativeDecodeErrorV1, reserve_native_requests_v1},
+    palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2},
+    tx::{Transaction, TransactionOutpoint, TransactionOutput, UtxoEntry},
+};
+use kaspa_database::prelude::{CachePolicy, StoreResultExt};
+use std::io;
+
+fn invalid(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+fn unavailable(why: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, why.to_string())
+}
+
+// Check both a newly accepted award and the effects of an older market
+// retry/expiry. A spent intermediate output cancels out of both sides of
+// the diff. Only the final remainder, if any, can survive in the table.
+fn check_debits(
+    genesis: BlockHash, coinbase: &Transaction, view: &VirtualState, debits: &[Debit],
+    mut installed: impl FnMut(&TransactionOutpoint, Option<&UtxoEntry>) -> io::Result<bool>,
+) -> io::Result<()> {
+    let diff = &view.utxo_diff;
+    let mut births = SmallVec::<[u64; 4]>::new();
+    for (i, d) in debits.iter().enumerate() {
+        let input = d.input;
+        let prior = &debits[..i];
+        if prior.iter().any(|old| old.input == input) || diff.add.contains_key(&input) || !installed(&input, None)? {
+            return Err(invalid("MOE3 debit reused an input or left it spendable"));
+        }
+        let entry = if input.transaction_id == coinbase.id() {
+            let out = coinbase.outputs.get(input.index as usize).ok_or_else(|| invalid("MOE3 payout index absent"))?;
+            UtxoEntry::new(out.value, out.script_public_key.clone(), view.daa_score, true)
+        } else if let Some((j, old)) = prior.iter().enumerate().find(|(_, old)| old.change.is_some_and(|(p, _)| p == input)) {
+            if old.reference != d.reference || old.source_daa != d.source_daa || old.change != Some((input, d.input_sompi))
+                || diff.remove.contains_key(&input)
+            {
+                return Err(invalid("MOE3 debit changed its same-acceptance funding source"));
+            }
+            let script = kaspa_consensus_core::palw_state_v2::moe3_award::source_script(genesis, d.reference, true);
+            UtxoEntry::new(d.input_sompi, script, births[j], true)
+        } else {
+            diff.remove.get(&input).ok_or_else(|| invalid("MOE3 prior funding lacks its original debit"))?.clone()
+        };
+        if !d.matches(genesis, &entry) || entry.block_daa_score > view.daa_score {
+            return Err(invalid("MOE3 debit differs from selected funding"));
+        }
+        births.push(entry.block_daa_score);
+        if let Some((point, amount)) = d.change {
+            if point.transaction_id == coinbase.id() || diff.remove.contains_key(&point)
+                || prior.iter().any(|old| old.change.is_some_and(|(p, _)| p == point))
+            {
+                return Err(invalid("MOE3 remainder reuses an existing output"));
+            }
+            if !debits[i + 1..].iter().any(|future| future.input == point) {
+                let expected = UtxoEntry { amount, ..entry };
+                if diff.add.get(&point) != Some(&expected) || !installed(&point, Some(&expected))? {
+                    return Err(invalid("MOE3 final funding remainder differs from its debit"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_acceptance(
+    coinbase: &Transaction, view: &VirtualState, genesis: BlockHash, debits: &[Debit],
+    mut installed: impl FnMut(&TransactionOutpoint, Option<&UtxoEntry>) -> io::Result<bool>,
+) -> io::Result<()> {
+    let id = coinbase.id();
+    if !coinbase.is_coinbase() || !coinbase.inputs.is_empty() || !coinbase.id_is_current()
+        || view.accepted_tx_ids.first() != Some(&id) || view.accepted_tx_ids.iter().skip(1).any(|other| *other == id)
+    {
+        return Err(invalid("selected payout coinbase was not accepted exactly once at the start of virtual"));
+    }
+    let diff = &view.utxo_diff;
+    // This is the sink-to-virtual diff, never the accumulated reorg diff.
+    // Replacing a detached acceptance at another DAA is legitimate.
+    if diff.remove.keys().any(|p| p.transaction_id == id)
+        || diff.add.keys().any(|p| p.transaction_id == id && p.index as usize >= coinbase.outputs.len())
+    {
+        return Err(invalid("virtual payout coinbase has a pre-existing or extra output"));
+    }
+    check_debits(genesis, coinbase, view, debits, &mut installed)?;
+    for (index, output) in coinbase.outputs.iter().enumerate() {
+        let point = TransactionOutpoint::new(id, u32::try_from(index).map_err(|_| invalid("coinbase index overflow"))?);
+        if debits.iter().any(|debit| debit.input == point) { continue; }
+        let entry = diff.add.get(&point).ok_or_else(|| invalid("virtual payout coinbase output missing from acceptance diff"))?;
+        if !entry.is_coinbase || entry.block_daa_score != view.daa_score || entry.amount != output.value
+            || entry.script_public_key != output.script_public_key || !installed(&point, Some(entry))?
+        {
+            return Err(invalid("selected coinbase, virtual acceptance and payout UTXO do not agree"));
+        }
+    }
+    Ok(())
+}
+
+// Only the consumed rows matter. A key can be credited again by the very
+// same transition. Preserve multiplicity even for identical recipients.
+fn matches_drain(entries: &[PalwDeltaEntryV2], outputs: &[TransactionOutput]) -> bool {
+    let mut paid = outputs.iter().rev();
+    let mut next = None;
+    let mut count = 0;
+    for entry in entries.iter().rev() {
+        let PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } = entry else { continue };
+        count += 1;
+        if count > PALW_V2_MAX_PAYOUTS_PER_BLOCK || next.is_some_and(|k| key >= k) {
+            return false;
+        }
+        next = Some(key);
+        let Some(out) = paid.next() else { return false };
+        if out.value != row.amount || out.script_public_key != p2pkh_mldsa87_spk(&row.payload.as_bytes()) {
+            return false;
+        }
+    }
+    true
+}
+
+impl VirtualStateProcessor {
+    /// At the award tip the issued UTXO may already be consumed by the
+    /// virtual service debit. Open the source against the body first, then
+    /// follow the debit chain to the physically installed cash.
+    fn check_award_output(&self, state: &PalwChainStateV2, block: &Block, coinbase: &Transaction) -> io::Result<()> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::moe3_award::TAG,
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.palw_current_protocol_active_at(block.header.daa_score)
+            || !self.palw_common_admission_active_at(block.header.daa_score)
+            || !block.transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
+        {
+            return Ok(());
+        }
+        let reference = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| invalid(e.reason()))?.reference;
+        let receipt = state.moe3_award_receipt(reference.claim).ok_or_else(|| invalid("missing selected MOE3 award"))?;
+        let funding = state.moe3_issued_funding(reference.claim).ok_or_else(|| invalid("missing selected MOE3 funding"))?;
+        let burn = params.moe3_market_burn_active(funding.source_daa);
+        receipt.check_conservation().map_err(invalid)?;
+        if receipt.block != block.hash() || receipt.reservation != reference.reservation || funding.attempt != reference.attempt
+            || funding.expiry_close_slot != burn.then_some((reference.close, reference.slot))
+            || !state.moe3_award_owns_consumption(reference, receipt.work)?
+        {
+            return Err(invalid("MOE3 award differs from its selected payment or original ticket"));
+        }
+        let issued = state.minimal_review_reward_quote(reference.claim, receipt.coinbase)?
+            .map_or(receipt.coinbase, |quote| quote.issued_sompi);
+        let script = state.moe3_source_script(self.genesis.hash, reference, burn);
+        if moe3_debits::award_output(coinbase, &script, issued).map_err(invalid)? != (funding.outpoint, funding.output_value) {
+            return Err(invalid("MOE3 issued funding differs from the actual selected coinbase"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn check_selected_payouts_v1(
+        &self, sink: BlockHash, state: Option<&PalwChainStateV2>, table: &DbUtxoSetStore, view: &VirtualState,
+    ) -> io::Result<()> {
+        if sink == self.genesis.hash || self.palw_state_params_v2.is_none() {
+            return Ok(());
+        }
+        let header = self.headers_store.get_header(sink).map_err(reader_store_io_error)?;
+        let body = self.block_transactions_store.get(sink).map_err(reader_store_io_error)?;
+        let block = Block::from_arcs(header, body);
+        kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, sink).map_err(|error| match error {
+            NativeDecodeErrorV1::Decode(()) => invalid("payout coinbase body differs from selected header"),
+            NativeDecodeErrorV1::Resource(why) => unavailable(why),
+        })?;
+        let coinbase = block.transactions.first().ok_or_else(|| invalid("selected payout coinbase missing"))?;
+        // Batch writers can populate the hot cache before the durable write.
+        // This reader shares the locked table's DB and prefix only.
+        let installed = table.clone_with_new_cache(CachePolicy::Empty);
+        let imported;
+        let selected: &PalwChainStateV2 = if let Some(state) = state { state } else {
+            let params = self.palw_state_params_v2.as_ref().ok_or_else(|| unavailable("native state inactive"))?;
+            let store = self.palw_state_v2_store.try_read().ok_or_else(|| unavailable("payout state is changing"))?;
+            let (point, owner) = store.load_tip_cached(params).map_err(reader_store_io_error)?
+                .ok_or_else(|| unavailable("import lacks the matching payment state"))?;
+            if point != sink { return Err(invalid("import payout point differs from selected sink")); }
+            imported = owner;
+            &*imported
+        };
+        if selected.last_point().map(|p| (p.block, p.daa_score)) != Some((sink, block.header.daa_score)) {
+            return Err(invalid("restored payment state differs from the selected header"));
+        }
+        self.check_external_settlement_v1(selected, &installed, Some(view))?;
+        self.check_award_output(selected, &block, coinbase)?;
+        let service = selected.moe3_due_service_debit().map_err(invalid)?;
+        if service.is_some_and(|d| d.outpoint.transaction_id != coinbase.id()) {
+            return Err(invalid("MOE3 service debit is not from the selected award coinbase"));
+        }
+        let reserves = selected.moe3_due_reserve_debits().map_err(invalid)?;
+        let burn = selected.moe3_due_market_burn(view.daa_score).map_err(invalid)?;
+        let debits = moe3_debits::ordered(service, &reserves, burn, view.daa_score).map_err(invalid)?
+            .collect::<SmallVec<[Debit; 4]>>();
+        if debits.iter().any(|row| !self.native_redemption_params_v33.moe3_market_burn_active(row.source_daa)) {
+            return Err(invalid("MOE3 debit predates its original issuance boundary"));
+        }
+        check_acceptance(coinbase, view, self.genesis.hash, &debits, |point, expected| {
+            Ok(UtxoSetStoreReader::get(&installed, point).optional().map_err(reader_store_io_error)?.as_deref() == expected)
+        })?;
+
+        // A pruning checkpoint imports state, not a synthetic payment journal.
+        // Its coinbase acceptance above is still mandatory. For retained tips
+        // also open the ordered drain against the actual, authenticated body.
+        let Some(state) = state else { return Ok(()) };
+        self.check_payout_drain_v1(state, &block, coinbase)
+    }
+
+    /// The served point has no synthetic virtual child. Check the award,
+    /// issuance and payout *instructions* against that point's own body.
+    /// A payment already spent later cannot be checked against today's UTXOs.
+    pub(in crate::pipeline::virtual_processor) fn check_served_payouts_v1(
+        &self, point: BlockHash, state: &PalwChainStateV2,
+    ) -> io::Result<()> {
+        if point == self.genesis.hash {
+            return Ok(());
+        }
+        let block = self.restored_body_v1(point)?;
+        if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score))
+            != Some((point, block.header.daa_score, block.header.blue_score))
+        {
+            return Err(invalid("served payout does not match the selected point"));
+        }
+        let coinbase = block.transactions.first().ok_or_else(|| invalid("served payout coinbase missing"))?;
+        self.check_award_output(state, &block, coinbase)?;
+        if state.moe3_due_service_debit().map_err(invalid)?.is_some_and(|d| d.outpoint.transaction_id != coinbase.id()) {
+            return Err(invalid("served service debit differs from its award coinbase"));
+        }
+        self.check_payout_drain_v1(state, &block, coinbase)
+    }
+
+    fn check_payout_drain_v1(&self, state: &PalwChainStateV2, block: &Block, coinbase: &Transaction) -> io::Result<()> {
+        let sink = block.hash();
+        let store = self.palw_state_v2_store.try_read().ok_or_else(|| unavailable("payout journal is changing"))?;
+        let Some((root, delta)) = store.delta_of_retained_v1(sink).optional().map_err(reader_store_io_error)? else {
+            return if store.pruning_snapshot_key().map_err(reader_store_io_error)? == Some((sink, state.state_root())) {
+                Ok(())
+            } else {
+                Err(unavailable("selected payout journal and matching pruning snapshot are absent"))
+            };
+        };
+        drop(store);
+        if root != state.state_root() || state.last_point() != Some(&delta.point) || delta.point.block != sink {
+            return Err(invalid("payout journal belongs to another selected native state"));
+        }
+        if !delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
+            return Ok(());
+        }
+        let _script = reserve_native_requests_v1(2 * 69).map_err(unavailable)?;
+        if matches_drain(&delta.entries, &coinbase.outputs) {
+            return Ok(());
+        }
+        // The only output after the ordered native run can be the includer's
+        // bounty, paid to this miner. Full pricing is checked at acceptance.
+        if self.fee_split_at(block.header.daa_score).is_some()
+            && let Some((last, rest)) = coinbase.outputs.split_last()
+            && last.value > 0
+        {
+            let _payload = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&coinbase.payload)
+                .map_err(|error| match error {
+                    NativeDecodeErrorV1::Resource(why) => unavailable(why),
+                    NativeDecodeErrorV1::Decode(_) => invalid("payout coinbase payload malformed"),
+                })?;
+            let data = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload)
+                .map_err(|_| invalid("payout coinbase miner missing"))?;
+            if last.script_public_key == data.miner_data.script_public_key && matches_drain(&delta.entries, rest) {
+                return Ok(());
+            }
+        }
+        Err(invalid("selected payout queue drain differs from the accepted coinbase"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        constants::TX_VERSION, palw_state_v2::PalwPayoutV2, subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
+    };
+
+    fn output(owner: u64, value: u64) -> TransactionOutput {
+        TransactionOutput::new(value, p2pkh_mldsa87_spk(&BlockHash::from_u64_word(owner).as_bytes()))
+    }
+
+    fn paid() -> Transaction {
+        Transaction::new(TX_VERSION, vec![], vec![output(7, 23), output(7, 23)], 0, SUBNETWORK_ID_COINBASE, 0, vec![1])
+    }
+
+    fn accept(tx: &Transaction, daa_score: u64) -> VirtualState {
+        let mut view = VirtualState { daa_score, accepted_tx_ids: vec![tx.id()], ..Default::default() };
+        view.utxo_diff.add_transaction(&ValidatedTransaction::new_coinbase(tx), daa_score).unwrap();
+        view
+    }
+
+    #[test]
+    fn payout_restore_uses_ordered_drain_not_later_credit_or_one_identical_output() {
+        let row = PalwPayoutV2 { payload: BlockHash::from_u64_word(7), amount: 23 };
+        let key = BlockHash::from_u64_word(1);
+        let mut entries = vec![
+            PalwDeltaEntryV2::Payout { key, old: Some(row), new: None },
+            PalwDeltaEntryV2::Payout { key: BlockHash::from_u64_word(2), old: Some(row), new: None },
+            PalwDeltaEntryV2::Payout { key, old: None, new: Some(PalwPayoutV2 { amount: 97, ..row }) },
+        ];
+        let tx = paid();
+        assert!(matches_drain(&entries, &tx.outputs));
+        assert!(!matches_drain(&entries, &tx.outputs[1..]));
+        assert!(!matches_drain(&entries, &[output(7, 23), output(7, 97)]));
+        assert!(!matches_drain(&entries, &[output(8, 23), output(7, 23)]));
+        entries.swap(0, 1);
+        assert!(!matches_drain(&entries, &tx.outputs));
+    }
+
+    #[test]
+    fn payout_restore_reaccepts_at_new_child_daa_only_after_undo() {
+        let tx = paid();
+        let old = accept(&tx, 28);
+        let new = accept(&tx, 34);
+        let old_table = &old.utxo_diff.add;
+        check_acceptance(&tx, &old, BlockHash::default(), &[], |p, e| Ok(old_table.get(p) == e)).unwrap();
+        assert!(check_acceptance(&tx, &new, BlockHash::default(), &[], |p, e| Ok(old_table.get(p) == e)).is_err());
+        let undo = old.utxo_diff.with_diff(&old.utxo_diff.as_reversed()).unwrap();
+        assert!(undo.add.is_empty() && undo.remove.is_empty());
+        let restored = undo.with_diff(&new.utxo_diff).unwrap();
+        check_acceptance(&tx, &new, BlockHash::default(), &[], |p, e| Ok(restored.add.get(p) == e)).unwrap();
+        let mut duplicate = new.clone();
+        duplicate.accepted_tx_ids.push(tx.id());
+        assert!(check_acceptance(&tx, &duplicate, BlockHash::default(), &[], |_, _| Ok(true)).is_err());
+        let mut overwritten = new;
+        overwritten.utxo_diff.remove = old_table.clone();
+        assert!(check_acceptance(&tx, &overwritten, BlockHash::default(), &[], |_, _| Ok(true)).is_err());
+    }
+
+    #[test]
+    fn payout_restore_rejects_incomplete_install_and_joint_diff_table_corruption() {
+        let tx = paid();
+        let view = accept(&tx, 31);
+        let point = TransactionOutpoint::new(tx.id(), 1);
+        assert!(check_acceptance(&tx, &view, BlockHash::default(), &[], |p, _| Ok(*p != point)).is_err());
+        let reason = check_acceptance(&tx, &view, BlockHash::default(), &[], |_, _| Err(unavailable("read failed"))).unwrap_err();
+        assert_eq!(reason.kind(), io::ErrorKind::WouldBlock);
+        for field in 0..4 {
+            let mut bad = view.clone();
+            let entry = bad.utxo_diff.add.get_mut(&point).unwrap();
+            match field {
+                0 => entry.block_daa_score -= 1,
+                1 => entry.is_coinbase = false,
+                2 => entry.amount += 1,
+                _ => entry.script_public_key = output(8, 23).script_public_key,
+            }
+            assert!(check_acceptance(&tx, &bad, BlockHash::default(), &[], |_, _| Ok(true)).is_err());
+        }
+        let mut stale = tx.clone();
+        stale.outputs[0].value += 1;
+        assert!(check_acceptance(&stale, &view, BlockHash::default(), &[], |_, _| Ok(true)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod issuance_tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        constants::TX_VERSION, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        palw_state_v2::moe3_award::{market_expiry::{MarketBurn, ReserveDebit, ServiceDebit}, source_script},
+        subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
+    };
+
+    fn reference() -> Moe2AwardReference {
+        let h = BlockHash::from_u64_word;
+        Moe2AwardReference { claim: h(1), close: h(2), slot: 1, attempt: [3; 32], reservation: h(4) }
+    }
+
+    fn payment(value: u64) -> Transaction {
+        let script = source_script(BlockHash::default(), reference(), true);
+        Transaction::new(TX_VERSION, vec![], vec![TransactionOutput::new(value, script)], 0, SUBNETWORK_ID_COINBASE, 0, vec![1])
+    }
+
+    #[test]
+    fn mdc24_coinbase_opens_actual_issuance_without_reissuing_fees_or_unused_panel() {
+        let tx = payment(99);
+        let script = tx.outputs[0].script_public_key.clone();
+        let point = TransactionOutpoint::new(tx.id(), 0);
+        // Nominal 100, unissued 5, fees 4. Native funding stores the gross output.
+        assert_eq!(moe3_debits::award_output(&tx, &script, 95), Ok((point, 99)));
+        assert!(moe3_debits::award_output(&tx, &script, 100).is_err());
+        let mut ambiguous = tx.clone();
+        ambiguous.outputs.push(tx.outputs[0].clone());
+        ambiguous.finalize();
+        assert!(moe3_debits::award_output(&ambiguous, &script, 95).is_err());
+    }
+
+    #[test]
+    fn mdc24_restored_award_spends_service_then_market_once_in_same_acceptance() {
+        let tx = payment(110);
+        let point = TransactionOutpoint::new(tx.id(), 0);
+        let service = ServiceDebit { reference: reference(), outpoint: point, source_daa: 29, input_sompi: 110, service_sompi: 10 };
+        let (middle, input_sompi) = service.market_input().unwrap();
+        let reserve = ReserveDebit { reference: reference(), source_daa: 29, outpoint: middle, input_sompi, reserve_sompi: 90 };
+        let (last, fee) = reserve.remainder_output().unwrap();
+        assert_eq!(fee, 10);
+        let debits = moe3_debits::ordered(Some(service), &[reserve], None, 31).unwrap().collect::<Vec<_>>();
+        let mut view = VirtualState { daa_score: 31, accepted_tx_ids: vec![tx.id()], ..Default::default() };
+        view.utxo_diff.add_transaction(&ValidatedTransaction::new_coinbase(&tx), 31).unwrap();
+        for debit in &debits {
+            let input = view.utxo_diff.add[&debit.input].clone();
+            view.utxo_diff.remove_utxo(&debit.input, &input).unwrap();
+            let (key, amount) = debit.change.unwrap();
+            view.utxo_diff.add_utxo(key, UtxoEntry { amount, ..input }).unwrap();
+        }
+        assert!(view.utxo_diff.remove.is_empty());
+        assert_eq!(view.utxo_diff.add.len(), 1);
+        let mut table = view.utxo_diff.add.clone();
+        let check = |db: &kaspa_consensus_core::utxo::utxo_collection::UtxoCollection, rows: &[Debit]| {
+            check_acceptance(&tx, &view, BlockHash::default(), rows, |p, entry| Ok(db.get(p) == entry))
+        };
+        check(&table, &debits).unwrap();
+        assert!(check(&table, &debits[..1]).is_err());
+        assert!(check(&table, &[debits[0], debits[0], debits[1]]).is_err());
+        for id in [middle, point] {
+            table.insert(id, table[&last].clone());
+            assert!(check(&table, &debits).is_err());
+            table.remove(&id);
+        }
+        table.get_mut(&last).unwrap().block_daa_score -= 1;
+        assert!(check(&table, &debits).is_err());
+        let undo = view.utxo_diff.with_diff(&view.utxo_diff.as_reversed()).unwrap();
+        assert!(undo.add.is_empty() && undo.remove.is_empty());
+    }
+
+    #[test]
+    fn mdc24_restored_previous_expiry_keeps_birth_daa_and_original_deadline() {
+        let tx = payment(15);
+        let old = payment(97);
+        let prior = TransactionOutpoint::new(old.id(), 0);
+        let burn = MarketBurn {
+            claim: reference().claim, reference: reference(), source_daa: 19, outpoint: prior,
+            input_sompi: 97, burned_sompi: 90, deadline: 30,
+        };
+        assert!(moe3_debits::ordered(None, &[], Some(burn), 30).is_err());
+        let debits = moe3_debits::ordered(None, &[], Some(burn), 31).unwrap().collect::<Vec<_>>();
+        let mut view = VirtualState { daa_score: 31, accepted_tx_ids: vec![tx.id()], ..Default::default() };
+        view.utxo_diff.add_transaction(&ValidatedTransaction::new_coinbase(&tx), 31).unwrap();
+        let entry = UtxoEntry::new(97, old.outputs[0].script_public_key.clone(), 21, true);
+        view.utxo_diff.remove_utxo(&prior, &entry).unwrap();
+        let (point, amount) = burn.remainder_output().unwrap();
+        view.utxo_diff.add_utxo(point, UtxoEntry { amount, ..entry }).unwrap();
+        let check = |v: &VirtualState| check_acceptance(&tx, v, BlockHash::default(), &debits, |p, e| Ok(v.utxo_diff.add.get(p) == e));
+        check(&view).unwrap();
+        view.utxo_diff.add.get_mut(&point).unwrap().block_daa_score = 31;
+        assert!(check(&view).is_err());
+    }
+}

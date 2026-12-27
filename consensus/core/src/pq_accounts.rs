@@ -230,6 +230,32 @@ pub(crate) fn check_adoption(
     Ok(())
 }
 
+/// Only one of the two rows changes at a time. The unchanged counterpart
+/// therefore authenticates the same forward edge on both replay and undo.
+pub(crate) fn check_registry_delta(
+    registry: &PalwKernelRouteStateV1,
+    table: u8,
+    key: &[u8],
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+) -> Result<()> {
+    if table != TABLE {
+        return Ok(());
+    }
+    let network = Hash64::from_bytes(registry.header.policy.network_domain);
+    check_delta(network, table, key, old, new)?;
+    if key.starts_with(falcon::PREFIX) {
+        // Replaying a key installation must target the CURRENT normal
+        // generation. A stale row may be retained but never newly installed.
+        falcon::check_installation(registry, network, key, new.ok_or_else(|| invalid("missing Falcon key"))?)?;
+    } else if let Some(address) = key.strip_prefix(PREFIX) {
+        let address = address.try_into().map_err(|_| invalid("invalid PQ account slot"))?;
+        let prior = old.map(|raw| decode(network, key, raw)).transpose()?;
+        registry.checked_falcon_row(address, prior)?;
+    }
+    Ok(())
+}
+
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
     if table == TABLE && key.starts_with(falcon::PREFIX) {
@@ -383,10 +409,25 @@ impl PalwKernelRouteStateV1 {
         self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
     }
 
+    /// A fresh Mainnet card cannot inherit enrollments or a T12 migration.
+    /// Other subsystems share the table, so look only at the account prefix.
+    pub(crate) fn check_initial_mainnet_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+        if self.pq_t12_receipt()?.is_some()
+            || (daa < profile.activation_daa && self.aux.range((TABLE, PREFIX.to_vec())..).next()
+                .is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(PREFIX)))
+        {
+            return Err(invalid("unexpected prior PQ authority on fresh Mainnet"));
+        }
+        self.check_first_falcon_registry(profile, daa)
+    }
+
     /// Additional profile checks for an authenticated first-launch Falcon
     /// snapshot. Historical serializers do not know the accepted schedule.
     pub(crate) fn check_first_falcon_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
         let schedule = profile.falcon.ok_or_else(|| invalid("missing first Falcon schedule"))?;
+        if !schedule.valid(profile.activation_daa) {
+            return Err(invalid("invalid first Falcon schedule"));
+        }
         self.check_falcon_rows(Some((daa, schedule)))?;
         if daa >= profile.activation_daa {
             self.check_t12_occupancy(profile.legacy_reserved, profile.contracts)?;
@@ -405,6 +446,9 @@ impl PalwKernelRouteStateV1 {
                 || record.roster_generation != authority.generation
                 || record.signed_parent == Hash64::default()
                 || record.boundary <= profile.activation_daa
+                // A freeze no later than the first permitted registration
+                // leaves no possible installation window, even for stale keys.
+                || (record.boundary <= schedule.register_from && self.has_falcon_rows())
                 || authority.message(record.boundary) != Some(record.decision)
             {
                 return Err(invalid("restored freeze differs from the recovery profile"));
@@ -462,7 +506,7 @@ impl PalwKernelRouteStateV1 {
             let next = prior
                 .recover(network, keys, authorization, new_keys, possession)
                 .ok_or_else(|| invalid("invalid PQ recovery authorization or possession"))?;
-            return Self::replace_pq_policy(address, prior, next);
+            return self.replace_pq_policy(address, prior, next);
         }
         if !normal_active {
             return Err(invalid("normal PQ enrollment and rotation are frozen"));
@@ -496,6 +540,7 @@ impl PalwKernelRouteStateV1 {
             || self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
             return Err(invalid("PQ internal address already occupied or reserved"));
         }
+        self.checked_falcon_row(address, None)?;
         let policy = AccountPolicy::enroll(network, owner, None, keys, signatures, require_both)
             .ok_or_else(|| invalid("invalid PQ enrollment"))?;
         Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(encode(policy)?) })
@@ -516,10 +561,12 @@ impl PalwKernelRouteStateV1 {
         let next = previous
             .rotate(network, old_keys, authorization, new_keys, possession, require_both)
             .ok_or_else(|| invalid("invalid PQ key rotation"))?;
-        Self::replace_pq_policy(address, previous, next)
+        self.replace_pq_policy(address, previous, next)
     }
 
-    fn replace_pq_policy(address: [u8; 20], previous: AccountPolicy, next: AccountPolicy) -> Result<PalwDeltaEntryV2> {
+    fn replace_pq_policy(&self, address: [u8; 20], previous: AccountPolicy, next: AccountPolicy) -> Result<PalwDeltaEntryV2> {
+        // Advancing the policy must not bring a future registration to life.
+        self.checked_falcon_row(address, Some(previous))?;
         Ok(PalwDeltaEntryV2::KernelRouteRow {
             table: TABLE,
             key: key(address),
@@ -664,6 +711,14 @@ mod tests {
         record.boundary += 1;
         restored.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());
         assert!(restored.check_first_falcon_registry(&profile, 21).is_err());
+        // A valid certificate that closes registration before the first
+        // admissible installation cannot coexist even with a retired key.
+        record.boundary = schedule.register_from;
+        record.decision = authority.message(record.boundary).unwrap();
+        restored.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());
+        assert!(restored.check_first_falcon_registry(&profile, 21).is_err());
+        restored.aux.remove(&(TABLE, [falcon::PREFIX, address.as_slice()].concat()));
+        restored.check_first_falcon_registry(&profile, 21).unwrap();
     }
 
     #[test]

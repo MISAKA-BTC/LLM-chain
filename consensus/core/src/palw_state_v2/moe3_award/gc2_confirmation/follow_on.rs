@@ -1,0 +1,211 @@
+//! Local purchasing estimate for a finite follow-on series. Only the native
+//! selected-history witness can verify ancestry, release custody or pay out.
+use super::{Hash64, PalwChainStateV2, Uint512, invalid, io};
+use crate::palw_state_v2::{court6h::CourtTerminalKindV1, qf1_terminal_court::deferred_award_contract};
+use std::collections::BTreeSet;
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowOnEstimate {
+    retained_gap: Gap,
+    projected_gap: Gap,
+    projected_jobs: usize,
+}
+
+impl FollowOnEstimate {
+    /// A positive estimate may only withhold a fresh signature.
+    pub fn wait_for_work(&self) -> bool {
+        self.projected_gap.depth == 0 && self.projected_gap.work_le_hex == Hash64::default()
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Gap {
+    depth: u32,
+    work_le_hex: Hash64,
+}
+
+struct Projection {
+    own: Hash64,
+    capacity: usize,
+    required_depth: u32,
+    required_work: Uint512,
+    works: BTreeSet<Hash64>,
+    attempts: BTreeSet<Hash64>,
+    rows: Vec<(Uint512, Hash64)>,
+}
+
+impl Projection {
+    fn add(&mut self, work: Hash64, attempt: Hash64, anchor: Hash64, weight: Uint512) -> io::Result<()> {
+        if work == self.own || weight == Uint512::ZERO || self.works.contains(&work) || self.attempts.contains(&attempt) {
+            return Err(invalid("invalid or repeated follow-on Work/Attempt"));
+        }
+        self.works.insert(work);
+        self.attempts.insert(attempt);
+        self.rows.push((weight, anchor));
+        Ok(())
+    }
+
+    // Count a shared anchor only once for depth. Respect the original witness
+    // capacity even when more authorized jobs exist than can fit in one proof.
+    fn gap(&mut self) -> Gap {
+        self.rows.sort_unstable_by(|a, b| b.cmp(a));
+        let mut remaining = self.required_work;
+        let mut slots = self.capacity;
+        let mut anchors = BTreeSet::new();
+        let mut chosen = BTreeSet::new();
+        for distinct in [true, false] {
+            for (index, &(weight, anchor)) in self.rows.iter().enumerate() {
+                if slots == 0 || (distinct && anchors.len() == self.required_depth as usize) {
+                    break;
+                }
+                if chosen.contains(&index) || (distinct && anchors.contains(&anchor)) {
+                    continue;
+                }
+                chosen.insert(index);
+                anchors.insert(anchor);
+                slots -= 1;
+                remaining = if remaining > weight { remaining - weight } else { Uint512::ZERO };
+            }
+        }
+        Gap {
+            depth: self.required_depth.saturating_sub(anchors.len().min(self.required_depth as usize) as u32),
+            work_le_hex: Hash64::from_bytes(remaining.to_le_bytes()),
+        }
+    }
+}
+
+impl PalwChainStateV2 {
+    /// Read only the last completed native sweep and the caller's finite,
+    /// selected, still-booked Originals. No count is a maturity receipt.
+    pub fn moe3_follow_on_estimate(&self, claim: Hash64, pending: &[Hash64]) -> io::Result<Option<FollowOnEstimate>> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(source) = self.gc2_original_source(claim)? else { return Ok(None) };
+        let Some(manifest) = self.gc2_protocol_manifest()? else { return Ok(None) };
+        let Some(point) = self.last_point() else { return Ok(None) };
+        let Some(award) = self.moe3_award_receipt(claim) else { return Ok(None) };
+        let Some(custody) = self.moe3_deferred_custody_view(claim).map_err(|_| invalid("invalid follow-on custody"))? else {
+            return Ok(None);
+        };
+        if custody.phase != super::super::DeferredCustodyPhase::Locked || custody.maturity.is_some() {
+            return Ok(None);
+        }
+        let Some(terms) = deferred_award_contract(route, claim) else { return Ok(None) };
+        source.check_manifest(&manifest)?;
+        let profile = source.work.protocol_profile;
+        if !crate::palw_gc2::registration::funds_court_fault(source.version)
+            || self.gc2_consensus_fault_receipt(profile)?.is_some()
+            || !self.qf1_v5_release_court_ready(claim, point.daa_score).map_err(invalid)?
+            || self.gc2_selected_certification_receipt(source.subject.work_key)?.is_none()
+        {
+            return Ok(None);
+        }
+        let Some((search, capacity)) =
+            super::super::gc2_discovery::selected_search(route, claim, award.block, profile, terms.economic_depth, manifest.maturity)
+                .map_err(invalid)?
+        else {
+            return Ok(None);
+        };
+        if search.has_more() || capacity < manifest.confirmation_depth as usize {
+            return Ok(None);
+        }
+        let mut projection = Projection {
+            own: source.subject.work_key,
+            capacity,
+            required_depth: manifest.confirmation_depth,
+            required_work: Uint512::from_le_bytes(manifest.confirmation_work_le),
+            works: BTreeSet::new(),
+            attempts: BTreeSet::new(),
+            rows: Vec::new(),
+        };
+        for &work in search.keys() {
+            let Some(cert) = self.gc2_selected_certification_receipt(work)? else { return Ok(None) };
+            if !self.fast_final_confirmation_allowed(cert.original)? {
+                return Ok(None);
+            }
+            let Some(original) = self.gc2_original_source(cert.original)? else { return Ok(None) };
+            original.check_manifest(&manifest)?;
+            if original.subject.work_key != work
+                || original.subject.attempt != cert.attempt
+                || original.work.execution_anchor != cert.execution_anchor
+            {
+                return Err(invalid("retained follow-on confirmation changed Original"));
+            }
+            projection.add(work, cert.attempt, cert.execution_anchor, Uint512::from_le_bytes(cert.weight_le))?;
+        }
+        let retained_gap = projection.gap();
+        let retained = projection.rows.len();
+        for &prior in pending {
+            if self.moe3_follow_on_resolved(prior)? {
+                continue;
+            }
+            let Some(job) = self.gc2_original_source(prior)? else { continue };
+            job.check_manifest(&manifest)?;
+            if self.qf1_original_receipt(prior) != Some((job.original_block, job.deadline))
+                || self.winner_work_material_bytes(job.reservation).unwrap_or_default() == 0
+                || self.fast_final_court_terminal(prior)?.is_some_and(|r| r.kind == CourtTerminalKindV1::ClosedRefuted)
+                || (point.daa_score >= job.deadline && self.minimal_native_final_receipt(prior)?.is_none())
+            {
+                continue;
+            }
+            let weight = crate::palw_gc2::work_weight(&job.work.ticket_target, &job.subject.ticket)
+                .map_err(|_| invalid("ineligible follow-on Ticket"))?;
+            projection.add(job.subject.work_key, job.subject.attempt, job.work.execution_anchor, weight)?;
+        }
+        Ok(Some(FollowOnEstimate { retained_gap, projected_jobs: projection.rows.len() - retained, projected_gap: projection.gap() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(id: u64) -> Hash64 {
+        Hash64::from_u64_word(id)
+    }
+
+    fn projection() -> Projection {
+        Projection {
+            own: h(1),
+            capacity: 2,
+            required_depth: 2,
+            required_work: Uint512::from(10u64),
+            works: BTreeSet::new(),
+            attempts: BTreeSet::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_independent_anchors_and_sufficient_weight_defer_fresh_purchases() {
+        let mut p = projection();
+        p.add(h(2), h(12), h(42), Uint512::from(6u64)).unwrap();
+        let retained_gap = p.gap();
+        assert_eq!(retained_gap.depth, 1);
+        assert_eq!(retained_gap.work_le_hex, Hash64::from_bytes(Uint512::from(4u64).to_le_bytes()));
+        p.add(h(3), h(13), h(42), Uint512::from(5u64)).unwrap();
+        assert_eq!(p.gap().depth, 1);
+        p.add(h(4), h(14), h(43), Uint512::from(3u64)).unwrap();
+        // Capacity is two. The same-anchor spare cannot be added as a third.
+        assert_eq!(p.gap().depth, 0);
+        assert_eq!(p.gap().work_le_hex, Hash64::from_bytes(Uint512::from(1u64).to_le_bytes()));
+        p.add(h(5), h(15), h(44), Uint512::from(4u64)).unwrap();
+        let estimate = FollowOnEstimate { retained_gap, projected_gap: p.gap(), projected_jobs: 3 };
+        assert!(estimate.wait_for_work());
+        assert_eq!(estimate.retained_gap.depth, 1);
+    }
+
+    #[test]
+    fn same_attempt_own_and_empty_work_cannot_cover_shortfall() {
+        let mut p = projection();
+        let weight = Uint512::from(12u64);
+        p.add(h(2), h(12), h(42), weight).unwrap();
+        for (work, attempt, w) in [(2, 13, weight), (3, 12, weight), (1, 14, weight), (4, 15, Uint512::ZERO)] {
+            assert!(p.add(h(work), h(attempt), h(43), w).is_err());
+        }
+        let estimate = FollowOnEstimate { retained_gap: p.gap(), projected_gap: p.gap(), projected_jobs: 0 };
+        assert!(!estimate.wait_for_work());
+        assert_eq!(estimate.projected_gap.depth, 1);
+    }
+}

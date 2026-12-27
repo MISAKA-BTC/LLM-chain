@@ -1,5 +1,6 @@
 //! Isolated MXLOCK01. Authentication is sealed at the UTXO boundary. The
 //! receiver cannot release an output or replenish consensus capacity.
+use super::{external_settlement::selected, restore_scratch::Scratch};
 use super::qf1_terminal_court::TABLE;
 use super::*;
 use crate::market_external_v1::{LockPolicy, LockRow, Request};
@@ -100,6 +101,50 @@ fn valid_row(id: Hash64, policy: &LockPolicy, row: &LockRow) -> bool {
         && ![row.source_tx, row.intent_tx, row.block].contains(&Hash64::default())
 }
 
+// V1 retained a source transaction and a commitment to the full outpoint.
+// For known lock transactions only owner change at index 1 can be reused.
+// Do not invent an index or require archived bodies for unrelated sources.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Link {
+    Intent,
+    Input(Hash64),
+}
+
+struct LockUses(Scratch<(Hash64, Link, Hash64, u64)>);
+
+impl LockUses {
+    fn new(count: usize) -> io::Result<Self> {
+        Ok(Self(Scratch::new(count.checked_mul(2).ok_or(InvalidData)?)?))
+    }
+
+    fn record(&mut self, row: &LockRow) -> io::Result<()> {
+        self.0.push((row.intent_tx, Link::Intent, row.request.owner, row.daa))?;
+        self.0.push((row.source_tx, Link::Input(row.request.source), row.request.owner, row.daa))
+    }
+
+    fn validate(&mut self) -> io::Result<()> {
+        let mut last = None;
+        for (tx, role, owner, daa) in self.0.sorted() {
+            match role {
+                Link::Intent => {
+                    if last.is_some_and(|(id, _, _)| id == *tx) { return Err(InvalidData.into()); }
+                    last = Some((*tx, *owner, *daa));
+                }
+                Link::Input(source) => {
+                    if let Some((id, previous, at)) = last
+                        && id == *tx
+                        && (previous != *owner || at >= *daa
+                            || *source != Request::source_id(&crate::tx::TransactionOutpoint::new(id, 1)))
+                    {
+                        return Err(InvalidData.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn fold(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
@@ -139,15 +184,51 @@ pub(super) fn fold(
     builder.write_kernel_row_encoded_v1(TABLE, TOTAL, Some(&(policy, n, sum)))
 }
 
+impl PalwChainStateV2 {
+    /// Cold-start / import only. Read the retained rows in primary-key order.
+    /// The caller discards all observations if any row or the final totals fail.
+    pub fn visit_external_locks_v1(&self, mut visit: impl FnMut(&LockPolicy, &LockRow) -> io::Result<()>) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        walk(route, |policy, row| {
+            at_tip(self.last_point(), row)?;
+            visit(policy, row)
+        })
+    }
+}
+
+fn at_tip(tip: Option<&PalwBlockContextV2>, row: &LockRow) -> io::Result<()> {
+    selected(tip, row.block, row.daa)?;
+    Ok(())
+}
+
+pub(crate) fn check_selected_snapshot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    tip: Option<&PalwBlockContextV2>,
+) -> io::Result<()> {
+    walk(route, |_, row| at_tip(tip, row))
+}
+
 pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<()> {
+    walk(route, |_, _| Ok(()))
+}
+
+fn walk(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    mut visit: impl FnMut(&LockPolicy, &LockRow) -> io::Result<()>,
+) -> io::Result<()> {
     let mut rows = route.aux.range((TABLE, ROOT.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(ROOT)).peekable();
     if rows.peek().is_none() {
         return Ok(());
     }
     let (policy, n, sum): Totals = borsh::from_slice(route.aux.get(&(TABLE, TOTAL.to_vec())).ok_or(InvalidData)?)?;
-    if !policy.valid() || n == 0 || n > policy.max_pending {
+    if !policy.valid() || policy.network.as_bytes() != route.header.policy.network_domain || n == 0 || n > policy.max_pending {
         return Err(InvalidData.into());
     }
+    if u64::from(n) * 3 + 1 > route.aux.len() as u64 { return Err(InvalidData.into()); }
+    if rows.clone().filter(|((_, k), _)| k.starts_with(ROW)).take(n as usize).count() != n as usize {
+        return Err(InvalidData.into());
+    }
+    let mut intents = LockUses::new(n as usize)?;
     let mut count = 0u64;
     let mut found = 0u64;
     let mut held = 0u128;
@@ -169,16 +250,18 @@ pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRout
                 return Err(InvalidData.into());
             }
         }
+        intents.record(&row)?;
+        visit(&policy, &row)?;
         found += 1;
         held = held.checked_add(row.request.amount).ok_or(InvalidData)?;
     }
-    if count != 1 + 3 * found || found != u64::from(n) || sum != held {
+    if count != 1 + 3 * found || found != u64::from(n) || sum != held || intents.validate().is_err() {
         return Err(InvalidData.into());
     }
     Ok(())
 }
 
-pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+pub(super) fn check_delta(delta: &PalwStateDeltaV2, network: Option<Hash64>) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch("isolated market lock replay");
     let mut changes = std::collections::BTreeMap::new();
     let mut prior = None;
@@ -202,9 +285,14 @@ pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Err
     let decode = |b: &[u8]| borsh::from_slice::<Totals>(b).map_err(|_| bad.clone());
     let (policy, n, sum) = decode(changes.remove(TOTAL).ok_or(bad.clone())?)?;
     let (old, start, mut amount) = prior.map(decode).transpose()?.unwrap_or((policy, 0, 0));
-    if policy != old || n <= start || n > policy.max_pending || 3 * u64::from(n - start) != changes.len() as u64 {
+    if Some(policy.network) != network || policy != old || n <= start || n > policy.max_pending || 3 * u64::from(n - start) != changes.len() as u64 {
         return Err(bad);
     }
+    if prior.is_some() && (start == 0 || !(u128::from(start)..=u128::from(start) * u128::from(old.max_amount)).contains(&amount)) {
+        return Err(bad);
+    }
+    let mut intents = LockUses::new((n - start) as usize)
+        .map_err(|e| super::external_settlement::local_or_invalid(e, bad.clone()))?;
     let mut records = 0;
     for (key, bytes) in &changes {
         if !key.starts_with(ROW) {
@@ -220,10 +308,11 @@ pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Err
         {
             return Err(bad);
         }
+        intents.record(&row).map_err(|_| bad.clone())?;
         records += 1;
         amount = amount.checked_add(row.request.amount).ok_or(bad.clone())?;
     }
-    if records != n - start || sum != amount {
+    if records != n - start || sum != amount || intents.validate().is_err() {
         return Err(bad);
     }
     Ok(())
@@ -280,19 +369,51 @@ mod tests {
                 make(TOTAL.to_vec(), borsh::to_vec(&(policy, 1u32, 70u128)).unwrap()),
             ],
         };
-        check_delta(&delta).unwrap();
+        check_delta(&delta, Some(policy.network)).unwrap();
+        assert!(check_delta(&delta, Some(h(99))).is_err());
+        let second = Request { nonce: 2, source: h(15), ..req };
+        let second_id = second.id().unwrap();
+        let mut repeated = delta.entries[..3].to_vec();
+        repeated.push(make(primary(second_id), borsh::to_vec(&LockRow { request: second, source_tx: h(30), ..row }).unwrap()));
+        for k in keys(&second) {
+            repeated.push(make(k, borsh::to_vec(&second_id).unwrap()));
+        }
+        repeated.push(make(TOTAL.to_vec(), borsh::to_vec(&(policy, 2u32, 140u128)).unwrap()));
+        let duplicate = PalwStateDeltaV2 { point, entries: repeated };
+        assert!(check_delta(&duplicate, Some(policy.network)).is_err());
+        for (index, owner, at, ok) in [(0, h(9), 11, false), (1, h(9), 11, true),
+            (2, h(9), 11, false), (1, h(9), 10, false), (1, h(99), 11, false)] {
+            let source = Request::source_id(&crate::tx::TransactionOutpoint::new(row.intent_tx, index));
+            let mut trace = LockUses::new(2).unwrap();
+            trace.record(&LockRow { request: Request { source, owner, ..second }, source_tx: row.intent_tx,
+                intent_tx: h(90), block: h(91), daa: at }).unwrap();
+            trace.record(&row).unwrap();
+            assert_eq!(trace.validate().is_ok(), ok);
+        }
+        let mut fork = state.clone();
+        for entry in &duplicate.entries {
+            apply_delta_entry(&mut fork, entry, false).unwrap();
+        }
+        assert!(check_snapshot(fork.kernel_route.as_ref().unwrap()).is_err());
         assert!(lock.admits(&state, &[], &[]).unwrap());
         assert!(!lock.admits(&state, &[lock], &[]).unwrap());
         let last = delta.entries.pop().unwrap();
-        assert!(check_delta(&delta).is_err());
+        assert!(check_delta(&delta, Some(policy.network)).is_err());
         delta.entries.push(make(TOTAL.to_vec(), borsh::to_vec(&(policy, 1u32, 69u128)).unwrap()));
-        assert!(check_delta(&delta).is_err());
+        assert!(check_delta(&delta, Some(policy.network)).is_err());
         delta.entries[3] = last;
         for entry in &delta.entries {
             apply_delta_entry(&mut state, entry, false).unwrap();
         }
         check_snapshot(state.kernel_route.as_ref().unwrap()).unwrap();
         assert_eq!(state.external_lock(id).unwrap(), Some(row));
+        let mut loaded = state.clone();
+        loaded.last_point = Some(point);
+        let mut seen = Vec::new();
+        loaded.visit_external_locks_v1(|p, r| { seen.push((*p, *r)); Ok(()) }).unwrap();
+        assert_eq!(seen, [(policy, row)]);
+        loaded.last_point.as_mut().unwrap().daa_score -= 1;
+        assert!(loaded.visit_external_locks_v1(|_, _| Ok(())).is_err());
         assert_ne!(state.state_root(), before);
         assert!(!state.external_lock_available(&policy, &Request { nonce: 2, ..req }).unwrap());
         assert!(!state.external_lock_available(&policy, &Request { source: h(15), ..req }).unwrap());

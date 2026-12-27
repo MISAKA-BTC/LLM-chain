@@ -165,6 +165,26 @@ pub(crate) fn approved_rule(
     Ok(Some(rule))
 }
 
+/// A regular Lead may spend its first opportunity while the denominator
+/// is still zero. Journal the identity only on successful admission. Never
+/// return this plan to a producer as a grant or change a migration census.
+pub(crate) fn ordinary_bootstrap(
+    card: Option<Policy>,
+    migration: Option<Testnet12Fence>,
+    budget: &PalwBondBudgetStateV1,
+    now: u64,
+    model: Hash64,
+    opening: impl FnOnce(Hash64) -> Option<u64>,
+) -> Result<Option<Plan>, &'static str> {
+    let Some(card) = card.filter(|c| migration.is_none() && now >= c.activation) else { return Ok(None) };
+    let Some(epoch) = budget.header.allocation.filter(|e| e.sum_a.is_zero()) else { return Ok(None) };
+    if budget.models.contains_key(&Plan::model_key(model)) {
+        return Ok(None);
+    }
+    let rank = opening(model).ok_or("missing market opening for ordinary first Lead")?;
+    card.plan(model, rank, epoch.index).map(Some)
+}
+
 /// A producer or debit uses the already selected record only. Never
 /// speculate about a not-yet-folded epoch or recreate a missing grant.
 pub(crate) fn selected_plan(

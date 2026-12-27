@@ -113,6 +113,19 @@ fn attempt_path(registration: &Path, genesis: Hash64, signed_tx: Hash64, slot: u
     directory(registration).join(format!(".palw-attempt-{}.json", hash.finalize().to_hex()))
 }
 
+// One outcome per registration slot, independent of the outbox name or
+// funded EXEC wrapper. Both variants compete for the same noclobber file.
+pub(super) fn outcome_path(registration: &Path, genesis: Hash64, slot_id: Hash64, slot: u64) -> PathBuf {
+    attempt_path(registration, genesis, slot_id, slot).with_extension("outcome.json")
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Outcome {
+    Original(SignedStage),
+    Miss(super::MinerTicketMiss),
+}
+
 impl CertifiedAttempt {
     pub(super) fn recorded(registration: &Path, genesis: Hash64, signed_tx: Hash64, slot: u64) -> Result<Option<Self>, CliError> {
         let path = attempt_path(registration, genesis, signed_tx, slot);
@@ -143,6 +156,38 @@ impl CertifiedAttempt {
         Self { registration_tx: slot_id, ..*self }.require_recorded(registration)
     }
 
+    // A crash can separate retaining the Ticket from publishing the outbox.
+    // Never reconstruct either reservation from the retained result.
+    pub(super) fn restore_outcome(&self, registration: &Path, slot_id: Hash64, output: &Path) -> CliResult {
+        use super::signing_journal::{read, retain};
+        let path = outcome_path(registration, self.genesis, slot_id, self.slot);
+        let Some(outcome) = read::<Outcome>(&path, 64 << 20)? else { return Ok(()) };
+        self.require_pair(registration, slot_id)?;
+        let miss = miss_path(output);
+        match outcome {
+            Outcome::Original(original) => {
+                use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                check_new_miner_output(&miss)?;
+                let group = original.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
+                let job = Moe2AwardReference::from_transactions(&group).map_err(|why|error(why.reason()))?;
+                let marker = kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG;
+                if (original.genesis,job.close,job.slot) != (self.genesis,self.close,self.slot)
+                    || group.iter().filter(|tx|tx.payload.starts_with(marker)).count() != 1 {
+                    return Err(error("retained Original differs from its certified slot"));
+                }
+                retain(output,&original,64 << 20)
+            }
+            Outcome::Miss(record) => {
+                check_new_miner_output(output)?;
+                if (record.genesis,record.registration_tx,record.close,record.certificate,record.slot)
+                    != (self.genesis,self.registration_tx,self.close,self.certificate,self.slot) {
+                    return Err(error("retained ticket miss differs from its certified slot"));
+                }
+                retain(&miss,&record,4096)
+            }
+        }
+    }
+
     pub(super) fn check_recorded(&self, registration: &Path) -> CliResult {
         if Self::recorded(registration, self.genesis, self.registration_tx, self.slot)?.as_ref().is_some_and(|v| v != self) {
             return Err(error("certified EXEC changed after this registration's mining attempt began"));
@@ -166,6 +211,88 @@ impl CertifiedAttempt {
     }
 }
 
+// Independent jobs can take turns watching already signed registrations.
+// Only durable packets enter this path. Never return a withheld signature to
+// the unsigned queue or infer that a lost outcome permits another attempt.
+pub(super) struct SignedTurn {
+    journal: PathBuf,
+    packet: Hash64,
+    following: bool,
+    guards: Option<(CertifiedAttempt, Hash64)>,
+    original: Option<Hash64>,
+    pub(super) original_tip: Option<Hash64>,
+    pub(super) retry: Option<std::time::Duration>,
+    pub(super) has_peer: bool,
+}
+
+impl SignedTurn {
+    pub(super) fn open(journal: PathBuf, registration: &Path) -> Result<Option<Self>, CliError> {
+        let Some(stage) = restore(&journal, registration)? else { return Ok(None) };
+        Ok(Some(Self {
+            journal, packet: super::signing_journal::digest(&stage)?, following: false,
+            guards: None, original: None, original_tip: None, retry: None, has_peer: false,
+        }))
+    }
+
+    pub(super) fn hold(&mut self, registration: &Path, binding: &CertifiedAttempt, slot_id: Hash64) -> CliResult {
+        binding.require_pair(registration, slot_id)?;
+        if let Some((saved, id)) = &self.guards {
+            if (saved, *id) != (binding, slot_id) {
+                return Err(error("independent mining turn changed its certified binding"));
+            }
+        } else {
+            self.guards = Some((CertifiedAttempt { ..*binding }, slot_id));
+        }
+        Ok(())
+    }
+
+    pub(super) fn original(&mut self, stage: &SignedStage) -> CliResult {
+        let digest = super::signing_journal::digest(stage)?;
+        if self.original.is_some_and(|prior| prior != digest) {
+            return Err(error("retained Original changed between independent mining turns"));
+        }
+        self.original = Some(digest);
+        Ok(())
+    }
+
+    pub(super) async fn poll(
+        &mut self, ctx: &Ctx, genesis: Hash64, assignment: Hash64, registration: &Path,
+        inputs: &super::MinerInputs, output: &Path, checkpoint: Option<super::PaidCheckpointPin>,
+    ) -> CliResult {
+        self.retry = None;
+        let stage = restore(&self.journal, registration)?.ok_or_else(|| error("lost signed series registration"))?;
+        if stage.genesis != genesis || inputs.route.shared() || super::signing_journal::digest(&stage)? != self.packet {
+            return Err(error("independent mining turn lost its pinned registration"));
+        }
+        if let Some((binding, id)) = &self.guards { binding.require_pair(registration, *id)?; }
+        if self.original.is_some() {
+            let original = super::signing_journal::read(output, 64 << 20)?
+                .ok_or_else(|| error("independent mining turn lost its signed Original"))?;
+            self.original(&original)?;
+        }
+        let node = wallet::connect(ctx).await?;
+        super::check_paid_profile(&node).await?;
+        let checkpoint = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
+        let result = drive(ctx, &node, stage, super::assignment::Assignment::Exact(assignment), assignment,
+            registration, inputs.miner.clone(), output, checkpoint, &inputs.route, Some(self)).await;
+        let _ = node.client.disconnect().await;
+        result
+    }
+}
+
+pub(super) async fn idle(
+    node: &wallet::NodeView, turn: Option<&mut SignedTurn>, delay_ms: u64,
+) -> bool {
+    let duration = std::time::Duration::from_millis(delay_ms);
+    if let Some(turn) = turn.filter(|turn| turn.has_peer) {
+        turn.retry = Some(duration);
+        let _ = node.client.disconnect().await;
+        return true;
+    }
+    tokio::time::sleep(duration).await;
+    false
+}
+
 pub(super) async fn drive(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -177,6 +304,7 @@ pub(super) async fn drive(
     output: &Path,
     checkpoint: Option<PaidCheckpoint>,
     route: &super::ExecDraftRoute,
+    mut turn: Option<&mut SignedTurn>,
 ) -> CliResult {
     if stage.genesis != node.params.genesis.hash {
         return Err(error("saved registration belongs to another genesis"));
@@ -191,10 +319,15 @@ pub(super) async fn drive(
         .map_err(|e| error(format!("invalid saved EXEC registration: {e:?}")))?;
     let signed_tx = kaspa_consensus_core::hashing::tx::hash(tx);
     let slot_id = slot_attempt_id(&close, miner.slot())?;
+    check_outcome_guards(registration, stage.genesis, signed_tx, slot_id, miner.slot())?;
     let mut last_tip = None;
     let (tip, view, header) = loop {
         let tip = worker_sink(node).await?;
         if last_tip == Some(tip) {
+            if let Some(turn) = turn.as_deref_mut().filter(|turn| turn.has_peer) {
+                turn.retry = Some(std::time::Duration::from_millis(500));
+                return Ok(());
+            }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             continue;
         }
@@ -220,7 +353,7 @@ pub(super) async fn drive(
         }
         last_tip = Some(tip);
     };
-    if tip == stage.pinned_block
+    if tip == stage.pinned_block && !turn.as_ref().is_some_and(|t| t.following)
         && CertifiedAttempt::recorded(registration, stage.genesis, signed_tx, miner.slot())?.is_none()
         && CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_none()
     {
@@ -248,7 +381,8 @@ pub(super) async fn drive(
             }
         }
     }
-    follow_registration_stage(ctx, stage, registration, miner, output, checkpoint, route.shared()).await
+    if let Some(turn) = turn.as_deref_mut() { turn.following = true; }
+    follow_registration_stage(ctx, stage, registration, miner, output, checkpoint, route.shared(), turn).await
 }
 
 async fn send_exec_draft(
@@ -289,6 +423,20 @@ async fn send_exec_draft(
         return Err(error("producer acknowledgement differs from the signed EXEC registration"));
     }
     Ok(())
+}
+
+pub(super) fn check_outcome_guards(
+    registration: &Path, genesis: Hash64, signed_tx: Hash64, slot_id: Hash64, slot: u64,
+) -> CliResult {
+    match outcome_path(registration, genesis, slot_id, slot).symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(error(e)),
+        Ok(metadata) if !metadata.is_file() => return Err(error("invalid certified slot outcome")),
+        Ok(_) => (),
+    }
+    CertifiedAttempt::recorded(registration, genesis, signed_tx, slot)?
+        .ok_or_else(||error("certified slot outcome lost its original attempt"))?
+        .require_pair(registration,slot_id)
 }
 
 pub(super) fn miss_path(output: &Path) -> PathBuf {
@@ -359,6 +507,67 @@ mod tests {
         let stale = CertifiedAttempt { certificate: id(7), ..slot };
         fs::write(attempt_path(&path, id(1), id(6), 3), serde_json::to_vec(&stale).unwrap()).unwrap();
         assert!(check().is_err());
+    }
+
+    #[test]
+    fn restart_recovers_one_ticket_miss_across_outbox_names_only_with_both_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registration = tmp.path().join("registration.json");
+        let h = Hash64::from_u64_word;
+        let binding = CertifiedAttempt { genesis:h(1),registration_tx:h(2),slot:3,close:h(4),certificate:h(5) };
+        let slot = CertifiedAttempt { registration_tx:h(6),..binding };
+        let result = outcome_path(&registration,h(1),h(6),3);
+        let miss = super::super::MinerTicketMiss {genesis:h(1), registration_tx:h(2), close:h(4), certificate:h(5),slot:3,ticket:[7;32]};
+        super::super::write_new_json(&result,&miss).unwrap();
+        let guards = ||check_outcome_guards(&registration,h(1),h(2),h(6),3);
+        assert!(guards().is_err());
+        binding.reserve(&registration).unwrap();
+        assert!(guards().is_err());
+        slot.reserve(&registration).unwrap();
+        guards().unwrap();
+        for name in ["a","b","a"] {
+            let out = tmp.path().join(name);
+            binding.restore_outcome(&registration,h(6),&out).unwrap();
+            assert!(!out.exists());
+            assert_eq!(fs::read(miss_path(&out)).unwrap(),fs::read(&result).unwrap());
+        }
+        let changed = CertifiedAttempt {certificate:h(99), ..binding};
+        assert!(changed.restore_outcome(&registration,h(6),&tmp.path().join("c")).is_err());
+        assert!(check_outcome_guards(&registration,h(1),h(77),h(6),3).is_err());
+        let out = tmp.path().join("conflict");
+        fs::write(&out,b"original").unwrap();
+        assert!(binding.restore_outcome(&registration,h(6),&out).is_err());
+        assert!(!miss_path(&out).exists());
+        assert!(super::super::write_new_json(&result,&serde_json::json!({"transactions":[]})).is_err());
+    }
+
+    #[test]
+    fn original_restart_restores_exact_stage_and_never_overwrites_other_ticket() {
+        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_tb1::qf1_original_carrier::TAG};
+        let tmp = tempfile::tempdir().unwrap();
+        let registration = tmp.path().join("registration.json");
+        let h = Hash64::from_u64_word;
+        let binding = CertifiedAttempt { genesis:h(1),registration_tx:h(2),slot:3,close:h(4),certificate:h(5) };
+        let slot = CertifiedAttempt { registration_tx:h(6),..binding };
+        binding.reserve(&registration).unwrap();
+        slot.reserve(&registration).unwrap();
+        let result = outcome_path(&registration,h(1),h(6),3);
+        let job = Moe2AwardReference {claim:h(7),attempt:[8;32],close:h(4),slot:3,reservation:h(9)};
+        let tx = |bytes| kaspa_rpc_core::RpcTransaction::from(&super::super::unsigned_committee_carrier(bytes,None));
+        let stage: SignedStage = serde_json::from_value(serde_json::json!({
+            "genesis":h(1),"pinned_block":h(11),"source_parent":h(12),"transactions":[tx(TAG.to_vec()),tx(job.encode().to_vec())]
+        })).unwrap();
+        super::super::write_new_json(&result,&stage).unwrap();
+        let out = tmp.path().join("a");
+        binding.restore_outcome(&registration,h(6),&out).unwrap();
+        assert_eq!(fs::read(&out).unwrap(),fs::read(&result).unwrap());
+        let other = tmp.path().join("b");
+        fs::write(miss_path(&other),b"miss").unwrap();
+        assert!(binding.restore_outcome(&registration,h(6),&other).is_err());
+        assert!(!other.exists());
+        fs::write(&out,b"changed").unwrap();
+        assert!(binding.restore_outcome(&registration,h(6),&out).is_err());
+        assert_eq!(fs::read(out).unwrap(), b"changed");
     }
 
     #[test]

@@ -47,6 +47,7 @@ mod private_heartbeat;
 mod historical_permit;
 mod submitted_child;
 mod local_mad2;
+pub(crate) use local_mad2::final_relay::replicate as replicate_resident_final;
 mod exec_close_wait;
 mod template_refresh;
 mod ordinary;
@@ -328,8 +329,6 @@ pub(crate) fn same_mailbox(a: &std::path::Path, b: &std::path::Path) -> bool {
 pub struct PalwHeartbeatMinerService {
     pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwHeartbeatMinerConfig,
-    #[cfg(feature = "private-integration-clock")]
-    close_wait: exec_close_wait::CloseWait,
     local_mad2_path: Option<std::path::PathBuf>,
     local_resident_path: Option<std::path::PathBuf>,
     packet_reader: local_mad2::PacketReader,
@@ -413,8 +412,6 @@ impl PalwHeartbeatMinerService {
             !local_resident_path.as_deref().is_some_and(|resident| same_mailbox(resident, legacy))
         });
         Self {
-            #[cfg(feature = "private-integration-clock")]
-            close_wait: Default::default(),
             local_publish: None,
             local_mad2_path,
             local_resident_path,
@@ -652,9 +649,9 @@ impl PalwHeartbeatMinerService {
                         return Err("coinbase-only heartbeat permit requires isolated paid Devnet".into());
                     }
                     if let Some(child) = submitted_child::read(path, permit.sink.as_bytes()).map_err(|err| err.to_string())? {
-                        // A private ROLE choice or Ready batch authorizes one child. The journal precedes
+                        // A sealed private request authorizes one child. The journal precedes
                         // insertion, so even an unknown or rejected child must be reconciled.
-                        if permit.single_use() {
+                        if permit.journal_once() {
                             self.wait_for_slot(MIN_WAIT_MS).await;
                             return Ok(PassOutcomeV1::Waited);
                         }
@@ -743,7 +740,10 @@ impl PalwHeartbeatMinerService {
         let t12 = ordinary
             && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
-        let ordinary_t12 = t12 && self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_none();
+        // A V2 template depends on the published virtual view on every network.
+        // GC2 has a separately validated ledger tip, not the DAG selected parent.
+        let guard_view = ordinary::guard_view(v2, t12,
+            self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_some());
         // The operator path also carries ordinary paid G14 and Final groups.
         // An idle resident publisher must not hide installations on that path.
         let mailbox = if ordinary && allow_local_packet {
@@ -812,7 +812,7 @@ impl PalwHeartbeatMinerService {
             self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
             template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
         )) {
-            self.say_hold(Some("private heartbeat waiting for the permitted body on its sole parent".into()));
+            self.say_hold(Some("private heartbeat waiting for the permitted body and exact parents".into()));
             self.wait_for_slot(MIN_WAIT_MS).await;
             return Ok(PassOutcomeV1::Waited);
         }
@@ -906,9 +906,9 @@ impl PalwHeartbeatMinerService {
         let shutdown = self.shutdown.listener.clone();
         #[cfg(feature = "private-integration-clock")]
         let historical_grind = self.historical_grind.clone();
-        // A T12 node without a co-located producer has no local publication
-        // mutex. Its ordinary templates need the same final stale check.
-        let ordinary_epoch = if ordinary_t12 && !local_packet {
+        // Capture the same pruning epoch for local mining, with or without
+        // a co-located producer. A publication already pins its own epoch.
+        let template_epoch = if guard_view && !local_packet {
             let Some(epoch) = local_mad2::stable_epoch(session).await else { return Ok(PassOutcomeV1::Idle); };
             Some(epoch)
         } else {
@@ -918,38 +918,16 @@ impl PalwHeartbeatMinerService {
             && template.block.evm_payload.system_ops.is_empty();
         let watch_empty = plain && template.block.transactions.len() == 1;
         let watch_mail = plain && mailbox.is_some()
-            && (watch_empty || (ordinary_t12 && template.block.transactions.get(1..).is_some_and(ordinary::native_prefix)));
+            && (watch_empty || (guard_view && template.block.transactions.get(1..).is_some_and(ordinary::native_prefix)));
         // A transfer-only body can still gain a time-critical TB1 close from
         // the pool, including on a recovery miner without a local mailbox.
-        let watch_close = ordinary_t12 && plain && template.block.transactions.get(1..).is_some_and(|txs| {
+        let watch_close = guard_view && plain && template.block.transactions.get(1..).is_some_and(|txs| {
             !txs.is_empty() && ordinary::native_prefix(txs)
         });
         let watch_pool = watch_empty || watch_close;
         let parent = template.selected_parent_hash;
-        // A remote holder can deliver the exact close through the pool.
-        // A native transfer alone must neither bypass nor end the single wait.
-        // Do not delay a local packet, EVM work or another service carrier.
-        #[cfg(feature = "private-integration-clock")]
-        let close_wait = if ordinary && !local_packet && kaspa_core::time::test_clock::active()
-            && self.flow_context.config.params.is_paid_devnet()
-            && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty()
-            && exec_close_wait::traffic(&template.block.transactions[1..]) == exec_close_wait::Traffic::Transfers
-        {
-            let started = std::time::Instant::now();
-            let tip = template.selected_parent_hash;
-            let blue = header0.blue_score;
-            let daa = header0.daa_score;
-            let expected = parents.clone();
-            let prepared = session.clone().spawn_blocking(move |api| {
-                let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
-                (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
-            }).await;
-            prepared.filter(|_| self.close_wait.take(blue)).map(|purpose| (purpose, started))
-        } else {
-            None
-        };
-        // Probe only on a pool change, at most once per transfer template.
-        // Do not extend the private close wait to public mining.
+        // Never delay an empty slot on an isolated clock. All ordinary workers
+        // react to actual admissions, retaining the signed transfers in order.
         let close_at_parent = tokio::sync::OnceCell::new();
         let better = template_refresh::on_admission(admitted, sample, || async {
             let purpose = if watch_close {
@@ -971,15 +949,8 @@ impl PalwHeartbeatMinerService {
             {
                 return false;
             }
-            #[cfg(feature = "private-integration-clock")]
-            if let Some((purpose, _)) = close_wait {
-                if !adapted.block.evm_payload.transactions.is_empty() || !adapted.block.evm_payload.system_ops.is_empty() {
-                    return true;
-                }
-                return exec_close_wait::traffic(&adapted.block.transactions[1..]).ends_wait(purpose);
-            }
             if let Some(purpose) = purpose {
-                let Some(epoch) = ordinary_epoch else { return false };
+                let Some(epoch) = template_epoch else { return false };
                 let old = &template.block.header;
                 let new = &adapted.block.header;
                 if old.blue_score != new.blue_score || old.daa_score != new.daa_score
@@ -998,27 +969,6 @@ impl PalwHeartbeatMinerService {
             }
             adapted.block.transactions.len() > 1
         });
-        #[cfg(feature = "private-integration-clock")]
-        if let Some((purpose, started)) = close_wait {
-            let (tip, blue, daa) = (parent, header0.blue_score, header0.daa_score);
-            let duty = purpose.name();
-            info!("[{PALW_HEARTBEAT}] waiting once for paid {duty} at parent={tip} blue={blue} daa={daa}");
-            let reason = tokio::select! {
-                live = self.tick(exec_close_wait::MAX_WAIT.saturating_sub(started.elapsed())) => {
-                    if !live { return Ok(PassOutcomeV1::Idle); }
-                    "bounded wait elapsed"
-                },
-                () = better => "eligible pool template",
-                () = async {
-                    while session.get_virtual_parents() == parents {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-                } => "virtual parents moved",
-            };
-            info!("[{PALW_HEARTBEAT}] {duty} wait ended at parent={tip} blue={blue}: {reason}");
-            mining.clear_cached_template();
-            return Ok(PassOutcomeV1::Waited);
-        }
         let refresh = template_refresh::Refresh::default();
         let signal = refresh.clone();
         let grind = tokio::task::spawn_blocking(move || {
@@ -1116,10 +1066,7 @@ impl PalwHeartbeatMinerService {
         // original digest, import epoch and parents are still rechecked on
         // both sides of the submission journal below.
         if let Some(source) = &publication {
-            let path = source.path.as_path();
-            let packet = self.packet_reader.reread(path, template.block.header.daa_score)
-                .await.map_err(|e| e.to_string())?;
-            if !packet.is_some_and(|packet| packet.matches(&template)) {
+            if !source.matches_template(session, &self.packet_reader, &template).await.map_err(|e| e.to_string())? {
                 return Ok(PassOutcomeV1::Superseded);
             }
         }
@@ -1176,12 +1123,12 @@ impl PalwHeartbeatMinerService {
             let active = self.consensus_manager.consensus().unguarded_session();
             session.with_consensus_api_v1(|old| active.with_consensus_api_v1(|new| std::ptr::eq(old, new)))
         };
-        let submission_epoch = ordinary_epoch.or_else(|| publication.as_ref().map(|packet| packet.import_epoch()));
+        let submission_epoch = template_epoch.or_else(|| publication.as_ref().map(|packet| packet.import_epoch()));
         // Use the same coherent view before and after journaling and again
         // after transaction ID refresh. A change during the write leaves the
         // record intact but prevents submission.
-        let current_t12 = |ready: &kaspa_consensus_core::block::Block| {
-            if !ordinary_t12 {
+        let current_view = |ready: &kaspa_consensus_core::block::Block| {
+            if !guard_view {
                 return true;
             }
             submission_epoch.is_some_and(|epoch| {
@@ -1192,8 +1139,8 @@ impl PalwHeartbeatMinerService {
                 })
             })
         };
-        if ordinary_t12 && !local_packet {
-            if !current_t12(&block) {
+        if guard_view && !local_packet {
+            if !current_view(&block) {
                 mining.clear_cached_template();
                 return Ok(PassOutcomeV1::Superseded);
             }
@@ -1217,7 +1164,7 @@ impl PalwHeartbeatMinerService {
                 {
                     return Ok(false);
                 }
-                Ok(same_consensus() && current_t12(&block))
+                Ok(same_consensus() && current_view(&block))
             };
             if !submitted_child::record_current(path, carrier_parent.as_bytes(), hash.as_bytes(), current, || {
                 publication.record_child(path, carrier_parent, hash)
@@ -1231,6 +1178,9 @@ impl PalwHeartbeatMinerService {
         if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref()) {
             // Recheck the final immutable block after all adaptation, mining and native preflight.
             // A withdrawn permit or mismatched body must never consume the submitted-child journal.
+            if !current_view(&block) {
+                return Ok(PassOutcomeV1::Superseded);
+            }
             if (permit.coinbase_only || permit.single_use())
                 && (session.async_get_sink().await != permit.sink
                     || session.get_virtual_daa_score() != permit.daa
@@ -1245,7 +1195,7 @@ impl PalwHeartbeatMinerService {
             if !permit.claim_empty_child(path, hash.as_bytes()).map_err(|err| err.to_string())? {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            if permit.single_use() {
+            if permit.journal_once() {
                 submitted_child::write_once(path, permit.sink.as_bytes(), hash.as_bytes())
             } else {
                 submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes())
@@ -1257,28 +1207,33 @@ impl PalwHeartbeatMinerService {
         // Recheck the immutable carrier after ID recomputation. Keep any
         // one-shot intent sealed even if validation never starts.
         #[cfg(feature = "private-integration-clock")]
-        let current_t12 = |ready: &kaspa_consensus_core::block::Block| {
+        let current_submission = |ready: &kaspa_consensus_core::block::Block| {
             if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit.as_ref())
-                && permit.single_use()
+                && permit.journal_once()
             {
                 // Recheck after the journal write and transaction ID refresh.
                 // A changed permit leaves the pointer for the next reconciliation.
-                return permit.allows_template(
+                return current_view(ready) && permit.allows_template(
                     self.flow_context.config.params.is_paid_devnet(), carrier_parent, ready.header.daa_score,
                     ready.header.direct_parents(), &ready.transactions, &ready.evm_payload,
                 ) && submitted_child::read(path, permit.sink.as_bytes()).ok().flatten() == Some(ready.hash().as_bytes())
                     && read_historical_heartbeat_permit(path).ok().as_ref() == Some(permit)
                     && session.with_consensus_api_v1(|api| {
                         let parents = api.get_virtual_parents();
-                        parents.len() == 1 && parents.contains(&permit.sink)
+                        permit.matches_parents(ready.header.direct_parents())
+                            && parents.len() == ready.header.direct_parents().len()
+                            && ready.header.direct_parents().iter().all(|p| parents.contains(p))
                             && api.get_sink() == permit.sink && api.get_virtual_daa_score() == permit.daa
                             && self.consensus_manager.is_current_consensus_v1(api)
                     });
             }
-            current_t12(ready)
+            current_view(ready)
         };
-        let submit = self.flow_context.submit_rpc_block_if_current(session, block, current_t12);
-        let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await
+        #[cfg(not(feature = "private-integration-clock"))]
+        let current_submission = current_view;
+        let Some(submitted) = crate::palw_producer::palw_until_exit_v1(
+            &self.shutdown.listener, self.flow_context.submit_rpc_block_if_current(session, block, current_submission),
+        ).await
         else {
             return Ok(PassOutcomeV1::Idle);
         };

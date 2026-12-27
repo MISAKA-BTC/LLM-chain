@@ -301,10 +301,14 @@ mod tests {
 
     #[test]
     fn gc2_exec_annex_header_can_never_publish_an_accepted_link() {
+        check_lane_header(crate::palw_gc2::profile::fixture_exec_annex_profile());
+        check_lane_header(crate::palw_gc2::mainnet_contract_tests::market_exec_profile());
+    }
+
+    fn check_lane_header(p: Gc2Profile) {
         use crate::{palw_exec_v2::*, palw_execution_lane_v1::{PALW_EXEC_MLDSA87_PUBKEY_LEN, PALW_EXEC_MLDSA87_SIGNATURE_LEN}};
-        let p = crate::palw_gc2::profile::fixture_exec_annex_profile();
         let parent = h(42);
-        let daa = p.manifest().exec_annex.unwrap().activation_daa;
+        let daa = p.exec_annex_activation_daa().unwrap();
         let order = effective_acceptance_order(p, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
         let groups = [MergesetBlockAcceptanceData {
             block_hash: parent, accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(43), index_within_block: 0 }],
@@ -321,6 +325,12 @@ mod tests {
             h(44), h(45), h(46), 100, 0x207fffff, 17, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
             daa, 0u64.into(), 20, h(47)).with_palw_state_root(h(48)).with_palw_commitment(e.encode());
         finalize_template(p, &mut header, &fold).unwrap();
+        let mut early = header.clone();
+        early.daa_score = daa - 1;
+        assert!(finalize_template(p, &mut early, &fold).is_err());
+        if p.public_activation_id().is_some() {
+            assert!(PinnedGc2Header::read(p.without_public_minimal_activation(), &header, header.hash).is_err());
+        }
         let pinned = PinnedGc2Header::read(p, &header, header.hash).unwrap();
         assert_eq!(pinned.bind_accepted_fold(&fold), Err(HeaderBindingError::Parent));
         header.palw_state_root = Hash64::default();

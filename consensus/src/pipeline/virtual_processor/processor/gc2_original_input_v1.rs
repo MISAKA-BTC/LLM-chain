@@ -1,5 +1,8 @@
 //! Native first-Original input. Public proposal bytes never enter authentication.
+mod paid_close;
 use super::*;
+use std::io;
+use kaspa_consensus_core::palw_gc2::header::Gc2AcceptedLink;
 use kaspa_consensus_core::{
     block::Block,
     palw_gc2::{
@@ -41,6 +44,20 @@ impl std::fmt::Display for Gc2OriginalInputFaultV1 {
     }
 }
 impl std::error::Error for Gc2OriginalInputFaultV1 {}
+impl From<Gc2OriginalInputFaultV1> for io::Error {
+    fn from(error: Gc2OriginalInputFaultV1) -> Self {
+        match error {
+            Gc2OriginalInputFaultV1::Pending(why) => Self::new(io::ErrorKind::WouldBlock, why.to_string()),
+            Gc2OriginalInputFaultV1::Invalid(why) => Self::new(io::ErrorKind::InvalidData, why),
+        }
+    }
+}
+
+enum ProposalLocation {
+    Minimal { offer: Hash64 },
+    Registered { state_point: Hash64, close: Hash64, slot: u64, reservation: Hash64 },
+}
+
 type InputResult<T> = Result<T, Gc2OriginalInputFaultV1>;
 
 // Warmed without a virtual-store guard. Arc native owners keep historical
@@ -92,6 +109,17 @@ impl VirtualStateProcessor {
     fn gc2_original_anchor_v1(
         &self, profile: Gc2Profile, selected: BlockHash, close: &Block, slot: u64, reservation: Hash64,
     ) -> InputResult<(AnchoredWorkContext, Arc<NativeChainStateV1>, Hash64)> {
+        self.gc2_anchor_from_links_v1(profile, selected, close, slot, reservation, |block| {
+            self.gc2_accepted_link_at_v1(block).map_err(Gc2OriginalInputFaultV1::Pending)
+        })
+    }
+
+    // Both callers retain the same bounded ancestry walk. Only local
+    // proposal construction inspects payments on the accepted child.
+    fn gc2_anchor_from_links_v1<E: From<Gc2OriginalInputFaultV1>>(
+        &self, profile: Gc2Profile, selected: BlockHash, close: &Block, slot: u64, reservation: Hash64,
+        mut read_link: impl FnMut(BlockHash) -> Result<Gc2AcceptedLink, E>,
+    ) -> Result<(AnchoredWorkContext, Arc<NativeChainStateV1>, Hash64), E> {
         use Gc2OriginalInputFaultV1::{Invalid, Pending};
         verify_accepted_body(close, close.hash()).map_err(|_| Invalid("close body commitment differs"))?;
         let limit = profile.manifest().history.max_parent_reads;
@@ -103,15 +131,15 @@ impl VirtualStateProcessor {
         let mut accepted = None;
         for _ in 0..limit {
             if current == close.hash() || current == self.genesis.hash {
-                return Err(Gc2OriginalInputFaultV1::pending("close has no selected accepted child yet"));
+                return Err(Gc2OriginalInputFaultV1::pending("close has no selected accepted child yet").into());
             }
-            if !visited.insert(current) { return Err(Gc2OriginalInputFaultV1::pending("semantic ancestry cycle")); }
+            if !visited.insert(current) { return Err(Gc2OriginalInputFaultV1::pending("semantic ancestry cycle").into()); }
             if let Some(owner) = &walk_owner { owner.materialized_v1(); }
-            let link = self.gc2_accepted_link_at_v1(current).map_err(Pending)?;
-            if link.profile() != profile.id() { return Err(Invalid("accepted child profile differs")); }
+            let link = read_link(current)?;
+            if link.profile() != profile.id() { return Err(Invalid("accepted child profile differs").into()); }
             if link.parent() == close.hash() { accepted = Some(link); break; }
             if link.parent() == current || link.parent() == Hash64::default() {
-                return Err(Gc2OriginalInputFaultV1::pending("invalid semantic predecessor"));
+                return Err(Gc2OriginalInputFaultV1::pending("invalid semantic predecessor").into());
             }
             current = link.parent();
         }
@@ -212,51 +240,112 @@ impl VirtualStateProcessor {
             })
     }
 
-    /// Public producer proposal, pinned to the selected header's committed state.
-    /// Produce only from the actual accepted header's semantic parent. Reading
-    /// the current holder at the header hash would mix two different ledgers.
+    /// The selected header commits its semantic parent's state. Never mix
+    /// the current holder with the root used to derive the numerical input.
     pub(crate) fn minimal_producer_work_v1(&self, selected_header: BlockHash, offer: Hash64, prompt: &[u32])
-        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::producer::ProducerWorkV1>> {
-        use kaspa_consensus_core::palw_fast_worker_v1::producer::{producer_locator,ProducerWorkV1};
-        let pending = |why: String| std::io::Error::new(std::io::ErrorKind::WouldBlock, why);
-        let link=self.gc2_accepted_link_at_v1(selected_header).map_err(|e|pending(e.to_string()))?;
-        let state_point=link.parent();
-        let state=self.palw_template_parent_checked_v1(state_point).map_err(|e|pending(format!("producer checked parent: {e:?}")))?;
-        let Some((close,slot,reservation))=producer_locator(&state,offer)? else{return Ok(None)};
-        let proposal=self.gc2_work_proposal_v1(selected_header,state_point,close,slot,reservation)?;
-        let body=self.qf1_source_block_at(&state,close).map_err(|e|pending(e.to_string()))?;
-        ProducerWorkV1::read(&self.native_redemption_params_v33,&state,selected_header,offer,&proposal,&body,prompt)
+        -> io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::producer::ProducerWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::producer::ProducerWorkV1;
+        self.with_producer_view_v1(selected_header, || {
+            let Some((state, close, proposal)) = self.gc2_proposal_source_v1(selected_header, ProposalLocation::Minimal { offer })?
+                else { return Ok(None) };
+            ProducerWorkV1::read(&self.native_redemption_params_v33, &state, selected_header, offer, &proposal, &close, prompt)
+        })
     }
 
     pub(crate) fn gc2_work_proposal_v1(
-        &self, selected_header: BlockHash, state_point: BlockHash, close_hash: BlockHash, slot: u64, reservation: Hash64,
-    ) -> std::io::Result<WorkProposalV1> {
-        let err = |why: String| std::io::Error::new(std::io::ErrorKind::WouldBlock, why);
-        let virtual_before = self.virtual_stores.read().state.get().map_err(|e| err(e.to_string()))?;
-        let current = self.gc2_template_security_parent(&virtual_before).map_err(|e| err(e.to_string()))?;
-        if current != selected_header { return Err(err("selected GC2 header changed".into())); }
-        let selected_link = self.gc2_accepted_link_at_v1(selected_header).map_err(|e| err(e.to_string()))?;
-        if selected_link.parent() != state_point { return Err(err("selected header does not commit the requested semantic parent".into())); }
-        let state = self.palw_template_parent_checked_v1(state_point).map_err(|e| err(format!("parent state unavailable: {e:?}")))?;
-        let close = self.qf1_source_block_at(&state, close_hash).map_err(|e| err(e.to_string()))?;
-        let (_, registration, _) = state.execution_registration(&close, slot)
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid selected accepted registration"))?;
-        let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(registration.open_daa)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "registration has no GC2 profile"))?;
-        let (anchor, _, accepted_child) = self.gc2_original_anchor_v1(profile, selected_header, &close, slot, reservation)
-            .map_err(|e| err(e.to_string()))?;
-        let proposal = WorkProposalV1::from_native(&self.native_redemption_params_v33, &state, selected_header,
-            accepted_child, &anchor, &registration).map_err(|e| err(format!("GC2 proposal context unavailable: {e:?}")))?;
-        if proposal.selected_root != selected_link.parent_palw_commitment() {
-            return Err(err("selected parent root differs from accepted child commitment".into()));
+        &self, selected_header: BlockHash, state_point: BlockHash, close: BlockHash, slot: u64, reservation: Hash64,
+    ) -> io::Result<WorkProposalV1> {
+        self.with_producer_view_v1(selected_header, || {
+            let target = ProposalLocation::Registered { state_point, close, slot, reservation };
+            self.gc2_proposal_source_v1(selected_header, target)?.map(|(_, _, proposal)| proposal)
+                .ok_or_else(|| io::ErrorKind::WouldBlock.into())
+        })
+    }
+
+    // The published candidate generation is guarded by the ConsensusApi
+    // caller. Also require the persisted virtual view, native parent state
+    // and import/pruning generation to stay consistent during reconstruction.
+    fn with_producer_view_v1<T>(
+        &self, tip: BlockHash, read: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.gc2_checked_history_read_v1(|| {
+            let snapshot = || {
+                let view = self.virtual_stores.read().state.get().map_err(crate::consensus::reader_store_io_error)?;
+                let parent = self.gc2_template_security_parent(&view)
+                    .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e.to_string()))?;
+                if parent != tip {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "selected GC2 header changed"));
+                }
+                Ok(view)
+            };
+            let before = snapshot()?;
+            let result = read();
+            let after = snapshot()?;
+            if before.daa_score != after.daa_score || before.ghostdag_data.blue_score != after.ghostdag_data.blue_score
+                || before.parents != after.parents {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 candidate changed during producer read"));
+            }
+            result
+        })
+    }
+
+    fn gc2_proposal_source_v1(
+        &self, selected_header: BlockHash, target: ProposalLocation,
+    ) -> io::Result<Option<(Arc<NativeChainStateV1>, Block, WorkProposalV1)>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::producer::producer_locator;
+        let pending = |why: String| io::Error::new(io::ErrorKind::WouldBlock, why);
+        let selected_link = self.gc2_accepted_link_inner_checked_v1(selected_header)?;
+        let parent = selected_link.parent();
+        let state = self.palw_template_parent_checked_v1(parent)
+            .map_err(|e| pending(format!("producer checked parent unavailable: {e:?}")))?;
+        let (close_hash, slot, reservation) = match target {
+            ProposalLocation::Minimal { offer } => {
+                let Some(locator) = producer_locator(&state, offer)? else { return Ok(None) };
+                if state.fast_exec_close(locator.0)?.is_none() {
+                    return Err(pending("missing original native EXEC receipt".into()));
+                }
+                locator
+            }
+            ProposalLocation::Registered { state_point, close, slot, reservation } => {
+                if parent != state_point {
+                    return Err(pending("selected header does not commit the requested semantic parent".into()));
+                }
+                (close, slot, reservation)
+            }
+        };
+        let close = self.qf1_source_block_at(&state, close_hash).map_err(crate::consensus::reader_store_io_error)?;
+        if close.hash() != close_hash {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "proposal source differs from the selected close"));
         }
-        let virtual_after = self.virtual_stores.read().state.get().map_err(|e| err(e.to_string()))?;
-        if virtual_before.daa_score != virtual_after.daa_score
-            || virtual_before.ghostdag_data.blue_score != virtual_after.ghostdag_data.blue_score
-            || virtual_before.parents != virtual_after.parents
-            || self.gc2_template_security_parent(&virtual_after).map_err(|e| err(e.to_string()))? != selected_header
-        { return Err(err("selected GC2 view changed while preparing the proposal".into())); }
-        Ok(proposal)
+        let (_, registration, _) = state.execution_registration(&close, slot)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid selected accepted registration"))?;
+        let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(registration.open_daa)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "registration has no GC2 profile"))?;
+        let required = if state.fast_exec_close(close_hash)?.is_some() {
+            Some(state.fast_exec_required_transactions_v2(&close).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::WouldBlock, error),
+                _ => error,
+            })?)
+        } else { None };
+        // Check the acceptance data inside the very restore_link visit that
+        // authenticated this child. Never look up a second successor by height.
+        let (anchor, _, accepted_child) = self.gc2_anchor_from_links_v1::<io::Error>(
+            profile, selected_header, &close, slot, reservation,
+            |block| self.with_accepted_link_inner_v1(block, |link, groups| {
+                if link.parent() == close_hash {
+                    if let Some(entries) = &required {
+                        paid_close::check(close_hash, entries, groups, |i| close.transactions.get(i as usize).map(|tx|tx.id()))?;
+                    }
+                }
+                Ok(link)
+            }),
+        )?;
+        let proposal = WorkProposalV1::from_native(&self.native_redemption_params_v33, &state, selected_header,
+            accepted_child, &anchor, &registration).map_err(|e| pending(format!("GC2 proposal context unavailable: {e:?}")))?;
+        if proposal.selected_root != selected_link.parent_palw_commitment() {
+            return Err(pending("selected parent root differs from accepted child commitment".into()));
+        }
+        Ok(Some((state, close, proposal)))
     }
 }
 

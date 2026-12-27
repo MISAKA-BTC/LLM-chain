@@ -6,6 +6,8 @@ use kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier;
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{io, path::Path};
 
+pub(super) mod relay;
+
 const MAX_SIGNED_BYTES: usize = 16 << 20;
 const MAX_SENDS: usize = 5;
 const BACKOFF_MS: [u64; 4] = [1_000, 2_000, 4_000, 8_000];
@@ -111,6 +113,23 @@ pub(super) fn sign_checked(
     check_view: impl FnOnce() -> io::Result<()>,
     reserve_sources: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Transaction> {
+    sign_using(root, action, binding, legacy_name, legacy_reserved, prepared, check_view, reserve_sources,
+        || prepared.sign(payer).map_err(io::Error::other))
+}
+
+// The fresh signature operation runs only after the durable intent and
+// any input locks. Replay, including legacy migration, never calls it.
+fn sign_using(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    legacy_name: &str,
+    legacy_reserved: bool,
+    prepared: &PreparedFeeCarrier,
+    check_view: impl FnOnce() -> io::Result<()>,
+    reserve_sources: impl FnOnce() -> io::Result<()>,
+    fresh: impl FnOnce() -> io::Result<Transaction>,
+) -> io::Result<Transaction> {
     let intent_name = format!("funded-action-{action}.intent");
     let signed_name = format!("funded-action-{action}.signed");
     let expected = digest(binding);
@@ -146,9 +165,10 @@ pub(super) fn sign_checked(
     reserve_sources()?;
     let tx = match restored {
         Some(tx) => tx,
-        None => prepared.sign(payer).map_err(io::Error::other)?,
+        None => fresh()?,
     };
-    // Only these atomically persisted, fsynced bytes may leave the process.
+    // A relay-enabled KEY can already have a durable public original.
+    // All other transactions first become durable here.
     super::super::retain_once(root, &signed_name, &signed_record(&tx)?)?;
     super::super::retain_once(root, legacy_name, &borsh::to_vec(&tx)?)?;
     Ok(tx)
@@ -206,10 +226,10 @@ pub(in crate::palw_tb1_holder) fn group_ready(root: &Path, transactions: &[Trans
     Ok(ready)
 }
 
-/// ROLE selection uses the same Holder root as reserve_funded_send, even
+/// Selection uses the same Holder root as reserve_funded_send, even
 /// for an additional successor with a separate signing directory. Skip a
 /// throttled candidate without reserving a send or releasing its input.
-pub(super) fn role_candidate(root: &Path, tx: Transaction, now_ms: u64, exhausted: impl FnOnce()) -> io::Result<Option<Transaction>> {
+pub(super) fn publication_candidate(root: &Path, tx: Transaction, now_ms: u64, exhausted: impl FnOnce()) -> io::Result<Option<Transaction>> {
     match inspect_send(root, &tx, now_ms)?.0 {
         SendPermit::Ready => Ok(Some(tx)),
         SendPermit::Backoff => Ok(None),
@@ -229,10 +249,14 @@ fn inspect_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<(SendP
 }
 
 pub(in crate::palw_tb1_holder) fn reserve_worker_send(root: &Path, bytes: &[u8], now_ms: u64) -> io::Result<SendPermit> {
-    if bytes.len() > 8192 {
+    if bytes.len() > 8192 && crate::palw_tb1_holder::minimal_wire::Kind::from_frame(bytes).is_err() {
         return Err(invalid("worker send exceeds its finite wire budget"));
     }
-    let id = Hash64::from_bytes(digest(&[b"MISAKA/worker-send/v1".as_slice(), bytes].concat()));
+    // The existing journal identity is over domain || exact frame. Avoid a
+    // second full-sized allocation for the owner's canonical facts.
+    let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
+    hash.update(b"MISAKA/worker-send/v1").update(bytes);
+    let id = Hash64::from_bytes(*hash.finalize().as_array());
     let (permit, name) = inspect_send_id(root, id, now_ms)?;
     if let Some(name) = name {
         super::super::retain_once(root, &name, &now_ms.to_le_bytes())?;
@@ -241,6 +265,30 @@ pub(in crate::palw_tb1_holder) fn reserve_worker_send(root: &Path, bytes: &[u8],
 }
 
 fn inspect_send_id(root: &Path, id: Hash64, now_ms: u64) -> io::Result<(SendPermit, Option<String>)> {
+    inspect_limited(root, id, now_ms, MAX_SENDS)
+}
+
+// The preapproved relay owns two of the five original attempts. Both holders
+// retain the ordinary witness-bound send journal under their exclusive lease.
+#[derive(Clone, Copy)]
+pub(in crate::palw_tb1_holder) enum KeySender { Primary, Relay }
+
+pub(in crate::palw_tb1_holder) fn key_permit(
+    root: &Path, tx: &Transaction, now_ms: u64, sender: KeySender, reserve: bool,
+) -> io::Result<SendPermit> {
+    let bytes = borsh::to_vec(tx)?;
+    if bytes.len() > MAX_SIGNED_BYTES - 64 {
+        return Err(invalid("KEY exceeds its finite relay budget"));
+    }
+    let limit = match sender { KeySender::Primary => MAX_SENDS - 2, KeySender::Relay => 2 };
+    let (permit, name) = inspect_limited(root, Hash64::from_bytes(digest(&bytes)), now_ms, limit)?;
+    if reserve && let Some(name) = name {
+        super::super::retain_once(root, &name, &now_ms.to_le_bytes())?;
+    }
+    Ok(permit)
+}
+
+fn inspect_limited(root: &Path, id: Hash64, now_ms: u64, limit: usize) -> io::Result<(SendPermit, Option<String>)> {
     let mut used = 0;
     let mut previous = None;
     let mut missing = false;
@@ -260,7 +308,7 @@ fn inspect_send_id(root: &Path, id: Hash64, now_ms: u64) -> io::Result<(SendPerm
             None => missing = true,
         }
     }
-    if used == MAX_SENDS {
+    if used >= limit {
         return Ok((SendPermit::Exhausted, None));
     }
     if let Some(previous) = previous
@@ -279,6 +327,47 @@ mod tests {
         tx::{TransactionOutpoint, UtxoEntry},
     };
     use kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier;
+
+    #[test]
+    fn relay_and_primary_keep_one_budget_after_reopening_their_journals() {
+        let tx = Transaction::new(0, vec![], vec![], 0,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![7; 42]);
+        let mut total = 0;
+        for (sender, limit) in [(KeySender::Primary, 3), (KeySender::Relay, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            for attempt in 0..limit {
+                let now = 20_000 * (attempt + 1);
+                assert_eq!(key_permit(dir.path(), &tx, now, sender, false).unwrap(), SendPermit::Ready);
+                assert_eq!(key_permit(dir.path(), &tx, now, sender, true).unwrap(), SendPermit::Ready);
+                total += 1;
+            }
+            assert_eq!(key_permit(dir.path(), &tx, 200_000, sender, false).unwrap(), SendPermit::Exhausted);
+            assert_eq!(key_permit(dir.path(), &tx, 200_001, sender, true).unwrap(), SendPermit::Exhausted);
+        }
+        assert_eq!(total, MAX_SENDS);
+    }
+
+    #[test]
+    fn owner_facts_use_original_send_id_and_one_finite_retry_budget() {
+        use crate::palw_tb1_holder::minimal_wire::Kind;
+        use kaspa_consensus_core::palw_minimal_review_v1::miner::MINER_ADMISSION_TAG;
+        let dir = tempfile::tempdir().unwrap();
+        let mut payload = MINER_ADMISSION_TAG.to_vec();
+        payload.resize(9_000, 3);
+        let frame = Kind::Miner.encode(&payload, 9_000).unwrap();
+        let old_id = Hash64::from_bytes(digest(&[b"MISAKA/worker-send/v1".as_slice(), &frame].concat()));
+        let first = dir.path().join(format!("funded-send-{old_id}-0"));
+        assert_eq!(reserve_worker_send(dir.path(), &frame, 10).unwrap(), SendPermit::Ready);
+        assert_eq!(std::fs::read(first).unwrap(), 10u64.to_le_bytes());
+        assert_eq!(reserve_worker_send(dir.path(), &frame, 11).unwrap(), SendPermit::Backoff);
+        for at in [1_010, 3_010, 7_010, 15_010] {
+            assert_eq!(reserve_worker_send(dir.path(), &frame, at).unwrap(), SendPermit::Ready);
+        }
+        assert_eq!(reserve_worker_send(dir.path(), &frame, 50_000).unwrap(), SendPermit::Exhausted);
+        let mut bad = frame;
+        bad[..4].copy_from_slice(b"TGC6");
+        assert!(reserve_worker_send(dir.path(), &bad, 50_000).is_err());
+    }
 
     fn fixture() -> (ml_dsa_87::MLDSA87KeyPair, PreparedFeeCarrier) {
         fixture_for_output(0)
@@ -460,7 +549,7 @@ mod tests {
         let reported = std::cell::Cell::new(false);
         let first_ready = |now| {
             for tx in [&successor, &other] {
-                if let Some(candidate) = role_candidate(root, tx.clone(), now, || reported.set(true)).unwrap() {
+                if let Some(candidate) = publication_candidate(root, tx.clone(), now, || reported.set(true)).unwrap() {
                     return borsh::to_vec(&candidate).unwrap();
                 }
             }
@@ -481,6 +570,33 @@ mod tests {
         assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS);
         assert_eq!(reserve_send(root, &successor, u64::MAX).unwrap(), SendPermit::Exhausted);
         assert_eq!(reserve_send(root, &other, 25_001).unwrap(), SendPermit::Ready);
+    }
+
+    #[test]
+    fn exhausted_lease_and_pending_payment_leave_the_next_job_eligible() {
+        // Only exercise the persisted send budget. No consensus or signing inputs.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let carrier = |body: &[u8]| {
+            let mut tx = Transaction::default();
+            tx.payload = body.to_vec();
+            tx.finalize();
+            tx
+        };
+        let lease = carrier(b"lease");
+        let payment = carrier(b"service payment");
+        let job = carrier(b"new paid job");
+        for now in [10_000, 11_000, 13_000, 17_000, 25_000] {
+            assert_eq!(reserve_send(root, &lease, now).unwrap(), SendPermit::Ready);
+        }
+        assert_eq!(reserve_send(root, &payment, 25_000).unwrap(), SendPermit::Ready);
+        let next = |now| [&lease, &payment, &job].into_iter().find_map(|tx| {
+            publication_candidate(root, tx.clone(), now, || assert_eq!(tx.id(), lease.id())).unwrap()
+        }).unwrap().id();
+        assert_eq!(next(25_001), job.id());
+        assert_eq!(next(25_002), job.id());
+        assert_eq!(next(26_000), payment.id());
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), MAX_SENDS + 1);
     }
 
     #[test]
@@ -528,7 +644,7 @@ mod tests {
         let tx = prepared.sign(&key).unwrap();
         let id = Hash64::from_bytes(digest(&borsh::to_vec(&tx).unwrap()));
         std::fs::write(dir.path().join(format!("funded-send-{id}-1")), 1u64.to_le_bytes()).unwrap();
-        assert!(role_candidate(dir.path(), tx.clone(), 10_000, || panic!("journal gap treated as exhaustion")).is_err());
+        assert!(publication_candidate(dir.path(), tx.clone(), 10_000, || panic!("journal gap treated as exhaustion")).is_err());
         assert!(reserve_send(dir.path(), &tx, 10_000).is_err());
     }
 }

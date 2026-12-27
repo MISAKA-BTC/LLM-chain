@@ -14,6 +14,9 @@ const MAX_ASSIGNMENTS: usize = 4096;
 #[path = "series_panel_funding.rs"]
 mod panel_funding;
 
+#[path = "miner_series/turns.rs"]
+mod turns;
+
 #[path = "series_follower.rs"]
 pub(crate) mod follower;
 
@@ -48,6 +51,21 @@ impl SeriesAssignment {
             Self::Prior{..}=>Err(error("successor_of_job must name a strictly earlier job")),
         }
     }
+}
+
+// Only the versioned overlap authority and independently named
+// assignments allow a later job to start before an unsigned paused one.
+// Legacy serial grants and successor chains retain manifest order.
+pub(super) fn independent_jobs(version: Option<u8>, assignments: impl Iterator<Item=SeriesAssignment>) -> bool {
+    version == Some(1) && assignments.into_iter().all(|id| matches!(id, SeriesAssignment::Selected(Assignment::Exact(_))))
+}
+
+/// The caller supplies a return slot only for a versioned series of
+/// independent, fixed assignments with another job still in the queue.
+pub(super) fn unsigned_turn(
+    selector: Assignment, selected: Hash64, peer: bool, guarded: bool, retained_parent: Option<Hash64>,
+) -> bool {
+    peer && guarded && retained_parent.is_none() && selector == Assignment::Exact(selected)
 }
 
 #[derive(Deserialize)]
@@ -289,60 +307,67 @@ async fn selected_archive_original(
     }
     let anchor = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
     let registration = directory.join("registration.json");
-    loop {
-        let tip = super::worker_sink(&node).await?;
-        let (view, _) = super::selected_carriage(&node, tip).await?;
-        if let Some(anchor) = anchor { anchor.check(&node).await?; }
-        if super::worker_sink(&node).await? != tip { continue; }
-        let Some((block, _)) = view.state.qf1_original_receipt(job.claim) else { return Ok(None) };
-        let Some(assignment) = selector.resolve(&view.state, genesis, &registration)? else { return Ok(None) };
-        let (receipt, certificate) = view.state.read_certified_exec(view.parent, job.close).map_err(error)?;
-        if receipt.preparation_for(job.close).and_then(|block| view.state.tb1_common_preparation_assignment(block)) != Some(assignment) {
-            return Err(error("selected archive Original differs from its authorized assignment"));
-        }
-        let journal = journal_path(assignment)?;
-        let registration_stage = registration_resume::restore(&journal, &registration)?
-            .ok_or_else(|| error("saved archive Original lacks its signed registration"))?;
-        let signed = registration_stage.transactions.into_iter().map(Transaction::try_from)
-            .collect::<Result<Vec<_>, _>>().map_err(error)?;
-        let mut closes = signed.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
-        let close = closes.next().ok_or_else(|| error("missing signed archive EXEC registration"))?;
-        if closes.next().is_some() || registration_stage.genesis != genesis
-            || registration_stage.pinned_block != receipt.selected_parent()
-        {
-            return Err(error("saved archive registration differs from the selected EXEC"));
-        }
-        let attempt = registration_resume::CertifiedAttempt::recorded(&registration, genesis, hash(close), job.slot)?
-            .ok_or_else(|| error("saved archive Original lacks its certified miner attempt"))?;
-        if (attempt.close, attempt.certificate) != (job.close, certificate.certificate()) {
-            return Err(error("saved archive Original differs from the certified miner attempt"));
-        }
-        let limit = node.params.max_block_mass as usize;
-        let proposed = ExecCloseCarrier::decode(&close.payload, usize::from(u16::MAX), limit)
-            .map_err(|e| error(format!("invalid saved archive registration: {e:?}")))?;
-        attempt.require_pair(&registration, registration_resume::slot_attempt_id(&proposed, job.slot)?)?;
-        let selected = super::qf1_source_body(&node, &view.state, job.close).await?;
-        if shared {
-            let carrier = ExecCloseCarrier::from_block(&selected, usize::from(u16::MAX), limit)
-                .map_err(|e| error(format!("invalid shared archive close: {e:?}")))?;
-            if !carrier.contains_signed_slot(&proposed, job.slot) {
-                return Err(error("selected shared EXEC lacks the signed archive slot"));
-            }
-        } else if receipt.freeze_id != proposed.closure.commitment(registration_stage.pinned_block)
-            || !super::contains_signed_group(&selected.transactions, &signed) {
-            return Err(error("selected EXEC differs from the signed archive registration"));
-        }
-        ExecCloseCarrier::read_accepted_registration(&selected, &receipt, job.slot)
-            .map_err(|e| error(format!("unaccepted archive registration: {e:?}")))?;
-        let original = super::qf1_source_body(&node, &view.state, block).await?;
-        if !view.state.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block)
-            || !super::contains_signed_group(&original.transactions, &native)
-            || Moe2AwardReference::from_transactions(original.transactions.iter()).ok() != Some(job)
-        {
-            return Err(error("selected archive receipt differs from the signed Original group"));
-        }
-        if super::worker_sink(&node).await? == tip { return Ok(Some(follow_on::sha(&bytes))); }
+    let tip = super::worker_sink(&node).await?;
+    let (view, _) = super::selected_carriage(&node, tip).await?;
+    if let Some(anchor) = anchor { anchor.check(&node).await?; }
+    // Reopening an Original must never pin a replacement cohort after
+    // reorg. Read only the successor authorized by the original worker.
+    super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    let Some((block, _)) = view.state.qf1_original_receipt(job.claim) else { return Ok(None) };
+    let pin = JobGuard::recorded_assignment(directory, genesis)?;
+    let (assignment, selected) =
+        award_receipts::retained_assignment(&view.state, genesis, selector, &registration, pin.as_ref())?;
+    if !selected { return Ok(None); }
+    let (receipt, certificate) = view.state.read_certified_exec(view.parent, job.close).map_err(error)?;
+    if receipt.preparation_for(job.close).and_then(|block| view.state.tb1_common_preparation_assignment(block)) != Some(assignment) {
+        return Err(error("selected archive Original differs from its authorized assignment"));
     }
+    let journal = journal_path(assignment)?;
+    let registration_stage = registration_resume::restore(&journal, &registration)?
+        .ok_or_else(|| error("saved archive Original lacks its signed registration"))?;
+    let signed = registration_stage.transactions.into_iter().map(Transaction::try_from)
+        .collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let mut closes = signed.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let close = closes.next().ok_or_else(|| error("missing signed archive EXEC registration"))?;
+    if closes.next().is_some() || registration_stage.genesis != genesis
+        || registration_stage.pinned_block != receipt.selected_parent()
+    {
+        return Err(error("saved archive registration differs from the selected EXEC"));
+    }
+    let attempt = registration_resume::CertifiedAttempt::recorded(&registration, genesis, hash(close), job.slot)?
+        .ok_or_else(|| error("saved archive Original lacks its certified miner attempt"))?;
+    if (attempt.close, attempt.certificate) != (job.close, certificate.certificate()) {
+        return Err(error("saved archive Original differs from the certified miner attempt"));
+    }
+    let limit = node.params.max_block_mass as usize;
+    let proposed = ExecCloseCarrier::decode(&close.payload, usize::from(u16::MAX), limit)
+        .map_err(|e| error(format!("invalid saved archive registration: {e:?}")))?;
+    attempt.require_pair(&registration, registration_resume::slot_attempt_id(&proposed, job.slot)?)?;
+    let selected = super::qf1_source_body(&node, &view.state, job.close).await?;
+    if shared {
+        let carrier = ExecCloseCarrier::from_block(&selected, usize::from(u16::MAX), limit)
+            .map_err(|e| error(format!("invalid shared archive close: {e:?}")))?;
+        if !carrier.contains_signed_slot(&proposed, job.slot) {
+            return Err(error("selected shared EXEC lacks the signed archive slot"));
+        }
+    } else if receipt.freeze_id != proposed.closure.commitment(registration_stage.pinned_block)
+        || !super::contains_signed_group(&selected.transactions, &signed) {
+        return Err(error("selected EXEC differs from the signed archive registration"));
+    }
+    ExecCloseCarrier::read_accepted_registration(&selected, &receipt, job.slot)
+        .map_err(|e| error(format!("unaccepted archive registration: {e:?}")))?;
+    let original = super::qf1_source_body(&node, &view.state, block).await?;
+    if !view.state.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block)
+        || !super::contains_signed_group(&original.transactions, &native)
+        || Moe2AwardReference::from_transactions(original.transactions.iter()).ok() != Some(job)
+    {
+        return Err(error("selected archive receipt differs from the signed Original group"));
+    }
+    // EXEC may have extended the branch while we read the two bodies.
+    // Recheck selection of the exact committed state, not tip equality.
+    if let Some(anchor) = anchor { anchor.check(&node).await?; }
+    super::selected_carriage_header(&node, tip, view.parent, view.committed_root).await?;
+    Ok(Some(follow_on::sha(&bytes)))
 }
 
 async fn with_archive_deliveries<Mine, Mining, Deliver, Delivery>(
@@ -488,7 +513,8 @@ fn prepare_job_directory(path: &Path) -> CliResult {
 }
 
 pub(crate) async fn run(
-    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>, quote_only: bool,
+    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
+    service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)?;
@@ -496,9 +522,12 @@ pub(crate) async fn run(
     series.validate(ctx.paid_devnet.is_some())?;
     if quote_only && (inspect_authority || inspect_rewards) {return Err(error("unsigned quote is separate from key-authority and reward inspection"));}
     let base = manifest.parent().unwrap_or(Path::new("."));
+    if !inspect_rewards && (service_recipient.is_some() || !service_successor.is_empty()) {
+        return Err(error("service income is available only during read-only reward inspection"));
+    }
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
-        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint, expected_reward_peer).await;
+        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint, expected_reward_peer, service_recipient, service_successor).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
     if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {
@@ -635,9 +664,15 @@ pub(crate) async fn run(
             Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
             None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(&node,&view,&head)?,
         };
-        let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
+        let target=match target {Some(t)=>Some(t.observe(&node,&view,None).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
-        if let Some(funding)=&series_funding {funding.check()?;}
+        let independent_inputs=match (&series_funding, &series.follow_on) {
+            (Some(funding),Some(goal)) if view.state.moe3_deferred_custody_view(goal.claim).map_err(error)?.is_some() => {
+                Some(funding.independent(&view.state,goal.claim)?.len())
+            }
+            (Some(funding),_)=>{funding.check()?;None}
+            _=>None,
+        };
         // Panel-direction grants are read from separate files. Do not return
         // a quote if those public inputs changed during the RPC reads.
         for ((_,_,inputs,_,_),expected) in pending.iter().zip(&quoted_funding) {
@@ -649,7 +684,8 @@ pub(crate) async fn run(
         if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
-            "target":target,"fundingLimitSompi":funding_limit,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
+            "target":target,"inputsOutsideTargetCustodyAndBonds":independent_inputs,
+            "walletAvailability":"requires-fresh-pre-sign-review","fundingLimitSompi":funding_limit,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
         return Ok(());
     }
     // Reserve all named fee inputs as one finite authority before any job can
@@ -700,6 +736,8 @@ pub(crate) async fn run(
             "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?}), 1 << 20)?;
     panel_grants.check(&root, manifest_digest, true)?;
     let has_target = target.is_some();
+    let independent = independent_jobs(series.follow_on.as_ref().and_then(|goal| goal.pipeline_version),
+        pending.iter().map(|row| row.0));
     let archive_ctx = Ctx::clone(ctx);
     with_archive_deliveries(pending.len(), |archives| async move {
         // Resolve durable archive duties before resuming the serial Miner
@@ -745,7 +783,39 @@ pub(crate) async fn run(
             recorded_prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
         }
         let mut prior=Vec::new();
-        for (index,(selector, miner, inputs, provider,guard)) in pending.into_iter().enumerate() {
+        // A signed duty can have a short remaining window, especially after
+        // restart. Poll retained registrations first, without admitting a new
+        // spend while another signed packet is awaiting reconciliation.
+        let mut signed = Vec::new();
+        let mut intake = Vec::new();
+        for (index, row) in pending.into_iter().enumerate() {
+            if independent {
+                let (selector, miner, inputs, _, _) = &row;
+                let SeriesAssignment::Selected(Assignment::Exact(id)) = *selector else {
+                    return Err(error("independent job lacks an exact assignment"));
+                };
+                let dir = root.join(selector.directory_name());
+                let registration = dir.join("registration.json");
+                if !recorded_expiry(&dir.join("expired.json"), &mining_expiry(series.genesis, manifest_digest, Assignment::Exact(id)))? {
+                    let journal = registration_resume::journal_path(&registration, series.genesis, id, miner,
+                        &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), inputs.route.shared())?;
+                    if let Some(turn) = registration_resume::SignedTurn::open(journal, &registration)? {
+                        if !resolved.insert(id) { return Err(error("duplicate signed series assignment")); }
+                        signed.push((index, row, Some(turn)));
+                        continue;
+                    }
+                }
+            }
+            intake.push((index, row, None));
+        }
+        let mut queue = turns::Turns::new(signed);
+        let mut intake = Some(intake);
+        loop {
+            if !queue.has_peer() {
+                let Some(items) = intake.take() else { break };
+                queue = turns::Turns::new(items);
+            }
+            let Some((index,(selector, miner, inputs, provider,guard),mut signed_turn)) = queue.next().await else { break };
             let dir = root.join(selector.directory_name());
             prepare_job_directory(&dir)?;
             fs::File::open(&root).and_then(|parent| parent.sync_all()).map_err(error)?;
@@ -771,17 +841,38 @@ pub(crate) async fn run(
             if deferred.contains(&index) {
                 return Err(error("expired archive lost its original mining outcome"));
             }
-            let result = mine_authorized_assignment(
-                ctx,
-                assignment,
-                &miner,
-                &dir.join("registration.json"),
-                &output,
-                inputs,
-                Some((series.genesis, &mut resolved, checkpoint)),
-                guard.as_ref(),
-            )
-            .await;
+            let mut paused = None;
+            let result = if let Some(turn) = signed_turn.as_mut() {
+                let Assignment::Exact(id) = assignment else { return Err(error("retained job lost its exact assignment")); };
+                turn.has_peer = queue.has_peer();
+                let result = turn.poll(ctx, series.genesis, id, &dir.join("registration.json"), &inputs, &output, checkpoint).await;
+                if let Some(delay) = turn.retry {
+                    result?;
+                    queue.defer((index, (selector, miner, inputs, provider, guard), signed_turn), delay);
+                    continue;
+                }
+                result
+            } else {
+                mine_authorized_assignment(
+                    ctx,
+                    assignment,
+                    &miner,
+                    &dir.join("registration.json"),
+                    &output,
+                    inputs,
+                    Some((series.genesis, &mut resolved, checkpoint)),
+                    guard.as_ref(),
+                    (independent && queue.has_peer()).then_some(&mut paused),
+                )
+                .await
+            };
+            if let Some((inputs, retry_after)) = paused {
+                result?;
+                let Assignment::Exact(id) = assignment else { return Err(error("paused job lost its explicit assignment")); };
+                if !resolved.remove(&id) { return Err(error("paused job lost its series reservation")); }
+                queue.defer((index,(selector,miner,inputs,provider,guard),None), retry_after);
+                continue;
+            }
             if let Err(e) = result {
                 if e.code == crate::exit::PAID_WINDOW_EXPIRED {
                     signing_journal::retain(&failure_path, &expected_failure, 4096)?;
@@ -810,6 +901,32 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_job_can_yield_only_in_an_explicit_independent_pipeline() {
+        let exact = |n| SeriesAssignment::Selected(Assignment::Exact(Hash64::from_u64_word(n)));
+        let ids = [exact(1),exact(2)];
+        assert!(independent_jobs(Some(1), ids.into_iter()));
+        assert!(!independent_jobs(None, ids.into_iter()));
+        assert!(!independent_jobs(Some(2), ids.into_iter()));
+        assert!(!independent_jobs(Some(1), [exact(1),SeriesAssignment::Prior { successor_of_job:0 }].into_iter()));
+        let successor = Assignment::Successor { successor_of: Hash64::from_u64_word(7) };
+        assert!(!independent_jobs(Some(1), [exact(1),SeriesAssignment::Selected(successor)].into_iter()));
+    }
+
+    #[test]
+    fn a_short_job_never_releases_a_saved_signature_or_another_assignment() {
+        let h = Hash64::from_u64_word;
+        let job = Assignment::Exact(h(1));
+        assert!(unsigned_turn(job, h(1), true, true, None));
+        assert!(!unsigned_turn(job, h(1), false, true, None));
+        assert!(!unsigned_turn(job, h(1), true, false, None));
+        assert!(!unsigned_turn(job, h(2), true, true, None));
+        assert!(!unsigned_turn(Assignment::Successor { successor_of: h(2) }, h(1), true, true, None));
+        for parent in [h(1), h(2)] {
+            assert!(!unsigned_turn(job, h(1), true, true, Some(parent)));
+        }
+    }
 
     #[test]
     fn checkpoint_enforces_the_configured_daa_and_retains_hash_only_cli_input() {

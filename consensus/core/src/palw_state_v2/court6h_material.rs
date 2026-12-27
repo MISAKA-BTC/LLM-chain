@@ -3,6 +3,9 @@
 //! own the new clock; they never encode milliseconds in a historical DAA field.
 use super::*;
 use crate::palw_tb1::panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase};
+#[path = "court6h_material_reservation.rs"]
+mod reservation;
+
 const CASE: &[u8] = b"fast600/material-clock/v1/";
 const RESERVED: &[u8] = b"fast600/material-reserved/v1/";
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
@@ -35,11 +38,7 @@ fn bounded_response_end(window: FastCourtWindowV1, now: u64, reserved: u64, coun
     if count == 0 {
         return window.material_fits(0).then_some(now);
     }
-    u64::try_from(count)
-        .ok()
-        .and_then(|n| n.checked_mul(window.service_interval_ms))
-        .and_then(|n| reserved.max(now).checked_add(n))
-        .and_then(|v| v.checked_add(1))
+    reservation::batch_end(now, reserved, window.service_interval_ms, count)
         .filter(|end| window.data_end_ms.is_some_and(|limit| *end <= limit))
 }
 fn response_end(state: &PalwChainStateV2, c: &Contract, now: u64, count: usize) -> io::Result<Option<u64>> {
@@ -143,6 +142,7 @@ impl PalwChainStateV2 {
 fn validate_one(route: &PalwKernelRouteStateV1, claim: Hash64, actor: Hash64) -> io::Result<()> {
     let clock = get(route, claim, actor)?.ok_or_else(invalid)?;
     let c = checked_contract(route, claim)?.ok_or_else(invalid)?;
+    reservation::check_receipts(route, &clock)?;
     if let Some((start,end))=super::super::minimal_review::authenticated_startup_probe(route,claim,actor)? {
         if clock.claim!=claim || clock.actor!=actor || clock.accepted_ms!=start || clock.deadline_ms!=end
             ||clock.reply!=Some((clock.request,start)){return Err(invalid());}
@@ -182,6 +182,9 @@ pub(super) fn check_delta(k: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>
         }
         let after: MaterialClock =
             borsh::from_slice(new.as_ref().ok_or_else(|| bad("ms material clock cannot disappear"))?).map_err(bad)?;
+        if case_key(after.claim, after.actor) != k || !reservation::valid_clock(&after) {
+            return Err(bad("invalid ms material receipt identity or timing"));
+        }
         if let Some(raw) = old {
             let before: MaterialClock = borsh::from_slice(raw).map_err(bad)?;
             if before.reply.is_some() || after.reply.is_none() || (MaterialClock { reply: before.reply, ..after }) != before {
@@ -203,6 +206,15 @@ pub(super) fn check_delta(k: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>
     Ok(())
 }
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    // A missing clock is invisible when walking only the clock namespace.
+    for ((_, k), raw) in route.aux.range((TABLE, CONTRACT.to_vec())..)
+        .take_while(|((t, k), _)| *t == TABLE && k.starts_with(CONTRACT))
+    {
+        let c: Contract = borsh::from_slice(raw)?;
+        if *k != key(CONTRACT, c.claim) { return Err(invalid()); }
+        reservation::check_snapshot(route, c.claim, c.court.claim_service_interval_ms().map_err(|_| invalid())?)?;
+        super::super::qf1_terminal_court::check_fast_material_bytes(route, c.claim)?;
+    }
     for ((_, k), _) in route.aux.range((TABLE, CASE.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(CASE)) {
         if k.len() != CASE.len() + 128 {
             return Err(invalid());
@@ -224,6 +236,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
     Ok(())
 }
 pub(super) fn finish_delta(route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    reservation::check_delta_receipts(route, delta)?;
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry else { continue };
         if k.starts_with(CASE) && route.aux.contains_key(&(TABLE, k.clone())) {

@@ -1,0 +1,753 @@
+//! Strict, sorted native KV framing. Each page is a whole synchronous batch.
+//! Only a reread of the actual prefix permits resumption after interruption.
+use super::*;
+use super::progress::Stage;
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use kaspa_consensus_core::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
+use rocksdb::{WriteBatch, WriteOptions};
+
+// Worst case while reading/writing: input, output, an encoder or growing
+// local read buffer, and the native batch. Oversize pages are singletons.
+fn reserve_page(bytes: usize) -> io::Result<Option<NativeDemandLeaseV1>> {
+    if bytes > MAX {
+        return Err(invalid("GC2 page allocation exceeds limit"));
+    }
+    reserve_native_pending_requests_v1(4 * bytes as u64 + (2 << 20)).map_err(unavailable)
+}
+
+const TARGET: usize = 4 << 20;
+const MAX: usize = 128 << 20;
+const MAX_ROWS: usize = 65536;
+const MAX_PAGES: usize = 65536;
+pub(super) const MANIFEST_MAX: usize = 12 << 20;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Page {
+    bytes: u32,
+    rows: u32,
+    sha256: String,
+}
+
+pub(super) fn validate(pages: &[Page], limit: u64) -> io::Result<u64> {
+    if pages.is_empty() || pages.len() > MAX_PAGES {
+        return Err(invalid("GC2 page count"));
+    }
+    pages.iter().try_fold(0u64, |sum, page| {
+        if page.rows == 0
+            || page.rows as usize > MAX_ROWS
+            || page.bytes as usize > MAX
+            || (page.bytes as usize > TARGET && page.rows != 1)
+            || page.bytes < page.rows * 9
+            || page.sha256.len() != 64
+            || !page.sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err(invalid("GC2 page extent or checksum"));
+        }
+        sum.checked_add(page.bytes.into()).filter(|n| *n <= limit).ok_or_else(|| unavailable("GC2 generation over operator limit"))
+    })
+}
+
+fn key_ok(key: &[u8]) -> io::Result<()> {
+    // Refuse local safety stops, management, address, wallet and UTXO-index
+    // families. Neither export nor import may silently omit an unknown row.
+    if key.first() == Some(&(DatabaseStorePrefixes::Qf1LegacySourceV1 as u8)) {
+        return crate::model::stores::qf1_legacy::parse_key(key).map(|_| ());
+    }
+    if key.len() > 65536 || !matches!(key.first().copied(), Some(1..=33 | 40..=43 | 50 | 60..=66 | 195..=254)) {
+        return Err(invalid("unrecognized or nonportable GC2 database key"));
+    }
+    Ok(())
+}
+
+fn describe(bytes: &[u8], rows: usize) -> Page {
+    Page { bytes: bytes.len() as u32, rows: rows as u32, sha256: faster_hex::hex_string(&Sha256::digest(bytes)) }
+}
+
+fn scan(db: &DB, visit: impl FnMut(usize, Page, &[u8]) -> io::Result<()>) -> io::Result<usize> {
+    scan_layout(db, None, 3, visit)
+}
+
+// A new export starts a fresh page for each store. Insertions in a
+// high-churn family must not shift immutable bytes in subsequent stores.
+// On import use only the independently pinned row boundaries, including
+// existing inventories which span stores. Keep enforcing the byte and
+// row ceilings even during repair of a locally changed staging prefix.
+fn scan_layout(
+    db: &DB,
+    inventory: Option<&[Page]>,
+    max_link_version: u16,
+    mut visit: impl FnMut(usize, Page, &[u8]) -> io::Result<()>,
+) -> io::Result<usize> {
+    let mut cursor = db.raw_iterator();
+    cursor.seek_to_first();
+    let mut index = 0;
+    while cursor.valid() {
+        if index >= MAX_PAGES {
+            return Err(unavailable("GC2 page inventory full"));
+        }
+        let mut lease = None;
+        let mut page = Vec::new();
+        let mut rows = 0;
+        let pinned = inventory.and_then(|pages| pages.get(index));
+        let row_limit = pinned.map_or(MAX_ROWS, |p| p.rows as usize);
+        if !(1..=MAX_ROWS).contains(&row_limit) {
+            return Err(invalid("GC2 page row limit"));
+        }
+        let mut family = None;
+        while cursor.valid() && rows < row_limit {
+            let (k, v) = cursor.item().ok_or_else(|| unavailable("GC2 inventory row unavailable"))?;
+            key_ok(k)?;
+            if k.first()==Some(&(DatabaseStorePrefixes::Gc2AcceptedLinksV1 as u8)) {
+                crate::model::stores::gc2_ledger::check_link_extent(k,v,max_link_version).map_err(invalid)?;
+            }
+            let len = k
+                .len()
+                .checked_add(v.len())
+                .and_then(|n| n.checked_add(8))
+                .filter(|n| *n <= MAX)
+                .ok_or_else(|| unavailable("GC2 row exceeds local allocation limit"))?;
+            if rows > 0 && (page.len() + len > TARGET || (pinned.is_none() && family != k.first().copied())) {
+                break;
+            }
+            if rows == 0 {
+                family = k.first().copied();
+                let capacity = TARGET.max(len);
+                lease = reserve_page(capacity)?;
+                page.try_reserve_exact(capacity).map_err(unavailable)?;
+            }
+            page.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            page.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            page.extend_from_slice(k);
+            page.extend_from_slice(v);
+            rows += 1;
+            cursor.next();
+        }
+        visit(index, describe(&page, rows), &page)?;
+        drop(page);
+        drop(lease);
+        index += 1;
+    }
+    cursor.status().map_err(unavailable)?;
+    Ok(index)
+}
+
+// Physical representation is outside the logical digest. Only ordinary
+// pages can be compressed. A big singleton never allocates a second copy.
+fn pack(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() > TARGET {
+        return None;
+    }
+    let mut packed = vec![0; bytes.len()];
+    let mut encoder = Compress::new(Compression::fast(), true);
+    let status = encoder.compress(bytes, &mut packed, FlushCompress::Finish).ok()?;
+    if status != Status::StreamEnd || encoder.total_in() != bytes.len() as u64 || encoder.total_out() >= bytes.len() as u64 {
+        return None;
+    }
+    packed.truncate(encoder.total_out() as usize);
+    Some(packed)
+}
+
+fn unpack(page: &Page, packed: &[u8]) -> io::Result<Vec<u8>> {
+    if page.bytes as usize > TARGET || packed.len() >= page.bytes as usize {
+        return Err(invalid("invalid compressed extent"));
+    }
+    let mut decoder = Decompress::new(true);
+    let mut bytes = vec![0; page.bytes as usize + 1];
+    let status = decoder.decompress(packed, &mut bytes, FlushDecompress::Finish).map_err(invalid)?;
+    if status != Status::StreamEnd || decoder.total_in() != packed.len() as u64 || decoder.total_out() != page.bytes as u64 {
+        return Err(invalid("truncated, excessive or trailing compressed GC2 data"));
+    }
+    bytes.truncate(page.bytes as usize);
+    if describe(&bytes, page.rows as usize) != *page {
+        return Err(invalid("decompressed GC2 digest mismatch"));
+    }
+    Ok(bytes)
+}
+
+fn link_verified(root: &Path, previous: &Path, page: &Page) -> io::Result<bool> {
+    let target = root.join(&page.sha256);
+    let source = previous.join(&page.sha256);
+    if fs::symlink_metadata(&source).is_ok_and(|m| m.is_file()) && fs::hard_link(&source, &target).is_ok() {
+        if fetch(page, &[root.to_owned()], || Ok(()))?.is_some() {
+            return Ok(true);
+        }
+        fs::remove_file(&target)?;
+    }
+    Ok(false)
+}
+
+pub(super) fn require_export_space(root: &Path, bytes: u64) -> io::Result<()> {
+    if kaspa_utils::storage_budget::volume_free_bytes(root).and_then(|free| free.checked_sub(bytes))
+        .is_none_or(|free| free < (12u64 << 30))
+    {
+        return Err(unavailable("GC2 export disk reserve"));
+    }
+    Ok(())
+}
+
+fn write_page(root: &Path, page: &Page, bytes: &[u8]) -> io::Result<()> {
+    let packed = pack(bytes);
+    let mut file = fs::File::create_new(root.join(&page.sha256))?;
+    file.write_all(packed.as_deref().unwrap_or(bytes))?;
+    file.sync_all()
+}
+
+pub(super) fn export(db: &DB, root: &Path, limit: u64, reuse: Option<&Path>) -> io::Result<Vec<Page>> {
+    // Establish actual shared extents first. Do not count a promised link
+    // (in particular across volumes), or assume any compression ratio.
+    let mut pages = Vec::new();
+    let mut linked = Vec::new();
+    let mut remaining = limit;
+    let mut required = MANIFEST_MAX as u64;
+    require_export_space(root, required)?;
+    scan(db, |_, page, bytes| {
+        remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| unavailable("GC2 export limit"))?;
+        let shared = match reuse {
+            Some(previous) => {
+                require_export_space(root, required)?;
+                link_verified(root, previous, &page)?
+            }
+            None => false,
+        };
+        if !shared {
+            required = required.checked_add(page.bytes as u64).ok_or_else(|| unavailable("GC2 export size overflow"))?;
+        }
+        linked.push(shared);
+        pages.push(page);
+        Ok(())
+    })?;
+    let logical = validate(&pages, limit)?;
+    require_export_space(root, required)?;
+    kaspa_core::info!("GC2 export logical={} linked={} uncompressed_new={} manifest_reserve={}",
+        logical, logical - (required - MANIFEST_MAX as u64), required - MANIFEST_MAX as u64, MANIFEST_MAX);
+    let count = scan(db, |index, page, bytes| {
+        if pages.get(index) != Some(&page) {
+            return Err(invalid("GC2 inventory changed during export"));
+        }
+        if linked[index] {
+            if fetch(&page, &[root.to_owned()], || Ok(()))?.is_none() {
+                return Err(unavailable("GC2 shared page changed during export"));
+            }
+        } else {
+            require_export_space(root, required)?;
+            write_page(root, &page, bytes)?;
+            required -= page.bytes as u64;
+        }
+        Ok(())
+    })?;
+    if count != pages.len() || required != MANIFEST_MAX as u64 {
+        return Err(invalid("GC2 incomplete export"));
+    }
+    Ok(pages)
+}
+
+fn decode(page: &Page, bytes: &[u8], last: &mut Vec<u8>, mut put: impl FnMut(&[u8], &[u8])) -> io::Result<()> {
+    if bytes.len() != page.bytes as usize || describe(bytes, page.rows as usize) != *page {
+        return Err(invalid("GC2 page digest mismatch"));
+    }
+    let mut tail = bytes;
+    for _ in 0..page.rows {
+        let mut len = [0; 4];
+        tail.read_exact(&mut len)?;
+        let k = u32::from_le_bytes(len) as usize;
+        tail.read_exact(&mut len)?;
+        let v = u32::from_le_bytes(len) as usize;
+        let (key, rest) = tail.split_at_checked(k).ok_or_else(|| invalid("GC2 short key"))?;
+        let (value, rest) = rest.split_at_checked(v).ok_or_else(|| invalid("GC2 short value"))?;
+        key_ok(key)?;
+        if key <= last.as_slice() {
+            return Err(invalid("duplicate or unordered GC2 row"));
+        }
+        last.clear();
+        last.extend_from_slice(key);
+        put(key, value);
+        tail = rest;
+    }
+    if !tail.is_empty() {
+        return Err(invalid("trailing GC2 page bytes"));
+    }
+    Ok(())
+}
+
+fn verified_extent(page: &Page, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    if bytes.len() < page.bytes as usize {
+        return unpack(page, &bytes);
+    }
+    if bytes.len() != page.bytes as usize || describe(&bytes, page.rows as usize) != *page {
+        return Err(invalid("GC2 remote page digest mismatch"));
+    }
+    Ok(bytes)
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Transfer {
+    pub(super) resumed_pages: usize,
+    pub(super) local_pages: usize,
+    pub(super) https_pages: usize,
+    pub(super) attempted_reads: u64,
+    pub(super) staged_bytes: u64,
+}
+
+// Startup is serial. One page may be in flight. Charge source attempts
+// (even corrupt or truncated ones) at their maximum decoded length and
+// charge the write separately. Do not accumulate idle credit across stalls.
+struct Pace {
+    rate: u64,
+    next: std::time::Instant,
+}
+impl Pace {
+    fn new(rate: u64) -> io::Result<Self> {
+        if rate == 0 {
+            return Err(invalid("zero GC2 I/O rate"));
+        }
+        Ok(Self { rate, next: std::time::Instant::now() })
+    }
+
+    fn cost(&self, bytes: u32) -> std::time::Duration {
+        std::time::Duration::from_nanos((u64::from(bytes) * 1_000_000_000).div_ceil(self.rate))
+    }
+
+    fn charge(&mut self, bytes: u32, check: &mut impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        loop {
+            check()?;
+            let now = std::time::Instant::now();
+            if now >= self.next {
+                self.next = now.checked_add(self.cost(bytes)).ok_or_else(|| unavailable("GC2 transfer clock overflow"))?;
+                return Ok(());
+            }
+            std::thread::sleep((self.next - now).min(std::time::Duration::from_millis(250)));
+        }
+    }
+}
+
+fn fetch(page: &Page, mirrors: &[PathBuf], mut before: impl FnMut() -> io::Result<()>) -> io::Result<Option<Vec<u8>>> {
+    for root in mirrors {
+        let path = root.join(&page.sha256);
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if !meta.is_file() || meta.len() > page.bytes as u64 {
+            continue;
+        }
+        before()?;
+        if meta.len() < page.bytes as u64 {
+            if page.bytes as usize <= TARGET
+                && let Ok(file) = fs::File::open(&path)
+            {
+                let mut packed = Vec::new();
+                if file.take(meta.len() + 1).read_to_end(&mut packed).is_ok()
+                    && packed.len() as u64 == meta.len()
+                    && let Ok(bytes) = unpack(page, &packed)
+                {
+                    return Ok(Some(bytes));
+                }
+            }
+            continue;
+        }
+        if let Ok(raw) = read_pinned_bytes(&path, &page.sha256, page.bytes as usize)
+            && raw.len() == page.bytes as usize
+        {
+            return Ok(Some(raw));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn restore(
+    db: &DB,
+    pages: &[Page],
+    mirrors: &[PathBuf],
+    remote: &[String],
+    rate: u64,
+    checking: bool,
+    mut progress: impl FnMut(Stage, &Transfer),
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Transfer> {
+    let mut pace = Pace::new(rate)?;
+    let mut last = Vec::new();
+    let mut done = 0;
+    progress(Stage::CheckingPrefix, &Transfer::default());
+    let mut repair = false;
+    // Physical disk usage alone cannot bound the logical scan of a
+    // compressed, pre-existing database. Limit it to the staging envelope.
+    let adopted = validate(pages, u64::MAX)?;
+    let mut remaining = if checking {
+        adopted.checked_mul(3).and_then(|n| n.checked_add(256 << 20)).ok_or_else(|| unavailable("GC2 scan size overflow"))?
+    } else {
+        adopted
+    };
+    scan_layout(db, Some(pages), 3, |index, page, bytes| {
+        remaining = remaining.checked_sub(u64::from(page.bytes)).ok_or_else(|| unavailable("GC2 staged inventory over limit"))?;
+        pace.charge(page.bytes, &mut check)?;
+        // Continue the complete scan, including key_ok on all old rows,
+        // before considering a range replacement in this unpublished DB.
+        if repair {
+            return Ok(());
+        }
+        if pages.get(index) != Some(&page) {
+            if !checking || pages.is_empty() {
+                return Err(invalid("GC2 staged prefix does not match adopted bytes"));
+            }
+            repair = true;
+            return Ok(());
+        }
+        decode(&page, bytes, &mut last, |_, _| {})?;
+        done += 1;
+        progress(Stage::CheckingPrefix, &Transfer { resumed_pages: done, ..Default::default() });
+        Ok(())
+    })?;
+    let mut report = Transfer { resumed_pages: done, ..Default::default() };
+    progress(Stage::Fetching, &report);
+    let mut source = None;
+    let mut options = WriteOptions::default();
+    options.set_sync(true);
+    if repair && done == pages.len() {
+        // Extra whole pages strictly beyond the last adopted key.
+        check()?;
+        last.push(0);
+        let mut batch = WriteBatch::default();
+        batch.delete_range(last.as_slice(), &[255u8][..]);
+        db.write_opt(batch, &options).map_err(unavailable)?;
+    }
+    for (index, page) in pages.iter().enumerate().skip(done) {
+        check()?;
+        let lease = reserve_page(page.bytes as usize)?;
+        let mut via_https = false;
+        let bytes = match fetch(page, mirrors, || {
+            pace.charge(page.bytes, &mut check)?;
+            report.attempted_reads += 1;
+            progress(Stage::Fetching, &report);
+            Ok(())
+        })? {
+            Some(raw) => raw,
+            None if !remote.is_empty() => {
+                check()?;
+                if source.is_none() {
+                    source = Some(https::Source::new(remote)?);
+                }
+                via_https = true;
+                source.as_mut().ok_or_else(|| unavailable("missing remote source"))?.get(
+                    &page.sha256,
+                    page.bytes as usize,
+                    page.bytes as usize <= TARGET,
+                    &mut |starting| {
+                        if !starting {
+                            return check();
+                        }
+                        pace.charge(page.bytes, &mut check)?;
+                        report.attempted_reads += 1;
+                        progress(Stage::Fetching, &report);
+                        Ok(())
+                    },
+                    |raw| verified_extent(page, raw),
+                )?
+            }
+            None => return Err(unavailable(format!("GC2 page {} missing or damaged on all mirrors", page.sha256))),
+        };
+        // Each Put needs a tag and two varints instead of two fixed u32s.
+        let mut batch = WriteBatch::with_capacity_bytes(bytes.len() + 3 * page.rows as usize + 12);
+        if repair {
+            // A migration may have inserted, changed or deleted rows. Fetch
+            // and validate the replacement first. Pair the range tombstone
+            // and all replacement rows in one synchronous batch. Appending
+            // zero excludes just the boundary key, preserving descendants.
+            let mut high = last.clone();
+            decode(page, &bytes, &mut high, |_, _| {})?;
+            let mut low = last.clone();
+            low.push(0);
+            if index + 1 == pages.len() {
+                high = vec![255];
+            } else {
+                high.push(0);
+            }
+            batch.delete_range(low, high);
+        }
+        decode(page, &bytes, &mut last, |k, v| batch.put(k, v))?;
+        pace.charge(page.bytes, &mut check)?;
+        if let Some(owner) = &lease {
+            owner.materialized_v1();
+        }
+        db.write_opt(batch, &options).map_err(unavailable)?;
+        // A successful source read alone does not advance the staged prefix.
+        if via_https { report.https_pages += 1; } else { report.local_pages += 1; }
+        report.staged_bytes += u64::from(page.bytes);
+        progress(Stage::Fetching, &report);
+        drop(bytes);
+        drop(lease);
+        check()?;
+        if index % 128 == 0 || index + 1 == pages.len() {
+            kaspa_core::info!(
+                "GC2 staged {} of {} authenticated pages (resumed {}, local {}, HTTPS {}, read attempts {}, new bytes {})",
+                index + 1,
+                pages.len(),
+                report.resumed_pages,
+                report.local_pages,
+                report.https_pages,
+                report.attempted_reads,
+                report.staged_bytes
+            );
+        }
+    }
+    check()?;
+    Ok(report)
+}
+
+pub(super) fn verify_inventory(db: &DB, pages: &[Page], rate: u64, max_link_version: u16, replay: Option<(Gc2Profile, DbHeadersStore)>, packed_bodies: bool, mut check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut pace = Pace::new(rate)?;
+    use crate::model::stores::utxo_multisets::{verify_recovery_row, REPLAY_READ_LIMIT};
+    let mut last = Vec::new();
+    let count = scan_layout(db, Some(pages), max_link_version, |index, page, bytes| {
+        pace.charge(page.bytes, &mut check)?;
+        if pages.get(index) != Some(&page) {
+            return Err(invalid("GC2 stored generation differs from pinned inventory"));
+        }
+        // Resolve dependencies only in the completed DB, never while
+        // resuming an incomplete prefix (parents need not sort first).
+        let mut result = Ok(());
+        decode(&page, bytes, &mut last, |key, value| {
+            if result.is_ok() && key.first() == Some(&(DatabaseStorePrefixes::BlockTransactions as u8)) {
+                result = crate::model::stores::block_transactions::verify_body_row(key, value, packed_bodies).map_err(invalid);
+            }
+            if result.is_ok() && key.first() == Some(&(DatabaseStorePrefixes::UtxoMultisets as u8)) {
+                result = verify_recovery_row(db, key, value, || {
+                    if replay.is_none() { return Err(invalid("GC2 inventory does not declare accumulator deltas")); }
+                    pace.charge(REPLAY_READ_LIMIT, &mut check)
+                }, |block, parent, root| {
+                    use kaspa_consensus_core::palw_gc2::header::PinnedGc2Header;
+                    let (profile, headers) = replay.as_ref().ok_or_else(|| invalid("GC2 delta profile missing"))?;
+                    let header = headers.get_header(block).map_err(invalid)?;
+                    let pin = PinnedGc2Header::read(*profile, &header, block)
+                        .map_err(|_| invalid("GC2 accumulator header mismatch"))?;
+                    if pin.declared_security_parent() != parent || root != header.utxo_commitment
+                        || block == profile.manifest().bootstrap.block {
+                        return Err(invalid("GC2 accumulator differs from the accepted block"));
+                    }
+                    Ok(())
+                });
+            }
+        })?;
+        result
+    })?;
+    if count != pages.len() {
+        return Err(unavailable("GC2 staged generation incomplete"));
+    }
+    check()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_pages_survive_rotation_and_reject_incomplete_compression() {
+        let raw = vec![5u8; 8192];
+        let pin = describe(&raw, 1);
+        let mut packed = pack(&raw).unwrap();
+        assert_eq!(unpack(&pin, &packed).unwrap(), raw);
+        assert!(unpack(&pin, &packed[..packed.len() - 1]).is_err());
+        let joined = [packed.as_slice(), packed.as_slice()].concat();
+        assert!(verified_extent(&pin, joined).is_err());
+        assert_eq!(verified_extent(&pin, packed.clone()).unwrap(), raw);
+        let mut wrong = raw.clone();
+        wrong[0] ^= 1;
+        assert!(verified_extent(&pin, wrong).is_err());
+        packed.push(0);
+        assert!(unpack(&pin, &packed).is_err());
+        let root = kaspa_database::utils::get_kaspa_tempdir();
+        let a = root.path().join("old");
+        let b = root.path().join("new");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        write_page(&a, &pin, &raw).unwrap();
+        assert!(link_verified(&b, &a, &pin).unwrap());
+        fs::remove_file(a.join(&pin.sha256)).unwrap();
+        assert_eq!(fetch(&pin, &[b], || Ok(())).unwrap().unwrap(), raw);
+    }
+
+    #[test]
+    fn failed_shared_extent_is_never_counted_as_free_or_reused() {
+        let root = kaspa_database::utils::get_kaspa_tempdir();
+        let old = root.path().join("old");
+        let new = root.path().join("new");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        let pin = describe(&[1; 42], 1);
+        assert!(!link_verified(&new, &old, &pin).unwrap());
+        fs::write(old.join(&pin.sha256), [2; 42]).unwrap();
+        assert!(!link_verified(&new, &old, &pin).unwrap());
+        assert!(!new.join(&pin.sha256).exists());
+        assert_eq!(fs::read(old.join(&pin.sha256)).unwrap(), vec![2; 42]);
+        assert!(require_export_space(&new, u64::MAX).is_err());
+    }
+
+    fn row(k: u8) -> Vec<u8> {
+        vec![1, 0, 0, 0, 1, 0, 0, 0, k, 7]
+    }
+    #[test]
+    fn authenticated_pages_preserve_order_across_resume() {
+        let mut last = vec![];
+        let first = row(1);
+        let pin = describe(&first, 1);
+        decode(&pin, &first, &mut last, |_, _| {}).unwrap();
+        assert!(decode(&pin, &first, &mut last, |_, _| {}).is_err());
+        assert!(decode(&pin, &row(2), &mut last, |_, _| {}).is_err());
+        for k in [0, 67, 68, 124, 125, 128, 192, 255] {
+            let b = row(k);
+            assert!(decode(&describe(&b, 1), &b, &mut vec![], |_, _| {}).is_err());
+        }
+        let second = row(2);
+        decode(&describe(&second, 1), &second, &mut last, |_, _| {}).unwrap();
+    }
+    #[test]
+    fn digest_alone_does_not_authorize_trailing_bytes_or_excessive_lengths() {
+        let mut b = row(10);
+        assert!(validate(&[describe(&b, 1)], 9).is_err());
+        assert_eq!(validate(&[describe(&b, 1)], 10).unwrap(), 10);
+        b.push(1);
+        assert!(decode(&describe(&b, 1), &b, &mut vec![], |_, _| {}).is_err());
+        b[4..8].fill(255);
+        assert!(decode(&describe(&b, 1), &b, &mut vec![], |_, _| {}).is_err());
+        assert!(validate(&[Page { bytes: 10, rows: 1, sha256: "../".repeat(22) }], 100).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use kaspa_database::prelude::ConnBuilder;
+    #[test]
+    fn transfer_rate_rounds_up_and_expiry_cancels_waiting() {
+        assert!(Pace::new(0).is_err());
+        let mut pace = Pace::new(3).unwrap();
+        assert_eq!(pace.cost(1).as_nanos(), 333_333_334);
+        assert_eq!(pace.cost(3).as_secs(), 1);
+        pace.charge(MAX as u32, &mut || Ok(())).unwrap();
+        let stop = pace.charge(1, &mut || Err(unavailable("expired"))).unwrap_err();
+        assert_eq!(stop.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn family_rotation_reuses_later_pages_and_reopens_old_mixed_inventories() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let source = ConnBuilder::default().with_db_path(tmp.path().join("db")).with_files_limit(16).build().unwrap();
+        source.put([1], [7]).unwrap();
+        source.put([2], [7]).unwrap();
+        let mixed = [describe(&[row(1), row(2)].concat(), 2)];
+        verify_inventory(&source, &mixed, u64::MAX, 3, None, false, || Ok(())).unwrap();
+        let report = restore(&source, &mixed, &[], &[], u64::MAX, false, |_, _| {}, || Ok(())).unwrap();
+        assert_eq!(report.resumed_pages, 1);
+        let collect = || {
+            let mut pages = Vec::new();
+            scan(&source, |_, page, _| { pages.push(page); Ok(()) }).unwrap();
+            pages
+        };
+        let before = collect();
+        assert_eq!(before.len(), 2);
+        source.put([1, 3], [9]).unwrap();
+        let after = collect();
+        assert_eq!(after.len(), 2);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+        verify_inventory(&source, &after, u64::MAX, 3, None, false, || Ok(())).unwrap();
+        assert!(verify_inventory(&source, &mixed, u64::MAX, 3, None, false, || Ok(())).is_err());
+        assert!(restore(&source, &before, &[], &[], u64::MAX, false, |_, _| {}, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn interrupted_migration_repair_preserves_prefix_descendants_and_clears_only_portable_gaps() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let open = |name: &str| ConnBuilder::default().with_db_path(tmp.path().join(name)).with_files_limit(16).build().unwrap();
+        let source = open("source");
+        let stage = open("stage");
+        let mirrors = [tmp.path().join("mirror")];
+        fs::create_dir(&mirrors[0]).unwrap();
+        let keys: [&[u8]; 3] = [&[1], &[1, 0], &[1, 0, 0]];
+        for (i, k) in keys.iter().enumerate() {
+            let value = vec![i as u8; TARGET];
+            source.put(*k, &value).unwrap();
+            stage.put(*k, &value).unwrap();
+        }
+        let mut pages = Vec::new();
+        scan(&source, |i, page, bytes| {
+            if i == 1 {
+                fs::write(mirrors[0].join(&page.sha256), bytes)?;
+            }
+            pages.push(page);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pages.len(), 3);
+        stage.put([1, 0], [9]).unwrap();
+        stage.put([1, 0, 0, 0], [4]).unwrap();
+        assert!(restore(&stage, &pages, &mirrors, &[], u64::MAX, true, |_, _| {}, || Ok(())).is_err());
+        assert_eq!(stage.get(keys[1]).unwrap().unwrap(), vec![1; TARGET]);
+        assert_eq!(stage.get(keys[2]).unwrap().unwrap(), vec![2; TARGET]);
+        assert!(stage.get_pinned([1, 0, 0, 0]).unwrap().is_some());
+        drop(stage);
+        let stage = open("stage");
+        let report = restore(&stage, &pages, &mirrors, &[], u64::MAX, true, |_, _| {}, || Ok(())).unwrap();
+        assert_eq!(report.resumed_pages, 3);
+        assert!(stage.get_pinned([1, 0, 0, 0]).unwrap().is_none());
+        verify_inventory(&stage, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap();
+    }
+
+    #[test]
+    fn missing_second_page_resumes_from_another_mirror_after_reopen() {
+        let tmp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = tmp.path().canonicalize().unwrap();
+        let mirrors = [root.join("a"), root.join("b")];
+        for path in &mirrors {
+            fs::create_dir(path).unwrap();
+        }
+        let open = |name: &str| ConnBuilder::default().with_db_path(root.join(name)).with_files_limit(16).build().unwrap();
+        let source = open("source");
+        source.put([1], vec![1; TARGET]).unwrap();
+        source.put([2], [2]).unwrap();
+        let mut pages = vec![];
+        scan(&source, |i, page, bytes| {
+            fs::write(mirrors[i].join(&page.sha256), bytes)?;
+            pages.push(page);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pages.len(), 2);
+        let stage = open("stage");
+        let mut observed = (0, 0, 0);
+        assert!(restore(&stage, &pages, &mirrors[..1], &[], u64::MAX, false,
+            |_, r| observed = (r.resumed_pages, r.local_pages, r.staged_bytes), || Ok(())).is_err());
+        assert_eq!(observed, (0, 1, u64::from(pages[0].bytes)));
+        assert!(stage.get_pinned([1]).unwrap().is_some());
+        assert!(stage.get_pinned([2]).unwrap().is_none());
+        assert!(verify_inventory(&stage, &pages, u64::MAX, 3, None, false, || Ok(())).is_err());
+        drop(stage);
+        fs::remove_file(mirrors[0].join(&pages[0].sha256)).unwrap();
+        fs::write(mirrors[0].join(&pages[1].sha256), vec![0; pages[1].bytes as usize]).unwrap();
+        let stage = open("stage");
+        let report = restore(&stage, &pages, &mirrors, &[], u64::MAX, false,
+            |_, r| observed = (r.resumed_pages, r.local_pages, r.staged_bytes), || Ok(())).unwrap();
+        assert_eq!(observed, (1, 1, u64::from(pages[1].bytes)));
+        assert_eq!((report.resumed_pages, report.local_pages, report.https_pages), (1, 1, 0));
+        assert_eq!((report.attempted_reads, report.staged_bytes), (2, u64::from(pages[1].bytes)));
+        drop(stage);
+        let stage = open("stage");
+        verify_inventory(&stage, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap();
+        assert_eq!(stage.get([2]).unwrap().unwrap(), vec![2]);
+        assert!(restore(&stage, &pages, &mirrors, &[], u64::MAX, false, |_, _| {}, || Err(unavailable("expired"))).is_err());
+        stage.put([2], [3]).unwrap();
+        assert!(restore(&stage, &pages, &mirrors, &[], u64::MAX, false, |_, _| {}, || Ok(())).is_err());
+        assert!(restore(&stage, &pages, &mirrors[..1], &[], u64::MAX, true, |_, _| {}, || Ok(())).is_err());
+        assert_eq!(stage.get([2]).unwrap().unwrap(), vec![3]);
+        stage.put([3], [4]).unwrap();
+        stage.put([67], [1]).unwrap();
+        assert!(restore(&stage, &pages, &mirrors, &[], u64::MAX, true, |_, _| {}, || Ok(())).is_err());
+        assert_eq!(stage.get([2]).unwrap().unwrap(), vec![3]);
+        assert!(stage.get_pinned([67]).unwrap().is_some());
+        stage.delete([67]).unwrap();
+        let report = restore(&stage, &pages, &mirrors, &[], u64::MAX, true, |_, _| {}, || Ok(())).unwrap();
+        assert_eq!(report.resumed_pages, 1);
+        drop(stage);
+        let stage = open("stage");
+        verify_inventory(&stage, &pages, u64::MAX, 3, None, false, || Ok(())).unwrap();
+        assert!(stage.get_pinned([3]).unwrap().is_none());
+        assert_eq!(stage.get([2]).unwrap().unwrap(), vec![2]);
+    }
+}

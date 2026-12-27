@@ -191,6 +191,17 @@ impl UtxoContext {
         Ok(array.unchecked_into())
     }
 
+    #[wasm_bindgen(js_name = observePalwServiceIncome)]
+    pub async fn observe_palw_service_income(
+        &self,
+        contract: String,
+        claim: String,
+        recipient: String,
+        successor: Option<String>,
+    ) -> Result<String> {
+        self.inner().observe_palw_service_income(&contract, &claim, &recipient, successor.as_deref()).await
+    }
+
     /// Number of spendable entries available through getMatureRange.
     #[wasm_bindgen(getter, js_name = "matureLength")]
     pub fn mature_length(&self) -> usize {

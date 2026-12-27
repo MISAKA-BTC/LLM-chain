@@ -84,7 +84,25 @@ fn sum_stock(inputs: &[AggregateInput]) -> Result<u64,CliError> {
         .ok_or_else(||error("finite-series material sum overflows")))
 }
 
+// Different selectors can name the same assignment. Keep expired and
+// disconnected pins in the inventory, even for jobs with no Original.
+fn unique_assignment(
+    assigned:&mut std::collections::HashSet<Hash64>, selected:Option<Hash64>, retained:Option<Hash64>,
+)->Result<(),CliError> {
+    if let Some(pin)=retained && selected.is_some_and(|id|id!=pin) {
+        return Err(error("selected assignment differs from the retained series slot"));
+    }
+    if let Some(id)=retained.or(selected) && !assigned.insert(id) {
+        return Err(error("two finite series slots name the same selected or retained assignment"));
+    }
+    Ok(())
+}
+
 impl SeriesCapacity {
+    pub(super) fn independent_pipeline(&self, version: Option<u8>) -> bool {
+        self.jobs.len() > 1 && super::super::miner_series::independent_jobs(version, self.jobs.iter().map(|job| job.selector))
+    }
+
     pub(in crate::paid_submission) fn new(genesis: Hash64, jobs: Vec<CapacityJob>) -> Arc<Self> {
         Arc::new(Self { genesis, jobs })
     }
@@ -117,18 +135,19 @@ impl SeriesCapacity {
 
     pub(in crate::paid_submission) async fn evaluate(&self,node:&wallet::NodeView,
         view:&PalwStateCarriageVerifiedV1,head:&kaspa_rpc_core::RpcHeader,
-        current:Option<(usize,&Value)>,
+        current:Option<(usize,&Value,Option<u8>)>,
     )->Result<CapacityObservation,CliError> {
         if node.params.genesis.hash!=self.genesis { return Err(error("finite-series capacity genesis differs")); }
         let profile=node.params.isolated_gc2_profile_at(head.daa_score)
             .filter(|p|p.manifest().version==2).ok_or_else(||error("finite-series capacity needs the selected P2 profile"))?;
         let mut reports=Vec::new();
         let mut prior=Vec::new();
+        let mut assigned=std::collections::HashSet::new();
         let mut demands=Vec::new();
         let mut unresolved=0usize;
         let mut expired=0usize;
         let mut refused=None;
-        let mut candidate=current.map(|(_,q)|Ok::<_,CliError>((
+        let mut candidate=current.map(|(_,q,_)|Ok::<_,CliError>((
             q["candidateBlue"].as_u64().ok_or_else(||error("current native quote lacks blue"))?,
             q["candidateDaa"].as_u64().ok_or_else(||error("current native quote lacks DAA"))?,
         ))).transpose()?;
@@ -140,8 +159,14 @@ impl SeriesCapacity {
                     .map_err(error)?.map(|r|r[0]),
                 Err(_)=>None,
             };
+            unique_assignment(&mut assigned,resolved,retained.as_ref().map(|pin|pin.assignment))?;
+            let signing=current.is_some_and(|(at,_,_)|at==index);
+            if signing && (resolved.is_none() || job.directory.join("original.json").try_exists().map_err(error)?
+                || job.directory.join("registration.json").try_exists().map_err(error)?) {
+                return Err(error("fresh follow-on quote cannot replace an unresolved or retained signed job"));
+            }
             prior.push(retained);
-            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_)|index<at)).await? {
+            if let Some((intake,original))=self.retained_original(job,node,view,current.is_some_and(|(at,_,version)|super::check_pipeline_peer(at,index,version))).await? {
                 let status = if intake == super::PriorIntake::ClosedEmpty {
                     expired += 1;
                     "expired-empty-intake"
@@ -154,17 +179,29 @@ impl SeriesCapacity {
             let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
             let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
-            let quote=if let Some((at,quote))=current.filter(|(at,_)|*at==index) {
+            let quote=if let Some((at,quote,_))=current.filter(|(at,_,_)|*at==index) {
                 let _=at; quote.clone()
             } else if saved_registration {
                 json!({"status":"retained-registration-requires-normal-resume"})
             } else { super::registration_quote(node,view,head,resolved,&inputs).await? };
+            if quote["status"] == "registration-template-changed" {
+                // Do not substitute a lower bound for a lost candidate in
+                // the aggregate pre-signature check. Retry on a fresh view.
+                return Ok(CapacityObservation { no_known_overcommit: false, report: json!({
+                    "status":"registration-template-changed", "job":index, "stateParent":view.parent,
+                    "fullSeriesAdmissionProven":false, "currentNativeAdmissionStillRequired":true,
+                    "reservationsCreated":0, "signatures":0,
+                }) });
+            }
             if quote["completeP2PopulationVerified"]==true && quote["courtBucketAtParent"]["nativeAggregateInput"].is_object() {
                 let input:AggregateInput=serde_json::from_value(quote["courtBucketAtParent"]["nativeAggregateInput"].clone()).map_err(error)?;
                 if input.stock_bytes==0 || input.service.verification_units==0 {
                     return Err(error("exact native P2 quote has empty aggregate demand"));
                 }
                 let clock=(input.candidate_blue,input.candidate_daa);
+                if signing && candidate!=Some(clock) {
+                    return Err(error("follow-on reservation demand differs from its actual close candidate"));
+                }
                 if candidate.is_some_and(|c|c!=clock) { unresolved+=1; }
                 candidate.get_or_insert(clock);
                 reports.push(json!({"job":index,"status":"exact-current-native-demand","quote":quote}));
@@ -252,6 +289,17 @@ impl SeriesCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aliases_cannot_reissue_a_disconnected_or_expired_series_assignment() {
+        let h=Hash64::from_u64_word;
+        let mut ids=std::collections::HashSet::new();
+        unique_assignment(&mut ids,None,None).unwrap();
+        unique_assignment(&mut ids,None,Some(h(1))).unwrap();
+        assert!(unique_assignment(&mut ids,Some(h(1)),None).is_err());
+        assert!(unique_assignment(&mut ids,Some(h(2)),Some(h(3))).is_err());
+        unique_assignment(&mut ids,Some(h(2)),Some(h(2))).unwrap();
+        assert!(unique_assignment(&mut ids,None,Some(h(2))).is_err());
+    }
     fn demand(bytes:u64)->AggregateInput {
         AggregateInput { candidate_blue:1,candidate_daa:1,stock_bytes:bytes,last_hard:2,
             service:ServiceVector { compute_mass:1,transient_mass:1,verification_units:1 },

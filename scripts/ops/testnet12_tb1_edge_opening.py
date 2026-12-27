@@ -139,6 +139,13 @@ def open_after_keys(ctrl, *, helper_sha256, plan_sha256, guard):
 def prepare_paid(root, funded_sha256, peers, model_rows, worker_rows, owners):
     """Persist the exact unsigned handoff once all eight identities are known."""
     cfg, manifest, installed = local.load_session(root,launch=True)
+    request = review_paid(root,funded_sha256,peers,model_rows,worker_rows,owners,cfg,manifest,installed)
+    retained(root/'paid-input-plan.json',paid.encoded(request))
+    return request,paid.pin(request)
+
+
+def review_paid(root,funded_sha256,peers,model_rows,worker_rows,owners,cfg,manifest,installed):
+    """Rebuild the unsigned request from receipts. No persistence or current spend authority."""
     raw = setup.read(root/'funded-plan.json',private=True)
     plan = setup.decode(raw)
     require(sha256(raw).hexdigest()==funded_sha256 and plan['installed']==installed, 'changed funding plan')
@@ -158,5 +165,4 @@ def prepare_paid(root, funded_sha256, peers, model_rows, worker_rows, owners):
     expected = document(root/'resident-approvals/protected.json')
     require(expected==dict(plan=funded_sha256,change=request['root'],protected=list(map(list,request['protected']))),
             'changed protected funding')
-    retained(root/'paid-input-plan.json',paid.encoded(request))
-    return request,paid.pin(request)
+    return request

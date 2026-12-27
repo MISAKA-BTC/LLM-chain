@@ -1,4 +1,4 @@
-//! Candidate RFC-LLMarket-Dynamic-Coinbase §3. No production defaults.
+//! RFC-0016 MDC-24. Mainnet v4 fixes the monetary terms in Trial::MAINNET_V4.
 //! Canonical order and finality are determined by the selected-state fold.
 //! A regular award consumes its allowance only when funding is reserved.
 use super::{Allocation, Refusal, allocate_coinbase};

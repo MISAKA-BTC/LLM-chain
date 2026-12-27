@@ -11,9 +11,21 @@ use kaspa_consensus_core::{
 };
 use misaka_palw_remote::tb1_exposure::gc2_panel_vote::SignedPanelVoteV2;
 use std::io::{Error, ErrorKind};
+#[derive(Clone, Copy)]
+pub(super) struct Ballot {
+    view: View,
+    profile: Hash64,
+    slot: Hash64,
+    original: Hash64,
+    selection: Hash64,
+    seed: Hash64,
+    panel: Hash64,
+    packet: Hash64,
+}
+
 pub(super) const TAG: &[u8; 4] = b"TGC6";
 pub(in crate::palw_tb1_holder) const FEE_NAME: &str = "gc2-panel-c1.packet";
-const VOTE_BYTES: usize = 4 * 64 + 4627;
+pub(super) const VOTE_BYTES: usize = 4 * 64 + 4627;
 fn invalid(s: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, s)
 }
@@ -118,12 +130,12 @@ pub(in crate::palw_tb1_holder) fn checked_frame(
 }
 impl Worker {
     pub(super) fn receive_c1(
-        &self,
+        &mut self,
         native: &dyn ConsensusApi,
         view: View,
         root: &Path,
         settings: &Settings,
-        stream: &mut TimedStream,
+        mut stream: TimedStream,
     ) -> io::Result<()> {
         if !matches!(settings, Settings::Follow(_)) {
             return Err(invalid("P2 ballot transport inactive"));
@@ -153,12 +165,37 @@ impl Worker {
             return Err(unavailable("P2 positive ballot has no paid selected replay assignment"));
         }
         handover_votes::current(native, view.0, view.1)?;
-        stream.write_all(&[super::super::super::gateway_delivery::RETAINED])
+        self.sessions.acknowledge(native, view, stream)
     }
     pub(super) fn poll_c1(&mut self, native: &dyn ConsensusApi, view: View, root: &Path, settings: &Settings) -> io::Result<()> {
         let Some(params) = self.c1_params.as_ref() else { return Ok(()) };
         let Some(profile) = self.profile.filter(|p| p.manifest().version == 2) else { return Ok(()) };
         let Settings::Follow(directory) = settings else { return Ok(()) };
+        // The vote is already signed and its send was charged. Reopen
+        // only the exact saved vote and paid assignment. Never ask the
+        // replay worker to create another vote to finish a connection.
+        if let Some(dial) = self.sessions.ballots.next(&mut self.ballot_dials)? {
+            let key = dial.key;
+            if !same_history(native, key.view, view)? || profile.id() != key.profile
+                || dial.address == directory.listen || !directory.endpoints.values().any(|p| *p == dial.address) {
+                return Ok(());
+            }
+            let _lease = reserve_native_pending_requests_v1((VOTE_BYTES * 4) as u64).map_err(unavailable)?;
+            let path = name(key.original, key.selection, key.seed, Some(key.panel));
+            let Some(raw) = bounded_packet(&root.join(path), VOTE_BYTES)? else { return Ok(()) };
+            if wire_id(&raw) != key.packet { return Err(invalid("C1 retained ballot changed during connect")); }
+            let vote: SignedPanelVoteV2 = borsh::from_slice(&raw)?;
+            let now = native.get_header(view.0).map_err(io::Error::other)?.daa_score;
+            let found = native.palw_gc2_with_gate_c_assignment_v1(view.0, key.slot, &mut |freeze, assignment| {
+                if freeze.profile().id() != key.profile || freeze.work().registration_slot_key != key.slot {
+                    return Err(invalid("C1 original assignment changed during connect"));
+                }
+                check_vote(assignment, freeze.subject().original_id, now, &vote)
+            })?;
+            if !found { return Ok(()); }
+            return self.sessions.ballots.send(dial, &[TAG, key.profile.as_byte_slice(), key.slot.as_byte_slice(), &raw],
+                || handover_votes::current(native, view.0, view.1));
+        }
         let mut page = None;
         native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
             page = Some(state.gc2_certified_panel_slots_after_v2(view.0, self.c1_after, 1)?);
@@ -178,10 +215,14 @@ impl Worker {
         let local = authority.poll(native, params, view.0, slot, root);
         if let Ok(Some(vote)) = &local {
             let now = native.get_header(view.0).map_err(io::Error::other)?.daa_score;
-            native.palw_gc2_with_gate_c_assignment_v1(view.0, slot, &mut |freeze, assignment| {
+            let found = native.palw_gc2_with_gate_c_assignment_v1(view.0, slot, &mut |freeze, assignment| {
+                if freeze.profile().id() != profile.id() || freeze.work().registration_slot_key != slot {
+                    return Err(invalid("C1 local ballot belongs to a different paid assignment"));
+                }
                 handover_votes::current(native, view.0, view.1)?;
                 store_vote(root, assignment, freeze.subject().original_id, now, vote)
             })?;
+            if !found { return Err(unavailable("C1 assignment disappeared before relay")); }
         }
         // Remote votes can form a quorum even when this node's local model is unavailable.
         let observe = (|| -> io::Result<()> {
@@ -196,16 +237,16 @@ impl Worker {
             return observe;
         }
         let peer = peers.iter().nth(ordinal % peers.len()).unwrap();
+        let lane = ordinal % 4;
+        if self.ballot_dials.busy(lane) || self.sessions.ballots.busy(lane) { return observe; }
+        let key = Ballot { view, profile: profile.id(), slot, original: vote.original, selection: vote.selection,
+            seed: vote.seed_certificate, panel: vote.panel, packet: wire_id(&borsh::to_vec(&vote)?) };
+        handover_votes::current(native, view.0, view.1)?;
         if !authority.reserve_send(root, profile.id(), slot, &vote, kaspa_core::time::unix_now())? {
             return observe;
         }
         handover_votes::current(native, view.0, view.1)?;
-        let mut stream = TimedStream::new(TcpStream::connect_timeout(peer, TIMEOUT)?, TIMEOUT)?;
-        stream.write_all(TAG)?;
-        stream.write_all(profile.id().as_byte_slice())?;
-        stream.write_all(slot.as_byte_slice())?;
-        stream.write_all(&borsh::to_vec(&vote)?)?;
-        handover_votes::current(native, view.0, view.1)?;
+        self.ballot_dials.start(key, lane, *peer, TIMEOUT, self.wake.clone())?;
         observe
     }
 }

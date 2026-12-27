@@ -116,25 +116,7 @@ impl<'a> DealerCustody<'a> {
         storage: &[u8; 32],
         stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
-        if blue >= self.exchange_until_blue {
-            return Err(invalid("GC2 dealer exchange deadline elapsed"));
-        }
-        self.open(self.custody_root(), storage, None)?;
-        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid GC2 dealer sender"))?;
-        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid GC2 dealer recipient"))?;
-        transfer_bound_in_scope(
-            &self.directory,
-            self.round,
-            self.private_scope,
-            None,
-            sender,
-            recipient,
-            self.seat,
-            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)],
-            key,
-            storage,
-            stream,
-        )
+        finished(self.advance_transfer(blue, None, sender, recipient, key, storage, stream, None)?)
     }
 
     /// Transfer the authenticated cross-check for one original dealer. The
@@ -144,15 +126,33 @@ impl<'a> DealerCustody<'a> {
         &self, blue: u64, dealer: usize, sender: usize, recipient: usize,
         key: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
-        if blue >= self.exchange_until_blue || dealer >= 4 {
-            return Err(invalid("GC2 cross-check is outside the original dealer window"));
+        finished(self.advance_transfer(blue, Some(dealer), sender, recipient, key, storage, stream, None)?)
+    }
+
+    /// Missing remote input defers only this cross-check. Loss of the
+    /// local polynomial or a malformed stored row remains a custody error.
+    pub fn cross_source_present(&self, dealer: usize, storage: &[u8; 32]) -> io::Result<bool> {
+        self.open(self.custody_root(), storage, None)?;
+        cross_row_available_at(&self.directory, self.round, dealer, self.seat, storage)
+    }
+
+    /// A session owns its in-flight record but never a borrow of custody.
+    /// Reopen the original enrollment even for the last receipt write.
+    pub fn advance_transfer(
+        &self, blue: u64, dealer: Option<usize>, sender: usize, recipient: usize,
+        key: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+        progress: Option<CommonProgress>,
+    ) -> io::Result<Option<CommonProgress>> {
+        if blue >= self.exchange_until_blue || dealer.is_some_and(|d| d >= 4) {
+            return Err(invalid("GC2 transfer is outside the original dealer window"));
         }
         self.open(self.custody_root(), storage, None)?;
-        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid GC2 cross-check sender"))?;
-        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid GC2 cross-check recipient"))?;
-        transfer_bound_in_scope(
-            &self.directory, self.round, self.private_scope, Some(dealer), sender, recipient, self.seat,
-            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)], key, storage, stream,
+        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid GC2 dealer sender"))?;
+        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid GC2 dealer recipient"))?;
+        advance_checked(
+            &self.directory, self.round, self.private_scope, dealer, sender, recipient, self.seat,
+            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)],
+            key, storage, stream, None, progress,
         )
     }
 

@@ -53,12 +53,20 @@ where
         TKey: Clone + AsRef<[u8]> + ToString,
         TData: DeserializeOwned, // We need `DeserializeOwned` since the slice coming from `db.get_pinned` has short lifetime
     {
+        self.read_with_decoder(key, |bytes| Ok(bincode::deserialize(bytes)?))
+    }
+
+    /// Cache only the fully reconstructed value, never a partial decode.
+    pub fn read_with_decoder(&self, key: TKey, decode: impl FnOnce(&[u8]) -> Result<TData, StoreError>) -> Result<TData, StoreError>
+    where
+        TKey: Clone + AsRef<[u8]>,
+    {
         if let Some(data) = self.cache.get(&key) {
             Ok(data)
         } else {
             let db_key = DbKey::new(&self.prefix, key.clone());
             if let Some(slice) = self.db.get_pinned(&db_key)? {
-                let data: TData = bincode::deserialize(&slice)?;
+                let data = decode(&slice)?;
                 self.cache.insert(key, data.clone());
                 Ok(data)
             } else {
@@ -131,12 +139,24 @@ where
         })
     }
 
-    pub fn write(&self, mut writer: impl DbWriter, key: TKey, data: TData) -> Result<(), StoreError>
+    pub fn write(&self, writer: impl DbWriter, key: TKey, data: TData) -> Result<(), StoreError>
     where
         TKey: Clone + AsRef<[u8]>,
         TData: Serialize,
     {
-        let bin_data = bincode::serialize(&data)?;
+        self.write_with_encoder(writer, key, data, |bytes| bytes)
+    }
+
+    /// Keep the typed cache unchanged when a store uses a reversible
+    /// physical encoding around the normal bincode representation.
+    pub fn write_with_encoder(
+        &self, mut writer: impl DbWriter, key: TKey, data: TData, encode: impl FnOnce(Vec<u8>) -> Vec<u8>,
+    ) -> Result<(), StoreError>
+    where
+        TKey: Clone + AsRef<[u8]>,
+        TData: Serialize,
+    {
+        let bin_data = encode(bincode::serialize(&data)?);
         self.cache.insert(key.clone(), data);
         writer.put(DbKey::new(&self.prefix, key), bin_data)?;
         Ok(())

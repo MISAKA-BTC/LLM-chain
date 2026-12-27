@@ -347,6 +347,8 @@ pub struct PalwProducerConfig {
     /// ([`palw_drill_floor_policy_ignored_v1`]); every other hold holds. `false` everywhere but a salted drill chain; the
     /// daemon refuses the flag elsewhere.
     pub drill_floor_ignore_policy: bool,
+    /// Local restriction only. Does not change consensus admission or duty authority.
+    pub moe3_source_only: bool,
     /// **The wait before an operator's floor producer mines its anchor-duty binder, in DAA slots** (ADR-0165 §00.9):
     /// [`PALW_FLOOR_ANCHOR_DUTY_AFTER_SLOTS_V1`] (30) everywhere but a salted drill chain, where
     /// `--palw-drill-anchor-duty-after-slots` may shorten it; the daemon refuses the flag elsewhere.
@@ -1625,6 +1627,12 @@ impl PalwProducerService {
             self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", "no signing key"));
             return;
         }
+        let source_only = source_request::only_mode(
+            self.config.moe3_source_only,
+            std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_some(),
+            std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").is_some_and(|path| !path.is_empty()),
+            self.config.riders > 0, self.config.drill_floor_ignore_policy,
+        );
         let network_domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             self.config.network_id.as_bytes(),
             Some(self.config.genesis_hash),
@@ -1908,21 +1916,27 @@ impl PalwProducerService {
                 }
                 continue;
             }
+            // Keep receipt, Court and data services alive even if the source
+            // queue configuration prevents opening a new producer attempt.
+            let source_only = match source_only {
+                Ok(enabled) => enabled,
+                Err(why) => {
+                    self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", why));
+                    continue;
+                }
+            };
             // **ADR-0152 P6: past `palw_rcore_plus` the pre-check reads the ledger the fold reads** —
             // the producer floor and the committed room, resolved at the candidate's DAA (the one
             // `facts` were built for) — and below it `ready_to_produce` unchanged. See
             // `palw_producer_ready_v1`.
             let rcore_plus = palw_rcore_plus_reads_v1(&self.consensus_config.params, &session, facts.class_id, &bond, facts.daa_score);
             let mut ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
-            #[cfg(feature = "private-integration-config")]
             let mut required_source = None;
-            #[cfg(not(feature = "private-integration-config"))]
-            let required_source = None;
             // A paid Devnet source carries validated BASE work but the source fold does
             // not create a claim for that work. Check its original Final and funding
             // before removing only the new-claim opportunity refusal from this precheck.
             #[cfg(feature = "private-integration-config")]
-            if self.consensus_config.params.is_paid_devnet()
+            if !source_only && self.consensus_config.params.is_paid_devnet()
                 && facts.is_base_class
                 && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
                 && facts.class_hold == Some(PalwProducerClassHoldV1::ModelBlockOpportunity)
@@ -1942,7 +1956,7 @@ impl PalwProducerService {
                 ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
                 facts.class_admission_refusal = refusal;
                 if ready.is_ok() {
-                    required_source = Some((job, contract));
+                    required_source = Some(source_request::Required::PrivateCarrier((job, contract)));
                 }
             }
             // The isolated source worker shares the selected parent with the
@@ -1950,7 +1964,7 @@ impl PalwProducerService {
             // BASE attempt. Pin the exact request through the existing draw and
             // submission checks, including when the class has ordinary room.
             #[cfg(feature = "private-integration-config")]
-            if self.consensus_config.params.is_paid_devnet()
+            if !source_only && self.consensus_config.params.is_paid_devnet()
                 && std::env::var_os("MISAKA_PRIVATE_SOURCE_ONLY").is_some()
                 && required_source.is_none()
             {
@@ -1961,10 +1975,25 @@ impl PalwProducerService {
                 {
                     continue;
                 }
-                let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST") else { continue };
-                let Ok(Some((job, contract))) = source_request::read(
-                    std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point,
-                ) else { continue };
+                let request = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").map(|path| {
+                    source_request::read_queue(std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point)
+                });
+                let (job, contract) = match request {
+                    Some(Ok(Some(source))) => source,
+                    Some(Ok(None)) => {
+                        // The publisher waits for a synced producer. Clear stale IBD
+                        // status without drawing. The runtime snapshot still overlays
+                        // the full BASE cooldown until its monotonic deadline.
+                        self.flow_context.update_palw_runtime(|r| {
+                            r.set_producer("holding", "waiting for selected MOE3 source request")
+                        });
+                        continue;
+                    }
+                    _ => {
+                        self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", "invalid MOE3 source queue"));
+                        continue;
+                    }
+                };
                 let parent = facts.chain_point;
                 let daa = facts.daa_score;
                 if session.clone().spawn_blocking(move |consensus| {
@@ -1972,7 +2001,7 @@ impl PalwProducerService {
                 }).await.is_err() {
                     continue;
                 }
-                required_source = Some((job, contract));
+                required_source = Some(source_request::Required::PrivateCarrier((job, contract)));
             }
             // **ADR-0165 §00.9: how long a claim has waited for an anchor** — the DAA at which `binder_due` last turned true and has
             // stayed so, so the floor producer's anchor duty (below) fires only for a claim that has waited, never for one the
@@ -2102,7 +2131,7 @@ impl PalwProducerService {
                 let status = debt_gate.status(&debt);
                 self.flow_context.update_palw_runtime(|r| r.verification_producer = status);
                 #[cfg(feature = "private-integration-config")]
-                if held.is_some() && required_source.is_none()
+                if !source_only && held.is_some() && required_source.is_none()
                     && self.consensus_config.params.is_paid_devnet() && facts.is_base_class
                     && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
                     && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
@@ -2116,7 +2145,7 @@ impl PalwProducerService {
                     }).await.is_ok() {
                         // A paid Devnet source settles an existing Final without admitting
                         // a new claim. Pin the exact source across the draw.
-                        required_source = Some((job, contract));
+                        required_source = Some(source_request::Required::PrivateCarrier((job, contract)));
                     }
                 }
                 if let Some(detail) = held.filter(|_| required_source.is_none()) {
@@ -2153,6 +2182,33 @@ impl PalwProducerService {
                 // The regular 200 ms tick and the earlier receipt lane keep
                 // running. Panel, court and data services have their own loops.
                 continue;
+            }
+            // The shared mode is deliberately after readiness, debt, capacity
+            // and cadence checks. It cannot release a held producer.
+            if source_only {
+                let params = &self.consensus_config.params;
+                if !facts.is_base_class || params.palw_fast_final600_at(facts.daa_score).is_none()
+                    || !kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(params, facts.daa_score)
+                {
+                    self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "MOE3 source profile not active"));
+                    continue;
+                }
+                let parent = facts.chain_point;
+                let request = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").map(|path| {
+                    source_request::read_queue(std::path::Path::new(&path), self.config.genesis_hash, parent)
+                });
+                let source = match request {
+                    Some(Ok(Some(source))) => source,
+                    Some(Ok(None)) => {
+                        self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "waiting for selected MOE3 source request"));
+                        continue;
+                    }
+                    _ => {
+                        self.flow_context.update_palw_runtime(|r| r.set_producer("disabled", "invalid MOE3 source queue"));
+                        continue;
+                    }
+                };
+                required_source = Some(source_request::Required::Normal(source));
             }
             // Cleared so the next hold, whatever it is, prints immediately rather than being
             // suppressed as a repeat of one the node has since recovered from.
@@ -2783,7 +2839,7 @@ impl PalwProducerService {
         miner_data: MinerData,
         cursor: &mut Option<(Hash64, u64)>,
         projection: &mut projection_retry::ProjectionRetryV1,
-        required_source: Option<source_request::Source>,
+        required_source: Option<source_request::Required>,
         // **ADR-0164 F-M1: `Some((lead, index, retention))` builds RIDER `index` of `lead` instead of a block** — the job under the rider's
         // derived anchor, the rider's challenge and its lead's retention; the signed envelope is pushed to `riders_out` and no block is
         // made (`Ok(None)`).
@@ -2815,7 +2871,7 @@ impl PalwProducerService {
         bond: TransactionOutpoint,
         miner_data: MinerData,
         cursor: &mut Option<(Hash64, u64)>,
-        required_source: Option<source_request::Source>,
+        required_source: Option<source_request::Required>,
         // **ADR-0164 F-M1: `Some((lead, index, retention))` builds RIDER `index` of `lead` instead of a block** — the job under the rider's
         // derived anchor, the rider's challenge and its lead's retention; the signed envelope is pushed to `riders_out` and no block is
         // made (`Ok(None)`).
@@ -2837,7 +2893,7 @@ impl PalwProducerService {
         } else { None };
         let read_public = || read_public_source(public_path.as_deref(), self.config.genesis_hash, facts.chain_point);
         let source = read_public()?;
-        source_request::require_matching(required_source, source)?;
+        source_request::require_matching(required_source.map(source_request::Required::source), source)?;
         #[cfg(feature = "private-integration-config")]
         let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
@@ -2868,6 +2924,8 @@ impl PalwProducerService {
                     }
                     minimal_nominal = Some(quote.nominal_sompi);
                     kaspa_consensus_core::palw_minimal_reward_v1::source_marker(job.claim)
+                } else if matches!(required_source, Some(source_request::Required::Normal(_))) {
+                    return Err("MOE3 source-only work requires an active original issuance quote".into());
                 } else if params.is_paid_devnet() {
                     moe3_award::paid_devnet_source_marker(job.claim)
                 } else {
@@ -2897,6 +2955,7 @@ impl PalwProducerService {
                 params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len, params.deflationary_phase_daa_score,
                 params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history(),
             ).deserialize_coinbase_payload(&coinbase.payload).map_err(|e| e.to_string())?;
+            source_request::check_marker(data.miner_data.extra_data.as_ref(), minimal_nominal.map(|_| job.claim))?;
             let expected = contract.script(self.config.genesis_hash, job);
             if data.subsidy == 0 || data.miner_data.script_public_key != expected
                 || minimal_nominal.is_some_and(|nominal| data.subsidy != nominal) {
@@ -2915,7 +2974,7 @@ impl PalwProducerService {
         // Even isSynced=true can describe a stranded local branch. The
         // existing PartitionWatch participation gate supplies the peer evidence;
         // a single heavy refused candidate is never a new stopping condition.
-        let funded_parent = required_source.map(|_| facts.chain_point);
+        let funded_parent = required_source.and_then(|pin| pin.private_parent(facts.chain_point));
         let context_epoch = self.checked_producer_context_v1(session, facts, &template, None, funded_parent).await?;
         // DRILL (`--palw-drill-real-submit-delay-s`): the clock a REAL attempt's delay is counted from.
         let template_at = std::time::Instant::now();
@@ -4152,11 +4211,13 @@ mod exit_tests {
         ] {
             let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
             let mut submits = 0;
-            for (at, _) in production.match_indices(".submit_rpc_block(") {
+            for (at, _) in production.match_indices(".submit_rpc_block(")
+                .chain(production.match_indices(".submit_rpc_block_if_current("))
+            {
                 submits += 1;
-                let before = &production[at.saturating_sub(160)..at];
+                let before = production[..at].rsplit(';').next().unwrap();
                 assert!(
-                    before.contains("palw_until_exit_v1("),
+                    before.rfind("palw_until_exit_v1(").is_some_and(|start| before.len() - start <= 160),
                     "{name}: a block submit at byte {at} is not raced against the exit signal"
                 );
             }

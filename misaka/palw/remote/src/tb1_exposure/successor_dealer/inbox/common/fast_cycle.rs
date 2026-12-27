@@ -137,25 +137,7 @@ impl<'a> DealerCustody<'a> {
         storage: &[u8; 32],
         stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
-        if now.0 > self.exchange_until_ms {
-            return Err(invalid("Fast cycle dealer exchange deadline elapsed"));
-        }
-        self.open(self.custody_root(), storage, None)?;
-        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid Fast cycle dealer sender"))?;
-        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid Fast cycle dealer recipient"))?;
-        transfer_bound_in_scope(
-            &self.directory,
-            self.round,
-            self.private_scope,
-            None,
-            sender,
-            recipient,
-            self.seat,
-            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)],
-            key,
-            storage,
-            stream,
-        )
+        finished(self.advance_transfer(now, None, sender, recipient, key, storage, stream, None)?)
     }
 
     /// Transfer the authenticated cross-check for one original dealer. The
@@ -171,25 +153,49 @@ impl<'a> DealerCustody<'a> {
         storage: &[u8; 32],
         stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
-        if now.0 > self.exchange_until_ms || dealer >= 4 {
-            return Err(invalid("Fast cycle cross-check is outside the original dealer window"));
+        finished(self.advance_transfer(now, Some(dealer), sender, recipient, key, storage, stream, None)?)
+    }
+
+    /// Reopen the pinned custody on every step. The continuation is bound
+    /// to the private scope including the lease, full round and purpose.
+    pub fn advance_transfer(
+        &self, now: ConsensusTimeMs, dealer: Option<usize>, sender: usize, recipient: usize,
+        key: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+        progress: Option<CommonProgress>,
+    ) -> io::Result<Option<CommonProgress>> {
+        if now.0 > self.exchange_until_ms || dealer.is_some_and(|i| i >= 4) {
+            return Err(invalid("Fast cycle private transfer outside the original dealer window"));
         }
         self.open(self.custody_root(), storage, None)?;
-        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid Fast cycle cross-check sender"))?;
-        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid Fast cycle cross-check recipient"))?;
+        let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid Fast cycle dealer sender"))?;
+        let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid Fast cycle dealer recipient"))?;
         transfer_bound_in_scope(
-            &self.directory,
-            self.round,
-            self.private_scope,
-            Some(dealer),
-            sender,
-            recipient,
-            self.seat,
+            &self.directory, self.round, self.private_scope, dealer, sender, recipient, self.seat,
             [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)],
-            key,
-            storage,
-            stream,
+            key, storage, stream, progress,
         )
+    }
+
+    /// Scheduling only. A cross-check cannot be sent until this seat has
+    /// received the dealer row. Never infer availability from the TCP receipt
+    /// alone; the transfer will independently reopen the exact row.
+    pub fn cross_source_present(&self, dealer: usize, storage: &[u8; 32]) -> io::Result<bool> {
+        if dealer >= 4 {
+            return Err(invalid("unknown Fast cycle cross-check dealer"));
+        }
+        self.open(self.custody_root(), storage, None)?;
+        Ok(self.received_pair(dealer, storage, true)?.is_some())
+    }
+
+    fn received_pair(
+        &self, dealer: usize, storage: &[u8; 32], defer_missing: bool,
+    ) -> io::Result<Option<([Tb1Field; 2], [Tb1Field; 2])>> {
+        match pair(&self.directory, self.round, dealer, self.seat, storage) {
+            // Missing local coefficients or custody metadata are always
+            // errors. Only a not-yet-delivered remote row can yield.
+            Err(e) if defer_missing && dealer != self.seat && e.kind() == io::ErrorKind::NotFound => Ok(None),
+            other => other.map(Some),
+        }
     }
 
     /// Borrow decrypted private material only while the native phase callback
@@ -201,6 +207,18 @@ impl<'a> DealerCustody<'a> {
         storage: &[u8; 32],
         action: impl FnOnce(&kaspa_consensus_core::palw_tb1::vss_holder::VssHolder<'_>, Option<[Tb1Field; 4]>) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.inspect_holder(dealer, storage, false, action)?.ok_or_else(|| invalid("missing required Fast cycle private input"))
+    }
+
+    // In independent rounds a missing delivery may block this dealer only.
+    // Never skip malformed material, a failed storage check or a native error.
+    fn inspect_holder<T>(
+        &self,
+        dealer: usize,
+        storage: &[u8; 32],
+        defer_missing: bool,
+        action: impl FnOnce(&kaspa_consensus_core::palw_tb1::vss_holder::VssHolder<'_>, Option<[Tb1Field; 4]>) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         use kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1;
         use kaspa_consensus_core::palw_tb1::vss_holder::VssHolder;
         if dealer >= 4 {
@@ -209,16 +227,20 @@ impl<'a> DealerCustody<'a> {
         self.open(self.custody_root(), storage, None)?;
         let lease = reserve_native_pending_requests_v1((4 * size_of::<Option<(Tb1Field, Tb1Field)>>()) as u64)
             .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
-        let (row, column) = pair(&self.directory, self.round, dealer, self.seat, storage)?;
+        let Some((row, column)) = self.received_pair(dealer, storage, defer_missing)? else { return Ok(None) };
         let coordinates = Tb1BootstrapPlan::coordinates();
         let roster = Tb1Roster { coordinates: &coordinates, holder_keys: self.roster_keys, f: 1 };
         let mut holder = VssHolder::new(roster, self.round.as_bytes(), dealer as u32, self.seat as u32, &row, &column)?;
+        let mut complete = true;
         for peer in (0..4).filter(|&peer| peer != self.seat) {
             match entry(&self.directory, self.round, b"cross", dealer, self.seat, peer).read::<2>(storage) {
                 Ok([row, column]) => holder.receive_cross_check(peer as u32, (row, column))?,
-                Err(why) if why.kind() == io::ErrorKind::NotFound => (),
+                Err(why) if why.kind() == io::ErrorKind::NotFound => complete = false,
                 Err(why) => return Err(why),
             }
+        }
+        if defer_missing && !complete {
+            return Ok(None);
         }
         let coefficients = if dealer == self.seat {
             Some(entry(&self.directory, self.round, b"coeff", dealer, dealer, dealer).read::<4>(storage)?)
@@ -228,7 +250,7 @@ impl<'a> DealerCustody<'a> {
         if let Some(lease) = &lease {
             lease.materialized_v1();
         }
-        action(&holder, coefficients)
+        action(&holder, coefficients).map(Some)
     }
 
     fn custody_root(&self) -> &Path {
@@ -355,7 +377,8 @@ fn transfer_bound_in_scope(
     own: &MLDSA87KeyPair,
     storage: &[u8; 32],
     stream: &mut (impl Read + Write),
-) -> io::Result<()> {
+    progress: Option<CommonProgress>,
+) -> io::Result<Option<CommonProgress>> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4
         || sender >= 4
@@ -376,7 +399,8 @@ fn transfer_bound_in_scope(
         0,
         1,
     )?;
-    if local == sender {
+    let sending = local == sender;
+    record.advance_common(progress, stream, own, &keys[usize::from(sending)], sending, || {
         let mut body = Zeroizing::new(Vec::new());
         if cross {
             for v in cross_values(pair(dir, round, dealer, sender, storage)?, recipient) {
@@ -389,17 +413,15 @@ fn transfer_bound_in_scope(
                 body.extend(v.to_bytes());
             }
         }
-        record.send_common(stream, own, &keys[1], &body)
-    } else {
+        Ok(body)
+    }, |body| {
         let out = entry(dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
-        record.receive_common(stream, own, &keys[0], |body| {
-            if cross {
-                save(&out, storage, body, decode_fields::<2>(body)?)
-            } else {
-                save(&out, storage, body, decode_fields::<4>(body)?)
-            }
-        })
-    }
+        if cross {
+            save(&out, storage, body, decode_fields::<2>(body)?)
+        } else {
+            save(&out, storage, body, decode_fields::<4>(body)?)
+        }
+    })
 }
 
 #[cfg(test)]

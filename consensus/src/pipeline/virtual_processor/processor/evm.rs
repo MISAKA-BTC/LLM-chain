@@ -1056,7 +1056,8 @@ impl VirtualStateProcessor {
         let coords_of = |block: BlockHash| {
             self.headers_store.get_header(block).ok().and_then(|h| palw_exec_lane_coords_v1(&h.palw_commitment).ok())
         };
-        let mut round_tips: Vec<(u64, BlockHash)> = self.body_tips_store
+        // An annex always uses the anchor alone. Do not scan or lock unrelated tips.
+        let mut round_tips: Vec<(u64, BlockHash)> = if annex.is_some() { vec![] } else { self.body_tips_store
                 .read()
                 .get()
                 .unwrap()
@@ -1077,7 +1078,7 @@ impl VirtualStateProcessor {
                         self.reachability_service.try_is_chain_ancestor_of(tip_anchor, anchor).unwrap_or(false)
                     })
                 })
-                .collect();
+                .collect() };
         round_tips.sort_by_key(|(tip_round, tip)| std::cmp::Reverse((*tip_round, *tip)));
         let max_block_parents = self.max_block_parents.get(self.headers_store.get_daa_score(anchor).unwrap()) as usize;
         let mut parents: Vec<BlockHash> = Vec::new();
@@ -1090,7 +1091,6 @@ impl VirtualStateProcessor {
             }
             all
         };
-        if annex.is_some() { round_tips.clear(); }
         for (_, tip) in round_tips {
             if parents_with_anchor(&parents).len() >= max_block_parents {
                 break;

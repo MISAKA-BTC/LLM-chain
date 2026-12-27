@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / 'ops'))
 import testnet12_lifecycle_preflight as checks
 
 
@@ -158,6 +159,34 @@ class FeePlan(unittest.TestCase):
                     checks.check_successor_caps(dict(payer,**{name:value}),original,1)
         with self.assertRaises(ValueError):
             checks.check_successor_caps(payer,original-{(0,10)},1)
+
+    def test_single_supplier_uses_the_approved_job_layout(self):
+        bindings, _ = self.bind()
+        points = [dict(transactionId=k[0], index=k[1]) for k, v in bindings.items()
+                  if v[:2] == (0, 'supplierResponse')]
+        supplier = dict(response_inputs=points, response_fees=[3, 1], maximum_total_fee=40, principal=5,
+                        signer_seed='payer', reuse_response_change=True, max_until_exclusive=101)
+        self.save('mine', dict(slot=0, operation=dict(stage='mine', supplier=supplier)))
+
+        def worker(count):
+            series = dict(genesis='g', assignments=[dict(mine_request='mine')] * count)
+            return dict(manifest=dict(path=str(self.root / 'series'), sha256=self.save('series', series)))
+
+        for mode in ('isolated-first-final-v1', 'isolated-first-award-v1'):
+            plan = dict(self.plan, observation=mode, jobs=self.plan['jobs'][:1],
+                        roles=dict(originalWindowBounds=dict(generation0={})))
+            with self.subTest(mode=mode):
+                self.assertEqual(checks.check_supplier_fees(worker(1), plan, bindings),
+                                 {k for k, v in bindings.items() if v[:2] == (0, 'supplierResponse')})
+                for count in (0, 2):
+                    with self.assertRaisesRegex(ValueError, 'wrong supplier series'):
+                        checks.check_supplier_fees(worker(count), plan, bindings)
+                with self.assertRaises(ValueError):
+                    checks.check_supplier_fees(worker(1), dict(plan, jobs=self.plan['jobs']), bindings)
+                with self.assertRaises(ValueError):
+                    checks.check_supplier_fees(worker(1), plan, {})
+        with self.assertRaisesRegex(ValueError, 'wrong supplier series'):
+            checks.check_supplier_fees(worker(1), self.plan, bindings)
 
     def test_supplier_response_outside_normal_quote(self):
         bindings,_=self.bind()

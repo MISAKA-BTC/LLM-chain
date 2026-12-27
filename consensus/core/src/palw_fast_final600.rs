@@ -98,6 +98,30 @@ pub struct FastFinalProfileV1 {
 }
 
 impl FastFinalProfileV1 {
+    /// Explicit opt-in for a new profile. A fixed model ID remains a singleton.
+    /// The policy commitment is never an actual model ID in a Job or EXEC.
+    /// Keep the concrete class in both signed bodies, and authenticate it
+    /// independently at source, intake and EXEC via the selected model record.
+    pub fn admitted_classes_policy_id(&self) -> Hash64 {
+        let mut scope = *self;
+        scope.job_class = Hash64::default();
+        crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/FastFinal600/admitted-classes/v1", &scope)
+    }
+
+    pub fn uses_admitted_classes(&self) -> bool {
+        self.job_class == self.admitted_classes_policy_id()
+    }
+
+    /// Structural check only. This must never substitute for verified_model_work.
+    pub fn permits_job_class(&self, class: Hash64) -> bool {
+        if class == Hash64::default() { return false; }
+        if self.uses_admitted_classes() {
+            class != self.job_class && self.validate_native_activation().is_ok()
+        } else {
+            class == self.job_class
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         self.court.validate()?;
         if let Some(policy) = self.economics {
@@ -328,7 +352,7 @@ impl CycleTermsV1 {
             || self.profile != profile.id()
             || self.network != profile.network
             || self.origin_ms != profile.origin_ms
-            || self.job_class != profile.job_class
+            || !profile.permits_job_class(self.job_class)
             || self.max_payload_bytes > profile.max_payload_bytes
             || self.resource_envelope != profile.capacity_commitment
             || self.court_policy != profile.court.id()

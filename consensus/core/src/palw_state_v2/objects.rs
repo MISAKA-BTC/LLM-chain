@@ -906,6 +906,8 @@ fn apply_object_batch_01_v1(
                 ctx.daa_score,
             )
             .map_err(PalwStateV2Error::ImmutableModelUpdate)?;
+            builder.state.check_genesis_binding(class_id, row.container_root, row.inner_leaf_count, ctx.daa_score,
+                builder.extras.genesis_work_v1.as_deref().map(Vec::as_slice))?;
             match crate::palw_tir_container_v1::palw_tir_bound_container_v1(&builder.state, class_id).map(|bound| bound.container_root)
             {
                 Some(bound) if bound == row.container_root => {}

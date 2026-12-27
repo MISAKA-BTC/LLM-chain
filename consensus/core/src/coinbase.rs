@@ -116,6 +116,11 @@ impl std::fmt::Debug for CoinbaseAllocationV2 {
     }
 }
 impl CoinbaseAllocationV2 {
+    pub(crate) fn from_decoded_court_v1(lease: Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>) -> Self {
+        if let Some(lease) = &lease { lease.materialized_v1(); }
+        Self { lease }
+    }
+
     pub(crate) fn is_admitted_v3(&self) -> bool {
         self.lease.is_some()
     }

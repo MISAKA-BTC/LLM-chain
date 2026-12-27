@@ -1095,6 +1095,52 @@ pub fn volume_free_bytes(path: &Path) -> Option<u64> {
     volume_space(path).map(|(free, _)| free)
 }
 
+/// Allocate one new directory under an operator-owned generation root.
+/// Count *all* sibling directories, even incomplete attempts without a
+/// manifest. Never evict an old generation to create a slot. Writers and
+/// external rotation must cooperate on this same local directory lock.
+#[cfg(unix)]
+pub fn create_generation_directory(destination: &Path, limit: std::num::NonZeroU16) -> std::io::Result<()> {
+    use std::{fs, io, os::{fd::AsRawFd, unix::fs::MetadataExt}};
+    let parent = destination.parent().filter(|_| destination.file_name().is_some()).ok_or(io::ErrorKind::InvalidInput)?;
+    if parent.canonicalize()? != parent {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let lock = fs::File::open(parent)?;
+    // SAFETY: lock owns the directory descriptor through the count, mkdir and sync.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let held = lock.metadata()?;
+    let mut left = limit.get();
+    for (index, row) in fs::read_dir(parent)?.enumerate() {
+        if index >= 65536 {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "generation root has too many entries"));
+        }
+        let kind = row?.file_type()?;
+        if kind.is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "symlink in generation root"));
+        }
+        if kind.is_dir() {
+            left -= 1;
+            if left == 0 {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "generation limit reached, retain pinned backups"));
+            }
+        }
+    }
+    let now = fs::symlink_metadata(parent)?;
+    if !now.is_dir() || (held.dev(), held.ino()) != (now.dev(), now.ino()) {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "generation root changed during reservation"));
+    }
+    fs::create_dir(destination)?;
+    lock.sync_all()
+}
+
+#[cfg(not(unix))]
+pub fn create_generation_directory(_: &Path, _: std::num::NonZeroU16) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "generation export needs local directory locking"))
+}
+
 /// A held reservation; released on drop.
 pub struct StorageReservation {
     budget: Arc<StorageBudget>,

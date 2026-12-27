@@ -405,8 +405,7 @@ pub fn check_winner_intake_authority(
     let (class, accepted, descriptor) = registration;
     if !state.model_mining_authorized_at_cut(class, daa, cut)
         || crate::palw_model_pause_v1::blocks_new_effect(state, params, class, daa)
-        || !state.effective_admission_receipt_at_cut(class, daa, cut)
-            .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
+        || !state.effective_paid_model_is(class, accepted, descriptor, daa, cut)
     {
         return Err("winner lacks effective mining authorization for its signed model decision");
     }

@@ -1,0 +1,245 @@
+//! A continuation exists only after private_attempt has reserved this exact
+//! route. Nothing here can allocate a new attempt, start a different round,
+//! regenerate a signed vote or authorize a new TCP connection.
+use super::super::dial::Connected;
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Private {
+    pub(super) tip: Hash64,
+    pub(super) import: u64,
+    pub(super) route: Route,
+    pub(super) claim: Option<Hash64>,
+    pub(super) vote: Option<Hash64>,
+}
+
+use crate::palw_tb1_holder::vss_exchange::Guarded;
+use misaka_palw_remote::tb1_exposure::successor_dealer::common::CommonProgress;
+
+pub(super) struct Conversation {
+    pub(super) key: Private,
+    pub(super) peer: usize,
+    pub(super) address: SocketAddr,
+    pub(super) outgoing: bool,
+    pub(super) stream: TimedStream,
+    pub(super) written: usize,
+    pub(super) progress: Option<CommonProgress>,
+}
+
+pub(super) enum Source {
+    Dial(Connected<Private>),
+    Resume(Box<Conversation>),
+}
+
+// Each purpose gets its own peer lanes. The route (including full
+// round ID) is fixed before taking ownership of a stream.
+#[derive(Default)]
+pub(super) struct Sessions {
+    lanes: [Option<Box<Conversation>>; 8],
+    cursor: usize,
+}
+
+impl Sessions {
+    pub(super) fn busy(&self, purpose: u8, peer: usize) -> bool {
+        self.lanes[usize::from(purpose) * 4 + peer].is_some()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.lanes.iter().any(Option::is_some)
+    }
+
+    pub(super) fn pause(&mut self) {
+        let now = Instant::now();
+        for lane in &mut self.lanes {
+            if let Some(item) = lane
+                && !item.stream.pause_for_history(now)
+            {
+                *lane = None;
+            }
+        }
+    }
+
+    pub(super) fn resume(&mut self) {
+        for lane in &mut self.lanes {
+            if let Some(item) = lane
+                && !item.stream.resume_after_history()
+            {
+                *lane = None;
+            }
+        }
+    }
+
+    pub(super) fn take(&mut self, eligible: impl Fn(Private) -> bool) -> Option<Source> {
+        for _ in 0..self.lanes.len() {
+            let i = self.cursor;
+            self.cursor = (i + 1) % self.lanes.len();
+            if let Some(item) = self.lanes[i].take()
+                && eligible(item.key)
+            {
+                return Some(Source::Resume(item));
+            }
+        }
+        None
+    }
+
+    fn put(&mut self, item: Conversation) -> io::Result<()> {
+        let lane = &mut self.lanes[usize::from(item.key.route.purpose) * 4 + item.peer];
+        if lane.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        *lane = Some(Box::new(item));
+        Ok(())
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        mut item: Conversation,
+        root: &Path,
+        custody: &DealerCustody<'_>,
+        clock: kaspa_consensus_core::palw_fast_final600::ConsensusTimeMs,
+        channel: &MLDSA87KeyPair,
+        storage: &[u8; 32],
+        body: &[u8],
+        current: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let route = item.key.route;
+        current()?;
+        if item.outgoing {
+            let frame = [TAG.as_slice(), body].concat();
+            while item.written < frame.len() {
+                current()?;
+                match item.stream.write(&frame[item.written..]) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => item.written += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return self.put(item),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        current()?;
+        item.progress = custody.advance_transfer(
+            clock,
+            (route.cross != 255).then_some(usize::from(route.cross)),
+            usize::from(route.sender),
+            usize::from(route.recipient),
+            channel,
+            storage,
+            &mut Guarded { stream: &mut item.stream, current: &current },
+            item.progress.take(),
+        )?;
+        current()?;
+        if item.progress.is_some() {
+            return self.put(item);
+        }
+        retain_once(root, &format!("fast-cycle-transfer-{}", route.id()?), body)
+    }
+}
+
+impl ActiveWorker {
+    pub(super) fn resume_private(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        source: Source,
+    ) -> io::Result<()> {
+        let (key, peer, address, outgoing) = match &source {
+            Source::Dial(dial) => (dial.key, dial.peer, dial.address, true),
+            Source::Resume(item) => (item.key, item.peer, item.address, item.outgoing),
+        };
+        let Private { tip: parent, import, route, claim, vote } = key;
+        if import != epoch || (parent != tip && !native.is_chain_ancestor_of(parent, tip).map_err(io::Error::other)?) {
+            return Ok(());
+        }
+        let Some(snapshot) = view::read(native, &self.params, tip, epoch, route.lease)? else { return Ok(()) };
+        let Some(seat) = self.seat(&snapshot) else { return Ok(()) };
+        if snapshot.lease.id() != route.lease
+            || native.get_virtual_daa_score() >= snapshot.lease.lease.original_service_until_exclusive_daa
+            || usize::from(route.sender.min(route.recipient)) != seat.min(peer)
+            || usize::from(route.sender.max(route.recipient)) != seat.max(peer)
+            || seat == peer
+            || (seat < peer) != outgoing
+            || self.peers(settings, &snapshot, seat)?[peer] != address
+        {
+            return Ok(());
+        }
+        let Some(cycle) = snapshot.cycles.iter().find(|cycle| {
+            cycle.sequence == route.sequence
+                && cycle.review.as_ref().map(|c| c.claim) == claim
+                && cycle.rounds.iter().any(|r| r.round.id() == route.round)
+        }) else {
+            return Ok(());
+        };
+        let purpose = usize::from(route.purpose);
+        let Some(round) = cycle.rounds.get(purpose).filter(|r| r.round.id() == route.round) else { return Ok(()) };
+        let stage = if vote.is_some() { Stage::Publication } else { Stage::Exchange };
+        if Stage::selected(&self.authority, &snapshot, cycle, round) != Some(stage)
+            || !self.authority.has_round_slot(route.lease, claim, &round.round)
+        {
+            return Ok(());
+        }
+        let Some(channels) = self.channels(native, &snapshot, purpose)? else { return Ok(()) };
+        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, claim, &round.round)?;
+        let body = borsh::to_vec(&route)?;
+        let current = || view::current(native, tip, epoch);
+        let timeout = Duration::from_secs(2);
+        if let Some(expected) = vote {
+            let Source::Dial(mut dial) = source else {
+                return Err(bad("unexpected short vote continuation"));
+            };
+            if route.cross != publication::SHORT_ROUTE
+                || usize::from(route.sender) != seat
+                || round.short_freeze.is_some()
+                || self.short_replies.busy(peer)
+                || cycle.review.is_some_and(|r| r.bounds().map_or(true, |b| snapshot.clock.0 > b[6]))
+            {
+                return Ok(());
+            }
+            let path = self.root.join(publication::vote_name(route.round, seat));
+            let Some(signed) = bounded_packet(&path, publication::VOTE_BYTES)? else { return Ok(()) };
+            if digest(&signed) != expected {
+                return Err(bad("retained short vote changed during connect"));
+            }
+            publication::check_vote(&snapshot, round, seat, &signed)?;
+            let permit = dial.permit.take().ok_or_else(|| bad("short-vote connection lost reply reservation"))?;
+            let statement = digest(&signed[..kaspa_consensus_core::palw_tb1::fast_cycle_release::SHORT_MESSAGE_BYTES]);
+            return self.short_replies.dispatch(native, dial.stream(timeout)?, [TAG, &body, &signed],
+                Some((peer, (epoch, route, statement), permit)), publication::check_publication(&snapshot));
+        }
+
+        if route.cross != 255 && route.cross >= 4 {
+            return Err(bad("invalid private exchange continuation"));
+        }
+        let path = format!("fast-cycle-transfer-{}", digest(&body));
+        // A repeated incoming request may be recovering a lost receipt.
+        if outgoing && let Some(sent) = bounded_packet(&self.root.join(&path), 256)? {
+            return if sent == body { Ok(()) } else { Err(bad("private transfer changed after connect")) };
+        }
+        let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
+        let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
+        if snapshot.lease.lease.independent()
+            && usize::from(route.sender) == seat
+            && route.cross < 4
+            && !custody.cross_source_present(usize::from(route.cross), &self.storage)?
+        {
+            return Ok(());
+        }
+        let purpose = RecoveryPurpose::ORDERED[purpose];
+        let channel = ml_dsa_87::generate_key_pair(read_key(
+            &self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())),
+        )?);
+        if channel.verification_key.as_slice() != channels[seat].as_slice() {
+            return Err(bad("cycle channel differs after connect"));
+        }
+        let mut item = match source {
+            Source::Dial(dial) => {
+                Conversation { key, peer, address, outgoing, stream: dial.stream(timeout)?.cooperative(), written: 0, progress: None }
+            }
+            Source::Resume(item) => *item,
+        };
+        item.key.tip = tip;
+        self.sessions.advance(item, &self.root, &custody, snapshot.clock, &channel, &self.storage, &body, current)
+    }
+}

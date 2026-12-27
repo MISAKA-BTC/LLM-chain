@@ -138,6 +138,10 @@ pub struct Model {
     pub holds_continuity: bool,
     #[serde(default)]
     pub first_lead: Option<FirstLead>,
+    /// Same selected-state status as the model-allocation view. Even a
+    /// funded reservation still requires the signed quote and service checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_exec: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,13 +211,24 @@ impl Report {
         let split = self.original.hold;
         let selected = if split { self.replanned.as_ref().ok_or("capital continuity hold")? } else { &self.original };
         let v = request.vector(split)?;
+        let models: BTreeSet<_> = self.current.models.iter().map(|m| m.model).collect();
+        if models.len() != self.current.models.len()
+            || !models.contains(&request.primary)
+            || request.continuity.iter().any(|t| !models.contains(&t.model))
+            || selected.observations.first().is_none_or(|s| s.daa != self.candidate_daa)
+            || selected.observations.windows(2).any(|w| w[0].daa >= w[1].daa || w[0].epoch > w[1].epoch)
+            || selected.observations.iter().any(|s| !s.models.iter().map(|m| m.model).eq(models.iter().copied()))
+        {
+            return Err("incomplete capital projection or inconsistent selected model set");
+        }
         if selected.hold
             || selected.reduces_existing
             || selected.unresolved_bootstrap
             || selected.assignments != v
-            || selected.observations.is_empty()
             || !selected.observations.iter().any(|s| s.daa == selected.promotion_daa)
-            || selected.observations.iter().any(|s| s.models.iter().any(|r| r.holds_continuity))
+            || selected.observations.iter().any(|s| {
+                s.epoch_room.as_ref().is_some_and(|r| r.shortage != 0) || s.models.iter().any(|r| r.holds_continuity)
+            })
         {
             return Err("capital continuity hold: inspect capital-preflight and recheck selected state");
         }
@@ -283,10 +298,10 @@ impl Projection<'_> {
             } else {
                 None
             };
-            // With no explicit continuation set, never silently remove the last
-            // opportunity of another authorized model at the first funded roll.
+            // Show every model but apply continuity holds only to the owner's
+            // primary and explicit targets. Existing allocations on this bond
+            // are protected independently by the replacement check in simulate.
             let holds_continuity = (!mining_authorized && (model == self.request.primary || target.is_some()))
-                || (self.request.continuity.is_empty() && mining_authorized && !bootstrap && weight.is_zero())
                 || (!target.is_some_and(dedicated)
                     && (reward.as_ref().is_some_and(|r| r.shortage > 0) || blocks.as_ref().is_some_and(|r| r.shortage > 0)));
             let first_lead = match (target, &blocks, &reward) {
@@ -341,6 +356,7 @@ impl Projection<'_> {
                 _ => None,
             };
             models.push(Model {
+                first_exec: self.exec.and_then(|_| first_exec::view(b, model, false)),
                 first_lead,
                 model,
                 mining_authorized,
@@ -382,6 +398,26 @@ impl Projection<'_> {
         })
     }
 
+    // Replay selected holds at each observation, including the last DAA
+    // before a roll. Expiry and eligibility can change within one epoch.
+    // No future worker income, additional votes or service receipts.
+    fn project_tick(
+        &self,
+        b: &mut PalwBondBudgetStateV1,
+        daa: u64,
+        pending: Option<&BTreeMap<Hash64, u64>>,
+        journal: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<(), &'static str> {
+        if let Some((state, fence, price, cut)) = self.exec {
+            first_exec::tick(b, state, self.mirror, fence, price, daa, cut, 0, journal)?;
+        }
+        if let Some(rule) = (self.rule)(b, daa, pending)? {
+            rule.apply(b, self.mirror, daa, |m| (self.authorized)(m, daa), journal)?;
+        }
+        journal.clear();
+        Ok(())
+    }
+
     fn simulate(&self, base: &PalwBondBudgetStateV1, now: u64, assignments: Assignment) -> Result<Scenario, &'static str> {
         let req = self.request;
         let (capital, active) = (self.capital)(&req.bond);
@@ -393,6 +429,11 @@ impl Projection<'_> {
         let mut b = PalwBondBudgetStateV1::from_header(base.header.clone());
         b.models.clone_from(&base.models);
         b.assignments.clone_from(&base.assignments);
+        if self.exec.is_some() && first_exec::needs_census(base) {
+            // The activation census must also see earlier ordinary attempts,
+            // cancellations and transferred offers with zero current balance.
+            b.claims.clone_from(&base.claims);
+        }
         let epoch = b.header.allocation.ok_or("missing allocation epoch")?;
         if at < epoch.index || due.checked_sub(epoch.index).is_none_or(|n| n > MAX_ROLLS) {
             return Err("allocation horizon outside projection bounds");
@@ -417,9 +458,7 @@ impl Projection<'_> {
                 );
                 journal.clear();
             }
-            if let Some(rule) = (self.rule)(&b, daa, pending.as_ref())? {
-                rule.apply(&mut b, self.mirror, daa, |m| (self.authorized)(m, daa), &mut journal)?;
-            }
+            self.project_tick(&mut b, daa, pending.as_ref(), &mut journal)?;
             if index == at {
                 // Tag 140 is applied AFTER this candidate's tick.
                 if let Some(prior) = b.assignment_row(&req.bond) {
@@ -444,14 +483,27 @@ impl Projection<'_> {
             let next = self.mirror.next_allocation_boundary(daa).ok_or("allocation boundary overflow")?;
             if index == due {
                 if daa + 1 < next {
+                    self.project_tick(&mut b, daa + 1, None, &mut journal)?;
                     observations.push(self.snapshot(&b, daa + 1)?);
                 }
                 break;
             }
             if daa < next - 1 {
+                self.project_tick(&mut b, next - 1, None, &mut journal)?;
                 observations.push(self.snapshot(&b, next - 1)?);
             }
             daa = next;
+        }
+        // A primary-only assignment can itself remedy a missing share. Its
+        // positive weight is required at promotion, not before the seasoning
+        // interval. A missing share for an unrelated class is diagnostic only.
+        if req.continuity.is_empty() && b.model_row(&req.primary).is_none_or(|r|
+            r.epoch != due || PalwBondBudgetStateV1::is_allocation_aux_row_v1(r) || r.weight.is_zero())
+        {
+            for snapshot in observations.iter_mut().filter(|s| s.epoch == due) {
+                let primary = snapshot.models.iter_mut().find(|m| m.model == req.primary).ok_or("missing primary model")?;
+                primary.holds_continuity = true;
+            }
         }
         let unresolved_bootstrap = b.allocation_bootstrapping_v1();
         let hold = reduces_existing
@@ -549,6 +601,11 @@ fn inspect_at(
     if budget.models.len() > MAX_ROWS || budget.assignments.len() > MAX_ROWS || budget.claims.len() > MAX_ROWS {
         return Err("projection input exceeds local capacity");
     }
+    if let Some(fence) = params.first_lead_testnet12.filter(|f| f.exec_v4())
+        && (params.first_lead_policy.is_none() || !fence.exec_checkpoint_matches(tip.daa_score, Some(budget)))
+    {
+        return Err("missing or stale selected first EXEC allocation");
+    }
     let models: BTreeSet<_> = state.class_ids().into_iter().collect();
     if models.len() > MAX_MODELS || !models.contains(&req.primary) || req.continuity.iter().any(|t| !models.contains(&t.model)) {
         return Err("unknown or excessive projection models");
@@ -568,7 +625,11 @@ fn inspect_at(
         mirror,
         policy,
         models,
-        verifier: state.bond_budget_verifier_capital_v1(),
+        verifier: if policy.average.is_some_and(|a| a.verifier_capital) {
+            state.bond_budget_verifier_capital_v1()
+        } else {
+            BTreeMap::new()
+        },
         capital: &capital,
         authorized: &authorized,
         request: req,
@@ -696,7 +757,7 @@ mod tests {
             migration: &|_, _| Ok(None),
             rule: &|_, _, _| Ok(None),
             mirror: m,
-            policy: m.allocation_at(0).unwrap(),
+            policy: m.allocation_at(m.from_daa).unwrap(),
             models: (1..=7).map(h).collect(),
             verifier: BTreeMap::new(),
             capital: &|_| (7000, true),
@@ -753,6 +814,12 @@ mod tests {
         let mut decoded: Report = serde_json::from_slice(&wire).unwrap();
         assert_eq!(decoded.checked_vector(&req, h(99)).unwrap(), req.vector(true).unwrap());
         assert!(decoded.checked_vector(&req, h(100)).is_err());
+        let mut missing = decoded.clone();
+        missing.replanned.as_mut().unwrap().observations[3].models.pop();
+        assert!(missing.checked_vector(&req, h(99)).is_err());
+        let mut reversed = decoded.clone();
+        reversed.replanned.as_mut().unwrap().observations.swap(1, 2);
+        assert!(reversed.checked_vector(&req, h(99)).is_err());
         decoded.replanned.as_mut().unwrap().assignments[0].1 += 1;
         assert!(decoded.checked_vector(&req, h(99)).is_err());
         // At the boundary the tag follows, never precedes, the tick.
@@ -805,6 +872,54 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn preflight_replays_first_exec_eligibility_on_roll_without_minting_income() {
+        let mut m = mirror();
+        let origin = 18_400;
+        let now = first_lead::t12::FROM;
+        m.from_daa = origin;
+        m.allocation.as_mut().unwrap().0 = origin;
+        let f = first_lead::Testnet12Fence {
+            prior_params: crate::Hash::from_u64_word(1),
+            prior_schedule: crate::Hash::from_u64_word(2),
+            genesis: h(3),
+            activation_daa: now,
+            openings: [None; 7],
+            exec_history: Some(first_lead::ExecHistory {
+                through_daa: now - 1, selected_block: h(4), census: h(5), unused_mask: 0,
+            }),
+        };
+        let mut req = owner();
+        req.continuity.truncate(1);
+        req.continuity[0].block_units = 0;
+        req.continuity[0].reward_sompi = 5;
+        let state = PalwChainStateV2::genesis();
+        let mut b = PalwBondBudgetStateV1::new(origin, &m.policy);
+        let policy = m.allocation_at(now).unwrap();
+        let epoch = m.allocation_epoch_at(now).unwrap();
+        b.roll_epoch_v3(policy, epoch, now, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        first_exec::prefunded_listing_for_test(&mut b, req.primary, 5);
+        let before = b.clone();
+        let mut p = project(&m, &req);
+        p.exec = Some((&state, f, 5, Some(0)));
+        let next = m.next_allocation_boundary(now).unwrap();
+        let report = p.report(&b, h(8), next - 1, next).unwrap();
+        let status = |s: &Snapshot| {
+            let model = s.models.iter().find(|r| r.model == req.primary).unwrap();
+            model.first_exec.as_ref().unwrap()["status"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(status(&report.current), "reserved");
+        assert_eq!(report.original.observations[0].epoch, epoch + 1);
+        // The selected service no longer authorizes the model. A stale
+        // two-epoch grant must disappear at the first simulated tick.
+        for observation in &report.original.observations {
+            assert_eq!(status(observation), "expired");
+            assert_eq!(observation.accrued_sompi, 0);
+        }
+        assert!(report.checked_vector(&req, h(8)).is_err());
+        assert_eq!(b, before);
+    }
+
     #[test]
     fn first_lead_requires_both_axes_in_one_epoch() {
         let m = mirror();
@@ -909,6 +1024,31 @@ mod tests {
         req.continuity.push(req.continuity[0].clone());
         assert!(req.vector(true).is_err());
     }
+    #[test]
+    fn primary_only_allocation_survives_an_unfunded_or_resuming_unrelated_model() {
+        let m = mirror();
+        let mut req = owner();
+        req.continuity.clear();
+        let b = setup(&m);
+        let evaluate = |r: &Request, suspended: Hash64| {
+            let authorized = |model: Hash64, daa: u64| model != suspended || !(720..1441).contains(&daa);
+            let mut p = project(&m, r);
+            p.authorized = &authorized;
+            p.report(&b, h(9), 718, 719).unwrap()
+        };
+        let ready = evaluate(&req, h(2));
+        assert_eq!(ready.checked_vector(&req, h(9)).unwrap(), vec![(h(1), 7000)]);
+        let last = ready.original.observations.last().unwrap();
+        let other = last.models.iter().find(|row| row.model == h(2)).unwrap();
+        assert!(other.mining_authorized && !other.holds_continuity);
+        assert_eq!(other.weight, PalwAllocationWeightV1::ZERO.to_string());
+        assert!(evaluate(&req, h(1)).checked_vector(&req, h(9)).is_err());
+        req.continuity.push(Target {
+            model: h(2), split_sompi: 0, block_units: 1, reward_sompi: 0, user_escrow: false,
+        });
+        assert!(evaluate(&req, h(2)).checked_vector(&req, h(9)).is_err());
+    }
+
     #[test]
     fn tiny_allocations_are_conditional_and_never_auto_signed() {
         let m = mirror();

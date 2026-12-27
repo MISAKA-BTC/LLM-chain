@@ -153,9 +153,58 @@ impl VirtualStateProcessor {
         let store = self.palw_state_v2_store.try_read().ok_or_else(|| pending("native root store is changing"))?;
         let tip = store.tip_key().map_err(reader_store_io_error)?;
         let pruning = store.pruning_snapshot_key().map_err(reader_store_io_error)?;
-        super::palw_historical_state_v1::retained_inner_root_v1(block, tip, pruning, || {
+        let retained = super::palw_historical_state_v1::retained_inner_root_v1(block, tip, pruning, || {
             store.state_root_of(block).optional().map_err(reader_store_io_error)
-        })?.ok_or_else(|| pending("SecurityParent has no retained post-transition native root"))
+        })?;
+        // Imported checkpoints have no delta row once the servable snapshot
+        // has moved forward. Only this exact independently audited root may
+        // survive that rotation. A contradictory local row still fails.
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile()
+            && profile.manifest().bootstrap.block == block
+        {
+            let audited = self.gc2_verified_bootstrap_v1(profile)?.inner_root_v1();
+            if retained.is_some_and(|root| root != audited) {
+                return Err(invalid("retained GC2 bootstrap root differs from original audit"));
+            }
+            return Ok(audited);
+        }
+        retained.ok_or_else(|| pending("SecurityParent has no retained post-transition native root"))
+    }
+
+    pub(crate) fn compact_gc2_body_page(
+        &self, sweep: &mut crate::model::stores::block_transactions::BodySweep,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        // Single pruning worker. Pin the import epoch through the whole
+        // bounded page, including its compare and batch publication.
+        let _pruning = self.pruning_lock.blocking_read();
+        let view = self.palw_historical_view_checked_v1()?;
+        self.block_transactions_store.compact_bodies(sweep, || {
+            if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
+                return Err(StoreError::LocalResourceUnavailable("GC2 body compaction paused for storage".into()));
+            }
+            self.gc2_recovery_guard_v1(view).map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))
+        }).map_err(reader_store_io_error)
+    }
+
+    pub(crate) fn compact_gc2_link_page(
+        &self, sweep: &mut crate::model::stores::gc2_ledger::LinkSweep,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        let view = self.palw_historical_view_checked_v1()?;
+        self.gc2_recovery_guard_v1(view)?;
+        let transient = |e: io::Error| if e.kind() == ErrorKind::InvalidData {
+            StoreError::DataInconsistency(e.to_string())
+        } else { StoreError::LocalResourceUnavailable(e.to_string()) };
+        DbGc2LedgerStore::new(self.db.clone()).compact_links(sweep,
+            |block| self.gc2_accepted_link_inner_checked_v1(block).map(|link| link.record()).map_err(transient),
+            || {
+                if kaspa_utils::storage_budget::global().is_some_and(|b| b.is_paused()) {
+                    return Err(StoreError::LocalResourceUnavailable("GC2 compaction paused for storage".into()));
+                }
+                self.gc2_recovery_guard_v1(view).map_err(transient)
+            },
+        ).map_err(reader_store_io_error)
     }
 
     pub(crate) fn gc2_accepted_link_checked_v1(&self, block: BlockHash) -> io::Result<Gc2AcceptedLink> {
@@ -163,6 +212,13 @@ impl VirtualStateProcessor {
     }
 
     pub(super) fn gc2_accepted_link_inner_checked_v1(&self, block: BlockHash) -> io::Result<Gc2AcceptedLink> {
+        self.with_accepted_link_inner_v1(block, |link, _| Ok(link))
+    }
+
+    // Read the same bounded record that was authenticated by restore_link.
+    pub(super) fn with_accepted_link_inner_v1<T>(
+        &self, block: BlockHash, visit: impl FnOnce(Gc2AcceptedLink, &AcceptanceData) -> io::Result<T>,
+    ) -> io::Result<T> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score)
             .ok_or_else(|| invalid("accepted v3 link has no active local isolated profile"))?;
@@ -171,7 +227,14 @@ impl VirtualStateProcessor {
             .get(block).map_err(reader_store_io_error)?;
         if status.is_invalid() { return Err(invalid("GC2 link names an ordinarily invalid block")); }
         if status != StatusUTXOValid { return Err(pending("GC2 block has no completed ordinary UTXO validation")); }
-        let record = DbGc2LedgerStore::new(self.db.clone()).accepted_record(block).map_err(reader_store_io_error)?
+        // Recover only the duplicated identities. The raw row, even with
+        // the correct digest, still has to pass verify_parent and restore_link.
+        let expected = kaspa_consensus_core::palw_gc2::header::Gc2LinkRecord {
+            version: 1, profile: profile.id(), block, parent: pinned.declared_security_parent(),
+            parent_palw_commitment: header.palw_state_root, utxo_commitment: header.utxo_commitment,
+            ordered_acceptance_root: pinned.effective_order(),
+        };
+        let record = DbGc2LedgerStore::new(self.db.clone()).accepted_record(expected).map_err(reader_store_io_error)?
             .ok_or_else(|| pending("accepted GC2 link sidecar is missing"))?;
         let order = self.gc2_effective_order_inner_checked_v1(profile, pinned.declared_security_parent(), header.direct_parents())?;
         let order = if profile.exec_annex_at(header.daa_score) {
@@ -186,9 +249,10 @@ impl VirtualStateProcessor {
             .map_err(reader_store_io_error)?;
         let utxo = self.utxo_multisets_store.get(block).map_err(reader_store_io_error)?.finalize();
         self.acceptance_data_store.with_gc2_acceptance_v1(block, profile.manifest().history, |accepted| {
-            pinned.restore_link(&record.record, &SecurityParentFold {
+            let link = pinned.restore_link(&record.record, &SecurityParentFold {
                 order: &order, parent_palw_commitment: parent_root, utxo_commitment: utxo, acceptance: accepted,
-            }).map_err(binding_error)
+            }).map_err(binding_error)?;
+            visit(link, accepted)
         }).map_err(reader_store_io_error)?
     }
 
@@ -197,14 +261,18 @@ impl VirtualStateProcessor {
     }
 
     pub(super) fn gc2_security_parent_inner_checked_v1(&self, block: BlockHash) -> io::Result<BlockHash> {
+        self.gc2_parent_and_algo_checked_v1(block).map(|(parent, _)| parent)
+    }
+
+    pub(super) fn gc2_parent_and_algo_checked_v1(&self, block: BlockHash) -> io::Result<(BlockHash, u8)> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, block)?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile();
         if header.version == GC2_HEADER_VERSION || profile.is_some_and(|p| p.active_at(header.daa_score)) {
-            return self.gc2_accepted_link_inner_checked_v1(block).map(|link| link.parent());
+            return self.gc2_accepted_link_inner_checked_v1(block).map(|link| (link.parent(), header.pow_algo_id));
         }
         // Only historically pre-activation headers retain their original rule.
-        self.ghostdag_store.get_selected_parent(block).map_err(reader_store_io_error)
+        self.ghostdag_store.get_selected_parent(block).map(|parent| (parent, header.pow_algo_id)).map_err(reader_store_io_error)
     }
 
     /// All route progress, accepted-link validation and cache reservations
@@ -336,6 +404,18 @@ impl VirtualStateProcessor {
     }
 }
 
+// Distinguish a short, intact slice from a missing body, signature,
+// resource lease or changed import. Only the local archive scanner can
+// switch to detached streaming replay on this precise result.
+#[derive(Debug)]
+pub(super) struct HistoricalPathTooLong;
+impl std::fmt::Display for HistoricalPathTooLong {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("semantic common ancestor exceeds historical read budget")
+    }
+}
+impl std::error::Error for HistoricalPathTooLong {}
+
 /// A complete chain delta is published in one operation. For an unusually
 /// large retained fork the single writer can keep these charged arrays while
 /// continuing traversal in bounded slices. RPC reads use a disposable walk.
@@ -376,7 +456,7 @@ impl PathWalkV1 {
         Ok(self.common.is_some())
     }
     fn finish(mut self)->io::Result<LedgerChainPathV1>{
-        let (left,right)=self.common.ok_or_else(||pending("semantic common ancestor exceeds historical read budget"))?;
+        let (left,right)=self.common.ok_or_else(||pending(HistoricalPathTooLong))?;
         self.left.truncate(left);self.right.truncate(right);self.right.reverse();
         Ok(LedgerChainPathV1{path:ChainPath{removed:self.left,added:self.right},_owner:self.owner})
     }
@@ -414,7 +494,7 @@ impl VirtualStateProcessor{
         self.check_palw_historical_view_v1(&view)?;
         if !completed{
             cursor.more=true;
-            let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+            self.request_gc2_resolution();
             return Err(pending("GC2 complete reorg journal continues next bounded slice"));
         }
         slot.take().expect("locked continuation").walk.finish()
@@ -503,6 +583,17 @@ mod checked_history_tests {
         assert_eq!(path.removed, vec![h(4), h(3)]);
         assert_eq!(path.added, vec![h(5), h(6)]);
     }
+    #[test]
+    fn short_history_slice_is_distinct_from_absent_or_corrupt_inputs() {
+        let rows = graph();
+        let short = checked_chain_path_v1(h(4),h(6),h(1),2,
+            |id,_| rows.get(&id).copied().ok_or_else(||pending("missing"))).err().unwrap();
+        assert_eq!(short.kind(),ErrorKind::WouldBlock);
+        assert!(short.get_ref().unwrap().is::<HistoricalPathTooLong>());
+        let missing = checked_chain_path_v1(h(4),h(6),h(1),2,|_,_|Err(pending(short.to_string()))).err().unwrap();
+        assert!(!missing.get_ref().unwrap().is::<HistoricalPathTooLong>());
+    }
+
     #[test]
     fn gc2_resumed_reorg_requires_complete_join_and_preserves_detach_attach_order() {
         let rows=graph();

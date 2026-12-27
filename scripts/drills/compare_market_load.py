@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,28 @@ import time
 def sha(path):
     with path.open("rb") as data:
         return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def provenance(binary, record):
+    """A runner checkout can be newer than the reused test executable."""
+    info = dict(binary_sha256=sha(binary), source=None,
+                runner_head=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    if record is None:
+        return info
+    build = (record / "build.json").read_bytes()
+    artifacts = (record / "artifacts.json").read_bytes()
+    manifest = json.loads(build)
+    core = json.loads(artifacts)["kaspa_consensus_core"]
+    pin = manifest["pin"]
+    if (not re.fullmatch("[0-9a-f]{40}", pin) or core["sha256"] != info["binary_sha256"]
+            or core["bytes"] != binary.stat().st_size):
+        raise ValueError("market binary does not match build record")
+    tree = subprocess.check_output(["git", "rev-parse", "--verify", pin+"^{tree}"], text=True).strip()
+    if tree != manifest["tree"]:
+        raise ValueError("market build tree mismatch")
+    info.update(source=pin, tree=tree, build_sha256=hashlib.sha256(build).hexdigest(),
+                artifacts_sha256=hashlib.sha256(artifacts).hexdigest())
+    return info
 
 
 def run(binary, directory, arm, contract):
@@ -93,23 +116,28 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--build-record", type=Path,
+                        help="Directory with build.json and artifacts.json. Without it the binary source is unknown.")
     parser.add_argument("--contract", choices=["legacy", "listing", "continuous"], default="legacy")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     out = args.out.resolve()
-    out.mkdir(exist_ok=False)
-    report = dict(machine=platform.platform(), binary_sha256=sha(binary),
-                  source=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+    report = dict(machine=platform.platform(), **provenance(binary, args.build_record),
                   scope="component measurements only", contract=args.contract, arms=[])
+    out.mkdir(exist_ok=False)
     run(binary, out, "prepare", args.contract)
     sig = out / "test.signatures"
     if sig.stat().st_size != 9600*4627:
         raise ValueError("incomplete signature fixture")
     report["fixture_sha256"] = sha(sig)
-    for mode in ("solo", "reference", "fast"):
+    def verify_inputs():
         if sha(binary) != report["binary_sha256"] or sha(sig) != report["fixture_sha256"]:
             raise ValueError("test inputs changed")
+
+    verify_inputs()
+    for mode in ("solo", "reference", "fast"):
         report["arms"].append(run(binary, out, mode, args.contract))
+        verify_inputs()
     report["checks"] = evaluate(report["arms"], args.contract)
     (out / "report.json").write_text(json.dumps(report, indent=2)+"\n")
     print(report["checks"])

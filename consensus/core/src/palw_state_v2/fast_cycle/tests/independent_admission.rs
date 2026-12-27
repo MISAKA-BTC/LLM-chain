@@ -133,7 +133,7 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
         route.aux.insert((TABLE, common_key_point_row(assignment, i as u8)), borsh::to_vec(&(h(119), 119u64)).unwrap());
     }
     let clock = ConsensusTimeMs(profile.origin_ms);
-    for version in [1, CycleLeaseV1::INDEPENDENT] {
+    for version in [1, CycleLeaseV1::INDEPENDENT, CycleLeaseV1::RESIDENT] {
         lease.version = version;
         lease.seal_intents();
         let message = lease.message();
@@ -156,6 +156,11 @@ fn independent_round_consent_checks_all_eight_signatures_and_original_source() {
         if lease.independent() {
             assert!(verify_consent(&profile, &state, clock, &signed(OWNER_DOMAIN, lease.worker_domain())).is_err());
             assert!(verify_consent(&profile, &state, clock, &signed(lease.owner_domain(), WORKER_DOMAIN)).is_err());
+        }
+        if version == CycleLeaseV1::RESIDENT {
+            let v2 = CycleLeaseV1 { version: CycleLeaseV1::INDEPENDENT, ..lease };
+            assert!(verify_consent(&profile, &state, clock, &signed(v2.owner_domain(), lease.worker_domain())).is_err());
+            assert!(verify_consent(&profile, &state, clock, &signed(lease.owner_domain(), v2.worker_domain())).is_err());
         }
         let mut other = state.clone();
         other.last_point = Some(point(119, 120));

@@ -1,5 +1,5 @@
 //! Relay already released common-duty messages over the existing four seat connections.
-use super::{TimedStream, handover_votes::current, retain_once};
+use super::{dial::{Dials, Push}, handover_votes::current, retain_once};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
 use std::{
     fs::OpenOptions,
     io::{self, Read},
-    net::{SocketAddr, TcpStream},
+    net::SocketAddr,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -56,7 +56,7 @@ pub(super) fn receive(
     epoch: &CommonVssEpoch,
     seat: usize,
     original_mining: bool,
-    closes: &[Option<Close>; 3],
+    resolve: impl FnOnce(RecoveryPurpose) -> io::Result<Option<Close>>,
 ) -> io::Result<()> {
     let mut header = [0; 3];
     stream.read_exact(&mut header)?;
@@ -73,7 +73,7 @@ pub(super) fn receive(
     }
     let mut packet = vec![0; size];
     stream.read_exact(&mut packet)?;
-    let close = closes[p].ok_or_else(|| io::Error::other("common release has no accepted freeze"))?.block;
+    let close = resolve(purpose)?.ok_or_else(|| io::Error::other("common release has no accepted freeze"))?.block;
     if original_mining && native.palw_tb1_funded_mining_duty(view.0, epoch.assignment, seat, close, purpose)?.is_none() {
         return Ok(());
     }
@@ -110,19 +110,26 @@ impl Exchange {
         seat: usize,
         peers: &[SocketAddr; 4],
         original_mining: bool,
+        dials: &mut Dials<Push>,
+        resume_only: bool,
+        wake: &super::dial::Wake,
         closes: &[Option<Close>; 3],
+        writes: &mut super::response::OneWay,
     ) -> io::Result<()> {
-        if self.last_send.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+        let routes = if original_mining { 8 } else { 12 };
+        dials.retain(|k, peer, address| k.assignment == epoch.assignment && k.import == view.1 && k.seat == seat
+            && k.route < routes && k.route % 4 == peer && peer != seat && peers[peer] == address);
+        let mut connected = dials.take(|_| true);
+        if connected.is_none() && (resume_only || self.last_send.is_some_and(|t| t.elapsed() < Duration::from_millis(500))) {
             return Ok(());
         }
         let dir = directory(root, epoch.assignment);
-        let routes = if original_mining { 8 } else { 12 };
-        for offset in 0..routes {
-            let index = (self.next + offset) % routes;
+        // Never let a resumed attempt fall through to a different purpose.
+        let count = if connected.is_some() { 1 } else { routes };
+        for offset in 0..count {
+            let index = connected.as_ref().map_or((self.next + offset) % routes, |c| c.key.route);
             let peer = index % 4;
-            if peer == seat {
-                continue;
-            }
+            if peer == seat || dials.busy(peer) || writes.busy(peer) { continue; }
             let purpose = RecoveryPurpose::ORDERED[index / 4];
             let Some(Close { block: close, .. }) = closes[index / 4] else { continue };
             if original_mining && native.palw_tb1_funded_mining_duty(view.0, epoch.assignment, seat, close, purpose)?.is_none() {
@@ -135,23 +142,36 @@ impl Exchange {
             if !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
                 continue;
             }
-            self.next = (index + 1) % routes;
-            self.last_send = Some(Instant::now());
+            let key = Push { assignment: epoch.assignment, import: view.1, seat, route: index,
+                round: epoch.round_ref(purpose), close, freeze: None };
+            if connected.as_ref().is_some_and(|ready| ready.key != key) { continue; }
+            if connected.is_none() {
+                self.next = (index + 1) % routes;
+                self.last_send = Some(Instant::now());
+            }
             native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
             let timeout = Duration::from_millis(500);
-            let check = || {
-                let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
-                super::Exchange::handover_view(native, view.0, view.1, end)?;
-                if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
-                    return Err(io::ErrorKind::WouldBlock.into());
+            let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
+            let assignment = epoch.assignment;
+            let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+            let check = move |api: &dyn ConsensusApi| {
+                super::Exchange::ballot_current(api, view.0, view.1, generation, end)?;
+                if event {
+                    if !api.palw_tb1_service_permits(view.0, assignment, purpose, service, api.get_virtual_daa_score())? {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    super::Exchange::ballot_current(api, view.0, view.1, generation, end)?;
                 }
                 Ok(())
             };
-            check()?;
+            let Some(ready) = connected.take() else {
+                check(native)?;
+                return dials.start(key, peer, peers[peer], timeout, wake.clone());
+            };
             return super::timing::timed("release_connect_write_us", || {
-                let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
+                let stream = ready.stream(timeout)?;
                 let (tag, id): (&[u8], &[u8]) = if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
-                super::write_checked_frame(&mut stream, [tag, id, &[(index / 4) as u8, seat as u8, peer as u8],
+                writes.dispatch(native, peer, stream, [tag, id, &[(index / 4) as u8, seat as u8, peer as u8],
                     &(raw.len() as u16).to_be_bytes(), &raw], check)
             });
         }

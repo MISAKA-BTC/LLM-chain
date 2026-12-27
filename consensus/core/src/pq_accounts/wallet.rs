@@ -24,6 +24,9 @@ pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRul
         return None;
     }
     let fence = crate::config::params::pq_fence::checked_t12_fence(params).ok()?;
+    if params.net.is_mainnet() {
+        return crate::config::params::pq_fence::mainnet::checked(params).ok()?;
+    }
     if !params.is_paid_devnet() {
         fence?;
     }
@@ -80,8 +83,13 @@ impl Authority {
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let address = internal_address(network, owner);
         let row = registry.evm_binding(owner, address, schedule)?;
-        if schedule.is_none() && row.is_none() && registry.pq_address_bound(address)? {
-            return Err(std::io::Error::other("native address occupied by another owner"));
+        if row.is_none() {
+            if registry.pq_address_bound(address)? {
+                return Err(std::io::Error::other("PQ address occupied by another owner"));
+            }
+            // A missing owner must not be presented as an enrollment slot
+            // when the selected registry still holds an EVM key there.
+            registry.checked_falcon_row(address, None)?;
         }
         Ok(row.map(|(a, key)| Self {
             generation: a.generation,
@@ -172,6 +180,7 @@ impl Snapshot {
             || ctx.daa < schedule.spend_from
             || expires < ctx.daa
             || ctx.policy.require_both_for_spend
+            || key.key_digest == Hash64::default()
             || !ctx.normal_active
             || !self.normal_active
             || self.account != Some(authority)
@@ -194,6 +203,13 @@ impl Snapshot {
         if (self.selected, self.daa, self.network, self.owner) != (tip, daa, network, owner)
             || self.address.as_bytes() != internal_address(network, owner)
             || daa < profile.activation_daa
+            || self.account.is_some_and(|account| {
+                account.falcon.is_some_and(|(_, digest)| {
+                    account.dual_required
+                        || digest == Hash64::default()
+                        || profile.falcon.is_none_or(|s| !s.valid(profile.activation_daa) || daa < s.register_from)
+                })
+            })
             || (!self.evm_exists && (self.nonce != 0 || self.balance != EvmU256::ZERO))
         {
             return Err("wrong selected account, address, balance or activation");
@@ -257,6 +273,29 @@ mod reader_tests {
             deposit_locked: false,
             position_or_settlement: false,
         };
+        let profile = LaunchRules {
+            falcon: ctx.falcon,
+            activation_daa: 4,
+            slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
+            contracts: &[],
+            legacy_reserved: &[],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_generation: 0,
+        };
+        row.check(tip, 10, network, owner, &profile).unwrap();
+        let early = Snapshot { daa: 4, ..row.clone() };
+        assert!(early.check(tip, 4, network, owner, &profile).is_err());
+        let ready = Snapshot { daa: 5, ..row.clone() };
+        ready.check(tip, 5, network, owner, &profile).unwrap();
+        assert!(row.check(tip, 10, network, owner, &LaunchRules { falcon: None, ..profile }).is_err());
+        let authority = row.account.unwrap();
+        for inconsistent in [
+            Authority { dual_required: true, ..authority },
+            Authority { falcon: Some((7, Hash64::default())), ..authority },
+        ] {
+            let bad = Snapshot { account: Some(inconsistent), ..row.clone() };
+            assert!(bad.check(tip, 10, network, owner, &profile).is_err());
+        }
         let check = |row: &Snapshot| row.check_call(tip, network, &ctx, &request, 10);
         let q = check(&Snapshot::from_rpc(&serde_json::to_string(&row).unwrap()).unwrap()).unwrap();
         assert_eq!(q.gas_fee_cap, EvmU256::from_u128(42_040));

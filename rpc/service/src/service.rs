@@ -563,6 +563,7 @@ pub struct RpcCoreService {
     mining_rule_engine: Arc<MiningRuleEngine>,
     /// `getPalwClassContexts`: the build's class ledger, where the node has one.
     palw_class_ledger_provider: Option<Arc<dyn PalwClassLedgerProvider>>,
+    local_fee_inputs: Option<crate::local_fee_inputs::LocalFeeInputs>,
     /// **A testnet-12 drill's drill-only pay addresses** (ADR-0152 §8.2; P2-12 review finding 6):
     /// every owner payload the drill keyring derives, computed once at start-up (at most 6 × 32
     /// ML-DSA-87 key generations) and `None` on every real network. `getBlockTemplate` pays only
@@ -600,6 +601,32 @@ impl RpcCoreService {
         Ok(palw_user_view_answer(answer))
     }
 
+    /// RFC-0018. The predecessor audit and clock belong to the instance
+    /// serving this read. Neither the caller's DAA nor a recent peer tip
+    /// can renew a local adoption. A portable checkpoint also requires accepted ancestry.
+    fn require_gc2_checkpoint(&self, session: &ConsensusSessionOwned) -> RpcResult<u64> {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        if self.config.params.isolated_gc2_profile().is_none() {
+            return Ok(0);
+        }
+        session.with_consensus_api_v1(|api| {
+            if !self.consensus_manager.is_current_consensus_v1(api) {
+                return Err(RpcError::ConsensusInTransitionalIbdState);
+            }
+            let version = api.gc2_publication_ready_v1().map_err(|error| {
+                RpcError::Diagnostic(Box::new(RpcDiagnostic::new(
+                    DiagnosticCode::NativeUnavailable,
+                    RetryClass::AfterRecovery,
+                    format!("GC2 checkpoint unavailable: {error}"),
+                )))
+            })?;
+            if !self.consensus_manager.is_current_consensus_v1(api) {
+                return Err(RpcError::ConsensusInTransitionalIbdState);
+            }
+            Ok(version)
+        })
+    }
+
     /// The single definition of "this node is synced", behind `is_synced` on getInfo,
     /// getServerInfo and getSyncStatus.
     ///
@@ -615,6 +642,7 @@ impl RpcCoreService {
         self.flow_context.is_consensus_participation_allowed()
             && self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp)
             && !session.async_is_consensus_in_transitional_ibd_state().await
+            && self.require_gc2_checkpoint(session).is_ok()
     }
 
     async fn palw_model_preflight_report(
@@ -917,6 +945,7 @@ impl RpcCoreService {
             fee_estimate_verbose_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             mining_rule_engine,
             palw_class_ledger_provider: None,
+            local_fee_inputs: None,
             palw_drill_pay_payloads,
         }
     }
@@ -925,6 +954,11 @@ impl RpcCoreService {
     /// without calling it — every construction site today — answers from the chain alone.
     pub fn with_palw_class_ledger_provider(mut self, provider: Option<Arc<dyn PalwClassLedgerProvider>>) -> Self {
         self.palw_class_ledger_provider = provider;
+        self
+    }
+
+    pub fn with_local_fee_inputs(mut self, provider: crate::local_fee_inputs::LocalFeeInputs) -> Self {
+        self.local_fee_inputs = Some(provider);
         self
     }
 
@@ -1015,6 +1049,7 @@ fn palw_classless_producer_facts(
     point: kaspa_hashes::Hash64,
     daa_score: u64,
     locked_bond_outpoints: Vec<String>,
+    exclusive_fee_outpoints: Vec<String>,
     palw_retention_dir: String,
 ) -> GetPalwProducerFactsResponse {
     GetPalwProducerFactsResponse {
@@ -1022,6 +1057,7 @@ fn palw_classless_producer_facts(
         chain_point: point.to_string(),
         daa_score,
         locked_bond_outpoints,
+        exclusive_fee_outpoints,
         palw_retention_dir,
         ..Default::default()
     }
@@ -1240,7 +1276,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 diagnostic.parent = Some(parent);
                 return Err(RpcError::Diagnostic(Box::new(diagnostic)));
             }
-            session.spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
+            session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
                 .await.map_err(|error| moe3_rpc_error(error, parent, Some(job.claim)))?;
         }
 
@@ -1254,7 +1290,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             is_synced: self.mining_rule_engine.should_mine(DaaScoreTimestamp {
                 timestamp: block_template.selected_parent_timestamp,
                 daa_score: block_template.selected_parent_daa_score,
-            }),
+            }) && self.require_gc2_checkpoint(&session).is_ok(),
         })
     }
 
@@ -1511,6 +1547,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
 
         let transaction: Transaction = request.transaction.try_into()?;
+        // Keep the input lease until insertion and broadcast finish. Neither
+        // a tag nor a requested replacement can authorize a holder spend.
+        let _input_lease = crate::local_fee_inputs::acquire(self.local_fee_inputs, self.config.params.genesis.hash, &transaction)?;
         let transaction_id = transaction.id();
         let session = self.consensus_manager.consensus().unguarded_session();
         let orphan = match allow_orphan {
@@ -1531,6 +1570,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: SubmitTransactionReplacementRequest,
     ) -> RpcResult<SubmitTransactionReplacementResponse> {
         let transaction: Transaction = request.transaction.try_into()?;
+        // Keep the input lease until insertion and broadcast finish. Neither
+        // a tag nor a requested replacement can authorize a holder spend.
+        let _input_lease = crate::local_fee_inputs::acquire(self.local_fee_inputs, self.config.params.genesis.hash, &transaction)?;
         let transaction_id = transaction.id();
         let session = self.consensus_manager.consensus().unguarded_session();
         let replaced_transaction =
@@ -1769,8 +1811,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             Some(PalwBondKeyV2(TransactionOutpoint::new(id(&request.bond_txid, "bond transaction")?, request.bond_index)))
         };
         let session = self.consensus_manager.consensus().unguarded_session();
-        let view = session.spawn_blocking(move |c| c.moe3_position_view(parent, model, owner, spender, bond))
+        let before = self.require_gc2_checkpoint(&session);
+        let mut view = session.clone().spawn_blocking(move |c| c.moe3_position_view(parent, model, owner, spender, bond))
             .await.map_err(|error| moe3_rpc_error(error, parent, None))?;
+        if let Some(row) = &mut view.settlement {
+            use kaspa_consensus_core::market_external_v1::PositionStatus;
+            match self.require_gc2_checkpoint(&session).and_then(|after| same_gc2_publication(before?, after)) {
+                Ok(()) => {}
+                Err(RpcError::ConsensusInTransitionalIbdState) => return Err(RpcError::ConsensusInTransitionalIbdState),
+                Err(_) => {
+                    // Preserve the selected balance for display. Expiry is
+                    // retryable, but cannot clear a pre-existing safety stop.
+                    row.safe = None;
+                    row.settled = None;
+                    row.settled_atoms = None;
+                    if row.status != PositionStatus::SafetyStop {
+                        row.status = PositionStatus::Pending;
+                    }
+                }
+            }
+        }
         Ok(GetMoe3PositionResponse {
             parent: parent.to_string(), root: view.root.to_string(), model: model.to_string(),
             quantity_profile: "MOE3".into(), decimals: 8,
@@ -2395,6 +2455,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // ADR-0127 Decision 3: one read of the sink's PALW state. Unavailable is not unsettled — a
         // node with no V2 state, or one that cannot date its frontier, says so.
         let session = self.consensus_manager.consensus().session().await;
+        let publication = self.require_gc2_checkpoint(&session)?;
         let import_before = session.async_pruning_import_status().await.map_err(|e| RpcError::General(e.to_string()))?;
         if !import_before.1 || import_before.0.active.is_some() {
             return Err(RpcError::General("settlement is unavailable during pruning import".into()));
@@ -2483,6 +2544,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         ) {
             return Err(RpcError::General("settlement authority/import generation changed during the read; retry".into()));
         }
+        // An unchanged sink and generation do not imply an unexpired checkpoint.
+        same_gc2_publication(publication, self.require_gc2_checkpoint(&session)?)?;
         Ok(response)
     }
 
@@ -4292,9 +4355,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwCourtStateResponse::default());
         }
         let session = self.consensus_manager.consensus().unguarded_session();
+        let release = matches!(&target, kaspa_consensus_core::palw_user_views_v1::PalwCourtTargetV1::ArchiveRelease { .. });
+        let publication = release.then(|| self.require_gc2_checkpoint(&session)).transpose()?;
         let claim = request.claim_hex.parse().ok();
         let case = request.session_hex.parse().ok();
-        let (parent, answer) = session
+        let (parent, answer) = session.clone()
             .spawn_blocking(move |c| {
                 let _permit = permit;
                 let parent = c.get_sink();
@@ -4311,6 +4376,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             if let RpcError::Diagnostic(detail) = &mut diagnostic { detail.case_id = case; }
             diagnostic
         })?;
+        if let Some(before) = publication {
+            same_gc2_publication(before, self.require_gc2_checkpoint(&session)?)?;
+        }
         let (available, found, now_daa, view_json) = palw_user_view_answer(answer);
         Ok(GetPalwCourtStateResponse { available, found, now_daa, view_json })
     }
@@ -4320,6 +4388,25 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if matches!(request.view.as_str(),"gc2-sync-v1"|"gc2-materials-v1") {
+            let materials=request.view=="gc2-materials-v1";
+            if !request.key.is_empty() && (!materials || request.key.len()!=257) {
+                return Err(RpcError::General("invalid GC2 progress cursor".into()));
+            }
+            static GC2_SYNC_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = GC2_SYNC_READ.try_acquire().map_err(|_| RpcError::General("GC2 progress reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, view) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
+                let status = if materials {api.gc2_material_status_v1(&request.key)} else {api.gc2_sync_status_v1()}.map_err(|e| RpcError::General(e.to_string()))?;
+                if !manager.is_current_consensus_v1(api) {return Err(RpcError::ConsensusInTransitionalIbdState);}
+                Ok(status)
+            }).await?;
+            return Ok(GetPalwFenceScheduleResponse {available:true,found:true,now_daa,view_json:view.to_string()});
+        }
         if matches!(request.view.as_str(), crate::model_nft::VIEW | crate::model_nft::SCOPE) {
             let query = crate::model_nft::parse(&request.view, &request.key).map_err(|e| RpcError::General(e.to_string()))?;
             static MODEL_NFT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -4375,6 +4462,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             kaspa_rpc_core::market_payout::VIEW
                 | kaspa_consensus_core::palw_state_v2::moe3_order::batch::venue::LISTING_VIEW
                 | crate::resident_observation::ORDER_VIEW
+                | crate::resident_observation::SETTLEMENT_VIEW
+                | kaspa_rpc_core::market_capacity::VIEW
+                | crate::resident_observation::REFUND_VIEW
+                | crate::resident_observation::INCOME_VIEW
+                | kaspa_rpc_core::service_income::VIEW
                 | crate::resident_observation::LEASE_SOURCE_VIEW
                 | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"
         ) {
@@ -4388,7 +4480,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let config = self.config.clone();
             let instance = manager.consensus();
             let session = instance.session().await;
-            let (now_daa, found, view) = session.spawn_blocking(move |api| {
+            let needs_checkpoint = query.requires_checkpoint();
+            let publication = needs_checkpoint.then(|| self.require_gc2_checkpoint(&session)).transpose()?;
+            let (now_daa, found, view) = session.clone().spawn_blocking(move |api| {
                 // Cancellation must not release the native-work bound while the
                 // blocking callback is still using the pinned consensus owner.
                 let _permit = permit;
@@ -4401,7 +4495,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 }
                 Ok(result)
             }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
-            return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa, view_json: view.to_string() });
+            let view_json = view.to_string();
+            if let Some(before) = publication {
+                same_gc2_publication(before, self.require_gc2_checkpoint(&session)?)?;
+            }
+            return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa, view_json });
         }
         if request.view == "natural-target-v1" {
             let (tip, snapshot) = crate::natural_target::parse_status(&request.key)
@@ -4599,6 +4697,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 let _permit = permit;
                 api.palw_exec_tx_live_claims(tip)
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            if self.config.params.palw_tx_profile_at(now_daa).is_none_or(|tx| tx.id() != profile) {
+                return Err(RpcError::General("EXEC_TX inventory does not match the selected profile".into()));
+            }
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
                 view_json: serde_json::json!({"point":tip,"profile":profile,"claims":claims}).to_string() });
         }
@@ -4615,6 +4716,14 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 let _permit = permit;
                 api.palw_exec_tx_budget(tip, claim)
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            if let Some(row) = &budget {
+                let active = self.config.params.palw_tx_profile_at(now_daa);
+                if active.is_none_or(|tx| tx.permits != row.issued || tx.provisional != row.provisional)
+                    || row.issued_daa > now_daa || self.config.params.palw_tx_profile_at(row.issued_daa) != active
+                {
+                    return Err(RpcError::General("EXEC_TX budget differs from its selected or original profile".into()));
+                }
+            }
             return Ok(GetPalwFenceScheduleResponse { available: true, found: budget.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip,"claim":claim,"budget":budget}).to_string() });
         }
@@ -5905,7 +6014,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // built from two chain points costs — see `fp_decode_rules_armed` below.
         let session = self.consensus_manager.consensus().unguarded_session();
         let flow_context = Arc::clone(&self.flow_context);
-        let ((lock_point, lock_daa, locked_outpoints), facts, class_profile, local_outpoints) = session
+        let provider = self.local_fee_inputs;
+        let genesis = self.config.params.genesis.hash;
+        let ((lock_point, lock_daa), facts, class_profile, (locked_bond_outpoints, exclusive_fee_outpoints)) = session
             .spawn_blocking(move |c| -> RpcResult<_> {
                 let probes = if class_id.is_none() {
                     flow_context.palw_reserved_successor_probes(PALW_ACCEPTANCE_READ_MAX_OUTPOINTS)
@@ -5944,20 +6055,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 } else {
                     flow_context.palw_reserved_outpoints()
                 };
-                Ok((locked, facts, class_profile, local_outpoints))
+                let (point, daa, collateral) = locked;
+                let locks = crate::local_fee_inputs::wallet_locks(provider, genesis, collateral.into_iter().chain(local_outpoints))?;
+                Ok(((point, daa), facts, class_profile, locks))
             })
             .await?;
-        // Consensus-locked collateral AND this node's own reserved funding outpoints, in one list
-        // (audit3 H3 + H12). A wallet that reads only the first spends the panel's fee outpoint.
-        let mut locked_bond_outpoints: Vec<String> = locked_outpoints
-            .into_iter()
-            .chain(local_outpoints)
-            .map(|o| format!("{}:{}", o.transaction_id, o.index))
-            .collect();
-        locked_bond_outpoints.sort_unstable();
-        locked_bond_outpoints.dedup();
         if class_id.is_none() {
-            return Ok(palw_classless_producer_facts(lock_point, lock_daa, locked_bond_outpoints, palw_retention_dir));
+            return Ok(palw_classless_producer_facts(lock_point, lock_daa, locked_bond_outpoints, exclusive_fee_outpoints, palw_retention_dir));
         }
         let Some(facts) = facts else {
             return Ok(GetPalwProducerFactsResponse::default());
@@ -6001,6 +6105,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             epoch_budget_blocks: facts.epoch_budget_blocks,
             epoch_produced_blocks: facts.epoch_produced_blocks,
             locked_bond_outpoints,
+            exclusive_fee_outpoints,
             palw_retention_dir,
             // Both fences at the CANDIDATE's score, for the reason `fp_decode_rules_armed` is; the
             // form is genesis-only so the height cannot matter, and it is read the same way anyway.
@@ -6545,50 +6650,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     ) -> RpcResult<GetVirtualChainFromBlockResponse> {
         let session = self.consensus_manager.consensus().session().await;
 
-        // This RPC call attempts to retrieve transactions on route from the block to the virtual
-        // These transactions may not be present during a transitional state where the sink is missing a block body
-        if session.async_is_consensus_in_transitional_ibd_state().await {
-            return Err(RpcError::ConsensusInTransitionalIbdState);
-        }
-        // batch_size is set to 10 times the mergeset_size_limit.
-        // this means batch_size is 2480 on 10 bps, and 1800 on mainnet.
-        // this bounds by number of merged blocks, if include_accepted_transactions = true
-        // else it returns the batch_size amount on pure chain blocks.
-        // Note: batch_size does not bound removed chain blocks, only added chain blocks.
-        let batch_size = (self.config.mergeset_size_limit_history().upper_bound() * 10) as usize;
-        let mut virtual_chain_batch = session.async_get_virtual_chain_from_block(request.start_hash, Some(batch_size)).await?;
-
-        if let Some(min_confirmation_count) = request.min_confirmation_count
-            && min_confirmation_count > 0
-        {
-            let sink_blue_score = session.async_get_sink_blue_score().await;
-
-            while !virtual_chain_batch.added.is_empty() {
-                let vc_last_accepted_block_hash = virtual_chain_batch.added.last().unwrap();
-                let vc_last_accepted_block = session.async_get_block(*vc_last_accepted_block_hash).await?;
-
-                let distance = sink_blue_score.saturating_sub(vc_last_accepted_block.header.blue_score);
-
-                if distance > min_confirmation_count {
-                    break;
-                }
-
-                virtual_chain_batch.added.pop();
-            }
-        }
-
-        let accepted_transaction_ids = if request.include_accepted_transaction_ids {
-            let accepted_transaction_ids = self
-                .consensus_converter
-                .get_virtual_chain_accepted_transaction_ids(&session, &virtual_chain_batch, Some(batch_size))
-                .await?;
-            // bound added to the length of the accepted transaction ids, which is bounded by merged blocks
-            virtual_chain_batch.added.truncate(accepted_transaction_ids.len());
-            accepted_transaction_ids
-        } else {
-            vec![]
-        };
-        Ok(GetVirtualChainFromBlockResponse::new(virtual_chain_batch.removed, virtual_chain_batch.added, accepted_transaction_ids))
+        let page = self.consensus_converter.acceptance_page(
+            &session, request.start_hash, request.min_confirmation_count, request.include_accepted_transaction_ids,
+        ).await?;
+        let accepted_transaction_ids = page.ids();
+        let path = page.finish(&session).await?;
+        Ok(GetVirtualChainFromBlockResponse::new(path.removed, path.added, accepted_transaction_ids))
     }
 
     async fn get_block_count_call(
@@ -7348,37 +7415,12 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
         // sets to full by default
         let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
         let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
-        let batch_size = (self.config.mergeset_size_limit_history().upper_bound() * 10) as usize;
-
-        let mut chain_path = session.async_get_virtual_chain_from_block(request.start_hash, Some(batch_size)).await?;
-
-        // if min confirmation count is present, strip chain head if needed
-        // so the new head has at least min_confirmation_count confirmations
-        if let Some(min_confirmation_count) = request.min_confirmation_count
-            && min_confirmation_count > 0
-        {
-            let sink_blue_score = session.async_get_sink_blue_score().await;
-
-            while !chain_path.added.is_empty() {
-                let vc_last_accepted_block_hash = chain_path.added.last().unwrap();
-                let vc_last_accepted_block = session.async_get_block(*vc_last_accepted_block_hash).await?;
-
-                let distance = sink_blue_score.saturating_sub(vc_last_accepted_block.header.blue_score);
-
-                if distance > min_confirmation_count {
-                    break;
-                }
-
-                chain_path.added.pop();
-            }
-        }
-
-        let chain_blocks_accepted_transactions = self
-            .consensus_converter
-            .get_chain_blocks_accepted_transactions(&session, &verbosity, &chain_path, Some(batch_size))
-            .await?;
-
-        chain_path.added.truncate(chain_blocks_accepted_transactions.len());
+        let page = self.consensus_converter.acceptance_page(
+            &session, request.start_hash, request.min_confirmation_count, true,
+        ).await?;
+        let chain_blocks_accepted_transactions = self.consensus_converter
+            .accepted_transactions_for_page(&session, &verbosity, &page).await?;
+        let chain_path = page.finish(&session).await?;
 
         Ok(GetVirtualChainFromBlockV2Response {
             removed_chain_block_hashes: chain_path.removed.into(),
@@ -8501,6 +8543,21 @@ fn palw_carriage_from_current_instance<T>(current: impl Fn() -> bool, read: impl
     Ok(page)
 }
 
+fn same_gc2_publication(before: u64, after: u64) -> RpcResult<()> {
+    if before != after {
+        return Err(RpcError::General("GC2 publication changed during the read; retry".into()));
+    }
+    Ok(())
+}
+
+#[test]
+fn gc2_external_read_rejects_same_tip_credit_republication() {
+    assert!(same_gc2_publication(0, 0).is_ok());
+    assert!(same_gc2_publication(8, 8).is_ok());
+    assert!(same_gc2_publication(8, 9).is_err());
+    assert!(same_gc2_publication(9, 8).is_err());
+}
+
 fn palw_settlement_read_agrees_v1(
     before_sink: kaspa_consensus_core::BlockHash,
     before_pruning: kaspa_consensus_core::BlockHash,
@@ -9358,7 +9415,7 @@ fn palw_producer_missing_class_requires_a_stable_read() {
 #[test]
 fn palw_classless_facts_report_an_authoritative_empty_wallet_lock_view() {
     let point = kaspa_hashes::Hash64::from_u64_word(42);
-    let facts = palw_classless_producer_facts(point, 0, Vec::new(), String::new());
+    let facts = palw_classless_producer_facts(point, 0, Vec::new(), Vec::new(), String::new());
     assert!(facts.available);
     assert_eq!(facts.chain_point, point.to_string());
     assert_eq!(facts.daa_score, 0);

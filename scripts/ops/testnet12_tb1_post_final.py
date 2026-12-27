@@ -95,6 +95,13 @@ def check_blocks(rows, proof, points, bodies):
     return blocks
 
 
+def next_read_daa(row):
+    # The node's palw_next_block_daa_for_reads uses saturating u64 addition.
+    require(uint(row['daa']) and uint(row['virtual']) and row['virtual'] >= row['daa'],
+            'invalid selected or virtual DAA')
+    return max(row['virtual'], min((1 << 64)-1, row['daa']+1))
+
+
 def financial_state(state, end, claim, inputs):
     """The first Final is observed before any award. Never infer payment from Final."""
     row = end['row']
@@ -115,7 +122,8 @@ def financial_state(state, end, claim, inputs):
     data = decode(award['viewJson'])
     settlement = state['getPalwSettlement']
     rewards = state['getPalwRewardVesting']
-    require(award['available'] is True and award['found'] is True and award['nowDaa'] == row['virtual']
+    require(award['available'] is True and award['found'] is True and uint(award['nowDaa'])
+            and award['nowDaa'] == next_read_daa(row)
             and data['kind'] == 'palwMoe3Award' and data['selectedBlock'] == row['sink'] and data['claim'] == claim
             and data['receipt'] is None and data['fundingOutput'] is None
             and settlement['available'] is True and settlement['sinkDaa'] == settlement['daaScore'] == row['daa']
@@ -161,6 +169,20 @@ def observations(folder, mode, anchor, end):
         yield i+1, data
 
 
+def final_clocks(proof, bodies):
+    """The fold timestamps PublicFinalReceipt at inclusion, not at child observation."""
+    edge = proof['accepted']['Final']
+    parent = edge['parent']
+    header = bodies[parent]['header']
+    included = header['daaScore']
+    accepted = edge['acceptingDaa']
+    require(digest64(parent) and header['hash'] == parent and digest64(edge['acceptingBlock'])
+            and parent != edge['acceptingBlock'] == proof['acceptingBlock']
+            and uint(included) and uint(accepted) and uint(proof['daa'])
+            and included <= accepted == proof['daa'], 'different Final edge or acceptance clock')
+    return dict(finalDaa=included, acceptingDaa=accepted)
+
+
 def final_receipt(rows, proof, bodies):
     """Table 212 uses PublicFinalReceipt, not the legacy claim-lifecycle view."""
     def payload(stage, tag):
@@ -174,6 +196,7 @@ def final_receipt(rows, proof, bodies):
     records = [(k[8:], v) for k, v in rows.items() if k.startswith(b'FOW1G14F') and v[:64] == claim]
     require(len(records) == 1, 'missing or ambiguous G14 Final')
     subject, value = records[0]
+    clocks = final_clocks(proof, bodies)
     lot = payload('G14', b'G14LOT01')
     producer = payload('Original', b'FOW1PR01')[8:76]
     require(len(subject) == 64 and len(value) == 396 and len(lot) == 12522
@@ -181,7 +204,7 @@ def final_receipt(rows, proof, bodies):
             and value[64:128].hex() == proof['accepted']['G14']['parent']
             and value[128:192] == lot[520:584] and value[192:256] == lot[456:520]
             and value[256:324] == producer != lot[584:652]
-            and int.from_bytes(value[388:], 'little') == proof['daa'], 'wrong approval, duty, miner or Final DAA')
+            and int.from_bytes(value[388:], 'little') == clocks['finalDaa'], 'wrong approval, duty, miner or Final DAA')
     work = [(k[1:], v) for k, v in rows.items() if k.startswith(b'W') and len(k) == 65 and v[:64] == subject]
     require(len(work) == 1 and len(work[0][1]) == 72, 'missing or ambiguous Final work')
     return dict(subject=subject.hex(), work=work[0][0].hex(), settledAtFinal=int.from_bytes(work[0][1][64:], 'little'))

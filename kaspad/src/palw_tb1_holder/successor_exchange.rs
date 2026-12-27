@@ -1,6 +1,10 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+mod conversations;
+pub(super) mod dial;
+mod ingress;
+mod response;
 mod route_progress;
 mod edge_review;
 mod selected_close;
@@ -15,12 +19,16 @@ mod minimal_review;
 mod resident_mining;
 mod successor_scope;
 mod duty_keys;
+pub(super) use duty_keys::key_relay::KeyRelay;
 mod schedule;
 mod release_packets;
 mod handover_votes;
+pub(super) use handover_votes::current as current_view;
 mod timing;
 
-use super::{read_configuration, read_key, vss_exchange::{TimedStream, write_frame, write_checked_frame}};
+use super::{read_configuration, read_key, vss_exchange::TimedStream};
+#[cfg(test)]
+use super::vss_exchange::write_checked_frame;
 use dealer_routes::{IngressTurn, IngressTurns};
 use kaspa_consensus_core::{
     Hash64,
@@ -35,7 +43,7 @@ use timing::PollTiming;
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -85,6 +93,29 @@ fn check_peers(peers: &[SocketAddr; 4]) -> io::Result<()> {
         return Err(io::Error::other("expected four distinct successor endpoints"));
     }
     Ok(())
+}
+
+impl Settings {
+    fn check_enrollment_routes(&self, local: Hash64) -> io::Result<()> {
+        let Self::Follow(peers) = self else {
+            return Err(io::Error::other("ROLE enrollment requires rotating peer routes"));
+        };
+        peers.check_standby(local)?;
+        if peers.endpoints.iter().any(|(&id, addr)| {
+            id == Hash64::default() || (id != local && (addr.ip().is_unspecified() || addr.ip().is_multicast()))
+        }) {
+            return Err(io::Error::other("invalid candidate endpoint or missing operational identity"));
+        }
+        Ok(())
+    }
+
+    fn standby(&self, worker: &duty_keys::Worker) -> io::Result<()> {
+        if !worker.isolated_generation() { return Ok(()); }
+        match self {
+            Self::Follow(peers) => peers.check_standby(worker.endpoint_id()),
+            Self::Pinned(_) => Err(io::Error::other("isolated standby needs rotating TB1 peers")),
+        }
+    }
 }
 
 impl CommonPeers {
@@ -176,19 +207,25 @@ pub(super) struct Exchange {
     fast_cycle: Option<fast_cycle::Worker>,
     minimal_review: Option<minimal_review::Worker>,
     resident_mining: Option<resident_mining::Worker>,
-    standby_ready: bool,
-    standby_probe: Option<(Hash64, Hash64, u64, bool)>,
+    // A payer or endpoint belongs to its own duty. No success under the
+    // incumbent's policy can clear a blocked successor (or vice versa).
+    standby_probes: std::collections::BTreeMap<Hash64, ((Hash64, Hash64, u64, bool), Option<Instant>)>,
+    incumbent_first: bool,
     duty_keys: Option<duty_keys::Worker>,
     deferred_duty: Option<duty_keys::deferred::Pending>,
     additional_successor: Option<AdditionalSuccessor>,
     new_payload_admission: bool,
     root: PathBuf,
-    listener: TcpListener,
+    listener: ingress::Listener,
     current_assignment: Option<AssignmentStart>,
     edge_outbox: Vec<misaka_palw_remote::tb1_exposure::successor_dealer::common::edge::Publication>,
     edge_scope: Option<(Hash64, Option<Hash64>)>,
     selected_seat: Option<usize>,
     mining_cursor: Option<Hash64>,
+    resume_original: Option<Hash64>,
+    // Two finite transport lanes even if many original journals survive.
+    release_dials: [dial::Dials<dial::Push>; 2],
+    pushes: response::Pushes,
     selected_cursors: std::collections::BTreeMap<(Hash64, u64), selected_close::Cursor<Hash64>>,
     close_cursors: std::collections::BTreeMap<(Hash64, u64), Hash64>,
     last_ballot_tip: Option<(Hash64, u64, u64)>,
@@ -204,6 +241,8 @@ pub(super) struct Exchange {
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
     route_anchor: Option<route_progress::Anchor>,
     routes: dealer_routes::Outbound,
+    pub(super) dial_ready: dial::Wake,
+    local_work_due: bool,
     done: [bool; 120],
     transfer_history: [TransferHistory; 3],
     ingress_turns: IngressTurns,
@@ -262,7 +301,7 @@ impl Exchange {
             _ => return Err(io::Error::other("invalid successor listener or pinned seat")),
         };
         let listener = TcpListener::bind(listen)?;
-        listener.set_nonblocking(true)?;
+
         let deferred_duty = duty_keys::deferred::Pending::open(root, params)?;
         let additional_successor = duty_keys::deferred::Pending::open_additional(root, params)?
             .map(|(journal, pending)| -> io::Result<_> {
@@ -273,56 +312,62 @@ impl Exchange {
                 Ok(additional)
             }).transpose()?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
-        let standby_ready = match duty_keys.as_ref().filter(|worker| worker.isolated_generation()) {
-            None => true,
-            Some(worker) => {
-                let checked = match &settings {
-                    Settings::Follow(peers) => peers.check_standby(worker.endpoint_id()),
-                    Settings::Pinned(_) => Err(io::Error::other("isolated standby needs rotating TB1 peers")),
-                };
+        for worker in duty_keys.iter().chain(additional_successor.iter().filter_map(|s| s.active.as_ref().map(|(w, _)| w))) {
+            if worker.isolated_generation() {
+                let checked = settings.standby(worker);
                 if let Err(error) = &checked {
                     // Existing signed packets and mining closes must still drain.
                     kaspa_core::warn!("[palw-tb1-holder] fresh duty binding disabled: {error}");
                 } else {
                     kaspa_core::info!("[palw-tb1-holder] standby listener bound policy={} listen={listen}", worker.id());
                 }
-                checked.is_ok()
             }
-        };
+        }
         let v7 = duty_keys.as_ref().filter(|worker| worker.uses_v7_fee_pools()).map(|worker| worker.initial_fee_scope());
         let initial_fees = match &deferred_duty {
             Some(pending) => pending.has_initial_fee_entries()?,
             None => true,
         };
-        let fees = if initial_fees {
+        let mut fees = if initial_fees {
             funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
                     || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
         } else {
             None
         };
+        if mainnet && let Some(plan) = &mut fees {
+            plan.restore_public_reservations()?;
+        }
+        let dial_ready = dial::Wake::default();
+        let gc2 = gc2::Worker::new(params, dial_ready.clone());
+        let push_policy = gc2.push_policy();
+        let minimal_review = minimal_review::Worker::open(root, params)?;
+        let limits = minimal_review.as_ref().map(minimal_review::Worker::limits);
         Ok(Some(Self {
             settings,
-            schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
-            gc2: gc2::Worker::new(params),
+            schedule: schedule::Worker::new(params.palw_winner_schedule_policy(), dial_ready.clone()),
+            gc2,
             fast_cycle: fast_cycle::Worker::open(root, params)?,
-            minimal_review: minimal_review::Worker::open(root, params)?,
+            minimal_review,
             resident_mining: resident_mining::Worker::open(root, params)?,
-            standby_ready,
-            standby_probe: None,
+            standby_probes: Default::default(),
+            incumbent_first: false,
             duty_keys,
             deferred_duty,
             additional_successor,
             new_payload_admission: false,
             fees,
             root: root.into(),
-            listener,
+            listener: ingress::Listener::start(listener, push_policy, limits, dial_ready.clone())?,
             current_assignment: None,
             edge_outbox: Vec::new(),
             edge_scope: None,
             route_anchor: None,
             selected_seat: None,
             mining_cursor: None,
+            resume_original: None,
+            release_dials: Default::default(),
+            pushes: Default::default(),
             selected_cursors: Default::default(),
             close_cursors: Default::default(),
             last_ballot_tip: None,
@@ -337,6 +382,8 @@ impl Exchange {
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
             routes: Default::default(),
+            dial_ready,
+            local_work_due: false,
             done: [false; 120],
             transfer_history: Default::default(),
             ingress_turns: IngressTurns::default(),
@@ -351,7 +398,27 @@ impl Exchange {
         }))
     }
 
+    // A common-seat change alone does not retire independent duties.
+    // Loss of the entire native view invalidates all private conversations.
+    pub(super) fn cancel_sessions(&mut self) {
+        self.standby();
+        self.pushes = Default::default();
+        self.release_dials[1] = Default::default();
+        self.freeze_exchange.cancel_original();
+        self.resume_original = None;
+        self.schedule.cancel_sessions();
+        if let Some(worker) = &mut self.minimal_review { worker.receipts = Default::default(); }
+        self.gc2.cancel_sessions();
+        if let Some(worker) = &mut self.fast_cycle { worker.cancel_sessions(); }
+    }
+
     fn standby(&mut self) {
+        self.routes.dials = Default::default();
+        self.routes.conversations = Default::default();
+        self.pushes.standby();
+        self.vote_exchange.cancel_dials();
+        self.freeze_exchange.cancel_current();
+        self.release_dials[0] = Default::default();
         self.route_anchor = None;
         self.edge_outbox.clear();
         self.selected_seat = None;
@@ -392,7 +459,7 @@ impl Exchange {
     }
 
     // The resident service also polls unsigned successor scopes and separate
-    // Bond owners here. Only the operational Holder needs a payer for KEY02.
+    // Bond owners here. Only the operational Holder needs a payer for KEY02 or KEY06.
     // A directory enables polling only. serve_owner checks both pins and the
     // signed policy, and funded still requires fees before preparing a spend.
     pub(super) fn has_funding(&self) -> bool {
@@ -401,9 +468,36 @@ impl Exchange {
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi, measure_transfer: bool) -> Option<Duration> {
+        // Inactive rounds may stop calling their individual handlers.
+        // Reap their unclaimed public sockets too, without any key access.
+        self.gc2.reap();
+        self.schedule.reap();
+        if let Some(worker) = &mut self.fast_cycle { worker.reap(); }
+        self.vote_exchange.reap();
+        self.freeze_exchange.reap();
+        for dials in &mut self.release_dials { dials.reap(); }
         let sample = measure_transfer.then(|| (self.done, Instant::now()));
         let mut timing = PollTiming::start(&mut self.previous_timed_poll);
+        for index in self.routes.conversations.pause() {
+            self.routes.timed_out(index, Instant::now());
+        }
+        self.pushes.pause();
+        self.schedule.pause_sessions();
+        if let Some(worker) = &mut self.minimal_review { worker.receipts.pause_writes(); }
+        self.gc2.pause_sessions();
+        if let Some(worker) = &mut self.fast_cycle { worker.pause_sessions(); }
         let result = self.tick(native, &mut timing);
+        self.routes.conversations.resume();
+        let cycle_pending = self.fast_cycle.as_mut().is_some_and(fast_cycle::Worker::resume_sessions);
+        let schedule_pending = self.schedule.resume_sessions();
+        let gc2_pending = self.gc2.resume_sessions();
+        let receipts = self.minimal_review.as_mut().is_some_and(|w| w.receipts.resume_writes());
+        let pushes_pending = self.pushes.resume();
+        if self.routes.conversations.pending() || cycle_pending || schedule_pending || gc2_pending || receipts || pushes_pending {
+            // Share the existing coalesced wake. The service sleeps outside
+            // the consensus session and the fee lane keeps its normal turn.
+            self.dial_ready.notify_one();
+        }
         let completed = sample.and_then(|(before, started)| {
             self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed())
         });
@@ -524,8 +618,11 @@ impl Exchange {
     }
 
     fn serve_mining_requests(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
-        let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor)
-            else { return Ok(()) };
+        let cohort = match self.resume_original.take() {
+            Some(id) => self.common_journals.mining_cohort(id),
+            None => self.common_journals.next_mining_cohort(self.mining_cursor),
+        };
+        let Some((assignment, seat, rounds)) = cohort else { return Ok(()) };
         self.mining_cursor = Some(assignment);
         // Check the original assignment, not the current cohort. Neither a
         // cached close nor a local release-request can change its contract.
@@ -588,13 +685,15 @@ impl Exchange {
             self.freeze_exchange.receive(stream, &self.root, view, assignment, seat, &epoch.keys,
                 |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa))
         } else {
-            let closes = self.relay_closes(native, view.0, &epoch, true)?;
-            release_packets::receive(stream, &self.root, native, view, &epoch, seat, true, &closes)
+            let root = self.root.clone();
+            release_packets::receive(stream, &root, native, view, &epoch, seat, true,
+                |purpose| self.publication_close(native, view.0, &epoch, purpose))
         }
     }
 
     fn relay_original_release(
         &mut self, native: &dyn ConsensusApi, view: (Hash64, u64), daa: u64, current: Option<Hash64>,
+        resume_only: bool,
     ) -> io::Result<()> {
         // The journal walker selects one original assignment per tick.
         let Some(id) = self.mining_cursor.filter(|id| Some(*id) != current) else { return Ok(()) };
@@ -617,10 +716,18 @@ impl Exchange {
             }
             _ => return Ok(()),
         };
-        let freeze = self.freeze_exchange.poll(&self.root, view, id, seat, &peers, &epoch.keys, true,
-            |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
+        let freeze = self.freeze_exchange.poll(&self.root, native, view, &epoch, seat, &peers, true,
+            resume_only, &self.dial_ready, &mut self.pushes.freeze[1]);
         let closes = self.relay_closes(native, view.0, &epoch, true)?;
-        let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes);
+        let shares = self.original_release.entry(id).or_default().poll(
+            &self.root, native, view, &epoch, seat, &peers, true, &mut self.release_dials[1], resume_only,
+            &self.dial_ready, &closes, &mut self.pushes.release[1],
+        );
+        // A long list of retained cohorts need not rotate before we can
+        // finish a dial. The single continuation cannot start another one.
+        if !resume_only && (self.freeze_exchange.original_pending() || self.release_dials[1].pending()) {
+            self.resume_original = Some(id);
+        }
         freeze.and(shares)
     }
 
@@ -689,84 +796,116 @@ impl Exchange {
     }
 
     fn tick(&mut self, native: &dyn ConsensusApi, timing: &mut Option<PollTiming>) -> io::Result<()> {
-        let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
+        let (status, stable) = native.pruning_import_status().map_err(|e| {
+            self.cancel_sessions();
+            io::Error::other(e)
+        })?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
-            self.standby();
+            self.cancel_sessions();
             return Ok(());
         }
         let tip = native.get_sink();
         PollTiming::view(timing, tip, status.epoch);
-        if let Some(worker) = &mut self.fast_cycle {
-            PollTiming::mark(timing, "resident-cycle");
-            if let Err(error) = worker.poll(native, tip, status.epoch, &self.settings)
-                && self.last_warning.is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
-                kaspa_core::warn!("[palw-minimal-gc2] resident cycle: {error}");
-                self.last_warning = Some(Instant::now());
-            }
-        }
-        if let Some(worker) = &mut self.minimal_review {
-            PollTiming::mark(timing, "court-confirmed-relay");
-            if let Err(error) = worker.poll_credit(native, tip, status.epoch)
-                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                kaspa_core::warn!("[palw-minimal-gc2] Court-confirmed relay: {error}");
-                self.last_warning = Some(Instant::now());
-            }
-        }
+        self.gc2.drain_receipts(native, (tip, status.epoch));
+        self.pushes.progress(native);
+        self.schedule.progress_writes(native);
+        if let Some(worker) = &mut self.minimal_review { worker.receipts.progress(native); }
+        if let Some(worker) = &mut self.fast_cycle { worker.progress_writes(native); }
         let mut incoming = None;
-        if self.schedule.enabled() {
-            PollTiming::mark(timing, "schedule-poll");
-            if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
-                if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                    kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
-                    self.last_warning = Some(Instant::now());
-                }
-            }
-        }
-        PollTiming::mark(timing, "gc2-poll");
-        if let Err(e) = self.gc2.poll(native, (tip, status.epoch), &self.root, &self.settings)
-            && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-        {
-            kaspa_core::warn!("[palw-tb1-holder] GC2 dealer exchange: {e}");
-            self.last_warning = Some(Instant::now());
-        }
-        let ingress_turn = self.ingress_turns.next(self.schedule.enabled() || self.gc2.active());
+        // Resident leases and independent rounds can be live before a new
+        // local ROLE seat exists. The late listener below requires that seat.
+        // An accepted socket still reserves the following local turn.
+        let resident = self.fast_cycle.as_ref().is_some_and(fast_cycle::Worker::active);
+        let early = self.schedule.enabled() || self.gc2.active() || resident || self.listener.waiting();
+        let ingress_turn = self.ingress_turns.next(early);
         if ingress_turn == IngressTurn::LocalFirst {
             PollTiming::mark(timing, "reserved-local-turn");
         }
         if ingress_turn == IngressTurn::Early {
             PollTiming::mark(timing, "early-ingress");
             match self.ingress_turns.accept_early(self.listener.accept())? {
-                Some((socket, _)) => {
-                    let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
-                    let mut header = [0; 4];
-                    stream.read_exact(&mut header)?;
-                    let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
+                Some((stream, header, material)) => {
+                    if let Some(body) = material {
                         PollTiming::mark(timing, "review-ingress");
-                        Some(self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                            .receive(native,tip,status.epoch,&header,&mut stream))
+                        return self.minimal_review.as_mut().ok_or(io::ErrorKind::PermissionDenied)?
+                            .receive(native, tip, status.epoch, &header, stream, body);
                     } else if &header == fast_cycle::LEASE_TAG {
                         PollTiming::mark(timing, "lease-ingress");
-                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                            .receive_lease(native,tip,status.epoch,&mut stream))
+                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
+                            .receive_lease(native,tip,status.epoch,stream);
                     } else if &header == fast_cycle::TAG {
                         PollTiming::mark(timing, "cycle-ingress");
-                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                            .receive(native,tip,status.epoch,&self.settings,&mut stream))
+                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
+                            .receive(native,tip,status.epoch,&self.settings,stream);
                     } else if self.schedule.enabled() && &header == schedule::TAG {
                         PollTiming::mark(timing, "schedule-ingress");
-                        Some(self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream))
+                        // Reopen only the schedule view needed for this request.
+                        return self.schedule.receive_early(native, tip, status.epoch, &self.root, &self.settings, stream);
                     } else if gc2::handles(&header) {
                         PollTiming::mark(timing, "gc2-ingress");
-                        Some(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream))
-                    } else {
-                        None
-                    };
-                    if let Some(result) = handled {
-                        return result;
+                        return self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, stream);
+                    }
+                    if header[0] > 2 && ![release_packets::TAG, release_packets::ORIGINAL_TAG, freeze_votes::TAG,
+                        freeze_votes::ORIGINAL_TAG, handover_votes::TAG].contains(&&header)
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
                     }
                     incoming = Some((stream, header));
                 }
                 None => (),
+            }
+        }
+        // Independent ingress precedes any slow outbound work. Every
+        // accepted early request already reserved the next local turn.
+        // At most one continuation before another full local turn. An
+        // inbound turn does not discharge this obligation. A continuously
+        // reconnecting peer cannot suppress independent preparation.
+        let pushes = self.vote_exchange.finished() || self.freeze_exchange.finished()
+            || self.release_dials.iter().any(dial::Dials::finished);
+        let continuing = self.routes.conversations.pending();
+        let resume = incoming.is_none() && !self.local_work_due && (continuing || pushes || self.routes.dials.finished());
+        if incoming.is_none() { self.local_work_due = resume; }
+        let resume_vss = resume && (continuing || (!pushes && self.resume_original.is_none()));
+        let direct_vss = resume_vss || incoming.as_ref().is_some_and(|(_, h)| h[0] <= 2);
+        let direct_share = incoming.as_ref().is_some_and(|(_, h)| h == release_packets::TAG);
+        // Finish a ready schedule socket before starting unrelated calls.
+        // Alternate a full turn when multiple services signal together.
+        if incoming.is_none() && (!resume || self.schedule.connecting_finished() && !resume_vss) {
+            if self.schedule.enabled() {
+                PollTiming::mark(timing, "schedule-poll");
+                if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
+                    if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                        kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
+                        self.last_warning = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        if incoming.is_none() && (!resume || !resume_vss && self.fast_cycle.as_ref().is_some_and(fast_cycle::Worker::connecting_finished)) {
+            if let Some(worker) = &mut self.fast_cycle {
+                PollTiming::mark(timing, "resident-cycle");
+                if let Err(error) = worker.poll(native, tip, status.epoch, &self.settings, &self.dial_ready)
+                    && self.last_warning.is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-minimal-gc2] resident cycle: {error}");
+                    self.last_warning = Some(Instant::now());
+                }
+            }
+        }
+        if incoming.is_none() && !resume {
+            if let Some(worker) = &mut self.minimal_review {
+                PollTiming::mark(timing, "court-confirmed-relay");
+                if let Err(error) = worker.poll_credit(native, tip, status.epoch)
+                    && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-minimal-gc2] Court-confirmed relay: {error}");
+                    self.last_warning = Some(Instant::now());
+                }
+            }
+            PollTiming::mark(timing, "gc2-poll");
+            if let Err(e) = self.gc2.poll(native, (tip, status.epoch), &self.root, &self.settings)
+                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
+                kaspa_core::warn!("[palw-tb1-holder] GC2 dealer exchange: {e}");
+                self.last_warning = Some(Instant::now());
             }
         }
         PollTiming::mark(timing, "retained-mining-duty");
@@ -784,11 +923,12 @@ impl Exchange {
         common.and(legacy)?;
         if incoming.as_ref().is_some_and(|(_, h)| h == release_packets::ORIGINAL_TAG || h == freeze_votes::ORIGINAL_TAG) {
             let (mut stream, header) = incoming.take().unwrap();
-            self.receive_original_packet(native, (tip, status.epoch), &mut stream, &header == freeze_votes::ORIGINAL_TAG)?;
+            return self.receive_original_packet(native, (tip, status.epoch), &mut stream, &header == freeze_votes::ORIGINAL_TAG);
         }
         // Service accepted mining closes even when this node has no seat in the new cohort.
         // A stale request must not interrupt the current epoch's VSS or ROLE work.
-        if let Err(e) = self.serve_mining_requests(native) {
+        let resume_only = self.resume_original.is_some();
+        if incoming.is_none() && !resume_vss && let Err(e) = self.serve_mining_requests(native) {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-tb1-holder] original common mining duty: {e}");
                 self.last_warning = Some(Instant::now());
@@ -802,7 +942,7 @@ impl Exchange {
         }
         let current = match &active { Some(RoleSource::Common(epoch)) => Some(epoch.assignment), _ => None };
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        if let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current) {
+        if incoming.is_none() && !resume_vss && let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current, resume_only) {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-tb1-holder] original mining share relay: {e}");
                 self.last_warning = Some(Instant::now());
@@ -904,7 +1044,17 @@ impl Exchange {
         let current = || handover_votes::current(native, tip, status.epoch);
         let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
             epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
-        if epoch.uses_authenticated_policy(self.authenticated_policy)?
+        if direct_share {
+            let (mut body, _) = incoming.take().ok_or(io::ErrorKind::WouldBlock)?;
+            let root = self.root.clone();
+            return release_packets::receive(&mut body, &root, native, (tip, status.epoch), epoch, slot, false, |purpose| {
+                if exchange.is_some() && !epoch.has_selected_joint() && purpose != RecoveryPurpose::Role {
+                    return Ok(None);
+                }
+                self.publication_close(native, tip, epoch, purpose)
+            });
+        }
+        if !direct_vss && epoch.uses_authenticated_policy(self.authenticated_policy)?
             && let Some(generation) = native.palw_producer_read_generation_v1()
             && self.last_ballot_tip != Some((tip, status.epoch, generation))
         {
@@ -922,7 +1072,13 @@ impl Exchange {
                 }
             }
         }
-        let (open, result) = if let (Some(session), Some(projection)) = (&exchange, &edge) {
+        let (open, mut result) = if direct_vss {
+            // No publication, unrelated sibling vote, or outbound RPC
+            // between peer selection and the private handshake.
+            let open = exchange.as_ref().map(|session| session.deadlines())
+                .unwrap_or_else(|| dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score));
+            (open, Ok(()))
+        } else if let (Some(session), Some(projection)) = (&exchange, &edge) {
             // VSS phases use the authenticated selected-edge transcript only.
             let mut outcome = Ok(());
             // A detached cut invalidates its outbox and completion flags together.
@@ -975,46 +1131,49 @@ impl Exchange {
             let result = self.prepare_common_public_phases(native, tip, status.epoch, &head, epoch, slot, &key, &storage);
             (open, result)
         };
-        // The release journal reopens the applicable qualification domain.
-        // Only ROLE is eligible for the new relay until joint acceptance.
-        let directory = common::directory(&self.root, epoch);
-        let purpose = RecoveryPurpose::Role;
-        let index = purpose.ordinal() as usize;
-        let schedule = &epoch.plan.rounds[index];
-        let round = epoch.round_ref(purpose);
-        if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
-            && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
-            && self.released[index] != Some(freeze.block)
-            && let Some((round, close, packet)) = self.common_journals.release(
-                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
-            |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
-        {
-            let name = release_packets::name(round, close, slot);
-            retain_once(&directory, &name, &packet)?;
-            self.released[index] = Some(close);
+        let mut closes = [None; 3];
+        if !direct_vss {
+            // The release journal reopens the applicable qualification domain.
+            // Only ROLE is eligible for the new relay until joint acceptance.
+            let directory = common::directory(&self.root, epoch);
+            let purpose = RecoveryPurpose::Role;
+            let index = purpose.ordinal() as usize;
+            let schedule = &epoch.plan.rounds[index];
+            let round = epoch.round_ref(purpose);
+            if (schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score)
+                && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
+                && self.released[index] != Some(freeze.block)
+                && let Some((round, close, packet)) = self.common_journals.release(
+                    native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
+                |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
+            {
+                let name = release_packets::name(round, close, slot);
+                retain_once(&directory, &name, &packet)?;
+                self.released[index] = Some(close);
+            }
+            PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
+            PollTiming::mark(timing, "common-freeze-vote-release-relay");
+            let freeze = self.freeze_exchange.poll(&self.root, native, (tip, status.epoch), epoch, slot, &peers,
+                false, false, &self.dial_ready, &mut self.pushes.freeze[0]);
+            result = result.and(freeze);
+            if let Some(ballot) = &self.ballot
+                && let Some((parent, import, generation)) = self.last_ballot_tip
+                && (parent, import) == (tip, status.epoch)
+            {
+                result = result.and(timing::timed("handover_vote_exchange_us", ||
+                    self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, &self.dial_ready, native,
+                        (parent, import, generation), &mut self.pushes.handover)));
+            }
+            closes = self.current_closes(native, tip, epoch, exchange.is_some())?;
+            result = result.and(self.release_exchange.poll(&self.root, native, (tip, status.epoch), epoch, slot, &peers,
+                false, &mut self.release_dials[0], false, &self.dial_ready, &closes, &mut self.pushes.release[0]));
         }
-        PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
-        PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, check_round);
-        let mut result = result.and(freeze);
-        if let Some(ballot) = &self.ballot
-            && let Some((parent, import, generation)) = self.last_ballot_tip
-            && (parent, import) == (tip, status.epoch)
-        {
-            let check_vote = || Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa);
-            result = result.and(timing::timed("handover_vote_exchange_us", ||
-                self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
-        }
-        let closes = if exchange.is_some() && !epoch.has_selected_joint() {
-            [None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?]
-        } else {
-            self.relay_closes(native, tip, epoch, false)?
-        };
-        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
+        self.routes.conversations.retain(&peers, &open);
+        let saved = if resume_vss { self.routes.conversations.take() } else { None };
         let mut socket = None;
-        let mut can_accept = incoming.is_none();
+        let mut can_accept = incoming.is_none() && saved.is_none();
         // Try the nonblocking listener at most once after local work. An
         // accepted connection uses the sole exchange slot even on failure.
         let mut accept = |next| -> io::Result<bool> {
@@ -1022,31 +1181,55 @@ impl Exchange {
                 return Ok(false);
             }
             match self.listener.accept() {
-                Ok((s, _)) => { socket = Some(s); Ok(true) }
+                Ok(frame) => { socket = Some(frame); Ok(true) }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
                 Err(e) => Err(e),
             }
         };
-        let next = if incoming.is_none() {
-            self.routes.select(Instant::now(), slot, &self.done, open, |p, dealer| {
-                match &exchange {
-                    Some(session) => session.cross_available(p, dealer, &storage),
-                    None => common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage),
-                }
-            }, || accept(None))?
+        let row_available = |p: usize, dealer: usize| match &exchange {
+            Some(session) => session.cross_available(p, dealer, &storage),
+            None => common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage),
+        };
+        // The selector charged the purpose turn when opening the socket.
+        // A completion resumes that route only; never advance its cursor
+        // again, overwrite a fresh inbound request, or fabricate a done bit.
+        self.routes.dials.retain(|(i, _), peer, addr| {
+            peer > slot && i % 4 == peer && peers[peer] == addr && !self.done[i] && open[i % 24 / 8].is_some()
+        });
+        let connected = if incoming.is_none() && saved.is_none() { self.routes.dials.take(|_| true) } else { None };
+        // A continuation whose original route was discarded must not
+        // start a new dial on the turn borrowed from independent work.
+        if resume_vss && connected.is_none() && saved.is_none() { return result; }
+        let next = if saved.is_some() {
+            None
+        } else if let Some(dial) = &connected {
+            Some(dial.key.0)
+        } else if incoming.is_none() {
+            self.routes.select(Instant::now(), slot, &self.done, open, row_available, || accept(None))?
         } else {
             None
         };
         accept(next)?;
         let timeout = dealer_routes::SOCKET_TIMEOUT;
-        let (mut inbound, header, index) = if let Some((stream,h)) = incoming {
+        let mut progress = None;
+        let mut written = 0;
+        let resumed_route = saved.is_some();
+        let (mut inbound, header, index) = if let Some(item) = saved {
+            if item.tip != tip && !native.is_chain_ancestor_of(item.tip, tip).map_err(io::Error::other)? {
+                return result;
+            }
+            written = item.written;
+            progress = item.progress;
+            (Some(item.stream), item.header, item.index)
+        } else if let Some((stream,h)) = incoming {
             PollTiming::mark(timing, "common-ingress-pending");
             (Some(stream),h,None)
-        } else if let Some(socket) = socket {
+        } else if let Some((stream, h, material)) = socket {
             PollTiming::mark(timing, "common-ingress-late");
-            let mut stream = TimedStream::new(socket, timeout)?;
-            let mut h = [0u8; 4];
-            stream.read_exact(&mut h)?;
+            if let Some(body) = material {
+                return result.and(self.minimal_review.as_mut().ok_or(io::ErrorKind::PermissionDenied)?
+                    .receive(native, tip, status.epoch, &h, stream, body));
+            }
             (Some(stream), h, None)
         } else if let Some(i) = next {
             let peer = i % 4;
@@ -1056,30 +1239,30 @@ impl Exchange {
         } else {
             return result;
         };
+        if gc2::handles(&header) {
+            let stream = inbound.take().ok_or(io::ErrorKind::WouldBlock)?;
+            return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, stream));
+        }
+        if self.schedule.enabled() && &header == schedule::TAG {
+            let stream = inbound.take().ok_or(io::ErrorKind::WouldBlock)?;
+            return result.and(self.schedule.receive(native, tip, status.epoch, &self.root, stream));
+        }
+        if &header == fast_cycle::TAG {
+            let stream = inbound.take().ok_or(io::ErrorKind::WouldBlock)?;
+            return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
+                .receive(native,tip,status.epoch,&self.settings,stream);
+        }
+        if &header == fast_cycle::LEASE_TAG {
+            let stream = inbound.take().ok_or(io::ErrorKind::WouldBlock)?;
+            return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
+                .receive_lease(native,tip,status.epoch,stream);
+        }
         if let Some(stream) = inbound.as_mut() {
-            if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
-                return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                    .receive(native,tip,status.epoch,&header,stream);
-            }
-            if &header == fast_cycle::LEASE_TAG {
-                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                    .receive_lease(native,tip,status.epoch,stream);
-            }
-            if &header == fast_cycle::TAG {
-                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                    .receive(native,tip,status.epoch,&self.settings,stream);
-            }
-            if self.schedule.enabled() && &header == schedule::TAG {
-                return result.and(self.schedule.receive(native, tip, status.epoch, &self.root, stream));
-            }
-            if gc2::handles(&header) {
-                return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, stream));
-            }
             if &header == release_packets::ORIGINAL_TAG || &header == freeze_votes::ORIGINAL_TAG {
                 return result.and(self.receive_original_packet(native, (tip, status.epoch), stream, &header == freeze_votes::ORIGINAL_TAG));
             }
             if &header == release_packets::TAG {
-                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,&closes));
+                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,|p| Ok(closes[p.ordinal() as usize])));
             }
             if &header == freeze_votes::TAG {
                 return result.and(self.freeze_exchange.receive(stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
@@ -1108,21 +1291,55 @@ impl Exchange {
         {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
+        let peer = if sender == slot { r } else { sender };
+        // An untrusted duplicate header must never evict a live session.
+        if self.routes.conversations.busy(peer) { return result; }
         let purpose = RecoveryPurpose::ORDERED[p];
+        if let Some(dial) = &connected {
+            let (_, original_tip) = dial.key;
+            if original_tip != tip && !native.is_chain_ancestor_of(original_tip, tip).map_err(io::Error::other)? {
+                return Ok(());
+            }
+            if phase > 0 && sender == slot && phase - 1 != slot && !row_available(p, phase - 1)? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
         PollTiming::mark(timing, "vss-channel-opening");
         let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
-        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
-        // Finish the cold block reads and durable channel openings before
-        // starting the peer's handshake timeout. A connect can change the view.
-        let Some(mut stream) = dealer_routes::current_stream(inbound, current, || {
+        if let Some(i) = index && connected.is_none() && !resumed_route {
+            // No work, key or journal goes to the connector. The next poll
+            // opens a fresh session and independently resolves this route.
+            current()?;
             PollTiming::mark(timing, "vss-outbound-connect");
-            let peer = sender.max(r);
+            let peer = i % 4;
+            self.routes.dials.start((i, tip), peer, peers[peer], timeout, self.dial_ready.clone())?;
             self.routes.connecting(p);
-            let socket = self.routes.socket_result(index, TcpStream::connect_timeout(&peers[peer], timeout))?;
-            let mut stream = TimedStream::new(socket, timeout)?;
-            self.routes.socket_result(index, stream.write_all(&header))?;
-            Ok(stream)
+            return result;
+        }
+        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
+        let Some(stream) = dealer_routes::current_stream(inbound, current, || {
+            let dial = connected.ok_or(io::ErrorKind::NotConnected)?;
+            self.routes.socket_result(index, dial.stream(timeout))
         })? else { return result };
+        let mut stream = stream.cooperative();
+        if index.is_some() {
+            while written < header.len() {
+                current()?;
+                match self.routes.socket_result(index, stream.write(&header[written..])) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => written += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        self.routes.conversations.put(peer, conversations::Pending {
+                            tip, address: peers[peer], header, index, written, stream, progress,
+                        });
+                        return result;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            current()?;
+        }
         PollTiming::mark(timing, match (index.is_some(), purpose) {
             (true, RecoveryPurpose::Exec) => "vss-exec-outbound",
             (true, RecoveryPurpose::Panel) => "vss-panel-outbound",
@@ -1148,13 +1365,26 @@ impl Exchange {
             }
             handover_votes::current(native, now, status.epoch)
         };
-        if let Some(session) = &exchange {
-            session.transfer(p, phase.checked_sub(1), sender, r, keys, &local, &storage, &mut self.routes.socket(index, &mut stream))?;
-        } else {
-            misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
-                &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream), live_route,
-            )?;
+        let check = || if exchange.is_some() { current() } else { live_route() };
+        let next = {
+            let mut guarded = super::vss_exchange::Guarded { stream: &mut stream, current: &check };
+            let mut socket = self.routes.socket(index, &mut guarded);
+            if let Some(session) = &exchange {
+                session.advance_transfer(p, phase.checked_sub(1), sender, r, keys, &local, &storage, &mut socket, progress)?
+            } else {
+                common::advance_transfer(
+                    &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage,
+                    &mut socket, &live_route, progress,
+                )?
+            }
+        };
+        if next.is_some() {
+            self.routes.conversations.put(peer, conversations::Pending {
+                tip, address: peers[peer], header, index, written, stream, progress: next,
+            });
+            return result;
         }
+        check()?;
         // Both endpoints observe the same directed transfer. Incoming peers
         // occupy lower peer indexes, which the outgoing scheduler never scans.
         let route = local_route_index(slot, p, sender, r, phase);
@@ -1194,6 +1424,18 @@ impl Exchange {
             }
         }
         result
+    }
+
+    fn current_closes(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        selected_edge: bool,
+    ) -> io::Result<[Option<release_packets::Close>; 3]> {
+        if selected_edge && !epoch.has_selected_joint() {
+            Ok([None, None, self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?])
+        } else {
+            self.relay_closes(native, tip, epoch, false)
+        }
     }
 
     fn common_channel(&self, native: &dyn ConsensusApi,
@@ -1329,6 +1571,20 @@ mod common_peer_tests {
         assert!(check().is_ok());
         ledger.generation.store(10, Ordering::SeqCst);
         assert_eq!(check().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn enrollment_requires_three_distinct_remote_routes() {
+        let id = Hash64::from_u64_word;
+        let routes = |ip: [u8; 4], count: u16| Settings::Follow(CommonPeers {
+            listen: SocketAddr::from(([0, 0, 0, 0], 9100)),
+            legacy_journal_slot: None,
+            endpoints: (1..=count).map(|n| (id(u64::from(n)), SocketAddr::from((ip, 9100 + n)))).collect(),
+        });
+        assert!(routes([127,0,0,1], 3).check_enrollment_routes(id(4)).is_ok());
+        assert!(routes([127,0,0,1], 2).check_enrollment_routes(id(4)).is_err());
+        assert!(routes([0,0,0,0], 3).check_enrollment_routes(id(4)).is_err());
+        assert!(routes([224,0,0,1], 3).check_enrollment_routes(id(4)).is_err());
     }
 
     #[test]

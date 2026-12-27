@@ -110,6 +110,9 @@ pub struct LkgVirtualState {
 #[derive(Default)]
 struct VersionedVirtualState {
     generation: u64,
+    // Process-local invalidation of material checks, never a chain clock.
+    // A cold start scans from scratch, even at epoch zero.
+    last_gc2_detach: u64,
     state: Arc<VirtualState>,
     gc2: Option<Gc2VirtualPublication>,
 }
@@ -160,13 +163,19 @@ impl LkgVirtualState {
 
     // Kept private in order to make sure it is only updated by DbVirtualStateStore
     fn store(&self, virtual_state: Arc<VirtualState>) {
-        self.store_with_gc2(virtual_state, None);
+        self.store_with_gc2(virtual_state, None, false);
     }
 
-    fn store_with_gc2(&self, virtual_state: Arc<VirtualState>, gc2: Option<Gc2VirtualPublication>) {
+    pub(crate) fn last_gc2_detach(&self) -> u64 {
+        self.inner.load().last_gc2_detach
+    }
+
+    fn store_with_gc2(&self, virtual_state: Arc<VirtualState>, gc2: Option<Gc2VirtualPublication>, detached: bool) {
         self.inner.rcu(|previous| {
+            let generation = previous.generation.checked_add(1).expect("virtual state publication generation exhausted");
             Arc::new(VersionedVirtualState {
-                generation: previous.generation.checked_add(1).expect("virtual state publication generation exhausted"),
+                generation,
+                last_gc2_detach: if detached { generation } else { previous.last_gc2_detach },
                 state: virtual_state.clone(),
                 gc2,
             })
@@ -192,6 +201,21 @@ mod lkg_generation_tests {
         assert!(Arc::ptr_eq(&original, &state));
         assert!(Arc::ptr_eq(&original, &cache.load()));
         assert!(Arc::ptr_eq(&original, &cache.load_full()));
+    }
+
+    #[test]
+    fn detached_publication_invalidates_prior_material_checks_even_when_returning_to_the_same_tip() {
+        let cache = LkgVirtualState::default();
+        let original = Arc::new(VirtualState::default());
+        cache.store(original.clone());
+        let before = cache.load_versioned().0;
+        cache.store_with_gc2(Arc::new(VirtualState::default()), None, true);
+        cache.store_with_gc2(original.clone(), None, true);
+        let required = cache.last_gc2_detach();
+        assert!(required > before);
+        assert_eq!(required, cache.load_versioned().0);
+        cache.store_with_gc2(original, None, false);
+        assert_eq!(required, cache.last_gc2_detach());
     }
 
     #[test]
@@ -285,7 +309,7 @@ impl DbVirtualStateStore {
                 );
         assert!(gc2.is_none() || state.is_some(),
             "GC2 virtual sidecar has no matching VirtualState; restore the matching stopped-node checkpoint");
-        lkg_virtual_state.store_with_gc2(state.unwrap_or_default(), gc2);
+        lkg_virtual_state.store_with_gc2(state.unwrap_or_default(), gc2, false);
         Self { db, access, lkg_virtual_state }
     }
 
@@ -385,7 +409,7 @@ impl DbVirtualStateStore {
 
     /// The caller still holds the virtual writer after the enclosing DB write
     /// succeeds. A dropped or failed batch cannot publish this capability.
-    pub(crate) fn publish_gc2_committed(&self, pending: PendingGc2VirtualPublication) -> StoreResult<()> {
+    pub(crate) fn publish_gc2_committed(&self, pending: PendingGc2VirtualPublication, detached: bool) -> StoreResult<()> {
         let stored = DbGc2LedgerStore::new(self.db.clone()).virtual_record()?;
         if stored != Some(pending.sidecar) {
             return Err(StoreError::DataInconsistency("GC2 virtual batch was not committed at this generation".into()));
@@ -401,7 +425,7 @@ impl DbVirtualStateStore {
         // Template readers verify that both views identify the same publication
         // with Arc::ptr_eq. Re-decoding these bytes would create a second owner.
         self.access.cache_committed(Arc::clone(&pending.state));
-        self.lkg_virtual_state.store_with_gc2(pending.state, Some(pending.sidecar));
+        self.lkg_virtual_state.store_with_gc2(pending.state, Some(pending.sidecar), detached);
         Ok(())
     }
 
@@ -486,7 +510,8 @@ mod gc2_publication_tests {
         assert_eq!(lkg.load_versioned().0, original_generation);
         let mut uncommitted = WriteBatch::default();
         let pending = store.stage_gc2_checked_data(&mut uncommitted, after.clone(), row(1)).unwrap();
-        assert!(store.publish_gc2_committed(pending).is_err());
+        assert!(store.publish_gc2_committed(pending, true).is_err());
+        assert_eq!(lkg.last_gc2_detach(), 0);
         drop(uncommitted);
         assert!(Arc::ptr_eq(&lkg.load_full(), &before));
         assert_eq!(store.get().unwrap().daa_score, 0);
@@ -495,10 +520,11 @@ mod gc2_publication_tests {
         db.write(batch).unwrap();
         assert!(Arc::ptr_eq(&lkg.load_full(), &before)); // durable is not yet published
         assert!(matches!(store.gc2_publication_for_funding(), Err(StoreError::LocalResourceUnavailable(_))));
-        store.publish_gc2_committed(pending).unwrap();
+        store.publish_gc2_committed(pending, true).unwrap();
         assert_eq!(store.gc2_publication_for_funding().unwrap(), Some(row(1)));
         let (generation, published, sidecar) = lkg.load_gc2_versioned();
         assert_eq!(generation, original_generation + 1);
+        assert_eq!(lkg.last_gc2_detach(), generation);
         assert!(Arc::ptr_eq(&published, &after));
         assert_eq!(sidecar, Some(row(1)));
         assert!(Arc::ptr_eq(&store.get().unwrap(), &published));
@@ -510,8 +536,9 @@ mod gc2_publication_tests {
         let pending = store.stage_gc2_checked_data(&mut batch, later, row(2)).unwrap();
         batch.put([u8::from(DatabaseStorePrefixes::VirtualState)], bincode::serialize(&after).unwrap());
         db.write(batch).unwrap();
-        assert!(store.publish_gc2_committed(pending).is_err());
+        assert!(store.publish_gc2_committed(pending, true).is_err());
         assert_eq!(lkg.load_versioned().0, generation);
+        assert_eq!(lkg.last_gc2_detach(), generation);
         assert_eq!(lkg.load().gc2_sidecar(), Some(row(1)));
         assert!(Arc::ptr_eq(&store.get().unwrap(), &published));
         // Both sidecars name the same ledger tip, but the durable generation

@@ -28,17 +28,46 @@ fn accepted_link(profile:Gc2Profile,parent:Hash64,parent_root:Hash64,daa:u64)->G
 fn point(block:Hash64,daa:u64)->PalwBlockContextV2{PalwBlockContextV2{block,daa_score:daa,blue_score:daa,subsidy:0}}
 #[test]
 fn gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original_parent() {
-    release_and_undo(None);
+    release_and_undo(None, 0);
 }
 
 #[test]
 fn first_gc2_maturity_issues_one_active_schedule_credit_and_undo_removes_it() {
-    release_and_undo(Some(super::exec_credit::tests::policy(201)));
+    release_and_undo(Some(super::exec_credit::tests::policy(201)), 0);
 }
 
-fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>) {
+#[test]
+fn gc2_selected_service_delta_authenticates_income_after_4096_prior_awards() {
+    release_and_undo(None, crate::palw_autonomous_income::MAX_PROVENANCE_ROWS);
+}
+
+fn add_prior_awards(state: &mut PalwChainStateV2, claim: Hash64, count: usize) {
+    let route = state.kernel_route.as_mut().unwrap();
+    let mut last = None;
+    for index in 1..=count as u64 {
+        // Reproduce unrelated locked custody, each with its own source, work,
+        // reservation and funding. None contributes to this block's debit.
+        let mut bytes = [0u8; 64];
+        bytes[56..].copy_from_slice(&index.to_be_bytes());
+        let prior = Hash64::from_bytes(bytes);
+        assert!(prior.as_byte_slice() < claim.as_byte_slice());
+        let (history, _, _, _, _, _) = maturity_receipt::restore_tests::fixture_at(true, prior, 1000 + index * 32);
+        for (key, value) in history.aux {
+            assert!(route.aux.insert(key, value).is_none());
+        }
+        last = Some(prior);
+    }
+    if let Some(last) = last {
+        // The normal round-robin sweep has just visited the last older row.
+        route.aux.insert((TABLE, maturity_progress::CURSOR.to_vec()), borsh::to_vec(&last).unwrap());
+    }
+    assert_eq!(maturity_progress::next_claim(state).unwrap(), Some(claim));
+}
+
+fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>, history: usize) {
     use crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2;
     let (mut state,claim,_,award,funding,entry,genesis)=restorable_gc2_maturity_version(true);
+    add_prior_awards(&mut state, claim, history);
     let source=state.gc2_original_source(claim).unwrap().unwrap();
     let manifest=state.gc2_protocol_manifest().unwrap().unwrap();
     let profile=Gc2Profile::from_retained_original(manifest,&source.work,state.gc2_public_activation().unwrap()).unwrap();
@@ -138,7 +167,57 @@ fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility
     assert_ne!(before.clone().finalize(),after.finalize());
     builder.state.check_moe3_maturity_utxos(genesis,|out|(&base).compose(&diff).get(&out)).unwrap();
     let delta=PalwStateDeltaV2{point:next,entries:builder.entries.clone()};
-    assert_eq!(apply_delta_v2(&state,&delta,&fold_params).unwrap(),builder.state);
+    let replayed=apply_delta_v2(&state,&delta,&fold_params).unwrap();
+    assert_eq!(replayed,builder.state);
+    // Stand in for storage only. Both the retained delta and the payout
+    // queue come from the selected GC2 release, not precomputed event IDs.
+    struct Retained<'a>(Hash64, &'a PalwStateDeltaV2);
+    impl crate::api::ConsensusApi for Retained<'_> {
+        fn palw_autonomous_income_claims_v1(&self, selected: &PalwChainStateV2)
+            -> std::io::Result<Option<(Hash64, Vec<Hash64>)>> {
+            Ok(Some((self.0, selected.moe3_service_delta_claims(self.1)?)))
+        }
+    }
+    struct Pruned;
+    impl crate::api::ConsensusApi for Pruned {}
+    let recipient = h(18);
+    let key = crate::palw_state_v2::palw_panel_payout_key_v1(&recipient);
+    assert!(state.pending_payout(&key).is_none());
+    let queued = replayed.pending_payout(&key).unwrap();
+    assert_eq!((queued.payload, queued.amount), (recipient, 5));
+    if history == 0 {
+        let position=delta.entries.iter().position(|e|matches!(e,
+            PalwDeltaEntryV2::Payout{key:k,new:Some(_),..} if *k==key)).unwrap();
+        let mut missing=delta.entries.clone();
+        missing.remove(position);
+        let missing=PalwStateDeltaV2 {point:next,entries:missing};
+        assert!(apply_delta_v2(&state,&missing,&fold_params).is_err());
+        assert!(revert_delta_v2(&builder.state,&missing,&fold_params).is_err());
+        let mut extra=delta.entries.clone();
+        if let PalwDeltaEntryV2::Payout{new:Some(row),..}=&mut extra[position] {
+            row.amount+=1;
+        }
+        assert!(apply_delta_v2(&state,&PalwStateDeltaV2{point:next,entries:extra},&fold_params).is_err());
+    }
+    let debit = custody.service.unwrap();
+    assert_eq!((debit.input, debit.input_amount, debit.debit), (funding.outpoint, entry.amount, queued.amount));
+    let root = builder.state.state_root();
+    let retained = Retained(root, &delta);
+    let selected = replayed.moe3_service_allocation_events(&retained, recipient, profile.id()).unwrap();
+    assert_eq!(selected, (root, vec![crate::palw_autonomous_income::ServiceIncomeEventV1 {
+        claim, work: source.subject.work_key, protocol_profile: source.work.protocol_profile,
+        award: award.block, original_funding: funding.outpoint, allocated_at: next.block,
+        allocated_daa: next.daa_score, recipient, sompi: queued.amount,
+    }]));
+    let fallback = replayed.moe3_service_allocation_events(&Pruned, recipient, profile.id());
+    if history == 0 {
+        assert_eq!(fallback.unwrap(), selected);
+        assert_eq!(replayed.moe3_service_allocation_events(&retained, h(19), profile.id()).unwrap(), (root, Vec::new()));
+        assert_eq!(replayed.moe3_service_allocation_events(&retained, recipient, h(19)).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData);
+    } else {
+        assert_eq!(fallback.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
     assert_eq!(revert_delta_v2(&builder.state,&delta,&fold_params).unwrap(),state);
     assert_eq!(diff.with_diff(&diff.as_reversed()).unwrap(),UtxoDiff::default());
 }

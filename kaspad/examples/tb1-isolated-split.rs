@@ -126,6 +126,10 @@ fn stage_float(
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(), [option] if option == "--version") {
+        println!("tb1-isolated-split {}", kaspa_utils::git::version_with_commit());
+        return Ok(());
+    }
     let [manifest, pin, genesis, bond, rest @ ..] = args.as_slice() else {
         return Err("expected ABSOLUTE_MANIFEST SHA256 DEVNET_GENESIS BOND and owner seed on stdin".into());
     };

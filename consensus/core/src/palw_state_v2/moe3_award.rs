@@ -27,6 +27,8 @@ mod gc2_release_regression;
 pub(in crate::palw_state_v2) use gc2_settlement::ReleaseEdge;
 mod maturity_candidate;
 mod paired_fill;
+mod position_fill;
+use position_fill::install_market;
 mod maturity_progress;
 mod maturity_receipt;
 mod maturity;
@@ -35,6 +37,9 @@ mod worker_forfeiture;
 mod worker_forfeiture_fold;
 pub(crate) use worker_forfeiture::is_terminal as is_worker_forfeiture_terminal;
 mod custody_view;
+mod immediate_custody;
+mod issued_income;
+pub(in crate::palw_state_v2) mod service_replay;
 pub use custody_view::{DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPhase, DeferredCustodyPoint, DeferredCustodyView, WorkerForfeitureView};
 pub(crate) use maturity_codec::{check_maturity_snapshot, scan_maturity_row};
 pub use maturity_progress::{DeferredMaturityBudget, DeferredMaturityCharge};
@@ -825,7 +830,15 @@ impl PalwChainStateV2 {
         let refuted = route.aux.get(&(TABLE, key(b'F', claim.as_byte_slice()))).map(|raw|
             borsh::from_slice::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(raw)
         ).transpose().map_err(|_| "invalid selected Court refutation")?.is_some();
+        let immediate = if source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+            if own.is_none() || view.is_some() { return Err("Minimal award differs from its selected contract"); }
+            let (custody, daa, bound) = immediate_custody::ImmediateCustody::open(self, claim, &award)?;
+            Some(custody.observation(&award, daa, bound.quote.issued_sompi))
+        } else { None };
         let status = match view.as_ref().map(|v| v.phase) {
+            None if immediate.is_some() && award.market_terminal.is_none() => "matured",
+            None if immediate.is_some() && award.gross_atoms > 0 => "marketFilled",
+            None if immediate.is_some() => "marketExpired",
             Some(DeferredCustodyPhase::WorkerForfeited) => "workerForfeited",
             Some(DeferredCustodyPhase::Locked) if refuted => "courtRefuted",
             Some(DeferredCustodyPhase::Locked) if own.is_some() => "certifiedImmature",
@@ -838,9 +851,13 @@ impl PalwChainStateV2 {
         };
         let retention = self.last_point().map(|p| self.gc2_trace_retention(claim, p.daa_score))
             .transpose().map_err(|_| "invalid GC2 TRACE retention")?.flatten();
-        Ok(Some(serde_json::json!({ "status": status, "certificateId": own.map(|r|r.certificate),
+        let mut facts = serde_json::json!({ "status": status, "certificateId": own.map(|r|r.certificate),
             "traceRetention": retention,
-            "workerBurnedSompi": view.and_then(|v|v.worker_forfeiture).map(|loss|loss.worker_burned.to_string()) })))
+            "workerBurnedSompi": view.and_then(|v|v.worker_forfeiture).map(|loss|loss.worker_burned.to_string()) });
+        if let Some(custody) = immediate {
+            facts["minimalIssuance"] = custody;
+        }
+        Ok(Some(facts))
     }
 
     pub fn moe3_attempt_consumed(&self, attempt: &[u8; 32]) -> bool {
@@ -919,21 +936,6 @@ fn market_quote(
             if retry_capacity && anchor.effective_reserve().is_ok() && live.effective_reserve().is_ok() => Ok(None),
         Err(_) => Err(PalwStateV2Error::DeltaMismatch("invalid MOE3 reserve or quote")),
     }
-}
-
-fn install_market(
-    builder: &mut TransitionBuilder<'_>, block: Hash64, receipt: &mut AwardReceipt, quote: crate::palw_model_market_v1::moe3::MarketQuote,
-) -> Result<(), PalwStateV2Error> {
-    let account = position(receipt.model, receipt.miner);
-    let held: u128 = builder.state.position_value(&account)?;
-    let atoms = held.checked_add(quote.miner_atoms)
-        .ok_or(PalwStateV2Error::Overflow("MOE3 position atoms"))?;
-    receipt.market_terminal = Some(block);
-    receipt.gross_atoms = quote.gross_atoms;
-    receipt.lp_atoms = quote.lp_atoms;
-    receipt.miner_atoms = quote.miner_atoms;
-    builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &receipt.model.as_bytes()), Some(&quote.after))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &account, Some(&atoms))
 }
 
 /// A source funds at most one market retry, on the very next selected block.
@@ -1241,7 +1243,9 @@ pub(super) fn apply(
             builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
         }
     }
-    receipt.check_conservation().map_err(bad)?;
+    // A Minimal reimbursement replaces only the nominal Panel leg.
+    // Unassigned BFT cash stays at source, even for deferred settlement.
+    receipt.check_issued_legs(issued, queued_service, bft_service_planned).map_err(bad)?;
     super::moe3_order::batch::mdc::issue(builder, reference.claim, &receipt, issued, c)?;
     if !immediate || award.review.is_some() && builder.state.qf1_deferred_award_window(reference.claim).is_some() {
         super::qf1_terminal_court::consume_deferred_award_window(builder, reference.claim, reference.reservation, daa)?;

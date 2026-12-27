@@ -53,7 +53,8 @@ def _sources(operations):
     files = transport.sources(operations, native=True)
     files.update(transport.sources(operations, window=True))
     files.update(transport.sources(operations, install=True))
-    for module in ("testnet12_mad2_stop_guard", "testnet12_mad2_cold_pair", "testnet12_mad2_stop_reconcile"):
+    for module in ("testnet12_mad2_stop_guard", "testnet12_mad2_cold_pair", "testnet12_mad2_stop_reconcile",
+                   "testnet12_tb1_maintenance"):
         files[module] = subprocess.check_output(["git", "show", operations+":scripts/ops/"+module+".py"],
                                                 cwd=transport.ROOT)
     return files

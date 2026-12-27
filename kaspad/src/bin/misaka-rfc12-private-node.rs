@@ -233,6 +233,10 @@ fn private_fd_budget(args: &Args) -> Result<i32, String> {
 }
 
 fn run(raw: Vec<String>) -> Result<(), String> {
+    if matches!(raw.as_slice(), [_, option] if option == "--version") {
+        println!("misaka-rfc12-private-node {}", kaspa_utils::git::version_with_commit());
+        return Ok(());
+    }
     if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node")) {
         let [program, mode, network, path, digest, economics, options @ ..] = raw.as_slice() else {
             return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
@@ -323,9 +327,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
             }
-            if let Some((path,pin))=audit_sources {
+            if let Some((path,pin))=audit_sources.as_ref() {
                 let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
-                let findings=gc2_bootstrap::audit(&params,profile,&path,&pin,mode=="--paid-devnet-node")?;
+                let findings=gc2_bootstrap::audit(&params,profile,path,pin,mode=="--paid-devnet-node")?;
                 summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
             }
             params.install_isolated_gc2_profile(manifest)?;
@@ -404,11 +408,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
             "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
         });
+        if mode != "--paid-devnet-node" && let Some((path,pin))=audit_sources.as_ref() {
+            kaspad_lib::gc2_bootstrap::export_after_audit(&params,path,pin)?;
+        }
         if mode == "--paid-devnet-node" {
             params.check_isolated_exec_annex_binding()?;
             let realtime = options.iter().position(|arg| arg == "--paid-exec-realtime");
             if let Some(i) = realtime {
-                options.remove(i);
+                options[i] = "--palw-exec-realtime".into();
                 let tx = params.palw_tx_profile.ok_or("realtime EXEC requires a paid TX profile")?;
                 if !params.is_paid_devnet() || !params.isolated_gc2_profile_at(tx.activation_daa)
                     .is_some_and(|profile| profile.exec_annex_at(tx.activation_daa))
@@ -419,16 +426,28 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
             if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
-            if params.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()).is_some()
-                && (!args.archival || !options.iter().any(|option| option == "--archival"))
-            {
-                return Err("MinimalGC2 private activation requires explicit --archival: pruned import/restore cannot reauthenticate its adopted native history".into());
+            if !args.archival && params.isolated_gc2_profile().is_some() {
+                kaspa_consensus::model::stores::gc2_bootstrap::require_pruned_adoption_v1(&params)
+                    .map_err(|e| format!("GC2 pruned sync held: {e}"))?;
+            }
+            if let Some(profile) = params.isolated_gc2_profile().filter(|p| p.minimal_activation().is_some()) {
+                let archival = args.archival && options.iter().any(|option| option == "--archival");
+                let replay = !args.archival && args.node_profile.is_sync_only()
+                    && kaspa_consensus::model::stores::gc2_bootstrap::has_audited_predecessor_v1(profile);
+                if !archival && !replay {
+                    return Err("MinimalGC2 requires --archival or a pruned sync-only profile with its four-DB predecessor audit".into());
+                }
             }
             args.paid_devnet_manifest_selected = true;
-            if realtime.is_some() && (args.palw_producer_key.is_none() || args.palw_producer_bond.is_none()) {
+            if args.palw_exec_realtime && params.isolated_gc2_profile().is_some() {
+                let tx = params.palw_tx_profile.ok_or("realtime EXEC requires a paid TX profile for GC2")?;
+                if !params.isolated_gc2_profile_at(tx.activation_daa).is_some_and(|p| p.exec_annex_at(tx.activation_daa)) {
+                    return Err("GC2 realtime EXEC requires an active annex".into());
+                }
+            }
+            if args.palw_exec_realtime && (args.palw_producer_key.is_none() || args.palw_producer_bond.is_none()) {
                 return Err("realtime EXEC requires a producer key and bond".into());
             }
-            args.paid_exec_realtime = realtime.is_some();
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);
             #[cfg(not(feature = "private-integration-clock"))]
@@ -463,6 +482,8 @@ fn run(raw: Vec<String>) -> Result<(), String> {
     let mut flags = split(raw)?;
     if flags.help {
         println!("{USAGE}");
+        #[cfg(feature = "private-integration-clock")]
+        println!("Isolated heartbeat restriction: mergeCoinbaseOnlySink + otherParent + daa");
         return Ok(());
     }
     let profile = flags.values.remove("--private-probe-profile").ok_or("explicit private profile required")?;

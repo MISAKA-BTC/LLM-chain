@@ -1,0 +1,444 @@
+//! Selected Court data is a local availability condition. A missing row
+//! must not invalidate a block or prevent IBD from fetching its own inputs.
+//! Rebuild from the durable sources on every reopen. No persistent "done"
+//! bit, no external callback to clear a hold and no unbounded per-claim map.
+use super::{Consensus, ConsensusApi};
+use kaspa_consensus_core::BlockHash;
+use parking_lot::Mutex;
+use std::io;
+
+type Missing = Vec<(BlockHash, BlockHash)>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cut {
+    epoch: u64,
+    tip: BlockHash,
+    version: u64,
+}
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Progress {
+    complete_epoch: Option<u64>,
+    completed_at: u64,
+    gap_version: u64,
+    pending: bool,
+    cut: Option<Cut>,
+    next: Option<BlockHash>,
+    pages: u64,
+    missing: usize,
+    first: Option<(BlockHash, BlockHash)>,
+    reason: Option<&'static str>,
+}
+impl Progress {
+    fn refuse(&mut self, why: &'static str) {
+        self.pending = true;
+        self.cut = None;
+        self.next = None;
+        self.pages = 0;
+        self.missing = 0;
+        self.first = None;
+        self.reason = Some(why);
+    }
+    fn resume(self, cut: Cut) -> Option<BlockHash> {
+        if self.cut == Some(cut) && self.pages != 0 {
+            self.next
+        } else {
+            None
+        }
+    }
+    fn page(
+        &mut self,
+        cut: Cut,
+        after: Option<BlockHash>,
+        missing: &[(BlockHash, BlockHash)],
+        next: Option<BlockHash>,
+    ) -> io::Result<()> {
+        if next.is_some() && next <= after {
+            self.refuse("nonadvancingInventory");
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if after.is_none() {
+            self.cut = Some(cut);
+            self.pages = 0;
+            self.next = None;
+        }
+        let contiguous = self.cut == Some(cut) && after == self.next;
+        if !missing.is_empty() {
+            if !contiguous {
+                self.refuse("missingSourceOrPayload");
+            }
+            self.pending = true;
+            self.reason = Some("missingSourceOrPayload");
+            self.missing = missing.len();
+            self.first = missing.first().copied();
+        }
+        // A reader may legitimately ask for a later page. A disjoint
+        // suffix never completes or advances a failed full scan.
+        if !contiguous || !missing.is_empty() {
+            return Ok(());
+        }
+        self.pages = self.pages.saturating_add(1);
+        self.next = next;
+        self.missing = 0;
+        self.first = None;
+        if next.is_none() {
+            self.complete_epoch = Some(cut.epoch);
+            self.completed_at = cut.version;
+            self.pending = false;
+            self.reason = None;
+        } else if self.pending || self.complete_epoch != Some(cut.epoch) {
+            self.reason = Some("checkingRemainingPages");
+        }
+        Ok(())
+    }
+    fn observe(
+        &mut self,
+        started: u64,
+        cut: Cut,
+        after: Option<BlockHash>,
+        result: io::Result<(Missing, Option<BlockHash>)>,
+        current: io::Result<Cut>,
+    ) -> io::Result<(Missing, Option<BlockHash>)> {
+        // Even a publication that keeps the sink hash can switch its
+        // inventory mid-read. A negative observation invalidates a prior
+        // success. Only a contiguous scan of the new view can clear it.
+        if !matches!(current, Ok(now) if now == cut) {
+            if !matches!(&result, Ok((missing, _)) if missing.is_empty()) {
+                self.refuse("inventoryChanged");
+            }
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if started != self.gap_version && matches!(&result, Ok((missing,_)) if missing.is_empty()) {
+            // Do not clear a newer negative RPC observation with an older
+            // successful read, even on the last page of the same ledger.
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        match &result {
+            Ok((missing, next)) => self.page(cut, after, missing, *next)?,
+            Err(e) => self.refuse(if e.kind() == io::ErrorKind::InvalidData { "invalidSource" } else { "inventoryUnavailable" }),
+        }
+        result
+    }
+    // An RPC can discover a gap after cold start. It cannot advance any
+    // cursor or clear a hold. Repeated polling must not starve a refill.
+    pub(super) fn report_gap(&mut self, epoch: u64, claim: Option<BlockHash>) {
+        self.gap_version = self.gap_version.wrapping_add(1);
+        if !self.held(epoch) || self.next.is_some_and(|checked| claim.is_none_or(|id| id <= checked)) {
+            self.refuse("missingSourceOrPayload");
+        }
+    }
+    pub(super) fn at_detach(mut self, detached: u64) -> Self {
+        if self.completed_at < detached && !self.pending {
+            self.pending = true;
+            self.reason = Some("selectedChainChanged");
+        }
+        self
+    }
+    pub(super) fn held(self, epoch: u64) -> bool {
+        self.pending || self.complete_epoch != Some(epoch)
+    }
+    pub(super) fn status(self, epoch: u64) -> serde_json::Value {
+        serde_json::json!({"held":self.held(epoch),"lastScanTip":self.cut.map(|c|c.tip),
+            "scanEpoch":self.cut.map(|c|c.epoch),"completePages":self.pages,"after":self.next,
+            "missingOnPage":self.missing,"firstClaim":self.first.map(|v|v.0),"firstSource":self.first.map(|v|v.1),
+            "reason":self.reason.or_else(||(self.complete_epoch!=Some(epoch)).then_some("newImport")),
+            "scope":"selectedOriginalExecAndPayload"})
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MaterialGate {
+    pub(super) transfers: std::sync::Arc<kaspa_consensus_core::api::gc2_fetch::Transfers>,
+    scan: Mutex<()>,
+    pub(super) reader: Mutex<()>,
+    pub(super) progress: Mutex<Progress>,
+}
+// No operation with side effects belongs inside a two-sided observation.
+// The local receipt journal has its own single invocation guard below.
+fn read_publication<T>(
+    expected: u64,
+    mut ready: impl FnMut() -> io::Result<u64>,
+    read: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if ready()? != expected {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    let result = read()?;
+    if ready()? != expected {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(result)
+}
+
+fn issue_receipt(
+    progress: Progress,
+    epoch: u64,
+    detached: u64,
+    fresh: impl FnOnce() -> io::Result<()>,
+    action: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    if progress.at_detach(detached).held(epoch) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    fresh()?;
+    action()
+}
+
+impl Consensus {
+    pub(super) fn read_external_publication<T>(&self, expected: u64, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        if self.virtual_processor.issuing_market_receipt_v1() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if self.config.params.isolated_gc2_profile().is_none() {
+            return read();
+        }
+        read_publication(expected, || self.gc2_publication_ready_v1(), read)
+    }
+
+    pub(super) fn issue_market_receipt(
+        &self, generation: u64, tip: BlockHash, confirmed: BlockHash,
+        action: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let busy = io::ErrorKind::WouldBlock;
+        if self.virtual_processor.issuing_market_receipt_v1() || self.gc2_publication_ready_v1()? != generation {
+            return Err(busy.into());
+        }
+        let cut = self.material_cut()?;
+        if cut.version != generation || cut.tip != tip {
+            return Err(busy.into());
+        }
+        self.virtual_processor.checked_lock_publication_v1(Some((generation, tip, confirmed)), &mut || {
+            // Virtual state and the certificate archive are pinned by the
+            // caller. Never block on another writer or reenter consensus.
+            let meta = self.pruning_meta_stores.try_read().ok_or(busy)?;
+            let session = meta.import_session().map_err(super::reader_store_io_error)?;
+            if session.epoch != cut.epoch || session.active.is_some() || session.utxos_started || session.utxos_imported
+                || !meta.try_pruning_utxoset_stable_flag().map_err(super::reader_store_io_error)?
+                || !meta.try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?
+                || !kaspa_utils::storage_budget::global_writable()
+            {
+                return Err(busy.into());
+            }
+            let guard = self.material_gate.progress.try_lock().ok_or(busy)?;
+            issue_receipt(*guard, cut.epoch, self.lkg_virtual_state.last_gc2_detach(),
+                || crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival), action)
+        }).map(|_| ())
+    }
+
+    fn material_cut(&self) -> io::Result<Cut> {
+        let (session, stable) = self.pruning_import_status().map_err(io::Error::other)?;
+        if !stable || session.active.is_some() || session.utxos_started || session.utxos_imported {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (version, tip, _) = self.checked_sink_generation_v1().map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(Cut { epoch: session.epoch, version, tip })
+    }
+    pub(super) fn material_resume(&self, tip: BlockHash) -> io::Result<Option<BlockHash>> {
+        let cut = self.material_cut()?;
+        let after = self.material_gate.progress.lock().resume(cut);
+        if cut.tip != tip || self.material_cut()? != cut {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(after)
+    }
+    pub(super) fn material_scope(&self, tip: BlockHash) -> io::Result<(u64, u64)> {
+        let cut = self.material_cut()?;
+        let detached = self.lkg_virtual_state.last_gc2_detach();
+        if cut.tip != tip || self.material_cut()? != cut {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok((cut.epoch, detached))
+    }
+    pub(super) fn observe_material_page(
+        &self,
+        tip: BlockHash,
+        after: Option<BlockHash>,
+        read: impl FnOnce() -> io::Result<(Missing, Option<BlockHash>)>,
+    ) -> io::Result<(Missing, Option<BlockHash>)> {
+        if self.config.params.isolated_gc2_profile().is_none() {
+            return read();
+        }
+        let _reader = self.material_gate.scan.try_lock().ok_or(io::ErrorKind::WouldBlock)?;
+        let cut = self.material_cut()?;
+        if cut.tip != tip {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let started = self.material_gate.progress.lock().gap_version;
+        let result = read();
+        let current = self.material_cut();
+        self.material_gate.progress.lock().observe(started, cut, after, result, current)
+    }
+
+    // Called before the first external observer. Interrupted imports are
+    // handled by their normal synchronization path after the stable marker.
+    pub(super) fn check_cold_materials(&self) {
+        if self.config.params.isolated_gc2_profile().is_none() {
+            return;
+        }
+        self.material_gate.progress.lock().refuse("coldInventory");
+        let Ok(cut) = self.material_cut() else { return };
+        let mut after = None;
+        while !self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+            match self.palw_qf1_missing_original_page(cut.tip, after) {
+                Ok((missing, Some(next))) if missing.is_empty() => after = Some(next),
+                _ => return,
+            }
+        }
+    }
+
+    pub(super) fn require_materials(&self, version: u64) -> io::Result<()> {
+        let cut = self.material_cut()?;
+        if !self.pruning_meta_stores.read().try_is_anticone_fully_synced().map_err(super::reader_store_io_error)?
+            || cut.version != version
+            || self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach()).held(cut.epoch)
+        {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "GC2 selected Court inventory needs verified source recovery"));
+        }
+        if self.material_cut()? != cut {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn h(n: u64) -> BlockHash {
+        BlockHash::from_u64_word(n)
+    }
+    #[test]
+    fn confirmed_observation_is_discarded_on_stale_checkpoint_gap_or_generation_change() {
+        assert_eq!(read_publication(2, || Ok(2), || Ok(7)).unwrap(), 7);
+        for end in [Ok(3), Err(io::ErrorKind::WouldBlock.into())] {
+            let mut checks = [Ok(2), end].into_iter();
+            assert!(read_publication(2, || checks.next().unwrap(), || Ok(7)).is_err());
+        }
+        assert!(read_publication::<()>(2, || Ok(3), || panic!("old view")).is_err());
+    }
+
+    #[test]
+    fn receipt_rechecks_age_and_materials_before_one_ambiguous_journal_write() {
+        let mut p = Progress::default();
+        p.page(Cut { epoch: 1, version: 2, tip: h(1) }, None, &[], None).unwrap();
+        let mut calls = 0;
+        let mut action = || {
+            calls += 1;
+            Err(io::Error::other("journal result uncertain"))
+        };
+        assert!(issue_receipt(p, 2, 2, || Ok(()), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 3, || Ok(()), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), &mut action).is_err());
+        let err = issue_receipt(p, 1, 2, || Ok(()), &mut action).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        p.report_gap(1, None);
+        assert!(issue_receipt(p, 1, 2, || Ok(()), &mut action).is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn interrupted_refill_rechecks_the_missing_page_and_never_crosses_a_publication() {
+        let cut = Cut { epoch: 1, version: 4, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], Some(h(3))).unwrap();
+        p.page(cut, Some(h(3)), &[(h(4), h(5))], Some(h(6))).unwrap();
+        assert_eq!(p.resume(cut), Some(h(3)));
+        for changed in [Cut { version: 5, ..cut }, Cut { epoch: 2, ..cut }, Cut { tip: h(7), ..cut }] {
+            assert_eq!(p.resume(changed), None);
+        }
+        p.report_gap(1, Some(h(5)));
+        assert_eq!(p.resume(cut), Some(h(3)));
+        p.report_gap(1, Some(h(2)));
+        assert_eq!(p.resume(cut), None);
+        p.page(cut, Some(h(3)), &[], None).unwrap();
+        assert!(p.held(1));
+        p.page(cut, None, &[], Some(h(3))).unwrap();
+        p.page(cut, Some(h(3)), &[], None).unwrap();
+        assert_eq!(p.resume(cut), None);
+        assert!(!p.held(1));
+    }
+
+    #[test]
+    fn epoch_zero_and_changed_inventory_cannot_cache_a_missing_page_as_complete() {
+        let cut = Cut { epoch: 0, version: 3, tip: h(1) };
+        let next = Cut { version: 4, ..cut };
+        let mut p = Progress::default();
+        assert!(p.held(0));
+        p.observe(0, cut, None, Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(!p.held(0));
+        assert!(p.observe(0, cut, None, Ok((vec![(h(2), h(3))], None)), Ok(next)).is_err());
+        assert!(p.held(0));
+        assert_eq!(p.status(0)["reason"], "inventoryChanged");
+        p.observe(0, next, Some(h(5)), Ok((vec![], None)), Ok(next)).unwrap();
+        assert!(p.held(0));
+        p.observe(0, next, None, Ok((vec![], None)), Ok(next)).unwrap();
+        assert!(!p.held(0));
+        assert!(p.observe(0, next, None, Err(io::ErrorKind::InvalidData.into()), Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(p.held(0));
+    }
+    #[test]
+    fn same_import_reorg_and_inflight_read_never_discharge_a_new_gap() {
+        let cut = Cut { epoch: 1, version: 2, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], None).unwrap();
+        assert!(!p.at_detach(2).held(1));
+        assert!(p.at_detach(3).held(1));
+        assert_eq!(p.at_detach(3).status(1)["reason"], "selectedChainChanged");
+        let next = Cut { version: 4, ..cut };
+        let start = p.gap_version;
+        p.report_gap(1, Some(h(2)));
+        assert!(p.observe(start, next, None, Ok((vec![], None)), Ok(next)).is_err());
+        assert!(p.at_detach(3).held(1));
+        p.observe(p.gap_version, next, None, Ok((vec![], None)), Ok(next)).unwrap();
+        assert!(!p.at_detach(3).held(1));
+    }
+
+    #[test]
+    fn material_hold_requires_an_unbroken_scan_and_exact_cursor() {
+        let cut = Cut { epoch: 2, version: 3, tip: h(1) };
+        let mut p = Progress::default();
+        assert!(p.held(2));
+        p.page(cut, None, &[], Some(h(2))).unwrap();
+        p.page(cut, Some(h(2)), &[(h(4), h(6))], Some(h(5))).unwrap();
+        assert_eq!(p.status(2)["missingOnPage"], 1);
+        p.page(cut, Some(h(5)), &[], None).unwrap();
+        assert!(p.held(2));
+        p.page(Cut { version: 4, ..cut }, Some(h(2)), &[], None).unwrap();
+        assert!(p.held(2));
+        p.page(cut, None, &[], Some(h(2))).unwrap();
+        p.page(cut, Some(h(2)), &[], None).unwrap();
+        assert!(!p.held(2));
+        assert!(p.held(3));
+        assert!(p.page(cut, Some(h(2)), &[], Some(h(2))).is_err());
+        assert!(p.held(2));
+    }
+    #[test]
+    fn material_observation_can_reopen_a_hold_without_resetting_active_refill() {
+        let cut = Cut { epoch: 1, version: 1, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], None).unwrap();
+        p.report_gap(1, Some(h(3)));
+        assert!(p.held(1));
+        p.page(cut, None, &[], Some(h(2))).unwrap();
+        p.report_gap(1, Some(h(3)));
+        assert_eq!(p.next, Some(h(2)));
+        p.report_gap(1, Some(h(2)));
+        assert_eq!(p.next, None);
+        p.page(cut, Some(h(2)), &[], None).unwrap();
+        assert!(p.held(1));
+        p.page(cut, None, &[], None).unwrap();
+        assert!(!p.held(1));
+    }
+    #[test]
+    fn inventory_fault_survives_an_unrelated_successful_suffix() {
+        let cut = Cut { epoch: 1, version: 1, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], Some(h(2))).unwrap();
+        p.page(cut, Some(h(7)), &[(h(8), h(9))], None).unwrap();
+        p.page(cut, Some(h(2)), &[], None).unwrap();
+        assert!(p.held(1));
+        p.refuse("invalidSource");
+        p.page(cut, Some(h(8)), &[], None).unwrap();
+        assert!(p.held(1));
+        p.page(cut, None, &[], None).unwrap();
+        assert!(!p.held(1));
+    }
+}

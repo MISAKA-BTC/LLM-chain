@@ -8,6 +8,9 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{io,path::{Path,PathBuf}};
 mod execution;
+mod recovered;
+mod preparation;
+pub use preparation::{prepared_model, prepared_offer};
 pub mod template;
 use execution::Numerical;
 pub const DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-original-production/v2";
@@ -107,7 +110,7 @@ fn check_duty(root:&Path,id:Hash64,terms:&Terms,duty:&Duty,allow_new:bool)->io::
         ||retained.checked_add(duty.retained_bytes).is_none_or(|n|n>terms.maximum_retained_bytes){return Err(invalid("production finite authority exhausted"))}
     retain_once(root,&format!("minimal-production-{id}-duty-{count}"),&borsh::to_vec(duty)?)
 }
-fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,w:&ProducerWorkV1,j:&Job,key:&ml_dsa_87::MLDSA87KeyPair)
+fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,candidate:u64,w:&ProducerWorkV1,j:&Job,key:&ml_dsa_87::MLDSA87KeyPair)
     ->io::Result<(SupplierTerms,SupplierFunding,Hash64)>{
     let attribution=params.palw_qf1_supplier_attribution.filter(|p|w.close_daa>=p.from_daa)
         .ok_or_else(||invalid("v2 Original requires adopted funded material supplier policy"))?;
@@ -118,16 +121,27 @@ fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,w:&ProducerWorkV1
     if funding.inputs.contains(&w.offer.offer.original_fee.input){return Err(invalid("supplier response stock overlaps Original fee"))}
     let mut actor=None;
     native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
-        let bond=state.bond(&terms.bond).ok_or_else(||invalid("supplier Bond missing"))?;
+        if actor.is_some() { return Err(invalid("repeated producer post-state read")); }
+        let point=state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        if point.block!=tip { return Err(io::ErrorKind::WouldBlock.into()); }
         let row=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("producer context changed"))?;
-        let daa=native.get_virtual_daa_score().max(state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score);
+        let daa=candidate.max(point.daa_score);
+        preparation::check_selected(native,params,state,tip,w,j,&row,daa)?;
+        let bond=state.bond(&terms.bond).ok_or(io::ErrorKind::WouldBlock)?;
         let clocks=row.court_policy.ok_or_else(||invalid("supplier lost Court policy"))?
             .deadlines(daa,row.deadline_exclusive_daa,row.quote.ok_or_else(||invalid("supplier lost quote"))?.deadline)
             .ok_or_else(||invalid("supplier cannot cover original horizons"))?;
-        if bond.pubkey.as_slice()!=key.verification_key.as_slice()||!terms.covers_liability(clocks.liability_until)
-            ||!funding.covers_registration(params,state,terms,w.offer.offer.job.local,|point|native.get_virtual_utxo_entry(*point))
-            ||funding.inputs.iter().any(|p|state.qf1_supplier_input_reserved(*p)){
-            return Err(invalid("supplier authority or actual response UTXO stock differs"))
+        if bond.pubkey.as_slice()!=key.verification_key.as_slice()||!terms.covers_liability(clocks.liability_until) {
+            return Err(invalid("supplier authority or liability window differs"))
+        }
+        let [a,b]=funding.inputs.map(|point|preparation::spendable(native,point));
+        let entries=[a?,b?];
+        if funding.inputs.iter().any(|p|state.qf1_supplier_input_reserved(*p)) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if !funding.covers_registration(params,state,terms,w.offer.offer.job.local,|point|
+            funding.inputs.iter().position(|p|p==point).map(|i|entries[i].clone())) {
+            return Err(invalid("supplier response UTXO stock differs"))
         }
         actor=Some(bond.operator_id);Ok(())
     })?;
@@ -145,13 +159,19 @@ impl Running {
             if !handle.is_finished() {
                 return Ok(false);
             }
-            self.job.take().unwrap().join().map_err(|_| io::Error::other("numerical producer stopped"))??;
+            let result = self.job.take().unwrap().join().map_err(|_| io::Error::other("numerical producer stopped"))?;
+            // The owning duty keeps its start record and can reopen on its
+            // next pass. A different duty must not inherit a transient miss.
+            match result {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => (),
+                other => other?,
+            }
         }
         Ok(true)
     }
 
     fn start(&mut self, scope: Hash64, work: ProducerWorkV1, model: PathBuf, root: PathBuf, cap: u64,
-             writer: std::fs::File, poll_started: std::time::Instant, resuming: bool) -> io::Result<()> {
+             writer: std::fs::File, poll_started: std::time::Instant, resuming: bool, ready: preparation::Prepared) -> io::Result<()> {
         let observation = super::runtime_events::producer(&work);
         observation.event("original_worker_admitted", None,
             serde_json::json!({"resuming":resuming,"local_admission_ns":poll_started.elapsed().as_nanos().to_string()}),
@@ -160,7 +180,7 @@ impl Running {
             // Keep exclusive ownership of this root through durable numerical publication.
             let _writer = writer;
             let job = observation.begin("job_started", "job_finished", concat!(file!(), "::Running::start::worker"));
-            let result = execution::run(&root, scope, &model, &work, cap, &observation);
+            let result = execution::run(&root, scope, &model, &work, cap, &observation, ready);
             job.finish(if result.is_ok() { "ok" } else { "error" },
                 result.as_ref().ok().map(|n| n.claim), result.as_ref().err().map(|e| e.kind()));
             result.map(|_| ())
@@ -182,10 +202,29 @@ pub fn poll_selected_original(
     select: impl FnOnce(&[u8], &[Job]) -> io::Result<Option<Hash64>>,
     admit: impl FnOnce(u64) -> io::Result<bool>,
 ) -> io::Result<Option<PreparedOriginalV2>> {
-    poll_inner(native, params, tip, root, select, Some(admit))
+    poll_inner(native, params, tip, root, select, Some(admit), Mode::Publish)
 }
+
+/// Keep the existing publication lane free while preparing a different
+/// authorized Job. Never create a signing intent or expose a prior packet.
+/// Only a later full poll can reopen and sign the durable numerical result.
+pub fn prepare_selected_original(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, root: &Path,
+    select: impl FnOnce(&[u8], &[Job]) -> io::Result<Option<Hash64>>,
+    admit: impl FnOnce(u64) -> io::Result<bool>,
+) -> io::Result<Option<PreparedOriginalV2>> {
+    poll_inner(native, params, tip, root, select, Some(admit), Mode::Prepare)
+}
+
 pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
-    poll_inner(native,params,tip,root,|_, _| Ok(Some(offer)),None::<fn(u64)->io::Result<bool>>)
+    poll_inner(native,params,tip,root,|_, _| Ok(Some(offer)),None::<fn(u64)->io::Result<bool>>,Mode::Retained)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Prepare,
+    Publish,
+    Retained,
 }
 // Separate numerical work (safe to resume) from the first irreversible
 // signing call. The existing per-authority writer lock covers both files.
@@ -209,27 +248,42 @@ fn original_open(daa: u64, policy: &Terms, deadline: u64) -> io::Result<()> {
 
 fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
     select:impl FnOnce(&[u8], &[Job])->io::Result<Option<Hash64>>,
-    admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
+    admit:Option<impl FnOnce(u64)->io::Result<bool>>, mode:Mode)->io::Result<Option<PreparedOriginalV2>>{
     let poll_started = std::time::Instant::now();
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
-    let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
-    let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
+    let epoch=stable_import_epoch(native).map_err(|why|io::Error::new(io::ErrorKind::WouldBlock,why.to_string()))?;
+    let generation=native.palw_producer_read_generation_v1();
+    let daa=native.get_virtual_daa_score().max(native.get_header(tip)
+        .map_err(|e|io::Error::new(io::ErrorKind::WouldBlock,e.to_string()))?.daa_score);
     let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
     let Some(offer) = select(keys[0].verification_key.as_slice(), &cfg.jobs)? else { return Ok(None) };
+    let scope=hash(&borsh::to_vec(&(b"MISAKA/minimal-original-duty/v2".as_slice(),cfg.genesis,cfg.profile,offer))?);
+    // An occupied numerical slot must not charge a second decoder workspace
+    // just to reject a new start. Any evidence of prior work, even a read
+    // error, takes the full route so signing recovery stays independent.
+    if mode != Mode::Retained && preparation::workers().ok().flatten().is_some_and(|workers| workers.computing())
+        && ["numerical", "signing", "outcome"].iter().all(|ext| {
+            std::fs::symlink_metadata(root.join(format!("minimal-original-{scope}.{ext}")))
+                .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+        })
+    {
+        return Ok(None);
+    }
     let fixed = cfg.jobs.iter().find(|j| j.offer == offer);
     let dynamic = if fixed.is_none() {
         template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?
     } else { None };
     let Some(job) = fixed.or_else(|| dynamic.as_ref().map(|selected| &selected.job)) else { return Ok(None) };
+    let candidate_clock=native.palw_tb1_candidate_clock(tip)?;
+    let candidate_daa=daa.max(candidate_clock.1);
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
     if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
         return Err(invalid("production keys differ from original Job and producer Bond"))
     }
-    let (terms,funding,supplier_actor)=supplier(native,params,tip,&work,job,&keys[2])?;
+    let (terms,funding,supplier_actor)=supplier(native,params,tip,candidate_daa,&work,job,&keys[2])?;
     let registration=ExecRegistration::inspect_context(&work.context).map_err(|_|invalid("invalid retained producer context"))?;
     let registration_id=Hash64::from_bytes(registration.key);
-    let scope=hash(&borsh::to_vec(&(b"MISAKA/minimal-original-duty/v2".as_slice(),cfg.genesis,cfg.profile,offer))?);
     let binding=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
         work.producer,work.producer_lot,work.producer_principal,&terms,&funding,supplier_actor))?);
     // The committed four-tree material excludes the full numerical tile archive.
@@ -259,17 +313,26 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         }
         None => false,
     };
+    let numeric_name = format!("minimal-original-{scope}.numerical");
     let output_name=format!("minimal-original-{scope}.outcome");
     let original_deadline = registration.deadline_exclusive_daa;
     let check_open = || {
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
-        let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
-        original_open(daa.max(native.get_virtual_daa_score()).max(candidate), &auth.terms, original_deadline)
+        if native.palw_tb1_candidate_clock(tip)? != candidate_clock || native.get_virtual_daa_score() > candidate_daa {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        original_open(candidate_daa, &auth.terms, original_deadline)?;
+        preparation::same_generation(generation,native.palw_producer_read_generation_v1())
     };
     if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
         let prior:Outcome=borsh::from_slice(&bytes)?;
         if !resuming || prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
         signing_status(root, scope, binding, prior.packet.is_some())?;
+        let result = optional_file(&root.join(&numeric_name), 4096)?
+            .ok_or_else(|| invalid("SigningStateUncertain: retained outcome lacks numerical result"))?;
+        let numeric: Numerical = borsh::from_slice(&result)?;
+        let expected = recovered::check(&work, &registration, &numeric)?;
+        recovered::outcome(&numeric, expected, &prior, &job.prompt, &keys[0])?;
         if let Some(packet) = &prior.packet {
             if packet.offer != offer || packet.registration != registration_id
                 || packet.lease != work.offer.offer.lease || packet.deadline_exclusive != registration.deadline_exclusive_daa
@@ -282,29 +345,25 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
             }
             check_open()?;
         }
-        return Ok(prior.packet)
+        return Ok(if mode == Mode::Prepare { None } else { prior.packet })
     }
     let signing = signing_status(root, scope, binding, false)?;
     check_open()?;
+    if mode == Mode::Retained { return Ok(None) }
     let Some(admit) = admit else { return Ok(None) };
     template::check_new_sources(root, authority, &cfg.jobs, job, dynamic.as_ref(),
         work.offer.offer.original_fee.input, work.offer.offer.review.as_ref().map(|r| r.fee_input))?;
-    let numeric_name = format!("minimal-original-{scope}.numerical");
     let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
         if !resuming {
             return Err(invalid("SigningStateUncertain: numerical result lacks original start"));
         }
         borsh::from_slice::<Numerical>(&bytes)?
     } else {
-        static RUNNING: std::sync::OnceLock<std::sync::Mutex<Running>> = std::sync::OnceLock::new();
-        let mut running = match RUNNING.get_or_init(Default::default).try_lock() {
-            Ok(slot) => slot,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(_) => return Err(invalid("production worker lock failed")),
-        };
-        if !running.idle()? {
-            return Ok(None);
-        }
+        let Some(mut workers)=preparation::workers()? else {return Ok(None)};
+        let model=root.join(&cfg.model);
+        let key=preparation::Key::new(root,model.clone(),epoch,binding,&work);
+        let next=workers.next(&key)?;
+        if matches!(&next,preparation::Next::Busy){return Ok(None)}
         let writer = match lock(root, "minimal-original-numerical-v2") {
             Ok(writer) => writer,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -313,36 +372,61 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
         if optional_file(&root.join(&numeric_name), 4096)?.is_some() {
             return Ok(None);
         }
+        let ready=match next {
+            preparation::Next::Busy=>return Ok(None),
+            preparation::Next::Load=>{
+                check_open()?;
+                workers.load(key,work,writer)?;
+                return Ok(None)
+            }
+            preparation::Next::Ready(ready)=>ready,
+        };
+        // A successful prior model open is not permission to run. This poll
+        // has reloaded the signed authority and current native Job above.
+        ready.check(&model,&work)?;
         // An already started duty retains its original budget. For a new one
         // refresh archive occupancy after the previous writer finished.
         if !resuming && !admit(numerical_cap)? {
             return Ok(None);
         }
-        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+        check_open()?;
         if !resuming {
             reserve(root, authority, &auth.terms, &duty)?;
             retain_once(root, &started, binding.as_byte_slice())?;
         }
-        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer, poll_started, resuming)?;
+        check_open()?;
+        workers.executing.start(scope, work, model, root.to_path_buf(), numerical_cap, writer, poll_started, resuming, ready)?;
+        workers.started(key, scope);
         return Ok(None);
     };
-    // Reopen current native bindings after every potentially long replay.
+    if mode == Mode::Prepare {
+        let _ = recovered::check(&work, &registration, &numeric)?;
+        check_open()?;
+        return Ok(None);
+    }
+    // Release the first view's native workspace before reopening the
+    // exact selection. Never charge a second full decoder lease on resume.
+    let identity=preparation::Key::new(root,root.join(&cfg.model),epoch,binding,&work);
+    drop(work);
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
-    let (terms,funding,supplier_actor)=supplier(native,params,tip,&work,job,&keys[2])?;
+    let (terms,funding,supplier_actor)=supplier(native,params,tip,candidate_daa,&work,job,&keys[2])?;
     let again=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
         work.producer,work.producer_lot,work.producer_principal,&terms,&funding,supplier_actor))?);
-    if again!=binding{return Err(invalid("SigningStateUncertain: original source or liability changed during inference"))}
+    if again!=binding || identity!=preparation::Key::new(root,root.join(&cfg.model),epoch,again,&work) {
+        return Err(invalid("SigningStateUncertain: original source or liability changed during inference"))
+    }
     let registration=ExecRegistration::inspect_context(&work.context).map_err(|_|invalid("invalid original context"))?;
-    if !registration.ticket_qualifies(&numeric.body.ticket).map_err(invalid)?{
+    let Some(original_binding) = recovered::check(&work, &registration, &numeric)? else {
+        check_open()?;
         retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:None})?)?;
         return Ok(None)
-    }
+    };
     let observation = super::runtime_events::producer(&work);
     check_open()?;
     retain_once(root, &signing, binding.as_byte_slice())?;
     check_open()?;
     let phase = observation.begin("original_sign_started", "original_sign_finished", concat!(file!(), "::poll_inner"));
-    let packet=execution::sign(&work,&numeric,&job.prompt,&keys,terms,funding,supplier_actor)?;
+    let packet=execution::sign(&work,&numeric,original_binding,&job.prompt,&keys,terms,funding,supplier_actor)?;
     if packet.registration!=registration_id||borsh::to_vec(&packet)?.len()>duty.signed_bytes as usize{
         return Err(invalid("Original packet exceeds finite signing authority"))
     }
@@ -376,6 +460,17 @@ mod tests{
         }
         assert!(slot.idle().is_err());
         assert!(slot.idle().unwrap());
+    }
+    #[test]
+    fn finished_transient_read_does_not_hold_the_next_worker() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::NotFound] {
+            let mut slot = Running { job: Some(std::thread::spawn(move || Err(kind.into()))) };
+            while !slot.job.as_ref().unwrap().is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(slot.idle().unwrap());
+            assert!(slot.job.is_none());
+        }
     }
     #[test]
     fn original_expiry_and_interrupted_signing_keep_the_same_reservation() {

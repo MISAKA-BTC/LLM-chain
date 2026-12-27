@@ -22,6 +22,13 @@ impl Notice {
         self.id == tx.id() && self.full == hash(tx)
     }
 
+    /// Only the published snapshots. Suitable for the final insertion pin.
+    pub(super) fn same_view(&self, api: &dyn ConsensusApi) -> bool {
+        api.palw_producer_read_generation_v1() == Some(self.generation)
+            && api.get_sink() == self.tip
+            && api.palw_producer_read_generation_v1() == Some(self.generation)
+    }
+
     pub(super) fn current(&self, api: &dyn ConsensusApi) -> bool {
         api.palw_producer_read_generation_v1() == Some(self.generation)
             && !api.is_consensus_in_transitional_ibd_state()
@@ -121,10 +128,13 @@ mod tests {
             state: PruningImportSessionStateV1 { epoch: 5, ..Default::default() },
         };
         assert!(n.current(&v));
+        assert!(n.same_view(&v));
         v.generation = None;
         assert!(!n.current(&v));
+        assert!(!n.same_view(&v));
         v.generation = Some(3);
         assert!(!n.current(&v));
+        assert!(!n.same_view(&v));
         v.generation = Some(2);
         v.ibd = true;
         assert!(!n.current(&v));
@@ -140,5 +150,6 @@ mod tests {
         v.state.epoch = 5;
         v.tip = Hash64::from_bytes([2; 64]);
         assert!(!n.current(&v));
+        assert!(!n.same_view(&v));
     }
 }

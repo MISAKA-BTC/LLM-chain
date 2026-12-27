@@ -386,6 +386,21 @@ impl<'a> Exchange<'a> {
         storage: &[u8; 32],
         stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
+        finished(self.advance_transfer(p, cross_dealer, sender, recipient, keys, own, storage, stream, None)?)
+    }
+
+    pub fn advance_transfer(
+        &self,
+        p: usize,
+        cross_dealer: Option<usize>,
+        sender: usize,
+        recipient: usize,
+        keys: [MLDSA87VerificationKey; 2],
+        own: &MLDSA87KeyPair,
+        storage: &[u8; 32],
+        stream: &mut (impl Read + Write),
+        progress: Option<CommonProgress>,
+    ) -> io::Result<Option<CommonProgress>> {
         let (dir, round) = self.lane(p)?;
         for (seat, key) in [sender, recipient].into_iter().zip(&keys) {
             let bytes = key.as_slice().try_into().map_err(|_| invalid("invalid selected-edge key"))?;
@@ -395,8 +410,9 @@ impl<'a> Exchange<'a> {
         }
         let current = || self.projection.check_view(self.native);
         current()?;
-        transfer_checked(dir, round, round, cross_dealer, sender, recipient, self.seat, keys, own, storage, stream, Some(&current))?;
-        current()
+        let next = advance_checked(dir, round, round, cross_dealer, sender, recipient, self.seat, keys, own, storage, stream, Some(&current), progress)?;
+        current()?;
+        Ok(next)
     }
 }
 

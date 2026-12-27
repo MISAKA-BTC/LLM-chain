@@ -43,7 +43,7 @@ def uint(value, bits=64):
 
 
 def generation_rule_id(rules):
-    optional = "".join(" " + name for name in ("receipt_calendar", "restart") if isinstance(rules, dict) and name in rules)
+    optional = "".join(" " + name for name in ("receipt_calendar", "restart", "candidate_intent", "bounded_role_controls") if isinstance(rules, dict) and name in rules)
     fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift" + optional)
     receipt = rules.get("receipt_calendar", False)
     if type(receipt) is not bool:
@@ -62,6 +62,16 @@ def generation_rule_id(rules):
     wire = prior + struct.pack("<25QB", *map(uint, values), rules["max_shift"])
     domain = "MISAKA/TB1/selected-generation/"
     calendar = hash_bytes(domain + ("rules/v2" if receipt else "rules/v1"), wire)
+    intent = rules.get("candidate_intent", False)
+    if type(intent) is not bool or intent and not (receipt and "restart" in rules):
+        raise ValueError("candidate consent requires receipt calendar and preauthorized restart")
+    if intent:
+        calendar = hash_bytes(domain + "intent/v1", calendar)
+    bounded = rules.get("bounded_role_controls", False)
+    if type(bounded) is not bool or bounded and not intent:
+        raise ValueError("bounded ROLE carriers require candidate consent")
+    if bounded:
+        calendar = hash_bytes(domain + "funded-controls/v1", calendar)
     if "restart" not in rules:
         return calendar.hex()
     restart = rules["restart"]

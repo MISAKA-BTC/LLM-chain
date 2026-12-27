@@ -1,8 +1,8 @@
-//! DB v8/v9 -> v10 compatibility through the public management and Factory APIs.
+//! DB v8/v9/v10 -> v11 compatibility through the public management and Factory APIs.
 //! The fixture layout is the immutable v8 bincode schema; no production fields
 //! are exposed for tests. These tests use real RocksDB files and cold reopen.
 use kaspa_consensus::consensus::factory::{
-    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
+    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_COMPACTION_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
 };
 use kaspa_consensus_core::{config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
@@ -170,7 +170,7 @@ fn utxo_state_v9_upgrade_preserves_inventory_and_legacy_generation_files() {
 
 #[test]
 fn utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version() {
-    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION] {
+    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION] {
         let temp = kaspa_database::utils::get_kaspa_tempdir();
         let path = temp.path().join("management");
         let db = ConnBuilder::default().with_files_limit(16).with_db_path(path.clone()).build().unwrap();
@@ -204,7 +204,7 @@ fn utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version() {
 
 #[test]
 fn utxo_state_v9_direct_factory_upgrades_before_consensus_creation() {
-    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION] {
+    for old_version in [UNTAGGED_UTXO_STATE_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION] {
         let temp = kaspa_database::utils::get_kaspa_tempdir();
         let root = temp.path().join("generations");
         let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
@@ -255,18 +255,28 @@ fn utxo_state_v9_direct_factory_rejects_incompatible_versions_before_cleanup() {
 
 #[test]
 fn gc2_header_v10_upgrade_from_v9_changes_only_metadata_and_reopens_cold() {
+    check_cold_upgrade(PRE_GC2_HEADER_DB_VERSION);
+}
+
+#[test]
+fn gc2_v11_writer_fence_precedes_packed_rows_and_keeps_the_entire_v10_inventory() {
+    assert_eq!(LATEST_DB_VERSION, 11);
+    check_cold_upgrade(PRE_GC2_COMPACTION_DB_VERSION);
+}
+
+fn check_cold_upgrade(version: u32) {
     let temp = kaspa_database::utils::get_kaspa_tempdir();
     let open = || ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join("management")).build().unwrap();
     let db = open();
     let mut before = seed_v8_inventory(&db);
-    before.version = PRE_GC2_HEADER_DB_VERSION;
+    before.version = version;
     db.put(metadata_key(), bincode::serialize(&before).unwrap()).unwrap();
     db.flush_wal(true).unwrap();
     let before_rows = raw_management_rows(&db);
     let mut store = MultiConsensusManagementStore::open_existing(db.clone());
-    assert_eq!(store.version().unwrap(), 9);
+    assert_eq!(store.version().unwrap(), version);
     assert!(store.prepare_writable_version().unwrap());
-    assert_eq!(store.version().unwrap(), 10);
+    assert_eq!(store.version().unwrap(), LATEST_DB_VERSION);
     assert_metadata_identity(&before, &read_metadata(&db));
     let after_rows = raw_management_rows(&db);
     assert_eq!(after_rows.len(), before_rows.len());
@@ -280,7 +290,7 @@ fn gc2_header_v10_upgrade_from_v9_changes_only_metadata_and_reopens_cold() {
     drop(db);
     let db = open();
     let store = MultiConsensusManagementStore::open_existing(db.clone());
-    assert_eq!(store.version().unwrap(), 10);
+    assert_eq!(store.version().unwrap(), LATEST_DB_VERSION);
     assert_eq!(store.active_consensus_dir_name().unwrap().as_deref(), Some("consensus-002"));
     assert_metadata_identity(&before, &read_metadata(&db));
     assert_eq!(raw_management_rows(&db), after_rows);

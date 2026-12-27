@@ -190,6 +190,46 @@ pub fn declared_cache_budget_bytes_v1(ram_scale: f64) -> u64 {
         + scaled(40_000_000) // evm full-state snapshots (exact byte cap; no minimum entries)
 }
 
+/// Reindexing may initialize an empty family. It must not erase an
+/// unreadable prior contract, its declarations, or either serving row.
+/// Check both families before allowing either constructor to write.
+pub(crate) fn check_palw_layout_before_open(db: &Arc<DB>) -> kaspa_database::prelude::StoreResult<()> {
+    use crate::model::stores::{
+        palw_class_carriage::PALW_CLASS_CARRIAGE_SCHEMA_VERSION, palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION,
+    };
+    use kaspa_database::prelude::{CachedDbItem, StoreError, StoreResultExt};
+    use DatabaseStorePrefixes as P;
+    for (stamp, expected, families) in [
+        (P::PalwStateV2Schema, PALW_STATE_V2_STORE_SCHEMA_VERSION, &[
+            P::PalwStateV2Tip, P::PalwStateV2Deltas, P::PalwPruningPointState, P::PalwNativeSnapshotInventoryV1, P::PalwStateV2Schema,
+        ][..]),
+        (P::PalwClassCarriagesSchema, PALW_CLASS_CARRIAGE_SCHEMA_VERSION, &[P::PalwClassCarriages][..]),
+    ] {
+        let observed = CachedDbItem::<u32>::new(db.clone(), stamp.into()).read().optional()?;
+        if observed == Some(expected) {
+            continue;
+        }
+        let mut cursor = db.raw_iterator();
+        for prefix in families {
+            let key = [*prefix as u8];
+            cursor.seek(key);
+            // The V2 layout singleton and the legacy answer journal share
+            // one prefix. Skip only the exact singleton, never its children.
+            if cursor.key() == Some(key.as_slice()) && key[0] == stamp as u8 {
+                cursor.next();
+            }
+            cursor.status()?;
+            if cursor.key().is_some_and(|k| k.starts_with(&key)) {
+                return Err(StoreError::DataInconsistency(format!(
+                    "PALW layout {} is {:?}, expected {}; preserve generation and reopen with a compatible reader before migration",
+                    stamp as u8, observed, expected
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ConsensusStorage {
     pub fn new(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
         let scale_factor = config.ram_scale;
@@ -324,7 +364,8 @@ impl ConsensusStorage {
         let pruning_meta_stores = Arc::new(RwLock::new(PruningMetaStores::new(db.clone(), utxo_set_builder.build())));
         let pruning_samples_store = Arc::new(DbPruningSamplesStore::new(db.clone(), header_data_builder.build()));
         // Txs
-        let block_transactions_store = Arc::new(DbBlockTransactionsStore::new(db.clone(), transactions_builder.build()));
+        let block_transactions_store = Arc::new(DbBlockTransactionsStore::new(db.clone(), transactions_builder.build())
+            .with_body_packing(!config.is_archival && config.params.isolated_gc2_profile().is_some()));
         let utxo_diffs_store = Arc::new(DbUtxoDiffsStore::new(db.clone(), utxo_diffs_builder.build()));
         let utxo_multisets_store = Arc::new(DbUtxoMultisetsStore::new(db.clone(), block_data_builder.build()));
         let acceptance_data_store = Arc::new(DbAcceptanceDataStore::new(db.clone(), acceptance_data_builder.build()));
@@ -567,5 +608,35 @@ mod declared_budget_tests {
         // And it follows the scale, which is what makes it usable beside a per-share --ram-scale.
         assert_eq!(super::declared_cache_budget_bytes_v1(0.225), 333_000_000);
         assert_eq!(super::declared_cache_budget_bytes_v1(0.0), 0);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use kaspa_database::prelude::{CachedDbItem, ConnBuilder, DirectDbWriter};
+    use DatabaseStorePrefixes as P;
+
+    #[test]
+    fn incompatible_snapshot_delta_legacy_answer_or_class_is_preserved_before_initialization() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(16).with_db_path(dir.path().join("layout")).build().unwrap();
+        check_palw_layout_before_open(&db).unwrap();
+        for prefix in [P::PalwStateV2Tip, P::PalwStateV2Deltas, P::PalwPruningPointState, P::PalwNativeSnapshotInventoryV1,
+            P::PalwStateV2Schema, P::PalwClassCarriages] {
+            let key = [prefix as u8, 1];
+            db.put(key, [42]).unwrap();
+            assert!(check_palw_layout_before_open(&db).is_err());
+            assert_eq!(db.get(key).unwrap().unwrap(), vec![42]);
+            db.delete(key).unwrap();
+        }
+        let mut stamp = CachedDbItem::<u32>::new(db.clone(), P::PalwStateV2Schema.into());
+        stamp.write(DirectDbWriter::new(&db), &0).unwrap();
+        let key = [P::PalwStateV2Schema as u8, 0, 7];
+        db.put(key, [11]).unwrap();
+        assert!(check_palw_layout_before_open(&db).is_err());
+        assert_eq!(db.get(key).unwrap().unwrap(), vec![11]);
+        stamp.write(DirectDbWriter::new(&db), &crate::model::stores::palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION).unwrap();
+        check_palw_layout_before_open(&db).unwrap();
     }
 }

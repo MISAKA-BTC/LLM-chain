@@ -58,7 +58,7 @@ enum Command {
         #[arg(long)] out:PathBuf,
         #[arg(long)] json:bool,
     },
-    /// Sign only this custodian's part of a prepared public Testnet12 v3 duty policy.
+    /// Sign only this custodian's part of a prepared public KEY02 or KEY06 duty policy.
     SignDutyPart {
         #[arg(long)] prepared: PathBuf,
         #[arg(long, value_enum)] role: DutyRole,
@@ -316,7 +316,7 @@ fn show(ctx:&Ctx,json:bool,kind:Kind,d:&Draft,path:&Path,verified:bool){
 }
 async fn native_job(ctx:&Ctx,offer:&JobOfferV1,keys:Option<&[[u8;2592]]>)->Result<(),CliError>{
     let bytes=body(offer)?;
-    super::job::prepared(ctx,offer.source_anchor,&bytes,offer).await?;
+    super::job::prepared(ctx,None,offer.source_anchor,&bytes,offer).await?;
     if let Some(keys)=keys {
         let nv=crate::wallet::connect(ctx).await?;
         let owner=super::job::reward_owner(&nv,offer).await?;
@@ -346,6 +346,17 @@ fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliErr
         if terms.version == 4 {
             let params = ctx.paid_devnet.as_deref().ok_or_else(|| fail("isolated duty requires a pinned paid devnet"))?;
             terms.check_isolated_generation(params, terms.not_before_daa).map_err(fail)?;
+        } else if matches!(terms.version, 5 | 6) {
+            use kaspa_consensus_core::network::{NetworkId, NetworkType};
+            if ctx.network != "mainnet" || !ctx.paid_network_selected() || ctx.paid_devnet.is_some() {
+                return Err(fail("the v5 or v6 duty mandate requires the public Mainnet context"));
+            }
+            let (params, _) = crate::wallet::chain_params(ctx, NetworkId::new(NetworkType::Mainnet))?;
+            if terms.version == 6 {
+                terms.check_mainnet_schedule(&params, terms.not_before_daa).map_err(fail)?;
+            } else {
+                terms.check_mainnet_generation(&params, terms.not_before_daa).map_err(fail)?;
+            }
         } else if ctx.paid_devnet.as_ref().is_some_and(|p| p.palw_tb1_generation.is_some()) {
             return Err(fail("isolated generation requires a dedicated v4 duty mandate"));
         }
@@ -379,8 +390,8 @@ struct PublicDuty(Draft);
 
 impl PublicDuty {
     fn prepared(p: Prepared) -> Result<Self, CliError> {
-        if p.version != 1 || p.kind != Kind::DutyKeys || p.source_offer_hex.is_some() || p.terms["version"] != 3 {
-            return Err(fail("separate signatures require a prepared public Testnet12 v3 duty policy"));
+        if p.version != 1 || p.kind != Kind::DutyKeys || p.source_offer_hex.is_some() || !matches!(p.terms["version"].as_u64(), Some(3 | 5 | 6)) {
+            return Err(fail("separate signatures require a prepared public KEY02 or KEY06 duty policy"));
         }
         // Rebuild both identities and domains from the existing finite policy.
         // A caller cannot supply a signing context or arbitrary message bytes.
@@ -659,6 +670,31 @@ mod tests {
         let mut request = prepared();
         request.terms["expires_daa"] = serde_json::json!(201);
         assert!(PublicDuty::prepared(request).is_err());
+    }
+
+    #[test]
+    fn mainnet_duty_parts_commit_to_the_distinct_version_and_native_capacity() {
+        use schema::duty_keys::SignedDutyKeyPolicyV1;
+        let (owner, worker, keys, mut terms) = duty_fixture();
+        terms["version"] = serde_json::json!(5);
+        let duty = PublicDuty::prepared(prepared_duty(terms)).unwrap();
+        let host = tempfile::tempdir().unwrap();
+        let a = host.path().join("owner.json");
+        let b = host.path().join("worker.json");
+        duty.sign_part(DutyRole::Owner, &owner, &a).unwrap();
+        duty.sign_part(DutyRole::Worker, &worker, &b).unwrap();
+        let raw = duty.combine(&a, &b).unwrap();
+        let mut policy: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(policy.verify().unwrap(), keys);
+        policy.terms.profile = Hash64::from_u64_word(99);
+        assert!(policy.verify().is_err());
+        policy.terms.profile = Hash64::from_u64_word(4);
+        policy.terms.version = 6;
+        assert!(policy.verify().is_err());
+        let scheduled = PublicDuty::prepared(prepared_duty(serde_json::to_value(&policy.terms).unwrap())).unwrap();
+        assert!(scheduled.combine(&a, &b).is_err());
+        policy.terms.version = 1;
+        assert!(policy.verify().is_err());
     }
 
     #[test]

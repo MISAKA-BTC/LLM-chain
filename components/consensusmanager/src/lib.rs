@@ -180,6 +180,21 @@ impl ConsensusManager {
         self.inner.try_read().is_some_and(|inner| !inner.stopping && inner.current.consensus.matches_api_v1(pinned))
     }
 
+    /// Pin the active database and exclude pruning for one bounded local
+    /// cache retirement. Never wait for startup, a swap or a pruning writer.
+    /// The synchronous callback must not re-enter the manager or await.
+    pub fn try_current_cache_gc_v1<T>(&self, pinned: &dyn ConsensusApi, retire: impl FnOnce() -> T) -> Option<T> {
+        use futures_util::FutureExt;
+
+        let inner = self.inner.try_read()?;
+        let current = &inner.current.consensus;
+        if inner.stopping || !current.matches_api_v1(pinned) {
+            return None;
+        }
+        let _session = current.session_blocking().now_or_never()?;
+        Some(retire())
+    }
+
     pub fn new_staging_consensus(self: &Arc<Self>) -> ConsensusCreationResult<StagingConsensus> {
         let busy = || {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<StagingConsensus>(

@@ -1,0 +1,11 @@
+# For the isolated paid TB1 Cargo build only, via --config. Do not install globally.
+[profile.dev.package]
+misaka-palw-tir-exec = { opt-level = 3 }
+libcrux-ml-dsa = { opt-level = 3 }
+"libcrux-sha3@0.0.10" = { opt-level = 3 }
+kaspa-consensus-core = { opt-level = 2 }
+kaspa-consensus = { opt-level = 2 }
+
+[profile.test.package]
+misaka-palw-tir-exec = { opt-level = 3 }
+kaspa-consensus-core = { opt-level = 2 }

@@ -229,16 +229,62 @@ pub(super) fn valid(b: &Book, epoch: u64, now: u64) -> bool {
     {
         return false;
     }
+    // A gross transfer includes refunds. Checking only the net deduction
+    // lets a stale refund ledger consume a new epoch's allowance.
+    let Some(gross) = deduction(b, epoch).checked_add(refunded(b, epoch)) else { return false };
+    if b.header.allocation.is_none_or(|e| e.index != epoch || e.accrued_sompi < gross) {
+        return false;
+    }
+    // The price is pinned for the profile. The checkpoint alone can check
+    // agreement of all funded rows, never choose a price for an empty book.
+    let mut price = None;
     let mut current = 0u128;
     for p in plans {
         if p.hold.epoch <= now || p.from.epoch > epoch || b.models.contains_key(&key(model(&p.hold))) {
+            return false;
+        }
+        if p.hold.capital != 0 && !consistent_price(&mut price, p.hold.capital) {
             return false;
         }
         if p.from.epoch == epoch {
             current += p.from.capital;
         }
     }
+    let pk = pool();
+    let Some(control) = b.models.get(&pk).filter(|r| r.reserved_sompi == MARKER && r.epoch == epoch) else { return false };
+    for (k, row) in b.models.iter().filter(|(k, r)| **k != pk && listing_record(r)) {
+        // A duplicate or detached tombstone must not restore another first
+        // right under the canonical key. A partial has a rank, not a clock.
+        let id = model(row);
+        if id == Hash64::default() || *k != key(id) {
+            return false;
+        }
+        let valid = match row.capital {
+            USED | LAPSED => row.reserved_sompi == MARKER,
+            QUEUED => row.reserved_sompi != TRANSFERRED_PARTIAL && row.epoch != WAIT_READY,
+            capital if consistent_price(&mut price, capital) => {
+                if funded(row) {
+                    row.reserved_sompi != TRANSFERRED_PARTIAL && (row.epoch == WAIT_READY || live(row, epoch))
+                } else {
+                    row.epoch != WAIT_READY
+                }
+            }
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    let standby = (control.capital >> 64) as u64;
     current <= u128::from(deduction(b, epoch))
+        && standby <= crate::constants::MAX_SOMPI
+        && price.is_none_or(|p| standby <= p && p.checked_mul(LIMIT).is_some_and(|limit| gross <= limit))
+}
+
+fn consistent_price(price: &mut Option<u64>, capital: u128) -> bool {
+    let target = (capital >> 64) as u64;
+    let held = capital as u64;
+    held > 0 && held <= target && target <= crate::constants::MAX_SOMPI && *price.get_or_insert(target) == target
 }
 
 pub(super) fn check_opening(b: &Book, id: Hash64, anchor: Hash64, now: u64) -> Result<(), &'static str> {

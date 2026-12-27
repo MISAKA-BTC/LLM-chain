@@ -18,6 +18,7 @@ pub mod panel_v2;
 pub mod profile;
 pub mod public_activation;
 pub mod public_court_activation_v1;
+pub mod mainnet_market;
 pub mod public_minimal_activation_v1;
 pub mod registration;
 pub mod relay;
@@ -371,3 +372,6 @@ crate::palw_native_resource_v1::native_struct!(WorkContext; network_id, genesis_
 crate::palw_native_resource_v1::native_struct!(CanonicalComputation; numerical_program_and_artifact, input_and_initial_state,
     prefix_origin_and_positions, stop_and_readout_semantics);
 crate::palw_native_resource_v1::native_struct!(CertificationSubject; attempt, work_key, original_id, roots, counts, ticket);
+
+#[cfg(test)]
+pub(crate) mod mainnet_contract_tests;

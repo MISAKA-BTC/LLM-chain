@@ -5,6 +5,7 @@ use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 
 const PREFIX: &[u8] = b"MOE3/batch/v1/i/";
+pub(super) const ACCOUNT: &[u8] = b"MOE3/batch/v1/i/a";
 const TOTAL: &[u8] = b"MOE3/batch/v1/i/n";
 type Row = (u64, u64, u128);
 pub(super) type Changes = BTreeMap<Vec<u8>, Row>;
@@ -15,7 +16,7 @@ fn price(model: Hash64, tick: u32) -> Vec<u8> {
     [PREFIX, b"p", model.as_byte_slice(), &tick.to_be_bytes()].concat()
 }
 fn account(model: Hash64, owner: Hash64) -> Vec<u8> {
-    [PREFIX, b"a", model.as_byte_slice(), owner.as_byte_slice()].concat()
+    [ACCOUNT, model.as_byte_slice(), owner.as_byte_slice()].concat()
 }
 fn cash(owner: Hash64) -> Vec<u8> {
     [PREFIX, b"c", owner.as_byte_slice()].concat()
@@ -90,23 +91,59 @@ fn modify(
 pub(super) fn plan(state: &PalwChainStateV2, p: Profile, row: Pending, add: bool) -> Result<Option<Changes>, PalwStateV2Error> {
     modify(|k| state.position_value(k), p, row, add)
 }
-/// Compute both legs in a private overlay. Preserve every old index on refusal.
-pub(super) fn replace(state: &PalwChainStateV2, p: Profile, old: Pending, new: Pending) -> Result<Option<Changes>, PalwStateV2Error> {
-    let mut changes = plan(state, p, old, false)?.ok_or(DeltaMismatch("missing replacement reservation"))?;
+/// Apply the same checks as a single reservation to a private overlay. A
+/// zero row shadows the ledger until commit, including cross-market cash.
+fn stage(state: &PalwChainStateV2, p: Profile, changes: &mut Changes, row: Pending, add: bool) -> Result<bool, PalwStateV2Error> {
     let Some(patch) = modify(
         |k| match changes.get(k) {
             Some(row) => Ok(*row),
             None => state.position_value(k),
         },
         p,
-        new,
-        true,
+        row,
+        add,
     )?
     else {
-        return Ok(None);
+        return Ok(false);
     };
     changes.extend(patch);
-    Ok(Some(changes))
+    Ok(true)
+}
+
+/// Compute both legs in a private overlay. Preserve every old index on refusal.
+pub(super) fn replace(state: &PalwChainStateV2, p: Profile, old: Pending, new: Pending) -> Result<Option<Changes>, PalwStateV2Error> {
+    let mut changes = plan(state, p, old, false)?.ok_or(DeltaMismatch("missing replacement reservation"))?;
+    Ok(stage(state, p, &mut changes, new, true)?.then_some(changes))
+}
+
+/// RFC-0016 §11.6/§11.8. Follow the exact retirement or maker order,
+/// removing each original hold before reserving its remainder. Only after
+/// that can a taker occupy a retired slot. Neither proceeds nor fee legs
+/// are netted against these holds. Journal each touched index once.
+pub(super) fn plan_execution(
+    state: &PalwChainStateV2,
+    p: Profile,
+    retiring: impl IntoIterator<Item = (Pending, u64)>,
+    taker: Option<Pending>,
+) -> Result<Changes, PalwStateV2Error> {
+    let mut changes = Changes::new();
+    for (mut old, left) in retiring {
+        if left >= old.1.1 || !stage(state, p, &mut changes, old, false)? {
+            return Err(DeltaMismatch("invalid retiring order reservation"));
+        }
+        if left != 0 {
+            old.1.1 = left;
+            if !stage(state, p, &mut changes, old, true)? {
+                return Err(DeltaMismatch("invalid continuous maker residual"));
+            }
+        }
+    }
+    if let Some(row) = taker
+        && !stage(state, p, &mut changes, row, true)?
+    {
+        return Err(DeltaMismatch("invalid continuous taker residual"));
+    }
+    Ok(changes)
 }
 
 pub(super) fn apply(b: &mut TransitionBuilder<'_>, changes: Changes) -> Result<(), PalwStateV2Error> {
@@ -168,7 +205,7 @@ fn cross_market_and_cancel_do_not_net_unsettled_income() {
 
 // The prefix includes the complete model ID. Read only occupied ticks
 // in this market, even when other markets have thousands of past fills.
-fn visit_prices(
+pub(super) fn visit_prices(
     state: &PalwChainStateV2,
     model: Hash64,
     rules: Rules,
@@ -239,4 +276,97 @@ pub(super) fn verify_levels(state: &PalwChainStateV2, book: &Book) -> Result<(),
         return Err(mismatch());
     }
     Ok(())
+}
+
+#[test]
+fn continuous_holds_match_serial_writes_and_replay() {
+    use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+    use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    let h = Hash64::from_u64_word;
+    let p = Profile {
+        activation_daa: 10,
+        max_step_ms: 10,
+        lot_atoms: 3,
+        max_tick: 100,
+        max_orders: 4,
+        max_lots: 30,
+        listing: Some(venue::Policy { low: 1, reference: 50, high: 100, max_matches: 4 }),
+        mdc: None,
+    };
+    assert!(p.valid());
+    let row = |model, owner, buy, tick, lots| -> Pending {
+        ((h(model), h(owner), venue::CONTINUOUS, buy), (tick, lots, 10000, u64::MAX), (70, false))
+    };
+    let first = row(10, 20, true, 70, 2);
+    let second = row(10, 20, true, 70, 3);
+    let last = row(10, 21, true, 60, 4);
+    let mut other = row(11, 20, true, 50, 1);
+    other.0.2 = venue::ROUND_BASE + 39;
+    let mut before = Changes::new();
+    for order in [first, second, last, other] {
+        rebuild(&mut before, p, order).unwrap();
+    }
+    let mut initial = PalwChainStateV2::genesis();
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 });
+    for (key, amount) in &before {
+        route.aux.insert((TABLE, key.clone()), borsh::to_vec(amount).unwrap());
+    }
+    initial.kernel_route = Some(route);
+    let start = initial.state_root();
+    let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1 { batch_auction: Some(p), ..Default::default() };
+    let ask = row(10, 22, false, 60, 1);
+    // A full global book cannot admit a new slot. A missing later hold
+    // must not turn an earlier staged release into spendable funds.
+    assert!(plan_execution(&initial, p, [], Some(ask)).is_err());
+    assert!(plan_execution(&initial, p, [(first, 0), (last, 0), (last, 0)], None).is_err());
+    assert_eq!(initial.state_root(), start);
+
+    // A simultaneous expiry and final auction close must subtract both
+    // bids from the same cash index without touching the survivor.
+    let mut boundary = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+    let patch = plan_execution(&initial, p, [(first, 0), (second, 0), (other, 0)], None).unwrap();
+    apply(&mut boundary, patch).unwrap();
+    let mut retained = Changes::new();
+    rebuild(&mut retained, p, last).unwrap();
+    assert!(matches(boundary.state.kernel_route.as_ref().unwrap(), &retained));
+
+    for (left, residual) in [(2, None), (0, Some(ask))] {
+        let makers = [(first, 0), (second, 0), (last, left)];
+        let mut serial = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+        let mut edit = |order, add| {
+            let patch = plan(&serial.state, p, order, add).unwrap().unwrap();
+            apply(&mut serial, patch).unwrap();
+        };
+        for (mut order, remaining) in makers {
+            edit(order, false);
+            if remaining != 0 {
+                order.1.1 = remaining;
+                edit(order, true);
+            }
+        }
+        if let Some(order) = residual {
+            edit(order, true);
+        }
+        let mut batch = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+        let patch = plan_execution(&initial, p, makers, residual).unwrap();
+        let keys = patch.len();
+        apply(&mut batch, patch).unwrap();
+        assert!(batch.entries.len() <= keys);
+        assert!(batch.entries.len() < serial.entries.len());
+        assert_eq!(batch.state.state_root(), serial.state.state_root());
+        assert_eq!(balances(&batch.state, h(10), h(20)).unwrap(), (5000, 0));
+        assert_eq!(balances(&batch.state, h(10), h(21)).unwrap(), (6000 * u128::from(left), 0));
+        assert_eq!(balances(&batch.state, h(10), h(22)).unwrap(), (0, if residual.is_some() { 3 } else { 0 }));
+        let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&batch.entries).unwrap()).unwrap();
+        for entry in delta.iter().rev() {
+            apply_delta_entry(&mut batch.state, entry, true).unwrap();
+        }
+        assert_eq!(batch.state.state_root(), start);
+        for entry in &delta {
+            apply_delta_entry(&mut batch.state, entry, false).unwrap();
+        }
+        assert_eq!(batch.state.state_root(), serial.state.state_root());
+    }
 }

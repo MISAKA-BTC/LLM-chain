@@ -127,7 +127,19 @@ pub(in crate::palw_state_v2) fn release_review_court_stock(b:&mut super::super::
     let job=b.state.fast_cycle_offer(offer).map_err(|_|INVALID)?.ok_or(INVALID)?;
     if job.offer.lease!=lease||!release_allowed(&b.state,&job).map_err(|_|INVALID)?{return Err(INVALID)}
     row.released=true;
-    b.write_kernel_row_encoded_v1(TABLE,&protection_key(lease,offer),Some(&row))
+    b.write_kernel_row_encoded_v1(TABLE,&protection_key(lease,offer),Some(&row))?;
+    // Pre-resident leases keep their exact historical journal. A V3 sequence
+    // has a single Job. The no-EXEC sweep already removes its marker; only
+    // an actual EXEC followed by the checked terminal above reaches this path.
+    if matches!(job.phase, JobPhaseV1::ExecBound { .. })
+        && b.state.fast_cycle_lease(lease).map_err(|_| INVALID)?.ok_or(INVALID)?.lease.version == CycleLeaseV1::RESIDENT
+    {
+        let sequence = job.offer.cycle_sequence;
+        let queue = b.state.fast_cycle_queue(lease, sequence).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if queue.inner_offer_ids.as_slice() != [offer] { return Err(INVALID); }
+        pending_cycle(b, lease, sequence, false)?;
+    }
+    Ok(())
 }
 pub(super) fn retained_bytes(state:&PalwChainStateV2,lease:Hash64)->Result<u64,PalwStateV2Error>{
     let Some(route)=&state.kernel_route else{return Ok(0)};
@@ -149,6 +161,10 @@ pub(super) fn validate(state:&PalwChainStateV2)->Result<(),PalwStateV2Error>{
         let signed=state.fast_cycle_lease(lease).map_err(|_|INVALID)?.ok_or(INVALID)?;
         if job.offer.lease!=lease||job.offer.review.is_none()||row.fault!=fault||row.failure!=failure
             ||(signed.closed()&&row.remaining().map_err(|_|INVALID)?!=0){return Err(INVALID)}
+        if signed.lease.version == CycleLeaseV1::RESIDENT && matches!(job.phase, JobPhaseV1::ExecBound { .. }) {
+            let pending = pending_cycle_key(lease, job.offer.cycle_sequence);
+            if route.aux.contains_key(&(TABLE, pending)) == row.released { return Err(INVALID); }
+        }
         let claim=original_claim(state,&job).map_err(|_|INVALID)?;
         let observed_fault=claim.map(|c|state.minimal_work_fault(c)).transpose().map_err(|_|INVALID)?.flatten().is_some();
         let observed_failure=claim.map(|c|state.minimal_failed_review(c)).transpose().map_err(|_|INVALID)?.flatten().is_some();

@@ -41,6 +41,14 @@ pub struct Rules {
     #[serde(default, skip_serializing_if = "disabled")]
     #[borsh(skip)]
     pub receipt_calendar: bool,
+    /// Require selected pre-draw consent for the next common committee.
+    #[serde(default, skip_serializing_if = "disabled")]
+    #[borsh(skip)]
+    pub candidate_intent: bool,
+    /// Funded registration, withdrawal and selected key carrier envelope.
+    #[serde(default, skip_serializing_if = "disabled")]
+    #[borsh(skip)]
+    pub bounded_role_controls: bool,
     /// New contracts only. Never infer edge semantics from receipt_calendar.
     /// EXEC, PANEL, ROLE are separately bound so a paid refusal cannot stall ROLE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +125,17 @@ impl Rules {
             Some(terms) => digest(b"MISAKA/TB1/selected-generation/edges/v1",
                 &borsh::to_vec(&(original, terms)).expect("fixed service commitments")),
         };
-        self.follow_plan.map_or(edges, |plan| plan.commit(edges))
+        let calendar = self.follow_plan.map_or(edges, |plan| plan.commit(edges));
+        let intent = if self.candidate_intent {
+            digest(b"MISAKA/TB1/selected-generation/intent/v1", calendar.as_byte_slice())
+        } else { calendar };
+        if self.bounded_role_controls {
+            digest(b"MISAKA/TB1/selected-generation/funded-controls/v1", intent.as_byte_slice())
+        } else { intent }
+    }
+
+    pub(crate) fn intent_bytes(&self, max: u32) -> u64 {
+        if self.candidate_intent { super::super::intent::charge(max) } else { 0 }
     }
 
     /// A future profile must not reinterpret a commitment made before its Fence.
@@ -140,8 +158,9 @@ impl Rules {
     }
 
     pub(crate) fn valid(&self, prior: &Params) -> bool {
-        let public = prior.is_palw_testnet12_genesis()
+        let testnet = prior.is_palw_testnet12_genesis()
             && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
+        let public = testnet || prior.mainnet_tb1_generation_predecessor(self.activation_daa).is_some();
         #[cfg(feature = "private-integration-config")]
         let network = public || self.isolated_predecessor(prior);
         #[cfg(not(feature = "private-integration-config"))]
@@ -158,6 +177,7 @@ impl Rules {
             && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| {
                 p.authenticated_handover && p.short_freeze && p.fits_generation_vss(prior, &self.blue_after_result)
             })
+            && (!self.bounded_role_controls || super::super::funded::fits_profile(prior))
             && self.prior_params == prior.consensus_params_id()
             && self.prior_schedule == prior.consensus_schedule_id()
             && self.activation_daa != u64::MAX
@@ -218,7 +238,9 @@ impl Rules {
         let [exec, panel, role] = self.blue_after_result;
         let [e, p, r] = self.daa_after_start;
         let before_close = if self.receipt_calendar { 3 } else { 2 };
-        (self.follow_plan.is_none() || self.edge_commitments.is_some())
+        (!self.bounded_role_controls || self.candidate_intent)
+            && (!self.candidate_intent || (self.receipt_calendar && self.restart.is_some()))
+            && (self.follow_plan.is_none() || self.edge_commitments.is_some())
             && self.edge_commitments.is_none_or(|ids| {
             self.receipt_calendar && self.restart.is_some() && !ids.contains(&Hash64::default())
                 && ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]
@@ -273,6 +295,13 @@ pub struct Decision {
 }
 
 impl Decision {
+    /// A finite local key mandate cannot authorize a fixed historical opening,
+    /// a refused allocation, or the result of another cohort on a different fork.
+    pub fn authorizes_successor(&self, rules: &Rules, predecessor: Hash64, result_block: Hash64) -> bool {
+        self.rules == rules.id() && self.predecessor == predecessor && self.source == result_block
+            && self.restart_enabled() == rules.restart.is_some() && self.opening().is_ok()
+    }
+
     pub fn restart_enabled(&self) -> bool {
         self.refusal == RESTART_SELECTED
     }
@@ -431,6 +460,8 @@ mod tests {
             prior_schedule: Hash::default(),
             genesis: id(9),
             activation_daa: 500,
+            candidate_intent: false,
+            bounded_role_controls: false,
             edge_commitments: None,
             follow_plan: None,
             receipt_calendar: false,
@@ -459,6 +490,20 @@ mod tests {
         assert_ne!(combined.id(), v2.id());
         assert_eq!(combined.calendar_id(), v2.id());
         assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(combined).unwrap()).unwrap(), combined);
+        let enrolled = Rules { candidate_intent: true, ..combined };
+        assert!(enrolled.fits(&terms()));
+        let bounded = Rules { bounded_role_controls: true, ..enrolled };
+        assert!(bounded.fits(&terms()));
+        assert!(!Rules { bounded_role_controls: true, ..combined }.ordered());
+        assert_ne!(enrolled.id(), bounded.id());
+        assert_eq!(bounded.calendar_id(),digest(b"MISAKA/TB1/selected-generation/funded-controls/v1", enrolled.calendar_id().as_byte_slice()));
+        assert_eq!(borsh::to_vec(&bounded).unwrap(),borsh::to_vec(&enrolled).unwrap());
+        assert!(serde_json::to_value(enrolled).unwrap().get("bounded_role_controls").is_none());
+        assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(bounded).unwrap()).unwrap(), bounded);
+        assert!(!Rules { candidate_intent: true, ..v2 }.ordered());
+        assert_ne!(enrolled.id(), combined.id());
+        assert_ne!(enrolled.calendar_id(), combined.calendar_id());
+        assert_eq!(serde_json::from_value::<Rules>(serde_json::to_value(enrolled).unwrap()).unwrap(), enrolled);
         let edge = Rules { edge_commitments: Some([id(1), id(2), id(3)]), ..combined };
         assert_ne!(edge.id(), combined.id());
         assert_ne!(edge.id(), Rules { edge_commitments: Some([id(2), id(1), id(3)]), ..edge }.id());
@@ -542,8 +587,12 @@ mod tests {
         let opening = rules().candidate(&terms(), policies(), 500, 0).unwrap();
         let mut decision = Decision { source: id(1), predecessor: id(2), rules: rules().id(), refusal: 0, opening };
         assert!(!decision.restart_enabled());
+        assert!(decision.authorizes_successor(&rules(), id(2), id(1)));
+        assert!(!decision.authorizes_successor(&rules(), id(1), id(2)));
+        assert!(!decision.authorizes_successor(&carrier_rules(), id(2), id(1)));
         let legacy = borsh::to_vec(&decision).unwrap();
         decision.refusal = RESTART_SELECTED;
+        assert!(!decision.authorizes_successor(&rules(), id(2), id(1)));
         let wire = borsh::to_vec(&decision).unwrap();
         assert_eq!(wire.len(), BYTES);
         assert_eq!(legacy.iter().zip(&wire).filter(|(a, b)| a != b).count(), 1);
@@ -795,6 +844,7 @@ mod tests {
         assert_eq!(attempts, 4);
         let d = Decision { source: id(1), predecessor: id(2), rules: rules().id(), refusal, opening };
         assert!(d.opening().is_err());
+        assert!(!d.authorizes_successor(&rules(), id(2), id(1)));
         assert!(!Rules { max_shift: 16, ..rules() }.ordered());
         assert!(rules().candidate(&terms(), policies(), u64::MAX, 0).is_none());
         let mut invalid = rules();

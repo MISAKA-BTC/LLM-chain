@@ -181,6 +181,28 @@ pub trait TemplateTransactionSelector {
 /// Builds a transaction selector from the exact consensus snapshot used by a block-template build:
 /// the template's latest ready attestation epoch, fixed by consensus under the same read lock.
 pub trait TemplateTransactionSelectorFactory {
+    /// Producer hint only. EXEC_TX adaptation emits an empty EVM payload.
+    /// Ordinary templates, including custom factories, retain automatic
+    /// selection of indexed bridge claims.
+    fn realtime_exec_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Local EXEC producer policy for one already selected batch. This hint
+    /// only releases occupation for refill. It cannot reject a transaction,
+    /// change a received block, or delete anything from the pool.
+    fn deferred_exec_limits(
+        &self,
+        _selected_parent: BlockHash,
+        _batch: &[Transaction],
+    ) -> std::collections::BTreeSet<TransactionId> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// A valid transaction was actually held, not just matched by the
+    /// local hint. Invalid or otherwise ineligible rows do not count.
+    fn note_exec_limit_deferred(&self) {}
+
     fn build_selector(&self, latest_ready_epoch: Option<u64>) -> Box<dyn TemplateTransactionSelector>;
 
     /// Native carriers use the very same selected-parent snapshot as this

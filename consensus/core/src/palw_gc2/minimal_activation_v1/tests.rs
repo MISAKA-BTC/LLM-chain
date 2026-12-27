@@ -216,3 +216,20 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
         }
     }
 }
+
+#[test]
+fn portable_import_is_distinct_from_peer_replay_and_public_activation() {
+    let (_, value) = fixture();
+    let view = value.view().unwrap();
+    assert_eq!(view["publicDeployment"], false);
+    assert_eq!(view["archivalRequired"], false);
+    assert_eq!(view["prunedImportSupported"], true);
+    assert_eq!(view["acceptsPostActivationSnapshot"], true);
+    assert_eq!(view["preActivationReplay"]["acceptsPostActivationSnapshot"], false);
+    let post = &view["postActivationRecovery"];
+    assert_eq!(post["inventoryVersion"], 3);
+    assert_eq!(post["acceptsPeerCheckpoint"], false);
+    for field in ["requiresIndependentPin","requiresFreshAdoption","requiresLocalFourDbAudit","requiresFullSuffix"] {
+        assert_eq!(post[field], true);
+    }
+}

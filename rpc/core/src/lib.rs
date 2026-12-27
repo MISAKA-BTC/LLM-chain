@@ -17,6 +17,10 @@
 pub mod api;
 pub mod convert;
 pub mod error;
+pub mod market_capacity;
+pub mod market_order;
+pub mod payment_locks;
+pub mod service_income;
 pub mod market_payout;
 pub mod model;
 pub mod notify;

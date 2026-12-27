@@ -1,4 +1,4 @@
-//! Four independent local paid Devnet readers. No public fallback and no
+//! Four independent local readers of one adopted P2 policy. No
 //! signing from an unsigned packet or operator-supplied settlement flag.
 use crate::{
     CliError, CliResult, exit,
@@ -11,14 +11,14 @@ use kaspa_addresses::{Address, Version};
 use kaspa_consensus_core::{
     Hash64,
     market_external_v2::{LOCK_TAG, PayoutPolicy, Request},
-    tx::TransactionOutpoint,
+    tx::{TransactionOutpoint, UtxoEntry},
 };
 use kaspa_rpc_core::{
     GetPalwFenceScheduleRequest, RpcTransaction,
     api::rpc::RpcApi,
-    market_payout::{Funding, Response, VIEW},
+    market_payout::{Funding, Query, Response, VIEW},
 };
-use misaka_palw_sdk::external_fulfillment::payout::{Action, Journal, Plan};
+use misaka_palw_sdk::external_fulfillment::payout::{Action, Journal, Plan, configured_policy};
 use std::{
     collections::HashSet,
     net::SocketAddr,
@@ -41,6 +41,18 @@ pub(crate) enum Command {
         policy: Hash64,
         #[arg(long)]
         journal: PathBuf,
+    },
+    /// Reconcile an existing request on four readers without keys or submissions.
+    /// As in Run, contradictions persist a safety stop in this journal.
+    Status {
+        #[arg(long)]
+        policy: Hash64,
+        #[arg(long)]
+        journal: PathBuf,
+        #[arg(long)]
+        request: Hash64,
+        #[arg(long, num_args = 3)]
+        observers: Vec<SocketAddr>,
     },
     /// Sign and submit at most once per stage. An unconfirmed dispatch stays on hold pending four-node reconciliation.
     Run(Run),
@@ -75,7 +87,7 @@ pub(crate) struct Run {
     owner_key_file: String,
     #[arg(long)]
     escrow_key_file: String,
-    /// Authorize both capped stages of this exact isolated policy and funding plan.
+    /// Authorize both capped stages of this exact adopted policy and funding plan.
     #[arg(long)]
     yes: bool,
 }
@@ -108,14 +120,32 @@ impl Run {
     }
 }
 
-async fn read(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str) -> Result<Response, CliError> {
-    if node.client.get_info().await.map_err(error)?.p2p_id != identity {
-        return Err(error("observer identity changed"));
+// The escrow output is also a live input at dispatch. A separate fee
+// outpoint alone does not exclude an intervening panel or stake reservation.
+fn unreserved(coins: &[wallet::Funding], point: TransactionOutpoint, expected: Option<&UtxoEntry>) -> bool {
+    coins.iter().any(|c| c.outpoint == point && c.selectable() && c.amount == c.entry.amount && Some(&c.entry) == expected)
+}
+
+fn decode_observation(key: &str, raw: &str) -> Result<Response, CliError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Document {
+        kind: String,
+        key: String,
+        observation: String,
     }
-    paid_submission::check_paid_profile(node).await?;
-    wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
-    let tip = node.client.get_sink().await.map_err(error)?.sink;
-    let q = j.query(tip);
+    let doc: Document = serde_json::from_str(raw).map_err(error)?;
+    if doc.kind != VIEW || doc.key != key {
+        return Err(error("payout RPC query mismatch"));
+    }
+    let response = Response::decode(&doc.observation).map_err(error)?;
+    if response.encode().map_err(error)? != doc.observation {
+        return Err(error("noncanonical payout reply"));
+    }
+    Ok(response)
+}
+
+async fn observe(node: &wallet::NodeView, p: PayoutPolicy, q: Query, selected_daa: u64) -> Result<Response, CliError> {
     let key = q.encode().map_err(error)?;
     let answer = node
         .client
@@ -125,18 +155,100 @@ async fn read(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &
     if !answer.available
         || !answer.found
         || answer.view_json.len() > 40_000
+        || answer.now_daa != selected_daa
         || node.params.market_external_payout_policy(answer.now_daa) != Some(p)
     {
-        return Err(error("isolated payout publication unavailable"));
+        return Err(error("payout publication unavailable at the selected DAA"));
     }
-    let doc: serde_json::Value = serde_json::from_str(&answer.view_json).map_err(error)?;
-    if doc["kind"] != VIEW || doc["key"] != key {
-        return Err(error("payout RPC query mismatch"));
+    decode_observation(&key, &answer.view_json)
+}
+
+// Each reader pins its own tip. A protected prefix can agree while EXEC
+// advances on different readers. Retry a racing tip once, not indefinitely.
+async fn read(node: &mut wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str) -> Result<(Hash64, Response), CliError> {
+    for attempt in 0..2 {
+        let dag = node.client.get_block_dag_info().await.map_err(error)?;
+        node.virtual_daa = dag.virtual_daa_score;
+        let tip = dag.sink;
+        let answer = read_at(node, j, p, identity, tip).await;
+        if matches!(&answer, Ok(Response::SafetyStop)) {
+            return Ok((tip, Response::SafetyStop));
+        }
+        let after = node.client.get_block_dag_info().await.map_err(error)?;
+        if after.sink == tip && after.virtual_daa_score == dag.virtual_daa_score {
+            return answer.map(|a| (tip, a));
+        }
+        if attempt == 1 {
+            return Ok((tip, Response::Pending));
+        }
     }
-    let response = Response::decode(doc["observation"].as_str().ok_or_else(|| error("missing observation"))?).map_err(error)?;
+    unreachable!()
+}
+
+fn recipient_matches(coins: &[wallet::Funding], point: TransactionOutpoint, expected: Option<&UtxoEntry>) -> bool {
+    let mut matches = coins.iter().filter(|c| c.outpoint == point);
+    match (matches.next(), expected) {
+        (None, None) => true,
+        (Some(c), Some(e)) => matches.next().is_none() && c.amount == e.amount && &c.entry == e,
+        _ => false,
+    }
+}
+
+async fn selected_daa(node: &wallet::NodeView, p: PayoutPolicy, block: Hash64) -> Result<u64, CliError> {
+    let selected = node.client.get_block(block, false).await.map_err(error)?;
+    let header = kaspa_consensus_core::header::Header::try_from(&selected.header).map_err(error)?;
+    if selected.header.hash != block
+        || kaspa_consensus_core::hashing::header::hash(&header) != block
+        || !selected.verbose_data.is_some_and(|b| b.hash == block && b.is_chain_block)
+        || node.params.market_external_payout_policy(header.daa_score) != Some(p)
+        || header.daa_score > node.virtual_daa
+    {
+        return Err(error("invalid or detached market payout header"));
+    }
+    Ok(header.daa_score)
+}
+
+fn payment_order(lock: u64, prefix: u64, paid: u64, tip: u64) -> bool {
+    lock < prefix && prefix <= paid && paid <= tip
+}
+
+async fn read_at(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &str, tip: Hash64) -> Result<Response, CliError> {
+    if node.client.get_info().await.map_err(error)?.p2p_id != identity {
+        return Err(error("observer identity changed"));
+    }
+    paid_submission::check_paid_profile(node).await?;
+    wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
+    let daa = selected_daa(node, p, tip).await?;
+    let q = j.query(tip);
+    let response = observe(node, p, q, daa).await?;
+    if let Some(prior) = j.settlement_check(tip)
+        && !matches!(response, Response::SafetyStop)
+    {
+        let prior_response = observe(node, p, prior, daa).await?;
+        if matches!(prior_response, Response::SafetyStop) {
+            return Ok(Response::SafetyStop);
+        }
+        if prior_response != response {
+            return Ok(Response::Pending);
+        }
+    }
     if let Response::Observed(s) = &response {
         let mut points = q.funding.map(|f| f.point).to_vec();
         if let Some(r) = s.row {
+            if r.daa > daa || selected_daa(node, p, r.block).await? != r.daa {
+                return Ok(Response::SafetyStop);
+            }
+            if let Some(payment) = r.paid {
+                let prefix_daa = selected_daa(node, p, payment.prefix.block).await?;
+                if !payment_order(r.daa, prefix_daa, payment.daa, daa)
+                    || selected_daa(node, p, payment.block).await? != payment.daa
+                    || [r.block, payment.block].contains(&payment.prefix.block)
+                {
+                    return Ok(Response::SafetyStop);
+                }
+            } else if s.lock_protected && s.available && selected_daa(node, p, s.prefix.block).await? <= r.daa {
+                return Ok(Response::Pending);
+            }
             points.push(TransactionOutpoint::new(r.intent_tx, 0))
         }
         let owners =
@@ -149,12 +261,24 @@ async fn read(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &
                 }
                 let coins = wallet::page_all(node, owner).await?;
                 for i in if idx == 0 { 0..2 } else { 2..3 } {
-                    if !coins.iter().any(|c| {
-                        c.outpoint == q.funding[i].point && !c.bonded && !c.reserved && Some(&c.entry) == s.funding[i].as_ref()
-                    }) {
+                    if !unreserved(&coins, q.funding[i].point, s.funding[i].as_ref()) {
                         return Ok(Response::Pending);
                     }
                 }
+                if let Some(row) = s.row
+                    && !unreserved(&coins, TransactionOutpoint::new(row.intent_tx, 0), s.escrow.as_ref())
+                {
+                    return Ok(Response::Pending);
+                }
+            }
+        }
+        // Reconcile the exact destination output, including absence after a
+        // subsequent spend. A paid row alone is not a live recipient UTXO.
+        if let Some(payment) = s.row.and_then(|row| row.paid) {
+            let destination = Address::new(node.params.prefix(), Version::PubKeyHashMlDsa87, &p.destination.as_bytes());
+            let coins = wallet::page_all(node, &destination).await?;
+            if !recipient_matches(&coins, TransactionOutpoint::new(payment.tx, 0), s.recipient.as_ref()) {
+                return Ok(Response::Pending);
             }
         }
         let pending = node.client.get_mempool_entries_by_addresses(owners, true, false).await.map_err(error)?;
@@ -170,7 +294,12 @@ async fn read(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &
                 return Ok(Response::Pending);
             }
         }
-        if node.client.get_sink().await.map_err(error)?.sink != tip {
+        wallet::node_import_verdict(&node.params, &node.client.get_palw_node_status().await.map_err(error)?)?;
+        let fresh = observe(node, p, q, daa).await?;
+        if matches!(fresh, Response::SafetyStop) {
+            return Ok(fresh);
+        }
+        if fresh != response || node.client.get_info().await.map_err(error)?.p2p_id != identity {
             return Ok(Response::Pending);
         }
     }
@@ -196,53 +325,66 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let tracing = std::env::var("MISAKA_TX09_GENERATED").as_deref() == Ok("1");
     let first_ns = tracing.then(misaka_palw_remote::host_monotonic_ns).flatten();
     let started = millis()?;
-    let params = ctx.paid_devnet.as_deref().ok_or_else(|| error("pinned paid Devnet profile required"))?;
-    let p = params
-        .market_external_payout_policy(u64::MAX)
-        .filter(|p| p.valid() && params.is_paid_devnet())
-        .ok_or_else(|| error("isolated V2 GC2 policy missing"))?;
-    let args = match cmd {
+    if !ctx.paid_network_selected() {
+        return Err(error("payout requires a supported paid network and its original genesis"));
+    }
+    let (params, _) = wallet::chain_params(ctx, ctx.network.parse().map_err(error)?)?;
+    let p = configured_policy(&params).ok_or_else(|| error("no adopted P2 payout policy on this network"))?;
+    let observers = match &cmd {
         Command::Initialize { policy, journal } => {
-            if policy != p.id() {
+            if *policy != p.id() {
                 return Err(error("payout policy mismatch"));
             }
-            Journal::initialize(&journal, p).map_err(error)?;
+            Journal::initialize(journal, p).map_err(error)?;
             println!("{}", serde_json::json!({"initialized":true,"policy":policy,"signed":false}));
             return Ok(());
         }
-        Command::Run(args) => args,
+        Command::Run(args) if args.yes => &args.observers,
+        Command::Run(_) => return Err(error("explicit --yes required for the lock and payout")),
+        Command::Status { policy, observers, .. } if *policy == p.id() => observers,
+        Command::Status { .. } => return Err(error("payout policy mismatch")),
     };
-    if !args.yes {
-        return Err(error("explicit --yes required for the isolated lock and payout"));
-    }
     let mut endpoints =
         vec![ctx.rpc.as_deref().ok_or_else(|| error("explicit --rpc required"))?.parse::<SocketAddr>().map_err(error)?];
-    endpoints.extend(&args.observers);
+    endpoints.extend(observers);
     if endpoints.len() != 4
         || endpoints.iter().collect::<HashSet<_>>().len() != 4
         || endpoints.iter().any(|a| !a.ip().is_loopback() || a.port() == 0)
     {
         return Err(error("four distinct numeric loopback endpoints required"));
     }
-    let plan = args.plan(p)?;
-    let load = |name: &str| {
-        require_key_file_mode(name)?;
-        KeySource { key_file: Some(name.to_owned()), key_stdin: false }.load_key()
+    let (mut journal, signing) = match cmd {
+        Command::Run(args) => {
+            let plan = args.plan(p)?;
+            let load = |name: &str| {
+                require_key_file_mode(name)?;
+                KeySource { key_file: Some(name.to_owned()), key_stdin: false }.load_key()
+            };
+            let owner = load(&args.owner_key_file)?;
+            let escrow = load(&args.escrow_key_file)?;
+            if [&owner, &escrow].map(|k| kaspa_hashes::blake2b_512_address_payload(k.public_key())) != [p.owner, p.escrow] {
+                return Err(error("signer differs from policy"));
+            }
+            let journal = Journal::open(&args.journal, p, plan, started).map_err(error)?;
+            if tracing && journal.created_here() {
+                trace_payout(&plan, "request", None, first_ns);
+            }
+            (journal, Some((plan, owner, escrow)))
+        }
+        Command::Status { request, journal, .. } => (Journal::existing(&journal, p, request).map_err(error)?, None),
+        Command::Initialize { .. } => unreachable!(),
     };
-    let owner = load(&args.owner_key_file)?;
-    let escrow = load(&args.escrow_key_file)?;
-    if [&owner, &escrow].map(|k| kaspa_hashes::blake2b_512_address_payload(k.public_key())) != [p.owner, p.escrow] {
-        return Err(error("signer differs from policy"));
-    }
-    let mut journal = Journal::open(&args.journal, p, plan, started).map_err(error)?;
-    if tracing && journal.created_here() {
-        trace_payout(&plan, "request", None, first_ns);
-    }
     let mut nodes = Vec::new();
     let mut ids = Vec::new();
     for endpoint in endpoints {
         let local = Ctx { rpc: Some(endpoint.to_string()), ..ctx.clone() };
         let node = wallet::connect(&local).await?;
+        if node.params.consensus_params_id() != params.consensus_params_id()
+            || node.params.consensus_schedule_id() != params.consensus_schedule_id()
+            || configured_policy(&node.params) != Some(p)
+        {
+            return Err(error("observer configuration differs from the payout journal"));
+        }
         let identity = node.client.get_info().await.map_err(error)?.p2p_id;
         if identity.is_empty() || ids.contains(&identity) {
             return Err(error("four distinct node identities required"));
@@ -253,12 +395,23 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
     let mut last = None;
     loop {
         let mut views = std::array::from_fn(|_| Response::Pending);
-        let check = |i: usize| read(&nodes[i], &journal, p, &ids[i]);
-        let (a, b, c, d) = tokio::join!(check(0), check(1), check(2), check(3));
+        let mut tips = [None; 4];
+        let [a, b, c, d] = nodes.as_mut_slice() else { return Err(error("missing observer")) };
+        let (a, b, c, d) = tokio::join!(
+            read(a, &journal, p, &ids[0]),
+            read(b, &journal, p, &ids[1]),
+            read(c, &journal, p, &ids[2]),
+            read(d, &journal, p, &ids[3])
+        );
         for (idx, answer) in [a, b, c, d].into_iter().enumerate() {
             match answer {
-                Ok(Response::SafetyStop) => return journal.stop().map_err(error),
-                Ok(v) => views[idx] = v,
+                Ok((_, Response::SafetyStop)) => return journal.stop().map_err(error),
+                Ok((tip, v)) => {
+                    if matches!(v, Response::Observed(_)) {
+                        tips[idx] = Some(tip);
+                    }
+                    views[idx] = v;
+                }
                 Err(e) => {
                     if !ctx.quiet {
                         eprintln!("reader {idx} held: {}", e.msg)
@@ -266,9 +419,24 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 }
             }
         }
-        let action = journal.advance(params, &views, [&owner, &escrow], millis()?).map_err(error)?;
+        let Some((plan, owner, escrow)) = signing.as_ref() else {
+            let mut report = journal.inspection(&views).map_err(error)?;
+            report["observerIds"] = serde_json::json!(ids);
+            report["observerTips"] = serde_json::json!(tips);
+            report["journal"] = journal.report().map_err(error)?;
+            println!("{report}");
+            return Ok(());
+        };
+        let action = journal.advance(&params, &views, [owner, escrow], millis()?).map_err(error)?;
         let mut report = journal.report().map_err(error)?;
         report["observerIds"] = serde_json::json!(ids);
+        if !matches!(action, Action::Held) {
+            report["observerTips"] = serde_json::json!(tips);
+            if let Response::Observed(s) = &views[0] {
+                report["recipientLiveAtObservation"] = serde_json::json!(s.recipient.is_some());
+                report["payoutAcceptingBlock"] = serde_json::json!(s.row.and_then(|r| r.paid).map(|v| v.block));
+            }
+        }
         report["status"] = serde_json::json!(match action {
             Action::Held => "held",
             Action::Received => "recipientObserved",
@@ -276,7 +444,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             Action::Submit(ref tx) => {
                 if tracing {
                     let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
-                    trace_payout(&plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
+                    trace_payout(plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
                 }
                 match nodes[0].client.submit_transaction(RpcTransaction::from(tx), false).await {
                     Ok(id) if id != tx.id() => return journal.stop().map_err(error),
@@ -299,6 +467,103 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+
+    #[test]
+    fn payout_protection_uses_distinct_lock_and_opening_heights() {
+        assert!(!super::payment_order(30, 30, 31, 31));
+        assert!(super::payment_order(30, 31, 31, 31));
+        assert!(super::payment_order(30, 31, 32, 35));
+        assert!(!super::payment_order(30, 32, 31, 35));
+        assert!(!super::payment_order(30, 31, 32, 31));
+    }
+
+    #[test]
+    fn status_only_reconciles_an_existing_request_and_takes_no_signer_flags() {
+        let policy = super::Hash64::from_u64_word(1).to_string();
+        let request = super::Hash64::from_u64_word(2).to_string();
+        let mut args = vec![
+            "misaka",
+            "palw",
+            "market-payout",
+            "status",
+            "--journal",
+            "vault",
+            "--policy",
+            &policy,
+            "--observers",
+            "127.0.0.1:1",
+            "127.0.0.1:2",
+            "127.0.0.1:3",
+        ];
+        assert!(crate::Cli::try_parse_from(&args).is_err());
+        args.extend(["--request", &request]);
+        assert!(crate::Cli::try_parse_from(&args).is_ok());
+        args.push("--yes");
+        assert!(crate::Cli::try_parse_from(&args).is_err());
+    }
+
+    #[test]
+    fn payout_query_echo_and_response_are_unambiguous() {
+        use super::{Response, VIEW, decode_observation};
+        let raw = serde_json::json!({"kind":VIEW,"key":"abc","observation":Response::Pending.encode().unwrap()}).to_string();
+        assert_eq!(decode_observation("abc", &raw).unwrap(), Response::Pending);
+        assert!(decode_observation("moved", &raw).is_err());
+        let duplicate = raw.replacen('{', "{\"key\":\"abc\",", 1);
+        assert!(decode_observation("abc", &duplicate).is_err());
+        let other = raw.replacen(VIEW, "resident-service-income-v2", 1);
+        assert!(decode_observation("abc", &other).is_err());
+    }
+
+    #[test]
+    fn recipient_must_match_the_exact_wallet_output_but_need_not_be_spendable() {
+        use super::{Hash64, TransactionOutpoint, UtxoEntry, recipient_matches, wallet};
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(1), 0);
+        let entry = UtxoEntry::new(99, p2pkh_mldsa87_spk(&[8; 64]), 12, false);
+        let mut coins =
+            [wallet::Funding { outpoint: point, entry: entry.clone(), amount: 99, mature: false, bonded: false, reserved: true }];
+        assert!(recipient_matches(&coins, point, Some(&entry)));
+        assert!(recipient_matches(&[], point, None));
+        assert!(!recipient_matches(&[], point, Some(&entry)));
+        assert!(!recipient_matches(&coins, point, None));
+        coins[0].entry.script_public_key = p2pkh_mldsa87_spk(&[9; 64]);
+        assert!(!recipient_matches(&coins, point, Some(&entry)));
+        coins[0].entry = entry.clone();
+        coins[0].outpoint.index = 1;
+        assert!(!recipient_matches(&coins, point, Some(&entry)));
+    }
+
+    #[test]
+    fn protected_escrow_must_still_be_unreserved_at_submission() {
+        use super::{Hash64, TransactionOutpoint, UtxoEntry, unreserved, wallet};
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(1), 0);
+        let entry = UtxoEntry::new(20, p2pkh_mldsa87_spk(&[7; 64]), 5, false);
+        let mut coins =
+            [wallet::Funding { outpoint: point, entry: entry.clone(), mature: true, amount: 20, bonded: false, reserved: false }];
+        assert!(unreserved(&coins, point, Some(&entry)));
+        assert!(!unreserved(&coins, point, None));
+        coins[0].reserved = true;
+        assert!(!unreserved(&coins, point, Some(&entry)));
+        coins[0].reserved = false;
+        coins[0].bonded = true;
+        assert!(!unreserved(&coins, point, Some(&entry)));
+        coins[0].bonded = false;
+        coins[0].mature = false;
+        assert!(!unreserved(&coins, point, Some(&entry)));
+        coins[0].mature = true;
+        coins[0].entry.block_daa_score += 1;
+        assert!(!unreserved(&coins, point, Some(&entry)));
+    }
+
+    #[test]
+    fn payout_cannot_use_a_network_name_or_a_missing_profile_as_authorization() {
+        use kaspa_consensus_core::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS};
+        for p in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS] {
+            assert!(super::configured_policy(&p).is_none());
+        }
+    }
+
     #[test]
     fn cli_requires_explicit_namespace_and_all_three_observers() {
         let policy = kaspa_consensus_core::Hash64::from_u64_word(1).to_string();

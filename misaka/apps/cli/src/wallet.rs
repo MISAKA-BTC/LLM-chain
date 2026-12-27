@@ -26,6 +26,7 @@ use kaspa_wrpc_client::{
 use serde_json::json;
 
 mod send_quote;
+pub(crate) use send_quote::signature_size_only;
 
 use crate::keys::KeySource;
 use crate::node::Ctx;
@@ -159,7 +160,12 @@ pub(crate) fn chain_params(
         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
     let params = if let Some(path) = &ctx.override_params_file {
         if network.is_mainnet() {
-            return Err(CliError::new(exit::CONFIG, "mainnet does not support --override-params-file".to_string()));
+            if salt.is_some() || ctx.network != network.to_string() {
+                return Err(CliError::new(exit::NETWORK_MISMATCH, "Mainnet activation cannot use a drill or another network"));
+            }
+            let configured = kaspa_consensus_core::config::params::mainnet_activation::load(params, path)
+                .map_err(|e| CliError::new(exit::CONFIG, format!("invalid Mainnet public activation: {e}")))?;
+            return Ok((configured, None));
         }
         let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
         let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
@@ -201,7 +207,8 @@ pub(crate) async fn check_node_genesis(
 }
 
 pub(crate) fn native_import_status_required(params: &Params) -> bool {
-    params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
+    params.mainnet_paid_tb1_profile().is_some()
+        || params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
 }
 
 /// A matching genesis cannot authorize choosing funds or signing over a
@@ -232,6 +239,13 @@ pub(crate) fn node_genesis_verdict(
     salt: Option<&kaspa_consensus_core::config::drill::PalwDrillSaltV1>,
     status: &kaspa_rpc_core::GetPalwNodeStatusResponse,
 ) -> Result<(), CliError> {
+    if params.mainnet_paid_tb1_profile().is_some()
+        && (status.genesis_hash != params.genesis.hash.to_string() || !status.drill_salt_id.is_empty()
+            || status.consensus_params_id != params.consensus_params_id().to_string()
+            || status.consensus_schedule_id != params.consensus_schedule_id().to_string())
+    {
+        return Err(CliError::new(exit::NETWORK_MISMATCH, "Mainnet node and signing contract differ"));
+    }
     kaspa_consensus_core::config::drill::palw_node_genesis_verdict_v1(params, salt, &status.genesis_hash, &status.drill_salt_id)
         .map_err(|why| CliError::new(exit::NETWORK_MISMATCH, why))
 }

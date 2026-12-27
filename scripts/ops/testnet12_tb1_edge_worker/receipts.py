@@ -94,6 +94,16 @@ def capture(directory, session, block, child, receipt):
     verify(row, lambda b: document(directory/f'receipts-{b}.json'), genesis=pair.f.after['genesis'],
            body=lambda b: document(directory/f'body-{b}.json'),
            plan_sha=owner.candidate['approvedPlanSha256'], selected={s['included']:s['child'] for s in steps})
+    from testnet12_tb1_first_court import STAGES as court_stages, capture as court_capture
+    if stage in court_stages:
+        session.guard()
+        session.court_pins = court_capture(directory, pair.f, stage, row['claim'], child,
+                                           getattr(session, 'court_pins', {}))
+        session.guard()
+    from .scope import FIRST_TURNS
+    if stage == 'Final' and FIRST_TURNS:
+        from testnet12_tb1_first_award import save_final
+        save_final(session, child)
     raw = canonical(row)
     retained(directory/f'first-job-{stage}.json', raw)
     session._observed_steps = steps
@@ -125,5 +135,11 @@ def finish(rt, session, point, view):
             and proof['matchingSyncedPeers']==8 and proof['publicFinalVerified'] is False,
             'different Job or incomplete Final evidence')
     session.guard()
-    return dict(selected=point['sink'], blue=point['blue'], daa=point['daa'], firstReceipt=proof,
-                requests=owner.count, fees=dict(owner.total), checkpointSha256=session.checkpoint_sha)
+    from .scope import FIRST_TURNS
+    final, fees, extra = point, dict(owner.total), {}
+    if FIRST_TURNS:
+        from testnet12_tb1_first_award import finish
+        final, fees, extra = finish(session, owner.rounds.directory, point)
+    return dict(selected=final['sink'], blue=final['blue'], daa=final['daa'], firstReceipt=proof,
+                requests=owner.count, fees=fees, checkpointSha256=session.checkpoint_sha,
+                courtPins=dict(session.court_pins), **extra)

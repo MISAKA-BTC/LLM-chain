@@ -97,7 +97,7 @@ impl VirtualStateProcessor {
             || palw_exec_v2_anchor_split(prefix).map_err(invalid)?.1.is_some()
             || anchor.count as usize != anchor.heads.len()
         {
-            return Err(invalid("GC2 PXA2 outside the ordinary isolated TX contract"));
+            return Err(invalid("GC2 PXA2 outside the ordinary GC2 TX contract"));
         }
         let lane = self.palw_execution_lane_at(daa).ok_or_else(|| invalid("no EXEC lane"))?;
         if anchor.heads.len() as u64 > lane.max_per_mergeset {
@@ -222,7 +222,7 @@ impl VirtualStateProcessor {
             let p = e.tx_permit?;
             let key = PalwExecV2MemberKeyV1::Tx { round: p.round, permit_index: p.permit_index };
             let priority = self.block_transactions_store.get(hash).ok()
-                .and_then(|body| exec_tip_selection::single_limit(e.anchor, &body));
+                .and_then(|body| exec_tip_selection::limit_batch(e.anchor, &body, profile.manifest().history.max_accepted_transactions));
             Some((PalwExecV2MemberV1 { hash, key }, priority))
         });
         exec_tip_selection::prioritize(candidates, limit, |member| {
@@ -245,7 +245,7 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
                 .extend(order.exec_blocks().iter().copied());
             let Ok(Some(v)) = self.palw_round_verdicts_v1(state, &view, header.daa_score) else { return false };
-            if v.scheduled.len() != heads.len() || heads.iter().any(|id| !v.permitted.contains(id)) {
+            if !exec_tip_selection::scheduled_heads(&heads, v.scheduled.iter().map(|row| row.block()), |id| v.permitted.contains(id)) {
                 return false;
             }
             chosen = Some(bytes);

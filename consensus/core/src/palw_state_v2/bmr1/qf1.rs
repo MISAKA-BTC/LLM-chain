@@ -35,12 +35,58 @@ const FINDER40: u8 = 20;
 pub(super) const SERVICE40: u8 = 21;
 pub(super) const PRODUCER40: u8 = 22;
 const PRODUCER_RECOVERY: u8 = 23;
+const WORK_FILING: u8 = 24;
+mod work_filing;
+pub(in crate::palw_state_v2) use work_filing::bind_work_filing;
 mod producer_award;
 pub(in crate::palw_state_v2) use producer_award::open_producer;
 mod accounting;
 pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
 pub(super) use accounting::bind_producer;
-use crate::palw_bmr1::{CourtSplit, Finder40Fence, APPROVED_FINDER40};
+use crate::palw_bmr1::{CourtSplit, Finder40Fence};
+use crate::palw_gc2::{public_activation as p2, public_court_activation_v1 as court_stage};
+
+// Both descriptors have already been authenticated by the accepting Params
+// or by the selected rows on import. Court alone does not enable a new split.
+fn finder40_fence(
+    stage: Option<&court_stage::PublicCourtActivationV1>,
+    public: Option<&p2::PublicActivationV1>,
+) -> Result<Option<Finder40Fence>, PalwStateV2Error> {
+    let Some(public) = public else { return Ok(None) };
+    if public.version != p2::MAINNET_MDC_VERSION {
+        if stage.is_some_and(|s| s.version == court_stage::MAINNET_MDC_VERSION) { return Err(INVALID); }
+        return Ok(None);
+    }
+    let stage = stage.ok_or(INVALID)?;
+    if stage.version != court_stage::MAINNET_MDC_VERSION || !stage.is_mainnet()
+        || public.rules.version != public.version
+        || stage.network != public.manifest.network || stage.genesis != public.manifest.genesis
+        || stage.profile.activation_daa != public.manifest.activation_daa
+    {
+        return Err(INVALID);
+    }
+    Ok(Some(Finder40Fence {
+        network_domain: stage.network,
+        responsibility_profile: stage.responsibility_profile.filter(|id| *id != Hash64::default()).ok_or(INVALID)?,
+        activation_daa: public.manifest.activation_daa,
+    }))
+}
+
+// Dealer funding can precede insertion of the P2 row in the first block.
+// Use the same active profile the fold will journal, never a parent-only read.
+fn accepting_fence(b: &TransitionBuilder<'_>) -> Result<Option<Finder40Fence>, PalwStateV2Error> {
+    let public = b.extras.gc2_protocol_profile.and_then(|profile| profile.public_activation());
+    let fence = finder40_fence(b.extras.public_court_activation.as_ref(), public.as_ref())?;
+    if let Some(rule) = fence {
+        let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+        if route.header.policy.network_domain != rule.network_domain.as_bytes()
+            || b.extras.bmr1_policy.is_none_or(|p| p.from_daa > rule.activation_daa || p.id() != rule.responsibility_profile)
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(fence)
+}
 
 // Bind every role (including later G14 and GC2 duties) to the accepted
 // funding contract. No new row for historical obligations. A reorg removes
@@ -245,6 +291,7 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
+        Some((&WORK_FILING, id)) if id.len() == 64 => work_filing::Filing::scan_native_wire_v1(frame),
         Some((&PRODUCER_RECOVERY, id)) if id.len() == 64 => producer_award::Payment::scan_native_wire_v1(frame),
         Some((&(FINDER40 | SERVICE40 | PRODUCER40), id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
@@ -613,7 +660,8 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let execution = b.extras.bmr1_execution.ok_or(INVALID)?;
             let miner = Contract { block: o.block, execution,
                 model: o.class, profile: policy.id(), actor: owner, operator: owner, payout_at_acceptance, bond, index, cap, deadline: o.clocks.map_or(o.deadline, |clock| clock.liability_until + 1) };
-            bind_court_split(b, o.original, accepted, miner.profile, APPROVED_FINDER40)?;
+            let fence = accepting_fence(b)?;
+            bind_court_split(b, o.original, accepted, miner.profile, fence)?;
             reserve(b, p.daa_score, o.original, MINER, miner)?;
             if let Some(cycle)=o.fast_final {
                 let registration=o.signed_local_registration.ok_or(INVALID)?.1;
@@ -1077,10 +1125,14 @@ fn filing_key(claim: Hash64, evidence: Hash64, payer: Hash64) -> Vec<u8> {
     row(FILED_BY, &[claim.as_byte_slice().as_slice(), evidence.as_byte_slice(), payer.as_byte_slice()].concat())
 }
 
-pub(in crate::palw_state_v2) fn submitted(state: &PalwChainStateV2, receipt: RecoveryReceipt, reporter: PalwBondKeyV2)
+pub(in crate::palw_state_v2) fn submitted(state: &PalwChainStateV2, receipt: RecoveryReceipt, reporter: PalwBondKeyV2, kind: PalwOffenceKindV1)
     -> Result<bool, PalwStateV2Error> {
     let Some(bond) = state.bond(&reporter) else { return Ok(false) };
     let payer = kaspa_hashes::blake2b_512_address_payload(&bond.pubkey);
+    if kind == PalwOffenceKindV1::CourtConviction && claim_split(state, receipt.claim)? == CourtSplit::Finder40 {
+        // No fallback to the generic filing list if a new WorkFault row is missing.
+        return work_filing::submitted_work(state, receipt, payer)?.ok_or(INVALID);
+    }
     Ok(read::<bool>(state, filing_key(receipt.claim, receipt.evidence, payer))? == Some(true))
 }
 
@@ -1183,7 +1235,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
         | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
-        | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)
+        | Qf1TerminalUpdate::RoleIntent(_) | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)
         | Qf1TerminalUpdate::MinimalOperatorRegistration(_)
         | Qf1TerminalUpdate::MinimalReview(_)
         | Qf1TerminalUpdate::FastCycleLease(_)
@@ -1382,6 +1434,33 @@ mod suspension_tests {
     }
 
     #[test]
+    fn finder40_uses_p2_cut_and_the_original_court_policy() {
+        // Exercise the selector after the independent descriptor and history checks.
+        let (mut stage, mut public, _) = crate::palw_gc2::mainnet_contract_tests::chain();
+        assert_eq!(finder40_fence(Some(&stage), Some(&public)).unwrap(), None);
+        stage.version = court_stage::MAINNET_MDC_VERSION;
+        assert_eq!(finder40_fence(Some(&stage), None).unwrap(), None);
+        assert!(finder40_fence(Some(&stage), Some(&public)).is_err());
+        public.version = p2::MAINNET_MDC_VERSION;
+        public.rules.version = public.version;
+        assert!(finder40_fence(None, Some(&public)).is_err());
+        assert!(finder40_fence(Some(&stage), Some(&public)).is_err());
+        let policy = Hash64::from_u64_word(77);
+        stage.responsibility_profile = Some(policy);
+        let fence = finder40_fence(Some(&stage), Some(&public)).unwrap().unwrap();
+        assert_eq!(fence.activation_daa, public.manifest.activation_daa);
+        assert!(fence.activation_daa > stage.activation_daa);
+        assert_eq!(fence.responsibility_profile, policy);
+        assert_eq!(fence.network_domain, stage.network);
+        let mut other = public;
+        other.manifest.activation_daa += 1;
+        assert!(finder40_fence(Some(&stage), Some(&other)).is_err());
+        other = public;
+        other.manifest.network = Hash64::default();
+        assert!(finder40_fence(Some(&stage), Some(&other)).is_err());
+    }
+
+    #[test]
     fn timely_post_final_filing_collects_both_retained_lots_once() {
         for (cut, expected) in [(None, 98), (Some(3), 98), (Some(2), 79), (Some(1), 79)] {
             check_post_final_split(cut, expected);
@@ -1539,5 +1618,6 @@ mod suspension_tests {
 }
 
 mod minimal_work;
+mod reporter_view;
 pub(in crate::palw_state_v2) use minimal_work::{collect_minimal_work_fault,check_minimal_work_recovery};
 pub use minimal_work::minimal_work_offence_id;

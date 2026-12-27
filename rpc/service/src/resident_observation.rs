@@ -4,6 +4,7 @@
 use kaspa_consensus_core::{
     api::ConsensusApi, blockstatus::BlockStatus, config::params::Params,
     hashing::header::hash, palw_minimal_review_v1::{MinimalRandomnessV1, ReviewRoleV1},
+    palw_fast_final600::cycle::CycleLeaseV1,
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2,
         moe3_order::batch::venue::LISTING_VIEW,
         fast_cycle::FastCycleLeaseReceipt,
@@ -13,10 +14,17 @@ use kaspa_consensus_core::{
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy,
     Hash64,
 };
+use kaspa_rpc_core::service_income;
 use serde_json::{Value, json};
 use std::io;
 
+mod capacity;
+mod order;
 mod payout;
+pub(crate) use kaspa_consensus_core::palw_market_observation_v1::SETTLEMENT_VIEW;
+mod reuse;
+pub(crate) const INCOME_VIEW: &str = "resident-service-income-v1";
+pub(crate) const REFUND_VIEW: &str = "minimal-resident-refund-v1";
 pub(crate) const ORDER_VIEW: &str = "moe3-continuous-order-v1";
 pub(crate) const LEASE_SOURCE_VIEW: &str = "minimal-resident-lease-source-v2";
 const MAX_ROWS: usize = 64;
@@ -25,31 +33,54 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
+    Income(service_income::Query),
     Payout(kaspa_rpc_core::market_payout::Query),
+    Capacity(kaspa_rpc_core::market_capacity::Query),
     Listing { tip: Hash64, model: Hash64 },
+    Settlement { tip: Hash64, order: Hash64, previous: Option<(Hash64, Hash64)> },
     Order { tip: Hash64, order: Hash64 },
     State { tip: Hash64 },
     LeaseSource { tip: Hash64 },
+    CertifiedLeaseSource { tip: Hash64, anchor: Hash64 },
     Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
     Cycle { tip: Hash64, lease: Hash64, sequence: u64 },
     Claim { tip: Hash64, claim: Hash64 },
+    Reuse { tip: Hash64, claim: Hash64, recipient: Option<Hash64>, successor: Option<Hash64> },
 }
 impl Query {
+    /// The selected market, a Claim's local Final and the operating
+    /// schedule remain readable for diagnosis during a bootstrap hold.
+    /// None of them authorizes a payment against the protected prefix.
+    pub(crate) fn requires_checkpoint(self) -> bool {
+        match self {
+            Self::Settlement { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } => true,
+            Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::State { .. }
+            | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
+        }
+    }
+
     pub(crate) fn tip(self) -> Hash64 {
         match self {
+            Self::Income(q) => q.tip,
+            Self::Capacity(q) => q.tip,
             Self::Payout(q) => q.tip,
-            Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip }
-            | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip,
+            Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
+            | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
         }
     }
     fn kind(self) -> &'static str {
         match self {
+            Self::Income(_) => service_income::VIEW,
+            Self::Capacity(_) => kaspa_rpc_core::market_capacity::VIEW,
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
+            Self::Settlement { .. } => SETTLEMENT_VIEW,
             Self::Order { .. } => ORDER_VIEW,
+            Self::Reuse { recipient: Some(_), .. } => INCOME_VIEW,
+            Self::Reuse { recipient: None, .. } => REFUND_VIEW,
             Self::Stop { .. } => "mad2-model-stop-v1",
             Self::State { .. } => "minimal-resident-state-v1",
-            Self::LeaseSource { .. } => LEASE_SOURCE_VIEW,
+            Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } => LEASE_SOURCE_VIEW,
             Self::Cycle { .. } => "minimal-resident-cycle-v1",
             Self::Claim { .. } => "minimal-resident-claim-v1",
         }
@@ -57,7 +88,7 @@ impl Query {
 }
 fn bad(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
 fn input() -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,
-    "expected exact TIP, TIP/MODEL, TIP/ORDER, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
+    "expected exact TIP and the selected view key (payment views use TIP/CLAIM[/RECIPIENT][/job/OFFER])") }
 fn pending(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why) }
 fn other(error: impl std::fmt::Display) -> io::Error { io::Error::other(error.to_string()) }
 fn id(text: &str) -> io::Result<Hash64> {
@@ -67,7 +98,21 @@ fn id(text: &str) -> io::Result<Hash64> {
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
+    if view == service_income::VIEW { return service_income::Query::decode(key).map(Query::Income); }
     if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
+    if view == kaspa_rpc_core::market_capacity::VIEW { return kaspa_rpc_core::market_capacity::Query::decode(key).map(Query::Capacity); }
+    if view == SETTLEMENT_VIEW {
+        if key.len() > 4 * 128 + 3 { return Err(input()); }
+        let mut parts = key.split('/');
+        let tip = id(parts.next().ok_or_else(input)?)?;
+        let order = id(parts.next().ok_or_else(input)?)?;
+        let previous = match parts.next() {
+            Some(block) => Some((id(block)?, id(parts.next().ok_or_else(input)?)?)),
+            None => None,
+        };
+        if parts.next().is_some() { return Err(input()); }
+        return Ok(Query::Settlement { tip, order, previous });
+    }
     if view == "mad2-model-stop-v1" {
         let malformed = || io::Error::new(io::ErrorKind::InvalidInput, "invalid stop review key");
         if key.len() > 4 * 128 + 5 + 20 + 10 { return Err(malformed()); }
@@ -87,6 +132,20 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         if parts.next().is_some() { return Err(malformed()); }
         return Ok(Query::Stop { tip, model, cause, deadline, fee });
     }
+    if matches!(view, REFUND_VIEW | INCOME_VIEW) {
+        if key.len() > 4 * 128 + 7 { return Err(input()); }
+        let mut parts = key.split('/');
+        let tip = id(parts.next().ok_or_else(input)?)?;
+        let claim = id(parts.next().ok_or_else(input)?)?;
+        let recipient = if view == INCOME_VIEW { Some(id(parts.next().ok_or_else(input)?)?) } else { None };
+        let successor = match parts.next() {
+            None => None,
+            Some("job") => Some(id(parts.next().ok_or_else(input)?)?),
+            _ => return Err(input()),
+        };
+        if parts.next().is_some() || successor == Some(claim) { return Err(input()); }
+        return Ok(Query::Reuse { tip, claim, recipient, successor });
+    }
     if key.len() > 128 + 1 + 128 + 1 + 20 { return Err(input()); }
     let mut p = key.split('/');
     let tip = id(p.next().ok_or_else(input)?)?;
@@ -94,7 +153,11 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         ORDER_VIEW => Query::Order { tip, order: id(p.next().ok_or_else(input)?)? },
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
         "minimal-resident-state-v1" => Query::State { tip },
-        LEASE_SOURCE_VIEW => Query::LeaseSource { tip },
+        LEASE_SOURCE_VIEW => match p.next() {
+            None => Query::LeaseSource { tip },
+            Some("certified") => Query::CertifiedLeaseSource { tip, anchor: id(p.next().ok_or_else(input)?)? },
+            _ => return Err(input()),
+        },
         "minimal-resident-cycle-v1" => {
             let lease = id(p.next().ok_or_else(input)?)?;
             let text = p.next().ok_or_else(input)?;
@@ -129,8 +192,21 @@ fn randomness(r: &MinimalRandomnessV1) -> Value {
     json!({"role":r.role,"candidateSet":r.candidate_set,"round":r.round,"certificate":r.certificate,
         "commitment":r.commitment,"accepted":point(&r.accepted)})
 }
+// Use the very same B snapshot as the certified start calculation.
+// The tip list remains independent, even if no leases survive until T.
+fn canonical_leases<'a>(leases: impl ExactSizeIterator<Item = &'a CycleLeaseV1>) -> io::Result<Value> {
+    bounded(leases.len(), "too many leases for a certified source preview")?;
+    leases.map(|lease| {
+        let bytes = borsh::to_vec(lease)?;
+        if bytes.len() != CycleLeaseV1::WIRE_BYTES {
+            return Err(bad("unexpected canonical cycle lease extent"));
+        }
+        Ok(Value::String(faster_hex::hex_string(&bytes)))
+    }).collect::<io::Result<Vec<_>>>().map(Value::Array)
+}
+
 fn lease_view(r: &FastCycleLeaseReceipt) -> Value {
-    json!({"id":r.id(),"profile":r.profile.id(),"sourceAnchor":r.lease.source_anchor,
+    json!({"id":r.id(),"leaseVersion":r.lease.version,"profile":r.profile.id(),"sourceAnchor":r.lease.source_anchor,
         "roleAssignment":r.lease.role_assignment,"roleEpoch":r.lease.role_epoch.to_string(),
         "firstSequence":r.lease.first_sequence.to_string(),"endSequenceExclusive":r.lease.end_sequence_exclusive.to_string(),
         "acceptedBlock":r.accepted_block,"acceptedDaa":r.accepted_daa.to_string(),"acceptedClockMs":r.accepted_clock_ms.to_string(),
@@ -158,6 +234,35 @@ fn offer_view(state: &PalwChainStateV2, r: &AcceptedJobOfferV1) -> io::Result<Va
         "rewardReservation":r.reward_reservation,"reservedRewardSompi":r.reserved_reward_sompi.to_string(),
         "feePayer":r.fee_payer,"originalFeePaid":r.original_fee_paid,"originalFeeReleased":r.original_fee_released,"phase":phase}))
 }
+// An accepted Job retains its original ROLE even after the next handover.
+// Keep the historical check separate from the current fresh-intake flag.
+// Missing historical evidence cannot promote a Job or hide unrelated rows.
+fn accepted_offer_view(state: &PalwChainStateV2, duty: &FastCycleLeaseReceipt, row: &AcceptedJobOfferV1) -> io::Result<Value> {
+    let mut view = offer_view(state, row)?;
+    if duty.lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
+        if row.offer.lease != duty.id() { return Err(bad("accepted Job crosses its original duty")); }
+        let window = state.fast_job_window_at_acceptance(duty, row);
+        view["intakeAtAcceptance"] = intake_receipt(&duty.lease, window);
+    }
+    Ok(view)
+}
+
+fn intake_receipt(lease: &CycleLeaseV1, window: io::Result<bool>) -> Value {
+    let reason = match &window {
+        Ok(true) => None,
+        Ok(false) => Some("original-window-not-confirmed"),
+        Err(_) => Some("original-window-recheck-failed"),
+    };
+    json!({"roleAssignment":lease.role_assignment,"roleEpoch":lease.role_epoch.to_string(),
+        "certificateBlock":lease.source_anchor,"windowConfirmed":window.ok(),"reason":reason})
+}
+
+fn certified_role_view(epoch: &CommonVssEpoch) -> Value {
+    let mut role = epoch_view(epoch);
+    role["certificateBlock"] = json!(epoch.authority_block());
+    role
+}
+
 fn epoch_view(e: &CommonVssEpoch) -> Value {
     let keys: Vec<_> = e.keys.iter().map(|key|kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key)).collect();
     let commitments: Vec<_> = e.keys.iter().map(kaspa_consensus_core::palw_fast_final600::permit::owner_key_commitment).collect();
@@ -254,12 +359,27 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         "fundingReservation":q.funding_reservation,"resourceEnvelope":q.resource_envelope,"offers":q.inner_offer_ids}));
     let exec = exec.as_ref().map(|e|json!({"accepted":point(&e.accepted),"round":e.close.round,"ready":e.ready,"freeze":e.freeze,
         "parent":e.close.parent,"clockMs":e.clock_ms.to_string(),"slots":originals}));
-    Ok(Some(json!({"lease":lease_view(&lease),"sequence":sequence.to_string(),"cycle":cycle_id,
-        "cycleStartMs":lease.profile.cycle_start(sequence).map_err(other)?.to_string(),"queue":queue,
+    // The signed public terms bind the original ROLE, anchor and both
+    // round references. Their summary alone cannot reproduce the lease ID.
+    let canonical = borsh::to_vec(&lease.lease)?;
+    if canonical.len() != kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1::WIRE_BYTES {
+        return Err(bad("unexpected canonical cycle lease length"));
+    }
+    let mut view = json!({"lease":lease_view(&lease),"canonicalLeaseHex":faster_hex::hex_string(&canonical),
+        "sequence":sequence.to_string(),"cycle":cycle_id,
+        "cycleStartMs":lease.profile.cycle_start(sequence).map_err(other)?.to_string(),
+        "intakeCutMs":lease.lease.intake_cut(&lease.profile, sequence).map_err(other)?.to_string(),"queue":queue,
         "profileOffers":global,
-        "offers":offers.iter().map(|r| offer_view(state, r)).collect::<io::Result<Vec<_>>>()?,"offersComplete":true,"preparation":preparation,
+        "offers":offers.iter().map(|r| accepted_offer_view(state, &lease, r)).collect::<io::Result<Vec<_>>>()?,"offersComplete":true,"preparation":preparation,
         "ready":ready,"certificates":certificates,"exec":exec,"rowLimit":MAX_ROWS,
-        "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"})))
+        "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"});
+    if lease.lease.version == kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR {
+        view["certifiedSuccessorActive"] = json!(state.fast_job_authority_active(&lease.lease)?);
+        if let Some(epoch) = CommonVssEpoch::from_state(state)? {
+            view["currentRole"] = certified_role_view(&epoch);
+        }
+    }
+    Ok(Some(view))
 }
 
 fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
@@ -277,7 +397,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     let Some(set) = state.minimal_review_candidate_set(claim)? else {
         // A natural Original precedes the owner's actual work-facts admission.
         // Absence at this stage is waiting, not a fabricated or corrupt approval.
-        return Ok(Some(json!({"claim":claim,"offer":offer_view(state, &offer)?,"lease":lease_view(&lease),
+        return Ok(Some(json!({"claim":claim,"offer":accepted_offer_view(state, &lease, &offer)?,"lease":lease_view(&lease),
             "original":{"block":original.original_block(),"work":original.work_key(),
                 "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),
                 "reservation":reservation_id,"openDaa":original.open_daa().to_string()},
@@ -337,7 +457,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
         return Err(bad("certified Work belongs to another Original"));
     }
     let source = &set.source;
-    Ok(Some(json!({"claim":claim,"offer":offer_view(state, &offer)?,"lease":lease_view(&lease),
+    Ok(Some(json!({"claim":claim,"offer":accepted_offer_view(state, &lease, &offer)?,"lease":lease_view(&lease),
         "ownerWorkAdmissionPending":false,
         "original":{"block":source.original_block,"accepted":point(&source.accepted),"admission":source.original_admission,
             "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),"reservation":reservation_id,
@@ -385,33 +505,87 @@ pub(crate) fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, a
     Ok(())
 }
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
-    if matches!(query, Query::Listing { .. } | Query::Order { .. })
-        && (!params.is_paid_devnet() || params.palw_batch_auction.and_then(|p| p.listing).is_none())
+    if matches!(query, Query::Listing { .. } | Query::Order { .. } | Query::Settlement { .. })
+        && params.palw_batch_auction.and_then(|p| params.palw_market_book_at(p.activation_daa)).and_then(|p| p.listing).is_none()
     {
-        return Err(bad("listing view requires a paid devnet listing profile"));
+        return Err(bad("listing view requires an adopted listing profile"));
     }
-    if matches!(query, Query::LeaseSource { .. }) && !params.is_paid_devnet() {
-        return Err(bad("lease source view requires a genesis-pinned paid devnet"));
+    let payment_read = matches!(query, Query::Reuse { .. } | Query::Income(_));
+    let certified = matches!(query, Query::CertifiedLeaseSource { .. });
+    if certified && (params.palw_certified_successor_v4.is_none()
+        || (!params.is_paid_devnet() && params.mainnet_paid_tb1_profile().is_none())) {
+        return Err(bad("certified lease source requires a pinned candidate profile"));
     }
+    let paid_only = matches!(query, Query::Reuse { .. } | Query::LeaseSource { .. });
+    if matches!(query, Query::Income(_)) && params.isolated_gc2_profile().and_then(kaspa_consensus_core::palw_state_v2::gc2_protocol_profile::MinimalContract::configured).is_none() {
+        return Err(bad("no adopted resident service income profile on this network"));
+    }
+    if paid_only && !params.is_paid_devnet() {
+        return Err(bad("resident funding view requires a genesis-pinned paid devnet"));
+    }
+    // A publication can replace virtual UTXOs while retaining the selected
+    // tip. Do not combine an old input with change from a later generation.
+    let generation = if payment_read || certified {
+        Some(native.palw_producer_read_generation_v1().ok_or_else(||pending("missing virtual UTXO publication"))?)
+    } else { None };
     let tip = query.tip();
     let epoch = import_epoch(native)?;
-    if matches!(query, Query::LeaseSource { .. }) {
+    if paid_only || payment_read || certified {
         kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
     }
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, epoch)?;
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
     if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
+    if let Query::Capacity(q) = query {
+        if params.palw_market_book_at(header.daa_score).and_then(|p|p.listing).is_none() {
+            return Err(pending("market not active at the selected point"));
+        }
+        let doc = capacity::observe(native, params, header.daa_score, q)?;
+        check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+        if serde_json::to_vec(&doc)?.len() > kaspa_rpc_core::market_capacity::MAX_BYTES {
+            return Err(bad("oversized market capacity observation"));
+        }
+        return Ok((header.daa_score, true, doc));
+    }
+    if let Query::Settlement { order, previous, .. } = query {
+        let doc = order::observe(native, params, header.daa_score, tip, order, previous)?;
+        check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+        if serde_json::to_vec(&doc)?.len() > MAX_JSON_BYTES { return Err(bad("oversized market observation")); }
+        return Ok((header.daa_score, true, doc));
+    }
     if let Query::Payout(q) = query {
         let answer = payout::observe(native, params, header.daa_score, q)?;
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
         return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":answer.encode()?})));
     }
+    // Complete historical reads outside the selected-state callback.
+    let mut reuse = match query {
+        Query::Income(q) => {
+            service_income::activation(params, header.daa_score)?;
+            Some(reuse::observe(native, params, tip, q.claim, Some(q.recipient), q.successor, true)?)
+        }
+        Query::Reuse { claim, recipient, successor, .. } =>
+            Some(reuse::observe(native, params, tip, claim, recipient, successor, false)?),
+        _ => None,
+    };
     let mut result = None;
+    let certified_child = certified.then(|| native.palw_tb1_candidate_clock(tip)).transpose()?;
+    let mut certified_edge = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
         if (p.block,p.daa_score,p.blue_score) != (tip,header.daa_score,header.blue_score) { return Err(bad("resident observation state/header owner differs")); }
+        if matches!(query, Query::Listing { .. } | Query::Order { .. }) {
+            if params.palw_market_book_at(p.daa_score).and_then(|book| book.listing).is_none() {
+                return Err(pending("listing inactive at the selected point"));
+            }
+            let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||bad("missing market GC2 profile"))?;
+            state.check_gc2_protocol_profile(Some(profile))?;
+            if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                return Err(bad("GC2 SafetyFault prevents a market quote"));
+            }
+        }
         if let Query::Listing { model, .. } = query {
             let quote = state.selected_listing(params, model).map_err(|_| bad("selected listing is unavailable"))?;
             let found = quote.market["phase"] != "not-listed";
@@ -447,15 +621,66 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Payout(_) | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
+            Query::Capacity(_) | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
-                let profile = params.palw_batch_auction.filter(|a| p.daa_score >= a.activation_daa)
+                let profile = params.palw_market_book_at(p.daa_score)
                     .ok_or_else(||pending("continuous market is not active at the selected point"))?;
                 let cursor = elapsed.ok_or_else(||pending("selected market has no authenticated carrier cursor"))?;
                 state.continuous_order_snapshot(profile, order, cursor)
                     .map_err(|_|bad("selected continuous order or market clock is inconsistent"))?
             }
-            Query::State { .. } => Some(resident_state(state)?),
+            Query::State { .. } => {
+                let mut view = resident_state(state)?;
+                if let Some(rows) = params.palw_genesis_work_v1.as_ref().filter(|_|params.resident_service_v3_active_at(p.daa_score)) {
+                    bounded(rows.len(), "genesis work exceeds observation bound")?;
+                    let mut terms = Vec::with_capacity(rows.len());
+                    for row in rows.iter() {
+                        let m = &row.model;
+                        if state.genesis_work(m.model)?.as_ref() != Some(row) {
+                            return Err(bad("selected genesis work differs from node inventory"));
+                        }
+                        // These are references to pinned terms. Registration checks
+                        // binding, pauses and funding again at actual acceptance.
+                        terms.push(json!({"model":m.model, "artifact":m.artifact, "descriptor":m.descriptor,
+                            "acceptedModel":row.id(), "registration":row.registration, "containerRoot":row.container_root,
+                            "activationDaa":row.activation_daa.to_string()}));
+                    }
+                    view["genesisWork"] = Value::Array(terms);
+                }
+                Some(view)
+            },
+            Query::CertifiedLeaseSource { anchor, .. } => {
+                if native_activation.is_none() || !params.certified_successor_v4_active_at(p.daa_score) {
+                    return Err(pending("certified successor lease fence is inactive"));
+                }
+                let (blue, daa) = certified_child.ok_or_else(||pending("missing certified candidate clock"))?;
+                if blue <= p.blue_score || daa < p.daa_score {
+                    return Err(pending("candidate clock does not follow selected certificate view"));
+                }
+                let profile = params.palw_fast_final600_at(daa).ok_or_else(||pending("inactive candidate cycle profile"))?;
+                let projected = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
+                let active = CommonVssEpoch::from_state(state)?.ok_or_else(||pending("missing active ROLE"))?;
+                let authority = active.authority_id.ok_or_else(||pending("active ROLE not certified"))?;
+                let (edge, generation, relation) = if active.authority_block() == Some(anchor) {
+                    ([active.assignment, authority, anchor], active.epoch_number, "current")
+                } else {
+                    let next = kaspa_consensus_core::palw_fast_final600::cycle::certified::pending_at(params, state, blue, daa)?
+                        .filter(|role| role.certificate == anchor)
+                        .ok_or_else(||bad("no matching incoming ROLE certificate with a remaining handover window"))?;
+                    ([next.assignment, next.authority, next.certificate], next.generation, "incoming")
+                };
+                if edge.contains(&Hash64::default()) || state.tb1_cohort_authority(edge[0])? != Some(edge[1]) {
+                    return Err(bad("certified ROLE authority differs from its selected assignment"));
+                }
+                certified_edge = Some((edge, generation));
+                let leases = state.fast_cycle_leases()?;
+                let canonical = canonical_leases(leases.iter().map(|row| &row.lease))?;
+                Some(json!({"leaseVersion":4, "certificateBlock":anchor, "assignment":edge[0], "authority":edge[1],
+                    "candidateBlue":blue.to_string(), "candidateDaa":daa.to_string(), "candidateClockMs":projected.0.to_string(),
+                    "certificateRelation":relation, "currentRole":certified_role_view(&active),
+                    "canonicalActiveLeases":canonical, "activeLeaseCount":leases.len(), "activeLeasesComplete":true,
+                    "jobIntakeAuthorized":false}))
+            }
             Query::LeaseSource { .. } => {
                 if native_activation.is_none() || params.palw_fast_final600_at(p.daa_score).and_then(|f| f.review).is_none() {
                     return Err(pending("lease source requires active native Minimal adoption"));
@@ -473,6 +698,20 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             }
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
             Query::Claim { claim:id,.. } => claim(state,id)?,
+            Query::Income(_) | Query::Reuse { .. } => {
+                if matches!(query, Query::Income(_)) {
+                    state.check_gc2_configured_state(params)?;
+                    let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||bad("missing service profile"))?;
+                    if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                        return Err(bad("GC2 SafetyFault prevents an income observation"));
+                    }
+                }
+                let (root, observation) = reuse.take().ok_or_else(||bad("missing payment observation"))?;
+                if native_activation.is_none() || root != state.state_root() {
+                    return Err(pending("payment owner or active profile changed"));
+                }
+                observation
+            }
         };
         let found = body.is_some();
         let mut value = json!({"version":1,"kind":query.kind(),"selectedBlock":tip,"selectedDaa":p.daa_score.to_string(),
@@ -484,6 +723,17 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             "rateClockElapsedMs":elapsed.map(|n|n.to_string()),"rateClockAbsoluteMs":absolute_clock.map(|n|n.to_string()),
             "found":found,"state":body,"reason":if found {None}else{Some("subject has no native receipt at this checked selected post-state")},
             "readOnly":true});
+        if certified {
+            value["virtualGeneration"] = json!(generation.ok_or_else(||pending("missing certified snapshot generation"))?.to_string());
+        }
+        if let Query::Income(q) = query {
+            value["version"] = json!(2);
+            value["spendingAuthorized"] = json!(false);
+            value["virtualGeneration"] = json!(generation.ok_or_else(||pending("missing payment generation"))?.to_string());
+            if found {
+                service_income::checked_reply(params, p.daa_score, q, &serde_json::to_string(&value)?)?;
+            }
+        }
         if let Query::Order { order, .. } = query {
             value["orderId"] = json!(order);
             if !found {
@@ -494,9 +744,53 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         result = Some((p.daa_score,found,value));
         Ok(())
     })?;
+    if let Query::CertifiedLeaseSource { anchor, .. } = query {
+        // Never let the caller choose an arbitrary historical state. Only
+        // the exact certificate selected above may be reopened here.
+        let (edge, generation) = certified_edge.ok_or_else(||pending("missing selected certificate edge"))?;
+        if tip != anchor && !native.palw_gc2_checked_ancestor_v1(anchor, tip)? {
+            return Err(bad("certificate is outside the selected branch"));
+        }
+        let mut source = None;
+        native.palw_tb1_read_schedule_state(tip, anchor, &mut |state| {
+            if source.is_some() { return Err(bad("certified source callback repeated")); }
+            let point = state.last_point().ok_or_else(||pending("missing certificate point"))?;
+            if point.block != anchor || !params.certified_successor_v4_active_at(point.daa_score) {
+                return Err(bad("invalid certificate source or inactive fence"));
+            }
+            let row = kaspa_consensus_core::palw_fast_worker_v1::lease_source::read_certified(native, params, state, anchor)?;
+            if edge != [row.assignment, row.authority, row.facts.source_anchor] || generation != row.facts.role_epoch {
+                return Err(bad("certificate opening differs from the selected edge"));
+            }
+            source = Some(row);
+            Ok(())
+        })?;
+        let row = source.ok_or_else(||pending("missing historical successor certificate"))?;
+        let (_, _, view) = result.as_mut().ok_or_else(||pending("missing selected successor"))?;
+        let state = &mut view["state"];
+        state["certifiedStartFloor"] = json!(row.start_floor.to_string());
+        state["canonicalCertificateLeases"] = canonical_leases(row.certificate_leases.iter())?;
+        state["certificateLeaseCount"] = json!(row.certificate_leases.len());
+        state["certificateLeasesComplete"] = json!(true);
+        state["source"] = serde_json::to_value(row.facts)?;
+        state["profile"] = serde_json::to_value(row.profile)?;
+        state["profileId"] = json!(row.profile.id());
+        state["inclusionClockMs"] = json!(row.clock.0.to_string());
+        state["ownerKeyIds"] = json!(row.owners.each_ref().map(|k| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(k)));
+        state["operationalKeyIds"] = json!(row.keys.each_ref().map(|k| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(k)));
+        if serde_json::to_vec(&view)?.len() > MAX_JSON_BYTES { return Err(bad("oversized certified source preview")); }
+    }
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
-    if matches!(query, Query::LeaseSource { .. }) {
+    if paid_only || payment_read || certified {
         kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+    }
+    if let Some(clock) = certified_child
+        && native.palw_tb1_candidate_clock(tip)? != clock
+    {
+        return Err(pending("candidate clock changed during certified lease preview"));
+    }
+    if generation.is_some() && native.palw_producer_read_generation_v1() != generation {
+        return Err(pending("virtual UTXO publication changed during resident observation"));
     }
     result.ok_or_else(||pending("resident observation native callback unavailable"))
 }
@@ -504,6 +798,35 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn historical_intake_uses_the_accepted_lease_and_reports_recheck_failure_separately() {
+        let mut lease: CycleLeaseV1 = borsh::from_slice(&vec![0u8; CycleLeaseV1::WIRE_BYTES]).unwrap();
+        lease.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
+        lease.role_epoch = 3;
+        lease.role_assignment = h(7);
+        lease.source_anchor = h(8);
+        let retained = intake_receipt(&lease, Ok(true));
+        assert_eq!(retained["roleEpoch"], "3");
+        assert_eq!(retained["roleAssignment"], json!(h(7)));
+        assert_eq!(retained["certificateBlock"], json!(h(8)));
+        assert_eq!(retained["windowConfirmed"], true);
+        assert!(retained.get("jobIntakeAuthorized").is_none());
+        assert_eq!(intake_receipt(&lease, Ok(false))["windowConfirmed"], false);
+        let missing = intake_receipt(&lease, Err(pending("history unavailable")));
+        assert!(missing["windowConfirmed"].is_null());
+        assert_eq!(missing["reason"], "original-window-recheck-failed");
+    }
+
+    #[test]
+    fn certified_snapshots_are_bounded_without_truncation() {
+        let bytes = vec![0u8; CycleLeaseV1::WIRE_BYTES];
+        let row: CycleLeaseV1 = borsh::from_slice(&bytes).unwrap();
+        assert_eq!(canonical_leases([&row].into_iter()).unwrap(), json!([faster_hex::hex_string(&bytes)]));
+        assert_eq!(canonical_leases(std::iter::empty()).unwrap(), json!([]));
+        assert_eq!(canonical_leases([&row; MAX_ROWS].into_iter()).unwrap().as_array().unwrap().len(), MAX_ROWS);
+        assert!(canonical_leases([&row; MAX_ROWS + 1].into_iter()).is_err());
+    }
+
     #[test]
     fn dag_global_offers_bind_the_exact_local_subset() {
         let members = [(h(1), h(10)), (h(2), h(20)), (h(3), h(10))];
@@ -517,6 +840,34 @@ mod tests {
     }
 
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+    #[test]
+    fn refund_is_paid_devnet_only_and_has_a_distinct_optional_successor() {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        struct NoReads;
+        impl ConsensusApi for NoReads {}
+        let (tip, claim, next) = (h(1), h(2), h(3));
+        let key = format!("{tip}/{claim}");
+        let public = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        for (raw, successor) in [(key.clone(),None), (format!("{key}/job/{next}"), Some(next))] {
+            let query = parse(REFUND_VIEW, &raw).unwrap();
+            assert_eq!(query, Query::Reuse { tip, claim, recipient: None, successor });
+            assert_eq!((query.tip(), query.kind()), (tip, REFUND_VIEW));
+            assert_eq!(inspect(&NoReads, &public, query).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        let recipient = h(4);
+        assert!(parse(INCOME_VIEW, &key).is_err());
+        for (raw, successor) in [(format!("{key}/{recipient}"),None), (format!("{key}/{recipient}/job/{next}"), Some(next))] {
+            let query = parse(INCOME_VIEW, &raw).unwrap();
+            assert_eq!(query, Query::Reuse { tip, claim, recipient: Some(recipient), successor });
+            assert_eq!(query.kind(), INCOME_VIEW);
+            assert_eq!(inspect(&NoReads, &public, query).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        for raw in [tip.to_string(), format!("{key}/"), format!("{key}/job/{claim}"), format!("{key}/job/{next}/0"), format!("{key}/{next}"),
+            format!("{key}/{}", Hash64::default())] {
+            assert!(parse(REFUND_VIEW, &raw).is_err());
+        }
+    }
+
     #[test]
     fn continuous_order_is_exact_and_never_reads_public_state() {
         use kaspa_consensus_core::network::{NetworkId, NetworkType};
@@ -533,6 +884,26 @@ mod tests {
         }
         let public = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
         assert_eq!(inspect(&NoReads, &public, query).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn listing_candidate_alone_cannot_authorize_a_listing_or_order_read() {
+        use kaspa_consensus_core::{
+            config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS},
+            palw_state_v2::moe3_order::batch::{Profile, venue::Policy},
+        };
+        struct NoReads;
+        impl ConsensusApi for NoReads {}
+        for mut params in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS] {
+            params.palw_batch_auction = Some(Profile {
+                activation_daa: 1, max_step_ms: 100, lot_atoms: 1, max_tick: 150, max_orders: 8, max_lots: 100,
+                mdc: None, listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+            });
+            for name in [LISTING_VIEW, ORDER_VIEW] {
+                let query = parse(name, &format!("{}/{}", h(1), h(2))).unwrap();
+                assert_eq!(inspect(&NoReads, &params, query).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
     }
 
     #[test]
@@ -561,6 +932,22 @@ mod tests {
         }
         assert!(parse(name,&key.replace("/42","/042")).is_err());
     }
+    #[test]
+    fn certified_source_requires_an_exact_distinct_query_and_a_configured_fence() {
+        struct NoReads;
+        impl ConsensusApi for NoReads {}
+        let (tip, anchor) = (h(7), h(12));
+        let key = format!("{tip}/certified/{anchor}");
+        let query = parse(LEASE_SOURCE_VIEW, &key).unwrap();
+        assert_eq!(query, Query::CertifiedLeaseSource { tip, anchor });
+        assert_eq!(query.tip(), tip);
+        for invalid in [format!("{tip}/certified"), format!("{tip}/certified/{}", Hash64::default()),
+            format!("{tip}/4/{anchor}"), format!("{key}/extra")] {
+            assert!(parse(LEASE_SOURCE_VIEW, &invalid).is_err());
+        }
+        assert!(inspect(&NoReads, &kaspa_consensus_core::config::params::palw_t12_shipped_params(), query).is_err());
+    }
+
     #[test]
     fn lease_source_needs_a_pinned_paid_genesis_before_native_reads() {
         use kaspa_consensus_core::network::{NetworkId, NetworkType};

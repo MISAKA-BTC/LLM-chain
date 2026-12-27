@@ -115,7 +115,7 @@ impl ArchiveUtxoEntryV2<'_> {
 }
 
 impl<'a> UtxoArchiveViewV2<'a> {
-    fn new(mut raw: &'a [u8]) -> Result<Self, StoreError> {
+    pub(super) fn new(mut raw: &'a [u8]) -> Result<Self, StoreError> {
         let added = raw;
         visit_utxo_map_v2(&mut raw, |_, _| Ok(()))?;
         let removed = raw;
@@ -124,6 +124,22 @@ impl<'a> UtxoArchiveViewV2<'a> {
             return Err(malformed_utxo_archive());
         }
         Ok(Self { added, removed })
+    }
+
+    /// Replay in the original mapping. The caller caps the entire serialized
+    /// delta before parsing, so even the largest individual script is bounded.
+    pub(super) fn replay_multiset(&self, sum: &mut kaspa_muhash::MuHash) -> Result<(), StoreError> {
+        use kaspa_consensus_core::muhash::MuHashExtensions;
+        let mut removed = self.removed;
+        visit_utxo_map_v2(&mut removed, |point, row| {
+            sum.remove_utxo(&point, &row.to_entry_v2());
+            Ok(())
+        })?;
+        let mut added = self.added;
+        visit_utxo_map_v2(&mut added, |point, row| {
+            sum.add_utxo(&point, &row.to_entry_v2());
+            Ok(())
+        })
     }
 
     /// Read only the pinned maps. Later creation, spending or replacement

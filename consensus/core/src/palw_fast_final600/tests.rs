@@ -568,3 +568,32 @@ fn fast_final_signed_wrapper_round_trip_is_distinct_from_gc2_and_legacy() {
     assert!(ExecRegistration::inspect_context(&trailing).is_err());
     assert!(ExecRegistration::inspect_context(&inner).unwrap().fast_final.is_none());
 }
+
+#[test]
+fn admitted_class_scope_is_explicit_and_cycle_keeps_its_concrete_class() {
+    let fixed = profile();
+    let mut t = terms();
+    t.job_class = h(901);
+    assert!(t.check_profile(&fixed, fixed.activation_daa).is_err());
+    let mut multi = fixed;
+    multi.job_class = multi.admitted_classes_policy_id();
+    assert_ne!(multi.id(), fixed.id());
+    assert!(t.check_profile(&multi, multi.activation_daa).is_err());
+    t.profile = multi.id();
+    t.check_profile(&multi, multi.activation_daa).unwrap();
+    let first = t.id();
+    t.job_class = h(902);
+    t.check_profile(&multi, multi.activation_daa).unwrap();
+    assert_ne!(first, t.id());
+    t.job_class = multi.job_class;
+    assert!(t.check_profile(&multi, multi.activation_daa).is_err());
+    assert!(!multi.permits_job_class(Hash64::default()));
+    let mut foreign = multi;
+    foreign.network = h(903);
+    assert!(!foreign.uses_admitted_classes());
+    assert!(!foreign.permits_job_class(h(902)));
+    let mut incomplete = multi;
+    incomplete.review = None;
+    incomplete.job_class = incomplete.admitted_classes_policy_id();
+    assert!(!incomplete.permits_job_class(h(902)));
+}

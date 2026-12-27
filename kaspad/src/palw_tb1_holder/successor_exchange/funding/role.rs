@@ -2,6 +2,7 @@
 //! Existing native packet builders and payer journals remain authoritative.
 mod consistent;
 mod joint_payer;
+mod enrollment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::palw_tb1_holder) enum FeeUse { Seat, Shared, Successor }
@@ -140,37 +141,46 @@ impl Exchange {
             worker.role_references.entry(reference_key).or_default())
     }
 
-    fn dispatchable_role(&mut self, tx: Transaction) -> io::Result<Option<Transaction>> {
-        let warning = &mut self.last_warning;
-        action_journal::role_candidate(&self.root, tx, kaspa_core::time::unix_now(), || {
-            if warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
-                kaspa_core::warn!("[palw-tb1-holder] RetryBudgetExhausted: funded ROLE duty retained for receipt reconciliation");
-                *warning = Some(std::time::Instant::now());
-            }
-        })
-    }
-
     fn funded_duty_key(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint]) -> io::Result<Option<Transaction>> {
+        use kaspa_consensus_core::palw_tb1::common_role::funded;
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let generation = native.palw_producer_read_generation_v1();
         let Some(intent) = worker.next_intent(native, tip, import, new_payload_admission)? else { return Ok(None); };
         let clock = CandidateGuard::for_packet(intent.wire_format().0, generation)?;
         clock.check(native)?;
+        let mut bounded_role = false;
+        let daa = native.get_virtual_daa_score();
+        if funded::active(&config.params, daa) {
+            let mut selected = None;
+            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                if selected.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                selected = Some(state.tb1_role_key_lock(intent.assignment)?.is_some());
+                Ok(())
+            })?;
+            bounded_role = selected.ok_or(io::ErrorKind::WouldBlock)?;
+            clock.check(native)?;
+        }
         let sources = if worker.uses_v7_fee_pools() {
             let Some(pool) = fees.v7_role_sources.get(&(worker_policy, intent.generation)) else { return Ok(None); };
             Some(pool)
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
-        let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
+        let original = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
+        let action = policy.key_payment(worker_policy,intent.generation).unwrap_or(original);
+        if action != original && policy.has_reservation(original) {
+            return Err(invalid("cannot replace an earlier duty payment with an enrollment reserve"));
+        }
         if policy.has_continuation() {
             policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
         }
         let protect_named = ordinary_v3(worker) && !policy.has_reservation(action);
         let eligible = policy.available_role_sources(&fees.journal, native, action, FeeUse::Successor)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-            action, PacketCost { seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
+            action, PacketCost { bounded_role, seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
                 || (protect_named && fees.named_inputs.contains(&p))
                 || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
@@ -179,10 +189,13 @@ impl Exchange {
             config, point, &entry, &intent.quote_packet(), fees.cap, 0).map_err(io::Error::other)?;
         handover_votes::current(native, tip, import)?;
         check_role_source(native, point, &entry, spent)?;
-        if worker.original_binding() || policy.has_continuation() {
+        if bounded_role || worker.original_binding() || worker.staged_duty() || policy.has_continuation() || policy.has_enrollment_budget(action) {
             let placeholder = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, intent.quote_packet(), fees.cap).map_err(io::Error::other)?;
-            policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
+            if bounded_role {
+                funded::check_payment(&config.params, daa, placeholder.unsigned_transaction(), &entry, false)?;
+            }
+            policy.check_key_quote(&fees.journal, &autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
                 source_class, &placeholder, tip, import, native.get_virtual_daa_score())?)?;
         }
         if policy.has_continuation() {
@@ -201,27 +214,63 @@ impl Exchange {
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)
             || entry.amount.checked_sub(prepared.unsigned_transaction().outputs[0].value) != Some(quote.fee_sompi)
         { return Err(invalid("successor key carrier differs from its unsigned fee preflight")); }
-        let binding = borsh::to_vec(&(b"MISAKA/resident-duty-key-funded/v1".as_slice(),
+        let binding = action_journal::relay::binding(
             config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
-            worker_policy, &intent, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
+            worker_policy, &intent, point, &entry, fees.cap, prepared.unsigned_transaction())?;
         clock.check(native)?;
         policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
         clock.check(native)?;
-        let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
-            &prepared, &fees.payer, || {
-                handover_votes::current(native, tip, import)?;
-                if policy.has_continuation() {
-                    policy.check_continuation_send(native.get_virtual_daa_score())?;
-                }
-                check_role_source(native, point, &entry, spent)?;
-                if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)?
-                { return Err(io::ErrorKind::WouldBlock.into()); }
-                clock.check(native)
-            })?;
+        let check_key = |policy: &autonomy_policy::Policy| -> io::Result<()> {
+            handover_votes::current(native, tip, import)?;
+            policy.check_continuation_send(native.get_virtual_daa_score())?;
+            check_role_source(native, point, &entry, spent)?;
+            if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            clock.check(native)
+        };
+        let current = || check_key(policy);
+        let relay = action != original && policy.relay_input(point);
+        let (tx, capture) = if relay {
+            action_journal::relay::sign(
+                &fees.journal, action, &binding, &prepared, &fees.payer, &intent, &entry, fees.cap,
+                current,
+                || policy.relay_reservation(&fees.journal, action, point, &binding, native.get_virtual_daa_score()),
+                |signed| duty_keys::key_relay::publish(&fees.journal, worker_policy, policy.sponsor_id(), &intent, signed,
+                    quote.fee_sompi, native.get_virtual_daa_score()),
+            )?
+        } else {
+            let tx = action_journal::sign_reserved(&fees.journal, action, &binding,
+                &format!("resident-duty-key-funded-{action}.borsh"), &prepared, &fees.payer, current)?;
+            (tx, None)
+        };
+        if bounded_role {
+            funded::check_payment(&config.params, daa, &tx, &entry, true)?;
+        }
         policy.note_signed_change(&fees.journal, action, &tx)?;
         handover_votes::current(native, tip, import)?;
-        self.dispatchable_role(tx)
+        clock.check(native)?;
+        if relay {
+            // The relay may have sent the original during the private writes.
+            // Do not spend a primary attempt on a stale view. A relay I/O error
+            // alone does not revoke the original payer's permission to send.
+            policy.relay_reservation(&fees.journal, action, point, &binding, native.get_virtual_daa_score())?;
+            policy.check_role_send(&fees.journal, &tx, native.get_virtual_daa_score())?;
+            action_journal::restore_group_member(&fees.journal, action, &binding, &prepared, &tx)?;
+            check_key(policy)?;
+            let export = || duty_keys::key_relay::publish(&fees.journal, worker_policy, policy.sponsor_id(), &intent, &tx,
+                quote.fee_sompi, native.get_virtual_daa_score());
+            if let Err(error) = capture.unwrap_or_else(export)
+                && self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-tb1-holder] signed key relay copy held: {error}");
+                self.last_warning = Some(std::time::Instant::now());
+            }
+            if action_journal::key_permit(
+                &self.root, &tx, kaspa_core::time::unix_now(), action_journal::KeySender::Primary, false,
+            )? != SendPermit::Ready { return Ok(None); }
+        }
+        self.dispatchable_publication(tx)
     }
 
     pub(super) fn funded_role(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
@@ -242,6 +291,7 @@ impl Exchange {
         config: &Config, tip: Hash64, import: u64, spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
+        let standby_ready = self.settings.standby(worker).is_ok();
         let continued = fees.policy.as_ref().is_some_and(|p| p.has_continuation());
         let ordinary = ordinary_v3(worker);
         if fees.split_role && !worker.isolated_generation() {
@@ -258,11 +308,14 @@ impl Exchange {
             let daa = native.get_virtual_daa_score();
             let role = &epoch.plan.rounds[2];
             let phase = (epoch.assignment, epoch.activated_at, import, daa >= role.release_from_daa);
-            if self.standby_probe != Some(phase) && daa < role.deadline_exclusive_daa {
+            let due = self.standby_probes.get(&worker_policy).is_none_or(|(prior, retry)| {
+                *prior != phase || retry.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(5))
+            });
+            if due && daa < role.deadline_exclusive_daa {
                 let probe = (|| -> io::Result<u64> {
                     let view = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
                     worker.check_standby_authority(daa, epoch.epoch_number)?;
-                    if !self.standby_ready || !self.new_payload_admission {
+                    if !standby_ready || !self.new_payload_admission {
                         return Err(invalid("standby peers or archive admission unavailable"));
                     }
                     let policy = fees.policy.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
@@ -272,22 +325,37 @@ impl Exchange {
                     if native.palw_producer_read_generation_v1() != Some(view) { return Err(io::ErrorKind::WouldBlock.into()); }
                     Ok(fee)
                 })();
-                self.standby_probe = Some(phase);
+                self.standby_probes.insert(worker_policy, (phase, probe.is_err().then(std::time::Instant::now)));
                 match probe {
-                    Ok(fee) => { kaspa_core::info!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee}", epoch.epoch_number); }
-                    Err(e) => { kaspa_core::warn!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} blocked: {e}", epoch.epoch_number); }
+                    Ok(fee) => { kaspa_core::info!("[palw-tb1-holder] standby policy={worker_policy} generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee}", epoch.epoch_number); }
+                    Err(e) => { kaspa_core::warn!("[palw-tb1-holder] standby policy={worker_policy} generation={} tip={tip} import={import} daa={daa} blocked: {e}", epoch.epoch_number); }
                 }
             }
         }
         // A selected newcomer may bind its new duty before it owns a seat in
         // the predecessor epoch. Its own intent checks the native lineage.
-        match self.funded_duty_key(worker, fees, self.new_payload_admission && self.standby_ready, native, config, tip, import, spent, &protected) {
+        match self.funded_duty_key(worker, fees, self.new_payload_admission && standby_ready, native, config, tip, import, spent, &protected) {
             Ok(Some(tx)) => return Ok(Some(tx)),
             Ok(None) => (),
             Err(error) => {
                 if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
                     kaspa_core::warn!("[palw-tb1-holder] finite successor key binding: {error}");
                     self.last_warning = Some(std::time::Instant::now());
+                }
+            }
+        }
+        // Only an explicitly authorized candidate can enroll. Missing proofs
+        // or exhausted funding must not block the incumbent's live duties.
+        if standby_ready && self.new_payload_admission && config.params.palw_tb1_generation.is_some_and(|r|r.candidate_intent) {
+            match self.funded_enrollment(worker,fees,native,config,tip,import,spent,&protected) {
+                Ok(Some(tx))=>return Ok(Some(tx)),
+                Ok(None)=>(),
+                Err(error) if error.kind()==io::ErrorKind::WouldBlock=>(),
+                Err(error)=>{
+                    if self.last_warning.is_none_or(|at|at.elapsed()>=std::time::Duration::from_secs(30)){
+                        kaspa_core::warn!("[palw-tb1-holder] successor enrollment paused: {error}");
+                        self.last_warning=Some(std::time::Instant::now());
+                    }
                 }
             }
         }
@@ -576,7 +644,7 @@ impl Exchange {
         }
         if !common_publication_ready(config, native, tip, name, &tx)? { return Ok(None); }
         handover_votes::current(native, tip, import)?;
-        self.dispatchable_role(tx)
+        self.dispatchable_publication(tx)
     }
 }
 

@@ -1,5 +1,7 @@
 //! Candidate snapshots for the common-duty successor of the first testnet-12 ROLE round.
 pub mod handover;
+pub mod intent;
+pub mod funded;
 
 use super::{
     rebootstrap::{RecoveryPurpose, RecoveryReceipt},
@@ -124,6 +126,27 @@ impl CommonRoleAssignment {
     }
 }
 
+fn valid_terms(params: &Params, source: &RoleSource, terms: &CommonRoleTerms, daa: u64) -> bool {
+    let schedule = source.schedule();
+    params.palw_tb1_common_roles_active_at(daa)
+        && schedule.freeze_policy == terms.policy_root() && daa < schedule.release_from_daa
+        && terms.service_from_daa >= schedule.deadline_exclusive_daa
+        && terms.service_from_daa < terms.service_until_exclusive
+        && terms.service_until_exclusive <= terms.evidence_until_exclusive
+        && terms.exposure_sompi > 0 && terms.max_candidates >= 4
+        && terms.next_suite != Hash64::default() && terms.next_schedule != Hash64::default()
+}
+
+fn generation_fits(params: &Params, source: &RoleSource, terms: &CommonRoleTerms, rules: handover::generation::Rules) -> bool {
+    terms.next_suite == source.plan().suite && rules.fits(terms)
+        && params.palw_tb1_stage_capacity_policy().is_some_and(|p| {
+            (!rules.candidate_intent || intent::fits_partition(params,p.partition.0))
+                && (!rules.bounded_role_controls || funded::fits_profile(params))
+                && p.reserves_generation_booking(terms.max_candidates, params.palw_common_role_release_v2.is_some(),
+                    rules.restart.is_some(), rules.intent_bytes(terms.max_candidates))
+        })
+}
+
 impl CommonRoleFreeze {
     pub fn id(&self) -> Hash64 {
         let root = digest(b"MISAKA/TB1/common-role/candidates/v1", &borsh::to_vec(&self.candidates).expect("candidate encoding"));
@@ -160,34 +183,26 @@ impl CommonRoleFreeze {
         unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> Result<Self, &'static str> {
         let point = state.last_point().ok_or("missing ROLE parent")?;
-        let schedule = source.schedule();
-        if !params.palw_tb1_common_roles_active_at(daa)
-            || schedule.freeze_policy != terms.policy_root()
-            || daa >= schedule.release_from_daa
-            || terms.service_from_daa < schedule.deadline_exclusive_daa
-            || terms.service_from_daa >= terms.service_until_exclusive
-            || terms.service_until_exclusive > terms.evidence_until_exclusive
-            || terms.exposure_sompi == 0
-            || terms.max_candidates < 4
-            || terms.next_suite == Hash64::default()
-            || terms.next_schedule == Hash64::default()
-        {
+        if !valid_terms(params,source,&terms,daa) {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
-
-        if let Some(rules) = handover::generation::Rules::selected(params, state, source, &terms, daa)
-            .map_err(|_| "invalid generation origin")?
-        {
-            if terms.next_suite != source.plan().suite
-                || !rules.fits(&terms) || !params.palw_tb1_stage_capacity_policy().is_some_and(|p|
-                    p.reserves_generation_with_restart(terms.max_candidates, params.palw_common_role_release_v2.is_some(), rules.restart.is_some())) {
-                return Err("generation rule outside signed service, activation or storage bounds");
-            }
+        let rules = handover::generation::Rules::selected(params, state, source, &terms, daa)
+            .map_err(|_| "invalid generation origin")?;
+        if rules.is_some_and(|r| !generation_fits(params,source,&terms,r)) {
+            return Err("generation rule outside signed service, activation or storage bounds");
         }
         terms.check_candidate_storage(params)?;
         terms.check_release_storage_at(params, daa)?;
         let qual_root = qualification_root(ready)?;
-        let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
+        let candidates = if rules.is_some_and(|r| r.candidate_intent) {
+            let rows = state.tb1_role_intents(source.round()).map_err(|_| "invalid ROLE consent roster")?
+                .ok_or("no ROLE candidates opted in")?;
+            eligible_candidates(params,state,terms.exposure_sompi,terms.max_candidates,unspent,|seat| {
+                rows.binary_search_by_key(&seat.operator,|e| e.operator()).is_ok_and(|i| rows[i].allows(seat))
+            })?
+        } else {
+            funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?
+        };
         if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }
         Ok(Self {
             block,
@@ -244,39 +259,43 @@ pub fn funded_common_candidates(
     state: &PalwChainStateV2,
     exposure_sompi: u64,
     max_candidates: u32,
-    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> Result<Vec<CommonRoleSeat>, &'static str> {
+    eligible_candidates(params, state, exposure_sompi, max_candidates, unspent, |_| true)
+}
+
+fn eligible_collateral(params: &Params, state: &PalwChainStateV2, id: &PalwBondKeyV2,
+    bond: &crate::palw_state_v2::PalwBondStateV2, daa: u64, exposure: u64) -> bool {
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return false };
+    let genesis = if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) {
+        bundle.genesis_objects.as_slice()
+    } else { &[] };
+    let reserved = state.bmr1_source(*id).map_or(0, |source| source.reserved);
+    bond.registered_daa <= daa
+        && palw_bond_may_take_work_v2(bond, bundle.state.min_collateral_sompi())
+        && state.bond_freeze_of_v1(id).is_none()
+        && authenticated_bond_identity(id, &bond.pubkey, bond.operator_id, genesis)
+        && bond.collateral.saturating_sub(reserved) >= exposure
+        && palw_rcore_gate_room_v1(state, &bundle.state, id, daa, params.palw_settled_anchor_depth, PalwRcoreGateV1::Work)
+            >= u128::from(exposure)
+}
+
+fn eligible_candidates(
+    params: &Params, state: &PalwChainStateV2, exposure_sompi: u64, max_candidates: u32,
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>, accepts: impl Fn(CommonRoleSeat) -> bool,
 ) -> Result<Vec<CommonRoleSeat>, &'static str> {
     let point = state.last_point().ok_or("missing common candidate state")?;
     if exposure_sompi == 0 || max_candidates < 4 {
         return Err("invalid common candidate duty limits");
     }
-    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+    if !matches!(&params.palw_consensus_mode, PalwConsensusMode::ConsensusV2(_)) {
         return Err("missing native common bond policy");
-    };
-    let genesis = if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) {
-        bundle.genesis_objects.as_slice()
-    } else {
-        &[]
-    };
+    }
     let mut seats = BTreeMap::new();
     for (id, bond) in state.bonds_iter() {
-        if bond.registered_daa > point.daa_score
-            || !palw_bond_may_take_work_v2(bond, bundle.state.min_collateral_sompi())
-            || state.bond_freeze_of_v1(id).is_some()
-            || !authenticated_bond_identity(id, &bond.pubkey, bond.operator_id, genesis)
-        {
-            continue;
-        }
-        let reserved = state.bmr1_source(*id).map_or(0, |source| source.reserved);
-        if bond.collateral.saturating_sub(reserved) < exposure_sompi
-            || palw_rcore_gate_room_v1(
-                state,
-                &bundle.state,
-                id,
-                point.daa_score,
-                params.palw_settled_anchor_depth,
-                PalwRcoreGateV1::Work,
-            ) < u128::from(exposure_sompi)
+        // Filter before coalescing so an unsigned smaller bond cannot displace the signed one.
+        if !accepts(CommonRoleSeat { operator: bond.operator_id, bond: *id })
+            || !eligible_collateral(params, state, id, bond, point.daa_score, exposure_sompi)
             || unspent(&id.0).is_none_or(|balance| balance < bond.collateral)
         {
             continue;

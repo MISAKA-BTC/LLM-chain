@@ -271,6 +271,13 @@ impl TemplateTransactionSelector for RebalancingWeightedTransactionSelector {
     }
 
     fn reject_selection(&mut self, tx_id: TransactionId) {
+        self.reject_selection_for_refill(tx_id);
+        self.overall_rejections += 1;
+    }
+
+    // Policy deferrals free occupation exactly once, without counting a
+    // valid transaction against the build's validation-failure threshold.
+    fn reject_selection_for_refill(&mut self, tx_id: TransactionId) {
         let selected_txs_map = self
             .selected_txs_map
             // We lazy-create the map only when there are actual rejections
@@ -286,7 +293,6 @@ impl TemplateTransactionSelector for RebalancingWeightedTransactionSelector {
             self.selected_attestation_shard_txs = self.selected_attestation_shard_txs.saturating_sub(1);
             self.selected_attestation_shard_mass = self.selected_attestation_shard_mass.saturating_sub(tx.calculated_mass);
         }
-        self.overall_rejections += 1;
     }
 
     fn is_successful(&self) -> bool {

@@ -1,0 +1,42 @@
+--- a/horizon.py
++++ b/horizon.py
+@@ -52,13 +52,16 @@
+           and build['privateIntegrationClock'] is True and build['privateIntegrationConfig'] is True
+           and native['shortCourtProfile'] is False and native['deferredAwardProfile'] is False
+           and rules['receipt_calendar'] is True and rules['genesis'] == _id(native['genesis'])
+-          and rules['daa_after_start'] == [[156,162],[162,170],[284,316]]
++          # first21 binds the offset-163 successor calendar even in generation 1.
++          # Historical G5/G6 fixtures retain the earlier offset-162 contract.
++          and rules['daa_after_start'] == [[156,162],[163 if generation == 1 else 162,170],[284,316]]
++          and all(type(n) is int for pair in rules['daa_after_start'] for n in pair)
+           and _uint(native['fullDaa']) == 16 and _uint(native['recoveryDaa']) == 40
+           and _uint(clock['from_daa']) == _uint(post['from_daa']) == 40
+           and 0 < _uint(post['notice_width_daa']) < _uint(clock['notice'])
+           and clock['notice'] - post['notice_width_daa'] == 16
+           and post.get('deferred_award') is None and _uint(generation) in (1,5,6),
+-          'expected ordinary isolated edge G5 or G6')
++          'unexpected isolated edge calendar or profile')
+     start = 141 + (generation - 1)*316
+     windows = ((136,143),(144,152),(284,316)) if generation==1 else rules['daa_after_start']
+     for name, (lo, hi) in zip(('EXEC','PANEL','ROLE'), windows, strict=True):
+--- a/test_first_horizon.py
++++ b/test_first_horizon.py
+@@ -4,6 +4,7 @@
+
+ def observed():
+     p=case('FinalReceipt')
++    p['native']['tb1Generation']['rules']['daa_after_start'][1][0] = 163
+     p.update(generation=1,point=dict(blue=579,daa=289,virtual=290,sink=block(579),parent=block(578)),
+              hard_end=320,draw_deadline=312,reservation_expiry=321)
+     for k,b,lo,hi in [('EXEC',551,277,284),('PANEL',568,285,293),('ROLE',846,425,457)]:
+@@ -26,3 +27,10 @@
+             if n==3:p['history']['EXEC']['blue']-=1
+             with self.assertRaises(ValueError):
+                 horizon.review(**p)
++
++    def test_first21_rejects_stale_calendar(self):
++        for lo in (162, 163.0, 164):
++            with self.subTest(lo=lo), self.assertRaises(ValueError):
++                p=observed()
++                p['native']['tb1Generation']['rules']['daa_after_start'][1][0]=lo
++                horizon.review(**p)

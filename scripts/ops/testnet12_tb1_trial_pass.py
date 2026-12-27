@@ -62,7 +62,7 @@ class BookingWait:
                            signingAuthorized=False, qualification=False))
 
 
-def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
+def advance_pass(fleet, directory, path, before, *, proposal, tick, guard, source=None):
     """Return a journal-confirmed direct child and the exact request or None."""
     guard()
     prog.private_directory(directory)
@@ -81,6 +81,12 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     require(not any(os.path.lexists(p) for p in blocked), 'prior permit or request requires reconciliation')
     require(digest64(before['parent']), 'expected prior selected heartbeat')
     prior = before['parent'] + parent
+    if source is not None:
+        from testnet12_tb1_trial_source import SourceStep
+        require(type(source) is SourceStep and fleet.source_turns is True, 'unbound source transition')
+        prior = source.prior(fleet,directory,path,before)
+    elif getattr(fleet,'source_turns',False) is True:
+        require(before['algo']==8,'native source requires explicit handoff')
 
     def submitted():
         require(not os.path.lexists(empty.temp), 'partial native submission')
@@ -333,6 +339,9 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         time.sleep(.05)
         same_parent()
         req = proposal(before)
+    if source is not None:
+        require(req and any(t['tag']=='MOE3PAY1' for t in req['transactions']),
+                'a funded parent requires a reviewed award')
     if req is not None:
         req = seal(review_batch(req))
         if booking:

@@ -357,7 +357,7 @@ impl JobOfferV1 {
         if self.profile != profile.id()
             || self.network != profile.network
             || [self.lease, self.source_anchor].contains(&Hash64::default())
-            || self.job.class_id != profile.job_class
+            || !profile.permits_job_class(self.job.class_id)
             || self.job.gc2.resource_envelope != profile.capacity_commitment
             || self.job.quote.quote_anchor != self.source_anchor
             || self.original_fee.payer_key.iter().all(|b| *b == 0)

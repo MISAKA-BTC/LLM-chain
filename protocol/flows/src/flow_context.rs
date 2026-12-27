@@ -1302,6 +1302,11 @@ impl FlowContext {
         hub: Hub,
         mining_rule_engine: Arc<MiningRuleEngine>,
     ) -> Self {
+        // Set up the same optional, already adopted capability before the
+        // first block notification. A miner may wake after a missed import.
+        if let Some(profile) = config.params.isolated_gc2_profile() {
+            mining_manager.observe_gc2_acceptance(profile);
+        }
         let bps = config.bps() as usize;
         let orphan_resolution_range = BASELINE_ORPHAN_RESOLUTION_RANGE + (bps as f64).log2().ceil() as u32;
 
@@ -2339,12 +2344,18 @@ impl FlowContext {
                 Ok(_) => crate::heartbeat_trace::virtual_complete(consensus, &block),
                 _ => {}
             }
-            if let Ok(txs) = self
-                .mining_manager()
-                .clone()
-                .handle_new_block_transactions(consensus, block.header.daa_score, block.transactions.clone())
-                .await
-            {
+            // A GC2 EXEC arrival (local, relayed or unorphaned) is not
+            // acceptance. Resolve the actual selected receipt even when
+            // this notification is for a different branch or an attachment.
+            let manager = self.mining_manager().clone();
+            let update = if let Some(profile) = self.config.params.isolated_gc2_profile().filter(|profile| {
+                profile.exec_annex_activation_daa().is_some()
+            }) {
+                manager.handle_gc2_block_transactions(consensus, profile, block.header.daa_score, block.transactions.clone()).await
+            } else {
+                manager.handle_new_block_transactions(consensus, block.header.daa_score, block.transactions.clone()).await
+            };
+            if let Ok(txs) = update {
                 transactions_to_broadcast.enqueue_chunk(txs.into_iter().map(|x| x.id()));
             }
         }
@@ -2404,11 +2415,12 @@ impl FlowContext {
     }
 
     pub async fn is_nearly_synced(&self, session: &ConsensusSessionOwned) -> bool {
-        // This predicate is also used by transaction relay and data-serving paths. Refresh
-        // ordinary expiry without changing its existing timestamp-only meaning.
+        // Network readiness is not a validity predicate. A recent sink
+        // timestamp cannot renew a stale locally adopted GC2 checkpoint.
         let _ = self.is_consensus_participation_allowed();
         let sink_daa_score_and_timestamp = session.async_get_sink_daa_score_timestamp().await;
         self.mining_rule_engine.is_nearly_synced(sink_daa_score_and_timestamp)
+            && self.checkpoint_allows_participation(session)
     }
 
     pub async fn should_mine(&self, session: &ConsensusSessionOwned) -> bool {
@@ -2417,6 +2429,16 @@ impl FlowContext {
         }
         let sink_daa_score_and_timestamp = session.async_get_sink_daa_score_timestamp().await;
         self.mining_rule_engine.should_mine(sink_daa_score_and_timestamp)
+            && self.checkpoint_allows_participation(session)
+    }
+
+    fn checkpoint_allows_participation(&self, session: &ConsensusSessionOwned) -> bool {
+        self.isolated_gc2_profile().is_none()
+            || session.with_consensus_api_v1(|api| {
+                self.consensus_manager.is_current_consensus_v1(api)
+                    && api.gc2_publication_ready_v1().is_ok()
+                    && self.consensus_manager.is_current_consensus_v1(api)
+            })
     }
 
     /// The gate every participation path consults — mining, both validators, compute.
@@ -2435,6 +2457,8 @@ impl FlowContext {
             self.refresh_partition_participation();
         }
         self.chain_participation().allows_participation()
+            && (self.isolated_gc2_profile().is_none()
+                || self.checkpoint_allows_participation(&self.consensus().unguarded_session()))
     }
 
     /// Whether this node's chain is settled — participation without the LIVE-R1 partition hold. The

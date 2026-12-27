@@ -1,7 +1,7 @@
 use crate::mempool::{
     Mempool,
     errors::RuleResult,
-    model::{pool::Pool, tx::TxRemovalReason},
+    model::{pool::Pool, tx::{MempoolTransaction, TxRemovalReason}},
 };
 use kaspa_consensus_core::tx::TransactionId;
 use kaspa_core::debug;
@@ -15,8 +15,21 @@ impl Mempool {
         reason: TxRemovalReason,
         extra_info: &str,
     ) -> RuleResult<()> {
+        self.remove_transaction_recording(transaction_id, remove_redeemers, reason, extra_info, &mut |_, _| {})
+    }
+
+    /// Observe the actual removed rows while holding the existing writer.
+    /// A conflicting spend can evict descendants even when the direct
+    /// conflict itself is not a market order.
+    pub(super) fn remove_transaction_recording(
+        &mut self, transaction_id: &TransactionId, remove_redeemers: bool,
+        reason: TxRemovalReason, extra_info: &str, remember: &mut impl FnMut(&MempoolTransaction, bool),
+    ) -> RuleResult<()> {
         if self.orphan_pool.has(transaction_id) {
-            return self.orphan_pool.remove_orphan(transaction_id, true, reason, extra_info).map(|_| ());
+            for tx in self.orphan_pool.remove_orphan(transaction_id, true, reason, extra_info)? {
+                remember(&tx, tx.id() != *transaction_id);
+            }
+            return Ok(());
         }
 
         if !self.transaction_pool.has(transaction_id) {
@@ -33,9 +46,13 @@ impl Mempool {
         for tx_id in removed_transactions.iter() {
             // Remove the tx from the transaction pool and the UTXO set (handled within the pool)
             let tx = self.transaction_pool.remove_transaction(tx_id)?;
+            remember(&tx, tx_id != transaction_id);
             // Update/remove descendent orphan txs (depending on `remove_redeemers`)
             let txs = self.orphan_pool.update_orphans_after_transaction_removed(&tx, remove_redeemers)?;
-            removed_orphans.extend(txs.into_iter().map(|x| x.id()));
+            for orphan in txs {
+                remember(&orphan, true);
+                removed_orphans.push(orphan.id());
+            }
         }
         removed_transactions.extend(removed_orphans);
 

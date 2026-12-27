@@ -103,6 +103,8 @@ struct Award {
     block: Hash64,
     work: Hash64,
     funding: kaspa_consensus_core::tx::TransactionOutpoint,
+    funding_value: u64,
+    funding_source_daa: u64,
     registration_blue: u64,
     award_blue: u64,
     award_daa: u64,
@@ -125,7 +127,10 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
     let draw = state.qf1_panel_draw(claim).ok_or_else(|| error("missing selected G14 draw"))?;
     let (exec, panel_close, panel) =
         state.tb1_certificate_pair_for_duty(job.close, &draw).ok_or_else(|| error("missing EXEC/PANEL certificate pair"))?;
-    let permit = state.moe3_consumed_slot(job.reservation).map_err(error)?.ok_or_else(|| error("missing consumed Ticket"))?;
+    // Reuse the intake-specific funding floor. Minimal can leave part of the
+    // nominal Panel budget unissued. Other contracts retain the full floor.
+    let permit = super::selected_award::verify_receipt(state, &job, &final_row, &receipt)?
+        .ok_or_else(|| error("missing consumed Ticket"))?;
     let issued = state.moe3_issued_funding(claim).ok_or_else(|| error("missing issued award funding"))?;
     // The source announces the destination in its own payload. Its child award
     // creates the actual coinbase outpoint recorded in the issue ledger.
@@ -161,7 +166,6 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
         || source != receipt.source
         || issued.attempt != job.attempt
         || issued.source_daa != source_header.daa_score
-        || issued.output_value < receipt.coinbase
         || final_row.claim != claim
         || final_row.miner != receipt.miner
         || final_row.duty != draw.duty
@@ -229,7 +233,9 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
     let liability_end_exclusive = clock.liability_until.checked_add(1).ok_or_else(|| error("invalid responsibility horizon"))?;
     let custody = state.moe3_deferred_award_status(claim).map_err(error)?;
     let calendar = state.qf1_periodic_court_stages(claim).map_err(error)?;
-    let economics = json!({"coinbase":receipt.coinbase,"purchase":receipt.purchase,"lpCash":receipt.lp_cash,
+    let allocation = misaka_palw_sdk::moe3_position::holdings::award_allocation(state, claim, receipt.model, receipt.miner)
+        .map_err(error)?;
+    let economics = json!({"positionAllocation":allocation,"coinbase":receipt.coinbase,"purchase":receipt.purchase,"lpCash":receipt.lp_cash,
         "panelSompi":receipt.panel,"bftSompi":receipt.bft,"bftAuthority":receipt.bft_authority,"bftPaid":receipt.bft_paid,
         "grossAtoms":receipt.gross_atoms.to_string(),"lpAtoms":receipt.lp_atoms.to_string(),"minerAtoms":receipt.miner_atoms.to_string(),
         "unallocatedCash":receipt.unallocated_cash,"marketTerminal":receipt.market_terminal,"custody":custody});
@@ -272,6 +278,8 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
         block: receipt.block,
         work: receipt.work,
         funding: issued.outpoint,
+        funding_value: issued.output_value,
+        funding_source_daa: issued.source_daa,
         registration_blue: close_header.blue_score,
         award_blue: award_header.blue_score,
         award_daa: award_header.daa_score,
@@ -371,8 +379,13 @@ async fn capture(node: &wallet::NodeView, tip: Hash64, first: Hash64, second: Ha
             return Err(error("responsibility ended by second award"));
         }
         let now = current.state.moe3_award_receipt(claim.job.claim).ok_or_else(|| error("award disappeared before common tip"))?;
-        if (now.block, now.source, now.reservation, now.work) != (claim.block, claim.source, claim.job.reservation, claim.work) {
-            return Err(error("award identity changed after overlap checkpoint"));
+        // Market settlement can legitimately change POSITION and custody
+        // fields. It cannot move the original award to another funding coin.
+        let issued = current.state.moe3_issued_funding(claim.job.claim).ok_or_else(|| error("award lost its funding record"))?;
+        if (now.block, now.source, now.reservation, now.work) != (claim.block, claim.source, claim.job.reservation, claim.work)
+            || (issued.outpoint, issued.output_value, issued.source_daa, issued.attempt)
+                != (claim.funding, claim.funding_value, claim.funding_source_daa, claim.job.attempt) {
+            return Err(error("award identity or original funding changed after overlap checkpoint"));
         }
     }
     Ok(evidence)
@@ -424,7 +437,11 @@ pub(crate) async fn review(ctx: &Ctx, peers: Vec<SocketAddr>, first: Hash64, sec
     // reconstructions. All peers must still select that checkpoint and
     // agree on the sink observed after collecting the evidence.
     let mut final_tip = None;
-    for node in &nodes {
+    for (node, identity) in nodes.iter().zip(&identities) {
+        let observed = node.client.get_info().await.map_err(error)?.p2p_id;
+        if identity["node"] != observed {
+            return Err(error("one of the four award observers changed during the review"));
+        }
         let dag = node.client.get_block_dag_info().await.map_err(error)?;
         let block = node.client.get_block(tip, false).await.map_err(error)?;
         if !block.verbose_data.is_some_and(|data| data.hash == tip && data.is_chain_block)

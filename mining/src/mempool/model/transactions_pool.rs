@@ -206,10 +206,8 @@ impl TransactionsPool {
         assert!(!self.all_transactions.contains_key(&id), "transaction {id} to be added already exists in the transactions pool");
         assert!(transaction.mtx.is_fully_populated(), "transaction {id} to be added in the transactions pool is not fully populated");
 
-        // Create the bijective parent/chained relations.
-        // This concerns only the parents of the added transaction.
-        // The transactions chained to the added transaction cannot be stored
-        // here yet since, by definition, they would have been orphans.
+        // Link both directions. After a reorg an accepted transaction can
+        // return while a previously promoted child is still in the pool.
         let parents = self.get_parent_transaction_ids_in_pool(&transaction.mtx);
         let ready = parents.is_empty();
         self.parent_transactions.insert(id, parents.clone());
@@ -221,6 +219,21 @@ impl TransactionsPool {
             entry.insert(id);
         }
 
+        // Use the outpoint index, not a scan of all pooled transactions.
+        // A child may consume multiple outputs of the same returning parent.
+        for index in 0..transaction.mtx.tx.outputs.len() {
+            let point = TransactionOutpoint::new(id, index as u32);
+            let Some(&child) = self.utxo_set.get_outpoint_owner_id(&point) else { continue };
+            let Some(parents) = self.parent_transactions.get_mut(&child) else { continue };
+            if parents.insert(id) {
+                self.chained_transactions.entry(id).or_default().insert(child);
+                if parents.len() == 1 {
+                    let row = self.all_transactions.get(&child).expect("child with indexed parents");
+                    self.ready_transactions.remove(&row.into());
+                    self.palw_carriers.set_waiting(&child);
+                }
+            }
+        }
         self.utxo_set.add_transaction(&transaction.mtx);
         self.estimated_size += transaction_size;
 
@@ -327,10 +340,6 @@ impl TransactionsPool {
         self.palw_market_carriers.remove(transaction_id);
         self.native_carriers.remove(transaction_id);
 
-        // TODO: consider using `self.parent_transactions.get(transaction_id)`
-        // The tradeoff to consider is whether it might be possible that a parent tx exists in the pool
-        // however its relation as parent is not registered. This can supposedly happen in rare cases where
-        // the parent was removed w/o redeemers and then re-added
         let parent_ids = self.get_parent_transaction_ids_in_pool(&removed_tx.mtx);
 
         // Remove the transaction from the mempool UTXO set

@@ -37,8 +37,8 @@ pub struct Packet {
 
 impl Packet {
     pub(super) async fn execute(&self, review: &Review<'_>) -> CliResult {
-        if !review.node.params.is_paid_devnet() || self.owner != review.owner {
-            return Err(error("account trial requires a matching paid devnet owner"));
+        if !review.first_launch() || self.owner != review.owner {
+            return Err(error("account carrier requires a matching owner and approved first-launch contract"));
         }
         let body = self.operation.payload(self.owner, &self.payload)?;
         review.check_command(&body).await?;
@@ -115,6 +115,11 @@ pub(super) struct Review<'a> {
 }
 
 impl Review<'_> {
+    pub(super) fn first_launch(&self) -> bool {
+        let params = &self.node.params;
+        params.is_paid_devnet() || (params.net.is_mainnet() && reader_launch(params) == Some(self.launch))
+    }
+
     /// The server's post-state is additional refusal evidence only. Verify
     /// authority independently against the header-authenticated parent.
     pub async fn current(&self, owner: Hash64) -> Result<Snapshot, CliError> {

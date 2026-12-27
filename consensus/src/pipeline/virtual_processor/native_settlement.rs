@@ -1213,6 +1213,8 @@ mod tests {
                     genesis: base.genesis.hash,
                     activation_daa: cut,
                     max_shift: 3,
+                    candidate_intent: false,
+                    bounded_role_controls: false,
                     edge_commitments: None,
                     follow_plan: None,
                     receipt_calendar: false,

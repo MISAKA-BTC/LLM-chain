@@ -1120,7 +1120,22 @@ impl TransitionBuilder<'_> {
         }
         Ok(Some(PalwBudgetPlanV1 {
             first_lead,
-            ordinary_first: candidate.filter(|_| first_lead.is_none()),
+            ordinary_first: if candidate.is_none() && origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward {
+                model
+                    .map(|m| first_lead::ordinary_bootstrap(
+                        self.params.first_lead_policy,
+                        self.params.first_lead_testnet12,
+                        budget,
+                        ctx.daa_score,
+                        m,
+                        |m| self.state.first_lead_market_position(m),
+                    ))
+                    .transpose()
+                    .map_err(PalwStateV2Error::InvalidParams)?
+                    .flatten()
+            } else {
+                candidate.filter(|_| first_lead.is_none())
+            },
             policy: mirror.policy,
             capital,
             bond,

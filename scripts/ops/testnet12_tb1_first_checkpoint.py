@@ -110,7 +110,8 @@ def _check_worker(root, current):
         return progress.decode(raw)
 
     plan = 'runtime/approved-paid-plan.json'
-    require(pinned(plan).get('observation') == receipts.SINGLE, 'not a single Final plan')
+    from testnet12_tb1_edge_worker.scope import AWARD
+    require(pinned(plan).get('observation') in (receipts.SINGLE, AWARD), 'not a single Final plan')
     worker = progress.decode(read(f'runtime/drive/first-job-{stage}.json'))
     stages = ORDER[:ORDER.index(stage)+1]
     require(worker['assignment'] == evidence['assignment'] and worker['claim'] == evidence['claim']

@@ -269,6 +269,21 @@ fn winner_service_axes_have_distinct_identities_and_preserve_tb1_headroom() {
     }
 }
 
+fn synthetic_schedule(cut: u64, carrier_network: [u8; 32]) -> crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy {
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy;
+    SchedulePolicy {
+        history_blocks: 2, history_bytes_per_block: 8192,
+        rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
+        activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
+        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
+        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
+        permit_lifetime_slots: 2, publication_lead_slots: 0, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3,
+        max_reservation_changes: 1, carrier_network, flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
+        carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
+    }
+}
+
 #[test]
 fn zero_schedule_lead_preserves_separate_signed_slots() {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{PublicationTiming, SchedulePolicy};
@@ -288,17 +303,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
         from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
         max_review_daa: 1, unwind_units: 2, service_period_daa: 1,
     });
-    let policy = SchedulePolicy {
-        history_blocks: 2, history_bytes_per_block: 8192,
-            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
-        activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
-        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
-        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
-        permit_lifetime_slots: 2, publication_lead_slots: 0, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3,
-        max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
-            carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
-    };
+    let policy = synthetic_schedule(cut, [1; 32]);
     // Native parent clock 20 exposes protected slot 19. Its next child
     // opens both protected 21 and EXEC 22, allowing the previous anchor's
     // slot 20 to be signed and merged while Court/control keeps progressing.
@@ -320,7 +325,12 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     assert_eq!(restored.palw_winner_difficulty, params.palw_winner_difficulty);
     let mut missing = params.clone();
     missing.palw_bmr1_policy = None;
+    assert!(!missing.palw_schedule_candidate_valid(&policy));
     assert!(missing.palw_winner_schedule_policy().is_none());
+    let mut missing = params.clone();
+    missing.palw_t12_initial_recovery_v1 = None;
+    assert!(!missing.palw_schedule_candidate_valid(&policy));
+    assert!(missing.palw_active_exec_schedule_at(cut).is_none());
     params.validate_palw_current_protocol_v1().unwrap();
     let zero_lead_id = params.consensus_schedule_id();
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
@@ -518,10 +528,18 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     }
 }
 
-fn check_paid_mainnet_genesis(original_window: bool) {
+fn check_paid_mainnet_genesis(original_window: bool) -> super::Params {
+    paid_mainnet_genesis(original_window, false)
+}
+
+fn paid_mainnet_genesis(original_window: bool, autonomous: bool) -> super::Params {
     use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
     let cut = 100;
-    let governance = crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
+    let governance = if autonomous {
+        crate::palw_tb1::mad2_profile::ModelGovernanceProfile { service_grant: false, ..test_profile(cut, cut) }
+    } else {
+        crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) }
+    };
     let mut params = super::MAINNET_PARAMS;
     params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
     params.palw_full_protocol_v1 = params.palw_current_protocol_v1;
@@ -534,6 +552,8 @@ fn check_paid_mainnet_genesis(original_window: bool) {
     panel.max_originals = 2;
     let mut stage = stage_capacity::TESTNET12_INITIAL_POLICY;
     stage.max_open_assignments = 1;
+    // The signed resource budget intentionally differs from the T12 table.
+    stage.partition.0[5] -= 1;
     let historical_policy = stage.id();
     stage.original_window = original_window;
     assert_eq!(stage.id() != historical_policy, original_window);
@@ -547,7 +567,7 @@ fn check_paid_mainnet_genesis(original_window: bool) {
     };
     let mut payload = params.genesis.coinbase_payload.to_vec();
     payload.extend(card.genesis_trailer().unwrap());
-    payload.extend(governance.genesis_trailer().unwrap());
+    payload.extend(if autonomous { governance.autonomous_genesis_trailer() } else { governance.genesis_trailer() }.unwrap());
     params.genesis.coinbase_payload = Box::leak(payload.into_boxed_slice());
     params.genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(params.genesis.build_genesis_transactions().iter());
     params.genesis.hash = crate::header::Header::from(&params.genesis).hash;
@@ -563,7 +583,125 @@ fn check_paid_mainnet_genesis(original_window: bool) {
     assert!(params.palw_paid_registration_target(cut).is_none());
     params.palw_winner_service_capacity = Some(service_capacity());
     assert_eq!(params.palw_paid_registration_target(cut), Some((card.difficulty, target)));
-    params.palw_winner_difficulty = None;
-    assert!(params.palw_paid_registration_target(cut).is_none());
-    assert!(!params.mainnet_paid_tb1_matches_genesis());
+    let mut invalid = params.clone();
+    invalid.palw_winner_difficulty = None;
+    assert!(invalid.palw_paid_registration_target(cut).is_none());
+    assert!(!invalid.mainnet_paid_tb1_matches_genesis());
+    params
+}
+
+#[test]
+fn mainnet_role_generation_requires_the_funded_autonomous_predecessor_and_its_own_cut() {
+    use crate::{Hash, Hash64, palw_tb1::common_role::handover::{generation::Rules, restart::RestartWindows}};
+    // Exercise only the generation predecessor and signer scope. This fixture
+    // supplies no funded Job ledger and does not enable any shipped preset.
+    let candidate = |p: &super::Params| Rules {
+        prior_params: p.consensus_params_id(),
+        prior_schedule: p.consensus_schedule_id(),
+        genesis: p.genesis.hash,
+        activation_daa: 500,
+        blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
+        daa_after_start: [[100, 110], [112, 120], [160, 185]],
+        max_shift: 3,
+        receipt_calendar: true,
+        candidate_intent: false,
+        bounded_role_controls: false,
+        edge_commitments: None,
+        follow_plan: None,
+        restart: Some(RestartWindows { normal_until_offset: 4, from_offset: 8, until_offset: 100 }),
+    };
+    let legacy = paid_mainnet_genesis(true, false);
+    assert!(!candidate(&legacy).valid(&legacy));
+    let mut p = paid_mainnet_genesis(true, true);
+    let rule = candidate(&p);
+    let cut = p.palw_common_recovery_cut().unwrap();
+    // There is no MAD2 first-enrollment ballot and the governance service
+    // has already expired. Neither is a ROLE authorization.
+    assert!(p.palw_mad2_first.is_none());
+    assert!(p.mainnet_model_profile().unwrap().service_until_exclusive < rule.activation_daa);
+    assert!(rule.valid(&p));
+    assert!(!Rules { activation_daa: cut, ..rule }.valid(&p));
+    assert!(!Rules { activation_daa: u64::MAX, ..rule }.valid(&p));
+    assert!(!Rules { prior_params: Hash::default(), ..rule }.valid(&p));
+    assert!(!Rules { prior_schedule: Hash::default(), ..rule }.valid(&p));
+    assert!(!Rules { genesis: legacy.genesis.hash, ..rule }.valid(&p));
+    let diagnostic = Rules { edge_commitments: Some([1, 2, 3].map(Hash64::from_u64_word)), ..rule };
+    assert!(!diagnostic.valid(&p));
+    assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa).is_none());
+    let first = crate::palw_tb1::common_rebootstrap::authorized_ruleset(&p).unwrap();
+    p.palw_tb1_generation = Some(rule);
+    assert_eq!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&p), Some(first));
+    assert_eq!(p.consensus_params_id_at_role_cut(rule.activation_daa - 1), rule.prior_params);
+    assert_ne!(p.consensus_params_id_at_role_cut(rule.activation_daa), rule.prior_params);
+    assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa - 1).is_none());
+    assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa).is_some());
+    p.palw_tb1_generation = Some(diagnostic);
+    assert!(p.mainnet_tb1_generation_profile_at(rule.activation_daa).is_none());
+    p.palw_tb1_generation = None;
+    let (_, card) = p.palw_mainnet_paid_tb1.as_mut().unwrap();
+    std::sync::Arc::make_mut(card).stage_capacity.partition.0[5] -= 1;
+    assert!(!candidate(&p).valid(&p));
+}
+
+#[test]
+fn mainnet_schedule_requires_its_own_paid_service_and_selected_anchor() {
+    let mut params = check_paid_mainnet_genesis(true);
+    let cut = params.mainnet_paid_tb1_profile().unwrap().activation_daa;
+    let mut policy = synthetic_schedule(cut, [7; 32]);
+    assert!(params.palw_schedule_candidate_valid(&policy));
+    assert!(params.palw_winner_schedule_policy().is_none());
+
+    // Funding may precede selection of the actual plan. Neither an empty
+    // anchor nor an early schedule is usable, even after the service cut.
+    let anchor = policy.plan_anchor;
+    policy.plan_anchor = crate::Hash64::default();
+    params.palw_exec_schedule = Some(policy);
+    assert!(params.palw_schedule_candidate_valid(&policy));
+    assert!(params.palw_winner_schedule_policy().is_none());
+    policy.plan_anchor = anchor;
+    policy.activation_daa = cut - 1;
+    params.palw_exec_schedule = Some(policy);
+    assert!(!params.palw_schedule_candidate_valid(&policy));
+    assert!(params.palw_active_exec_schedule_at(cut).is_none());
+
+    policy.activation_daa = cut + 1;
+    params.palw_exec_schedule = Some(policy);
+    assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
+    assert!(params.palw_active_exec_schedule_at(cut).is_none());
+    assert_eq!(params.palw_active_exec_schedule_at(cut + 1), Some(policy));
+    assert_eq!(params.palw_active_exec_schedule_at(cut + 2), Some(policy));
+
+    let absent: [fn(&mut super::Params); 9] = [
+        |p| p.palw_mainnet_paid_tb1 = None,
+        |p| p.palw_common_admission_v1 = None,
+        |p| p.palw_tb1_common_roles_v1 = None,
+        |p| p.palw_winner_service_capacity = None,
+        |p| p.palw_winner_difficulty = None,
+        |p| p.palw_ticket_qualified_panel_v1 = None,
+        |p| p.palw_bmr1_policy = None,
+        |p| p.palw_winner_court_clock = None,
+        |p| p.genesis.hash = crate::Hash64::default(),
+    ];
+    for mutate in absent {
+        let mut invalid = params.clone();
+        mutate(&mut invalid);
+        assert!(!invalid.palw_schedule_candidate_valid(&policy));
+        assert!(invalid.palw_winner_schedule_policy().is_none());
+        assert!(invalid.palw_active_exec_schedule_at(cut + 1).is_none());
+    }
+
+    let mut state = crate::palw_state_v2::PalwChainStateV2::genesis();
+    state.set_last_point_for_tests(Some(crate::palw_state_v2::PalwBlockContextV2 {
+        block: crate::Hash64::from_u64_word(4), daa_score: cut, blue_score: 1, subsidy: 0,
+    }));
+    let partition = params.palw_tb1_stage_capacity_policy().map(|stage| stage.partition.0);
+    assert!(state.can_record_schedule_history(&policy, partition).unwrap());
+    assert!(state.can_record_schedule_history(&policy, None).is_err());
+
+    // Fits the T12 table exactly, but exceeds this genesis's storage stock.
+    policy.schedule_partition.0[5] = crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.0[5];
+    assert!(state.can_record_schedule_history(&policy, partition).is_err());
+    params.palw_exec_schedule = Some(policy);
+    assert!(!params.palw_schedule_candidate_valid(&policy));
+    assert!(params.palw_winner_schedule_policy().is_none());
 }

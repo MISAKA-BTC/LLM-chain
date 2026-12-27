@@ -333,6 +333,20 @@ impl CloseModel {
 }
 
 impl RegistrationIntent {
+    /// Scheduling hint only. Never turn a missing or superseded decision,
+    /// permanent retirement, or an expired grant into a resumable pause.
+    pub fn paused_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64) -> Option<Hash64> {
+        if self.0.hex64.is_none() || daa >= self.deadline()
+            || !kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, daa)
+        {
+            return None;
+        }
+        let proposal = state.common_admission_decision(self.0.accepted)?.proposal;
+        state.model_mining_temporarily_paused_at_cut(
+            proposal.model, proposal.artifact_root, self.0.accepted, proposal.descriptor, daa, params.palw_current_protocol_cut(),
+        ).then_some(proposal.model)
+    }
+
     pub fn preload(&self, params: &Params, state: &PalwChainStateV2, daa: u64)
         -> Result<Option<CloseModel>, Box<dyn std::error::Error>>
     {

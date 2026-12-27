@@ -9,6 +9,7 @@ use std::io;
 use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, fast_cycle::FastCycleLeaseReceipt};
 pub mod legacy;
 pub mod duty_keys;
+pub mod enrollment;
 fn bad(s:impl std::fmt::Display)->io::Error {io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
 pub fn authority_id(domain:&[u8],body:&[u8])->Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(&[domain,body].concat()).as_array())
@@ -224,7 +225,7 @@ impl CycleLeasePolicyTermsV1 {
     pub const CONSENT_BYTES: usize = CycleLeaseV1::WIRE_BYTES + 1 + 2 * 4627;
 
     pub fn check_finite(&self)->io::Result<()> {
-        if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
+        if !matches!(self.version,1|CycleLeaseV1::INDEPENDENT|CycleLeaseV1::RESIDENT)||[self.genesis,self.profile,self.owner,self.worker,self.initial_assignment,self.initial_authority,self.initial_source_anchor].contains(&Hash64::default())
             ||self.not_before_daa>=self.expires_daa||self.expires_daa>self.drain_until_daa||self.drain_until_daa==u64::MAX
             ||self.first_sequence>=self.end_sequence_exclusive||self.end_sequence_exclusive==u64::MAX
             ||self.cycles_per_lease==0||self.cycles_per_lease>kaspa_consensus_core::palw_fast_final600::cycle::MAX_LEASE_CYCLES

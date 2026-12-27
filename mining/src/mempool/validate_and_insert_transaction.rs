@@ -242,6 +242,10 @@ impl Mempool {
             .tx
             .clone();
 
+        if kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(&accepted_transaction) {
+            self.order_admissions = self.order_admissions.wrapping_add(1);
+        }
+
         if let Some(a) = native {
             self.transaction_pool.index_native_carrier(transaction_id, a);
         }

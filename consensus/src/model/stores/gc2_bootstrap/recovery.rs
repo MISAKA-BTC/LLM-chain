@@ -1,0 +1,819 @@
+//! A locally adopted, byte-pinned logical generation. The transport never opens
+//! a supplier's RocksDB, transfers management state, or changes the chain profile.
+use super::super::{
+    gc2_ledger::DbGc2LedgerStore, palw_class_carriage::PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
+    palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION,
+};
+use super::*;
+use kaspa_consensus_core::config::gc2_input::read_pinned_bytes;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+mod https;
+mod pages;
+pub mod progress;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Recovery {
+    manifest: PathBuf,
+    sha256: String,
+    #[serde(default)]
+    mirrors: Vec<PathBuf>,
+    #[serde(default)]
+    https_mirrors: Vec<String>,
+    max_bytes: u64,
+    #[serde(default)]
+    io_bytes_per_second: Option<std::num::NonZeroU64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Roots {
+    block: Hash64,
+    timestamp_ms: u64,
+    daa: u64,
+    blue: u64,
+    pruning_point: Hash64,
+    pruning_utxo: Hash64,
+    pruning_inner: Option<Hash64>,
+    inner: Hash64,
+    palw: Hash64,
+    utxo: Hash64,
+    evm: Hash64,
+    effective_order: Hash64,
+    certified_index: Hash64,
+    secure_head: Hash64,
+    confirmed_head: Hash64,
+    pending_liabilities: Hash64,
+    retained_material: Hash64,
+    source_references: u64,
+    required_source_pairs: u64,
+}
+
+// Inventory provenance only. This is the program writing the candidate,
+// not evidence about who produced the source chain or a new trust anchor.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Exporter {
+    package_version: String,
+    commit: String,
+    binary_sha256: String,
+}
+
+impl Exporter {
+    fn validate(&self) -> io::Result<()> {
+        let digest = |text: &str, width| {
+            text.len() == width && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && text.bytes().any(|b| b != b'0')
+        };
+        if self.package_version.is_empty()
+            || self.package_version.len() > 128
+            || !self.package_version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+            || !digest(&self.commit, 40)
+            || !digest(&self.binary_sha256, 64)
+        {
+            return Err(invalid("invalid GC2 export binary identity"));
+        }
+        Ok(())
+    }
+
+    fn current() -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let mut binary = fs::File::open("/proc/self/exe")?;
+        #[cfg(not(target_os = "linux"))]
+        let mut binary = fs::File::open(std::env::current_exe()?)?;
+        let before = binary.metadata()?;
+        if !before.is_file() || before.len() == 0 {
+            return Err(unavailable("GC2 export binary unavailable"));
+        }
+        let mut sha = Sha256::new();
+        let mut buffer = [0u8; 32768];
+        let mut remaining = before.len();
+        while remaining != 0 {
+            let n = remaining.min(buffer.len() as u64) as usize;
+            binary.read_exact(&mut buffer[..n])?;
+            sha.update(&buffer[..n]);
+            remaining -= n as u64;
+        }
+        let after = binary.metadata()?;
+        if before.len() != after.len() || before.modified()? != after.modified()? {
+            return Err(unavailable("GC2 export binary changed"));
+        }
+        let exporter = Self {
+            package_version: env!("CARGO_PKG_VERSION").into(),
+            commit: kaspa_utils::git::hash_str().ok_or_else(|| unavailable("missing GC2 export source revision"))?.into(),
+            binary_sha256: faster_hex::hex_string(&sha.finalize()),
+        };
+        exporter.validate()?;
+        Ok(exporter)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manifest {
+    version: u16,
+    db_version: u32,
+    // Absent on legacy exports. Old strict readers cannot open a mixed
+    // generation under an assumption that all links are fixed v2.
+    #[serde(default = "legacy_link_version")]
+    max_link_version: u16,
+    #[serde(default)]
+    multiset_deltas: bool,
+    #[serde(default)]
+    packed_bodies: bool,
+    state_schema: u32,
+    class_schema: u32,
+    exporter: Exporter,
+    network: String,
+    genesis: Hash64,
+    params: String,
+    schedule: String,
+    profile: Hash64,
+    predecessor: Hash64,
+    roots: Roots,
+    pages: Vec<pages::Page>,
+}
+
+fn legacy_link_version() -> u16 { 2 }
+
+fn supports_generation(db_version: u32, links: u16, deltas: bool, bodies: bool) -> bool {
+    use crate::consensus::factory::{LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION};
+    match db_version {
+        PRE_GC2_COMPACTION_DB_VERSION => links == 2 && !deltas && !bodies,
+        LATEST_DB_VERSION => matches!(links, 2 | 3),
+        _ => false,
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Generation {
+    manifest: Manifest,
+    pub(crate) pin: String,
+    mirrors: Vec<PathBuf>,
+    remote: Vec<String>,
+    protected: Vec<PathBuf>,
+    pub(crate) bytes: u64,
+    io_rate: u64,
+    transfer: OnceLock<pages::Transfer>,
+}
+
+impl Recovery {
+    pub(super) fn load(&self, params: &Params, profile: Gc2Profile, block: Hash64, sources: &[Source; 4]) -> io::Result<Generation> {
+        if !(1..=8).contains(&(self.mirrors.len() + self.https_mirrors.len())) || self.mirrors.iter().any(|path| !path.is_absolute()) {
+            return Err(invalid("GC2 recovery needs one to eight local or HTTPS mirror roots"));
+        }
+        https::validate(&self.https_mirrors)?;
+        let raw = read_pinned_bytes(&self.manifest, &self.sha256, pages::MANIFEST_MAX).map_err(invalid)?;
+        let manifest: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
+        manifest.exporter.validate()?;
+        let roots = &manifest.roots;
+        if manifest.version != 1
+            || !supports_generation(manifest.db_version, manifest.max_link_version, manifest.multiset_deltas, manifest.packed_bodies)
+            || manifest.state_schema != PALW_STATE_V2_STORE_SCHEMA_VERSION
+            || manifest.class_schema != PALW_CLASS_CARRIAGE_SCHEMA_VERSION
+            || manifest.network != params.net.to_string()
+            || manifest.genesis != params.genesis.hash
+            || manifest.profile != profile.id()
+            || manifest.predecessor != profile.manifest().bootstrap.block
+            || roots.block != block
+            || roots.blue <= profile.manifest().bootstrap.blue_score
+            || !profile.active_at(roots.daa)
+            || roots.timestamp_ms == 0
+            || [
+                roots.block,
+                roots.pruning_point,
+                roots.pruning_utxo,
+                roots.inner,
+                roots.palw,
+                roots.utxo,
+                roots.effective_order,
+                roots.certified_index,
+                roots.secure_head,
+                roots.confirmed_head,
+                roots.pending_liabilities,
+                roots.retained_material,
+            ]
+            .contains(&Hash64::default())
+        {
+            return Err(invalid("GC2 recovery differs from local chain, activation, schema or checkpoint"));
+        }
+        let bytes = pages::validate(&manifest.pages, self.max_bytes)?;
+        let mut protected = audit_paths(sources);
+        protected.push(self.manifest.clone());
+        protected.extend(self.mirrors.iter().cloned());
+        Ok(Generation {
+            protected,
+            io_rate: self.io_bytes_per_second.map_or(64 << 20, std::num::NonZeroU64::get),
+            transfer: OnceLock::new(),
+            manifest,
+            pin: self.sha256.to_ascii_lowercase(),
+            mirrors: self.mirrors.clone(),
+            remote: self.https_mirrors.clone(),
+            bytes,
+        })
+    }
+}
+
+/// Capture roots only, never key contents or local custody state.
+pub fn audit_paths(sources: &[Source; 4]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for source in sources {
+        paths.extend([source.consensus_db.clone(), source.journal.clone(), source.archive.clone()]);
+        if let Some(old) = &source.legacy_material {
+            paths.extend(old.capture_directories.iter().chain(&old.class_artifacts).cloned());
+            for provider in &old.provider_stores {
+                paths.extend([provider.file.clone(), provider.ownership_signature.clone()]);
+            }
+        }
+    }
+    paths
+}
+
+// Check every prefix: even a symlink pointing *out* of a disposable tree
+// would itself be lost. Never treat a dangling symlink as a missing directory.
+fn resolve(path: &Path, forbidden: Option<&Path>) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(invalid("empty GC2 storage path"));
+    }
+    let absolute = std::env::current_dir()?.join(path);
+    let mut prefix = PathBuf::new();
+    let mut missing = false;
+    for part in absolute.components() {
+        use std::path::Component;
+        if matches!(part, Component::ParentDir) && missing {
+            return Err(invalid("ambiguous GC2 storage path below missing directory"));
+        }
+        prefix.push(part);
+        if forbidden.is_some_and(|root| prefix.starts_with(root)) {
+            return Err(invalid("GC2 custody or bootstrap path inside disposable storage"));
+        }
+        if !missing && matches!(part, Component::Normal(_) | Component::ParentDir) {
+            match fs::symlink_metadata(&prefix) {
+                Ok(_) => prefix = prefix.canonicalize()?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => missing = true,
+                Err(e) => return Err(e),
+            }
+            if forbidden.is_some_and(|root| prefix.starts_with(root)) {
+                return Err(invalid("GC2 custody or bootstrap path resolves inside disposable storage"));
+            }
+        }
+    }
+    Ok(prefix)
+}
+
+pub fn check_managed_paths(params: &Params, root: &Path, protected: &[PathBuf]) -> io::Result<()> {
+    let root = resolve(root, None)?;
+    separate(&root, protected)?;
+    if let Some(generation) = params.isolated_gc2_profile().and_then(configured) {
+        separate(&root, &generation.protected)?;
+    }
+    Ok(())
+}
+
+fn separate(root: &Path, protected: &[PathBuf]) -> io::Result<()> {
+    for path in protected {
+        resolve(path, Some(root))?;
+    }
+    Ok(())
+}
+
+pub fn using_pinned_generation(params: &Params) -> bool {
+    params.isolated_gc2_profile().and_then(configured).is_some()
+}
+
+impl Generation {
+    pub(crate) fn check_destination(&self, root: &Path) -> io::Result<()> {
+        separate(&root.canonicalize()?, &self.protected)
+    }
+
+    // The private launcher installs the original four-source proof before
+    // installing subsequent policies. Bind the final schedule at DB open.
+    pub(crate) fn check_config(&self, params: &Params, profile: Gc2Profile) -> io::Result<()> {
+        if self.manifest.params != params.consensus_params_id().to_string()
+            || self.manifest.schedule != params.consensus_schedule_id().to_string()
+            || self.manifest.profile != profile.id()
+            || params.isolated_gc2_profile() != Some(profile)
+        {
+            return Err(invalid("GC2 generation differs from installed params or activation schedule"));
+        }
+        Ok(())
+    }
+    pub(crate) fn block(&self) -> Hash64 {
+        self.manifest.roots.block
+    }
+    pub(super) fn timestamp(&self) -> u64 {
+        self.manifest.roots.timestamp_ms
+    }
+    pub(crate) fn restore(&self, db: &DB, checking: bool, recorder: &mut progress::Recorder<'_>, check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        let transfer = pages::restore(db, &self.manifest.pages, &self.mirrors, &self.remote, self.io_rate, checking, |stage, t| recorder.pages(stage,t), check)?;
+        let _ = self.transfer.set(transfer);
+        Ok(())
+    }
+    pub(crate) fn verify_inventory(&self, db: &Arc<DB>, profile: Gc2Profile, check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        let replay = self.manifest.multiset_deltas.then(|| (profile, DbHeadersStore::new(db.clone(), Empty, Empty)));
+        pages::verify_inventory(db, &self.manifest.pages, self.io_rate, self.manifest.max_link_version, replay, self.manifest.packed_bodies, check)
+    }
+    pub(crate) fn verify(&self, db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<()> {
+        if roots(db, params, profile)? != self.manifest.roots {
+            return Err(invalid("GC2 recovered execution, index, liability or material roots disagree"));
+        }
+        Ok(())
+    }
+}
+
+/// This inventory commits the native retention references and reopens the
+/// required bodies. Large off-chain TRACE remains with its contractual holders.
+fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params) -> io::Result<(Hash64, u64, u64)> {
+    let (mut references, mut required) = (0u64, 0u64);
+    let mut hash = Sha3_512::new().chain_update(b"LLMarket/GC2/retained-sources/v1");
+    let mut cursor = None;
+    loop {
+        let (page, next) = state.qf1_retained_original_page(cursor)?;
+        for (claim, block) in page {
+            let live = state.qf1_material_required_at_tip(claim)?;
+            let clocked = state.qf1_deadlines(claim).is_some();
+            let close = if clocked {
+                state.qf1_source_close(claim).ok_or_else(|| invalid("missing EXEC retention reference"))?
+            } else {
+                super::legacy_close(db, state, claim, block, params)?
+            };
+            let deadline = state.qf1_retention_end(claim).ok_or_else(|| invalid("missing original retention deadline"))?;
+            references = references.checked_add(1).ok_or_else(|| invalid("reference count overflow"))?;
+            hash.update(claim.as_byte_slice());
+            hash.update(deadline.to_le_bytes());
+            hash.update(block.as_byte_slice());
+            hash.update(close.as_byte_slice());
+            hash.update([u8::from(live)]);
+            if live {
+                required = required.checked_add(1).ok_or_else(|| invalid("required reference count overflow"))?;
+                for id in [block, close] {
+                    let source = if clocked {
+                        state.qf1_retained_source_body(id)?.ok_or_else(|| unavailable("required GC2 source body unavailable"))?
+                    } else {
+                        super::body(db, state, id)?
+                    };
+                    super::verify_source_payload(db, &source)?;
+                }
+            }
+        }
+        match next {
+            None => break,
+            Some(at) if cursor.is_none_or(|last| last < at) => cursor = Some(at),
+            _ => return Err(invalid("nonadvancing GC2 material inventory")),
+        }
+    }
+    Ok((Hash64::from_bytes(hash.finalize().into()), references, required))
+}
+
+fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots> {
+    use kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2;
+    crate::consensus::storage::check_palw_layout_before_open(db).map_err(unavailable)?;
+    crate::model::stores::qf1_legacy::audit(db)?;
+    let meta = PruningMetaStores::new(db.clone(), Empty);
+    let session = meta.import_session().map_err(unavailable)?;
+    if session.active.is_some()
+        || session.utxos_started
+        || session.utxos_imported
+        || !meta.try_pruning_utxoset_stable_flag().map_err(unavailable)?
+        || !meta.try_is_anticone_fully_synced().map_err(unavailable)?
+    {
+        return Err(unavailable("unfinished pruning generation"));
+    }
+    if super::super::gc2_certificates::DbGc2CertificateArchive::new(db.clone()).publication_pending(profile).map_err(unavailable)? {
+        return Err(unavailable("unpublished observations cannot enter a GC2 generation"));
+    }
+    let row = DbGc2LedgerStore::new(db.clone())
+        .virtual_record()
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable("no published GC2 execution"))?;
+    let virt =
+        CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into()).read().map_err(unavailable)?;
+    row.check_view(profile, &virt).map_err(invalid)?;
+    let point = row.ledger_tip;
+    let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
+    let header = headers.get_header(point).map_err(unavailable)?;
+    let genesis = headers.get_header(params.genesis.hash).map_err(unavailable)?;
+    if genesis.hash != params.genesis.hash
+        || kaspa_consensus_core::hashing::header::hash(&genesis) != genesis.hash
+        || DbStatusesStore::new(db.clone(), Empty).get(point).map_err(unavailable)? != BlockStatus::StatusUTXOValid
+    {
+        return Err(invalid("GC2 generation lacks its genesis or accepted ledger tip"));
+    }
+    let accepted = kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, point)
+        .map_err(|why| invalid(format!("GC2 generation header: {why:?}")))?;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err(invalid("native state required")) };
+    let store = DbPalwStateV2Store::new(db.clone(), Empty)
+        .with_uncertified_weightless(params.palw_uncertified_weightless)
+        .with_canonical_work_daa(params.palw_canonical_work_daa())
+        .with_native39_frontier_context_v1(params);
+    // The served pruning table has a different point and can even use a
+    // different UTXO mapping. Verify it before loading the tip into memory.
+    use super::super::pruning::{DbPruningStore, PruningStoreReader};
+    let pruning = DbPruningStore::new(db.clone());
+    let pruning_point = pruning.pruning_point().map_err(unavailable)?;
+    if meta.utxoset_position().map_err(unavailable)? != pruning_point
+        || pruning.retention_checkpoint().map_err(unavailable)? != pruning.retention_period_root().map_err(unavailable)?
+    {
+        return Err(unavailable("unfinished pruning or GC at recovery source"));
+    }
+    let pp = headers.get_header(pruning_point).map_err(unavailable)?;
+    if pp.hash != pruning_point || kaspa_consensus_core::hashing::header::hash(&pp) != pruning_point {
+        return Err(invalid("recovery pruning header differs"));
+    }
+    let mut served = kaspa_muhash::MuHash::new_with_scheme(params.utxo_commitment_scheme_at(pp.daa_score));
+    for result in meta.utxo_set.iterator() {
+        let (outpoint, entry) = result.map_err(unavailable)?;
+        served.add_utxo(&outpoint, &entry);
+    }
+    let pruning_utxo = served.finalize();
+    if pruning_utxo != pp.utxo_commitment {
+        return Err(invalid("served pruning UTXO root differs"));
+    }
+    let pruning_inner = match store.load_pruning_snapshot_retained_v1(&bundle.state).map_err(unavailable)? {
+        Some((at, state)) if at == pruning_point && state.last_point().is_some_and(|p| p.block == at) => {
+            materials(db, &state, params)?;
+            Some(state.state_root())
+        }
+        None if pruning_point == params.genesis.hash => None,
+        _ => return Err(unavailable("PALW pruning snapshot unavailable at declared point")),
+    };
+    let (at, state) =
+        store.load_tip_cached(&bundle.state).map_err(unavailable)?.ok_or_else(|| unavailable("missing native ledger tip"))?;
+    let inner = state.state_root();
+    state.check_gc2_configured_state(params).map_err(invalid)?;
+    if at != point
+        || state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((point, header.daa_score, header.blue_score))
+        || store.tip_key().map_err(unavailable)? != Some((point, inner))
+        || palw_committed_state_root_v2(&state, params) != row.parent_palw_commitment
+        || header.utxo_commitment != row.parent_utxo_commitment
+        || header.evm_commitment_root != row.parent_evm_commitment
+    {
+        return Err(invalid("GC2 published header, virtual and native state disagree"));
+    }
+    let evm = if params.is_evm_active(header.daa_score) {
+        DbEvmHeaderStore::new(db.clone(), Empty).get(point).map_err(unavailable)?.commitment_root()
+    } else {
+        Hash64::default()
+    };
+    if evm != header.evm_commitment_root {
+        return Err(invalid("GC2 executed EVM commitment differs"));
+    }
+    verify_utxos(db, params, &virt, &header)?;
+    let (retained_material, source_references, required_source_pairs) = materials(db, &state, params)?;
+    Ok(Roots {
+        block: point,
+        pruning_point,
+        pruning_utxo,
+        pruning_inner,
+        timestamp_ms: header.timestamp,
+        daa: header.daa_score,
+        blue: header.blue_score,
+        inner,
+        palw: row.parent_palw_commitment,
+        utxo: header.utxo_commitment,
+        evm,
+        effective_order: accepted.effective_order(),
+        certified_index: row.certified_index,
+        secure_head: row.secure_head,
+        confirmed_head: row.confirmed_head().ok_or_else(|| invalid("GC2 generation lacks confirmed head"))?,
+        pending_liabilities: liability_stream(&state, None)?.0,
+        retained_material,
+        source_references,
+        required_source_pairs,
+    })
+}
+
+pub(crate) fn verify_utxos(
+    db: &Arc<DB>,
+    params: &Params,
+    virt: &VirtualState,
+    header: &kaspa_consensus_core::header::Header,
+) -> io::Result<()> {
+    use super::super::utxo_set::UtxoSetStoreReader;
+    use kaspa_database::prelude::StoreResultExt;
+    let set = DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into());
+    let mut stored = DbUtxoMultisetsStore::new(db.clone(), Empty).get(header.hash).map_err(unavailable)?;
+    let expected = params.utxo_commitment_scheme_at(header.daa_score);
+    if stored.scheme() != expected || virt.multiset.scheme() != params.utxo_commitment_scheme_at(virt.daa_score) {
+        return Err(invalid("wrong GC2 selected or virtual UTXO mapping"));
+    }
+    // At a mapping boundary the virtual and selected lanes cannot be mixed.
+    let mut selected = kaspa_muhash::MuHash::new_with_scheme(expected);
+    let mut actual = kaspa_muhash::MuHash::new_with_scheme(virt.multiset.scheme());
+    for entry in set.iterator() {
+        let (point, entry) = entry.map_err(unavailable)?;
+        actual.add_utxo(&point, &entry);
+        if !virt.utxo_diff.add.contains_key(&point) {
+            selected.add_utxo(&point, &entry);
+        }
+    }
+    for (point, value) in &virt.utxo_diff.add {
+        if UtxoSetStoreReader::get(&set, point).map_err(unavailable)?.as_ref() != value {
+            return Err(invalid("GC2 virtual addition differs from durable UTXO"));
+        }
+    }
+    for (point, value) in &virt.utxo_diff.remove {
+        if !virt.utxo_diff.add.contains_key(point) && UtxoSetStoreReader::get(&set, point).optional().map_err(unavailable)?.is_some() {
+            return Err(invalid("removed output remains in GC2 virtual UTXOs"));
+        }
+        selected.add_utxo(point, value);
+    }
+    if actual.finalize() != virt.multiset.clone().finalize()
+        || selected.finalize() != header.utxo_commitment
+        || stored.finalize() != header.utxo_commitment
+    {
+        return Err(invalid("GC2 selected or virtual UTXO commitment differs"));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Export {
+    consensus_db: PathBuf,
+    destination: PathBuf,
+    #[serde(default)]
+    reuse_directory: Option<PathBuf>,
+    #[serde(default = "default_export_generations")]
+    max_generations: std::num::NonZeroU16,
+    max_bytes: u64,
+}
+
+fn default_export_generations() -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(2).expect("nonzero backup slots")
+}
+
+impl Export {
+    /// Read only an operator-selected, stopped consensus generation. This
+    /// output is a candidate for independent adoption, never an installed pin.
+    pub fn candidate(&self, params: &Params, profile: Gc2Profile) -> io::Result<String> {
+        let path = self.consensus_db.canonicalize()?;
+        if path != self.consensus_db
+            || !self.destination.is_absolute()
+            || self.destination.starts_with(&path)
+            || self.reuse_directory.as_ref().is_some_and(|p| {
+                p.canonicalize().ok().as_ref() != Some(p) || !p.is_dir() || p.starts_with(&path) || self.destination.starts_with(p)
+            })
+            || self.destination.parent().is_none_or(|p| p.canonicalize().ok().as_deref() != Some(p))
+        {
+            return Err(invalid("GC2 export paths must be canonical and separate"));
+        }
+        let guard = kaspa_utils::fd_budget::acquire_guard(32).map_err(unavailable)?;
+        let mut options = rocksdb::Options::default();
+        options.set_max_open_files(32);
+        let inner =
+            rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, &path, false).map_err(unavailable)?;
+        let db = Arc::new(DB::new(inner, guard));
+        let roots = roots(&db, params, profile)?;
+        let exporter = Exporter::current()?;
+        if self.max_bytes == 0 {
+            return Err(invalid("empty GC2 export budget"));
+        }
+        kaspa_utils::storage_budget::create_generation_directory(&self.destination, self.max_generations)?;
+        let pages = pages::export(&db, &self.destination, self.max_bytes, self.reuse_directory.as_deref())?;
+        let manifest = Manifest {
+            version: 1,
+            db_version: crate::consensus::factory::LATEST_DB_VERSION,
+            max_link_version: 3,
+            multiset_deltas: true,
+            packed_bodies: true,
+            state_schema: PALW_STATE_V2_STORE_SCHEMA_VERSION,
+            class_schema: PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
+            exporter,
+            network: params.net.to_string(),
+            genesis: params.genesis.hash,
+            params: params.consensus_params_id().to_string(),
+            schedule: params.consensus_schedule_id().to_string(),
+            profile: profile.id(),
+            predecessor: profile.manifest().bootstrap.block,
+            roots,
+            pages,
+        };
+        let raw = serde_json::to_vec(&manifest).map_err(invalid)?;
+        if raw.len() > pages::MANIFEST_MAX {
+            return Err(unavailable("GC2 inventory exceeds local limit"));
+        }
+        pages::require_export_space(&self.destination, raw.len() as u64)?;
+        let mut file = fs::File::create_new(self.destination.join("manifest.json"))?;
+        file.write_all(&raw)?;
+        file.sync_all()?;
+        fs::File::open(&self.destination)?.sync_all()?;
+        fs::File::open(self.destination.parent().ok_or_else(|| invalid("missing GC2 export parent"))?)?.sync_all()?;
+        Ok(faster_hex::hex_string(&Sha256::digest(&raw)))
+    }
+}
+
+/// A node stopped immediately after the audited predecessor IBD can have
+/// no GC2 publication yet. Do not treat an absent sidecar on any other
+/// incumbent as permission to restart from scratch.
+pub(crate) fn previous_import(
+    db: &Arc<DB>,
+    params: &Params,
+    profile: Gc2Profile,
+    virt: &VirtualState,
+    meta: &PruningMetaStores,
+) -> io::Result<Hash64> {
+    use super::super::pruning::{DbPruningStore, PruningStoreReader};
+    let audit = installed(profile)?;
+    let point = audit.commitments().block;
+    let pp = DbPruningStore::new(db.clone());
+    if meta.import_session().map_err(unavailable)?.epoch == 0
+        || profile.active_at(virt.daa_score)
+        || virt.ghostdag_data.selected_parent != point
+        || pp.pruning_point().map_err(unavailable)? != point
+        || meta.utxoset_position().map_err(unavailable)? != point
+        || pp.retention_period_root().map_err(unavailable)? != pp.retention_checkpoint().map_err(unavailable)?
+        || DbSelectedChainStore::new(db.clone(), Empty).get_tip().map_err(unavailable)?.1 != point
+        || DbStatusesStore::new(db.clone(), Empty).get(point).map_err(unavailable)? != BlockStatus::StatusUTXOValid
+    {
+        return Err(unavailable("prior ledger lacks a GC2 publication or completed exact predecessor import"));
+    }
+    let legacy = audit.legacy.as_ref();
+    let PalwConsensusMode::ConsensusV2(bundle) = &legacy.palw_consensus_mode else { return Err(invalid("missing legacy policies")) };
+    let headers = DbHeadersStore::new(db.clone(), Empty, Empty);
+    let genesis = headers.get_header(legacy.genesis.hash).map_err(unavailable)?;
+    let header = headers.get_header(point).map_err(unavailable)?;
+    if genesis.hash != legacy.genesis.hash || kaspa_consensus_core::hashing::header::hash(&genesis) != genesis.hash {
+        return Err(invalid("prior generation genesis differs"));
+    }
+    let store = DbPalwStateV2Store::new(db.clone(), Empty)
+        .with_uncertified_weightless(legacy.palw_uncertified_weightless)
+        .with_canonical_work_daa(legacy.palw_canonical_work_daa())
+        .with_native39_frontier_context_v1(legacy);
+    let expected = Some((point, audit.inner_root_v1()));
+    if store.tip_key().map_err(unavailable)? != expected || store.pruning_snapshot_key().map_err(unavailable)? != expected {
+        return Err(invalid("prior predecessor native commitments differ"));
+    }
+    let (at, state) =
+        store.load_tip_retained_v1(&bundle.state).map_err(unavailable)?.ok_or_else(|| unavailable("missing prior native state"))?;
+    if at != point {
+        return Err(invalid("prior native state differs from predecessor"));
+    }
+    let mut served = kaspa_muhash::MuHash::new_with_scheme(legacy.utxo_commitment_scheme_at(header.daa_score));
+    for row in meta.utxo_set.iterator() {
+        let (outpoint, entry) = row.map_err(unavailable)?;
+        served.add_utxo(&outpoint, &entry);
+    }
+    let evm = if point != legacy.genesis.hash && legacy.is_evm_active(header.daa_score) {
+        Some(DbEvmHeaderStore::new(db.clone(), Empty).get(point).map_err(unavailable)?.commitment_root())
+    } else {
+        None
+    };
+    audit.check_staged_predecessor_v1(db, params, &header, &state, audit.inner_root_v1(), &meta.utxo_set, &served, evm)?;
+    verify_utxos(db, legacy, virt, &header)?;
+    Ok(point)
+}
+
+pub(crate) fn configured(profile: Gc2Profile) -> Option<Arc<Generation>> {
+    installed(profile).ok().and_then(|proof| proof.recovery)
+}
+
+pub(crate) fn status(profile: Gc2Profile) -> serde_json::Value {
+    let proof = installed(profile).ok();
+    let window = proof.as_ref().and_then(|p| p.window.as_ref()).map(|w| w.bounds());
+    let portable = proof.as_ref().and_then(|p| p.recovery.as_ref());
+    serde_json::json!({
+        "profile":profile.id(),"audited":proof.is_some(),"predecessor":profile.manifest().bootstrap.block,
+        "block":portable.map_or(profile.manifest().bootstrap.block,|p|p.block()),
+        "timestampMs":window.map(|w|w.0),"expiresExclusiveMs":window.map(|w|w.1),
+        "mode":if portable.is_some() {"pinnedGeneration"} else {"predecessorReplay"},
+        "stateSchema":portable.map(|p|p.manifest.state_schema),"classSchema":portable.map(|p|p.manifest.class_schema),
+        "exporter":portable.map(|p|&p.manifest.exporter),"dbVersion":portable.map(|p|p.manifest.db_version),
+        "maxLinkVersion":portable.map(|p|p.manifest.max_link_version),
+        "multisetDeltas":portable.map(|p|p.manifest.multiset_deltas),
+        "packedBodies":portable.map(|p|p.manifest.packed_bodies),
+        "manifestSha256":portable.map(|p|p.pin.as_str()),"inventoryPages":portable.map(|p|p.manifest.pages.len()),
+        "localMirrorCount":portable.map(|p|p.mirrors.len()),"httpsMirrorCount":portable.map(|p|p.remote.len()),
+        "transferThisProcess":portable.and_then(|p|p.transfer.get()),"ioBytesPerSecond":portable.map(|p|p.io_rate),
+        "inventoryBytes":portable.map(|p|p.bytes),"adoptedRoots":portable.map(|p|&p.manifest.roots),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::stores::utxo_set::UtxoSetStore;
+    use kaspa_consensus_core::{
+        config::params::{DEVNET_PARAMS, ForkActivation},
+        header::Header,
+        tx::{TransactionOutpoint, UtxoEntry},
+    };
+    use kaspa_muhash::{MuHash, MuHashScheme};
+    #[test]
+    fn portable_v10_keeps_only_full_rows_and_v11_requires_known_layouts() {
+        assert!(supports_generation(10, legacy_link_version(), false, false));
+        assert!(!supports_generation(10, 3, false, false));
+        assert!(!supports_generation(10, 2, true, false));
+        assert!(!supports_generation(10, 2, false, true));
+        assert!(supports_generation(11, 3, true, true));
+        assert!(!supports_generation(11, 4, false, false));
+        for version in [9, 12] {
+            assert!(!supports_generation(version, 2, false, false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_generation_limit_counts_interrupted_and_complete_siblings() {
+        use kaspa_utils::storage_budget::create_generation_directory;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let root = dir.path().canonicalize().unwrap();
+        let mut config = serde_json::json!({"consensusDb":"/db", "destination":root.join("candidate"), "maxBytes":4096});
+        let export: Export = serde_json::from_value(config.clone()).unwrap();
+        assert_eq!(export.max_generations.get(), 2);
+        config["maxGenerations"] = 0.into();
+        assert!(serde_json::from_value::<Export>(config.clone()).is_err());
+        let old = root.join("old");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("manifest.json"), b"pinned").unwrap();
+        create_generation_directory(&export.destination, export.max_generations).unwrap();
+        let next = root.join("next");
+        let err = create_generation_directory(&next, export.max_generations).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(!next.exists());
+        assert!(export.destination.is_dir());
+        assert_eq!(fs::read(old.join("manifest.json")).unwrap(), b"pinned");
+        config["maxGenerations"] = 3.into();
+        let raised: Export = serde_json::from_value(config).unwrap();
+        create_generation_directory(&next, raised.max_generations).unwrap();
+        std::os::unix::fs::symlink(&old, root.join("alias")).unwrap();
+        assert!(create_generation_directory(&root.join("more"), std::num::NonZeroU16::MAX).is_err());
+    }
+
+    #[test]
+    fn candidate_requires_complete_unambiguous_binary_metadata() {
+        let mut id = Exporter { package_version: "1.2.3-test+1".into(), commit: "a".repeat(40), binary_sha256: "3".repeat(64) };
+        id.validate().unwrap();
+        id.commit.truncate(7);
+        assert!(id.validate().is_err());
+        id.commit = "b".repeat(40);
+        id.binary_sha256 = "0".repeat(64);
+        assert!(id.validate().is_err());
+        id.binary_sha256 = "f".repeat(64);
+        id.package_version.push('\n');
+        assert!(id.validate().is_err());
+    }
+
+    #[test]
+    fn recovery_never_reclaims_a_managed_audit_or_journal_path() {
+        let root = Path::new("/node/consensus");
+        for protected in ["/node/consensus", "/node/consensus/consensus-001", "/node/consensus/consensus-002/holder/journal"] {
+            assert!(separate(root, &[protected.into()]).is_err());
+        }
+        assert!(separate(root, &["/node/consensus-history/consensus-001".into(), "/node/journal".into()]).is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn missing_custody_and_aliases_cannot_enter_spill_or_generations() {
+        use std::os::unix::fs::symlink;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let base = dir.path().canonicalize().unwrap();
+        let managed = base.join("storage-tmp");
+        let custody = base.join("custody");
+        fs::create_dir(&custody).unwrap();
+        assert!(separate(&managed, &[managed.join("new/journal")]).is_err());
+        assert!(separate(&managed, &[base.join("absent/../storage-tmp")]).is_err());
+        symlink(&managed, base.join("alias")).unwrap();
+        let pending = base.join("alias/new/exposure");
+        assert!(separate(&managed, std::slice::from_ref(&pending)).is_err());
+        fs::create_dir(&managed).unwrap();
+        assert!(separate(&managed, &[pending]).is_err());
+        symlink(&custody, managed.join("out")).unwrap();
+        assert!(separate(&managed, &[managed.join("out/key")]).is_err());
+        assert!(separate(&managed, &[custody.join("new/journal")]).is_ok());
+    }
+
+    #[test]
+    fn selected_and_virtual_commitments_cross_activation_without_retagging() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db =
+            kaspa_database::prelude::ConnBuilder::default().with_files_limit(16).with_db_path(dir.path().join("db")).build().unwrap();
+        let mut params = DEVNET_PARAMS;
+        params.utxo_commitment_v2 = Some(ForkActivation::new(10));
+        let mut header = Header::from_precomputed_hash(Hash64::from_u64_word(7), vec![Hash64::from_u64_word(6)]);
+        header.daa_score = 9;
+        let key = TransactionOutpoint::new(Hash64::from_u64_word(15), 1);
+        let old = UtxoEntry::new(10, Default::default(), 8, false);
+        let new = UtxoEntry::new(11, Default::default(), 10, false);
+        let mut selected = MuHash::new_with_scheme(MuHashScheme::LegacyV1);
+        selected.add_utxo(&key, &old);
+        header.utxo_commitment = selected.clone().finalize();
+        let mut batch = rocksdb::WriteBatch::default();
+        DbUtxoMultisetsStore::new(db.clone(), Empty).set_batch(&mut batch, header.hash, selected).unwrap();
+        db.write(batch).unwrap();
+        let mut view =
+            VirtualState { daa_score: 10, multiset: MuHash::new_with_scheme(MuHashScheme::Shake256V2), ..Default::default() };
+        view.multiset.add_utxo(&key, &new);
+        view.utxo_diff.remove.insert(key, old);
+        view.utxo_diff.add.insert(key, new);
+        DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into()).write_diff(&view.utxo_diff).unwrap();
+        verify_utxos(&db, &params, &view, &header).unwrap();
+        view.daa_score = 9;
+        assert!(verify_utxos(&db, &params, &view, &header).is_err());
+        view.daa_score = 10;
+        view.utxo_diff.remove.clear();
+        assert!(verify_utxos(&db, &params, &view, &header).is_err());
+    }
+}

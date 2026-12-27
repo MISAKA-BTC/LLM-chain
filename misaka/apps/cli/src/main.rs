@@ -43,7 +43,7 @@ mod paid_submission;
 mod schedule_control;
 #[cfg(all(unix, feature = "paid-devnet"))]
 mod market_lock;
-#[cfg(all(unix, feature = "paid-devnet"))]
+#[cfg(unix)]
 mod market_payout;
 mod palw_activation_pool;
 mod palw_batch;
@@ -233,7 +233,7 @@ struct Cli {
     #[arg(long, global = true)]
     quiet: bool,
 
-    /// Local non-mainnet consensus settings for node-backed signing and funding.
+    /// Local consensus settings. Mainnet accepts only its reviewed public activation format.
     #[arg(long, global = true, value_name = "FILE")]
     override_params_file: Option<std::path::PathBuf>,
 
@@ -783,6 +783,84 @@ enum MiningCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Inspect a finite enrollment mandate against a signed existing duty policy.
+    #[cfg(unix)]
+    ReviewTb1Enrollment {
+        #[arg(long)]
+        mandate: std::path::PathBuf,
+        #[arg(long)]
+        duty_policy: std::path::PathBuf,
+    },
+    /// Produce one detached local approval. Never broadcasts or funds a transaction.
+    #[cfg(unix)]
+    ApproveTb1Enrollment {
+        #[arg(long)]
+        mandate: std::path::PathBuf,
+        #[arg(long)]
+        duty_policy: std::path::PathBuf,
+        #[arg(long)]
+        approved: kaspa_consensus_core::Hash64,
+        #[arg(long, value_parser = ["owner", "operator", "worker", "payer"])]
+        role: String,
+        #[arg(long)]
+        seed: std::path::PathBuf,
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Sign a pre-draw operator request with the existing duty and channel seeds.
+    #[cfg(unix)]
+    ProveTb1RoleIntent {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        round: kaspa_consensus_core::Hash64,
+        /// Exact successor terms JSON committed by this ROLE round.
+        #[arg(long)]
+        terms: std::path::PathBuf,
+        /// Registered bond outpoint JSON.
+        #[arg(long)]
+        bond: std::path::PathBuf,
+        #[arg(long)]
+        operator_seed: std::path::PathBuf,
+        #[arg(long)]
+        custody: std::path::PathBuf,
+        #[arg(long)]
+        output_request: std::path::PathBuf,
+    },
+    /// Count recorded consents, withdrawals, frozen candidates and registered keys at a selected point.
+    #[cfg(unix)]
+    Tb1RoleIntentStatus {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        round: kaspa_consensus_core::Hash64,
+    },
+    /// Verify the detached operator signatures and show the request digest offline.
+    #[cfg(unix)]
+    ReviewTb1RoleIntent {
+        #[arg(long)]
+        request: std::path::PathBuf,
+    },
+    /// Authorize a reviewed intent or withdraw it and save the funded packet without sending.
+    #[cfg(unix)]
+    FundTb1RoleIntent {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        request: std::path::PathBuf,
+        #[arg(long)]
+        approved: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        withdraw: bool,
+        #[arg(long)]
+        owner_seed: std::path::PathBuf,
+        #[arg(long)]
+        journal: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Prepare the common ROLE candidate freeze from its qualified Ready cut and committed terms.
     #[cfg(unix)]
     FundTb1RoleFreeze {
@@ -937,14 +1015,14 @@ enum MiningCmd {
         #[arg(long)]
         schedule_channel: bool,
     },
-    /// Compute a SCHEDULE reservation intent and write its unfunded lifecycle payload.
+    /// Prepare an unfunded SCHEDULE payload. Automatic mode stages approved EXEC_TX reservations for a live holder.
     #[cfg(unix)]
     PrepareScheduleReservation {
-        /// JSON freeze and ordered or unordered work/purpose list.
+        /// JSON freeze plus manual credits/tx_budgets or automatic {assignment, count, following}.
         #[arg(long)] request: std::path::PathBuf,
         /// Selected or proposed SchedulePolicy JSON for static policy validation.
         #[arg(long)] candidate_policy: std::path::PathBuf,
-        /// Existing output directory. The payload is named reservation-INTENT.packet.
+        /// Existing directory for reservation-INTENT.packet. Automatic mode requires the holder's approved-ASSIGNMENT.
         #[arg(long)] output_dir: std::path::PathBuf,
     },
     /// Write the unfunded release or cancellation payload for one ExecCredit.
@@ -1142,6 +1220,12 @@ enum MiningCmd {
         /// Bind a four-peer read to the P2P identity observed on the matching JSON endpoint.
         #[arg(long, requires = "inspect_rewards")]
         expected_reward_peer: Option<String>,
+        /// Also check native service payments for this recipient, independently of the miner's POSITION.
+        #[arg(long, requires = "inspect_rewards")]
+        service_recipient: Option<kaspa_consensus_core::Hash64>,
+        /// Check a spent service payment against a later accepted Job. Repeat for distinct payments.
+        #[arg(long, requires_all = ["inspect_rewards", "service_recipient"], value_name = "CLAIM=OFFER")]
+        service_successor: Vec<String>,
         /// Inspect public prerequisites and the actual native close quote without keys or signatures.
         #[arg(long, conflicts_with_all = ["inspect_authority", "inspect_rewards"])]
         quote: bool,
@@ -2158,8 +2242,8 @@ enum PalwCmd {
     #[cfg(all(unix, feature = "paid-devnet"))]
     #[command(subcommand)]
     MarketLock(market_lock::Command),
-    /// Isolated V2 LMC funding lock and protected payout. Never available on public profiles.
-    #[cfg(all(unix, feature = "paid-devnet"))]
+    /// V2 LMC funding lock and protected payout under an explicitly adopted P2 policy.
+    #[cfg(unix)]
     #[command(subcommand)]
     MarketPayout(market_payout::Command),
     /// Encode, prepare or inspect public Court, P2 and Minimal GC2 activation inputs offline.
@@ -2317,6 +2401,15 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Follow the original Job in the parent state committed by this selected block. Read-only.
+    ReviewJobStatus {
+        #[arg(long, value_name = "COMMITTING_BLOCK_HASH")]
+        pinned_block: Hash64,
+        #[arg(long, value_name = "PREPARED_JOB_OFFER_BORSH")]
+        offer: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Sign an explicit native common Panel enrollment and save its ordinary carrier. Submit only with --submit.
     MinimalOperator(minimal_services::OperatorArgs),
     /// Prepare, sign and inspect finite resident worker and payer authority.
@@ -2333,6 +2426,28 @@ enum PalwCmd {
         /// One class (128 hex); every class when omitted.
         #[arg(long)]
         class: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a page of selected Court material obligations and shared references.
+    Gc2Materials {
+        /// Exact continuation returned by the previous page at this tip.
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show GC2 checkpoint, pruning progress and recovery conditions (read-only).
+    Gc2Sync {
+        /// Last local startup sample before RPC, from the node's data/consensus directory.
+        #[arg(long, value_name = "DIR", requires = "manifest_sha256", conflicts_with = "compare_archival")]
+        startup_dir: Option<std::path::PathBuf>,
+        /// Digest from the operator's independent adoption record.
+        #[arg(long, requires = "startup_dir")]
+        manifest_sha256: Option<String>,
+        /// Compare this pruned node with an archival gc2-sync --json observation.
+        #[arg(long, value_name = "FILE")]
+        compare_archival: Option<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -3180,6 +3295,71 @@ enum PalwCmd {
         bond: Option<String>,
         #[arg(long)]
         yes: bool,
+    },
+    /// Show selected wallet, bond, open-order locks and protected POSITION amounts without signing.
+    PositionAccount {
+        #[arg(long)]
+        model: kaspa_consensus_core::Hash64,
+        /// Native payout address payload.
+        #[arg(long)]
+        owner: kaspa_consensus_core::Hash64,
+        /// Optional miner bond in TXID:INDEX form.
+        #[arg(long)]
+        bond: Option<String>,
+    },
+    /// Reconcile a model's released wallet POSITION, sell reservations and optional miner award.
+    PositionHoldings {
+        #[arg(long)]
+        model: kaspa_consensus_core::Hash64,
+        /// Native payout address payload, not the miner's operator key id.
+        #[arg(long)]
+        owner: kaspa_consensus_core::Hash64,
+        /// Miner bond txid:index. Inferred from --claim when omitted.
+        #[arg(long)]
+        bond: Option<String>,
+        #[arg(long)]
+        claim: Option<kaspa_consensus_core::Hash64>,
+    },
+    /// Export the local service-income read rules as JSON for Wallet or RpcClient.
+    /// Pin this contract in the application. It grants no spending authority.
+    ServiceIncomeContract,
+    /// Inspect one selected service payment or its direct spend on a later Job.
+    ServiceIncome {
+        #[arg(long)]
+        claim: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        recipient: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        successor: Option<kaspa_consensus_core::Hash64>,
+    },
+    /// Read selected market capacity, accepted carrier rates and an optional Claim budget.
+    MarketCapacity {
+        #[arg(long)]
+        claim: Option<kaspa_consensus_core::Hash64>,
+    },
+    /// Export locally configured, read-only market rules for a wallet or browser.
+    OrderReadContract,
+    /// List local POSITION operations offline, or reconcile one without signing or sending.
+    PositionReceipt {
+        /// Reopen one retained packet and query its current status.
+        #[arg(long)]
+        operation: Option<kaspa_consensus_core::Hash64>,
+        /// Continue the offline list after the last returned operation.
+        #[arg(long, conflicts_with = "operation")]
+        after: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long, requires = "operation", conflicts_with = "forget_settlement")]
+        remember_settlement: bool,
+        #[arg(long, requires = "operation")]
+        forget_settlement: bool,
+    },
+    /// Compare one order with its protected prefix and optional previous observation.
+    OrderSettlement {
+        #[arg(long)]
+        order: kaspa_consensus_core::Hash64,
+        #[arg(long, requires = "previous_root")]
+        previous_block: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long, requires = "previous_block")]
+        previous_root: Option<kaspa_consensus_core::Hash64>,
     },
     /// Inspect one selected auction, optionally including a signed order id.
     AuctionStatus {
@@ -4322,6 +4502,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
+                | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
+                | MiningCmd::Tb1RoleIntentStatus { .. } | MiningCmd::ReviewTb1Enrollment { .. } | MiningCmd::ApproveTb1Enrollment { .. }
                 | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
                 | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
@@ -4335,10 +4517,13 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
-                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
+                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. }
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
+                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
+                    | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
+                    | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -4595,6 +4780,30 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_tb1_handover(ctx, pinned_block, successor_authority, &certificate, &funding, &output_packet).await
         }),
         #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1Enrollment { mandate, duty_policy }) => Box::pin(async move {
+            paid_submission::role_intent::enrollment(&mandate, &duty_policy, None)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ApproveTb1Enrollment { mandate, duty_policy, approved, role, seed, output }) => Box::pin(async move {
+            paid_submission::role_intent::enrollment(&mandate, &duty_policy, Some((approved, &role, &seed, &output)))
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ProveTb1RoleIntent { pinned_block, round, terms, bond, operator_seed, custody, output_request }) => Box::pin(async move {
+            paid_submission::role_intent::prove(ctx, pinned_block, round, &terms, &bond, &operator_seed, &custody, &output_request).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::Tb1RoleIntentStatus { pinned_block, round }) => Box::pin(async move {
+            paid_submission::role_intent::status(ctx, pinned_block, round).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1RoleIntent { request }) => Box::pin(async move {
+            paid_submission::role_intent::review(&request)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundTb1RoleIntent { pinned_block, request, approved, withdraw, owner_seed, journal, funding, output_packet }) => Box::pin(async move {
+            paid_submission::role_intent::fund(ctx, pinned_block, &request, approved, withdraw, &owner_seed, &journal, &funding, &output_packet).await
+        }),
+        #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1RoleFreeze { pinned_block, terms, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_role_freeze(ctx, pinned_block, terms.as_deref(), &funding, &output_packet).await
         }),
@@ -4712,8 +4921,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, expected_reward_peer, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, expected_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), service_recipient, &service_successor, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {
@@ -5235,7 +5444,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Evm(EvmCmd::Tx(EvmTxCmd::Wait { hash, timeout, poll })) => {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
-        #[cfg(all(unix, feature = "paid-devnet"))]
+        #[cfg(unix)]
         Command::Palw(PalwCmd::MarketPayout(cmd)) => Box::pin(async move { market_payout::run(ctx, cmd).await }),
         #[cfg(all(unix, feature = "paid-devnet"))]
         Command::Palw(PalwCmd::MarketLock(cmd)) => Box::pin(async move { market_lock::run(ctx, cmd).await }),
@@ -5259,6 +5468,16 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::ModelTier { class, json }) => {
             Box::pin(async move { palw_status::model_tier(ctx, class.as_deref(), json).await })
         }
+        Command::Palw(PalwCmd::Gc2Materials { cursor,json }) =>
+            Box::pin(async move { palw_status::gc2_materials(ctx, cursor.unwrap_or_default(), json).await }),
+        Command::Palw(PalwCmd::Gc2Sync { compare_archival, startup_dir, manifest_sha256, json }) =>
+            Box::pin(async move {
+                match (startup_dir, manifest_sha256, compare_archival) {
+                    (Some(root), Some(pin), None) => palw_status::gc2_startup(ctx, &root, &pin, json),
+                    (None, None, reference) => palw_status::gc2_sync(ctx, reference.as_deref(), json).await,
+                    _ => Err(CliError::generic("expected a pinned startup sample or live GC2 sync")),
+                }
+            }),
         Command::Palw(PalwCmd::Arming { json }) => Box::pin(async move { palw_status::arming(ctx, json).await }),
         Command::Palw(PalwCmd::NaturalTarget { pinned_block, snapshot, json }) =>
             Box::pin(async move { natural_target::status(ctx, pinned_block, snapshot, json).await }),
@@ -5266,6 +5485,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await }),
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
+        Command::Palw(PalwCmd::ReviewJobStatus { pinned_block, offer, json }) =>
+            Box::pin(async move { minimal_review_job::status(ctx, pinned_block, &offer, json).await }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
@@ -5573,6 +5794,20 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PositionTransferFrom { key, model, owner, recipient, atoms, nonce, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionAccount { model, owner, bond }) =>
+            Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
+        Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
+            Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
+        Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
+        Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
+            Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),
+        Command::Palw(PalwCmd::MarketCapacity { claim }) => Box::pin(palw_position::market_capacity(ctx, claim)),
+        Command::Palw(PalwCmd::PositionReceipt { operation, after, remember_settlement, forget_settlement }) =>
+            Box::pin(palw_position::position_receipt(ctx, operation, after, remember_settlement, forget_settlement)),
+        Command::Palw(PalwCmd::OrderReadContract) => Box::pin(palw_position::order_read_contract(ctx)),
+        Command::Palw(PalwCmd::OrderSettlement { order, previous_block, previous_root }) => {
+            Box::pin(palw_position::order_settlement(ctx, order, previous_block.zip(previous_root)))
         }
         Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
             Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))
@@ -6127,6 +6362,30 @@ mod cli_surface_tests {
             Cli::try_parse_from(["misaka", "bond", "status", "--bond", &outpoint, "--class-id", &class]).is_ok(),
             "an explicit diagnostic class remains accepted"
         );
+    }
+
+    #[test]
+    fn position_account_is_a_keyless_read_with_local_rules() {
+        let model = kaspa_consensus_core::Hash64::from_u64_word(1);
+        let owner = kaspa_consensus_core::Hash64::from_u64_word(2);
+        let (m, o) = (model.to_string(), owner.to_string());
+        let args = ["misaka", "palw", "position-account", "--model", &m, "--owner", &o];
+        let parsed = Cli::try_parse_from(args).expect("keyless POSITION account");
+        assert!(matches!(parsed.command, Command::Palw(PalwCmd::PositionAccount { model: a, owner: b, bond: None })
+            if a == model && b == owner));
+        for extra in [["--key-file", "secret"], ["--daa", "0"], ["--claim", &m]] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+    }
+
+    #[test]
+    fn service_income_contract_export_is_keyless_and_accepts_no_remote_rules() {
+        let args = ["misaka", "palw", "service-income-contract"];
+        let parsed = Cli::try_parse_from(args).expect("local contract export");
+        assert!(matches!(parsed.command, Command::Palw(PalwCmd::ServiceIncomeContract)));
+        for extra in [["--contract", "remote.json"], ["--key-file", "secret"], ["--claim", "00"]] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
     }
 
     #[test]

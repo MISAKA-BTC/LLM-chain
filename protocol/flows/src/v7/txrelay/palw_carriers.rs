@@ -77,6 +77,7 @@ mod tests {
         let wrap = |e: TxRuleError| MiningManagerError::MempoolError(RuleError::RejectTxRule(e));
         assert!(palw_relay_refusal_is_misbehaviour_v1(&wrap(TxRuleError::PalwH1CarrierInvalid("junk proof".into()))));
         assert!(!palw_relay_refusal_is_misbehaviour_v1(&wrap(TxRuleError::PalwH1CarrierRefused("span ahead".into()))));
+        assert!(!palw_relay_refusal_is_misbehaviour_v1(&wrap(TxRuleError::PalwRoleCarrierRefused)));
         assert!(!palw_relay_refusal_is_misbehaviour_v1(&wrap(TxRuleError::PalwH1CarrierThrottled("busy".into()))));
         let local: RuleError = TxRuleError::LocalNativeCapacityUnavailable(
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<u8>("own collateral reader", "busy"),

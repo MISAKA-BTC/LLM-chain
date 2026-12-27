@@ -4,6 +4,7 @@ A worker can be ready after its generation. Never infer later authority from
 a submitted carrier or treat a permit, pool entry, or inclusion as acceptance.
 """
 from copy import deepcopy
+from pathlib import Path
 import time
 
 from testnet12_tb1_trial_paid import PAID, CLOSE, PaidCuts, cut_at, packet_rows
@@ -33,13 +34,19 @@ class _SelectedCuts:
         self.pending, self.settled, self.failed = {}, set(), False
         self.last_generation = 0
         self.first_final_receipt = None
+        self.source = None
+        self.source_probes = {}
+        self.awards = {}
+        self.award_blocks = set()
         require('transaction' not in vars(fleet) and not hasattr(fleet,'refresh_paid'),
                 'fleet already has a paid dispatcher')
         fleet.transaction, fleet.pool_transaction = self.transaction, self.pool_transaction
 
     @property
     def complete(self):
-        return not self.failed and not self.pending and all(c.complete for c in self.cuts.values())
+        return (not self.failed and not self.pending and self.source is None
+                and all(c.complete for c in self.cuts.values())
+                and (getattr(self.f,'source_turns',False) is not True or self.awards.keys()==self.jobs.keys()))
 
     def guard(self):
         require(not self.failed and time.monotonic() < self.end, 'paid session exhausted or sealed')
@@ -159,7 +166,33 @@ class _SelectedCuts:
             require(not (exact and role_edge), 'competing selected paid and ROLE closes')
         booking = getattr(self.f, 'edge_expected', None)
         reserved = exact or role_edge or (booking and booking['parent'] == before['sink'])
-        window = None if reserved else self.worker_window(options, before, rounds)
+        if self.source is not None:
+            require(not reserved and not self.pending and self.source.tip == before, 'source conflicts with a reserved edge')
+            exact = (self.source.generation,'Award')
+            options = [exact]
+        elif (getattr(self.f,'source_turns',False) is True and not reserved and not options
+              and not self.pending and before['transactions']==1):
+            from testnet12_tb1_trial_source import SourceStep
+            waiting = {n:job for n,job in self.jobs.items() if 'Final' in self.cuts[n].done
+                       and 'Award' not in self.cuts[n].attempted and job.award
+                       and before['virtual'] < job.reg['quote']['deadline']
+                       # A third publication may already have consumed the final slot.
+                       and (job.session.supervisor.count < 3 or
+                            (Path(job.award['directory'])/(before['sink']+'.json')).is_file())}
+            if waiting and self.f.pending(before) is None:
+                step = SourceStep(directory,path,self.f,before,waiting)
+                # Give each new Final a full publication poll. Probe again
+                # after 30s of real time, without stopping intervening cuts.
+                now = time.monotonic()
+                initial = any(now>=self.source_probes.get(n,0) for n in waiting)
+                if initial:
+                    for n in waiting:
+                        self.source_probes[n]=now+30
+                child = step.run(lambda: (guard(),self.guard()),self.end,initial=initial)
+                if child is not None:
+                    self.source = step
+                    return child,None
+        window = None if reserved or self.source is not None else self.worker_window(options, before, rounds)
 
         def check():
             guard()
@@ -178,7 +211,8 @@ class _SelectedCuts:
                     continue
                 if stage is None:
                     continue
-                rows, ref = packet_rows(stage,purpose,before,self.f.after['genesis'],c.exec_close,c.job_ref)
+                rows, ref = packet_rows(stage,purpose,before,self.f.after['genesis'],c.exec_close,c.job_ref,
+                                         producer=self.f.ids[0] if purpose=='Award' else None)
                 if purpose == 'Original':
                     require(all(x.job_ref is None or (ref[:64] != x.job_ref[:64] and ref[64:96] != x.job_ref[64:96]
                                 and ref[-64:] != x.job_ref[-64:]) for x in self.cuts.values()),
@@ -248,7 +282,7 @@ class _SelectedCuts:
                         if not exact or exact in chosen:
                             refresh()
                             if exact:
-                                request['transactionId'] = next(k for k,r in chosen[exact].items() if r['tag']==CLOSE[exact[1]])
+                                request['transactionId'] = next(k for k,r in chosen[exact].items() if r['tag']==('MOE3PAY1' if exact[1]=='Award' else CLOSE[exact[1]]))
                             require(request['transactionId'] in selected and self.f.fleet(synced=True)==point,
                                     'anchor not selected or parent moved')
                             return request
@@ -256,7 +290,8 @@ class _SelectedCuts:
                     raise TimeoutError('missing required worker or complete native template on exact paid edge')
                 time.sleep(.05)
 
-        child, req = advance_pass(self.f,directory,path,before,proposal=checked,tick=tick,guard=check)
+        child, req = advance_pass(self.f,directory,path,before,proposal=checked,tick=tick,guard=check,
+                                  **({'source':self.source} if self.source is not None else {}))
         if self.expected_clock is not None:
             require(req and child['parent'] == before['sink']
                     and (child['blue'], child['daa']) == self.expected_clock, 'different selected paid edge')
@@ -274,8 +309,13 @@ class _SelectedCuts:
                 for key,members in chosen.items():
                     n,purpose = key
                     c = self.cuts[n]
+                    if purpose=='Award':
+                        require(self.source is not None and self.source.generation==n, 'unbound award')
+                        c.funded = self.source
+                        self.source = None
                     c.attempted.add(purpose)
-                    c.edges[child['sink']] = purpose,members,deepcopy(child),candidates[key][2]
+                    edges = c.award_edges if purpose=='Award' else c.edges
+                    edges[child['sink']] = purpose,members,deepcopy(child),candidates[key][2]
         else:
             require(not exact, 'empty mandatory paid edge')
         return child,req
@@ -290,7 +330,7 @@ class _SelectedCuts:
 
     def _accepted(self, block, child, result):
         sink = block['sink']
-        require(sink == result['includedBlock'] == child['parent'] and sink not in self.settled,
+        require(sink == result['includedBlock'] == child['parent'] and sink not in self.settled and sink not in self.award_blocks,
                 'different or repeated direct receipt')
         if sink not in self.pending:
             require(self.archive.keys().isdisjoint(result['included']), 'untracked paid receipt')
@@ -305,7 +345,8 @@ class _SelectedCuts:
         isolated = {}
         for key in keys:
             n,purpose = key
-            members = self.cuts[n].edges[sink][1]
+            edges = self.cuts[n].award_edges if purpose=='Award' else self.cuts[n].edges
+            members = edges[sink][1]
             ids = [k for k in result['included'] if k in members]
             require(set(ids)==members.keys() and all(rows[k]['state']=='Accepted'
                     and rows[k]['signedHash']==members[k]['signedHash']==rows[k]['receipt']['signedHash']
@@ -315,11 +356,15 @@ class _SelectedCuts:
                     and rows[k]['receipt']['acceptingDaa']==child['daa'] for k in ids), 'unconfirmed paid group')
             isolated[key] = dict(result,included=ids,notIncluded=[],transactions=[rows[k] for k in ids])
         # An ambiguous external reconciliation is terminal. Never retry a partial commit.
-        self.settled.add(sink)
+        target = self.award_blocks if any(purpose=='Award' for _,purpose in isolated) else self.settled
+        target.add(sink)
         for (n,purpose),receipt in isolated.items():
             require(self.jobs[n].reconcile(deepcopy(block),deepcopy(child),deepcopy(receipt)) is True,
                     'unreconciled paid accounting')
             self.cuts[n].accepted(receipt,child)
+            if purpose=='Award':
+                require(n not in self.awards, 'repeated award')
+                self.awards[n]=self.cuts[n].funded.reconcile(block,child,receipt)
         del self.pending[sink]
         # A reconciled receipt is historical evidence only. Keep running the
         # other workers and preserve all obligations and reorg checks.

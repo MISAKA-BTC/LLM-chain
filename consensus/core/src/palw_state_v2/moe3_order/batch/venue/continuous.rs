@@ -19,7 +19,9 @@ fn resting_history(r: &Route, key: Hash64, row: Pending) -> ResultV<(Resting, Hi
     }
     Ok((Resting { order, deadline: row.2.0, priority, left: row.1.1, gross }, h))
 }
-pub(super) fn release(
+/// Cancel/expiry callers have already released the aggregate reservation
+/// index. Keep per-order history and refund identifiers independent.
+pub(super) fn finish_release(
     b: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
     p: Profile,
@@ -33,20 +35,19 @@ pub(super) fn release(
     h.1.3 = h.1.3.checked_add(held.sompi).ok_or_else(bad)?;
     h.1.4 = held.atoms;
     h.2.3 = end;
-    drop_reservation(b, p, key, row)?;
+    b.write_kernel_row(TABLE, index(OPEN, key), None)?;
     b.write_kernel_row(TABLE, index(RANK, key), None)?;
     b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))?;
     refund(b, ctx, key, row.0.1, held.sompi)?;
     credit(b, row.0.0, row.0.1, held.atoms)
 }
-fn store(b: &mut TransitionBuilder<'_>, p: Profile, key: Hash64, mut row: Pending, item: Resting, h: History) -> ResultV<()> {
+fn store(b: &mut TransitionBuilder<'_>, key: Hash64, mut row: Pending, item: Resting, h: History) -> ResultV<()> {
     if item.left != 0 {
         row.1.1 = item.left;
-        let delta = reservations::plan(&b.state, p, row, true)?.ok_or_else(bad)?;
-        reservations::apply(b, delta)?;
         b.write_kernel_row_encoded_v1(TABLE, &index(OPEN, key), Some(&row))?;
         b.write_kernel_row_encoded_v1(TABLE, &index(RANK, key), Some(&(item.priority, item.order.lots, item.gross)))?;
     } else {
+        b.write_kernel_row(TABLE, index(OPEN, key), None)?;
         b.write_kernel_row(TABLE, index(RANK, key), None)?;
     }
     b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))
@@ -120,7 +121,9 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
         if (row.0.0, row.0.1, row.0.2) != (model, payer, CONTINUOUS) {
             return Ok(false);
         }
-        release(b, ctx, p, target, row, 2)?;
+        let patch = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
+        reservations::apply(b, patch)?;
+        finish_release(b, ctx, p, target, row, 2)?;
         books.remove(&model);
         b.write_kernel_row_encoded_v1(TABLE, &index(CANCEL, target), Some(&(ctx.block, key)))?;
         return Ok(true);
@@ -197,6 +200,16 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     if r.aux.contains_key(&(TABLE, index(CLOSE, digest))) {
         return Err(bad());
     }
+    let holds = reservations::plan_execution(
+        &b.state,
+        p,
+        changes.iter().map(|(_, old, updated, _)| (*old, updated.left)),
+        out.residual.map(|item| {
+            let mut residual = row;
+            residual.1.1 = item.left;
+            residual
+        }),
+    )?;
     if leg > 0 {
         let Some(line) = b.state.model_line_or_founding(&model) else { return Ok(false) };
         match b.distribute_model_leg(ctx, &model, &digest, b"moe3-clob", &line, leg) {
@@ -208,12 +221,12 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     if let Some(rest) = remaining {
         write_atoms(b, wallet_position(model, payer), rest)?;
     }
+    reservations::apply(b, holds)?;
     for (maker, old, updated, prior) in changes {
-        drop_reservation(b, p, maker, old)?;
-        store(b, p, maker, old, updated, prior)?;
+        store(b, maker, old, updated, prior)?;
     }
     if let Some(item) = out.residual {
-        store(b, p, key, row, item, h)?;
+        store(b, key, row, item, h)?;
     } else {
         b.write_kernel_row_encoded_v1(TABLE, &index(HISTORY, key), Some(&h))?;
     }

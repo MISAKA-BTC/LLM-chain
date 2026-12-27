@@ -4,17 +4,22 @@ use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,ReplayVerdictV1}};
-use std::{io::{self,Read,Write},path::{Path,PathBuf}};
+use std::{io,path::{Path,PathBuf}};
+use super::super::minimal_wire::{self, Kind};
+use super::ingress::minimal::{Limits, Material};
+use kaspa_consensus_core::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_requests_v1};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Disposition{Waiting,Ready,Complete,Obsolete}
-pub(super) const TAG:&[u8;4]=b"MNR3";
-pub(super) const MINER_TAG:&[u8;4]=b"MNM3";
+pub(super) const TAG:&[u8;4]=minimal_wire::REVIEW;
+pub(super) const MINER_TAG:&[u8;4]=minimal_wire::MINER;
 use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettingsV2 as Settings;
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
 pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:Option<usize>,credit_cursor:Option<usize>,
     params: Box<Params>,
+    pub(super) receipts: super::response::Replies<()>,
+    row_memory: Vec<NativeDemandLeaseV1>,
     // Parallel to the bounded journal. Never persisted or used for admission.
     observations: std::collections::BTreeMap<Hash64, Observation>,
 }
@@ -144,18 +149,18 @@ impl Worker{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
         let cfg:Settings=serde_json::from_slice(&raw)?;
         if cfg.version!=2||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
-            ||cfg.maximum_packets==0||cfg.maximum_packets>4096||cfg.maximum_bytes<review::MAX_APPROVAL_BYTES as u64||cfg.maximum_bytes>64<<20 {
+            ||cfg.maximum_packets==0||cfg.maximum_packets>4096||cfg.maximum_bytes<review::MAX_APPROVAL_BYTES as u64||cfg.maximum_bytes > minimal_wire::STORAGE_LIMIT as u64 {
             return Err(invalid("minimal collector needs an adopted profile and finite storage limits"));
         }
         // The payer must name this exact new purpose/configuration ID in its signed fee plan.
         cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
-        let mut me=Self{root:root.into(),id,settings:cfg,params:Box::new(params.clone()),max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
+        let mut me=Self{root:root.into(),id,settings:cfg,params:Box::new(params.clone()),max_facts,receipts:Default::default(),row_memory:Vec::new(),rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
         for kind in ["approval","credit"]{
             let mut missing=false;
             for i in 0..me.settings.maximum_packets{
-                let limit=if kind=="approval"{me.max_facts as usize+review::MAX_APPROVAL_BYTES+12}else{16<<20};
+                let limit=if kind=="approval"{Kind::Miner.limit(me.max_facts)}else{16<<20};
                 let name=format!("minimal-collected-{id}-{kind}-{i}");
                 match bounded_packet(&root.join(name),limit)?{
                     Some(raw)=>{
@@ -164,6 +169,9 @@ impl Worker{
                         if kind=="approval"{
                             let(action,_)=me.identity(&raw)?;
                             if me.rows.iter().any(|p|p.action==action){return Err(invalid("duplicate minimal statement journal"));}
+                            if let Some(memory) = reserve_native_requests_v1(raw.len() as u64).map_err(|_| io::ErrorKind::WouldBlock)? {
+                                me.row_memory.push(memory);
+                            }
                             me.rows.push(Pending{action,payload:raw});
                         }else{
                             if me.credits.contains(&raw){return Err(invalid("duplicate minimal credit journal"));}
@@ -188,7 +196,7 @@ impl Worker{
     }
     fn miner_disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
         let body=review::miner::MinimalMinerAdmissionV1::decode(payload,self.max_facts)?;
-        let row=body.unverified_statement()?;let mut result=None;
+        let row=body.unverified_statement()?;let mut result=None;let mut preview=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
             if let Some(old)=state.minimal_review_miner_statement(row.claim)?{
                 result=Some(if old==body.signed_statement{Disposition::Complete}else{Disposition::Obsolete});return Ok(());
@@ -203,10 +211,16 @@ impl Worker{
             row.check_node_work(&checked)?;
             // Preserve valid signed bytes while full. Defer new owner funding
             // only, so pending approvals can release their own native slots.
-            result=Some(if funding && !state.minimal_review_funding_room(&checked,&body)? {
-                Disposition::Waiting
-            }else{Disposition::Ready});Ok(())
+            if funding {preview=Some(checked);}
+            result=Some(Disposition::Ready);Ok(())
         })?;
+        // Read the candidate after releasing the schedule history guard.
+        // Signed retries and already accepted statements never seek funding.
+        if let Some(checked)=preview {
+            if !native.palw_minimal_review_funding_room_v1(tip,&checked,&body)? {
+                result=Some(Disposition::Waiting);
+            }
+        }
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
     }
     pub(super) fn disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
@@ -251,27 +265,46 @@ impl Worker{
             Ok(()) => result.ok_or(io::ErrorKind::WouldBlock.into()),
         }
     }
-    pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut (impl Read+Write))->io::Result<()>{
-        let mut n=[0;4];stream.read_exact(&mut n)?;let n=u32::from_le_bytes(n)as usize;
-        let maximum=if header==MINER_TAG{self.max_facts as usize+review::MAX_APPROVAL_BYTES+12}else{review::MAX_APPROVAL_BYTES};
-        if n==0||n>maximum{return Err(invalid("oversized minimal statement transport"));}
-        let mut payload=vec![0;n];
-        timing::timed("minimal_material_read_us", || stream.read_exact(&mut payload))?;
-        timing::sample("minimal_material_bytes", n as u128);
-        if (header==MINER_TAG)!=payload.starts_with(review::miner::MINER_ADMISSION_TAG){return Err(invalid("minimal transport signing purpose differs"));}
-        if self.disposition(native,tip,epoch,&payload,false)?!=Disposition::Ready{return Ok(());}
-        let(action,_)=self.identity(&payload)?;
-        if let Some(old)=self.rows.iter().find(|p|p.action==action){
-            return if old.payload==payload{stream.write_all(&[super::super::gateway_delivery::RETAINED])}else{Err(invalid("minimal approval action changed original bytes"))};
+    pub(super) fn limits(&self) -> Limits {
+        Limits::new(self.max_facts, self.settings.maximum_bytes)
+    }
+
+    pub(super) fn receive(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        header: &[u8; 4], stream: super::TimedStream, body: Material,
+    ) -> io::Result<()> {
+        // The listener supplied the complete body, with its native memory
+        // lease. Only this owner can authenticate or persist it.
+        let payload = body.payload()?;
+        Kind::from_tag(header)?.check(payload, self.max_facts)?;
+        timing::sample("minimal_material_bytes", payload.len() as u128);
+        if self.disposition(native, tip, epoch, payload, false)? != Disposition::Ready {
+            return Ok(());
         }
-        if self.rows.len()>=self.settings.maximum_packets as usize{return Err(invalid("minimal collector packet authority exhausted"));}
-        let new_bytes=self.bytes.checked_add(n as u64).filter(|n|*n<=self.settings.maximum_bytes).ok_or_else(||invalid("minimal collector bytes exhausted"))?;
-        retain_once(&self.root,&format!("minimal-collected-{}-approval-{}",self.id,self.rows.len()),&payload)?;
-        if timing::enabled() {
-            self.observations.insert(action, Observation::queued(epoch));
+        let (action, _) = self.identity(payload)?;
+        if let Some(old) = self.rows.iter().find(|p| p.action == action) {
+            if old.payload.as_slice() != payload {
+                return Err(invalid("minimal approval action changed original bytes"));
+            }
+        } else {
+            if self.rows.len() >= self.settings.maximum_packets as usize {
+                return Err(invalid("minimal collector packet authority exhausted"));
+            }
+            let new_bytes = self.bytes.checked_add(payload.len() as u64)
+                .filter(|n| *n <= self.settings.maximum_bytes)
+                .ok_or_else(|| invalid("minimal collector bytes exhausted"))?;
+            handover_votes::current(native, tip, epoch)?;
+            retain_once(&self.root, &format!("minimal-collected-{}-approval-{}", self.id, self.rows.len()), payload)?;
+            // Commit in-memory accounting even when the view changes during
+            // fsync. A retry must reopen the same action and pay only once.
+            self.bytes = new_bytes;
+            let (payload, memory) = body.into_journal();
+            if let Some(memory) = memory { self.row_memory.push(memory); }
+            self.rows.push(Pending { action, payload });
+            if timing::enabled() { self.observations.insert(action, Observation::queued(epoch)); }
         }
-        self.rows.push(Pending{action,payload});self.bytes=new_bytes;
-        stream.write_all(&[super::super::gateway_delivery::RETAINED])
+        self.receipts.dispatch(native, stream, [&[super::super::gateway_delivery::RETAINED]], None,
+            move |api| handover_votes::current(api, tip, epoch))
     }
     fn next_index(&self,lane:Lane,cursor:Option<usize>,native:&dyn ConsensusApi,tip:Hash64)->io::Result<usize>{
         let next=match cursor {

@@ -6,13 +6,24 @@ use kaspa_consensus_core::{palw_native_resource_v1::reserve_native_pending_reque
         FreezeConsentStatement,FreezeConsentVote,FREEZE_VOTE_BYTES,FREEZE_CONSENT_BYTES}}},
         release_batch_carrier as releases, vss_public::gc2::{Gc2VssHistory,Gc2VssStage}}};
 use std::io::{Error,ErrorKind};
+#[derive(Clone, Copy)]
+pub(super) struct Gossip {
+    view: View,
+    slot: Hash64,
+    round: Hash64,
+    ordinal: usize,
+    seat: usize,
+    kind: u8,
+    packet: Hash64,
+}
+
 pub(super) const TAG: &[u8;4]=b"TGC5";
 const PUBLIC:u8=0;
 const READY:u8=1;
 const VOTE:u8=2;
 const SHARE:u8=3;
 const MAX_SHARE:usize=16+releases::MAX_SUCCESSOR_PACKET_BYTES;
-const MAX_FRAME:usize=65536;
+pub(super) const MAX_FRAME:usize=65536;
 fn invalid(s:&'static str)->Error {Error::new(ErrorKind::InvalidData,s)}
 fn file(slot:Hash64,token:&str)->String {
     let direct=format!("gc2-{slot}-{token}");
@@ -100,8 +111,18 @@ fn signed_name(history:&mut Gc2VssHistory,daa:u64,blue:u64,sender:usize,kind:u8,
 impl Worker {
     pub(super) fn poll_gossip(&mut self,native:&dyn ConsensusApi,view:View,root:&Path,settings:&Settings)->io::Result<()>{
         if self.grants.is_empty() || !matches!(settings,Settings::Follow(_)){return Ok(());}
-        let n=self.gossip_cursor; self.gossip_cursor=self.gossip_cursor.wrapping_add(1);
-        let grant=&self.grants[n%self.grants.len()];let slot=grant.round.slot;
+        let pending = self.sessions.gossip.next(&mut self.public_dials)?;
+        let (grant, sequence) = if let Some(dial) = &pending {
+            if !same_history(native, dial.key.view, view)? { return Ok(()); }
+            let Some(grant) = self.grants.iter().find(|g| g.round.slot == dial.key.slot) else { return Ok(()) };
+            if grant.round.round_ref()? != dial.key.round { return Ok(()); }
+            (grant, dial.key.ordinal)
+        } else {
+            let n = self.gossip_cursor;
+            self.gossip_cursor = self.gossip_cursor.wrapping_add(1);
+            (&self.grants[n % self.grants.len()], n / self.grants.len())
+        };
+        let slot = grant.round.slot;
         let Some(h)=native.palw_gc2_public_vss_v1(view.0,slot)? else{return Ok(())};
         let profile=self.profile.ok_or_else(||invalid("GC2 original profile disappeared"))?.id();
         if h.parent()!=view.0 || h.round_ref()!=grant.round.round_ref()?.as_bytes(){return Err(invalid("GC2 gossip scope differs from native history"));}
@@ -155,16 +176,23 @@ impl Worker {
             }
         }
         if packets.is_empty(){return Ok(());}
-        let ordinal=(n/self.grants.len())%(3*packets.len());
+        let ordinal=sequence%(3*packets.len());
         let peer=(0..4).filter(|p|*p!=seat).nth(ordinal%3).ok_or_else(||invalid("invalid GC2 peer seat"))?;
         let (kind,name)=&packets[ordinal/3];
         let Some(packet)=read(root,slot,name,MAX_FRAME)? else{return Ok(())};
         handover_votes::current(native,view.0,view.1)?;
-        let mut stream=TimedStream::new(TcpStream::connect_timeout(&peers[peer],TIMEOUT)?,TIMEOUT)?;
-        stream.write_all(TAG)?;stream.write_all(profile.as_byte_slice())?;stream.write_all(slot.as_byte_slice())?;
-        stream.write_all(grant.round.round_ref()?.as_byte_slice())?;stream.write_all(&[seat as u8,peer as u8,*kind])?;
-        stream.write_all(&(packet.len() as u32).to_le_bytes())?;stream.write_all(&packet)?;
-        handover_votes::current(native,view.0,view.1)
+        let round = grant.round.round_ref()?;
+        let binding = wire_id(&packet);
+        let Some(dial) = pending else {
+            if self.public_dials.busy(peer) || self.sessions.gossip.busy(peer) { return Ok(()); }
+            let key = Gossip { view, slot, round, ordinal, seat, kind: *kind, packet: binding };
+            return self.public_dials.start(key, peer, peers[peer], TIMEOUT, self.wake.clone());
+        };
+        if dial.peer != peer || dial.address != peers[peer] || dial.key.seat != seat
+            || dial.key.kind != *kind || dial.key.packet != binding { return Ok(()); }
+        self.sessions.gossip.send(dial, &[TAG, profile.as_byte_slice(), slot.as_byte_slice(),
+            round.as_byte_slice(), &[seat as u8, peer as u8, *kind], &(packet.len() as u32).to_le_bytes(), &packet],
+            || handover_votes::current(native, view.0, view.1))
     }
 
     pub(super) fn receive_public(&self,native:&dyn ConsensusApi,view:View,root:&Path,settings:&Settings,stream:&mut TimedStream)->io::Result<()>{

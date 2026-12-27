@@ -133,6 +133,8 @@ mod tests {
             prior_params: fence.prior_params,
             prior_schedule: fence.prior_schedule,
             activation_daa: fence.activation_daa,
+            candidate_intent: false,
+            bounded_role_controls: false,
             edge_commitments: None,
             follow_plan: None,
             receipt_calendar: false,

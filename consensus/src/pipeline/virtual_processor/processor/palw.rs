@@ -102,7 +102,7 @@ impl VirtualStateProcessor {
         let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
             kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
                         tx, self.genesis.hash, view,
-                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_daa_score >= p.activation_daa),
+                        self.native_redemption_params_v33.palw_market_book_at(virtual_daa_score),
                     );
         self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
     }
@@ -530,7 +530,7 @@ impl VirtualStateProcessor {
                 let funded_buy = spendable && self.palw_current_protocol_active_at(virtual_state.daa_score)
                     && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
                         tx, self.genesis.hash, &virtual_read.utxo_set,
-                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
+                        self.native_redemption_params_v33.palw_market_book_at(virtual_state.daa_score),
                     );
                 (spendable, funded_buy)
             })
@@ -586,6 +586,7 @@ impl VirtualStateProcessor {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
+                || kaspa_consensus_core::palw_tb1::common_role::funded::active(&self.native_redemption_params_v33, now_daa)
                 || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
@@ -2521,49 +2522,42 @@ impl VirtualStateProcessor {
         after: Option<(u64, kaspa_consensus_core::Hash64)>,
         limit: usize,
     ) -> Result<kaspa_consensus_core::palw_prefix_history_v1::PalwStagedCacheGcPageV1, String> {
-        let pruning_block = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
-        let irreversible_daa = self.headers_store.get_daa_score(pruning_block).map_err(|e| e.to_string())?;
-        let (leases, next) = self
-            .palw_state_v2_store
-            .read()
-            .staged_cache_gc_candidates_v1(irreversible_daa, after, limit)
-            .map_err(|e| e.to_string())?;
-        Ok(kaspa_consensus_core::palw_prefix_history_v1::PalwStagedCacheGcPageV1 { pruning_block, irreversible_daa, leases, next })
+        self.with_verified_cache_gc_v1(|palw, pruning_block, irreversible_daa| {
+            let (leases, next) = palw.staged_cache_gc_candidates_v1(irreversible_daa, after, limit)?;
+            Ok(kaspa_consensus_core::palw_prefix_history_v1::PalwStagedCacheGcPageV1 {
+                pruning_block,
+                irreversible_daa,
+                leases,
+                next,
+            })
+        })
     }
     pub fn palw_staged_cache_gc_ack_v1_impl(
         &self,
         lease: kaspa_consensus_core::palw_prefix_history_v1::PalwStagedCacheLeaseV1,
     ) -> Result<bool, String> {
-        let pruning_block = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
-        let irreversible_daa = self.headers_store.get_daa_score(pruning_block).map_err(|e| e.to_string())?;
-        self.palw_state_v2_store.write().acknowledge_staged_cache_gc_v1(lease, irreversible_daa).map_err(|e| e.to_string())
+        self.with_verified_cache_gc_v1(|palw, _, daa| palw.acknowledge_staged_cache_gc_v1(lease, daa))
     }
     pub fn palw_shared_claim_cache_gc_page_v1_impl(
         &self,
         after: Option<(u64, kaspa_consensus_core::Hash64)>,
         limit: usize,
     ) -> Result<kaspa_consensus_core::palw_prefix_history_v1::PalwSharedClaimCacheGcPageV1, String> {
-        let pruning_block = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
-        let irreversible_daa = self.headers_store.get_daa_score(pruning_block).map_err(|e| e.to_string())?;
-        let (leases, next) = self
-            .palw_state_v2_store
-            .read()
-            .shared_claim_cache_gc_candidates_v1(irreversible_daa, after, limit)
-            .map_err(|e| e.to_string())?;
-        Ok(kaspa_consensus_core::palw_prefix_history_v1::PalwSharedClaimCacheGcPageV1 {
-            pruning_block,
-            irreversible_daa,
-            leases,
-            next,
+        self.with_verified_cache_gc_v1(|palw, pruning_block, irreversible_daa| {
+            let (leases, next) = palw.shared_claim_cache_gc_candidates_v1(irreversible_daa, after, limit)?;
+            Ok(kaspa_consensus_core::palw_prefix_history_v1::PalwSharedClaimCacheGcPageV1 {
+                pruning_block,
+                irreversible_daa,
+                leases,
+                next,
+            })
         })
     }
     pub fn palw_shared_claim_cache_gc_ack_v1_impl(
         &self,
         lease: kaspa_consensus_core::palw_prefix_history_v1::PalwSharedClaimCacheLeaseV1,
     ) -> Result<bool, String> {
-        let pruning_block = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
-        let irreversible_daa = self.headers_store.get_daa_score(pruning_block).map_err(|e| e.to_string())?;
-        self.palw_state_v2_store.write().acknowledge_shared_claim_cache_gc_v1(lease, irreversible_daa).map_err(|e| e.to_string())
+        self.with_verified_cache_gc_v1(|palw, _, daa| palw.acknowledge_shared_claim_cache_gc_v1(lease, daa))
     }
     fn palw_prefix_history_record_at_v1(
         &self,
@@ -6179,16 +6173,9 @@ impl VirtualStateProcessor {
     /// and this function did not change for it: a moved leg is minted byte-identically on the build
     /// and the validate path because both render the one committed queue (T58's build == validate).
     ///
-    /// **The queue lemma** (phase2-plan F2, ADR-0152 V-7, T58): past `palw_rcore_plus` step 3d is the
-    /// ONLY writer of a key below the market's `0xFF` (the market and the refunds key under it; a
-    /// Final writes a row); it creates at most [`palw_vesting_v1::PALW_V2_VESTING_LEGS_PER_BLOCK`]
-    /// (= this width) new keys per block (the planner's one exception, a row wider than that, needs a
-    /// panel of more than seven seats); and step 1b of the next block drains this very prefix. So the
-    /// non-market part of every committed queue is at most this width, every non-market row is in the
-    /// prefix rendered here, and **every leg is minted exactly one block after its move**.
-    /// Carry-over lives in the vesting table, never in the queue; the `0x00` A-KEY prefix is what
-    /// keeps a producer leg whose raw `claim_id` begins `0xFF` out of the market's tail (T47). Debug
-    /// builds assert the lemma here, at the one site whose correctness rests on it.
+    /// The historical vesting planner limits its own new legs to one drain. MOE3
+    /// maturity and paired fills also credit service payees, so the combined
+    /// non-market queue can span several blocks. Only the selected prefix is paid.
     ///
     /// **Rules for any later change** (phase2-plan §2.7, F6): never render anything from `vesting`
     /// directly — a row is not money until 3d has moved it into this queue (V-6); and never mutate a
@@ -6198,30 +6185,25 @@ impl VirtualStateProcessor {
     /// does.
     ///
     /// [`PALW_V2_MAX_PAYOUTS_PER_BLOCK`]: kaspa_consensus_core::palw_state_v2::PALW_V2_MAX_PAYOUTS_PER_BLOCK
-    /// [`palw_vesting_v1::PALW_V2_VESTING_LEGS_PER_BLOCK`]: kaspa_consensus_core::palw_vesting_v1::PALW_V2_VESTING_LEGS_PER_BLOCK
     pub(super) fn palw_v2_payout_outputs(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     ) -> Result<crate::processes::coinbase::PalwPayoutOutputsV2, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
         use kaspa_consensus_core::palw_state_v2::PALW_V2_MAX_PAYOUTS_PER_BLOCK;
-        // The queue lemma, where it holds: past `palw_rcore_plus` at the block that committed
-        // `state`. Every testnet-12 panel has five seats, so a row costs at most six keys and the
-        // planner's full-width head belt (a row wider than the budget) never fires; a preset that
-        // armed R-core+ with a panel of more than seven seats would trip this, and should — its rows
-        // would then wait in the queue, which is M-10's delay, not a mint of the wrong amount.
-        debug_assert!(
-            !state.last_point().is_some_and(|point| self.palw_rcore_plus_at(point.daa_score))
-                || kaspa_consensus_core::palw_vesting_v1::palw_vesting_non_market_rows_waiting_v1(state)
-                    <= PALW_V2_MAX_PAYOUTS_PER_BLOCK,
-            "the queue lemma (ADR-0152 V-7, T58): past palw_rcore_plus the non-market part of a committed queue fits one drain"
-        );
         // The SAME prefix the transition drains — see `PALW_V2_MAX_PAYOUTS_PER_BLOCK`. Both sides
         // read the selected parent's queue in `BTreeMap` key order, so "the first N" names one set
         // on every node. Paying more than the transition clears would pay a claim twice; clearing
         // more than the coinbase pays would destroy the reward the escrow exists to deliver. The
         // `take` IS the width bound: `PALW_V2_COINBASE_EXTRA_OUTPUTS` is defined from the same
         // constant, so the coinbase's output budget cannot drift from what is rendered here.
-        crate::processes::coinbase::palw_pending_payout_outputs_v2(state)
+        let outputs = crate::processes::coinbase::palw_pending_payout_outputs_v2(state)?;
+        debug_assert!(
+            outputs.iter().map(|output| output.value).eq(
+                state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(_, row)| row.amount)
+            ),
+            "coinbase amounts must follow the selected parent's payable prefix"
+        );
+        Ok(outputs)
     }
 
     /// The fold's two answers on a licence object that the V1 and coverage assemblers read
@@ -13225,11 +13207,7 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
-            daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
-            && self.native_redemption_params_v33.palw_common_recovery_active_at(daa)
-            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
-            && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa))
+        self.native_redemption_params_v33.palw_active_exec_schedule_at(daa)
     }
 
     /// **ADR-0125 §7.4: the round's view from the selected-parent PALW snapshot**, never the store tip.
@@ -13274,7 +13252,12 @@ impl VirtualStateProcessor {
                 Some(plan) => {
                     let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
                     let clock = self.exec_rate_clock_ms(sink, &policy).ok()?;
-                    (window.rate_clock_ms == clock && window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots)).then_some(plan)
+                    // Mirror the native carrier and local signed preflight
+                    // before offering a permit to a durable signing journal.
+                    // A non-annex EXEC hangs from the parent of the sink.
+                    let anchor_ms = if annex { clock } else { self.exec_rate_clock_ms(anchor, &policy).ok()? };
+                    (window.rate_clock_ms == clock && window.permits_exec_candidate(plan.slot, anchor_ms, annex, &policy))
+                        .then_some(plan)
                 }
                 None => None,
             };

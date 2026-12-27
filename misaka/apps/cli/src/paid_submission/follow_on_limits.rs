@@ -37,9 +37,29 @@ pub(super) fn measure(
     Ok(Envelope { fees, service, supplier, bound, shortage })
 }
 
+/// Preserve the strict failure for a serial plan. Only a complete set of
+/// matching public input IDs in an independent pipeline can report a local
+/// shortfall instead. The caller must withhold admission until it is zero.
+pub(super) fn service_shortfall(required: Option<u64>, total: u64, independent: bool) -> Result<u64, &'static str> {
+    let missing = required.ok_or("PLAN6 lacks the original service budget")?.saturating_sub(total);
+    if missing > 0 && !independent {
+        return Err("PLAN6 lacks the required authorized service principal");
+    }
+    Ok(missing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_principal_shortage_never_uses_the_other_jobs_surplus() {
+        let inputs = [(Some(101), 100), (Some(150), 151)];
+        assert_eq!(inputs.map(|(need, total)| service_shortfall(need, total, true)), [Ok(1), Ok(0)]);
+        assert_eq!(service_shortfall(Some(u64::MAX), 0, true), Ok(u64::MAX));
+        assert!(service_shortfall(Some(101), 100, false).is_err());
+        assert!(service_shortfall(None, u64::MAX, true).is_err());
+    }
 
     #[test]
     fn immutable_manifest_slots_prevent_borrowing_an_expired_jobs_allowance() {
