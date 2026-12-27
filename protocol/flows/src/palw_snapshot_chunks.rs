@@ -464,7 +464,7 @@ fn decode_row_snapshot_with_admission_v1(
     Ok((snapshot, lease))
 }
 
-#[cfg(test)]
+// Unnegotiated raw envelopes always use the legacy grammar.
 fn decode_snapshot(reader: &mut impl Read, total: u64, complete_material: bool) -> io::Result<Snapshot> {
     decode_network_snapshot(reader, total, complete_material, SnapshotCodec::default())
 }
@@ -1104,7 +1104,6 @@ impl SnapshotReceiver {
         >,
     ) -> Result<(Snapshot, Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>), NativeSnapshotDecodeErrorV1>
     {
-        use kaspa_consensus_core::palw_native_resource_v1::*;
         self.verify_local_spill_v1()?;
         let lease = if enabled || self.codec.pinned() {
             if !self.complete() || self.hash.clone().finalize() != self.root {
