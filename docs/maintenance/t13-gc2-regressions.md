@@ -1,6 +1,6 @@
 # T13 Pruned復元の回帰索引
 
-対象は 56909e71efc5052f6462d2f4ecb2be73b00ad9a4 に同時開発中の作業差分と[復元追補47](t13-gc2-recovery-47.md)までを含む版。追補46の200件にN123〜190の新規68件とR79〜81の既存3件を登録。合計271件。全件が実行前。Nは復元差分に追加した関数、Rは対応する既存の回帰。各行は関数定義とテスト属性をソースで確認したもので、コンパイル・実行可能性や合否は未判定。Rには既存契約・隔離用fixtureも含む。通常経路の実証結果とは分けて記録する。
+対象は 56909e71efc5052f6462d2f4ecb2be73b00ad9a4 に同時開発中の作業差分と[復元追補47](t13-gc2-recovery-47.md)までを含む版。追補46の200件にN123〜190の新規68件とR79〜81の既存3件を登録。統合追補でN191〜196の6件を追加し、合計277件。全件が実行前。Nは復元差分に追加した関数、Rは対応する既存の回帰。各行は関数定義とテスト属性をソースで確認したもので、コンパイル・実行可能性や合否は未判定。Rには既存契約・隔離用fixtureも含む。通常経路の実証結果とは分けて記録する。
 
 [項目表](t13-rfc-implementation.md#t13-recovery-cases)と[統合検証手順](t13-gc2-pruned-recovery.md)を参照。実行担当はソース固定後、各packageで必要なfeaturesを有効にして `cargo test --locked -p PACKAGE -- --list` と突き合わせ、列挙されない行はcfg・対象binary・feature・旧版の条件を確認する。対象の完全修飾名で `cargo test --locked -p PACKAGE FULL_NAME -- --exact` を用い、0件、ignored、未対応環境を成功に数えない。複数package、同名の別moduleや複数の実行ファイルを区別し、版、各条件、終了コード、ログ先、実行件数、期待値と差異を残す。隔離Devnetでは新しい会期に全46行を用意する。
 
@@ -196,6 +196,12 @@
 | N188 | kaspa-consensus | [`interrupted_deposit_index_rebuild_revokes_previous_completion_on_disk_and_in_cache`](../../consensus/src/model/stores/evm.rs) |
 | N189 | kaspa-consensus | [`pruning_status_and_multiset_become_visible_together_after_page_commit`](../../consensus/src/model/stores/statuses.rs) |
 | N190 | kaspa-consensus | [`virtual_copy_resume_requires_an_exact_ordered_prefix_and_both_readers`](../../consensus/src/model/stores/utxo_set.rs) |
+| N191 | kaspa-consensus | [`paired_rpc_page_delivers_only_a_completed_identical_public_query_once`](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_checked_v1/rpc.rs) |
+| N192 | kaspa-rpc-core | [`history_causes_survive_wrpc_without_interpreting_display_strings`](../../rpc/core/src/error.rs) |
+| N193 | kaspa-grpc-core | [`history_causes_survive_grpc_without_extending_the_wire_enums`](../../rpc/grpc/core/src/convert/error.rs) |
+| N194 | kaspa-rpc-service | [`stable_full_page_uses_one_walk_with_or_without_groups_and_with_blue_cut`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
+| N195 | kaspa-rpc-service | [`page_rechecks_supplied_paths_and_aba_but_never_crosses_import_or_retention`](../../rpc/service/src/converter/consensus/acceptance/tests.rs) |
+| N196 | kaspa-wallet-core | [`history_diagnostics_leave_payment_outcomes_unknown_with_distinct_causes`](../../wallet/core/src/utxo/payments.rs) |
 | R01 | kaspa-consensus | [`round_restore_checks_original_consent_version_and_complete_packet`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R02 | kaspa-consensus | [`round_restore_rejects_sibling_and_skipped_blue_but_allows_several_same_block_cuts`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |
 | R03 | kaspa-consensus | [`round_restore_binds_stalled_and_jumping_clocks_to_the_same_prefix`](../../consensus/src/pipeline/virtual_processor/processor/round_restore.rs) |

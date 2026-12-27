@@ -8729,3 +8729,9 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 [統合版・優先課題](docs/maintenance/t13-integration-status.md)、[市場と常駐役務](docs/maintenance/t13-rfc-implementation.md#rounds42)、[全46項目への追記](docs/devnet/t13-market-rewards.md#exec-nonce-refill)。LLMarketの統合6aecf8ce78と追補d4663fbe22・e4c3da95b5、Studio b4da89485cを組み合わせる。ローカルの codex/t13-integrated に保存。比較台帳は llmarket-t13-devnet/evidence/unify-t13-1227/ に保存。旧作業ツリーは保全。19時12分08秒のソース（復元索引270件）を区切りとし、後続の差分をこの版の実績に含めない。
 
 本体のrounds42はRust 11ファイル、回帰コード12件追加。合成入力によるGPT APIレビュー4件完答。入力688・出力5,568（うち推論849）、総計6,256トークン、推定0.228224米ドル。採否は llmarket-t13-devnet/evidence/rounds42/ に保存。統合版は構文・差分・回帰索引を静的確認。型検査、ビルド、試験実行、実DB操作、公開作業、pushは未実施。
+
+### 2026-12-27　統合後のTestnet12・Devnet差分と履歴照会
+
+[統合記録と残件](docs/maintenance/t13-integration-status.md)。基点4d0869d75f、ソース01318bab7a。T12専用の発効条件を分離し、通信鍵の照合を通常役務と独立ラウンドに反映。Devnetのissued37対象22件、復元N190、型検査で判明した共有容量と承認原本の修正を照合。履歴読取の回帰N191〜196とcold_channel_openings_bind_all_four_holders_and_only_their_selected_purposesを追加。A09、B04・B05、C03〜05を含む全46項目は固定版で別途実施。今回のビルド・実行結果なし。署名・実資金操作・配備・公開設定変更なし。
+
+作業証跡は統合worktreeの ../evidence/integrated-rpc01/。合成例のGPT APIレビュー2件完答、合計2,852トークン、推定0.097792米ドル。経路の取得元・同一先端への復帰・取込境界・複数要求と用途の区別を回帰条件に採用。これらの助言を試験証跡や独立監査と扱わない。
