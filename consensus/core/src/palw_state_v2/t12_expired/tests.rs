@@ -230,6 +230,7 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
     }
     assert_eq!(restored.reference().unwrap(), canonical);
     transport_checks(&p, &mut restored, canonical);
+    enrollment::exercise(&incident, &draft, owners, &restored);
     let mut other = draft.clone();
     other.rules = h(100);
     let mut next = Parts::new(&incident, &other, other.id().unwrap(), owners).unwrap();

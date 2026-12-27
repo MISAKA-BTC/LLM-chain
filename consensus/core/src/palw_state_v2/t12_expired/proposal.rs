@@ -184,6 +184,14 @@ pub fn review(
     packets: [&[u8]; 4],
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<Review> {
+    pinned(native, state, || review_inner(params, state, at, extras, rule, draft, packets, unspent))
+}
+
+pub(super) fn pinned<T>(
+    native: &dyn crate::api::ConsensusApi,
+    state: &PalwChainStateV2,
+    check: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let parent = state.last_point().ok_or_else(invalid)?.block;
     let pin = || -> io::Result<_> {
         let (status, good) = native.pruning_import_status().map_err(io::Error::other)?;
@@ -203,7 +211,7 @@ pub fn review(
         Ok((status.epoch, finality))
     };
     let before = pin()?;
-    let answer = review_inner(params, state, at, extras, rule, draft, packets, unspent)?;
+    let answer = check()?;
     if pin()? != before {
         return Err(io::ErrorKind::WouldBlock.into());
     }

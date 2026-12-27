@@ -19,6 +19,8 @@ use crate::{
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
+mod enrollment;
+pub use enrollment::{EnrollmentReview, review_carrier};
 mod parts;
 mod transport;
 pub use parts::Parts;

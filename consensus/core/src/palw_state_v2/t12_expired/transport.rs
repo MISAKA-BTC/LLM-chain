@@ -14,9 +14,9 @@ use crate::{
 };
 use std::io;
 
-const PART: &[u8; 8] = b"T12XKP01";
-const CLOSE: &[u8; 8] = b"T12XKC01";
-const DRAFT: usize = 2 * 64 + 2 * 8 + BODY_LEN + 4 * 64;
+pub(super) const PART: &[u8; 8] = b"T12XKP01";
+pub(super) const CLOSE: &[u8; 8] = b"T12XKC01";
+pub(super) const DRAFT: usize = 2 * 64 + 2 * 8 + BODY_LEN + 4 * 64;
 
 #[derive(Clone, Copy)]
 pub struct FeeInput {
@@ -54,13 +54,17 @@ impl Parts<'_> {
             }
             *frame = [PART.as_slice(), packet].concat();
         }
+        frames[4] = self.close_frame()?;
+        Ok(frames)
+    }
+
+    pub(super) fn close_frame(&self) -> io::Result<Vec<u8>> {
         let draft = borsh::to_vec(self.draft)?;
         let refs = borsh::to_vec(&self.reference()?)?;
         if draft.len() != DRAFT || refs.len() != 320 {
             return Err(invalid());
         }
-        frames[4] = [CLOSE.as_slice(), &draft, &refs].concat();
-        Ok(frames)
+        Ok([CLOSE.as_slice(), &draft, &refs].concat())
     }
 
     /// Caller supplies eligible, unreserved UTXOs from one selected view and
