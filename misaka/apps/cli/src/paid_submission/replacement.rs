@@ -1,6 +1,7 @@
 //! T12 incident only. No spending key, network submission or role delegation.
 //! Each signer reads its own local selected tip. A request supplies neither
 //! the contract bytes nor an authority to override the deployed profile.
+pub(crate) mod payments;
 use super::{
     check_paid_profile, error, persist_new, selected_carriage,
     signing_journal::{Journal, Step, digest},

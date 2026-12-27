@@ -48,7 +48,7 @@ pub struct Transport {
 impl Parts<'_> {
     // The canonical signed packet already contains its seat and contract.
     // The close must also carry the exact terms, not just their digest.
-    fn frames(&self) -> io::Result<[Vec<u8>; 5]> {
+    pub(super) fn frames(&self) -> io::Result<[Vec<u8>; 5]> {
         let packets = self.packets()?;
         let mut frames: [Vec<u8>; 5] = Default::default();
         for (frame, packet) in frames.iter_mut().zip(packets) {

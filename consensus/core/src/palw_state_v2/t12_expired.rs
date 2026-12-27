@@ -21,13 +21,13 @@ use std::{collections::BTreeSet, io};
 
 mod enrollment;
 mod fence;
-pub use enrollment::consent;
 pub use enrollment::history::{review_joint_template, review_selected_start};
 pub use enrollment::native::{EnrollmentFault, NativeEnrollment, native_enrollment};
 pub use enrollment::{
     CheckedEnrollment, EnrollmentReview, RestoredEnrollment, ReviewContract, check_local_relay, restore_local_state, review_carrier,
 };
 pub(crate) use enrollment::{IncidentFrames, SavedRoute, check_pinned_rpc, decode_pinned_rpc};
+pub use enrollment::{consent, payments};
 pub use fence::EnrollmentFence;
 pub(crate) use fence::apply_release;
 mod origin;

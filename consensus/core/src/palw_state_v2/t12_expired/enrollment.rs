@@ -26,6 +26,7 @@ mod block;
 pub mod consent;
 pub(super) mod fold;
 pub(super) mod native;
+pub mod payments;
 mod relay;
 pub use fold::CheckedEnrollment;
 pub use relay::check_local_relay;
@@ -460,11 +461,58 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
         let view = crate::utxo::utxo_collection::UtxoCollection::from([(t.inputs[0].previous_outpoint, entry.clone())]);
         check_local_relay(&configured, s.last_point().unwrap().block, Some(s), at.blue_score, at.daa_score, t, &view)
     };
+    let frames = verified.frames().unwrap();
+    let pay = |s: &PalwChainStateV2, tip: &PalwBlockContextV2, points, limit| {
+        payments::Payments::review(
+            &configured,
+            s,
+            tip,
+            id,
+            std::array::from_fn(|i| frames[i].as_slice()),
+            points,
+            std::array::from_fn(|_| entry.clone()),
+            limit,
+            |m| Some((10 * m + 10 * m / 4).max(250000)),
+        )
+    };
     let start = parent.state_root();
     let mut changes = Vec::new();
     for (offset, i) in [2usize, 3, 0, 1].into_iter().enumerate() {
         let original = part(i, i as u64);
         let next = chain.append(params, &parent, Some(original.clone()));
+        let batch = pay(&parent, &next, inputs, 2863010).unwrap();
+        assert_eq!(batch.selected(), accepted);
+        assert_eq!(batch.ids(), plan.ids);
+        assert_eq!(batch.payload(4).unwrap(), close.payload);
+        assert!(batch.verify(5, &close).is_err());
+        assert!(batch.verify((i + 1) % 4, &original).is_err());
+        batch.verify(i, &original).unwrap();
+        if offset == 0 {
+            assert!(pay(&parent, &next, inputs, 2863009).is_err());
+            let mut collision = inputs;
+            collision[4] = collision[2];
+            assert!(pay(&parent, &next, collision, 2863010).is_err());
+            let mut packets: [&[u8]; 4] = std::array::from_fn(|k| frames[k].as_slice());
+            packets.swap(1, 2);
+            assert!(
+                payments::Payments::review(
+                    &configured,
+                    &parent,
+                    &next,
+                    id,
+                    packets,
+                    inputs,
+                    std::array::from_fn(|_| entry.clone()),
+                    2863010,
+                    |_| Some(1)
+                )
+                .is_err()
+            );
+        } else {
+            let mut alternate = inputs;
+            alternate[2].point = point(19);
+            assert!(pay(&parent, &next, alternate, 2863010).is_err());
+        }
         validate(&original, i).unwrap();
         assert!(validate(&original, (i + 1) % 4).is_err());
         let mut b = TransitionBuilder::new(&parent, &policy, false, false, false, false, &extras);
@@ -612,6 +660,12 @@ pub(super) fn exercise(params: &Params, incident: &super::Incident, draft: &Draf
     let all = read(&parent).unwrap();
     assert_eq!(all.close(&close).unwrap(), verified.packets().unwrap());
     let activation = chain.append(params, &parent, Some(close.clone()));
+    let batch = pay(&parent, &activation, inputs, 2863010).unwrap();
+    assert_eq!(batch.selected(), [true; 4]);
+    batch.verify(4, &close).unwrap();
+    for i in 0..4 {
+        batch.verify(i, &part(i, i as u64)).unwrap();
+    }
     assert_eq!(relay(&parent, &activation, &close), Ok(()));
     let mut wrong = close.payload.clone();
     *wrong.last_mut().unwrap() ^= 1;
