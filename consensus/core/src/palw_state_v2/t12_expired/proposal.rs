@@ -23,6 +23,12 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+pub(super) fn anchor() -> Hash64 {
+    "283e69a9ea932c7d93868300a22eff51ba33e33d5377b414e45e6b630438dc7caac9bf9b77dd6d0755e0db87ad07e6e8fc075b3fc8daa16e8637ac32740dee77"
+        .parse()
+        .expect("fixed DAA 36536 block")
+}
+
 pub(super) const OWNER: &[u8] = b"MISAKA/T12/expired-keys/owner/v1";
 const ID: &[u8] = b"MISAKA/T12/expired-keys/contract/v1";
 const RECORD: &[u8] = b"TB1/T12/expired-keys/review/v1/";
@@ -60,7 +66,7 @@ impl Draft {
             || fence < 36852
             || origin < fence
             || blue <= first_blue
-            || anchor == Hash64::default()
+            || anchor != self::anchor()
             || anchor == t.stable_anchor
             || plus(776).is_err()
         {
@@ -117,7 +123,7 @@ impl Draft {
             || t.seats != incident.initial.seats
             || t.genesis != incident.initial.genesis
             || t.ruleset != incident.initial.ruleset
-            || t.stable_anchor == Hash64::default()
+            || t.stable_anchor != anchor()
             || t.stable_anchor == incident.initial.stable_anchor
             || t.plan.suite != incident.initial.plan.suite
             || t.plan.roster != CommonRecovery::roster(&t.seats)
@@ -190,8 +196,45 @@ pub(super) fn verify_keys(incident: &Incident, draft: &Draft, id: Hash64, owners
 
 /// Separate from all public admission paths. Check a complete T12 proposal
 /// using the native funds and capacity writers on an isolated state copy.
-/// Approval, stable-history validation and admission are NOT outputs.
+/// Refuse a tip change or import in progress even if the sink returns to its
+/// original value. Only the native DAG may decide whether the expiry is stable.
 pub fn review(
+    native: &dyn crate::api::ConsensusApi,
+    params: &Params,
+    state: &PalwChainStateV2,
+    at: &PalwBlockContextV2,
+    extras: &PalwTransitionExtrasV1,
+    rule: Hash64,
+    draft: &Draft,
+    packets: [&[u8]; 4],
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> io::Result<Review> {
+    let parent = state.last_point().ok_or_else(invalid)?.block;
+    let pin = || -> io::Result<_> {
+        let (status, good) = native.pruning_import_status().map_err(io::Error::other)?;
+        if !good
+            || status.active.is_some()
+            || status.utxos_started
+            || status.utxos_imported
+            || native.is_consensus_in_transitional_ibd_state()
+            || native.get_checked_sink_v1().map_err(io::Error::other)? != parent
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (finality, stable) = native.palw_tb1_recovery_anchor(parent, anchor())?;
+        if !stable || finality == Hash64::default() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok((status.epoch, finality))
+    };
+    let before = pin()?;
+    let answer = review_inner(params, state, at, extras, rule, draft, packets, unspent)?;
+    if pin()? != before {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(answer)
+}
+pub(super) fn review_inner(
     params: &Params,
     state: &PalwChainStateV2,
     at: &PalwBlockContextV2,
@@ -207,6 +250,7 @@ pub fn review(
     let t = &draft.terms;
     if at.block == Hash64::default()
         || at.block == p.block
+        || p.daa_score < draft.fence
         || at.blue_score <= p.blue_score
         || at.daa_score < p.daa_score
         || !params.palw_tb1_generation.is_some_and(|r| r.public_edge_contract(params))

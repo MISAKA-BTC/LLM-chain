@@ -88,6 +88,15 @@ fn a_changed_row_or_unavailable_history_is_not_a_recovery_permit() {
         (TABLE, common_keys_row(old.freeze, 0)),
         borsh::to_vec(&s.tb1_common_duty_keys(old.freeze, 2).unwrap().unwrap()).unwrap(),
     );
+    let e = selected(&p, &b).err().unwrap();
+    assert!(e.to_string().contains("invalid TB1 duty key index"));
+    // A well-indexed later registration also excludes this incident, but
+    // it is not a corrupt table row.
+    let mut late = s.tb1_common_duty_keys(old.freeze, 2).unwrap().unwrap();
+    late.seat = 0;
+    late.operator = old.seats[0].operator;
+    late.bond = old.seats[0].bond;
+    b.kernel_route.as_mut().unwrap().aux.insert((TABLE, common_keys_row(old.freeze, 0)), borsh::to_vec(&late).unwrap());
     assert!(selected(&p, &b).unwrap().is_none());
     for (k, v) in [
         (incident.consumption_key(), vec![9; 64]),
@@ -124,7 +133,7 @@ fn draft_is_fresh_bounded_pinned_and_cannot_spend_the_partial_fixture() {
     let p = params();
     let s = public_rows();
     let incident = selected(&p, &s).unwrap().unwrap();
-    let build = |a| Draft::derive(&incident, h(99), a, a, 150000, h(502), [h(1), h(2), h(3), h(4)]);
+    let build = |a| Draft::derive(&incident, h(99), a, a, 150000, proposal::anchor(), [h(1), h(2), h(3), h(4)]);
     assert!(build(36851).is_err());
     assert!(build(u64::MAX).is_err());
     let draft = build(40000).unwrap();
@@ -138,7 +147,13 @@ fn draft_is_fresh_bounded_pinned_and_cannot_spend_the_partial_fixture() {
     let mut wrong = draft.clone();
     wrong.terms.seats.swap(0, 1);
     assert!(wrong.check(&incident, h(99), &point(40000)).is_err());
-    assert!(review(&p, &s, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], |_| None).is_err());
+    assert!(proposal::review_inner(&p, &s, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], |_| None).is_err());
+    let mut bad = draft.clone();
+    bad.terms.stable_anchor = h(502);
+    assert!(bad.check(&incident, h(99), &point(40000)).is_err());
+    let mut ready = s.clone();
+    ready.last_point.as_mut().unwrap().daa_score = 40000;
+    assert!(proposal::review_inner(&p, &ready, &point(40000), &Default::default(), h(99), &draft, [&[]; 4], |_| None).is_err());
     assert_eq!(selected(&p, &s).unwrap().unwrap().id(), incident.id());
 }
 
@@ -162,8 +177,16 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
             channels: std::array::from_fn(|j| channel_commitment(&pk(8 + i * 3 + j))),
         }
     });
-    let draft =
-        Draft::derive(&incident, h(99), 40000, 40000, 150000, h(502), rows.each_ref().map(|r| r.successor_key_commitment())).unwrap();
+    let draft = Draft::derive(
+        &incident,
+        h(99),
+        40000,
+        40000,
+        150000,
+        proposal::anchor(),
+        rows.each_ref().map(|r| r.successor_key_commitment()),
+    )
+    .unwrap();
     let id = draft.id().unwrap();
     let mut proofs = Vec::new();
     for (i, row) in rows.iter_mut().enumerate() {
@@ -194,4 +217,34 @@ fn every_new_owner_worker_and_channel_is_mandatory_for_this_draft() {
     }
     proofs[3].clear();
     assert!(verify(&proofs, id).is_err());
+}
+
+#[test]
+fn new_duty_never_borrows_an_existing_hold_and_reverts_all_four_lots() {
+    use crate::palw_state_v2::bmr1::common_tb1;
+    let (p, parent, _, extras) = fixture();
+    let prior = parent.tb1_common_service_duty(h(50)).unwrap().unwrap();
+    let at = point(121);
+    let prep = || TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let mut insufficient = prep();
+    // Each source holds 1,000,000 sompi including the existing 100 sompi duty.
+    assert!(common_tb1::bind(&mut insufficient, &at, h(77), &prior.seats, 250, 350, 1_000_000).is_err());
+    drop(insufficient);
+    assert!(parent.tb1_common_service_duty(h(77)).unwrap().is_none());
+    let mut b = prep();
+    common_tb1::bind(&mut b, &at, h(77), &prior.seats, 250, 350, 200).unwrap();
+    for i in 0..4 {
+        for assignment in [h(50), h(77)] {
+            assert!(b.state.tb1_mining_duty_backed(assignment, i, 121, |_| Some(1_000_000)).unwrap());
+            assert!(!b.state.tb1_mining_duty_backed(assignment, i, 121, |_| None).unwrap());
+        }
+    }
+    let (after, delta) = finish(b, at, 10);
+    assert_eq!(after.tb1_common_service_duty(h(50)).unwrap().unwrap(), prior);
+    let again = apply_delta_v2(&parent, &delta, &p).unwrap();
+    assert_eq!(again.state_root(), after.state_root());
+    let back = revert_delta_v2(&again, &delta, &p).unwrap();
+    assert_eq!(back.state_root(), parent.state_root());
+    assert_eq!(back.tb1_common_service_duty(h(50)).unwrap().unwrap(), prior);
+    assert!(back.tb1_common_service_duty(h(77)).unwrap().is_none());
 }
