@@ -163,7 +163,7 @@ fn consent_lots_reservation_and_start_commit_or_rollback_together() {
 
 fn preview_test(data: &[u8]) {
     use super::super::{
-        EnrollmentFence, Parts,
+        EnrollmentFence, Parts, PublicSeat,
         consent::{SeatReview, public_roster},
     };
     let prior = params();
