@@ -8722,3 +8722,9 @@ LLMarket 56909e71ef、Studio a79f6e5e6c と既存作業差分。[通常操作と
 
 - T13 56909e71efc5052f6462d2f4ecb2be73b00ad9a4 作業差分。RFC-0006 §9.6、common_role/handover.rs の旧役務終了・サービス・最初のVSSと解放、restart/ledger.rs の二窓を TB1HCR01 受理後の RoundCapture、TB1CHO01 の8台の保存証明、6交代の再読で照合する。選択された包含ブロックの時計を用いる。子の承認時刻・virtual・未来の推定では代用しない。
 - 非常窓に間に合わない場合も世代別に根拠を保存する。pair46c は開始権消費済みの枝の診断のみ。通常窓を逃した実走、BFT全席と投票経路の遮断、資金・署名・再試行上限、既認可モデルのFinalと会計は別途必要。全RFCの実装・候補固定が先。証跡は ../evidence/restart51/。
+
+### 2026-12-27　T13　3担当のローカル統合と残件（rounds42）
+
+[統合版・優先課題](docs/maintenance/t13-integration-status.md)、[市場と常駐役務](docs/maintenance/t13-rfc-implementation.md#rounds42)、[全46項目への追記](docs/devnet/t13-market-rewards.md#exec-nonce-refill)。LLMarketの統合6aecf8ce78と追補d4663fbe22、Studio b4da89485cを組み合わせる。ローカルの codex/t13-integrated に保存。比較台帳は llmarket-t13-devnet/evidence/unify-t13-1227/ に保存。旧作業ツリーは保全。19時09分53秒のソースを区切りとし、後続の差分をこの版の実績に含めない。
+
+本体のrounds42はRust 11ファイル、回帰コード12件追加。合成入力によるGPT APIレビュー4件完答。入力688・出力5,568（うち推論849）、総計6,256トークン、推定0.228224米ドル。採否は llmarket-t13-devnet/evidence/rounds42/ に保存。統合版は構文・差分・回帰索引を静的確認。型検査、ビルド、試験実行、実DB操作、公開作業、pushは未実施。
